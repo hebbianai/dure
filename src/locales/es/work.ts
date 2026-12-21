@@ -75,7 +75,7 @@ export const work: Record<string, string> = {
 	"work.new.weekUse": "{percent}% esta semana",
 	"work.new.runSettings": "Ajustes de ejecución",
 	"work.cloud.claudeInstall": "Instala o actualiza Claude Code en el backend.",
-	"work.cloud.claudeCheckout": "Elige una copia limpia de main que coincida con GitHub.",
+	"work.cloud.claudeCheckout": "Usa una copia limpia de main de GitHub con todos los commits de las ramas y etiquetas publicados.",
 	"work.cloud.claudeGitHub": "Comprueba que GitHub CLI pueda leer este repositorio y sus solicitudes de cambios.",
 	"work.cloud.claudeTrust": "Abre Claude Code en esta carpeta y revisa el aviso de confianza.",
 	"work.cloud.claudeLogin": "Inicia sesión en Claude Code con acceso a sesiones en la nube.",

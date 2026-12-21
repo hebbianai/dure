@@ -75,7 +75,7 @@ export const work: Record<string, string> = {
 	"work.new.weekUse": "本周 {percent}%",
 	"work.new.runSettings": "运行设置",
 	"work.cloud.claudeInstall": "请在后端安装或更新 Claude Code。",
-	"work.cloud.claudeCheckout": "请选择与 GitHub 一致且没有本地更改的 main 分支。",
+	"work.cloud.claudeCheckout": "请选择与 GitHub 的 main 分支一致、没有本地更改且所有分支和标签的提交均已推送的仓库副本。",
 	"work.cloud.claudeGitHub": "请检查 GitHub CLI 是否能读取此仓库及其拉取请求。",
 	"work.cloud.claudeTrust": "请在此文件夹中打开 Claude Code，查看信任提示。",
 	"work.cloud.claudeLogin": "请使用可访问云会话的账号登录 Claude Code。",

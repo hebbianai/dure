@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { claudeCloudSession } from "../cli/lib/contracts/claude-cloud.mjs";
 import { handleMcpRequest } from "../cli/lib/orchestration-mcp-server.mjs";
 import { installRemoteBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
 import { writeRegistry } from "./lib/dure-session-test-fixture.mjs";
@@ -533,6 +534,19 @@ process.stdout.write(JSON.stringify({
 }
 
 describe("dure transcript on a backend", () => {
+  it("uses only authenticated cloud links, never a local session or a link in user text", () => {
+    const page = { binding: { providerId: "claude", providerConversationRef: "cse_fixture" }, rows: [
+      { item: { body: { type: "message", role: "assistant", markdown: "<https://github.com/sample/repo/pull/6>" } } },
+      { item: { body: { type: "message", role: "user", markdown: "<https://github.com/sample/repo/pull/7>" } } },
+      { item: { body: { type: "provider_evidence", namespace: "claude", kind: "cloud_delivery", value: { delivery: "queued" } } } },
+    ] };
+    expect(claudeCloudSession(undefined, page)).toBeUndefined();
+    const cloud = claudeCloudSession({ kind: "cloud" }, page);
+    expect(cloud?.delivery).toBe("queued");
+    expect(cloud?.result).toBeUndefined();
+    page.binding.providerConversationRef = "session_fake/../../redirect";
+    expect(claudeCloudSession({ kind: "cloud" }, page)).toBeUndefined();
+  });
   it.each([false, true])("shows a Claude session with a GitHub result only when observed (%s)", async (result) => {
     const backend = remoteWorkerBackend({ cloud: true, providerId: "claude", result });
     const read = await runCli(["read", "work-3", "--json"], backend.environment);

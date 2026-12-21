@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { startSupport } from "../cli/lib/agent-start-query.mjs";
 import {
   chmodSync,
   existsSync,
@@ -2039,6 +2040,11 @@ async function installClientControlFixture(
 }
 
 describe("dure run and spawn CLI", () => {
+  it("requires the Claude writer even on a backend that already supports Codex Cloud", () => {
+    const profile = { expected: { capabilities: ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"] } };
+    expect(startSupport(profile, { kind: "cloud" }, "codex").unsupported).toBeUndefined();
+    expect(startSupport(profile, { kind: "cloud" }, "claude").unsupported?.code).toBe("agent_spawn_start_unsupported");
+  });
   it.each([["codex"], ["codex", "scope~asenvcfg_sample"], ["claude"]])("starts a %s Cloud chat through New with environment %s", async (providerId, environmentId) => {
     const root = temporaryRoot();
     const capabilities = ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"];

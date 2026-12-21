@@ -75,7 +75,7 @@ export const work: Record<string, string> = {
 	"work.new.weekUse": "이번 주 {percent}%",
 	"work.new.runSettings": "실행 설정",
 	"work.cloud.claudeInstall": "백엔드에 Claude Code를 설치하거나 업데이트하세요.",
-	"work.cloud.claudeCheckout": "GitHub와 같고 변경 사항이 없는 main 폴더를 선택하세요.",
+	"work.cloud.claudeCheckout": "GitHub의 main과 같고 변경 사항이 없으며, 모든 브랜치와 태그의 커밋을 이미 푸시한 복제본을 선택하세요.",
 	"work.cloud.claudeGitHub": "GitHub CLI가 이 저장소와 PR을 읽을 수 있는지 확인하세요.",
 	"work.cloud.claudeTrust": "이 폴더에서 Claude Code를 열고 폴더 신뢰 여부를 확인하세요.",
 	"work.cloud.claudeLogin": "클라우드 세션을 사용할 수 있는 계정으로 Claude Code에 로그인하세요.",

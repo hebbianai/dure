@@ -1,4 +1,7 @@
 use super::*;
+use crate::agent_conversation_api::{
+    AgentConversationApi, AgentConversationRuntimeRegistry, DELIVER_INPUT_OPERATION,
+};
 use crate::fixture_executable::write_fixture_executable;
 use crate::timeline_bridge_test_support::{
     conversation_with_reference, newest_page, turn_boundaries,
@@ -127,6 +130,11 @@ async fn requires_clean_pushed_main_and_ignores_fork_pull_requests() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("repo");
     let head = repo(&root);
+    assert_eq!(
+        checkout(&root, Some(dir.path())).await.unwrap_err().code,
+        "cloud_claude_trust"
+    );
+    assert!(!dir.path().join(".claude.json").exists());
     let forge = Forge::at(fixture(dir.path(), "gh", "cat ../snapshot"));
     let branch = "claude/dure-sample";
     snapshot(dir.path(), &head, "", None, false);
@@ -139,7 +147,14 @@ async fn requires_clean_pushed_main_and_ignores_fork_pull_requests() {
     fs::remove_file(root.join("local")).unwrap();
     git(&root, &["switch", "-c", "feature"]);
     assert!(github::verify(&root, &forge, branch).await.is_err());
+    git(&root, &["commit", "--allow-empty", "-m", "local only"]);
     git(&root, &["switch", "main"]);
+    assert!(github::verify(&root, &forge, branch).await.is_err());
+    git(
+        &root,
+        &["update-ref", "refs/remotes/origin/feature", "feature"],
+    );
+    assert!(github::verify(&root, &forge, branch).await.is_ok());
     snapshot(dir.path(), &"b".repeat(40), "", None, false);
     assert!(github::verify(&root, &forge, branch).await.is_err());
     snapshot(dir.path(), &head, branch, Some(9), true);
@@ -150,6 +165,19 @@ async fn requires_clean_pushed_main_and_ignores_fork_pull_requests() {
     assert_eq!(
         result.unwrap().link("sample/repo", branch),
         "https://github.com/sample/repo/tree/claude/dure-sample"
+    );
+    // Merged PRs can outlive their branches.
+    snapshot(dir.path(), &head, branch, Some(8), false);
+    let file = dir.path().join("snapshot");
+    let mut response: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    response["data"]["repository"]["head"] = Value::Null;
+    fs::write(file, response.to_string()).unwrap();
+    let (_, result) = github::read(&root, &forge, "sample/repo", branch)
+        .await
+        .unwrap();
+    assert_eq!(
+        result.unwrap().link("sample/repo", branch),
+        "https://github.com/sample/repo/pull/8"
     );
     for url in [
         "https://github.example/sample/repo",
@@ -203,6 +231,7 @@ if [ "$1" = --cloud ]; then
 else
   test "$*" = "-p --cloud cse_fixture --output-format json"
   cat >> ../followups
+  if [ -f ../lost ]; then exit 1; fi
   echo '{"ok":true,"session_id":"cse_fixture","url":"https://claude.ai/code/cse_fixture"}'
 fi
 "#,
@@ -253,10 +282,32 @@ fi
         "cloud_claude_stop"
     );
     snapshot(dir.path(), &head, &branch, None, false);
-    let mut steer = intent(&binding, "steer");
-    steer.turn_id = first.turn_id.clone();
-    let receipt = service.steer_turn(&provider, &steer, None).await.unwrap();
-    assert_eq!(receipt.provider_receipt.unwrap()["delivery"], "queued");
+    let provider = Arc::new(provider);
+    let registry = Arc::new(AgentConversationRuntimeRegistry::default());
+    registry
+        .register(page.binding.clone(), provider.clone())
+        .unwrap();
+    let api = AgentConversationApi::new(service.clone(), registry);
+    let request = |intent: &AgentStartTurnIntentV1| {
+        json!({
+            "schemaVersion":1, "interactionSessionId":intent.interaction_session_id,
+            "turnId":intent.turn_id, "clientMessageId":intent.client_message_id,
+            "input":intent.input, "requestedAtMs":intent.requested_at_ms,
+        })
+    };
+    let steer = intent(&binding, "steer");
+    for _ in 0..2 {
+        let receipt = api
+            .dispatch(DELIVER_INPUT_OPERATION, &request(&steer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt["delivery"], "queued");
+        assert_eq!(
+            receipt["input"]["receipt"]["providerReceipt"]["delivery"],
+            "queued"
+        );
+    }
     assert_eq!(
         fs::read_to_string(dir.path().join("followups")).unwrap(),
         steer.input
@@ -284,13 +335,34 @@ fi
     .await
     .unwrap();
     assert_eq!(turn_boundaries(&page), ["TurnStarted", "TurnCompleted"]);
-    assert!(page.rows.iter().any(|r|matches!(&r.item.body,AgentTimelineItemBodyV1::Message{role:AgentTimelineMessageRoleV1::Assistant,markdown} if markdown=="<https://github.com/sample/repo/pull/7>")));
+    assert!(page.rows.iter().any(|row| matches!(
+        &row.item.body,
+        AgentTimelineItemBodyV1::Message {role: AgentTimelineMessageRoleV1::Assistant, markdown}
+        if markdown == "<https://github.com/sample/repo/pull/7>"
+    )));
     let again = intent(&binding, "again");
-    service.start_turn(&provider, &again, None).await.unwrap();
+    service
+        .start_turn(provider.as_ref(), &again, None)
+        .await
+        .unwrap();
     sleep(Duration::from_millis(250)).await;
     assert!(newest_page(&service, &binding).await.active_turn.is_some());
     assert_eq!(
         fs::read_to_string(dir.path().join("launch")).unwrap(),
         launch
+    );
+    fs::write(dir.path().join("lost"), "").unwrap();
+    let lost = intent(&binding, "lost");
+    for _ in 0..2 {
+        let receipt = api
+            .dispatch(DELIVER_INPUT_OPERATION, &request(&lost))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt["delivery"], "unconfirmed");
+    }
+    assert_eq!(
+        fs::read_to_string(dir.path().join("followups")).unwrap(),
+        format!("{}{}{}", steer.input, again.input, lost.input)
     );
 }

@@ -50,7 +50,19 @@ fn local(cwd: &Path) -> Result<(String, String), CommandError> {
             .map(|out| out.trim().to_owned())
             .map_err(|_| checkout_error())
     };
+    // Full-clone bundles can include every local branch. A clean status
+    // on main alone would still let unpublished commits leave this computer.
     if read(&["symbolic-ref", "HEAD"])? != "refs/heads/main"
+        || !read(&[
+            "rev-list",
+            "--max-count=1",
+            "--branches",
+            "--tags",
+            "--not",
+            "HEAD",
+            "--remotes=origin",
+        ])?
+        .is_empty()
         || !read(&[
             "status",
             "--porcelain",
@@ -65,10 +77,6 @@ fn local(cwd: &Path) -> Result<(String, String), CommandError> {
     let slug = repository(&origin).ok_or_else(checkout_error)?;
     let head = read(&["rev-parse", "--verify", "HEAD"])?;
     Ok((slug.to_owned(), head))
-}
-
-pub(crate) async fn checkout(cwd: &Path) -> Result<String, CommandError> {
-    verify(cwd, &Forge::on_path(), "main").await
 }
 
 pub(super) async fn verify(
@@ -94,6 +102,12 @@ pub(super) struct ResultRef {
 }
 
 impl ResultRef {
+    pub(super) fn advances(&self, baseline: Option<&Self>) -> bool {
+        baseline.is_none_or(|before| {
+            self.sha != before.sha || (self.pull.is_some() && self.pull != before.pull)
+        })
+    }
+
     pub(super) fn link(&self, repo: &str, branch: &str) -> String {
         match self.pull {
             Some(number) => format!("https://github.com/{repo}/pull/{number}"),

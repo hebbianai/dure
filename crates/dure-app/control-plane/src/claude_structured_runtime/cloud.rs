@@ -25,15 +25,43 @@ use tokio::sync::Mutex;
 mod cli;
 mod github;
 mod monitor;
-pub(crate) use github::checkout;
+
 use monitor::{Monitor, Watch};
 type Journal = ProviderTimelineJournal<SqliteDomainStore>;
+
+pub(crate) async fn checkout(
+    cwd: &std::path::Path,
+    profile: Option<&std::path::Path>,
+) -> Result<(), CommandError> {
+    let directory = cwd.to_path_buf();
+    let home = profile
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| failure("cloud_claude_trust"))?;
+    // Use the selected login's recorded decision without preparing its profile
+    // or writing trust. Claude still makes the final check on launch.
+    if !matches!(
+        tokio::task::spawn_blocking(move || dure_provider_profile::workspace_trusted(
+            "claude", &home, &directory
+        ))
+        .await,
+        Ok(Some(Ok(true)))
+    ) {
+        return Err(failure("cloud_claude_trust"));
+    }
+    github::verify(cwd, &Forge::on_path(), "main")
+        .await
+        .map(|_| ())
+}
 
 pub(crate) fn diagnostic(code: &str) -> Option<&'static str> {
     Some(match code {
         "cloud_claude_missing" => "Install Claude Code on the backend to use Claude’s cloud.",
         "cloud_claude_old" => "Update Claude Code to a version with cloud sessions and follow-ups.",
-        "cloud_claude_checkout" => "Use a clean main checkout matching the main branch on GitHub.",
+        "cloud_claude_checkout" => {
+            "Use a clean checkout of main matching GitHub, with no unpublished commits on other branches or tags."
+        }
         "cloud_claude_github" => {
             "Check that GitHub CLI can read this repository and its pull requests."
         }
@@ -189,25 +217,19 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
         if journal.sequence().await == 0 {
             journal.start_session().await.map_err(|_| unavailable())?;
         }
-        let monitor = Monitor::new(
+        let mut monitor = Monitor::new(
             journal,
             context.cwd,
             Forge::on_path().in_background(),
             &binding,
         );
+        monitor.restore().await.map_err(|_| unavailable())?;
         let commands = ClaudeCloud {
             profiles: self.credential_profiles.clone(),
             first_message,
             program: program()?,
             monitor: Mutex::new(monitor),
         };
-        commands
-            .monitor
-            .lock()
-            .await
-            .restore()
-            .await
-            .map_err(|_| unavailable())?;
         self.host
             .runtime_registry
             .register(binding.clone(), Arc::new(commands))
@@ -265,6 +287,12 @@ impl ClaudeCloud {
             })?;
         let mut command = Command::new(&self.program);
         command.envs(login.values());
+        for key in std::env::vars_os()
+            .map(|(key, _)| key)
+            .filter(|key| key.to_string_lossy().starts_with("GIT_"))
+        {
+            command.env_remove(key);
+        }
         for key in login.removals() {
             command.env_remove(key);
         }

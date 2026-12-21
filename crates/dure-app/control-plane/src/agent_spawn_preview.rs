@@ -225,7 +225,7 @@ pub(crate) async fn preview_agent_spawn_at(
         send_delivery: incoming.send_delivery,
         agent_name_supplied: incoming.agent_name_supplied,
     };
-    state
+    let credential = state
         .credential_profiles
         .resolve(&request.provider_id, &request.execution_profile)
         .await
@@ -239,9 +239,12 @@ pub(crate) async fn preview_agent_spawn_at(
             .await
             .map_err(|e| e.code)?;
         if request.provider_id.as_str() == "claude" {
-            crate::claude_structured_runtime::cloud::checkout(project.root())
-                .await
-                .map_err(|error| error.code)?;
+            crate::claude_structured_runtime::cloud::checkout(
+                project.root(),
+                credential.as_ref().map(|profile| profile.directory()),
+            )
+            .await
+            .map_err(|error| error.code)?;
         }
     }
     if !cloud

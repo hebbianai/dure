@@ -170,7 +170,7 @@ impl Monitor {
                 else {
                     continue;
                 };
-                if watch.baseline.as_ref() == Some(&result) {
+                if !result.advances(watch.baseline.as_ref()) {
                     continue;
                 }
                 // Give the PR a chance to arrive after its push.

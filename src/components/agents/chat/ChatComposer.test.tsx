@@ -733,6 +733,23 @@ describe("ChatComposer queueing", () => {
 		expect((composer as HTMLTextAreaElement).value).toBe("");
 	});
 
+	it("sends a follow-up to Claude Cloud without offering a local interrupt", () => {
+		const value = session("claude");
+		if (!value.page) throw new Error("expected page fixture");
+		value.page.place = { kind: "cloud" };
+		value.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
+		value.queuedMessages = [
+			{ clientMessageId: "queue-1", sequence: 1, preview: "Add tests" },
+		];
+		render(<ChatComposer session={value} disabled={false} />);
+		expect(screen.queryByRole("button", { name: t("agents.chat.interrupt") })).toBeNull();
+		expect(screen.queryByRole("button", { name: t("agents.chat.queuedInterruptSend") })).toBeNull();
+		fireEvent.change(screen.getByRole("textbox"), { target: { value: "Check the fix" } });
+		fireEvent.click(screen.getByRole("button", { name: t("agents.chat.send") }));
+		expect(value.send).toHaveBeenCalledWith("Check the fix", expect.any(Function));
+		expect(value.interrupt).not.toHaveBeenCalled();
+	});
+
 	it("offers interrupt-and-send while a turn is active", () => {
 		const value = session("claude");
 		value.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };

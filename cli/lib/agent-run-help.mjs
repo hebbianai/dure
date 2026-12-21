@@ -51,8 +51,9 @@ dure projects register <project-id> --path PATH, keeping the same --backend sele
 Use dure projects register --help for flags.
 --cloud runs a text-only Work agent. The default is Codex Cloud with Codex CLI 0.179.0 or later.
 Use --provider claude for Claude Code in the cloud. Start from a trusted, clean checkout
-of the pushed GitHub main branch. Claude may upload repository history. Use dure read --json
-for the session link and any verified branch or PR. Follow-ups are queued. Open Claude to
+of GitHub's main branch with only published commits. Claude may upload history from all
+branches. GitHub CLI must be able to read the repo. Use dure read NAME --json for the
+session link and any verified branch or PR. Follow-ups are queued. Open Claude to
 read replies or stop the remote session. Only Codex accepts --env.
 Codex starts from what's pushed to GitHub. Review changes in Codex. Use --account to select
 the login that owns the environment. Pass the complete published configuration ID, including
