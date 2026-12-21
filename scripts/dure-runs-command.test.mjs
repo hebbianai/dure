@@ -1078,7 +1078,7 @@ describe("Run account switching", () => {
       expect(text).not.toContain("The switch may have happened");
     });
 
-    it("names every account a stopped Agent may have run on, since the backend doesn't say which", async () => {
+    it("names every account a stopped Agent may have run on when its backend doesn't say which, and that one when it does", async () => {
       const f = sharingFixture({ own: ["home", "work"] });
       const closed = { schemaVersion: 1, state: "closed", agentId: f.entry.agentId, operationId: "close-operation",
         stage: "stopped", projectionContext: f.runtime.projectionContext,
@@ -1099,6 +1099,16 @@ describe("Run account switching", () => {
       expect(only.sharesConversations).toMatchObject([{ account: "home", possible: true }]);
       expect(possible).toContain(EXPLAINED);
       expect(possible).toContain("It changes the account this stopped Agent last ran on, if that is home.");
+      // A backend since #2733 names the account it ran on, and the switch says which.
+      const ranOn = { kind: "credential_reference", reference_id: "home", credential_generation: "generation-1" };
+      const named = await collectRunAccountSwitch({ run: f.entry, account: "work", backend: f.backend,
+        requestBackend: f.requestBackend, observation: { ...closed, source: { ...closed.source, executionProfile: ranOn } } });
+      expect(named.sharesConversations).toEqual([expect.objectContaining({ account: "home" }),
+        expect.objectContaining({ account: "work" })]);
+      expect(named.sharesConversations.some((one) => one.possible)).toBe(false);
+      const namedText = formatRunAccountSwitch(named, { agentId: f.entry.agentId, name: "worker", selector: "worker" });
+      expect(namedText).toContain("It changes: home, work.");
+      expect(namedText).not.toContain("if that is");
     });
 
     it("says that the sharing failed, not the new account's provider, when it parks the switch", async () => {
