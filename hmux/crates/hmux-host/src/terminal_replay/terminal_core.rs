@@ -66,6 +66,7 @@ pub(super) trait TerminalCore: Send {
     fn size(&self) -> (u16, u16);
     fn alternate_screen(&self) -> bool;
     fn cursor_visible(&self) -> bool;
+    /// The text of the visible screen; a soft-wrapped line reads as one line.
     fn screen_contents(&self) -> String;
     /// The cursor's row and column on the screen.
     fn cursor_position(&self) -> (u16, u16);

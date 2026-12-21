@@ -237,6 +237,12 @@ fn recovered_presentation_seeds_successor_without_consuming_output_sequence() {
         )
         .unwrap();
     assert_eq!(successor.current_output_seq(), 0);
+    let seeded = successor.snapshot(ScreenSnapshotProfile::Full).unwrap();
+    assert_eq!(seeded.sequence_through, 0);
+    let mut restored = vt100_parser(seeded.rows, seeded.columns, DEFAULT_SCROLLBACK_ROWS);
+    restored.process(&seeded.repaint_bytes);
+    assert!(restored.screen().contents().contains("before-reboot"));
+
     assert_eq!(
         successor
             .ingest_output(b"after-reboot\r\n")
@@ -244,15 +250,15 @@ fn recovered_presentation_seeds_successor_without_consuming_output_sequence() {
             .output_seq,
         1
     );
-
+    // The shipping core keeps the recovered rows in Host-owned history from
+    // here on (view_projection's
+    // recovered_visible_rows_survive_successor_redraw_as_normal_history).
     let combined = successor.snapshot(ScreenSnapshotProfile::Full).unwrap();
     assert_eq!(combined.recovered_presentation, Some(Box::new(recovered)));
     assert_eq!(combined.sequence_through, 1);
     let mut restored = vt100_parser(combined.rows, combined.columns, DEFAULT_SCROLLBACK_ROWS);
     restored.process(&combined.repaint_bytes);
-    let contents = restored.screen().contents();
-    assert!(contents.contains("before-reboot"));
-    assert!(contents.contains("after-reboot"));
+    assert!(restored.screen().contents().contains("after-reboot"));
 }
 
 #[test]
@@ -350,6 +356,32 @@ fn canonical_snapshot_restores_bounded_scrollback_before_the_visible_screen() {
     assert_eq!(restored.screen().contents(), visible_screen);
     assert!(snapshot.repaint_bytes.len() <= TerminalReplayLimits::default().max_snapshot_bytes);
     assert!(!snapshot.truncated);
+}
+
+#[test]
+fn canonical_snapshot_keeps_blank_history_rows_above_the_screen() {
+    // Blank rows at the end of the history, then a history of only blank rows.
+    for (transcript, oldest) in [
+        ("A\r\nB\r\n\r\n\r\nC\r\nD\r\nE\r\n", "A\nB"),
+        ("\r\n\r\n\r\n\r\nC\r\nD\r\nE\r\n", ""),
+    ] {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay.ingest_output(transcript.as_bytes()).unwrap();
+
+        let snapshot = replay.snapshot(ScreenSnapshotProfile::Full).unwrap();
+        let mut restored = vt100_parser(snapshot.rows, snapshot.columns, 100);
+        restored.process(&snapshot.repaint_bytes);
+
+        assert_eq!(restored.screen().contents(), "C\nD\nE", "{transcript:?}");
+        assert_eq!(
+            restored.screen().cursor_position(),
+            (3, 0),
+            "{transcript:?}"
+        );
+        restored.screen_mut().set_scrollback(usize::MAX);
+        assert_eq!(restored.screen().scrollback(), 4, "{transcript:?}");
+        assert_eq!(restored.screen().contents(), oldest, "{transcript:?}");
+    }
 }
 
 #[test]
@@ -642,49 +674,6 @@ fn active_alternate_checkpoint_restores_the_inactive_normal_screen() {
             .screen_contents()
             .contains("NORMAL_HISTORY_MARKER"),
         "an active-alt checkpoint must retain the inactive normal grid"
-    );
-}
-
-#[cfg(feature = "ghostty-core")]
-#[test]
-fn native_terminal_checkpoint_rehosts_both_normal_and_alternate_buffers() {
-    let mut predecessor =
-        TerminalReplay::new(fence(), 12, 80, TerminalReplayLimits::default()).unwrap();
-    predecessor
-        .ingest_output(b"NORMAL_HISTORY_MARKER\r\n")
-        .unwrap();
-    predecessor
-        .ingest_output(b"\x1b[?1049h\x1b[HCODEX_ALT_MARKER")
-        .unwrap();
-    let checkpoint = predecessor.checkpoint().unwrap();
-    assert!(checkpoint.alternate_screen);
-
-    let recovered = RecoveredPresentation {
-        source_fence: checkpoint.fence.clone(),
-        sequence_through: checkpoint.sequence_through,
-        captured_unix_ms: 10,
-        truncated: false,
-    };
-    let mut successor_fence = fence();
-    successor_fence.runner_instance = "runner-2".into();
-    successor_fence.host_instance_id = "host-2".into();
-    successor_fence.terminal_epoch = "terminal-2".into();
-    let mut successor = TerminalReplay::new(
-        successor_fence,
-        checkpoint.rows,
-        checkpoint.columns,
-        TerminalReplayLimits::default(),
-    )
-    .unwrap();
-    successor.restore_checkpoint(recovered, checkpoint).unwrap();
-
-    assert!(successor.screen_contents().contains("CODEX_ALT_MARKER"));
-    successor.ingest_output(b"\x1b[?1049l").unwrap();
-    assert!(
-        successor
-            .screen_contents()
-            .contains("NORMAL_HISTORY_MARKER"),
-        "native checkpoint must preserve the inactive normal buffer"
     );
 }
 

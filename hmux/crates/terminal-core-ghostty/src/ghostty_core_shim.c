@@ -1885,24 +1885,92 @@ int hmux_ghostty_core_content_rows(HmuxGhosttyCore *core, uint16_t *rows) {
   return GHOSTTY_SUCCESS;
 }
 
+/* Rows at the end of the normal screen's history that styled formatting
+   leaves out: the formatter drops trailing rows whose cells hold no text, no
+   style and no background colour. */
+int hmux_ghostty_core_blank_history_tail(HmuxGhosttyCore *core, size_t *rows) {
+  if (core == NULL || rows == NULL) return HMUX_GHOSTTY_SHIM_ERROR;
+  *rows = 0;
+  HmuxGhosttyObservation observation;
+  int result = hmux_observe(core, &observation);
+  if (result != GHOSTTY_SUCCESS) return result;
+  if (observation.alternate_screen) return GHOSTTY_SUCCESS;
+  if (observation.scrollback_rows > UINT32_MAX) return HMUX_GHOSTTY_SHIM_ERROR;
+
+  while (*rows < observation.scrollback_rows) {
+    GhosttyPoint point = {
+        .tag = GHOSTTY_POINT_TAG_HISTORY,
+        .value = {.coordinate = {
+                      .x = 0,
+                      .y = (uint32_t)(observation.scrollback_rows - 1 - *rows)}},
+    };
+    GhosttyGridRef reference = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+    result = ghostty_terminal_grid_ref(core->terminal, point, &reference);
+    if (result != GHOSTTY_SUCCESS) return result;
+    for (uint16_t column = 0; column < observation.columns; ++column) {
+      reference.x = column;
+      GhosttyCell cell = 0;
+      result = ghostty_grid_ref_cell(&reference, &cell);
+      if (result != GHOSTTY_SUCCESS) return result;
+      bool text = false, styled = false;
+      GhosttyCellContentTag tag = GHOSTTY_CELL_CONTENT_CODEPOINT;
+      GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
+      const GhosttyCellData keys[] = {
+          GHOSTTY_CELL_DATA_HAS_TEXT, GHOSTTY_CELL_DATA_HAS_STYLING,
+          GHOSTTY_CELL_DATA_CONTENT_TAG, GHOSTTY_CELL_DATA_WIDE,
+      };
+      void *values[] = {&text, &styled, &tag, &wide};
+      size_t written = 0;
+      result = ghostty_cell_get_multi(cell, sizeof(keys) / sizeof(keys[0]),
+                                      keys, values, &written);
+      if (result != GHOSTTY_SUCCESS || written != sizeof(keys) / sizeof(keys[0])) {
+        return result == GHOSTTY_SUCCESS ? HMUX_GHOSTTY_SHIM_ERROR : result;
+      }
+      if (wide == GHOSTTY_CELL_WIDE_SPACER_HEAD ||
+          wide == GHOSTTY_CELL_WIDE_SPACER_TAIL)
+        continue;
+      if (text || styled ||
+          (tag != GHOSTTY_CELL_CONTENT_CODEPOINT &&
+           tag != GHOSTTY_CELL_CONTENT_CODEPOINT_GRAPHEME))
+        return GHOSTTY_SUCCESS;
+    }
+    *rows += 1;
+  }
+  return GHOSTTY_SUCCESS;
+}
+
 extern int hmux_ghostty_formatter_format_active(GhosttyFormatter formatter,
                                                 uint8_t *buffer,
                                                 size_t capacity,
                                                 size_t *written);
 
+/* The rows a format covers. */
+enum {
+  HMUX_FORMAT_ALL = 0,
+  HMUX_FORMAT_ACTIVE = 1,
+  HMUX_FORMAT_HISTORY = 2,
+};
+
 int hmux_ghostty_core_format(HmuxGhosttyCore *core,
                              uint8_t styled,
-                             uint8_t active_only,
+                             uint8_t region,
                              uint8_t *buffer,
                              size_t capacity,
                              size_t *written) {
-  if (core == NULL || written == NULL) return HMUX_GHOSTTY_SHIM_ERROR;
+  if (core == NULL || written == NULL || region > HMUX_FORMAT_HISTORY)
+    return HMUX_GHOSTTY_SHIM_ERROR;
   GhosttyFormatterTerminalOptions options =
       GHOSTTY_INIT_SIZED(GhosttyFormatterTerminalOptions);
   options.emit = styled ? GHOSTTY_FORMATTER_FORMAT_VT
                         : GHOSTTY_FORMATTER_FORMAT_PLAIN;
-  options.trim = true;
-  if (styled) {
+  /* The text is what the terminal holds. A soft-wrapped line stays one line,
+     so a terminal of the same width wraps it softly again, and spaces that a
+     program wrote stay. */
+  options.unwrap = true;
+  options.trim = false;
+  /* History is formatted without the terminal's state; the active screen
+     that follows it carries that state. */
+  if (styled && region != HMUX_FORMAT_HISTORY) {
     options.extra.size = sizeof(options.extra);
     options.extra.modes = true;
     options.extra.scrolling_region = true;
@@ -1918,22 +1986,32 @@ int hmux_ghostty_core_format(HmuxGhosttyCore *core,
     options.extra.screen.charsets = true;
   }
   GhosttySelection selection = GHOSTTY_INIT_SIZED(GhosttySelection);
-  if (active_only) {
+  if (region != HMUX_FORMAT_ALL) {
     HmuxGhosttyObservation observation = {0};
     GhosttyResult result = hmux_observe(core, &observation);
     if (result != GHOSTTY_SUCCESS) return result;
     if (observation.columns == 0 || observation.rows == 0)
       return HMUX_GHOSTTY_SHIM_ERROR;
+    GhosttyPointTag tag = GHOSTTY_POINT_TAG_ACTIVE;
+    uint32_t last_row = observation.rows - 1;
+    if (region == HMUX_FORMAT_HISTORY) {
+      if (observation.alternate_screen || observation.scrollback_rows == 0) {
+        *written = 0;
+        return GHOSTTY_SUCCESS;
+      }
+      if (observation.scrollback_rows > UINT32_MAX) return HMUX_GHOSTTY_SHIM_ERROR;
+      tag = GHOSTTY_POINT_TAG_HISTORY;
+      last_row = (uint32_t)(observation.scrollback_rows - 1);
+    }
     selection.start = GHOSTTY_INIT_SIZED(GhosttyGridRef);
     selection.end = GHOSTTY_INIT_SIZED(GhosttyGridRef);
     GhosttyPoint start = {
-        .tag = GHOSTTY_POINT_TAG_ACTIVE,
+        .tag = tag,
         .value = {.coordinate = {.x = 0, .y = 0}},
     };
     GhosttyPoint end = {
-        .tag = GHOSTTY_POINT_TAG_ACTIVE,
-        .value = {.coordinate = {.x = observation.columns - 1,
-                                 .y = observation.rows - 1}},
+        .tag = tag,
+        .value = {.coordinate = {.x = observation.columns - 1, .y = last_row}},
     };
     result = ghostty_terminal_grid_ref(core->terminal, start, &selection.start);
     if (result != GHOSTTY_SUCCESS) return result;
@@ -1946,7 +2024,8 @@ int hmux_ghostty_core_format(HmuxGhosttyCore *core,
   GhosttyResult result = ghostty_formatter_terminal_new(
       NULL, &formatter, core->terminal, options);
   if (result != GHOSTTY_SUCCESS) return result;
-  result = active_only
+  /* Only styled output carries tab-stop setup that must precede the screen. */
+  result = styled && region == HMUX_FORMAT_ACTIVE
       ? hmux_ghostty_formatter_format_active(formatter, buffer, capacity, written)
       : ghostty_formatter_format_buf(formatter, buffer, capacity, written);
   ghostty_formatter_free(formatter);

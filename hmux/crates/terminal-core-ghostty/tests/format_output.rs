@@ -13,7 +13,9 @@ fn formatting_preserves_history_styles_modes_and_fresh_mutations() {
         b"\x1b[?1049l\r\nlatest mutation",
         b"\x1b[2J\x1b[Hfresh",
     ];
-    // Captured from the original formatter for the pinned Ghostty revision.
+    // Captured from the formatter for the pinned Ghostty revision: the plain
+    // text of the screen (`link\n3\n4\n5\n6\n7` in the second phase), and
+    // the styled transcript with the terminal's state.
     let expected = [
         [
             (
@@ -27,8 +29,8 @@ fn formatting_preserves_history_styles_modes_and_fresh_mutations() {
         ],
         [
             (
-                48,
-                "3131c86e1e06bcb7bb9b4c36317d14d5a2fa223ebef113f36de49f89acd4ac6e",
+                14,
+                "981e283076e2f7723ff4792623538156d224b4f2871820c98c020f734dd72396",
             ),
             (
                 113,
@@ -47,8 +49,8 @@ fn formatting_preserves_history_styles_modes_and_fresh_mutations() {
         ],
         [
             (
-                64,
-                "69c9a2370340836998bca9822075a0b354514e41cfe929f4c213610356cfa211",
+                25,
+                "855f0a9d0793601ed86d6f9e73b4631c670139ed50039594b4399ee4c48f1b14",
             ),
             (
                 150,
@@ -57,8 +59,8 @@ fn formatting_preserves_history_styles_modes_and_fresh_mutations() {
         ],
         [
             (
-                44,
-                "291d4833d5ab4f7714b6b9f3d5dc1132ef83db19f32998a498685b1fdd8e8d1b",
+                5,
+                "d098ab5e44b9aabb755f76d806598f43573c662b35e4a2eab1e312ec9ad195e2",
             ),
             (
                 124,
@@ -66,19 +68,18 @@ fn formatting_preserves_history_styles_modes_and_fresh_mutations() {
             ),
         ],
     ];
-    for (phase, input) in phases.into_iter().enumerate() {
+    let mut actual = Vec::new();
+    for input in phases {
         core.write(input).unwrap();
-        for (index, format) in [Format::Plain, Format::StyledVt].into_iter().enumerate() {
+        actual.push([Format::PlainActive, Format::StyledVt].map(|format| {
             let first = core.format(format).unwrap();
-            assert_eq!(first, core.format(format).unwrap());
-            assert_eq!(
-                (first.len(), format!("{:x}", Sha256::digest(&first))),
-                (
-                    expected[phase][index].0,
-                    expected[phase][index].1.to_owned()
-                ),
-                "phase {phase}, {format:?}",
-            );
-        }
+            assert_eq!(first, core.format(format).unwrap(), "{format:?}");
+            (first.len(), format!("{:x}", Sha256::digest(&first)))
+        }));
     }
+    // The whole table, so one run shows every phase that changed.
+    let expected = expected
+        .map(|phase| phase.map(|(length, digest)| (length, digest.to_owned())))
+        .to_vec();
+    assert_eq!(actual, expected);
 }
