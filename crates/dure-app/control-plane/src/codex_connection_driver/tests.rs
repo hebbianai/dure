@@ -304,6 +304,7 @@ async fn a_backend_that_lets_go_loses_no_word_between_it_and_the_next() {
 #[tokio::test]
 async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_runs_on() {
     use crate::json_rpc_socket_client::JsonRpcSocketClient;
+    use crate::managed_provider_connection::RequestPatience;
 
     let directory = tempfile::tempdir().unwrap();
     let upstream_path = directory.path().join("upstream.sock");
@@ -367,18 +368,30 @@ async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_run
     })
     .await
     .unwrap();
-    let (client, mut incoming) = JsonRpcSocketClient::connect(&endpoint, Default::default())
-        .await
-        .unwrap();
+    // The reply comes after two other messages of over 64 MiB, each built,
+    // sent and read by a test build: 5 s alone on Linux, past a request's
+    // usual 30 s on a hosted Mac running the crate's other tests (#2862).
+    let (client, mut incoming) = JsonRpcSocketClient::connect(
+        &endpoint,
+        RequestPatience::until(Instant::now() + Duration::from_secs(120)),
+    )
+    .await
+    .unwrap();
     client.request("initialize", json!({})).await.unwrap();
     client.notify("initialized", json!({})).await.unwrap();
 
+    let asked = Instant::now();
     let error = client
         .request("fixture/large", json!({}))
         .await
         .unwrap_err();
 
-    assert_eq!(error.code, "request_failed_-32603", "{error:?}");
+    assert_eq!(
+        error.code,
+        "request_failed_-32603",
+        "{error:?} after {:?}",
+        asked.elapsed()
+    );
     assert_eq!(error.detail, TOO_LARGE);
     let answered = tokio::time::timeout(Duration::from_secs(10), refusal.recv())
         .await
