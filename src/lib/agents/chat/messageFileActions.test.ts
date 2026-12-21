@@ -6,13 +6,21 @@ const mocks = vi.hoisted(() => ({
 	saveFileAs: vi.fn(),
 	saveTempFiles: vi.fn(),
 	share: vi.fn(),
+	readFile: vi.fn(),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: mocks.save }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: mocks.reveal }));
 vi.mock("@/lib/ipc/system", () => ({ saveFileAs: mocks.saveFileAs, saveTempFiles: mocks.saveTempFiles }));
 vi.mock("@/lib/platform/share", () => ({ shareFileAtPointer: mocks.share }));
+vi.mock("@/lib/ipc/files", () => ({ readFile: mocks.readFile }));
 
-import { copyPicture, savePicture, sharePicture } from "@/lib/agents/chat/pictureActions";
+import {
+	copyPicture,
+	readLocalFileBytes,
+	savePicture,
+	shareMessageFile,
+	sharePicture,
+} from "@/lib/agents/chat/messageFileActions";
 
 const png = { mime: "image/png", dataB64: "iVBORw0K" };
 
@@ -48,6 +56,25 @@ describe("picture actions", () => {
 		await sharePicture({ fileName: "board.png" }, png);
 		expect(mocks.saveTempFiles).toHaveBeenCalledWith([{ fileName: "board.png", dataB64: "iVBORw0K" }]);
 		expect(mocks.share).toHaveBeenLastCalledWith("/tmp/dure-1/board.png");
+	});
+
+	it("shares a file with no path here from a copy of the bytes it reads only then", async () => {
+		const read = vi.fn(async () => "UEsDBA==");
+		await shareMessageFile({ path: "/Users/me/report.zip", fileName: "report.zip" }, read);
+		expect(read).not.toHaveBeenCalled();
+		mocks.saveTempFiles.mockResolvedValue(["/tmp/dure-2/report.zip"]);
+		await shareMessageFile({ fileName: "report.zip" }, read);
+		expect(mocks.saveTempFiles).toHaveBeenCalledWith([{ fileName: "report.zip", dataB64: "UEsDBA==" }]);
+		expect(mocks.share).toHaveBeenLastCalledWith("/tmp/dure-2/report.zip");
+	});
+
+	it("reads a file here whole, as base64 whatever its kind, and refuses one cut short", async () => {
+		mocks.readFile.mockResolvedValueOnce({ kind: "text", content: "héllo", truncated: false });
+		await expect(readLocalFileBytes("/a/notes.txt")).resolves.toBe(btoa("h\u00c3\u00a9llo"));
+		mocks.readFile.mockResolvedValueOnce({ kind: "binary", content: "UEsDBA==", truncated: false });
+		await expect(readLocalFileBytes("/a/report.zip")).resolves.toBe("UEsDBA==");
+		mocks.readFile.mockResolvedValueOnce({ kind: "binary", content: "UEsD", truncated: true });
+		await expect(readLocalFileBytes("/a/huge.zip")).rejects.toThrow();
 	});
 
 	it("starts the clipboard write at once with the picture as PNG to follow", async () => {

@@ -1325,6 +1325,83 @@ describe("StructuredAgentPanel mount", () => {
 		}));
 	});
 
+	it.each([
+		[
+			"a login registered again",
+			"managed_provider_credential_stale",
+			"lifecycle-2",
+			true,
+		],
+		[
+			"a login that can't be used",
+			"managed_provider_credential_unavailable",
+			"lifecycle-2",
+			false,
+		],
+		[
+			"a refusal of an earlier exit",
+			"managed_provider_credential_stale",
+			"lifecycle-1",
+			false,
+		],
+	])(
+		"takes the current account again at a ready Chat for a Resume refused for %s: %s (#2662)",
+		(_case, loginFailure, exitItemId, again) => {
+			mocks.chatHook.mockReturnValue({
+				phase: "ready",
+				reconnecting: false,
+				sending: false,
+				interrupting: false,
+				answeringRequestId: undefined,
+				activeTurn: undefined,
+				page: {
+					rows: [
+						{
+							cursor: { epoch: "timeline-1", sequence: 2 },
+							item: {
+								itemId: "lifecycle-2",
+								turnId: null,
+								clientMessageId: null,
+								providerMessageId: null,
+								createdAtMs: 2,
+								body: {
+									type: "lifecycle",
+									state: "session_exited",
+									detail: null,
+								},
+							},
+						},
+					],
+				},
+				providerResume: {
+					exitItemId,
+					state: "failed",
+					refusal: {
+						code: "agent_conversation_conflict",
+						message: "refused",
+						loginFailure,
+					},
+				},
+			});
+
+			render(
+				<StructuredAgentPanel
+					agent={agent}
+					profile={profile}
+					panelProps={panelProps}
+					launchSelection={launchSelection}
+					onRuntimeInvalidated={vi.fn()}
+					switchCredential={vi.fn()}
+					switchToNativeTerminal={vi.fn()}
+				/>,
+			);
+
+			expect(mocks.accountProps).toMatchObject({
+				allowCurrentAccountReselect: again,
+			});
+		},
+	);
+
 	it("keeps the terminal escape available while a stale active turn reconnects", () => {
 		useStore.setState((state) => ({
 			uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },

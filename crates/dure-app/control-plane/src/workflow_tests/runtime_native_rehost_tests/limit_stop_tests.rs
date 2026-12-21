@@ -14,6 +14,8 @@ use sha2::{Digest, Sha256};
 /// when only the conversation fences the stop.
 struct SwitchedSource {
     retained: bool,
+    committed: bool,
+    outcome: String,
     stop_calls: usize,
     fenced_on_quiescence: bool,
     stopped_unfenced: bool,
@@ -21,8 +23,9 @@ struct SwitchedSource {
 
 async fn switch_source(case: &str, agent_runtime_state: Value) -> SwitchedSource {
     let agent_id = AgentIdV1::new(format!("limit-stop-{case}")).unwrap();
+    // A switch whose stop went through starts its target on the new account.
     let (root, mut state, _, _, _) = fixture_with_source_launch_authority(
-        Vec::new(),
+        vec![LaunchOutcome::Succeed],
         vec![DeliveryOutcome::Succeed],
         vec![ActivityOutcome::Observed("9")],
         HmuxPermissionMode::BypassApprovals,
@@ -75,6 +78,32 @@ async fn switch_source(case: &str, agent_runtime_state: Value) -> SwitchedSource
     .unwrap();
 
     let operation_id = OperationIdV1::new(format!("limit-stop-{case}")).unwrap();
+    // The target a switch starts reads as ready beside its source, as a
+    // launched session does, in the Agent's own workspace.
+    let target = WorkflowSessionGenerationV1 {
+        session_id: dure_app::agent_runtime_native_launch_identity_v1(&operation_id).session_id,
+        workspace_id: "workspace-1".into(),
+        provider_id: source.provider_id.clone(),
+        runner_principal: "worker-runner".into(),
+        runner_instance: "worker-instance".into(),
+        channel_epoch: "2".into(),
+        host_instance_id: "worker-host".into(),
+        terminal_epoch: "worker-terminal".into(),
+    };
+    fs::write(
+        state
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{}.json", target.session_id)),
+        serde_json::to_vec(&ready_hmux_session_json(
+            &target,
+            "conversation-1",
+            None,
+            Some(1),
+        ))
+        .unwrap(),
+    )
+    .unwrap();
     let admitted = state
         .store
         .admit_agent_runtime_transition(&AgentRuntimeTransitionIntentV1 {
@@ -203,6 +232,11 @@ async fn switch_source(case: &str, agent_runtime_state: Value) -> SwitchedSource
     let calls = fs::read_to_string(&calls).unwrap_or_default();
     SwitchedSource {
         retained,
+        committed: matches!(
+            outcome,
+            Ok(agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_))
+        ),
+        outcome: format!("{outcome:?}"),
         stop_calls: calls
             .lines()
             .filter(|call| *call == MANAGED_STOP_BROKER_SUBCOMMAND)
@@ -215,8 +249,9 @@ async fn switch_source(case: &str, agent_runtime_state: Value) -> SwitchedSource
 /// At its account's limit a session runs nothing, so its switch stops it
 /// with the exact stop fenced only to the conversation the new account
 /// resumes, as a discarding change does: input reaching it meanwhile can't
-/// keep it. Anywhere else the stop still takes only an idle session, and
-/// one that changed keeps the session as it was.
+/// keep it. Anywhere else the stop still takes only an idle session: one
+/// that changed is kept as it was, and one whose error waits for the person
+/// isn't stopped at all.
 #[tokio::test]
 async fn a_switch_at_the_limit_stops_its_session_without_waiting_for_idle() {
     for failure in ["rate_limit", "usage_limit"] {
@@ -226,23 +261,32 @@ async fn a_switch_at_the_limit_stops_its_session_without_waiting_for_idle() {
         )
         .await;
         assert!(!switched.retained, "{failure}");
+        assert!(switched.committed, "{failure}: {}", switched.outcome);
         assert!(!switched.fenced_on_quiescence, "{failure}");
         assert!(switched.stopped_unfenced, "{failure}");
-        assert_eq!(switched.stop_calls, 1, "{failure}");
+        assert_eq!(switched.stop_calls, 1, "{failure}: {}", switched.outcome);
     }
 
-    // A turn that settled on another provider error is no limit.
-    for (case, runtime) in [
-        ("idle", json!({})),
-        (
-            "provider-error",
-            json!({"attention": "error", "attention_id": "attention-1",
-                "turn_failure": "provider_error"}),
-        ),
-    ] {
-        let switched = switch_source(case, runtime).await;
-        assert!(switched.retained, "{case}");
-        assert!(switched.fenced_on_quiescence, "{case}");
-        assert!(!switched.stopped_unfenced, "{case}");
-    }
+    // Anywhere else the stop takes only an idle session: one that changed
+    // after its idle reading is kept as it was.
+    let idle = switch_source("idle", json!({})).await;
+    assert!(idle.retained, "idle: {}", idle.outcome);
+    assert!(idle.fenced_on_quiescence, "idle: {}", idle.outcome);
+    assert!(!idle.stopped_unfenced, "idle: {}", idle.outcome);
+    assert_eq!(idle.stop_calls, 1, "idle: {}", idle.outcome);
+
+    // A turn that settled on another provider error is no limit: its error
+    // waits for the person, so the session isn't idle and nothing stops it.
+    let provider_error = switch_source(
+        "provider-error",
+        json!({"attention": "error", "attention_id": "attention-1",
+            "turn_failure": "provider_error"}),
+    )
+    .await;
+    assert!(provider_error.retained, "{}", provider_error.outcome);
+    assert_eq!(provider_error.stop_calls, 0, "{}", provider_error.outcome);
+    assert_eq!(
+        provider_error.outcome,
+        r#"Ok(SourceRetained(Some("agent_attention_required")))"#
+    );
 }

@@ -2484,11 +2484,10 @@ describe("the new Work screen, for an agent that never wrote to the person", () 
 		expect(mocks.terminal).not.toHaveBeenCalled();
 		expect(screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent agy" }))).toBeTruthy();
 		// Its work is a click away, beside the conversation.
-		const toggle = screen.getByRole("button", { name: t("work.conversation.showWork") });
-		fireEvent.click(toggle);
+		fireEvent.click(screen.getByRole("button", { name: t("work.conversation.showWork") }));
 		expect(screen.getByTestId("terminal").textContent).toBe("s-agy");
 		expect(mocks.open).not.toHaveBeenCalled();
-		fireEvent.click(toggle);
+		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
 		expect(screen.queryByTestId("terminal")).toBeNull();
 	});
 });
