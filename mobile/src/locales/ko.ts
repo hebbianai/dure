@@ -515,8 +515,4 @@ export const ko: Record<string, string> = {
   "talk.receipt.sent": "전송됨",
   "talk.receipt.read": "읽음",
   "talk.receipt.answered": "답변됨",
-  "talk.delivery.step": "현재 단계가 끝나면 {agent}이(가) 이 메시지를 읽습니다.",
-  "talk.delivery.approval": "승인 요청에 답하면 {agent}이(가) 이 메시지를 읽습니다.",
-  "talk.delivery.question": "질문에 답하면 {agent}이(가) 이 메시지를 읽습니다.",
-  "talk.delivery.other": "{agent}이(가) 아직 이 메시지를 받지 못했습니다.",
 };
