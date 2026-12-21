@@ -331,6 +331,7 @@ export const team: Record<string, string> = {
 	"team.notice.uploadLost": "파일이 온전히 도착하지 않았습니다. 다시 보내세요.",
 	"team.attachment.opening": "여는 중…",
 	"team.attachment.notOpened": "열지 못했습니다",
+	"team.attachment.showMore": "더 보기",
 	"team.notice.fileGone": "이 메시지의 파일이 이제 없습니다.",
 	"team.notice.noRoom": "저장할 공간이 부족합니다.",
 	"team.notice.tooManyFiles": "메시지 하나에 파일을 10개까지 보낼 수 있습니다.",

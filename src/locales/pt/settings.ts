@@ -702,8 +702,6 @@ export const settings: Record<string, string> = {
 	"settings.providers.wiring.notWired": "Não conectado",
 	"settings.accounts.recovery.errorCode": "Código de erro: {code}",
 	"settings.shortcuts.cmd.focusPaneRight": "Focar painel à direita",
-	"settings.shortcuts.cmd.focusPanePrevious": "Focar painel anterior",
-	"settings.shortcuts.cmd.focusPaneNext": "Focar próximo painel",
 	"settings.shortcuts.cmd.goToNextUp": "Ir para o próximo agente que espera por você",
 	"settings.providers.notifySource.title": "Origem das notificações de conclusão",
 	"settings.appearance.title": "Aparência",

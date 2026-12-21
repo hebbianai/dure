@@ -331,6 +331,7 @@ export const team: Record<string, string> = {
 	"team.notice.uploadLost": "O arquivo não chegou inteiro. Envie de novo.",
 	"team.attachment.opening": "Abrindo…",
 	"team.attachment.notOpened": "Não foi possível abrir",
+	"team.attachment.showMore": "Mostrar mais",
 	"team.notice.fileGone": "Um arquivo desta mensagem não está mais lá.",
 	"team.notice.noRoom": "Não há espaço suficiente lá.",
 	"team.notice.tooManyFiles": "Uma mensagem pode levar até 10 arquivos.",

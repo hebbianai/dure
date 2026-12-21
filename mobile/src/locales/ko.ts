@@ -351,6 +351,7 @@ export const ko: Record<string, string> = {
   "talk.file.gone": "파일이 더 이상 없습니다.",
   "talk.file.noApp": "이 휴대폰에 이 파일을 여는 앱이 없습니다.",
   "talk.file.notOpened": "파일을 열지 못했습니다. 다시 열려면 누르세요.",
+  "talk.file.showMore": "더 보기",
   "talk.gone": "{agent} 에이전트가 삭제되어 메시지를 받지 않습니다.",
   "talk.stale": "{computer}에 연결할 수 없습니다. {time}까지의 메시지입니다.",
   "talk.unreachable": "{computer}에 연결할 수 없습니다.",
