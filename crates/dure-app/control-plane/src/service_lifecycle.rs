@@ -721,6 +721,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             managed_structured_runtime::ManagedProviderKind::Codex,
             managed_structured_runtime::ManagedProviderKind::OpenCode,
             managed_structured_runtime::ManagedProviderKind::Pi,
+            managed_structured_runtime::ManagedProviderKind::Antigravity,
         ] {
             let runtime = structured_provider_composition::prepare_managed_structured_runtime(
                 structured_provider_composition::ManagedStructuredRuntimePreparation {

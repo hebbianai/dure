@@ -85,7 +85,7 @@ dure ls
 
 Use your installed coding-agent CLIs and existing provider accounts. Model access, subscriptions and usage charges stay with your providers.
 
-Claude Code, Codex, OpenCode and Pi have structured-chat integrations where the installed runtime supports them. Terminal, history, resume and account features vary by provider. [Check provider capabilities →](https://docs.dureai.dev/en/providers)
+Claude Code, Codex, OpenCode, Pi and Antigravity have structured-chat integrations where the installed runtime supports them. Terminal, history, resume and account features vary by provider. [Check provider capabilities →](https://docs.dureai.dev/en/providers)
 
 ## Install and platform status
 

@@ -85,7 +85,7 @@ dure ls
 
 使用已安装的编程智能体 CLI 和现有提供商账号。模型访问、订阅和使用费用仍由各提供商管理。
 
-在所安装的运行时支持时，Claude Code、Codex、OpenCode 和 Pi 提供结构化聊天集成。终端、历史记录、恢复会话和账号功能因提供商而异。 [查看提供商功能 →](https://docs.dureai.dev/cn/providers)
+在所安装的运行时支持时，Claude Code、Codex、OpenCode、Pi 和 Antigravity 提供结构化聊天集成。终端、历史记录、恢复会话和账号功能因提供商而异。 [查看提供商功能 →](https://docs.dureai.dev/cn/providers)
 
 ## 安装与平台状态
 
