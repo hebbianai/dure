@@ -29,9 +29,12 @@ use serde::Deserialize;
 use tokio::sync::{Notify, watch};
 use tokio::time::{Duration, Instant, MissedTickBehavior};
 
+use crate::agent_runtime_projection::{self, AgentRuntimeObservedV1};
 use crate::agent_runtime_session_lookup::session_owners;
+use crate::agent_runtime_transition_apply::record_native_provider_conversation_id;
 use crate::hmux_session_inspection::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeState,
+    ProviderConversationIdentity,
 };
 use crate::{ServiceState, query_hmux_sessions};
 
@@ -146,6 +149,33 @@ pub(crate) trait HostReader: Send {
     fn reads_working(&self) -> bool {
         false
     }
+}
+
+/// Follows the provider conversation of every open native terminal Agent while
+/// its exact Host generation runs (#2366). The pass itself records a changed
+/// conversation from each healthy probe; this reader widens the pass so Agents
+/// without recovery or a paired phone are probed too, and stays out of
+/// quick-pace and nudged reads.
+#[derive(Default)]
+pub(crate) struct ProviderConversations;
+
+impl HostReader for ProviderConversations {
+    fn widens(&mut self, _: &ServiceState) -> bool {
+        true
+    }
+
+    fn wants(
+        &mut self,
+        _: &ServiceState,
+        agent: &NativeTerminalAgentV1,
+        authority: Option<&AgentCheckpointBindingAuthorityV1>,
+    ) -> bool {
+        !agent.unfinished_attempt && authority.is_some()
+    }
+
+    fn read(&mut self, _: &ServiceState, _: &HostReading) {}
+
+    fn finish(&mut self, _: bool) {}
 }
 
 /// Asks the pass to read Agents between two passes, by the Hmux session
@@ -579,13 +609,18 @@ impl HostPass {
         for batch in targets.chunks(BATCH as usize) {
             let probed = probe(state, batch).await?;
             settle_absences(state, &probed);
+            let converged = settle_conversations(state, &probed.conversations).await;
             let readings = probed
                 .readings
                 .into_iter()
                 .map(|(target, runtime, reported)| {
+                    let authority = converged
+                        .get(&target.agent_id)
+                        .cloned()
+                        .unwrap_or_else(|| target.authority.clone());
                     let reading = HostReading {
                         agent_id: target.agent_id.clone(),
-                        authority: target.authority.clone(),
+                        authority,
                         runtime,
                         reported,
                     };
@@ -621,7 +656,7 @@ impl HostPass {
                 if !pacing.is_empty() {
                     self.working.push(Target {
                         agent_id: target.agent_id.clone(),
-                        authority: target.authority.clone(),
+                        authority: reading.authority.clone(),
                         readers: pacing,
                     });
                 }
@@ -716,6 +751,9 @@ struct ProbeReceipt {
     /// Read on its own, so one Host's unreadable state hides only its own
     /// reading instead of the whole batch.
     agent_runtime_state: Option<serde_json::Value>,
+    /// Read on its own, so one Host's unreadable conversation identity hides
+    /// only its own conversation update instead of the whole batch.
+    provider_conversation_identity: Option<serde_json::Value>,
 }
 
 impl ProbeReceipt {
@@ -753,6 +791,15 @@ impl ProbeReceipt {
         let reported = self.agent_runtime_state.clone()?;
         Some((serde_json::from_value(reported.clone()).ok()?, reported))
     }
+
+    fn conversation(
+        &self,
+        authority: &AgentCheckpointBindingAuthorityV1,
+    ) -> Option<ProviderConversationIdentity> {
+        let reported = self.provider_conversation_identity.clone()?;
+        let identity: ProviderConversationIdentity = serde_json::from_value(reported).ok()?;
+        identity.matches_authority(authority).then_some(identity)
+    }
 }
 
 /// What one probe batch shows.
@@ -764,6 +811,9 @@ struct Probed<'a> {
     healthy: Vec<&'a Target>,
     /// The targets whose exact Host generation is gone for good.
     gone: Vec<&'a Target>,
+    /// The targets whose healthy exact Host reported a different valid
+    /// conversation for the same generation than their binding records.
+    conversations: Vec<(&'a Target, ProviderConversationIdentity)>,
 }
 
 /// Probes one batch of exact Hosts. A Host the batch cannot reach shows
@@ -798,6 +848,7 @@ async fn probe<'a>(state: &ServiceState, batch: &'a [Target]) -> Result<Probed<'
             "--probe-budget-ms".into(),
             PROBE_BUDGET.as_millis().to_string(),
             "--include-runtime-state".into(),
+            "--include-provider-conversation-identity".into(),
         ],
     )
     .await
@@ -815,6 +866,12 @@ async fn probe<'a>(state: &ServiceState, batch: &'a [Target]) -> Result<Probed<'
             .find(|probe| probe.observes(authority))
         {
             probed.healthy.push(target);
+            if let Some(identity) = probe.conversation(authority)
+                && authority.binding.provider_conversation_id.as_deref()
+                    != Some(identity.conversation_id.as_str())
+            {
+                probed.conversations.push((target, identity));
+            }
             if let Some((runtime, reported)) = probe.runtime() {
                 probed.readings.push((target, runtime, reported));
             }
@@ -836,6 +893,56 @@ fn settle_absences(state: &ServiceState, probed: &Probed<'_>) {
     for target in &probed.gone {
         state.host_absences.record(&target.authority);
     }
+}
+
+/// Records each changed conversation a healthy exact Host reported on the
+/// Agent's checkpoint binding, through the single conversation writer (#2366).
+/// Never blocks the pass on another operation, and skips Agents whose runtime
+/// is closed or transitioning so a frozen source authority stays untouched.
+async fn settle_conversations(
+    state: &ServiceState,
+    conversations: &[(&Target, ProviderConversationIdentity)],
+) -> HashMap<AgentIdV1, AgentCheckpointBindingAuthorityV1> {
+    if conversations.is_empty() || !state.is_mutation_authority() {
+        return HashMap::new();
+    }
+    let mut converged = HashMap::new();
+    for (target, identity) in conversations {
+        let Some(_guard) = state.agent_operations.try_acquire(&target.agent_id) else {
+            continue;
+        };
+        // A close or a transition froze the source it read, conversation
+        // included, and compares the binding with it later.
+        let provider_matches =
+            match agent_runtime_projection::read_locked(state, &target.agent_id).await {
+                Ok(AgentRuntimeObservedV1::Stable { selection, .. }) => {
+                    selection.provider_id.as_str() == identity.provider_id()
+                }
+                Ok(AgentRuntimeObservedV1::Unmanaged) => state
+                    .store
+                    .agent(&target.agent_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|agent| agent.provider_id.as_str() == identity.provider_id()),
+                _ => false,
+            };
+        if !provider_matches {
+            continue;
+        }
+        // The write compares with the authority read for this pass, so one
+        // that moved before the lock was taken is refused there.
+        if let Ok(authority) = record_native_provider_conversation_id(
+            state,
+            target.authority.clone(),
+            &identity.conversation_id,
+        )
+        .await
+        {
+            converged.insert(target.agent_id.clone(), authority);
+        }
+    }
+    converged
 }
 
 #[cfg(test)]

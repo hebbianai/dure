@@ -940,6 +940,23 @@ async fn converge_native_provider_conversation(
     Ok((authority, provider_conversation))
 }
 
+/// Records `conversation` on an exact native source's binding when it differs
+/// from what the binding already names, keeping the selection and binding
+/// generation.
+pub(crate) async fn record_native_provider_conversation_id(
+    state: &ServiceState,
+    authority: dure_app::AgentCheckpointBindingAuthorityV1,
+    conversation: &str,
+) -> Result<dure_app::AgentCheckpointBindingAuthorityV1, DomainStoreErrorV1> {
+    if authority.binding.provider_conversation_id.as_deref() == Some(conversation) {
+        return Ok(authority);
+    }
+    state
+        .store
+        .converge_agent_checkpoint_provider_conversation(&authority, conversation)
+        .await
+}
+
 /// Records on an exact native source's binding the conversation its Host
 /// names, keeping the selection and binding generation.
 pub(crate) async fn record_native_provider_conversation(
@@ -948,15 +965,10 @@ pub(crate) async fn record_native_provider_conversation(
     inspection: &HmuxSessionInspection,
 ) -> Result<dure_app::AgentCheckpointBindingAuthorityV1, DomainStoreErrorV1> {
     match native_source_conversation(&authority, inspection) {
-        Some(conversation)
-            if authority.binding.provider_conversation_id.as_ref() != Some(&conversation) =>
-        {
-            state
-                .store
-                .converge_agent_checkpoint_provider_conversation(&authority, &conversation)
-                .await
+        Some(conversation) => {
+            record_native_provider_conversation_id(state, authority, &conversation).await
         }
-        _ => Ok(authority),
+        None => Ok(authority),
     }
 }
 
