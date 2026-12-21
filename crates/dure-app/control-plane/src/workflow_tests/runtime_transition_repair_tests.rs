@@ -1,5 +1,88 @@
 use super::*;
 
+/// A backend up to v135 could start a failed target again in the same journal
+/// (`agent_runtime.repair`). One that ended before the target answered left the
+/// journal like this.
+#[tokio::test]
+async fn a_journal_an_older_backend_repaired_is_driven_to_its_commit() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let (agent_id, provider_id, operation_id) =
+        admit_structured_credential_transition(&state).await;
+    let stop_count = Arc::new(AtomicUsize::new(0));
+    let open_count = Arc::new(AtomicUsize::new(0));
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes.register(provider_id, Arc::new(RepairableReplacementRuntime {
+        store: Arc::clone(&state.store),
+        stop_count: Arc::clone(&stop_count),
+        open_count: Arc::clone(&open_count),
+        first_failure_kind: structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
+        second_failure_kind: None,
+        succeed_on_retry: true,
+    })).unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    let journal = || async {
+        state
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    assert!(matches!(
+        agent_runtime_transition_apply::drive_locked(&state, journal().await)
+            .await
+            .unwrap(),
+        agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
+    ));
+
+    let mut repaired = journal().await;
+    let repair = OperationIdV1::new("runtime-repair-1").unwrap();
+    repaired.state = AgentRuntimeTransitionStateV1::SourceStopped;
+    repaired.target_failure = None;
+    repaired.last_repair_operation_id = Some(repair.clone());
+    repaired.journal_revision += 1;
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE agent_runtime_transitions SET state = ?2, journal_revision = ?3, \
+         record_json = ?4 WHERE operation_id = ?1",
+    )
+    .bind(operation_id.as_str())
+    .bind(repaired.state.as_str())
+    .bind(repaired.journal_revision)
+    .bind(serde_json::to_string(&repaired).unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let stored = journal().await;
+    assert_eq!(stored, repaired);
+    assert!(matches!(
+        agent_runtime_transition_apply::drive_locked(&state, stored)
+            .await
+            .unwrap(),
+        agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
+    ));
+    let committed = journal().await;
+    assert_eq!(committed.last_repair_operation_id, Some(repair));
+    let selected = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        selected.execution_profile,
+        committed.intent.target_execution_profile
+    );
+    assert_eq!(stop_count.load(Ordering::SeqCst), 1);
+    assert_eq!(open_count.load(Ordering::SeqCst), 2);
+}
+
 #[tokio::test]
 async fn explicit_transition_replaces_an_unchanged_failed_target() {
     explicit_transition_replaces_failed_target(false).await;
@@ -613,279 +696,6 @@ async fn transient_target_failure_remains_recoverable_after_control_plane_restar
 }
 
 #[tokio::test]
-async fn exact_repair_replay_never_authorizes_a_second_target_effect_before_commit() {
-    let (_root, mut state, _, _) = fixture(Vec::new()).await;
-    let (agent_id, provider_id, operation_id) =
-        admit_structured_credential_transition(&state).await;
-    let stop_count = Arc::new(AtomicUsize::new(0));
-    let open_count = Arc::new(AtomicUsize::new(0));
-    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
-    runtimes
-        .register(
-            provider_id,
-            Arc::new(RepairableReplacementRuntime {
-                store: Arc::clone(&state.store),
-                stop_count: Arc::clone(&stop_count),
-                open_count: Arc::clone(&open_count),
-                first_failure_kind: structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
-                second_failure_kind: Some(
-                    structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
-                ),
-                succeed_on_retry: true,
-            }),
-        )
-        .unwrap();
-    state.structured_runtimes = Arc::new(runtimes);
-
-    let admitted = state
-        .store
-        .agent_runtime_transition(&operation_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, admitted)
-            .await
-            .unwrap(),
-        agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
-    ));
-    let parked = state
-        .store
-        .agent_runtime_transition(&operation_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(parked.state, AgentRuntimeTransitionStateV1::RepairRequired);
-    assert_eq!(
-        parked.target_failure.as_ref().unwrap().kind,
-        dure_app::AgentRuntimeTargetFailureKindV1::CredentialUnavailable
-    );
-
-    let body = agent_runtime_transition_apply::AgentRuntimeRepairApplyBodyV1 {
-        schema_version: 1,
-        agent_id: agent_id.clone(),
-        operation_id: operation_id.clone(),
-        expected_journal_revision: parked.journal_revision,
-        action: agent_runtime_transition_apply::AgentRuntimeRepairActionV1::Retry,
-    };
-    assert_eq!(
-        agent_runtime_transition_apply::repair(&state, "repair-attempt-1", body.clone())
-            .await
-            .unwrap_err()
-            .code,
-        "fixture_target_start_failed"
-    );
-    assert_eq!(stop_count.load(Ordering::SeqCst), 1);
-    assert_eq!(open_count.load(Ordering::SeqCst), 2);
-    let authorized = state
-        .store
-        .agent_runtime_transition(&operation_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        authorized.state,
-        AgentRuntimeTransitionStateV1::SourceStopped
-    );
-
-    assert_eq!(
-        agent_runtime_transition_apply::repair(&state, "repair-attempt-1", body.clone())
-            .await
-            .unwrap_err()
-            .code,
-        "agent_runtime_repair_in_progress"
-    );
-    assert_eq!(
-        open_count.load(Ordering::SeqCst),
-        2,
-        "transport replay cannot invoke the target adapter again"
-    );
-
-    assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, authorized)
-            .await
-            .unwrap(),
-        agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
-    ));
-    let committed = state
-        .store
-        .agent_runtime_transition(&operation_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let selected = state
-        .store
-        .agent_runtime_selection(&agent_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        selected.execution_profile,
-        committed.intent.target_execution_profile
-    );
-    assert_eq!(
-        state
-            .store
-            .agent_interaction_for_agent(&agent_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .execution_profile,
-        selected.execution_profile
-    );
-
-    agent_runtime_transition_apply::repair(&state, "repair-attempt-1", body)
-        .await
-        .unwrap();
-    assert_eq!(stop_count.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        open_count.load(Ordering::SeqCst),
-        3,
-        "transport replay must not consume a second repair authorization"
-    );
-}
-
-#[tokio::test]
-async fn supersede_replay_never_authorizes_a_second_successor_effect_before_commit() {
-    let (_root, mut state, _, _) = fixture(Vec::new()).await;
-    state.agent_providers =
-        Arc::new(provider_extension::test_codex_structured_agent_provider_registry());
-    let (agent_id, provider_id, operation_id) =
-        admit_structured_credential_transition(&state).await;
-    let stop_count = Arc::new(AtomicUsize::new(0));
-    let open_count = Arc::new(AtomicUsize::new(0));
-    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
-    runtimes
-        .register(
-            provider_id,
-            Arc::new(RepairableReplacementRuntime {
-                store: Arc::clone(&state.store),
-                stop_count: Arc::clone(&stop_count),
-                open_count: Arc::clone(&open_count),
-                first_failure_kind: structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
-                second_failure_kind: Some(
-                    structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
-                ),
-                succeed_on_retry: true,
-            }),
-        )
-        .unwrap();
-    state.structured_runtimes = Arc::new(runtimes);
-    let admitted = state
-        .store
-        .agent_runtime_transition(&operation_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, admitted)
-            .await
-            .unwrap(),
-        agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
-    ));
-    let parked = state
-        .store
-        .agent_runtime_transition(&operation_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let action = agent_runtime_transition_apply::AgentRuntimeRepairActionV1::Supersede {
-        target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-        target_execution_profile: None,
-        target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
-            model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-5.6-sol").unwrap()),
-            effort: None,
-            permission_mode: None,
-        }),
-    };
-    let body = agent_runtime_transition_apply::AgentRuntimeRepairApplyBodyV1 {
-        schema_version: 1,
-        agent_id: agent_id.clone(),
-        operation_id: operation_id.clone(),
-        expected_journal_revision: parked.journal_revision,
-        action,
-    };
-
-    assert_eq!(
-        agent_runtime_transition_apply::repair(&state, "supersede-attempt-1", body.clone())
-            .await
-            .unwrap_err()
-            .code,
-        "fixture_target_start_failed"
-    );
-    assert_eq!(stop_count.load(Ordering::SeqCst), 1);
-    assert_eq!(open_count.load(Ordering::SeqCst), 2);
-    let superseded = state
-        .store
-        .agent_runtime_transition(&operation_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(superseded.state, AgentRuntimeTransitionStateV1::Superseded);
-    assert!(superseded.target_failure.is_some());
-    let successor_id = superseded.superseded_by_operation_id.clone().unwrap();
-    let successor = state
-        .store
-        .agent_runtime_transition(&successor_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        successor.state,
-        AgentRuntimeTransitionStateV1::SourceStopped
-    );
-    assert_eq!(
-        successor.predecessor_operation_id.as_ref(),
-        Some(&operation_id)
-    );
-    assert_eq!(
-        agent_runtime_transition_apply::repair(&state, "supersede-attempt-1", body.clone())
-            .await
-            .unwrap_err()
-            .code,
-        "agent_runtime_repair_in_progress"
-    );
-    assert_eq!(stop_count.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        open_count.load(Ordering::SeqCst),
-        2,
-        "supersede replay cannot invoke the successor adapter again"
-    );
-
-    assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, successor)
-            .await
-            .unwrap(),
-        agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
-    ));
-    assert_eq!(
-        state
-            .store
-            .agent_runtime_selection(&agent_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .model
-            .unwrap()
-            .as_str(),
-        "gpt-5.6-sol"
-    );
-    assert!(
-        state
-            .store
-            .active_agent_runtime_transition(&agent_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-
-    agent_runtime_transition_apply::repair(&state, "supersede-attempt-1", body)
-        .await
-        .unwrap();
-    assert_eq!(open_count.load(Ordering::SeqCst), 3);
-}
-
-#[tokio::test]
 async fn native_failure_after_structured_retirement_moves_the_returned_tombstone_to_the_next_successor()
  {
     let (root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Reject(
@@ -949,19 +759,24 @@ async fn native_failure_after_structured_retirement_moves_the_returned_tombstone
     };
     assert_eq!(failed_b.runtime.runtime_generation, "runtime-failed-b");
 
-    let restore_native = agent_runtime_transition_apply::AgentRuntimeRepairApplyBodyV1 {
-        schema_version: 1,
-        agent_id: agent_id.clone(),
-        operation_id: operation_id.clone(),
-        expected_journal_revision: failed_structured.journal_revision,
-        action: agent_runtime_transition_apply::AgentRuntimeRepairActionV1::Supersede {
-            target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+    let replace = |failed: &OperationIdV1, target_interaction_profile| {
+        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+            schema_version: 1,
+            agent_id: agent_id.clone(),
+            expected_source_revision: None,
+            expected_operation_id: Some(failed.clone()),
+            target_interaction_profile,
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
             target_launch_selection: None,
-        },
+            target_provider_id: None,
+        }
     };
+    let restore_native = replace(&operation_id, AgentInteractionProfileV1::NativeCli);
     assert_eq!(
-        agent_runtime_transition_apply::repair(&state, "lineage-native-supersede", restore_native,)
+        agent_runtime_transition_apply::apply(&state, "lineage-native-supersede", restore_native)
             .await
             .unwrap_err()
             .code,
@@ -1008,18 +823,11 @@ async fn native_failure_after_structured_retirement_moves_the_returned_tombstone
     assert_eq!(launcher.requests().len(), 1);
     assert_eq!(retire_count.load(Ordering::SeqCst), 1);
 
-    let corrected_structured = agent_runtime_transition_apply::AgentRuntimeRepairApplyBodyV1 {
-        schema_version: 1,
-        agent_id: agent_id.clone(),
-        operation_id: native_operation_id.clone(),
-        expected_journal_revision: failed_native.journal_revision,
-        action: agent_runtime_transition_apply::AgentRuntimeRepairActionV1::Supersede {
-            target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-            target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
-            target_launch_selection: None,
-        },
-    };
-    agent_runtime_transition_apply::repair(
+    let corrected_structured = replace(
+        &native_operation_id,
+        AgentInteractionProfileV1::StructuredProtocol,
+    );
+    agent_runtime_transition_apply::apply(
         &state,
         "lineage-structured-supersede",
         corrected_structured,
@@ -1061,65 +869,6 @@ async fn native_failure_after_structured_retirement_moves_the_returned_tombstone
         AgentRuntimeTransitionStateV1::Superseded
     );
     assert!(failed_native.replacement_authority.is_none());
-}
-
-/// Red-first contract for the admitted escape hatch: repair(Retry) on an
-/// admitted transition drives it in place and returns the drive's real
-/// failure instead of a generic conflict - the only API-reachable exit for
-/// a transition whose recovery drives fail invisibly.
-#[tokio::test]
-async fn repair_retry_drives_an_admitted_transition_and_surfaces_the_drive_error() {
-    let (_root, mut state, _, _) = fixture(Vec::new()).await;
-    make_fixture_mutation_authority(&mut state);
-    let (agent_id, provider_id, operation_id) =
-        admit_structured_credential_transition(&state).await;
-    let stop_count = Arc::new(AtomicUsize::new(0));
-    let open_count = Arc::new(AtomicUsize::new(0));
-    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
-    runtimes
-        .register(
-            provider_id,
-            Arc::new(RepairableReplacementRuntime {
-                store: Arc::clone(&state.store),
-                stop_count: Arc::clone(&stop_count),
-                open_count: Arc::clone(&open_count),
-                first_failure_kind:
-                    structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
-                second_failure_kind: None,
-                succeed_on_retry: true,
-            }),
-        )
-        .unwrap();
-    state.structured_runtimes = Arc::new(runtimes);
-
-    let outcome = agent_runtime_transition_apply::repair(
-        &state,
-        "repair-admitted-attempt-1",
-        agent_runtime_transition_apply::AgentRuntimeRepairApplyBodyV1 {
-            schema_version: 1,
-            agent_id: agent_id.clone(),
-            operation_id: operation_id.clone(),
-            expected_journal_revision: 1,
-            action: agent_runtime_transition_apply::AgentRuntimeRepairActionV1::Retry,
-        },
-    )
-    .await
-    .unwrap_err();
-    // The drive really ran: the fixture's transient target failure comes back
-    // verbatim (never the pre-drive repair_conflict), and the transition
-    // advanced out of 'admitted'.
-    assert_eq!(outcome.code, "fixture_target_start_failed");
-    assert_eq!(stop_count.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        state
-            .store
-            .agent_runtime_transition(&operation_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .state,
-        AgentRuntimeTransitionStateV1::SourceStopped,
-    );
 }
 
 #[tokio::test]

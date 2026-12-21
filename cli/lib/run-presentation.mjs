@@ -320,6 +320,9 @@ export function runReceiptSummary(report, presentation = null) {
     ...(plan?.request?.worktree?.kind === "cloud" && plan.request.providerId === "claude" && receipt?.state === "succeeded"
       ? { cloud: { provider: "claude", delivery: "sent", stop: "Open Claude to stop this cloud session.", read: `dure read ${plan.agentId} --json` } }
       : {}),
+    ...(plan?.request?.worktree?.kind === "cloud" && plan.request.providerId === "antigravity" && receipt?.state === "succeeded"
+      ? { cloud: { provider: "antigravity", delivery: "sent", read: `dure read ${plan.agentId} --json` } }
+      : {}),
     startupGate: stoppedAtStartupGate(receipt),
     error: runReceiptError(report, token, presentation),
   };

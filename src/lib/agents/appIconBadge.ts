@@ -1,14 +1,10 @@
-// The app icon's badge: how many agents a human is blocking, the count the
-// Next up chip leads with, and the team space's unread direct messages and
-// mentions; an agent of both counts once, as unread (#2970). The badge belongs to the whole app rather than to a window, so
-// the window that shows the app's alerts keeps it (alertingWindow.ts), as it
-// keeps attention notifications.
+// The app icon's badge: the number of things that wait for the person
+// (waitingCount.ts), which the menu bar item shows too. The badge belongs to
+// the whole app rather than to a window, so the window that shows the app's
+// alerts keeps it (alertingWindow.ts), as it keeps attention notifications.
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { readNextUp } from "@/lib/agents/nextUpNavigation";
+import { followWaitingCount, waitingCount } from "@/lib/agents/waitingCount";
 import { DEFAULT_NOTIFY_PREFS } from "@/lib/settings/notifyPrefs";
-import { needYouOnly } from "@/lib/team/teamUnread";
-import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import {
 	type DesktopPlatform,
 	detectDesktopPlatform,
@@ -41,13 +37,7 @@ const setWindowBadge: SetAppIconBadge = (count) =>
 
 function currentBadgeCount(): number | undefined {
 	const prefs = { ...DEFAULT_NOTIFY_PREFS, ...useStore.getState().notifyPrefs };
-	const unread = useTeamUnread.getState();
-	const needsYou = needYouOnly(
-		readNextUp().needsYou.map((entry) => entry.agentId),
-		unread,
-	);
-	const waiting = needsYou + unread.channels + unread.agents;
-	return appIconBadgeCount(waiting, prefs.appIconBadge);
+	return appIconBadgeCount(waitingCount(), prefs.appIconBadge);
 }
 
 /** Keeps the badge on that count until cleanup. The first write
@@ -69,30 +59,13 @@ export function installAppIconBadge({
 	};
 	const sync = () => show(currentBadgeCount());
 	sync();
-	// The same facts the needs-person map reads. Session metadata changes with
-	// every output; while its exit capsules stay the same, the cached map and
-	// so the badge stay as they were.
-	const stopApp = useStore.subscribe((state, previous) => {
-		if (
-			state.agents !== previous.agents ||
-			state.notifyPrefs !== previous.notifyPrefs ||
-			state.hmuxSessionMetadata !== previous.hmuxSessionMetadata
-		) {
-			sync();
-		}
+	const stopCount = followWaitingCount(sync);
+	// Its own switch governs the badge alone.
+	const stopPrefs = useStore.subscribe((state, previous) => {
+		if (state.notifyPrefs !== previous.notifyPrefs) sync();
 	});
-	const stopAttention = useAgentAttention.subscribe((state, previous) => {
-		if (
-			state.displayStates !== previous.displayStates ||
-			state.waitingSince !== previous.waitingSince
-		) {
-			sync();
-		}
-	});
-	const stopTeam = useTeamUnread.subscribe(sync);
 	return () => {
-		stopApp();
-		stopAttention();
-		stopTeam();
+		stopCount();
+		stopPrefs();
 	};
 }

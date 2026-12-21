@@ -1,5 +1,5 @@
 import { CloudEnvironmentPicker } from "./CloudEnvironmentPicker";
-import { cloudProvider } from "@/lib/work/cloudPlace";
+import { cloudWriter } from "@/lib/work/cloudPlace";
 import { useEffect, useRef, useState } from "react";
 import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
@@ -57,7 +57,7 @@ export function WorkNewRunLine({
 	const account = accountChoices.find(
 		(account) => account.id === choices.accountId,
 	);
-	const cloud = cloudProvider(choices.provider);
+	const cloud = cloudWriter(choices.provider);
 	const generation = state.logins.registry?.profiles.find(
 		(profile) => profile.referenceId === choices.accountId,
 	)?.credentialGeneration;
@@ -180,13 +180,13 @@ export function WorkNewRunLine({
 									})
 						}
 					/>
-					{choices.cloud && cloud?.environments && (
+					{choices.cloud && (cloud?.environments || cloud?.requiresProject) && (
 						<CloudEnvironmentPicker
 							place={choices.cloud}
 							project={state.project?.name}
 							provider={choices.provider}
 							accountId={choices.accountId}
-							key={generation ?? choices.accountId}
+							key={JSON.stringify([choices.provider, choices.accountId, generation])}
 							generation={generation}
 							onChange={(cloud) => change({ cloud })}
 						/>

@@ -5338,6 +5338,81 @@ describe("페어링한 컴퓨터", () => {
     expect(again.querySelector(".workspace--drawer .workspace__behind")?.textContent).toContain("배선");
   });
 
+  /** #3089: a conversation's back counts what waits on the list, and a swipe right opens the list. */
+  it("counts on its back what waits on the list, and a swipe right opens the list", async () => {
+    hubRows = [hubRow()];
+    const asking = { ...remoteSession(), session_id: "hub-asks", session_name: "질문", box_id: "this-laptop", box_label: "맥북" };
+    hubCatalogSessions = [
+      { ...remoteSession(), session_id: "hub-live", session_name: "배선", workspace_id: "agent-ide", provider_id: "claude-code",
+        launch_program: null, box_id: "this-laptop", box_label: "맥북", conversation: true },
+      { ...asking, presentation: { displayState: "error", kind: "agent", activityAt: Date.now() } },
+    ];
+    const root = await launch();
+    expect(root.querySelectorAll(".work-row--waits")).toHaveLength(1);
+    [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((row) => row.textContent?.includes("배선"))?.click();
+    await settle();
+    await vi.waitFor(() => expect(root.querySelectorAll(".chat__row")).toHaveLength(2));
+
+    const back = pick(root, ".session__header .session__back");
+    expect(back.querySelector(".list-back__count")?.textContent).toBe("1");
+    expect(back.getAttribute("aria-label")).toBe(t("work.back.waiting", { n: 1 }));
+
+    const swipe = (type: string, x: number, at: number) => {
+      const event = new Event(type, { bubbles: true });
+      const point = [{ clientX: x, clientY: 300 }];
+      Object.defineProperties(event, { touches: { value: type === "touchend" ? [] : point }, changedTouches: { value: point }, timeStamp: { value: at } });
+      root.querySelector(".chat__row")?.dispatchEvent(event);
+    };
+    swipe("touchstart", 20, 0);
+    swipe("touchmove", 70, 150);
+    swipe("touchmove", 140, 300);
+    swipe("touchend", 140, 300);
+    await settle();
+    expect(root.querySelector(".workspace--drawer .workspace__behind")?.textContent).toContain("배선");
+  });
+
+  it("shows a message from another conversation over the one open, and a tap opens that conversation", async () => {
+    // Earlier app cases reload modules; spy on the instances this app will use.
+    const [{ personalCommands }, { watchCommands }] = await Promise.all([import("./personalCommands"), import("./watchCommands")]);
+    hubRows = [hubRow()];
+    hubNewOffered = true; // A computer that offers New serves the person's conversations too.
+    const talk = (id: string, name: string, seq: number, unread: number, text: string) => ({ conversation: `conversation-${id}`, kind: "dm",
+      with: [{ principal: `principal-${id}`, kind: "agent", agentId: id, name }],
+      newest: { seq, atMs: Date.now(), author: `principal-${id}`, text, files: 0 }, unread, lastReadSeq: seq - unread });
+    let items = [talk("wiring", "wiring", 1, 0, "Done."), talk("atlas", "atlas lead", 1, 0, "Earlier.")];
+    const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_hub, query) => ({ result: { answer: query.read === "recent"
+      ? { answer: "recent", with: { organizationId: "org-1", items } } : { answer: "messages", with: { messages: [], more: false } } } }));
+    const notices: ((notice: "changed" | "ended") => void)[] = [];
+    const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (_hub, onNotice) => {
+      notices.push(onNotice as (notice: "changed" | "ended") => void);
+      return () => {};
+    });
+    try {
+      const root = await launch();
+      // A computer tells a watch it took to read, and again at each change.
+      const changed = () => { for (const notice of notices) notice("changed"); };
+      await vi.waitFor(() => expect(notices).not.toHaveLength(0));
+      changed();
+      await vi.waitFor(() => expect(root.textContent).toContain("atlas lead"));
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((row) => row.textContent?.includes("wiring"))?.click();
+      await settle();
+      expect(root.querySelector(".session__title")?.textContent).toBe("wiring");
+      expect(root.querySelector(".incoming")).toBeNull();
+
+      items = [items[0]!, talk("atlas", "atlas lead", 2, 1, "Should the importer skip rows without a date?")];
+      changed();
+      await vi.waitFor(() => expect(root.querySelector(".session > .session__header + .incoming")?.textContent).toContain("atlas lead"));
+      expect(root.querySelector(".incoming__words")?.textContent).toBe("Should the importer skip rows without a date?");
+      pick(root, ".incoming__open").click();
+      await settle();
+      expect(root.querySelector(".session__title")?.textContent).toBe("atlas lead");
+      expect(root.querySelector(".incoming")).toBeNull();
+    } finally {
+      disposeApp?.(); disposeApp = undefined;
+      for (const mock of [query, watch]) mock.mockRestore();
+    }
+  });
+
   /** #844: an ended agent's row opens its last conversation, read only, with nothing to attach. */
   it("opens an ended agent on its last conversation without attaching a terminal", async () => {
     hubRows = [hubRow()];
@@ -6654,7 +6729,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(invocations.find((entry) => entry.command === "hub_session_accounts")?.args)
       .toMatchObject({ sessionId: "hub-live" });
     expect(sheet()?.querySelector('[data-account="acct-work"] .account-sheet__detail')?.textContent)
-      .toBe("100% of the 5-hour limit used · resets in 1h\u00a020m");
+      .toBe("100% of the 5-hour limit used · resets in 1\u00a0hr\u00a020\u00a0min");
 
     const choose = async () => {
       sheet()?.querySelector<HTMLButtonElement>('[data-account="acct-spare"]')?.click();

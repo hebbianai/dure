@@ -76,6 +76,20 @@ pub struct GroupUsageWindowV1 {
     pub usage: UsageWindowV1,
 }
 
+/// One of a login's limits beside its general one, as Codex reports a
+/// limit of its own for some models, by its name when the provider gives
+/// one fit to show, with its 5-hour and weekly windows that had not reset.
+/// Codex names a limit, not the models it covers, so recovery never matches
+/// one to a model. Its identifier is never shown, so none is served and none
+/// keeps a limit out.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeparateLimitV1 {
+    pub name: Option<String>,
+    pub five_hour: Option<UsageWindowV1>,
+    pub weekly: Option<UsageWindowV1>,
+}
+
 /// What a window that reset was: one over every model, a model's own weekly
 /// window, or one Dure does not know.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -153,6 +167,9 @@ pub struct LoginUsageV1 {
     /// all of them, as the app does.
     #[serde(skip)]
     pub quota_groups: Vec<String>,
+    /// Left out when empty, as for every provider but Codex.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub separate_limits: Vec<SeparateLimitV1>,
     #[serde(serialize_with = "shown_reset_windows")]
     pub reset_windows: Vec<ResetUsageWindowV1>,
     pub credits: Option<UsageCreditsV1>,
@@ -175,6 +192,7 @@ impl LoginUsageV1 {
             && !self.model_weekly.iter().any(ModelUsageWindowV1::is_shown)
             && !self.other_windows.iter().any(OtherUsageWindowV1::is_shown)
             && !self.group_windows.iter().any(GroupUsageWindowV1::is_shown)
+            && self.separate_limits.is_empty()
             && !self.reset_windows.iter().any(ResetUsageWindowV1::is_shown)
             && self.credits.is_none()
             && self.usage_resets_available.is_none()
@@ -752,28 +770,51 @@ fn codex_credits(credits: &Value) -> UsageCreditsV1 {
 }
 
 /// The login's newest App Server snapshot, whose general "codex" limit is
-/// the account's budget, and whether the newest check, which may have failed
-/// since, found it signed out.
+/// the account's budget and whose other limits are each some models' own,
+/// and whether the newest check, which may have failed since, found it
+/// signed out.
 fn codex_check(
     cache: &Value,
     location: &LoginUsageLocation<'_>,
     observed_at_ms: i64,
 ) -> LoginUsageReading {
     let (snapshot, attempt) = latest_check(cache, location, observed_at_ms);
-    let general = snapshot.and_then(|(captured_at_ms, snapshot)| {
-        let general = snapshot
-            .get("rateLimits")?
-            .as_array()?
-            .iter()
-            .find(|limit| limit.get("limitId").and_then(Value::as_str) == Some("codex"))?;
-        Some((captured_at_ms, general))
-    });
-    let window = |used: &str, reset: &str, kind: &str| {
-        let (captured_at_ms, general) = general?;
-        check_window(general, used, reset, kind, captured_at_ms, observed_at_ms)
+    let (captured_at_ms, limits) = snapshot
+        .and_then(|(captured_at_ms, snapshot)| {
+            Some((
+                captured_at_ms,
+                snapshot.get("rateLimits")?.as_array()?.as_slice(),
+            ))
+        })
+        .unwrap_or_default();
+    fn limit_id(limit: &Value) -> Option<&str> {
+        limit.get("limitId").and_then(Value::as_str)
+    }
+    let windows = |limit: &Value| {
+        let window = |used: &str, reset: &str, kind: &str| {
+            check_window(limit, used, reset, kind, captured_at_ms, observed_at_ms)
+        };
+        (
+            window("usedPercent", "resetsAt", "fiveHour"),
+            window("usedPercentWeekly", "weeklyResetsAt", "weekly"),
+        )
     };
+    let general = limits.iter().find(|limit| limit_id(limit) == Some("codex"));
+    let (five_hour, weekly) = general.map(windows).unwrap_or_default();
+    let separate_limits = limits
+        .iter()
+        .filter(|limit| limit_id(limit) != Some("codex"))
+        .filter_map(|limit| {
+            let (five_hour, weekly) = windows(limit);
+            (five_hour.is_some() || weekly.is_some()).then(|| SeparateLimitV1 {
+                name: text(limit.get("limitName")).filter(|name| shown_model_name(name)),
+                five_hour,
+                weekly,
+            })
+        })
+        .collect();
     let credits = general
-        .and_then(|(_, general)| general.get("credits"))
+        .and_then(|general| general.get("credits"))
         .filter(|credits| credits.is_object())
         .map(codex_credits);
     let signed_out = attempt.is_some_and(|(attempted_at_ms, attempt)| {
@@ -786,8 +827,9 @@ fn codex_check(
     LoginUsageReading {
         usage: LoginUsageV1 {
             captured_at_ms: snapshot.map(|(captured_at_ms, _)| captured_at_ms),
-            five_hour: window("usedPercent", "resetsAt", "fiveHour"),
-            weekly: window("usedPercentWeekly", "weeklyResetsAt", "weekly"),
+            five_hour,
+            weekly,
+            separate_limits,
             credits,
             usage_resets_available: snapshot
                 .and_then(|(_, snapshot)| snapshot.get("rateLimitResetsAvailable")?.as_u64()),

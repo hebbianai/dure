@@ -7,9 +7,16 @@ import {
 	writePresentationItem,
 } from "@/lib/persistence/windowPresentationStorage";
 import { windowSidebarScope } from "@/lib/sidebar/windowSidebarState";
+import type { ConversationKey, TeamAttachment } from "@/lib/team/teamModel";
 import { WORK_SIDE_TABS, type WorkSideTab } from "@/lib/work/workSideState";
 
 const STORAGE_KEY = "dure-main-window-work-side";
+
+export interface WorkSidePreviewTarget {
+	readonly conversation: ConversationKey;
+	readonly attachment: TeamAttachment;
+	readonly seq: number;
+}
 
 interface WorkSideSelection {
 	open: boolean;
@@ -18,7 +25,10 @@ interface WorkSideSelection {
 
 interface WorkSideState {
 	byRow: ReadonlyMap<string, WorkSideSelection>;
+	previewByRow: ReadonlyMap<string, WorkSidePreviewTarget>;
 	openTab(key: string, tab: WorkSideTab): void;
+	openFilePreview(key: string, target: WorkSidePreviewTarget): void;
+	clearFilePreview(key: string): void;
 	close(key: string): void;
 }
 
@@ -41,19 +51,46 @@ function restoredPanels(storage?: Storage) {
 export function createWorkSideStore(storage?: Storage) {
 	const store = create<WorkSideState>()((set) => ({
 		byRow: restoredPanels(storage),
-		openTab: (key, tab) => set(({ byRow }) => ({
-			byRow: new Map(byRow).set(key, { open: true, tab }),
-		})),
-		close: (key) => set((state) => {
-			const panel = state.byRow.get(key);
-			if (!panel?.open) return state;
-			return { byRow: new Map(state.byRow).set(key, { ...panel, open: false }) };
-		}),
+		previewByRow: new Map(),
+		openTab: (key, tab) =>
+			set(({ byRow }) => ({
+				byRow: new Map(byRow).set(key, { open: true, tab }),
+			})),
+		openFilePreview: (key, target) =>
+			set(({ byRow, previewByRow }) => ({
+				byRow: new Map(byRow).set(key, { open: true, tab: "files" }),
+				previewByRow: new Map(previewByRow).set(key, target),
+			})),
+		clearFilePreview: (key) =>
+			set((state) => {
+				if (!state.previewByRow.has(key)) return state;
+				const next = new Map(state.previewByRow);
+				next.delete(key);
+				return { previewByRow: next };
+			}),
+		close: (key) =>
+			set((state) => {
+				const panel = state.byRow.get(key);
+				const hasPreview = state.previewByRow.has(key);
+				if (!panel?.open && !hasPreview) return state;
+				const byRow = panel?.open
+					? new Map(state.byRow).set(key, { ...panel, open: false })
+					: state.byRow;
+				let previewByRow = state.previewByRow;
+				if (hasPreview) {
+					const next = new Map(state.previewByRow);
+					next.delete(key);
+					previewByRow = next;
+				}
+				return { byRow, previewByRow };
+			}),
 	}));
 	if (storage) {
 		store.subscribe(({ byRow }) => {
 			// Only open panels need restoring. Closing removes the saved entry.
-			const tabs = [...byRow].filter(([, panel]) => panel.open).map(([key, panel]) => [key, panel.tab]);
+			const tabs = [...byRow]
+				.filter(([, panel]) => panel.open)
+				.map(([key, panel]) => [key, panel.tab]);
 			writePresentationItem(storage, STORAGE_KEY, JSON.stringify(Object.fromEntries(tabs)));
 		});
 	}

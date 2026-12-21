@@ -28,6 +28,7 @@ import {
 	useTeamChannels,
 } from "@/components/team/TeamChannelsContext";
 import { TeamAgentNow } from "@/components/team/TeamAgentNow";
+import { TeamAttachmentPreviewProvider } from "@/components/team/TeamAttachments";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
@@ -65,7 +66,7 @@ import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
 import { grantedBetweenTwo, withAnswers, withAppAgents, withParties } from "@/lib/work/directConversationView";
-import { useWorkSideStore } from "@/lib/work/workSideStore";
+import { useWorkSideStore, type WorkSidePreviewTarget } from "@/lib/work/workSideStore";
 import type { Agent } from "@/types";
 
 /** The new Work screen's main area (#2651): the person's conversation with
@@ -134,17 +135,33 @@ function ConversationArea({
 	children?: ReactNode;
 }) {
 	const side = useWorkSideStore((state) => state.byRow.get(row.key));
+	const previewFile = useWorkSideStore((state) => state.previewByRow.get(row.key) ?? null);
 	const { listed, readAgain, ready } = useListedConversation(row.direct?.conversation);
 	const review = useWorkReview(row, ready ? listed : undefined, !!side?.open && side.tab === "review");
 	const openSideTab = useWorkSideStore((state) => state.openTab);
+	const openFilePreview = useWorkSideStore((state) => state.openFilePreview);
+	const clearFilePreview = useWorkSideStore((state) => state.clearFilePreview);
 	const closeSide = useWorkSideStore((state) => state.close);
+	const source = useOptionalTeamChannels();
 	const headRef = useRef<HTMLElement>(null);
 	const closeSideAndFocusTrigger = useCallback(() => {
 		flushSync(() => closeSide(row.key));
 		headRef.current?.querySelector<HTMLButtonElement>('[data-slot="work-show-work"]')?.focus();
 	}, [closeSide, row.key]);
+	const organization = source?.snapshot.organizations[0]?.id;
+	const activeConversation =
+		organization !== undefined && row.direct
+			? conversationKey(organization, row.direct.conversation)
+			: undefined;
 	const agent = row.agent?.app;
 	const showWork = agent ? () => openSideTab(row.key, "work") : undefined;
+	const previewInSide = useMemo(
+		() =>
+			agent
+				? (target: WorkSidePreviewTarget) => openFilePreview(row.key, target)
+				: null,
+		[agent, openFilePreview, row.key],
+	);
 	return (
 		<WorkConversationArea openWork={showWork}>
 			<section className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -159,17 +176,20 @@ function ConversationArea({
 				{row.direct ? (
 					// What the agent wrote opens the files it names, as its Chat does.
 					<ChatFileLinks agent={agent}>
-						{listed ? (
-							<DirectTimeline
-								profile={row.direct.source.profile}
-								listed={listed}
-								name={name}
-								asking={agent}
-								reviewAction={review.action}
-							/>
-						) : (
-							<WorkConversationWait profile={row.direct.source.profile} onAgain={readAgain} />
-						)}
+						<TeamAttachmentPreviewProvider onPreview={previewInSide}>
+							{listed ? (
+								<DirectTimeline
+									profile={row.direct.source.profile}
+									listed={listed}
+									name={name}
+									// The right side is read-only, so approvals and questions stay answerable here.
+									asking={agent}
+									reviewAction={review.action}
+								/>
+							) : (
+								<WorkConversationWait profile={row.direct.source.profile} onAgain={readAgain} />
+							)}
+						</TeamAttachmentPreviewProvider>
 					</ChatFileLinks>
 				) : (
 					children
@@ -179,9 +199,13 @@ function ConversationArea({
 				<WorkSide
 					key={row.key}
 					agent={agent}
+					conversation={activeConversation}
 					tab={side.tab}
+					previewFile={previewFile}
 					review={review.panel}
 					onSelectTab={(tab) => openSideTab(row.key, tab)}
+					onOpenFilePreview={(target) => openFilePreview(row.key, target)}
+					onClearFilePreview={() => clearFilePreview(row.key)}
 					onClose={closeSideAndFocusTrigger}
 				/>
 			)}

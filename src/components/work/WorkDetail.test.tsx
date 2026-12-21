@@ -16,6 +16,7 @@ import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunc
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
+import { compactDuration } from "@/lib/ui/moment";
 import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import type { BackgroundWorkList } from "@/lib/ipc/conversations";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
@@ -1882,6 +1883,37 @@ describe("Work detail", () => {
 		expect(mocks.terminal).not.toHaveBeenCalled();
 	});
 
+	it.each(["waiting_owner", "stop_requested", "unconfirmed"])(
+		"renders remote %s evidence without inferring a result",
+		(delivery) => {
+			const running = chattySession();
+			const page = running.page!;
+			page.place = { kind: "cloud" };
+			page.binding.providerId = "antigravity";
+			page.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
+			running.activeTurn = page.activeTurn;
+			page.rows = [{
+				cursor: page.rows[0].cursor,
+				item: {
+					...page.rows[0].item,
+					...page.activeTurn,
+					body: {
+						type: "provider_evidence",
+						namespace: "antigravity",
+						kind: "cloud_delivery",
+						value: { delivery },
+					},
+				},
+			}];
+			mocks.chatSession.mockReturnValue(running);
+			useWorkViewStore.getState().select("chatty");
+			render(<WorkMain />);
+			expect(screen.getByText(t(`work.cloud.remote.${delivery}`))).toBeTruthy();
+			expect(screen.queryByText(t("work.cloud.remote.result"))).toBeNull();
+			expect(screen.queryByText(t("work.cloud.remote.canceled"))).toBeNull();
+		},
+	);
+
 	it("shows where to stop a Claude cloud session and waits for a GitHub result", () => {
 		const running = chattySession();
 		const page = running.page!;
@@ -2140,7 +2172,7 @@ describe("the work an agent runs in its own session", () => {
 			],
 			[
 				"running",
-				`Watch CI${t("agents.backgroundWork.kind.shell")}${t("work.backgroundWork.runningFor", { elapsed: "4m" })}`,
+				`Watch CI${t("agents.backgroundWork.kind.shell")}${t("work.backgroundWork.runningFor", { elapsed: compactDuration([[4, "minute"]]) })}`,
 			],
 			[
 				"failed",
