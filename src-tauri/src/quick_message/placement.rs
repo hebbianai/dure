@@ -3,7 +3,11 @@
 
 use tauri::{AppHandle, LogicalPosition, Monitor, PhysicalPosition, Position, Runtime};
 
-use super::{TOP_SHARE, WIDTH};
+use super::{MAX_HEIGHT, MIN_HEIGHT, TOP_SHARE, WIDTH};
+
+/// The room, in logical points, kept between the box and the edges of its
+/// monitor's work area.
+const EDGE: f64 = 12.0;
 
 /// The box's spot on the monitor with the pointer, as this platform's
 /// windows take a position.
@@ -30,25 +34,51 @@ pub(super) fn spot<R: Runtime>(app: &AppHandle<R>) -> Option<Position> {
 }
 
 /// A monitor as Tauri gives it: in physical pixels, and its scale factor.
+/// `work_y` and `work_height` span its work area: the part the system's
+/// menu bar, taskbar or Dock leaves free.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Display {
     x: f64,
     y: f64,
     width: f64,
     height: f64,
+    work_y: f64,
+    work_height: f64,
     scale: f64,
 }
 
 impl Display {
     fn of(monitor: &Monitor) -> Self {
+        let work = monitor.work_area();
         Self {
             x: f64::from(monitor.position().x),
             y: f64::from(monitor.position().y),
             width: f64::from(monitor.size().width),
             height: f64::from(monitor.size().height),
+            work_y: f64::from(work.position.y),
+            work_height: f64::from(work.size.height),
             scale: monitor.scale_factor(),
         }
     }
+}
+
+/// `height`, in logical points, cut to what fits between the box's top and
+/// the bottom of its monitor's work area, so the box never grows under the
+/// taskbar or Dock or off the screen. `top` is the box's top edge as Tauri
+/// gives a window's position.
+pub(super) fn fitted_height(height: f64, top: f64, monitor: &Monitor) -> f64 {
+    let display = Display::of(monitor);
+    fitted(
+        height,
+        top,
+        display.work_y + display.work_height,
+        display.scale,
+    )
+}
+
+fn fitted(height: f64, top: f64, work_bottom: f64, scale: f64) -> f64 {
+    let room = (work_bottom - top) / sane(scale) - EDGE;
+    height.min(room).max(MIN_HEIGHT)
 }
 
 /// Whether the desktop lays its monitors out in physical pixels, as Windows
@@ -65,6 +95,8 @@ struct Area {
     y: f64,
     width: f64,
     height: f64,
+    work_y: f64,
+    work_height: f64,
     per_point: f64,
 }
 
@@ -77,6 +109,8 @@ impl Area {
                 y: display.y,
                 width: display.width,
                 height: display.height,
+                work_y: display.work_y,
+                work_height: display.work_height,
                 per_point: scale,
             }
         } else {
@@ -85,6 +119,8 @@ impl Area {
                 y: display.y / scale,
                 width: display.width / scale,
                 height: display.height / scale,
+                work_y: display.work_y / scale,
+                work_height: display.work_height / scale,
                 per_point: 1.0,
             }
         }
@@ -105,9 +141,11 @@ fn sane(scale: f64) -> f64 {
 
 /// Where the box's top-left corner goes, in the desktop's coordinates: on the
 /// monitor with the pointer, or else on the primary one, centred, its top
-/// [`TOP_SHARE`] of the monitor's height down. Tauri gives the pointer in
-/// pixels at the primary monitor's scale on macOS and Linux. `None` without
-/// monitors.
+/// [`TOP_SHARE`] of the monitor's height down. On a monitor too short for
+/// that, the top goes up until the tallest box still ends above the work
+/// area's bottom, and never above the work area's top. Tauri gives the
+/// pointer in pixels at the primary monitor's scale on macOS and Linux.
+/// `None` without monitors.
 fn place(
     displays: &[Display],
     primary: Option<usize>,
@@ -131,9 +169,11 @@ fn place(
         .and_then(|pointer| areas.iter().find(|area| area.holds(pointer)))
         .unwrap_or(&areas[primary]);
     let width = WIDTH * area.per_point;
+    let lowest = area.work_y + area.work_height - (MAX_HEIGHT + EDGE) * area.per_point;
+    let highest = area.work_y + EDGE * area.per_point;
     Some((
         area.x + ((area.width - width) / 2.0).max(0.0),
-        area.y + area.height * TOP_SHARE,
+        (area.y + area.height * TOP_SHARE).min(lowest).max(highest),
     ))
 }
 
@@ -150,14 +190,76 @@ fn position((x, y): (f64, f64), in_pixels: bool) -> Position {
 mod tests {
     use super::*;
 
+    /// A monitor whose work area is all of it.
     fn display(x: f64, y: f64, width: f64, height: f64, scale: f64) -> Display {
         Display {
             x,
             y,
             width,
             height,
+            work_y: y,
+            work_height: height,
             scale,
         }
+    }
+
+    /// `display` with a menu bar `above` and a taskbar or Dock `below`, in
+    /// its own pixels.
+    fn with_bars(display: Display, above: f64, below: f64) -> Display {
+        Display {
+            work_y: display.y + above,
+            work_height: display.height - above - below,
+            ..display
+        }
+    }
+
+    #[test]
+    fn on_a_short_monitor_the_box_goes_up_until_its_tallest_fits_the_work_area() {
+        // 1366 x 768 with a 40 px taskbar: 22% down is 169, and a 640 point
+        // box from there would end at 809. The top goes up to 728 - 652.
+        let short = [with_bars(display(0.0, 0.0, 1366.0, 768.0, 1.0), 0.0, 40.0)];
+        for in_pixels in [false, true] {
+            assert_eq!(place(&short, Some(0), None, in_pixels), Some((363.0, 76.0)));
+        }
+        // 1920 x 1080 at 150% on Windows, a 60 px taskbar: 652 points are 978
+        // pixels, so the top is 1020 - 978.
+        let scaled = [with_bars(display(0.0, 0.0, 1920.0, 1080.0, 1.5), 0.0, 60.0)];
+        assert_eq!(place(&scaled, Some(0), None, true), Some((480.0, 42.0)));
+        // A 1280 x 800 point Mac at scale 2 with a 25 point menu bar and a
+        // 70 point Dock: the work area ends at 730, so the top is 78.
+        let mac = [with_bars(
+            display(0.0, 0.0, 2560.0, 1600.0, 2.0),
+            50.0,
+            140.0,
+        )];
+        assert_eq!(place(&mac, Some(0), None, false), Some((320.0, 78.0)));
+    }
+
+    #[test]
+    fn the_box_never_starts_above_the_work_area() {
+        // Too short for the tallest box at all: under the menu bar's edge.
+        let tiny = [with_bars(display(0.0, 0.0, 1024.0, 600.0, 1.0), 30.0, 0.0)];
+        assert_eq!(place(&tiny, Some(0), None, true), Some((192.0, 42.0)));
+        // A tall monitor keeps the box 22% down, clear of its menu bar.
+        let tall = [with_bars(display(0.0, 0.0, 1920.0, 1200.0, 1.0), 30.0, 0.0)];
+        assert_eq!(
+            place(&tall, Some(0), None, true),
+            Some((640.0, 1200.0 * 0.22))
+        );
+    }
+
+    #[test]
+    fn a_height_is_cut_to_the_room_above_the_work_areas_bottom() {
+        // The box's top at 300 px on a monitor whose work area ends at 728.
+        assert_eq!(fitted(640.0, 300.0, 728.0, 1.0), 416.0);
+        assert_eq!(fitted(200.0, 300.0, 728.0, 1.0), 200.0);
+        // At scale 2 the same pixels are half the points.
+        assert_eq!(fitted(640.0, 300.0, 728.0, 2.0), 202.0);
+        // Never under the smallest box, wherever it was dragged, and a scale
+        // that is no number reads as 1.
+        assert_eq!(fitted(640.0, 700.0, 728.0, 1.0), MIN_HEIGHT);
+        assert_eq!(fitted(640.0, 900.0, 728.0, 1.0), MIN_HEIGHT);
+        assert_eq!(fitted(640.0, 300.0, 728.0, f64::NAN), 416.0);
     }
 
     #[test]
@@ -258,10 +360,10 @@ mod tests {
 
     #[test]
     fn a_monitor_narrower_than_the_box_has_it_at_its_left_edge() {
-        let narrow = [display(100.0, 0.0, 600.0, 800.0, 1.0)];
+        let narrow = [display(100.0, 0.0, 600.0, 1000.0, 1.0)];
         assert_eq!(
             place(&narrow, Some(0), None, true),
-            Some((100.0, 800.0 * 0.22))
+            Some((100.0, 1000.0 * 0.22))
         );
     }
 

@@ -1,11 +1,15 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "quick-message",
-  "description": "The quick message box, which only Rust builds under this label (src/quick_message.rs): Tauri's core alone, enough to run the app's page and to hear and send events. It creates no window, and no capability grants a page the global-shortcut plugin: only the app's own commands hold a shortcut. A page that may create windows can give one this label while the box is not built, so the box's commands check the window against the record quick_message.rs keeps.",
+  "description": "The quick message box, which only Rust builds under this label (src/quick_message.rs): the parts of Tauri's core that run the app's page and hear and send events, without its menus and tray, which the box never draws. It creates no window, and no capability grants a page the global-shortcut plugin: only the app's own commands hold a shortcut. A page that may create windows can give one this label while the box is not built, so the box's commands check the window against the record quick_message.rs keeps.",
   "windows": [
     "quick-message"
   ],
   "permissions": [
-    "core:default"
+    "core:app:default",
+    "core:event:default",
+    "core:path:default",
+    "core:webview:default",
+    "core:window:default"
   ]
 }

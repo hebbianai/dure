@@ -20,7 +20,7 @@ pub(super) enum Wanted {
 
 /// What a full window's setting asks for. Text that is no shortcut is refused
 /// wherever the app runs.
-pub(super) fn wanted(accelerator: Option<&str>, wayland: bool) -> Result<Wanted, String> {
+pub(super) fn wanted(accelerator: Option<&str>, holds_none: bool) -> Result<Wanted, String> {
     let Some(text) = accelerator else {
         return Ok(Wanted::Off);
     };
@@ -35,7 +35,7 @@ pub(super) fn wanted(accelerator: Option<&str>, wayland: bool) -> Result<Wanted,
             "quick_message_shortcut_invalid: {text} needs Control, Alt or Command"
         ));
     }
-    Ok(if wayland {
+    Ok(if holds_none {
         Wanted::Unsupported
     } else {
         Wanted::Hold(shortcut)
@@ -50,11 +50,23 @@ fn wayland_session(wayland_display: Option<&OsStr>, session_type: Option<&OsStr>
         || session_type.is_some_and(|kind| kind.eq_ignore_ascii_case("wayland"))
 }
 
-pub(super) fn this_session_is_wayland() -> bool {
+/// Whether a Linux session can hold no system-wide shortcut: a Wayland
+/// session, or one with no X display (`display` is `DISPLAY`), where the
+/// listener ends at once and every shortcut would read as held.
+fn linux_session_holds_none(
+    wayland_display: Option<&OsStr>,
+    session_type: Option<&OsStr>,
+    display: Option<&OsStr>,
+) -> bool {
+    wayland_session(wayland_display, session_type) || display.is_none_or(OsStr::is_empty)
+}
+
+pub(super) fn this_session_holds_none() -> bool {
     cfg!(all(unix, not(target_os = "macos")))
-        && wayland_session(
+        && linux_session_holds_none(
             std::env::var_os("WAYLAND_DISPLAY").as_deref(),
             std::env::var_os("XDG_SESSION_TYPE").as_deref(),
+            std::env::var_os("DISPLAY").as_deref(),
         )
 }
 
@@ -181,6 +193,19 @@ mod tests {
         assert!(!wayland_session(None, None));
         assert!(!wayland_session(os(""), os("x11")));
         assert!(!wayland_session(None, os("tty")));
+    }
+
+    #[test]
+    fn a_linux_session_under_wayland_or_with_no_x_display_holds_none() {
+        let os = |value: &'static str| Some(OsStr::new(value));
+        assert!(!linux_session_holds_none(None, os("x11"), os(":0")));
+        assert!(!linux_session_holds_none(None, None, os(":1")));
+        assert!(linux_session_holds_none(os("wayland-0"), None, os(":0")));
+        assert!(linux_session_holds_none(None, os("wayland"), os(":0")));
+        // Neither variable says Wayland, and there is no X display to listen
+        // on.
+        assert!(linux_session_holds_none(None, None, None));
+        assert!(linux_session_holds_none(None, os("tty"), os("")));
     }
 
     #[test]

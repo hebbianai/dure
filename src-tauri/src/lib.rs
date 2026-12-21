@@ -2314,6 +2314,7 @@ pub fn run() {
             durable_window_exit::set_app_quit_confirmation_copy,
             menu_bar::menu_bar_show,
             quick_message::quick_message_shortcut_set,
+            quick_message::quick_message_shortcut_state,
             quick_message::quick_message_show,
             quick_message::quick_message_hide,
             quick_message::quick_message_resize,

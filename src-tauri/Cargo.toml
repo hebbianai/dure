@@ -189,6 +189,11 @@ objc2-app-kit = { version = "0.3", features = [
   "NSPasteboardItem",
   "NSImageRep",
   "NSBitmapImageRep",
+  # The app the quick message box comes forward over gets the front back
+  # when the box hides (quick_message/front.rs).
+  "NSRunningApplication",
+  "NSWorkspace",
+  "libc",
 ] }
 objc2-foundation = { version = "0.3", features = [
   "NSArray",

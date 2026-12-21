@@ -193,6 +193,7 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "request_privacy_prompt",
     // The quick message box's shortcut, and showing the box from the menu bar.
     "quick_message_shortcut_set",
+    "quick_message_shortcut_state",
     "quick_message_show",
 ];
 

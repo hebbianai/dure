@@ -7,6 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::utils::config::{Config, WindowConfig};
@@ -18,17 +19,23 @@ use tauri_plugin_global_shortcut::Shortcut;
 
 use crate::full_window::FullWindows;
 
+#[cfg(target_os = "macos")]
+mod front;
 mod placement;
 mod shortcut;
 
-use placement::spot;
-use shortcut::{held_or_taken, let_go, shortcuts, this_session_is_wayland, wanted, Wanted};
+use placement::{fitted_height, spot};
+use shortcut::{held_or_taken, let_go, shortcuts, this_session_holds_none, wanted, Wanted};
 
 /// The box's window, whose page is `index.html?quickMessage=1`.
 pub(crate) const QUICK_MESSAGE_LABEL: &str = "quick-message";
 /// Told to the box each time it is shown or brought forward: its page then
 /// asks a full window for fresh state.
 const SHOWN_EVENT: &str = "quick-message:shown";
+/// Told to every window each time the shortcut's setting settles, with
+/// [`QuickMessageShortcutState`]: Settings says in whichever window it is open
+/// what the system answered, and the menu bar's row shows the key held.
+const SHORTCUT_EVENT: &str = "quick-message:shortcut";
 /// The box's size, in logical points.
 const WIDTH: f64 = 640.0;
 const FIRST_HEIGHT: f64 = 120.0;
@@ -37,12 +44,18 @@ const MAX_HEIGHT: f64 = 640.0;
 /// The box's top sits this share of its monitor's height below the
 /// monitor's top.
 const TOP_SHARE: f64 = 0.22;
+/// On Linux, X11 takes the keyboard for the shortcut before it tells of the
+/// press, so the box the person is writing in has just lost the focus when
+/// the press is read: that long ago, it still counts as focused.
+const GRAB_BLUR: Duration = Duration::from_millis(300);
 
 /// What became of the shortcut a full window asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum QuickMessageShortcut {
-    /// None was asked for, and none is held.
+    /// None is held: none was asked for, or the app itself could not ask the
+    /// system, which the command's error says.
+    #[default]
     Off,
     Registered,
     /// The system refused it, most often because another app holds it. None
@@ -51,6 +64,18 @@ pub(crate) enum QuickMessageShortcut {
     /// This session cannot hold a system-wide shortcut: Linux under Wayland.
     /// None is held.
     Unsupported,
+    /// The text asked for names no shortcut the app holds. None is held. The
+    /// command refuses such text with an error; only the state says this.
+    Invalid,
+}
+
+/// The text last asked for, as it was given, and what became of it. Before
+/// any asking: no text, and `off`. The windows show the shortcut from this
+/// and keep no answer of their own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct QuickMessageShortcutState {
+    accelerator: Option<String>,
+    answer: QuickMessageShortcut,
 }
 
 /// What Rust knows of the box and its shortcut, for this run of the app only.
@@ -61,6 +86,13 @@ pub(crate) struct QuickMessage {
     built: AtomicBool,
     /// The shortcut held now.
     held: Mutex<Option<Shortcut>>,
+    /// What the last setting of the shortcut came to.
+    said: Mutex<QuickMessageShortcutState>,
+    /// When the box last lost the focus.
+    blurred: Mutex<Option<Instant>>,
+    /// macOS: the app that was in front when the box came forward over it.
+    #[cfg(target_os = "macos")]
+    front: Mutex<Option<front::OtherApp>>,
     /// One change to the box or its shortcut at a time, so a press and a new
     /// setting that come together never build two boxes.
     turn: Mutex<()>,
@@ -87,13 +119,46 @@ impl QuickMessage {
             self.built.store(false, Ordering::SeqCst);
         }
     }
+
+    /// Whether the box lost the focus only now, to the system taking the
+    /// keyboard for the shortcut ([`GRAB_BLUR`]).
+    fn focus_just_taken(&self) -> bool {
+        cfg!(all(unix, not(target_os = "macos")))
+            && lock(&self.blurred).is_some_and(|at| at.elapsed() < GRAB_BLUR)
+    }
+
+    /// Notes the app in front, as the hidden box is about to come forward
+    /// over it. macOS alone: there a window that hides leaves its own app in
+    /// front, where Windows and Linux give the front to the window below.
+    fn note_front(&self) {
+        #[cfg(target_os = "macos")]
+        {
+            *lock(&self.front) = front::other_app();
+        }
+    }
+
+    /// The box has hidden. The app it came forward over gets the front back
+    /// when the person was still in the box (`in_box`); one who went to
+    /// another window stays there.
+    fn hidden(&self, in_box: bool) {
+        #[cfg(target_os = "macos")]
+        {
+            let over = lock(&self.front).take();
+            if let Some(over) = over.filter(|_| in_box) {
+                over.come_forward();
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = in_box;
+    }
 }
 
 /// Holds `accelerator` (Tauri's global-shortcut syntax, such as
 /// `CommandOrControl+Shift+Space`) as the shortcut that opens the box, in
 /// place of the one held before, or holds none for `None`. Only a full window
 /// may ask: the app's alerting window says so at start and whenever the
-/// setting changes.
+/// setting changes. Text that names no shortcut is an error, and none is held
+/// after it. Every window is then told what this came to.
 #[tauri::command(async)]
 pub(crate) fn quick_message_shortcut_set<R: Runtime>(
     window: WebviewWindow<R>,
@@ -101,32 +166,18 @@ pub(crate) fn quick_message_shortcut_set<R: Runtime>(
 ) -> Result<QuickMessageShortcut, String> {
     full_window_caller(&window)?;
     let app = window.app_handle();
-    let wanted = wanted(accelerator.as_deref(), this_session_is_wayland())?;
+    let wanted = wanted(accelerator.as_deref(), this_session_holds_none());
     let state = app.state::<QuickMessage>();
     let _turn = lock(&state.turn);
-    let previous = *lock(&state.held);
-    let answer = match wanted {
-        Wanted::Hold(shortcut) if previous == Some(shortcut) => QuickMessageShortcut::Registered,
-        wanted => {
-            // The record is free again before the system is asked: letting a
-            // shortcut go waits for the main thread, where a press reads the
-            // record, and neither may wait for the other.
-            let previous = lock(&state.held).take();
-            if let Some(previous) = previous {
-                let_go(app, previous);
-            }
-            match wanted {
-                Wanted::Off => QuickMessageShortcut::Off,
-                Wanted::Unsupported => QuickMessageShortcut::Unsupported,
-                Wanted::Hold(shortcut) => {
-                    let answer = held_or_taken(shortcuts(app)?.register(shortcut))?;
-                    if answer == QuickMessageShortcut::Registered {
-                        *lock(&state.held) = Some(shortcut);
-                    }
-                    answer
-                }
-            }
+    let (answer, result) = match wanted {
+        Err(invalid) => {
+            release(app, &state);
+            (QuickMessageShortcut::Invalid, Err(invalid))
         }
+        Ok(wanted) => match hold(app, &state, wanted) {
+            Ok(answer) => (answer, Ok(answer)),
+            Err(error) => (QuickMessageShortcut::Off, Err(error)),
+        },
     };
     if answer == QuickMessageShortcut::Registered {
         // Built now, hidden, the first press shows it at once.
@@ -139,7 +190,72 @@ pub(crate) fn quick_message_shortcut_set<R: Runtime>(
     } else {
         put_away(app, &state);
     }
-    Ok(answer)
+    say(
+        app,
+        &state,
+        QuickMessageShortcutState {
+            accelerator,
+            answer,
+        },
+    );
+    result
+}
+
+/// Holds what was asked for in place of the shortcut held before, and says
+/// what the system answered. An error is the app's own failure, and none is
+/// held after it.
+fn hold<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &QuickMessage,
+    wanted: Wanted,
+) -> Result<QuickMessageShortcut, String> {
+    let held = *lock(&state.held);
+    match wanted {
+        Wanted::Hold(shortcut) if held == Some(shortcut) => Ok(QuickMessageShortcut::Registered),
+        wanted => {
+            release(app, state);
+            match wanted {
+                Wanted::Off => Ok(QuickMessageShortcut::Off),
+                Wanted::Unsupported => Ok(QuickMessageShortcut::Unsupported),
+                Wanted::Hold(shortcut) => {
+                    let answer = held_or_taken(shortcuts(app)?.register(shortcut))?;
+                    if answer == QuickMessageShortcut::Registered {
+                        *lock(&state.held) = Some(shortcut);
+                    }
+                    Ok(answer)
+                }
+            }
+        }
+    }
+}
+
+/// Lets the held shortcut go. The record is free again before the system is
+/// asked: letting a shortcut go waits for the main thread, where a press
+/// reads the record, and neither may wait for the other.
+fn release<R: Runtime>(app: &AppHandle<R>, state: &QuickMessage) {
+    let held = lock(&state.held).take();
+    if let Some(held) = held {
+        let_go(app, held);
+    }
+}
+
+/// Records what the setting came to and tells every window, within the turn
+/// that settled it, so the windows hear the settings in their order.
+fn say<R: Runtime>(app: &AppHandle<R>, state: &QuickMessage, said: QuickMessageShortcutState) {
+    *lock(&state.said) = said.clone();
+    if let Err(error) = app.emit(SHORTCUT_EVENT, said) {
+        eprintln!("[quick-message] the windows were not told of the shortcut: {error}");
+    }
+}
+
+/// What the last setting of the shortcut came to. Only a full window may ask:
+/// each reads it once and then hears [`SHORTCUT_EVENT`].
+#[tauri::command]
+pub(crate) fn quick_message_shortcut_state<R: Runtime>(
+    window: WebviewWindow<R>,
+) -> Result<QuickMessageShortcutState, String> {
+    full_window_caller(&window)?;
+    Ok(lock(&window.app_handle().state::<QuickMessage>().said).clone())
 }
 
 /// Shows the box, as the menu bar's "Quick message…" asks. Only a full window
@@ -151,7 +267,7 @@ pub(crate) fn quick_message_show<R: Runtime>(window: WebviewWindow<R>) -> Result
     let state = app.state::<QuickMessage>();
     let _turn = lock(&state.turn);
     let quick = state.window(app)?;
-    let place = shown(quick.as_ref()) == Shown::Hidden;
+    let place = shown(quick.as_ref(), false) == Shown::Hidden;
     show(app, &state, quick, place)
 }
 
@@ -163,10 +279,20 @@ pub(crate) fn quick_message_hide<R: Runtime>(window: WebviewWindow<R>) -> Result
         full_window_caller(&window)?;
     }
     let app = window.app_handle();
-    match app.state::<QuickMessage>().window(app)? {
-        Some(quick) => quick.hide().map_err(unavailable),
+    let state = app.state::<QuickMessage>();
+    match state.window(app)? {
+        Some(quick) => hide(&state, &quick),
         None => Ok(()),
     }
+}
+
+/// Hides the box, and gives the front back to the app the box came forward
+/// over if the person was still in the box.
+fn hide<R: Runtime>(state: &QuickMessage, quick: &WebviewWindow<R>) -> Result<(), String> {
+    let in_box = quick.is_visible().unwrap_or(false) && quick.is_focused().unwrap_or(false);
+    quick.hide().map_err(unavailable)?;
+    state.hidden(in_box);
+    Ok(())
 }
 
 /// Sets the box's height in logical points, between 80 and 640, as its page
@@ -188,6 +314,10 @@ pub(crate) fn quick_message_resize<R: Runtime>(
         .to_logical::<f64>(scale)
         .width;
     let corner = window.outer_position().map_err(unavailable)?;
+    let height = match window.current_monitor() {
+        Ok(Some(monitor)) => fitted_height(height, f64::from(corner.y), &monitor),
+        _ => height,
+    };
     window
         .set_size(LogicalSize::new(width, height))
         .map_err(unavailable)?;
@@ -239,11 +369,14 @@ fn window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
         WindowEvent::CloseRequested { api, .. } if quick && state.built.load(Ordering::SeqCst) => {
             if !alone(app.webview_windows().keys().map(String::as_str)) {
                 api.prevent_close();
-                if let Err(error) = window.hide() {
-                    eprintln!("[quick-message] hiding the box failed: {error}");
+                let in_box = window.is_focused().unwrap_or(false);
+                match window.hide() {
+                    Ok(()) => state.hidden(in_box),
+                    Err(error) => eprintln!("[quick-message] hiding the box failed: {error}"),
                 }
             }
         }
+        WindowEvent::Focused(false) if quick => *lock(&state.blurred) = Some(Instant::now()),
         WindowEvent::Destroyed if quick => state.built.store(false, Ordering::SeqCst),
         WindowEvent::Destroyed if alone(app.webview_windows().keys().map(String::as_str)) => {
             if let Some(quick) = app.get_webview_window(QUICK_MESSAGE_LABEL) {
@@ -328,6 +461,15 @@ fn build<R: Runtime>(app: &AppHandle<R>, state: &QuickMessage) -> Result<Webview
         .and_then(WebviewWindowBuilder::build)
         .map_err(unavailable)?;
     state.record(app);
+    // The app's last other window may have closed while the box was being
+    // built, before the box counted as a window: it would keep the app open
+    // with nothing on screen.
+    if alone(app.webview_windows().keys().map(String::as_str)) {
+        if let Err(error) = window.destroy() {
+            eprintln!("[quick-message] the box outlived the app's windows: {error}");
+        }
+        return Err(unavailable("the app's windows closed"));
+    }
     Ok(window)
 }
 
@@ -353,10 +495,12 @@ enum Shown {
     Focused,
 }
 
-fn shown<R: Runtime>(window: Option<&WebviewWindow<R>>) -> Shown {
+/// How the box shows now. `focus_just_taken`: it lost the focus only to the
+/// system reading the shortcut, and counts as focused.
+fn shown<R: Runtime>(window: Option<&WebviewWindow<R>>, focus_just_taken: bool) -> Shown {
     match window {
         Some(window) if window.is_visible().unwrap_or(false) => {
-            if window.is_focused().unwrap_or(false) {
+            if focus_just_taken || window.is_focused().unwrap_or(false) {
                 Shown::Focused
             } else {
                 Shown::Unfocused
@@ -398,8 +542,15 @@ fn press<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let full_window_open = app
         .try_state::<FullWindows>()
         .is_some_and(|windows| windows.any_open().is_some());
-    match pressed(shown(quick.as_ref()), full_window_open) {
-        Press::Hide => quick.map_or(Ok(()), |quick| quick.hide().map_err(unavailable)),
+    match pressed(
+        shown(quick.as_ref(), state.focus_just_taken()),
+        full_window_open,
+    ) {
+        Press::Hide => quick.map_or(Ok(()), |quick| {
+            quick.hide().map_err(unavailable)?;
+            state.hidden(true);
+            Ok(())
+        }),
         Press::Show { main_first, place } => {
             if main_first {
                 bring_main_back(app)?;
@@ -440,6 +591,8 @@ fn show<R: Runtime>(
         None => build(app, state)?,
     };
     if place {
+        // It was hidden: the app in front now is the one it comes over.
+        state.note_front();
         if let Some(spot) = spot(app) {
             if let Err(error) = quick.set_position(spot) {
                 eprintln!("[quick-message] the box shows where it was: {error}");
@@ -473,14 +626,68 @@ mod tests {
     use crate::full_window::MAIN_WINDOW_LABEL;
 
     #[test]
-    fn the_answer_is_one_of_four_words() {
+    fn the_answer_is_one_of_five_words() {
         for (shortcut, word) in [
             (QuickMessageShortcut::Off, "off"),
             (QuickMessageShortcut::Registered, "registered"),
             (QuickMessageShortcut::Taken, "taken"),
             (QuickMessageShortcut::Unsupported, "unsupported"),
+            (QuickMessageShortcut::Invalid, "invalid"),
         ] {
             assert_eq!(serde_json::to_value(shortcut).unwrap(), json!(word));
+        }
+    }
+
+    #[test]
+    fn every_full_window_reads_what_the_last_setting_came_to() {
+        let app = app();
+        let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
+        create_window(&main, "win-9-9").unwrap();
+        let second = app.get_webview_window("win-9-9").unwrap();
+        // Before any asking.
+        assert_eq!(
+            answer(&second, "quick_message_shortcut_state", json!({})),
+            Ok(json!({ "accelerator": null, "answer": "off" }))
+        );
+
+        // Text that is no shortcut is refused, and the windows read that it
+        // was: the one that did not ask too.
+        assert!(invoke(
+            &main,
+            "quick_message_shortcut_set",
+            json!({ "accelerator": "Shift+KeyA" }),
+        )
+        .is_err());
+        for page in [&main, &second] {
+            assert_eq!(
+                answer(page, "quick_message_shortcut_state", json!({})),
+                Ok(json!({ "accelerator": "Shift+KeyA", "answer": "invalid" })),
+                "{}",
+                page.label()
+            );
+        }
+
+        assert_eq!(
+            answer(
+                &second,
+                "quick_message_shortcut_set",
+                json!({ "accelerator": null })
+            ),
+            Ok(json!("off"))
+        );
+        assert_eq!(
+            answer(&main, "quick_message_shortcut_state", json!({})),
+            Ok(json!({ "accelerator": null, "answer": "off" }))
+        );
+
+        // The box and the windows that are not full windows read nothing.
+        for page in [quick_box(&app), window(&app, "win-popout-desk-a")] {
+            assert_eq!(
+                invoke(&page, "quick_message_shortcut_state", json!({})),
+                Err("\"full_window_required\"".to_owned()),
+                "{}",
+                page.label()
+            );
         }
     }
 
@@ -626,6 +833,7 @@ mod tests {
         test_support::app(configure(tauri::test::mock_builder().invoke_handler(
             tauri::generate_handler![
                 quick_message_shortcut_set,
+                quick_message_shortcut_state,
                 quick_message_show,
                 quick_message_hide,
                 quick_message_resize,
@@ -745,6 +953,13 @@ mod tests {
             "plugin:team|workspaces",
             "plugin:global-shortcut|register",
             "plugin:window-focus-qa|report_window",
+            // It draws no menu and no tray, so it can replace neither the
+            // app's menu, whose Quit is the durable one, nor the menu bar item.
+            "plugin:menu|set_as_app_menu",
+            "plugin:menu|new",
+            "plugin:tray|new",
+            "plugin:tray|remove_by_id",
+            "plugin:tray|set_menu",
         ] {
             let refused = invoke(&quick, command, json!({})).expect_err(command);
             assert!(refused.contains("not allowed"), "{command}: {refused}");

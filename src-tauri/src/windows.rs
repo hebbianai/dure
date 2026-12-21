@@ -432,6 +432,7 @@ pub fn run() {
             crate::traffic_lights::set_traffic_light_drop,
             crate::menu_bar::menu_bar_show,
             crate::quick_message::quick_message_shortcut_set,
+            crate::quick_message::quick_message_shortcut_state,
             crate::quick_message::quick_message_show,
             crate::quick_message::quick_message_hide,
             crate::quick_message::quick_message_resize,
