@@ -776,6 +776,47 @@ async fn nudge(mentioned: &Mentioned, now: i64) -> bool {
 }
 
 #[tokio::test]
+async fn only_a_completed_work_input_without_final_text_qualifies_for_a_nudge() {
+    use crate::phone_hub::personal_replies::{TurnAnswer, conclude};
+
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(&mentioned, &conversation, None, "pending", "A question").await;
+    command(
+        &mentioned.state,
+        Some(AGENT),
+        &Command::MarkRead {
+            conversation: conversation.clone(),
+            seq,
+        },
+    )
+    .await
+    .unwrap();
+    let mut turn = completed(&mentioned, &conversation, vec![seq], "empty-turn").await;
+    turn.response = None;
+    async fn outcome(mentioned: &Mentioned, turn: &Completed) -> TurnAnswer {
+        conclude(
+            &mentioned.state,
+            &mentioned.opened().await,
+            &mentioned.home(),
+            &AgentIdV1::new(AGENT).unwrap(),
+            turn,
+        )
+        .await
+        .unwrap()
+    }
+    let inputs = std::mem::take(&mut turn.inputs);
+    assert_eq!(outcome(&mentioned, &turn).await, TurnAnswer::Skipped);
+    turn.inputs = inputs;
+    turn.inputs_complete = false;
+    assert_eq!(outcome(&mentioned, &turn).await, TurnAnswer::Skipped);
+    turn.inputs_complete = true;
+    assert_eq!(outcome(&mentioned, &turn).await, TurnAnswer::NoText);
+    turn.response = Some("The answer".into());
+    assert_eq!(outcome(&mentioned, &turn).await, TurnAnswer::Posted);
+}
+
+#[tokio::test]
 async fn a_partial_answer_and_restart_never_nudge_the_same_stretch_twice() {
     let mentioned = Mentioned::start().await;
     let conversation = direct(&mentioned).await;

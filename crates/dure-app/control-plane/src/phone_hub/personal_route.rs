@@ -446,7 +446,7 @@ pub(crate) async fn pass(
             match super::personal_replies::finish(state, opened, &home, &agent_id).await {
                 Ok(finished) => {
                     passed.moved |= finished.posted;
-                    if finished.waiting
+                    if finished.unanswered
                         && !finished.posted
                         && matches!(&reading, Reading::Waiting { .. })
                     {
