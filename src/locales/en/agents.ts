@@ -309,6 +309,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.runtime.keptLogin.signedOut": "The agent's current account is signed out. Sign in to it again, then try again.",
 	"agents.runtime.keptLogin.otherFolder": "The agent runs on a different account folder than its current account's.",
 	"agents.runtime.sourceKeptLogin": "{reason} Nothing was changed, and the agent keeps running as it was.",
+	"agents.runtime.sourceKeptWriter": "Another session claimed this conversation, and Dure hasn't seen it let go. Nothing changed, and the agent keeps running. Try again once that session ends.",
 	"agents.runtime.switchingToChat": "Switching to Chat…",
 	"agents.runtime.switchToChat": "Switch to Chat",
 	"agents.runtime.switchToChatFailed": "Couldn't confirm the Chat switch. Retry to recover the current session state.",

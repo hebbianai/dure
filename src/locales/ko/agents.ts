@@ -309,6 +309,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.keptLogin.signedOut": "에이전트가 지금 쓰는 계정이 로그아웃되어 있습니다. 다시 로그인한 뒤 다시 시도하세요.",
 	"agents.runtime.keptLogin.otherFolder": "에이전트가 지금 계정의 폴더가 아닌 다른 계정 폴더로 실행되고 있습니다.",
 	"agents.runtime.sourceKeptLogin": "{reason} 아무것도 바뀌지 않았고, 에이전트는 그대로 계속 실행됩니다.",
+	"agents.runtime.sourceKeptWriter": "다른 세션이 이 대화를 차지했고, Dure는 아직 놓았다는 신호를 보지 못했습니다. 아무것도 바뀌지 않았고 에이전트는 계속 실행됩니다. 그 세션이 끝난 뒤 다시 시도하세요.",
 	"agents.runtime.switchingToChat": "Chat으로 전환하는 중…",
 	"agents.runtime.switchToChat": "Chat으로 전환",
 	"agents.runtime.switchToChatFailed": "Chat 전환 상태를 확인하지 못했습니다. 재시도하면 현재 세션 상태로 복구됩니다.",

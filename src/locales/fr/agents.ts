@@ -309,6 +309,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.keptLogin.signedOut": "Le compte actuel de l’agent est déconnecté. Reconnectez-vous à ce compte, puis réessayez.",
 	"agents.runtime.keptLogin.otherFolder": "L’agent s’exécute avec un autre dossier de compte que celui de son compte actuel.",
 	"agents.runtime.sourceKeptLogin": "{reason} Rien n’a été modifié et l’agent continue de s’exécuter comme avant.",
+	"agents.runtime.sourceKeptWriter": "Une autre session a réservé cette conversation, et Dure ne l’a pas encore vue la libérer. Rien n’a changé et l’agent continue de s’exécuter. Réessayez une fois cette session terminée.",
 	"agents.runtime.switchingToChat": "Passage au Chat…",
 	"agents.runtime.switchToChat": "Passer au Chat",
 	"agents.runtime.switchToChatFailed": "Impossible de confirmer le passage au Chat. Réessayez pour récupérer l’état actuel de la session.",

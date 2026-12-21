@@ -310,6 +310,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.keptLogin.signedOut": "エージェントが今使っているアカウントはサインアウトしています。もう一度サインインしてから、もう一度お試しください。",
 	"agents.runtime.keptLogin.otherFolder": "エージェントは、今のアカウントのものとは別のアカウントフォルダーで動いています。",
 	"agents.runtime.sourceKeptLogin": "{reason}何も変更されておらず、エージェントはそのまま動き続けます。",
+	"agents.runtime.sourceKeptWriter": "別のセッションがこの会話を確保しており、Dure はまだ解放を確認していません。何も変わっておらず、エージェントは動き続けます。そのセッションが終了してから、もう一度お試しください。",
 	"agents.runtime.switchingToChat": "Chatに切り替え中…",
 	"agents.runtime.switchToChat": "Chatに切り替える",
 	"agents.runtime.switchToChatFailed": "Chatへの切り替えを確認できませんでした。再試行すると現在のセッション状態に復旧します。",

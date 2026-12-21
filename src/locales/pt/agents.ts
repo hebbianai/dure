@@ -309,6 +309,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.keptLogin.signedOut": "A conta atual do agente está com a sessão encerrada. Entre nela de novo e tente outra vez.",
 	"agents.runtime.keptLogin.otherFolder": "O agente é executado com uma pasta de conta diferente da pasta da conta atual.",
 	"agents.runtime.sourceKeptLogin": "{reason} Nada foi alterado, e o agente continua sendo executado como estava.",
+	"agents.runtime.sourceKeptWriter": "Outra sessão reservou esta conversa, e o Dure ainda não a viu liberá-la. Nada mudou, e o agente continua em execução. Tente de novo quando essa sessão terminar.",
 	"agents.runtime.switchingToChat": "Mudando para o Chat…",
 	"agents.runtime.switchToChat": "Mudar para o Chat",
 	"agents.runtime.switchToChatFailed": "Não foi possível confirmar a mudança para o Chat. Tente novamente para recuperar o estado atual da sessão.",

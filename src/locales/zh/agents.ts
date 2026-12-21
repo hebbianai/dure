@@ -310,6 +310,7 @@ export const agents: Record<string, string> = {
 	"agents.runtime.keptLogin.signedOut": "代理当前使用的账户已退出登录。请重新登录，然后重试。",
 	"agents.runtime.keptLogin.otherFolder": "代理运行时使用的账户文件夹不是其当前账户的文件夹。",
 	"agents.runtime.sourceKeptLogin": "{reason}未做任何更改，代理会照原样继续运行。",
+	"agents.runtime.sourceKeptWriter": "另一个会话占用了此对话，Dure 尚未看到它释放。没有任何更改，代理会继续运行。请在该会话结束后重试。",
 	"agents.runtime.switchingToChat": "正在切换到 Chat…",
 	"agents.runtime.switchToChat": "切换到 Chat",
 	"agents.runtime.switchToChatFailed": "无法确认已切换到 Chat。请重试以恢复当前会话状态。",
