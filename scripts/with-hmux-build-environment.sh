@@ -81,7 +81,9 @@ if [ "$(/usr/bin/uname -s)" = Darwin ]; then
     x86_64-unknown-linux-musl)
       HMUX_GHOSTTY_CROSS_TARGET=$hmux_product_target
       CRATE_CC_NO_DEFAULTS=1
-      CFLAGS_x86_64_unknown_linux_musl=-fPIC
+      # Without cc's defaults nothing names an optimisation level, and the
+      # Zig compiler then builds C for debugging, several times slower.
+      CFLAGS_x86_64_unknown_linux_musl="-fPIC -O2"
       CC_x86_64_unknown_linux_musl="$hmux_product_script_directory/hmux-ghostty-zig-cc.sh"
       AR_x86_64_unknown_linux_musl="$hmux_product_script_directory/hmux-ghostty-zig-ar.sh"
       export HMUX_GHOSTTY_CROSS_TARGET
@@ -93,7 +95,9 @@ if [ "$(/usr/bin/uname -s)" = Darwin ]; then
     aarch64-unknown-linux-musl)
       HMUX_GHOSTTY_CROSS_TARGET=$hmux_product_target
       CRATE_CC_NO_DEFAULTS=1
-      CFLAGS_aarch64_unknown_linux_musl=-fPIC
+      # Without cc's defaults nothing names an optimisation level, and the
+      # Zig compiler then builds C for debugging, several times slower.
+      CFLAGS_aarch64_unknown_linux_musl="-fPIC -O2"
       CC_aarch64_unknown_linux_musl="$hmux_product_script_directory/hmux-ghostty-zig-cc.sh"
       AR_aarch64_unknown_linux_musl="$hmux_product_script_directory/hmux-ghostty-zig-ar.sh"
       export HMUX_GHOSTTY_CROSS_TARGET
