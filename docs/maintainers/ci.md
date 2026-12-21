@@ -42,8 +42,8 @@ entry unless it has the label `ci: macos`, as
 
 ## What runs after the merge
 
-The app core, Hmux and desktop jobs, and the phone hub's tests with real Hmux,
-take longer than every change should wait (#2866). A pull request and its merge queue entry run such a job only for a change
+The app core, Hmux and desktop jobs take longer than every change should wait
+(#2866). A pull request and its merge queue entry run such a job only for a change
 to a file that the job's tests cover themselves: the part's own code, or a file
 elsewhere that they start, read or compile in, such as a module of the `dure` CLI
 (`suiteOwnsPath` in the [scope classifier](../../scripts/lib/push-gate-scope.mjs)). A
@@ -51,7 +51,7 @@ new version of Dure in a manifest or lockfile is no such change. For a change th
 only reaches the part, through a crate it links or a shared file, the lints, types
 and compile checks run before the merge and the job after it.
 
-[after-merge.yml](../../.github/workflows/after-merge.yml) runs these jobs on
+[after-merge.yml](../../.github/workflows/after-merge.yml) runs the three jobs on
 `main`, for everything since its last successful run, whether or not the queue ran
 them. One run goes on while a newer push replaces the one waiting behind it. Its
 macOS jobs stand in the line for hosted runners, behind the merge queue and a
@@ -59,7 +59,7 @@ release. Neither of those waits for it, and its result is no release evidence: a
 dispatch of `public-repository.yml` on `main` or on a release's tag leaves these jobs
 out as well. A release with `verification=full` runs their suites itself before it
 makes its tag. A run that doesn't pass opens an issue, or adds a comment to the open
-one, with the changes it covered. To run these jobs without a new commit on
+one, with the changes it covered. To run the three jobs without a new commit on
 `main`, dispatch `after-merge.yml`. On any other branch a dispatch of
 `public-repository.yml` runs every check, so a change to these jobs can run them first.
 

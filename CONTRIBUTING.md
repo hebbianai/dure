@@ -1014,11 +1014,11 @@ first wait for a maintainer's approval ([step 6](#your-first-pull-request)).
 | --- | --- | --- | --- |
 | None | Documentation checks | Runs | That you previewed the Markdown |
 | `verify:push:frontend`, `verify:push:all-js:checks`, `verify:push:design-coverage`, `verify:push:tooling`, `verify:push:qa-tooling`, `verify:push:script-tests`, `verify:push:mobile-web` | Store steps, Frontend checks, Script checks, Mobile web checks, Dependency advisories | Runs | The commands you ran |
-| `verify:push:app-core` | App core checks, Phone hub with real Hmux | Runs when you change the app core or the CLI; for another change the lints run, and the tests [after the merge](#what-runs-after-the-merge). The phone hub's tests with real Hmux (`pnpm test:hmux-phone-hub-native`) run when you change the phone hub or the Hmux CLI or runtime | The commands you ran |
+| `verify:push:app-core` | App core checks | Runs when you change the app core or the CLI; for another change the lints run, and the tests [after the merge](#what-runs-after-the-merge) | The commands you ran |
 | `verify:push:relay` | Relay checks | Runs | The commands you ran |
 | `verify:push:hub-protocol`, `verify:push:hub-client`, `verify:push:team-qa` | Shared protocol | Runs on Linux and Windows; on macOS in the merge queue | The commands you ran |
 | `verify:push:mobile-rust` | Phone Rust checks | Runs on Linux; on macOS in the merge queue | The commands you ran |
-| `verify:push:hmux-core`, `verify:push:terminal-state-protocol`, `verify:push:hmux-mobile-compat` | Hmux checks, Phone hub with real Hmux, Rust lints on Linux | The lints run; the Hmux checks run in the merge queue when you change Hmux, otherwise [after the merge](#what-runs-after-the-merge). The phone hub's tests with real Hmux (`pnpm test:hmux-phone-hub-native`) run when you change the Hmux CLI or runtime | The commit `pnpm verify:push:hmux-core` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
+| `verify:push:hmux-core`, `verify:push:terminal-state-protocol`, `verify:push:hmux-mobile-compat` | Hmux checks, Rust lints on Linux | The lints run; the Hmux checks run in the merge queue when you change Hmux, otherwise [after the merge](#what-runs-after-the-merge) | The commit `pnpm verify:push:hmux-core` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
 | `verify:push:desktop` | Desktop checks, Windows compile check, Rust lints on Linux | The lints and the Windows compile check run; the desktop checks run in the merge queue when you change the desktop app, otherwise [after the merge](#what-runs-after-the-merge) | The commit `pnpm verify:push:desktop` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
 | `verify:push:sampler` | Sampler checks, Desktop checks, Rust lints on Linux | The sampler checks and the lints run; the desktop checks, which also test the sampler on macOS, run in the merge queue | The commands you ran |
 | `verify:push:process`, `verify:push:feedback`, `verify:push:tooling:syntax`, `verify:push:qa-tooling:syntax` | None | Don't run | That you ran them, or that you couldn't |
@@ -1035,12 +1035,11 @@ the schema they also leave out. They don't build Hmux for iOS, as
 suites, run it yourself and say so.
 
 <a id="what-runs-after-the-merge"></a>
-**What runs after the merge.** The tests of app core, Hmux and the desktop app,
-and those that serve a phone from real Hmux with no app, take longer than every
-change should wait. A change waits for those that cover its files: a change to
-`crates/dure-app/` or the `dure` CLI waits for the tests of app core, one to `hmux/`
-for those of Hmux, one to `src-tauri/` for those of the desktop app, and one to the
-phone hub or the Hmux CLI or runtime for those of the phone hub with real Hmux. When it only reaches a part through a dependency or a shared file, such as
+**What runs after the merge.** The tests of app core, Hmux and the desktop app
+take longer than every change should wait. A change waits for those that cover its
+files: a change to `crates/dure-app/` or the `dure` CLI waits for the tests of app
+core, one to `hmux/` for those of Hmux, one to `src-tauri/` for those of the desktop
+app. When it only reaches a part through a dependency or a shared file, such as
 `package.json`, that part's lints run before the merge and its tests on `main` after
 it. When a test fails there, an issue opens, and the author of the change that broke
 it fixes or reverts it before anything else.

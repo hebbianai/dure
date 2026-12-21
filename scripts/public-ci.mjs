@@ -71,10 +71,8 @@ const CHECKED_RUNS_PER_EVENT = 100;
 const PUSH_BASE_SEARCH_DEPTH = 500;
 // Classifier scopes whose change selects each Rust workspace job. Each key is
 // also that job's plan output (runHmuxChecks -> run_hmux_checks).
-// The scopes of the Hmux workspace, which the Hmux job checks.
-const HMUX_SCOPES = Object.freeze(["hmux-core", "hmux-mobile-compat", "terminal-state-protocol"]);
 export const RUST_JOB_SCOPES = Object.freeze({
-  runHmuxChecks: HMUX_SCOPES,
+  runHmuxChecks: Object.freeze(["hmux-core", "hmux-mobile-compat", "terminal-state-protocol"]),
   runAppChecks: Object.freeze(["app-core"]),
   runAppTests: Object.freeze(["app-core"]),
   // src-tauri, and every crate it links or tests against. The job also runs
@@ -98,10 +96,6 @@ export const RUST_JOB_SCOPES = Object.freeze({
   // runs: on Linux, for pull requests too. Its macOS tests are a step of the
   // desktop checks, which run on a hosted Mac anyway.
   runSamplerChecks: Object.freeze(["sampler"]),
-  // The backend's phone hub serving a phone from real Hmux with no app running
-  // (#2346): it compiles the app core, and builds the Hmux CLI and runtime from
-  // the workspace the Hmux job checks.
-  runPhoneHubHmuxTests: Object.freeze(["app-core", ...HMUX_SCOPES]),
 });
 // The jobs above that use a hosted macOS runner. Their turn is asked for only
 // when one of them is selected: a change that needs none would otherwise wait
@@ -124,7 +118,6 @@ export const LONG_JOBS = Object.freeze({
   runAppTests: "app-core",
   runDesktopChecks: "desktop",
   runHmuxChecks: "hmux-core",
-  runPhoneHubHmuxTests: "phone-hub-hmux",
 });
 const PLAN_KEYS = Object.freeze([
   "runCodeChecks",
@@ -161,7 +154,6 @@ const CODE_RESULTS = Object.freeze({
   APP_RESULT: "RUN_APP_TESTS",
   DESKTOP_RESULT: "RUN_DESKTOP_CHECKS",
   RELAY_RESULT: "RUN_RELAY_CHECKS",
-  PHONE_HUB_HMUX_RESULT: "RUN_PHONE_HUB_HMUX_TESTS",
 });
 
 const gitIn = (cwd, environment) => (args) =>

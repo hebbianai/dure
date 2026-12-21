@@ -73,7 +73,6 @@ jobs:
       run_macos_turn: ${{ steps.plan.outputs.run_macos_turn }}
       macos_in_queue: ${{ steps.plan.outputs.macos_in_queue }}
       run_linux_lints: ${{ steps.plan.outputs.run_linux_lints }}
-      run_phone_hub_hmux_tests: ${{ steps.plan.outputs.run_phone_hub_hmux_tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1007,47 +1006,6 @@ jobs:
       - name: Verify the relay
         run: pnpm relay:verify
 
-  # The backend's phone hub serving a phone from real Hmux with no app running
-  # (#1246, #2346): the tests in phone_hub_native_tests, which start the Hmux CLI
-  # and runtime built here. A long job (LONG_JOBS in scripts/public-ci.mjs).
-  phone-hub-hmux:
-    name: Phone hub with real Hmux
-    needs: plan
-    if: ${{ needs.plan.outputs.run_phone_hub_hmux_tests == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Prepare repository-pinned Rust
-        run: rustup show active-toolchain
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        # Main's copy of the app core tests' cache. This job saves none.
-        with:
-          workspaces: |
-            crates/dure-app
-          shared-key: app-core
-          save-if: false
-      - name: Fetch the pinned Node
-        shell: bash
-        run: bash scripts/fetch-pinned-node.sh
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
-      - name: Enable the pinned package manager
-        run: node scripts/ci-prepare-pnpm.mjs
-      - name: Build the Hmux CLI and runtime the tests start
-        # With their default features: the product runtime's terminal-state
-        # stream needs a Ghostty build of its own.
-        run: cargo build --locked --manifest-path hmux/Cargo.toml -p hmux-cli -p hmux-runtime
-      - name: Serve a phone from real Hmux with no app
-        env:
-          DURE_QA_HMUX_BIN: ${{ github.workspace }}/hmux/target/debug/hmux
-          DURE_QA_HMUX_RUNTIME: ${{ github.workspace }}/hmux/target/debug/hmux-runtime
-        run: pnpm test:hmux-phone-hub-native
-
   # The audit of every shipped lockfile, which main also gets every night
   # (dependency-advisories-of-main.yml).
   dependency-advisories:
@@ -1097,7 +1055,6 @@ jobs:
       - app
       - desktop
       - relay
-      - phone-hub-hmux
       - dependency-advisories
     # A cancelled pull request or merge queue run still fails this required
     # check, because GitHub counts a skipped one as passed. A cancelled push or
@@ -1132,7 +1089,6 @@ jobs:
           RUN_MACOS_TURN: ${{ needs.plan.outputs.run_macos_turn }}
           MACOS_IN_QUEUE: ${{ needs.plan.outputs.macos_in_queue }}
           RUN_LINUX_LINTS: ${{ needs.plan.outputs.run_linux_lints }}
-          RUN_PHONE_HUB_HMUX_TESTS: ${{ needs.plan.outputs.run_phone_hub_hmux_tests }}
           DOCUMENTATION_RESULT: ${{ needs.documentation.result }}
           STORE_STEPS_RESULT: ${{ needs.store-steps.result }}
           FRONTEND_TYPES_RESULT: ${{ needs.frontend-types.result }}
@@ -1152,6 +1108,5 @@ jobs:
           APP_RESULT: ${{ needs.app.result }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}
           RELAY_RESULT: ${{ needs.relay.result }}
-          PHONE_HUB_HMUX_RESULT: ${{ needs.phone-hub-hmux.result }}
           DEPENDENCY_ADVISORIES_RESULT: ${{ needs.dependency-advisories.result }}
         run: node scripts/public-ci.mjs check

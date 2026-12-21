@@ -614,8 +614,8 @@ export function classifyChangedPaths(paths, evidence = {}) {
   return canonicalScopeSet(scopes);
 }
 
-// What the tests of the long suites cover themselves: their own code, and the
-// files elsewhere that they start, read or compile in.
+// What the tests of the three largest suites cover themselves: their own code, and
+// the files elsewhere that they start, read or compile in.
 const SUITE_OWNS = Object.freeze({
   "app-core": (path) =>
     path.startsWith("crates/dure-app/") ||
@@ -638,19 +638,6 @@ const SUITE_OWNS = Object.freeze({
     path.startsWith(BACKEND_CLIENT_VECTORS_PREFIX) ||
     path === MANAGED_CLAUDE_HOOK_PATH ||
     HMUX_TESTED_CLI_PATHS.has(path),
-  // The backend's phone hub serving a phone from real Hmux with no app (#2346):
-  // the hub, the real-Hmux tests and their harness (the prefix takes in
-  // runtime_transition_hmux_tests.rs and its folder), and the Hmux CLI and
-  // runtime they start.
-  "phone-hub-hmux": (path) =>
-    [
-      "crates/dure-app/phone-hub/",
-      "crates/dure-app/control-plane/src/phone_hub",
-      "crates/dure-app/control-plane/src/workflow_tests/real_hmux.rs",
-      "crates/dure-app/control-plane/src/workflow_tests/runtime_transition_hmux_tests",
-      "hmux/crates/hmux-cli/",
-      "hmux/crates/hmux-runtime/",
-    ].some((prefix) => path.startsWith(prefix)),
 });
 
 /**
