@@ -138,12 +138,19 @@ the commands of `pnpm verify:push:sampler`, on the pull request too. Its census
 code differs on macOS, so the desktop checks also run `pnpm sampler:test` and
 `pnpm sampler:clippy` there when the plan selects the sampler: a step of a job that takes a hosted Mac
 anyway, instead of a job that would take another.
-Hmux and desktop checks run on macOS
+Hmux checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
-terminal core that Hmux and the desktop's Hmux runtime sidecar link. Of the two
-Hmux programs the app bundles, CI's desktop checks build only the runtime, which
-some of them run. tauri-build also copies the Hmux CLI, so CI stands in for it
-with a program that fails the job if a check runs it. CI's desktop checks
+terminal core that Hmux links. They run what needs that Mac (`pnpm
+hmux:verify:ci`): the tests of the crates that link the Ghostty core or start
+the runtime (the runtime, the Host, the CLI and the core), the tests of the
+modules whose code differs on macOS, and the lints, which also read that code.
+The job `Hmux tests on Linux` runs the other crates' tests (`pnpm
+hmux:test:workspace`); the local `pnpm hmux:test` runs both halves. The desktop
+checks run the desktop app's tests on macOS without either Hmux program:
+tauri-build copies both into the app, so CI stands in for them with programs
+that fail the job if a check runs one, and Hmux's own tests run the runtime.
+The desktop's lints run only in `Rust lints on Linux`, so code that only macOS
+builds is linted by `pnpm verify:push:desktop` alone. CI's desktop checks
 build the dure crate's tests without debug info, which saves about 100
 seconds; a failing test still names its file and line. For a backtrace with
 line numbers, run the test on a Mac with full debug info:

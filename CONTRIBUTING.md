@@ -992,11 +992,16 @@ formats, tests and lints the Hmux workspace, including the exact-pin Ghostty
 terminal core, and lints the core-free `hmux-host` build that the desktop app
 and the CLI link. It also lints the Windows Hmux runtime for
 `x86_64-pc-windows-msvc`, with the Ghostty core but not its C shim, which needs
-the Windows SDK. `app:verify` checks the generated extension contracts and
-formats, lints and tests the `crates/dure-app` workspace and its provider driver;
-CI runs the lints and the tests, in five parts, side by side.
+the Windows SDK. CI runs the tests of the crates that need no terminal core on
+Linux; a Mac runs those of the crates that link it or start the runtime, the
+tests of the code that differs on macOS and the lints; `Rust lints on Linux`
+formats and lints for Linux and Windows. `app:verify`
+checks the generated extension contracts and formats, lints and tests the
+`crates/dure-app` workspace and its provider driver; CI runs the lints and the
+tests, in five parts, side by side.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
-desktop crate in `src-tauri`. `verify:push:hmux-core` and `verify:push:desktop`
+desktop crate in `src-tauri`; CI tests it on a Mac with stand-ins for the Hmux
+programs and lints it on Linux. `verify:push:hmux-core` and `verify:push:desktop`
 build the Ghostty core, so they need a Mac with Apple silicon.
 `verify:push:rust-linux` runs the part of them that needs no Mac on Linux,
 with the same script as the job `Rust lints on Linux`: it formats and lints the
@@ -1048,7 +1053,7 @@ its Rust jobs run in the merge queue and on `main`, unless it has the label
 | `verify:push:relay` | Relay checks | Runs | The commands you ran |
 | `verify:push:hub-protocol`, `verify:push:hub-client`, `verify:push:team-qa` | Shared protocol | Runs on Linux and Windows; on macOS in the merge queue | The commands you ran |
 | `verify:push:mobile-rust` | Phone Rust checks | Runs on Linux; on macOS in the merge queue | The commands you ran |
-| `verify:push:hmux-core`, `verify:push:terminal-state-protocol`, `verify:push:hmux-mobile-compat` | Hmux checks, Rust lints on Linux | The lints run; the Hmux checks run in the merge queue when you change Hmux, otherwise [after the merge](#what-runs-after-the-merge) | The commit `pnpm verify:push:hmux-core` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
+| `verify:push:hmux-core`, `verify:push:terminal-state-protocol`, `verify:push:hmux-mobile-compat` | Hmux checks, Hmux tests on Linux, Rust lints on Linux | The lints run; the Hmux checks and the Hmux tests on Linux run in the merge queue when you change Hmux, otherwise [after the merge](#what-runs-after-the-merge) | The commit `pnpm verify:push:hmux-core` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
 | `verify:push:desktop` | Desktop checks, Windows compile check, Rust lints on Linux | The lints and the Windows compile check run; the desktop checks run in the merge queue when you change the desktop app, otherwise [after the merge](#what-runs-after-the-merge) | The commit `pnpm verify:push:desktop` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
 | `verify:push:sampler` | Sampler checks, Desktop checks, Rust lints on Linux | The sampler checks and the lints run; the desktop checks, which also test the sampler on macOS, run in the merge queue | The commands you ran |
 | `verify:push:process`, `verify:push:feedback`, `verify:push:tooling:syntax`, `verify:push:qa-tooling:syntax` | None | Don't run | That you ran them, or that you couldn't |
@@ -1080,7 +1085,8 @@ parts of the shared-protocol and phone Rust jobs run on its queue entry, on
 the commit the queue then puts on `main`. Its page then shows the check
 `macOS checks run in the merge queue`. The job `Rust lints on Linux` runs their
 formatting check and lints without a Mac, except for code that only macOS builds
-and what links the Ghostty core; `pnpm verify:push:rust-linux` runs the same
+and what links the Ghostty core (the Hmux checks lint both for Hmux; for the
+desktop app only `pnpm verify:push:desktop` does); `pnpm verify:push:rust-linux` runs the same
 script in a checkout. It also reports what only Linux sees: mark code
 that only macOS uses with
 `#[cfg_attr(not(target_os = "macos"), allow(dead_code))]`, and an import for it

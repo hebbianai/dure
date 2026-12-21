@@ -99,7 +99,7 @@ describe("queue runner admission in every workflow", () => {
         expect(choices.every(hosted), context).toBe(true);
       }
     }
-    expect(guarded).toBe(21);
+    expect(guarded).toBe(22);
   });
 
   it("moves every Linux queue job including reusable workflows, and leaves other systems hosted", () => {
