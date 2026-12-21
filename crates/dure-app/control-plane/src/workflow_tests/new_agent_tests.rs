@@ -11,7 +11,10 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for StartedLauncher
         predecessor: Option<hmux_client::PresentationCheckpointPredecessor>,
     ) -> WorkflowSessionLaunchFutureV1 {
         workflow_launch::CredentialAwareWorkflowSessionLauncher::launch_with_provider_state(
-            &self.0, request, environment, predecessor,
+            &self.0,
+            request,
+            environment,
+            predecessor,
         )
     }
 
@@ -364,22 +367,32 @@ async fn work_keeps_the_original_note_and_uses_the_existing_file_uploader_once()
 async fn restart_after_launch_before_note_delivery_resumes_one_message_without_another_launch() {
     let (root, mut state, launcher, deliverer) = backend().await;
     state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
-        "claude", root.path().join("codex-fixture").to_str().unwrap(), false,
+        "claude",
+        root.path().join("codex-fixture").to_str().unwrap(),
+        false,
     ));
-    *deliverer.outcomes.lock().unwrap() = VecDeque::from([DeliveryOutcome::Fail("fixture_note_not_written", false)]);
+    *deliverer.outcomes.lock().unwrap() =
+        VecDeque::from([DeliveryOutcome::Fail("fixture_note_not_written", false)]);
     let mut request = note("restart-after-launch", json!({"kind":"no_project"}));
     request["providerId"] = json!("claude");
     let waiting = start(&state, request.clone()).await.unwrap();
     assert_eq!(waiting["receipt"]["state"], "retry_required", "{waiting}");
     assert_eq!(launcher.requests().len(), 1);
     assert_eq!(deliverer.requests().len(), 1);
-    let (opened, home) = crate::phone_hub::personal_ops::opened(&state, None).await.unwrap();
+    let (opened, home) = crate::phone_hub::personal_ops::opened(&state, None)
+        .await
+        .unwrap();
     assert!(opened.pending(&home, None, 20).await.unwrap().is_empty());
     drop(opened);
     state.phone_hub.shutdown().await;
     state.descriptor.generation = "restarted-generation".into();
 
-    let (mut reopened, next_launcher, next_deliverer, _) = reopen_fixture_service_state_with_prompt_observation(&state, &root.path().join("domain.sqlite")).await;
+    let (mut reopened, next_launcher, next_deliverer, _) =
+        reopen_fixture_service_state_with_prompt_observation(
+            &state,
+            &root.path().join("domain.sqlite"),
+        )
+        .await;
     make_fixture_mutation_authority(&mut reopened);
     reopened.credential_aware_workflow_launcher = Arc::new(StartedLauncher(next_launcher.clone()));
     reopened.phone_hub.host(Weak::new()).await.unwrap();
@@ -391,7 +404,12 @@ async fn restart_after_launch_before_note_delivery_resumes_one_message_without_a
     let again = start(&reopened, request).await.unwrap();
     assert_eq!(again["receipt"], sent["receipt"]);
     assert_eq!(next_deliverer.requests().len(), 1);
-    assert_eq!(messages(&reopened, sent["conversation"]["conversation"].clone()).await.len(), 1);
+    assert_eq!(
+        messages(&reopened, sent["conversation"]["conversation"].clone())
+            .await
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -399,23 +417,40 @@ async fn released_plan_reader_accepts_legacy_and_new_without_new_persisted_field
     let (_root, state, _, _) = backend().await;
     let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
     let authority = BackendRequestAuthority {
-        backend_id: state.descriptor.backend_id.clone(), generation: state.descriptor.generation.clone(),
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
     };
-    let legacy = preview_agent_spawn(&state, &authority, &json!({
-        "schemaVersion":1,"idempotencyKey":"legacy-shape","projectId":"child-result-project",
-        "providerId":"codex","agentName":"legacy-name","worktree":{"kind":"project_root"}
-    })).await.unwrap();
-    let mut request = note("new-shape", json!({"kind":"project","projectId":"child-result-project"}));
+    let legacy = preview_agent_spawn(
+        &state,
+        &authority,
+        &json!({
+            "schemaVersion":1,"idempotencyKey":"legacy-shape","projectId":"child-result-project",
+            "providerId":"codex","agentName":"legacy-name","worktree":{"kind":"project_root"}
+        }),
+    )
+    .await
+    .unwrap();
+    let mut request = note(
+        "new-shape",
+        json!({"kind":"project","projectId":"child-result-project"}),
+    );
     request["prepareOnly"] = json!(true);
     request.as_object_mut().unwrap().remove("worktree");
     let new = start(&state, request).await.unwrap();
-    assert_eq!(new["receipt"]["plan"]["request"]["worktree"]["kind"], "dedicated");
+    assert_eq!(
+        new["receipt"]["plan"]["request"]["worktree"]["kind"],
+        "dedicated"
+    );
     for result in [legacy, new] {
         let raw = result["receipt"].clone();
-        let read: dure_app::AgentSpawnJournalReceiptV1 = serde_json::from_value(raw.clone()).unwrap();
+        let read: dure_app::AgentSpawnJournalReceiptV1 =
+            serde_json::from_value(raw.clone()).unwrap();
         assert_eq!(serde_json::to_value(read).unwrap(), raw);
         for field in ["note", "attachments", "place", "prepareOnly"] {
-            assert!(raw["plan"]["request"].get(field).is_none(), "{field} is not added to a persisted plan");
+            assert!(
+                raw["plan"]["request"].get(field).is_none(),
+                "{field} is not added to a persisted plan"
+            );
         }
     }
 }
