@@ -58,4 +58,22 @@ describe("readProviderConversationRecord", () => {
 		).resolves.toEqual({ id: "c5" });
 		expect(loadRecord).toHaveBeenCalledTimes(2);
 	});
+
+	it("caches an absent single-record read until the activity fingerprint moves", async () => {
+		loadRecord
+			.mockResolvedValueOnce(undefined)
+			.mockResolvedValueOnce({ id: "c6" });
+		await expect(
+			readProviderConversationRecord(target("cache-c6"), [], 10),
+		).resolves.toBeUndefined();
+		await expect(
+			readProviderConversationRecord(target("cache-c6"), [], 10),
+		).resolves.toBeUndefined();
+		expect(loadRecord).toHaveBeenCalledTimes(1);
+
+		await expect(
+			readProviderConversationRecord(target("cache-c6"), [], 20),
+		).resolves.toEqual({ id: "c6" });
+		expect(loadRecord).toHaveBeenCalledTimes(2);
+	});
 });
