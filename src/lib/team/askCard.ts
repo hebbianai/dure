@@ -77,7 +77,7 @@ export function keptFor(ask: TeamAsk, settled: TeamAnswerValue | "words" | undef
 }
 
 /** The fewest and the most bytes a value may be (`personal_secret.rs`). */
-export const SECRET_VALUE_BYTES = { fewest: 4, most: 4096 } as const;
+const SECRET_VALUE_BYTES = { fewest: 4, most: 4096 } as const;
 
 /** Why a value can't be given, as this computer's backend would refuse it:
  * one line, 4 to 4,096 bytes, no control character. */

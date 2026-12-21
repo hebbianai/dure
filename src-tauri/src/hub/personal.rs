@@ -210,10 +210,16 @@ mod tests {
         for code in ["team_refused", "team_request_invalid"] {
             assert_eq!(said(PersonalOperation::Secret, code), (not_done.code, None));
             let other = failed(code, false);
-            assert_eq!(said(PersonalOperation::Query, code), (other.code, other.because));
+            assert_eq!(
+                said(PersonalOperation::Query, code),
+                (other.code, other.because)
+            );
         }
         assert_eq!(
-            said(PersonalOperation::Secret, "backend_transport_capability_missing"),
+            said(
+                PersonalOperation::Secret,
+                "backend_transport_capability_missing"
+            ),
             (update.code, update.because),
         );
         let read: PersonalOperation = serde_json::from_value(serde_json::json!("watch")).unwrap();
