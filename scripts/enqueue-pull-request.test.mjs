@@ -11,7 +11,7 @@ import {
   placeNext,
   POLL_MS,
   removalReason,
-  UNMERGEABLE_READS,
+  CONFLICTING_READS,
 } from "./enqueue-pull-request.mjs";
 
 const HEAD = "a".repeat(40);
@@ -28,7 +28,8 @@ const open = ({ entry = null, removed = null, ...overrides } = {}) => ({
   ...overrides,
 });
 const queued = (position, removed = null) => open({ entry: { state: "AWAITING_CHECKS", position }, removed });
-const unmergeable = (position) => open({ entry: { state: "UNMERGEABLE", position } });
+// Unmergeable in the queue; `mergeable` says whether with main (CONFLICTING) or only with an entry ahead.
+const unmergeable = (position, mergeable = "CONFLICTING") => open({ entry: { state: "UNMERGEABLE", position }, mergeable });
 const merged = open({ state: "MERGED", mergeCommit: { oid: MERGED } });
 
 // Each read takes the next reading; an Error is thrown, and the last one repeats.
@@ -166,12 +167,12 @@ describe("merging through the merge queue", () => {
     expect(sleeps).toHaveLength(MAX_UNSEEN_READS);
   });
 
-  it("takes out an entry that stays unmergeable, before the queue checks the entries behind it on top of it", async () => {
-    expect(UNMERGEABLE_READS).toBe(2);
+  it("takes out an entry that keeps conflicting with main, instead of leaving it until the queue reaches it", async () => {
+    expect(CONFLICTING_READS).toBe(2);
     const out = await land([open(), queued(6), unmergeable(5), unmergeable(5)]);
     expect(out.result).toEqual({
       outcome: "not merged",
-      detail: "it conflicts with main or an entry ahead, so it was taken out of the merge queue; merge main into it, then run this again",
+      detail: "it conflicts with main, so it was taken out of the merge queue; merge main into it, then run this again",
     });
     expect(out.takenOut).toEqual(["PR_1"]);
     expect(out.logs).toEqual(["In the merge queue at position 6: awaiting checks", "In the merge queue at position 5: unmergeable"]);
@@ -179,6 +180,18 @@ describe("merging through the merge queue", () => {
     const passing = await land([open(), unmergeable(5), queued(4), unmergeable(3), queued(2), merged]);
     expect(passing.result.outcome).toBe("merged");
     expect(passing.takenOut).toEqual([]);
+  });
+
+  it("leaves an entry that conflicts only with an entry ahead, for that one may fail", async () => {
+    const ahead = await land([open(), unmergeable(4, "MERGEABLE"), unmergeable(4, "MERGEABLE"), unmergeable(3, "UNKNOWN"), queued(2), merged]);
+    expect(ahead.result.outcome).toBe("merged");
+    expect(ahead.takenOut).toEqual([]);
+  });
+
+  it("counts the reads of one entry: out of the queue and back, it starts again", async () => {
+    const back = await land([open(), unmergeable(5), open({ removed: removal("R1", "manual") }), unmergeable(9), queued(8), merged]);
+    expect(back.result.outcome).toBe("merged");
+    expect(back.takenOut).toEqual([]);
   });
 
   it("keeps waiting when the entry could not be taken out, for the queue gives it back by itself", async () => {

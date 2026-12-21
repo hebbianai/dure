@@ -1113,14 +1113,23 @@ enforced settings.
 Pull requests reach `main` through GitHub's merge queue. Once the checks pass, a
 maintainer chooses **Merge when ready** or runs
 `node scripts/enqueue-pull-request.mjs <number>`, which waits until the pull
-request is merged or comes back with the reason. When `main` moves so that the
-entry conflicts, the script takes it out at once: the queue would give it back
-only on reaching it, and check the entries behind it again. The queue runs the
-required checks again on the pull request combined with the latest `main` and the
-entries ahead of it, then puts exactly that commit on `main`. So a branch that is
-only behind `main` needs no update; merge `main` into it when it conflicts, or
-when the queue gives it back because the combination failed. Every entry must pass
-by itself, because each run checks only what its own pull request changed.
+request is merged or comes back with the reason. The queue runs the required
+checks again on the pull request combined with the latest `main` and the entries
+ahead of it, then puts exactly that commit on `main`. So a branch that is only
+behind `main` needs no update; merge `main` into it when it conflicts, or when
+the queue gives it back because the combination failed. If the entry still
+conflicts with `main` a minute after the script first sees it, the script takes it
+out instead of leaving it until the queue reaches it, so the entries behind it are
+checked again sooner. Every entry must pass by itself, because each run checks
+only what its own pull request changed.
+
+**Nothing merges around the queue, a maintainer's own fixes included.** A merge
+around it starts the checks of every entry being checked again: on 2026-12-21,
+12 such merges cost the entries behind them 444 minutes (#2866). An urgent fix
+goes in with `node scripts/enqueue-pull-request.mjs <number> --next`, in front of
+the entries that wait and behind those being checked, also while `main` is red:
+it stands at the head and passes there. The one exception is GitHub's queue itself
+being down. Then a maintainer merges directly and says why on #2866.
 
 Contributors remain responsible for everything they submit, including work
 prepared with AI tools. Check the diff, verify claims, and describe any testing

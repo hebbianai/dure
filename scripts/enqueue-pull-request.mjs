@@ -12,9 +12,10 @@
 // that wait, and behind those being checked. GitHub's own jump puts it in front
 // of everything and so starts every running check again.
 //
-// An entry that stays unmergeable is taken out at once (#2866). The queue would
-// give it back only when it reaches it, and the entries behind it, already
-// checked on top of it, would all be checked again.
+// An entry that still conflicts with main a minute later is taken out (#2866),
+// instead of staying until the queue reaches it: the entries behind it, checked
+// on top of it, are checked again sooner, and its author learns of it at once.
+// One that conflicts only with an entry ahead stays, for that one may fail.
 import { setTimeout as delay } from "node:timers/promises";
 import { gitHubApi, gitHubGraphql } from "./lib/github-api.mjs";
 import {
@@ -59,9 +60,9 @@ const DEQUEUE = `mutation($id: ID!) {
   dequeuePullRequest(input: { id: $id }) { mergeQueueEntry { position } }
 }`;
 
-// Read as unmergeable this many times in a row, a poll apart, an entry is taken out:
-// one read can catch GitHub between two states.
-export const UNMERGEABLE_READS = 2;
+// Read as conflicting with main this many times in a row, a poll apart, an entry is
+// taken out: one read can catch GitHub between two states.
+export const CONFLICTING_READS = 2;
 
 const messageOf = (error) => (error instanceof Error ? error.message : String(error));
 
@@ -122,7 +123,7 @@ export async function placeNext({ number, readEntries, moveToEnd, enqueue, sleep
  * resolves with the outcome (a key of EXIT_CODES) and its detail. `place()`
  * moves it within the queue before the wait.
  * `describeRemoval(removal)` says why the queue gave the pull request back.
- * `takeOut(pull)` takes an entry that stays unmergeable out of the queue.
+ * `takeOut(pull)` takes an entry that keeps conflicting with main out of the queue.
  */
 export async function mergeThroughQueue({
   read,
@@ -158,7 +159,7 @@ export async function mergeThroughQueue({
   let takenOut = null;
   let shown = null;
   let problem = null;
-  let unmergeable = 0;
+  let conflictingReads = 0;
   for (let unseen = 0; unseen < MAX_UNSEEN_READS; ) {
     await sleep(POLL_MS);
     unseen += 1;
@@ -174,6 +175,8 @@ export async function mergeThroughQueue({
     if (end) return end;
     const removal = lastQueueRemoval(pull);
     const entry = pull.mergeQueueEntry;
+    // Reads in a row of one entry: one out of the queue, perhaps put back, starts again.
+    if (!entry) conflictingReads = 0;
     if (entry) {
       unseen = 0;
       // Someone may have put it back after a removal this loop never saw.
@@ -181,13 +184,14 @@ export async function mergeThroughQueue({
       const status = `In the merge queue at position ${entry.position}: ${entry.state.toLowerCase().replaceAll("_", " ")}`;
       if (status !== shown) log(status);
       shown = status;
-      unmergeable = entry.state === UNMERGEABLE_ENTRY ? unmergeable + 1 : 0;
-      if (unmergeable >= UNMERGEABLE_READS && takeOut) {
+      const conflicting = entry.state === UNMERGEABLE_ENTRY && pull.mergeable === "CONFLICTING";
+      conflictingReads = conflicting ? conflictingReads + 1 : 0;
+      if (conflictingReads >= CONFLICTING_READS && takeOut) {
         try {
           takeOut(pull);
           return {
             outcome: "not merged",
-            detail: "it conflicts with main or an entry ahead, so it was taken out of the merge queue; merge main into it, then run this again",
+            detail: "it conflicts with main, so it was taken out of the merge queue; merge main into it, then run this again",
           };
         } catch (error) {
           // The queue gives it back by itself when it reaches it.
