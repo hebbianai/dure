@@ -176,27 +176,32 @@ build as usual. An app that can't start has to be replaced from the DMG by hand.
 
 ## Reconcile versions after each release
 
-A release never changes `main`. The version job commits the nine version
+A release never changes `main`. The version job commits the seven version
 inventory files (`package.json`, `cli/package.json`, `src-tauri/tauri.conf.json`,
 `src-tauri/Cargo.toml`, `hmux/Cargo.toml` and the `Cargo.lock` files of
-`src-tauri`, `hmux`, `crates/dure-app` and `mobile/src-tauri`) only to
-`release/vX.Y.Z` and its tag. Once a version tag exists, reconcile `main` through
-it before the next dispatch, whether that release was published, left as a draft
-or stopped after tagging. Otherwise the next run selects the same version and
-preflight refuses it as already reserved.
+`src-tauri` and `hmux`) only to `release/vX.Y.Z` and its tag. Once a version
+tag exists, reconcile `main` through it before the next dispatch, whether that
+release was published, left as a draft or stopped after tagging. Otherwise the
+next run selects the same version and preflight refuses it as already reserved.
+
+Of Dure's own crates only the programs take the release version: the app
+(`dure`), `hmux-cli` and `hmux-runtime`. The libraries keep version 0.1.0, so a
+release recompiles none of them unless their code changed (#2866). A new Hmux
+library takes `version = "0.1.0"`, not `version.workspace = true`; a test of the
+release candidate refuses any other local package at the release version.
 
 From a clean checkout of current `main`:
 
 ```sh
 corepack pnpm release:bookkeeping v0.2.53           # dry run, writes nothing
 corepack pnpm release:bookkeeping v0.2.53 --apply
-git diff --stat                                     # the nine files, version lines only
+git diff --stat                                     # the seven files, version lines only
 git commit -am "chore(release): reconcile versions through v0.2.53"
 ```
 
 The command reads the tag's commit from `hebbianai/dure` and fetches the tag by
 exact name when it is missing locally; a local tag that differs is refused. The
-tag must be a single-parent commit that changes only the nine files' version
+tag must be a single-parent commit that changes only those files' version
 fields. Its lockfiles are checked against the Cargo crate inventory that the
 tag's own source declares in `scripts/lib/release-cargo-workspaces.json`, so a
 crate renamed on `main` after the release does not invalidate the tag. Only
@@ -589,14 +594,32 @@ gh workflow run linux-desktop.yml --repo hebbianai/dure --ref main
 
 On a hosted runner the signed macOS build is most of a release, and most of
 that build is compiling Rust (#836, #2866). A release of `main` therefore hands
-the third-party crates it compiled to the next release of `main`
+the crates it compiled to the next release of `main`
 (`scripts/release-dependencies.mjs`). The macOS build, the Linux supply and each
-Linux package keep the Cargo outputs that their own crates were built from as a
-`release-dependencies-…` artifact of their run, for 14 days. Cargo's
-fingerprints say which outputs those are, so a version that an update replaced,
-or everything an earlier toolchain compiled, is left behind. The same job of
-the next release starts from the newest one. Cargo then compiles the release's
-own crates, which change with every version, and the dependencies that changed.
+Linux package keep the Cargo outputs their builds used as a
+`release-dependencies-…` artifact of their run, for 14 days, with the commit
+they were built from and the versions of the C compiler, the linker (on Linux)
+and the SDK (on macOS) they were built with. Cargo's fingerprints say which
+outputs those are, so a version that an update replaced, or everything an
+earlier Rust toolchain compiled, is left behind, and so are the programs that
+take the release version, which every release compiles. The same job of the
+next release starts from the newest one, unless the artifact names other
+versions of those tools, or none: Cargo does not compare them, so it then
+compiles every crate.
+
+A fresh checkout gives every file a new time, which Cargo takes for a change.
+So before the build, every tracked file that is the same as at that commit gets
+an old time: one not changed between that commit and the release's, not changed
+in the checkout, and not among the files that differed from the commit when the
+outputs were built. The others get the time of that moment, and Cargo compiles the
+crates that read them and what is built on them, as on a developer's machine;
+so does a file that a tracked link leads to, as Cargo reads it through the link.
+An output whose files changed during its build is not kept, nor a build
+script's run whose watched files changed after it ran. When the checkout can't
+be compared with the archive's commit, or a link or `.gitattributes` changed
+since, every file keeps its time and Cargo compiles all of Dure's own crates. Only the programs take the release
+version (see [Reconcile versions after each release](#reconcile-versions-after-each-release)),
+so a release that changes no Rust compiles only them.
 
 The artifact never passes through a cache: any job that runs on `main` can
 write the repository's caches, and only the jobs of a release run write its

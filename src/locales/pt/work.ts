@@ -28,7 +28,6 @@ export const work: Record<string, string> = {
 	"work.detail.moveRight": "Mover para a direita",
 	"work.detail.removed": "Este agente foi removido.",
 	"work.conversation.label": "Conversa",
-	"work.conversation.none": "Nenhum registro de conversa para mostrar aqui.",
 	"work.backgroundWork.failed": "{n} com falha",
 	"work.backgroundWork.stopped": "{n} parado(s)",
 	"work.backgroundWork.done": "{n} concluído(s)",
@@ -48,6 +47,7 @@ export const work: Record<string, string> = {
 	"work.conversations.unread": "{count} não lidas",
 	"work.conversations.notSent": "Uma resposta sua não foi enviada",
 	"work.conversation.showWork": "Ver o trabalho",
+	"work.conversation.openPane": "Abrir painel do agente",
 	"work.conversation.nothingYet": "Nada ainda. O que este agente disser a você aparece aqui.",
 	"work.conversation.reading": "Lendo…",
 };
