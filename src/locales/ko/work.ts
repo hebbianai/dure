@@ -39,6 +39,8 @@ export const work: Record<string, string> = {
 	"work.backgroundWork.readOnly": "읽기 전용입니다. 지켜보고 조정할 병렬 작업은 에이전트에게 dure run으로 시작해 달라고 요청하세요.",
 	"work.preview.on": "새 작업 화면을 켰습니다.",
 	"work.preview.off": "새 작업 화면을 껐습니다.",
+	"work.conversations.search": "에이전트 검색",
+	"work.conversations.noMatches": "일치하는 에이전트가 없습니다",
 	"work.conversations.showAll": "모두 보기 · {count}",
 	"work.conversations.yours": "나: {text}",
 	"work.conversations.files": "파일 있음",

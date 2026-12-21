@@ -19,6 +19,7 @@ import {
 	agentIdFromPane,
 } from "@/lib/workspace/layout/agentPaneParameters";
 import { terminalPaneHostId } from "@/lib/terminal/paneHostIdentity";
+import { pinKeyOfPane } from "@/lib/agents/agentPin";
 import type { LocalHmuxPaneParameters } from "@/lib/workspace/pane/paneHmuxRehostAction";
 import { useStore } from "@/store";
 import type { Agent, Space } from "@/types";
@@ -41,7 +42,6 @@ export function usePaneChromeState({
 	component,
 	desktopId,
 	paneRuntimeId,
-	pinKey,
 	includeSwitchCandidates,
 }: {
 	params: PaneParams | undefined;
@@ -49,7 +49,6 @@ export function usePaneChromeState({
 	component: string;
 	desktopId: string | undefined;
 	paneRuntimeId: string;
-	pinKey: string;
 	includeSwitchCandidates: boolean;
 }) {
 	const agentId = agentIdFromPane({ id: panelId, component, params });
@@ -124,6 +123,8 @@ export function usePaneChromeState({
 		agent ? s.agentActivity[agent.id] === "exited" : false,
 	);
 	const getHmuxHealthSnapshot = () => getHmuxPaneHealth(paneRuntimeId);
+	// The pin of a pane that shows an agent is the agent's (agentPin).
+	const pinKey = pinKeyOfPane(desktopId, panelId, agent);
 	const pinned = useStore((s) => s.pinnedPanes[pinKey] === true);
 	const togglePanePin = useStore((s) => s.togglePanePin);
 	const allAgents = useStore((s) =>
@@ -153,6 +154,7 @@ export function usePaneChromeState({
 		hmuxHealth,
 		agentExited,
 		getHmuxHealthSnapshot,
+		pinKey,
 		pinned,
 		togglePanePin,
 		allAgents,

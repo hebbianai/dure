@@ -635,11 +635,9 @@ export function installDeferredCredentialSwitchWatch(): () => void {
 		error: unknown,
 	) => {
 		// A busy session refuses before admission, or from the stop that kept
-		// it (#2662): either way the switch waits for its next completed turn.
-		if (
-			error instanceof DureAgentRuntimeSourceActiveError &&
-			error.sourceBusy
-		) {
+		// it, for being busy or unsaid (#2662, #2877): either way the switch
+		// waits for its next completed turn.
+		if (error instanceof DureAgentRuntimeSourceActiveError && error.waitable) {
 			const runtime =
 				useStore.getState().sessionAgentRuntimeState[intent.sourceSessionId];
 			if (runtime) {
