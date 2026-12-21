@@ -14,6 +14,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { flushSync } from "react-dom";
 import {
 	ChatDisclosure,
 	ChatDisclosureState,
@@ -266,12 +267,51 @@ function VirtualToolRows({
 		},
 		[memory, virtualizer],
 	);
+	const focusedRowIndex = (target: EventTarget | null): number | null => {
+		if (!(target instanceof Element)) return null;
+		const row = target.closest<HTMLElement>("[data-index]");
+		if (!row || !scrollRef.current?.contains(row)) return null;
+		const index = Number(row.dataset.index);
+		return Number.isInteger(index) && index >= 0 && index < tools.length
+			? index
+			: null;
+	};
 	return (
 		<div
 			ref={scrollRef}
 			role="region"
 			aria-label={label}
 			className="h-96 overflow-y-auto [overflow-anchor:none]"
+			onFocusCapture={(event) => {
+				const index = focusedRowIndex(event.target);
+				if (index !== null) setFocusedKey(tools[index]!.row.key);
+			}}
+			onBlurCapture={(event) => {
+				if (!event.currentTarget.contains(event.relatedTarget)) {
+					setFocusedKey(null);
+				}
+			}}
+			onKeyDownCapture={(event) => {
+				if (
+					event.key !== "Tab" ||
+					event.altKey ||
+					event.ctrlKey ||
+					event.metaKey
+				) {
+					return;
+				}
+				const index = focusedRowIndex(event.target);
+				if (index === null) return;
+				const nextIndex = event.shiftKey ? index - 1 : index + 1;
+				if (nextIndex < 0 || nextIndex >= tools.length) return;
+				if (scrollRef.current?.querySelector(`[data-index="${nextIndex}"]`)) {
+					return;
+				}
+				// Ensure the next native Tab target is in the DOM before the browser
+				// computes focus traversal, even when Tab arrives before the previous
+				// focus update or scroll event commits.
+				flushSync(() => setFocusedKey(tools[index]!.row.key));
+			}}
 		>
 			<div className="relative" style={{ height: virtualizer.getTotalSize() }}>
 				{virtualizer.getVirtualItems().map((item) => (
@@ -281,11 +321,6 @@ function VirtualToolRows({
 						data-index={item.index}
 						className={`absolute top-0 left-0 w-full ${item.index > 0 ? "[&>details]:border-t" : ""}`}
 						style={{ transform: `translateY(${item.start}px)` }}
-						onFocusCapture={() => setFocusedKey(tools[item.index]!.row.key)}
-						onBlurCapture={(event) => {
-							if (!event.currentTarget.contains(event.relatedTarget))
-								setFocusedKey(null);
-						}}
 					>
 						{renderTool(tools[item.index]!)}
 					</div>

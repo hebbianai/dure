@@ -88,19 +88,19 @@ function holdsComposer(
 	return prompt.whileWorking !== true || prompt.unconfirmed === true;
 }
 
-/** The sent prompts once the provider is done: with its queue, since a moment
- * after their send, or with everything, through the idle grace. What no read
- * showed by then holds nothing more. `turnCompletedCount` is the Host's
+/** The sent prompts once the Host reports rest (a moment after their send,
+ * releasing queued prompts), or with everything through the idle grace. What no
+ * read showed by then holds nothing more. `turnCompletedCount` is the Host's
  * count then. */
 export function nativeAgentChatPendingReleased(
 	pending: readonly NativeAgentChatPendingPrompt[],
 	turnCompletedCount: string | undefined,
-	by: "grace" | { readonly queueEmptySinceMs: number },
+	by: "grace" | { readonly idleSinceMs: number },
 ): readonly NativeAgentChatPendingPrompt[] {
 	const ends = (prompt: NativeAgentChatPendingPrompt) =>
 		!prompt.released &&
 		(by === "grace" ||
-			(!holdsComposer(prompt) && prompt.sentAtMs <= by.queueEmptySinceMs));
+			(!holdsComposer(prompt) && prompt.sentAtMs <= by.idleSinceMs));
 	if (!pending.some(ends)) return pending;
 	return pending.map((prompt) =>
 		ends(prompt)
