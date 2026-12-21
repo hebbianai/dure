@@ -51,6 +51,13 @@ describe("SettingsDialog", () => {
     expect(screen.queryByText("Accounts")).toBeNull();
   });
 
+  it("keeps a single page title above the theme section", () => {
+    render(<SettingsDialog onClose={vi.fn()} />);
+    const page = document.querySelector('[data-slot="settings-dialog-scroll-page"]');
+    expect(page?.querySelectorAll("h2")).toHaveLength(1);
+    expect(screen.getByRole("heading", { level: 3, name: t("settings.appearance.theme.title") })).toBeTruthy();
+  });
+
   it("still honors an explicit initialPage", () => {
     render(<SettingsDialog onClose={vi.fn()} initialPage="accounts" />);
 

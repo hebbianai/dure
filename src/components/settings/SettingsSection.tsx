@@ -7,10 +7,18 @@ import { Switch } from "@/components/ui/switch";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
-/** 섹션 — 작은 라벨 하나와 행들. 첫 섹션만 hairline 없이 시작한다.
- *  라벨은 선택이다 — 외관 페이지의 앞 두 구획처럼 시안이 이름을 붙이지 않은
- *  구획도 같은 여백·hairline 리듬을 써야 한다.
- *  pt-2는 바깥 래퍼의 gap-6(24px)에 8px을 더해 시안의 제목-첫 라벨 32px을 만든다. */
+export function SectionTitle({ title, desc }: { title: string; desc?: string }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 data-setting={title} className="text-[11px] leading-[18px] font-medium text-muted-foreground">
+        {title}
+      </h3>
+      {desc && <p className="text-xs text-muted-foreground">{desc}</p>}
+    </div>
+  );
+}
+
+/** The first section leaves space below the page title. Later sections have a divider. */
 export function SettingsSection({
   label,
   first,
@@ -31,11 +39,7 @@ export function SettingsSection({
         first ? "pt-2 pb-6" : "border-t border-border py-6",
       )}
     >
-      {label && (
-        <span className="text-[11px] leading-[18px] font-medium text-muted-foreground">
-          {label}
-        </span>
-      )}
+      {label && <SectionTitle title={label} />}
       <div className={cn("flex w-full flex-col gap-6", className)}>{children}</div>
     </section>
   );

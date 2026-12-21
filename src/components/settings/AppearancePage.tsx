@@ -152,9 +152,9 @@ export function AppearancePage() {
   const interfaceMode = useInterfaceMode();
   return (
     <>
-      <SettingsSection>
+      <SettingsSection label={t("settings.appearance.theme.title")}>
         <SettingRow
-          title={t("settings.appearance.theme.title")}
+          title={t("settings.appearance.title")}
           desc={t("settings.appearance.theme.desc")}
           align="center"
         >
