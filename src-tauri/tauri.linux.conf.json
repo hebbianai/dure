@@ -9,6 +9,13 @@
       "deb",
       "appimage"
     ],
-    "createUpdaterArtifacts": false
+    "createUpdaterArtifacts": false,
+    "linux": {
+      "deb": {
+        "recommends": [
+          "libayatana-appindicator3-1"
+        ]
+      }
+    }
   }
 }
