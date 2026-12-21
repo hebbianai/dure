@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { RUN_HELP, RUN_MESSAGE_OPTIONS } from "./lib/agent-run-help.mjs";
+import { readRunPromptFile } from "./lib/run-prompt.mjs";
 // dure — Dure 에이전트를 외부(터미널/스크립트)에서 제어하는 CLI.
 // Legacy agent control commands may read the app's ~/.dure/agents.json
 // projection. Backend-native session and orchestration commands resolve their
@@ -30,7 +31,7 @@ import { assertNoConversationProjectOptions } from "./lib/conversation-project-o
 import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedLocalBackend } from "./lib/backend-query-context.mjs";
 import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
-import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
+import { loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { hmuxSessionUnavailable } from "./lib/send-target-session.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, invalidSendArguments, peerDeliveryState, sendTargetUnavailable } from "./lib/send-failure.mjs";
 import { draftGuardGuidance } from "./lib/draft-guard-options.mjs";
@@ -51,6 +52,7 @@ import {
 } from "./lib/runtime-diagnostics.mjs";
 import { hmuxCommand } from "./lib/hmux-command.mjs";
 import { sessionPairOptions } from "./lib/session-pair.mjs";
+import { shortId } from "./lib/short-id.mjs";
 import { wholeProjectId } from "./lib/project-selector.mjs";
 import { inspectHubRuns } from "./lib/hub-run-records.mjs";
 import {
@@ -1174,7 +1176,7 @@ async function cmdRead(query, opts) {
     const reg = loadRegistryOptional() ?? { agents: [] };
     const target = await resolveReadTarget(reg, query);
     readLabel = target;
-    const { agentScreenReader } = await import("./lib/agent-current-session.mjs");
+    const { agentScreenReader, successorNote } = await import("./lib/agent-current-session.mjs");
     readScreen = agentScreenReader({
       agent: target,
       capture: (session, signal) =>
@@ -1187,11 +1189,7 @@ async function cmdRead(query, opts) {
       findSuccessor: findAgentSessionSuccessor,
       onSuccessor: (session) => {
         readLabel = session.sessionId;
-        process.stderr.write(
-          `${agentDisplayName(target)} now runs in Session ${session.sessionId} ` +
-            `(workspace ${session.workspaceId}); the app's agent registry still lists ` +
-            `${target.sessionId}. Reading the current Session.\n`,
-        );
+        process.stderr.write(successorNote(target, session, "Reading the current Session."));
       },
     });
   }
@@ -1240,7 +1238,7 @@ async function cmdRead(query, opts) {
         process.stdout.write("\x1b[2J\x1b[H"); // clear
         const label =
           typeof readLabel === "string"
-            ? readLabel
+            ? shortId(readLabel)
             : `${readLabel.name} · ${readLabel.project}`;
         process.stdout.write(
           `\x1b[90m─ ${label} (follow, Ctrl-C to stop) ─\x1b[0m\n`,
@@ -1728,8 +1726,8 @@ async function cmdAgentSpawn(sub, opts) {
   ) {
     fail(
       "Usage: dure spawn preview (--project PROJECT | --path PATH) --provider ID --name NAME --idempotency-key KEY " +
-        "(--no-worktree | --worktree NAME [--base-commit SHA] [--branch REF] | --base-commit SHA --branch REF) [--account ACCOUNT_ID|default] [--model MODEL] [--effort EFFORT] [--setup-command COMMAND] [--prompt TEXT] [--permission-override require_approvals|auto_edit|bypass_approvals] [--skip-permissions] [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent] [--backend ID] [--json] [--verbose]\n" +
-        "        dure spawn apply --operation-id ID --plan-token TOKEN --expected-sequence N [--prompt TEXT] [--backend ID] [--json] [--verbose]\n" +
+        "(--no-worktree | --worktree NAME [--base-commit SHA] [--branch REF] | --base-commit SHA --branch REF) [--account ACCOUNT_ID|default] [--model MODEL] [--effort EFFORT] [--setup-command COMMAND] [--prompt TEXT | --prompt-file PATH] [--permission-override require_approvals|auto_edit|bypass_approvals] [--skip-permissions] [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent] [--backend ID] [--json] [--verbose]\n" +
+        "        dure spawn apply --operation-id ID --plan-token TOKEN --expected-sequence N [--prompt TEXT | --prompt-file PATH] [--backend ID] [--json] [--verbose]\n" +
         "        dure spawn status (--operation-id ID | --idempotency-key KEY) [--backend ID] [--json] [--verbose]",
     );
   }
@@ -1943,11 +1941,8 @@ async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
 }
 
 async function cmdRun(opts, { legacySpawn = false } = {}) {
-  const { readRunPrompt } = await import("./lib/run-prompt.mjs");
-  const promptInput = await readRunPrompt(opts, { legacySpawn });
-  if (promptInput.usageError) fail(RUN_HELP);
-  if (promptInput.error) return writeCliActionError(promptInput.error, opts, "dure.run-prompt/v1", "dure.run.error", "run_prompt_input_failed");
-  const { prompt, positionalPrompt } = promptInput;
+  const positionalPrompt = opts.rest.join(" ");
+  const prompt = legacySpawn ? opts.prompt || positionalPrompt : positionalPrompt;
   const legacyOptionStyle = legacySpawn && (Boolean(opts.agent) || Boolean(opts.prompt));
   const requestedProviderId = legacySpawn ? opts.provider || opts.agent || undefined : opts.provider || undefined;
   if (legacySpawn && opts.reuse) return cmdLegacySpawnReuse(opts, prompt, positionalPrompt, requestedProviderId);
@@ -2003,7 +1998,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   ) {
     fail(RUN_HELP);
   }
-  // --lead: the positional prompt is the goal; the Run carries the bundled
+  // --lead: the prompt is the goal; the Run carries the bundled
   // lead brief in front of it. Composed here, after validation, so an empty
   // goal is refused by the usage check above like any missing prompt.
   const runPrompt =
@@ -3487,7 +3482,8 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       Preview or apply a same-conversation account switch (Claude and Codex)
   dure runs parent <name-or-id>... --parent AGENT | --no-parent | --run-parent
                                       Put agents under another agent of their project, or at the top level
-  dure run [--project <project> | --path <path>] [--provider <id>] [--backend ID] <prompt>
+  dure run [--project <project> | --path <path>] [--provider <id>] [--backend ID] (<prompt> | --prompt-file PATH)
+                                      --prompt-file - reads a UTF-8 prompt from stdin
                                       Start a backend Run; path defaults to cwd, --space ID|NAME
                                       --worktree NAME selects a dedicated checkout; otherwise use the project root
                                       --setup-command runs in the same pane before the provider
@@ -4045,7 +4041,9 @@ async function main() {
       return;
     }
   }
-  if (cmd === "run" || (cmd === "spawn" && !["preview", "apply", "status"].includes(parseOpts(rest).rest[0]))) {
+  const runOptions = cmd === "run" || cmd === "spawn" ? parseOpts(rest, { allowPromptFile: true }) : undefined;
+  const plannedSpawn = cmd === "spawn" && ["preview", "apply", "status"].includes(runOptions.rest[0]);
+  if (runOptions && !plannedSpawn) {
     const options = cmd === "run" ? RUN_MESSAGE_OPTIONS : { ...RUN_MESSAGE_OPTIONS,
       "--reuse": 0, "--reuse-session": 0, "--agent": 1, "-a": 1, "--prompt": 1, "--window-label": 1 };
     const classified = classifyMessageArgs(rest, { options, help: true });
@@ -4087,7 +4085,7 @@ async function main() {
       loadServer, loadRegistry: loadClientProjection, fail,
       resolveBackend: (backend) => backendProfileQueryContext(backend === undefined ? {} : { backendSpecified: true, backend }) });
   }
-  let opts = cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest);
+  let opts = runOptions ?? (cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest));
   opts = await sessionPairOptions(cmd, opts, (load) => sessionQueryContext(opts, load), fail);
   if (
     cmd === "whoami" &&
@@ -4118,15 +4116,30 @@ async function main() {
   if (cmd === "provider-defaults") {
     return await cmdProviderLaunchDefaults(opts);
   }
-  if (cmd === "run") return await cmdRun(opts);
-  if (
-    cmd === "spawn" &&
-    (opts.rest[0] === "preview" ||
-      opts.rest[0] === "apply" ||
-      opts.rest[0] === "status")
-  ) {
-    return await cmdAgentSpawn(opts.rest[0], opts);
+  // Resolve the shorthand once. A literal dash or a dash read from a file is text.
+  if (runOptions && !opts.promptSpecified && opts.promptFile === undefined &&
+      opts.literalStart !== 0 && opts.rest.length === 1 && opts.rest[0] === "-") {
+    opts.promptFile = "-";
+    opts.rest = [];
   }
+  if (runOptions?.promptFile !== undefined) {
+    if (plannedSpawn && opts.rest[0] === "status") fail("spawn status takes no --prompt-file.", 2);
+    if (opts.promptSpecified || opts.rest.length !== (plannedSpawn ? 1 : 0)) {
+      fail("Use --prompt-file without a positional prompt or --prompt.", 2);
+    }
+    // Classify the command before reading. Prompt contents are never parsed as options or subcommands.
+    try {
+      const text = await readRunPromptFile(opts.promptFile);
+      if (plannedSpawn) opts.prompt = text;
+      else opts.rest = [text];
+    } catch (error) {
+      return writeCliActionError(
+        new Error(`--prompt-file: ${error.message}`), opts, "dure.run-prompt/v1", "dure.run.error", "run_prompt_input_failed",
+      );
+    }
+  }
+  if (cmd === "run") return await cmdRun(opts);
+  if (plannedSpawn) return await cmdAgentSpawn(opts.rest[0], opts);
   if (cmd === "spawn") {
     process.stderr.write(
       "dure spawn is deprecated. Use dure run, which uses the same backend Run.\n",

@@ -1,5 +1,5 @@
 /** Shared CLI options preserve all positional arguments after --. */
-export function parseOpts(args) {
+export function parseOpts(args, { allowPromptFile = false } = {}) {
   const opts = {
     follow: false,
     lines: 0,
@@ -81,10 +81,14 @@ export function parseOpts(args) {
       opts.nameSpecified = true;
       opts.name = take();
     }
-    else if (a === "--prompt") opts.prompt = take();
-    else if (a === "--prompt-file") {
-      opts.promptFileSpecified = true;
-      opts.promptFile = take();
+    else if (a === "--prompt") {
+      if (allowPromptFile) opts.promptSpecified = true;
+      opts.prompt = take();
+    }
+    else if (allowPromptFile && a === "--prompt-file") {
+      const path = take();
+      // A repeated source or a missing path must never start an empty spawn.
+      opts.promptFile = opts.promptFile === undefined ? path ?? "" : "";
     }
     else if (a === "--timeout") opts.timeout = parseInt(take(), 10) || 0;
     else if (a === "--timeout-ms") opts.timeoutMs = take();

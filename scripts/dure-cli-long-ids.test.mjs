@@ -25,6 +25,26 @@ const WHOLE_ON_PURPOSE = [
   // Workflow run, task and dispatch IDs stay whole too, since the backend lists
   // none of them to find one by its beginning; no command scanned here prints
   // one, so none is left out yet.
+  //
+  // These stay whole as well; no command scanned here prints them:
+  // - dure runtime's transitions and their fences: switch, hibernate and wake
+  //   take whole Agent IDs, and --operation-id and --expected-operation-id
+  //   whole operations (the runtime test below leaves out get's first line).
+  // - dure hmux rehost: finish and publish take --from-session and --workspace
+  //   whole, and its receipts and next steps name what they take.
+  // - The hmux attach, upgrade and convert receipts: their Session goes on to
+  //   hmux convert --name and --existing-session, which take it whole.
+  // - Provider conversation IDs (--conversation, --conversation-id): the
+  //   provider's own, sent as they are.
+  // - Space and pane IDs, which are no hex IDs and are taken exactly, and the
+  //   client placement lines that name them with the Agent ID client unopened
+  //   takes whole.
+  // - The transcript's header: a copy-ready record, whose Agent ID the
+  //   transitions take and whose conversation ID --conversation-id takes.
+  // - dure projects register project-…, which makes the ID.
+  // - Every message --json also carries: the runtime, rehost and send
+  //   refusals, their candidate lists, a Run's first-run guidance, send-keys'
+  //   refusals and wait's next action.
 ];
 
 const hex = (seed, length) => seed.repeat(Math.ceil(length / seed.length)).slice(0, length);
