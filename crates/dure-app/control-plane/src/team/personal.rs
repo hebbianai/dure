@@ -40,6 +40,7 @@ mod direct;
 mod files;
 mod replies;
 mod route;
+mod stretch;
 
 pub(crate) use files::{Beginning, Carried, UploadError};
 pub(crate) use route::{AnsweredBy, Mention, Planned, Reading};

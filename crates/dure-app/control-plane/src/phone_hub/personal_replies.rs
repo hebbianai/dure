@@ -191,7 +191,13 @@ pub(crate) async fn answer(
             }
         }
     }
-    let mut received = None;
+    let mut received = inputs
+        .iter()
+        .filter_map(|input| {
+            super::personal_nudges::received_seq(agent.as_str(), &conversation, input)
+        })
+        .filter(|seq| candidates.iter().any(|message| message.seq == *seq))
+        .max();
     for delivery in &deliveries {
         if delivery.agent != agent_ref {
             continue;
