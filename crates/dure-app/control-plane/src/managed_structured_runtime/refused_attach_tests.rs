@@ -165,9 +165,10 @@ async fn a_turn_a_backend_update_cut_is_told_once() {
 #[tokio::test]
 async fn a_turn_a_runtime_transition_cut_is_not_told() {
     let fixture = refusing_chat(true).await;
+    // A transition changes what runs: here the model, as a switch does.
     let settings = crate::provider_turn_settings::ProviderTurnSettings {
         permission_mode: fixture.selection.permission_mode.clone(),
-        model: fixture.selection.model.clone(),
+        model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-5.6-sol").unwrap()),
         effort: None,
     };
     super::conformance_support::admit(&fixture.manager.store, &fixture.binding, &settings, 1).await;
