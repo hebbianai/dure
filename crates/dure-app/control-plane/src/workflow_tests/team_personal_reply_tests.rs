@@ -151,8 +151,20 @@ async fn a_restarted_turn_answers_its_received_stretch_once_and_leaves_a_late_me
         [late]
     );
     let opened = mentioned.opened().await;
-    assert!(opened.person_message(conversation.clone(), first).await.unwrap().is_none());
-    assert!(opened.person_message(conversation, late).await.unwrap().is_some());
+    assert!(
+        opened
+            .person_message(conversation.clone(), first)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        opened
+            .person_message(conversation, late)
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -205,11 +217,122 @@ async fn an_empty_final_response_posts_nothing() {
 async fn a_chat_input_the_provider_did_not_take_does_not_get_an_answer() {
     let mentioned = Mentioned::start().await;
     let conversation = direct(&mentioned).await;
-    let seq = post(&mentioned, &conversation, None, "refused", "A queued question").await;
+    let seq = post(
+        &mentioned,
+        &conversation,
+        None,
+        "refused",
+        "A queued question",
+    )
+    .await;
     let mut turn = completed(&mentioned, &conversation, vec![seq], "provider-turn-1").await;
     turn.inputs[0].taken = false;
     assert!(!reply(&mentioned, &turn).await);
-    assert_eq!(messages(&mentioned, &conversation).await.as_array().unwrap().len(), 1);
+    assert_eq!(
+        messages(&mentioned, &conversation)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn recovery_discovery_is_read_only_and_runs_on_start_and_wake_not_a_timed_pass() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(&mentioned, &conversation, None, "waiting", "Still waiting").await;
+    let opened = mentioned.opened().await;
+    let before = messages(&mentioned, &conversation).await;
+    let mut route = Route::default();
+    assert!(
+        route
+            .discover_replies(&opened, &mentioned.home())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !route
+            .discover_replies(&opened, &mentioned.home())
+            .await
+            .unwrap()
+    );
+    route.woken();
+    assert!(
+        route
+            .discover_replies(&opened, &mentioned.home())
+            .await
+            .unwrap()
+    );
+    assert_eq!(messages(&mentioned, &conversation).await, before);
+    let person = opened.person.clone();
+    let agent = mentioned.agent.clone();
+    let place = conversation.clone();
+    assert_eq!(
+        opened
+            .look(move |facts| (
+                facts.last_read(&person, &place),
+                facts.last_read(&agent, &place),
+            ))
+            .await
+            .unwrap(),
+        (0, 0)
+    );
+    let deliveries = opened
+        .message_deliveries(conversation, vec![seq])
+        .await
+        .unwrap();
+    let ids = mention_ids(&opened.organization, &deliveries[0].id);
+    assert!(
+        mentioned
+            .state
+            .store
+            .orchestration_message_progress(&ids.interaction_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn recovery_discovery_stops_after_four_pages_of_fifty_conversations() {
+    let mentioned = Mentioned::start().await;
+    let opened = mentioned.opened().await;
+    let home = mentioned.home();
+    for number in 0..201 {
+        let agent = AgentRef::new(format!("recovery-{number}")).unwrap();
+        let crate::team::Decided::Done((conversation, _)) = opened
+            .open_with(&home, agent.clone(), format!("Worker {number}"))
+            .await
+            .unwrap()
+        else {
+            panic!("a direct conversation");
+        };
+        let posted = opened
+            .run(
+                &home,
+                crate::team::Who::Person {
+                    present: std::collections::BTreeSet::from([agent]),
+                },
+                Command::Post {
+                    conversation,
+                    thread: None,
+                    body: "A pending question".into(),
+                    mentions: Vec::new(),
+                    attachments: Vec::new(),
+                    client_id: client(&format!("recovery-{number}")),
+                    signed: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(posted, crate::team::Decided::Done(_)));
+    }
+    let discovered = crate::phone_hub::personal_replies::discover(&opened, &home)
+        .await
+        .unwrap();
+    assert_eq!(discovered.len(), 200);
 }
 
 #[tokio::test]
@@ -282,7 +405,10 @@ async fn chat_reads_the_completed_turns_start_and_steered_inputs_across_a_new_tu
         .unwrap();
     assert_eq!(turn.chat_turn_id.unwrap().as_str(), "turn-1");
     assert!(turn.inputs_complete);
-    assert!(turn.inputs.iter().all(|input| !input.taken), "timeline rows alone do not prove acceptance");
+    assert!(
+        turn.inputs.iter().all(|input| !input.taken),
+        "timeline rows alone do not prove acceptance"
+    );
     assert_eq!(turn.response.as_deref(), Some("The first answer"));
     assert_eq!(
         turn.inputs

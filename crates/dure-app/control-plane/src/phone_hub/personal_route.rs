@@ -193,6 +193,8 @@ fn terminal_turns(epoch: &str, inspection: &HmuxSessionInspection) -> AgentTurns
 #[derive(Default)]
 pub(crate) struct Route {
     counted: BTreeMap<AgentRef, (String, u64)>,
+    reply_scanned: bool,
+    replying: BTreeSet<AgentRef>,
     /// The last of the busy agents the last pass took up, while more follow.
     busy_after: Option<AgentRef>,
     /// The last of the waiting deliveries the last pass took up, while more
@@ -212,6 +214,25 @@ enum Count {
 }
 
 impl Route {
+    /// A workspace change is a discovery trigger; timed turn checks are not.
+    pub(crate) fn woken(&mut self) {
+        self.reply_scanned = false;
+    }
+
+    pub(crate) async fn discover_replies(
+        &mut self,
+        opened: &Opened,
+        home: &HomeId,
+    ) -> Result<bool, PersonalError> {
+        if self.reply_scanned {
+            return Ok(false);
+        }
+        self.replying
+            .extend(super::personal_replies::discover(opened, home).await?);
+        self.reply_scanned = true;
+        Ok(true)
+    }
+
     /// The reading of `agent`'s turns the home rules take, and the count to
     /// keep once they kept it; `None` when nothing can be told now.
     fn reading(&self, agent: &AgentRef, turns: AgentTurns) -> Option<(Reading, Count)> {
@@ -327,6 +348,7 @@ pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalW
         };
         if woken {
             rest = FIRST_REST;
+            route.woken();
         }
     }
 }
@@ -385,6 +407,7 @@ pub(crate) async fn pass(
 ) -> Result<Passed, PersonalError> {
     let home = HomeId::new(state.scope_id.as_str())
         .map_err(|_| PersonalError::Unavailable("this backend has no home id".to_string()))?;
+    route.discover_replies(opened, &home).await?;
     // A pass that goes on past a page has not seen what waits before it:
     // only one from the start may let the route rest. Not so for the busy
     // agents: one that stopped keeps its claim, and would keep it awake.
@@ -402,6 +425,7 @@ pub(crate) async fn pass(
         .flatten();
     let mut agents: BTreeSet<AgentRef> = busy.into_iter().collect();
     agents.extend(route.live.iter().cloned());
+    agents.extend(route.replying.iter().cloned());
     agents.extend(pending.iter().map(|(_, agent)| agent.clone()));
     let mut passed = Passed::default();
     // Each agent read in this pass, and whether it is still here.
@@ -420,7 +444,14 @@ pub(crate) async fn pass(
             || matches!(&reading, Reading::Exited | Reading::Waiting { .. })
         {
             match super::personal_replies::finish(state, opened, &home, &agent_id).await {
-                Ok(posted) => passed.moved |= posted,
+                Ok(finished) => {
+                    passed.moved |= finished.posted;
+                    if finished.waiting {
+                        route.replying.insert(agent.clone());
+                    } else {
+                        route.replying.remove(agent);
+                    }
+                }
                 Err(_) => {
                     // A temporarily unavailable history or store leaves
                     // this agent for the next pass; other deliveries move.
@@ -429,6 +460,9 @@ pub(crate) async fn pass(
                     continue;
                 }
             }
+        }
+        if matches!(&reading, Reading::Removed) {
+            route.replying.remove(agent);
         }
         read.insert(agent.clone(), here);
         let present = present(state, agent, here).await?;
@@ -483,6 +517,7 @@ pub(crate) async fn pass(
     // is waited for only as the pages come to it.
     passed.waiting |= past_a_page
         || !route.live.is_empty()
+        || !route.replying.is_empty()
         || route.busy_after.is_some()
         || route.pending_after.is_some();
     Ok(passed)
