@@ -133,7 +133,7 @@ function StepButton({ side, onClick }: { side: "previous" | "next"; onClick(): v
 			onClick={onClick}
 			className={`group/step absolute inset-y-12 flex w-14 items-center justify-center outline-none ${previous ? "left-0" : "right-0"}`}
 		>
-			<span className="flex size-9 items-center justify-center rounded-full border border-glass-pane-border bg-glass-pane/(--glass-toolbar-alpha) text-foreground shadow-pane-light backdrop-blur transition-colors group-hover/step:bg-glass-tint-hover group-focus-visible/step:ring-3 group-focus-visible/step:ring-ring/50">
+			<span className="flex size-9 items-center justify-center rounded-full border border-border bg-secondary text-foreground shadow-sm transition-colors group-hover/step:bg-accent group-focus-visible/step:ring-3 group-focus-visible/step:ring-ring/50">
 				<Icon className="size-5" />
 			</span>
 		</button>
