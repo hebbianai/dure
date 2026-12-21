@@ -206,10 +206,7 @@ impl SenderBudgets {
 /// One notice a phone may read, in memory only.
 struct Kept {
     id: String,
-    text: String,
-    server: Option<String>,
-    /// The key the phones list its sender under.
-    key: String,
+    answer: HubNoticeAnswer,
     /// The paired phones it is for: those whose alerts take messages when it
     /// was kept. No other phone reads it.
     phones: Vec<String>,
@@ -253,12 +250,26 @@ impl NoticeStore {
         phones: Vec<String>,
         now: Instant,
     ) {
+        let answer = HubNoticeAnswer::found(
+            text.to_string(),
+            server.map(str::to_string),
+            key.to_string(),
+        );
+        self.keep_answer(id, answer, phones, now);
+    }
+
+    /// Keep the complete answer, including a summary count when present.
+    pub fn keep_answer(
+        &self,
+        id: &str,
+        answer: HubNoticeAnswer,
+        phones: Vec<String>,
+        now: Instant,
+    ) {
         let mut kept = self.kept();
         kept.push_back(Kept {
             id: id.to_string(),
-            text: text.to_string(),
-            server: server.map(str::to_string),
-            key: key.to_string(),
+            answer,
             phones,
             at: now,
         });
@@ -279,13 +290,7 @@ impl NoticeStore {
         }
         kept.iter()
             .find(|notice| notice.id == id && notice.phones.iter().any(|kept| kept == phone))
-            .map_or_else(HubNoticeAnswer::gone, |notice| {
-                HubNoticeAnswer::found(
-                    notice.text.clone(),
-                    notice.server.clone(),
-                    notice.key.clone(),
-                )
-            })
+            .map_or_else(HubNoticeAnswer::gone, |notice| notice.answer.clone())
     }
 
     /// Forget every notice: the hub starts over.

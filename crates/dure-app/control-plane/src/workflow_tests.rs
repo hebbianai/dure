@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use agent_orchestration::domain::{DecisionState, InteractionRecord, InteractionTarget};
 use dure_app::{
-    AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AGENT_TIMELINE_SCHEMA_VERSION_V1,
-    AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
-    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionSessionIdV1,
+    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1,
+    AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionSessionIdV1,
     AgentProviderRuntimeFenceV1, AgentRecordV1, AgentRuntimeBindingAuthorityV1,
     AgentRuntimeCloseAdvanceRequestV1, AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1,
     AgentRuntimeCloseStateV1, AgentRuntimeCloseStoppedTransitionV1, AgentRuntimeCloseStore,
@@ -3676,7 +3676,7 @@ async fn a_busy_backend_can_still_be_stopped_and_one_without_authority_says_whos
     assert!(admit("backend.shutdown").is_ok());
     drop(busy);
     assert_eq!(
-        admit("agent_checkpoint.read").unwrap_err().code,
+        admit("agent_checkpoint.binding.ensure").unwrap_err().code,
         "recovering"
     );
 }

@@ -274,8 +274,8 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
     let generation = "local-v1-11111111111111111111111111111111";
     let capabilities = [
         "agent_checkpoint.binding.ensure",
-        "agent_checkpoint.read",
-        "agent_checkpoint.write",
+        "agent_runtime.inspect",
+        "agent_runtime.stop",
     ];
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -345,7 +345,7 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
     let refused = backend_request(
         root,
         &successor,
-        "agent_checkpoint.read",
+        "agent_checkpoint.binding.ensure",
         &[],
         json!({ "schemaVersion": 1 }),
     );

@@ -50,7 +50,6 @@ import { requestFiles, showsFilesOutside } from "./agentChatFiles";
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { parsePendingReconnect } from "@/lib/agents/chat/agentPendingPresentation";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
-import iconChevronLeft from "./assets/icon-chevron-left.svg";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
 import { messageRow, queuedLook } from "./chatMessageRow";
@@ -62,6 +61,7 @@ import { toolRunRow } from "./chatToolRun";
 import { element, glyph, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
+import { listBack } from "./listBack";
 import { chatItemNotice } from "./agentChatItemNotice";
 import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
@@ -757,7 +757,12 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
  * agent has no terminal, and an ended agent's is gone.
  */
 export function renderAgentChatScreen(
-  model: { readonly title: string; readonly machine: string },
+  model: {
+    readonly title: string;
+    readonly machine: string;
+    /** What waits on the Work list its back opens (`waitingElsewhere`). */
+    readonly waiting?: number;
+  },
   actions: {
     readonly back: () => void;
     readonly chat: (container: HTMLElement) => void;
@@ -767,11 +772,7 @@ export function renderAgentChatScreen(
 ): HTMLElement {
   const screen = element("div", "session agent-chat-screen");
   const bar = element("header", "session__header session__header--center");
-  const back = element("button", "icon-tap");
-  back.type = "button";
-  back.setAttribute("aria-label", t("뒤로"));
-  back.append(glyph(iconChevronLeft, 20));
-  back.addEventListener("click", actions.back);
+  const back = listBack(actions.back, model.waiting);
   const heading = element("div", "session__heading");
   heading.append(element("h1", "session__title", model.title));
   if (model.machine) heading.append(element("p", "agent-chat-screen__machine", model.machine));
