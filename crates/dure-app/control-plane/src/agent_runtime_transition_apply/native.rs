@@ -869,6 +869,93 @@ pub(crate) async fn hand_off_before_stop(
     )))
 }
 
+pub(crate) const NATIVE_REPLACEMENT_STOP_REFUSED_CODE: &str =
+    "agent_runtime_native_replacement_stop_refused";
+
+pub(crate) enum ReplacementStopFailure {
+    Refused,
+    Retryable(String),
+}
+
+/// Stops one exact uncommitted native replacement generation before Repair,
+/// Close, or Native rehost takes over. Checks the permanent retirement ledger
+/// first so an already-retired target needs no second broker stop.
+pub(crate) async fn stop_replacement_target(
+    state: &ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    scope: &str,
+    operation_id: &OperationIdV1,
+) -> Result<(), ReplacementStopFailure> {
+    stop_replacement_target_with_id(
+        state,
+        authority,
+        format!("{scope}-{}", stop_identity(operation_id, 0)),
+    )
+    .await
+}
+
+async fn stop_replacement_target_with_id(
+    state: &ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    stop_id: String,
+) -> Result<(), ReplacementStopFailure> {
+    match stop::retired(state, authority).await {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(SourceStopFailure::SourceRetained(_)) => return Err(ReplacementStopFailure::Refused),
+        Err(SourceStopFailure::Failed(code)) => return Err(ReplacementStopFailure::Retryable(code)),
+    }
+    match stop_exact(
+        state,
+        authority,
+        None,
+        &state.hmux_identity.discovery_root,
+        stop_id,
+        None,
+    )
+    .await
+    {
+        Ok(_) => Ok(()),
+        Err(ExactStopFailure::Refused | ExactStopFailure::RequestInvalid) => {
+            Err(ReplacementStopFailure::Refused)
+        }
+        Err(ExactStopFailure::Unreachable(reason)) => Err(ReplacementStopFailure::Retryable(
+            format!(
+                "{}: {reason}",
+                HmuxSessionInspectionFailure::DescriptorUnavailable.code()
+            ),
+        )),
+        Err(ExactStopFailure::Failed(code)) => Err(ReplacementStopFailure::Retryable(code)),
+    }
+}
+
+/// Retires an uncommitted native target carried in `replacement_authority`
+/// before Repair starts any successor session beside it.
+pub(super) async fn retire_native_replacement_target(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+) -> Result<(), TargetStartFailure> {
+    let Some(AgentRuntimeReplacementAuthorityV1(AgentRuntimeBindingAuthorityV1::NativeCli {
+        authority,
+    })) = transition.replacement_authority.as_ref()
+    else {
+        return Ok(());
+    };
+    stop_replacement_target_with_id(
+        state,
+        authority,
+        target_cleanup_identity(target_attempt_operation_id(transition)),
+    )
+    .await
+    .map_err(|error| match error {
+        ReplacementStopFailure::Refused => native_repair(
+            AgentRuntimeTargetFailureKindV1::IdentityMismatch,
+            NATIVE_REPLACEMENT_STOP_REFUSED_CODE,
+        ),
+        ReplacementStopFailure::Retryable(code) => TargetStartFailure::retryable(code),
+    })
+}
+
 pub(super) async fn start_target(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
@@ -880,6 +967,7 @@ pub(super) async fn start_target(
         environment,
         presentation_predecessor,
     } = target_launch(state, transition, &prepared_profile).await?;
+    retire_native_replacement_target(state, transition).await?;
     // Again with the request as it now stands: the handoff names its exact
     // digest, which a launch default changed since the stop also changes.
     // The source has stopped, so another holder found here changes nothing:

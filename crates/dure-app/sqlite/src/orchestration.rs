@@ -296,6 +296,72 @@ impl OrchestrationDispatchSessionRebindMutationV1 {
         }))
     }
 
+    pub(crate) fn from_native_rehost_commit(
+        request: &dure_app::AgentRuntimeNativeRehostCommitV1,
+        target_selection: &dure_app::AgentRuntimeSelectionV1,
+    ) -> Result<Self, DomainStoreErrorV1> {
+        let source = WorkflowSessionGenerationV1::from_checkpoint_authority(
+            &request.source_authority,
+            &request.source_selection.provider_id,
+        );
+        let target = WorkflowSessionGenerationV1::from_checkpoint_authority(
+            &request.target_authority,
+            &target_selection.provider_id,
+        );
+        let launch_key = Some(request.target_launch_idempotency_key.as_str().to_owned());
+        if source.workspace_id == target.workspace_id {
+            return Self::try_new(
+                agent_orchestration::domain::INTERACTION_SCHEMA_VERSION,
+                request.operation_id.as_str().to_owned(),
+                source,
+                target,
+                launch_key,
+                request.committed_at_ms,
+            );
+        }
+        // Only a validated rehost superseding a retired native replacement may
+        // carry the Agent's Dispatch across its runtime workspace rename.
+        if source == target {
+            return Err(invalid(
+                "target",
+                "must identify a different Session generation",
+            ));
+        }
+        if source.provider_id != target.provider_id {
+            return Err(invalid(
+                "target",
+                "must preserve the source workspace and provider",
+            ));
+        }
+        source.validate()?;
+        target.validate()?;
+        validate_idempotency_key(request.operation_id.as_str())
+            .map_err(|error| invalid(error.field, error.code))?;
+        validate_timestamp("reboundAtMs", request.committed_at_ms)
+            .map_err(|error| invalid(error.field, error.code))?;
+        if let Some(key) = &launch_key {
+            validate_idempotency_key(key).map_err(|error| invalid(error.field, error.code))?;
+        }
+        Ok(Self {
+            operation_id: request.operation_id.as_str().to_owned(),
+            source,
+            target,
+            expected_source_dispatch_authority: Some(OrchestrationDispatchRuntimeAuthorityV1 {
+                agent_id: request.source_authority.binding.agent_id.clone(),
+                binding_generation: request.source_authority.binding.binding_generation,
+                runtime_kind_id: request.source_authority.binding.runtime_kind_id.clone(),
+            }),
+            expected_target_dispatch_authority: Some(OrchestrationDispatchRuntimeAuthorityV1 {
+                agent_id: request.target_authority.binding.agent_id.clone(),
+                binding_generation: request.target_authority.binding.binding_generation,
+                runtime_kind_id: request.target_authority.binding.runtime_kind_id.clone(),
+            }),
+            target_launch_idempotency_key: launch_key,
+            rebound_at_ms: request.committed_at_ms,
+            folds_target_registration: false,
+        })
+    }
+
     /// Lets this commit fold in the Dispatch its target registered for
     /// itself, while that Dispatch holds nothing yet.
     pub(crate) fn folding_target_registration(mut self) -> Self {

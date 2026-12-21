@@ -103,9 +103,10 @@ pub struct AgentRuntimeNativeRehostRepairTransitionV1 {
     /// its exact authority as quarantined cleanup evidence instead.
     #[serde(default)]
     pub retain_replacement_authority: bool,
-    /// Exact dormant structured authority returned after retiring the failed
-    /// replacement. Absence is valid only when the repair journal had no
-    /// replacement authority to retire.
+    /// Exact dormant structured authority or retired native authority proving
+    /// the failed replacement was stopped before publishing this successor.
+    /// Absence is valid only when the repair journal had no replacement
+    /// authority to retire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retired_replacement_authority: Option<AgentRuntimeReplacementAuthorityV1>,
 }
@@ -133,16 +134,14 @@ impl AgentRuntimeNativeRehostRepairTransitionV1 {
                 "a retained replacement cannot also carry retirement proof",
             ));
         }
-        if let Some(AgentRuntimeReplacementAuthorityV1(
-            AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
-        )) = &self.retired_replacement_authority
-        {
-            binding.validate()?;
-        } else if self.retired_replacement_authority.is_some() {
-            return Err(invalid(
-                "repairTransition.retiredReplacementAuthority",
-                "must identify one retired structured replacement",
-            ));
+        match &self.retired_replacement_authority {
+            Some(AgentRuntimeReplacementAuthorityV1(
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+            )) => binding.validate()?,
+            Some(AgentRuntimeReplacementAuthorityV1(
+                AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+            )) => authority.validate()?,
+            None => {}
         }
         Ok(())
     }
@@ -190,6 +189,24 @@ impl AgentRuntimeNativeRehostSourceV1 {
 }
 
 impl AgentRuntimeNativeRehostCommitV1 {
+    /// The native checkpoint authority currently stored for this Agent:
+    /// normally `source_authority`, or the retired native replacement when
+    /// superseding a transition whose started native target already published
+    /// its checkpoint binding before commit was refused.
+    #[must_use]
+    pub fn expected_current_authority(&self) -> &AgentCheckpointBindingAuthorityV1 {
+        match self
+            .repair_transition
+            .as_ref()
+            .and_then(|repair| repair.retired_replacement_authority.as_ref())
+        {
+            Some(AgentRuntimeReplacementAuthorityV1(
+                AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+            )) => authority,
+            _ => &self.source_authority,
+        }
+    }
+
     pub fn target_selection(&self) -> Result<AgentRuntimeSelectionV1, DomainStoreErrorV1> {
         let mut target = self.source_selection.clone();
         target.execution_profile = self.target_execution_profile.clone();
@@ -232,19 +249,25 @@ impl AgentRuntimeNativeRehostCommitV1 {
         }
         .validate_for_selection(&self.source_selection)?;
         self.target_authority.validate()?;
+        let source = &self.source_authority;
+        let current = self.expected_current_authority();
+        let target = &self.target_authority;
         if self.committed_at_ms < self.source_selection.updated_at_ms
-            || self.committed_at_ms < self.source_authority.updated_at_ms
-            || self.target_authority.updated_at_ms != self.committed_at_ms
-            || self.target_authority.binding.bound_at_ms != self.committed_at_ms
+            || self.committed_at_ms < source.updated_at_ms
+            || self.committed_at_ms < current.updated_at_ms
+            || target.updated_at_ms != self.committed_at_ms
+            || target.binding.bound_at_ms != self.committed_at_ms
         {
             return Err(invalid(
                 "committedAtMs",
                 "successor timestamps must be monotonic and exact",
             ));
         }
-        let source = &self.source_authority;
-        let target = &self.target_authority;
-        if self.request_source.workspace_id != source.runtime_workspace_id
+        let valid_workspace = |workspace_id: &str| {
+            workspace_id == source.runtime_workspace_id
+                || workspace_id == current.runtime_workspace_id
+        };
+        if !valid_workspace(&self.request_source.workspace_id)
             || self.request_source.session_id == target.binding.session_id
         {
             return Err(invalid(
@@ -252,13 +275,16 @@ impl AgentRuntimeNativeRehostCommitV1 {
                 "the verified request source must precede the native successor",
             ));
         }
-        if target.binding.agent_id != source.binding.agent_id
+        if current.binding.agent_id != source.binding.agent_id
+            || current.binding.runtime_kind_id != source.binding.runtime_kind_id
+            || target.binding.agent_id != source.binding.agent_id
             || target.binding.agent_id != self.source_selection.agent_id
             || target.binding.runtime_kind_id != source.binding.runtime_kind_id
             || target.binding.session_id == source.binding.session_id
-            || target.runtime_workspace_id != source.runtime_workspace_id
+            || target.binding.session_id == current.binding.session_id
+            || !valid_workspace(&target.runtime_workspace_id)
             || target.binding.binding_generation
-                != source
+                != current
                     .binding
                     .binding_generation
                     .checked_add(1)
@@ -342,6 +368,14 @@ fn validate_retired_replacement_authority(
             }
             Ok(())
         }
+        (
+            Some(AgentRuntimeReplacementAuthorityV1(AgentRuntimeBindingAuthorityV1::NativeCli {
+                authority: expected,
+            })),
+            Some(AgentRuntimeReplacementAuthorityV1(AgentRuntimeBindingAuthorityV1::NativeCli {
+                authority: retired,
+            })),
+        ) if expected == retired => Ok(()),
         _ => Err(invalid(
             "repairTransition.retiredReplacementAuthority",
             "does not match the pending replacement authority",
@@ -354,6 +388,17 @@ fn validate_repair_replacement_disposition(
     repair: &AgentRuntimeNativeRehostRepairTransitionV1,
 ) -> Result<(), DomainStoreErrorV1> {
     if repair.retain_replacement_authority {
+        if matches!(
+            current.replacement_authority,
+            Some(AgentRuntimeReplacementAuthorityV1(
+                AgentRuntimeBindingAuthorityV1::NativeCli { .. }
+            ))
+        ) {
+            return Err(invalid(
+                "repairTransition",
+                "a native replacement must be retired before publishing another target",
+            ));
+        }
         return if repair.retired_replacement_authority.is_none() {
             Ok(())
         } else {
@@ -509,6 +554,225 @@ mod tests {
         );
         assert!(
             serde_json::from_str::<ProviderLaunchReferenceV1>("\"credential\\nprofile\"").is_err()
+        );
+    }
+
+    #[test]
+    fn native_rehost_supersedes_repair_required_with_retired_native_replacement_only() {
+        use crate::{
+            AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1,
+            AgentExecutionProfileV1, AgentIdV1, AgentInteractionProfileV1,
+            AgentProviderConversationPlanV1, AgentRuntimeBindingAuthorityV1,
+            AgentRuntimeNativeRehostCommitV1, AgentRuntimeNativeRehostRepairTransitionV1,
+            AgentRuntimeNativeRehostSourceV1, AgentRuntimeReplacementAuthorityUpdateV1,
+            AgentRuntimeReplacementAuthorityV1, AgentRuntimeSelectionV1,
+            AgentRuntimeSourceStopPolicyV1, AgentRuntimeTargetFailureKindV1,
+            AgentRuntimeTargetFailureV1, AgentRuntimeTransitionAdvanceRequestV1,
+            AgentRuntimeTransitionAdvanceV1, AgentRuntimeTransitionIntentV1,
+            AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, OperationIdV1,
+            ProviderIdV1, ProviderPermissionModeV1, RuntimeKindIdV1, SessionBindingRecordV1,
+            advance_agent_runtime_transition_v1, agent_runtime_native_launch_identity_v1,
+            supersede_agent_runtime_transition_with_native_rehost_v1,
+        };
+
+        let source_selection = AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id: AgentIdV1::new("agent-native-rehost").unwrap(),
+            provider_id: ProviderIdV1::new("codex").unwrap(),
+            interaction_profile: AgentInteractionProfileV1::NativeCli,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 100,
+        };
+        let source_authority = AgentCheckpointBindingAuthorityV1 {
+            schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+            binding: SessionBindingRecordV1 {
+                agent_id: source_selection.agent_id.clone(),
+                runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                session_id: "session-1".into(),
+                provider_conversation_id: Some("conversation-1".into()),
+                credential_reference_id: None,
+                binding_generation: 1,
+                bound_at_ms: 100,
+            },
+            runtime_workspace_id: "workspace-1".into(),
+            runner_principal: "runner-1".into(),
+            runner_instance: "instance-1".into(),
+            channel_epoch: "1".into(),
+            host_instance_id: "host-1".into(),
+            terminal_epoch: "terminal-1".into(),
+            updated_at_ms: 100,
+        };
+        let transition_op = OperationIdV1::new("move-op-1").unwrap();
+        let launch_identity = agent_runtime_native_launch_identity_v1(&transition_op);
+        let mut started_target = source_authority.clone();
+        started_target.binding.session_id = launch_identity.session_id.clone();
+        started_target.binding.credential_reference_id = Some("account-b".into());
+        started_target.binding.binding_generation = 2;
+        started_target.binding.bound_at_ms = 120;
+        started_target.runner_instance = "instance-2".into();
+        started_target.host_instance_id = "host-2".into();
+        started_target.terminal_epoch = "terminal-2".into();
+        started_target.updated_at_ms = 120;
+
+        let admitted = AgentRuntimeTransitionRecordV1::admitted(AgentRuntimeTransitionIntentV1 {
+            schema_version: 1,
+            operation_id: transition_op.clone(),
+            idempotency_key: "move-op-1-key".into(),
+            source: source_selection.clone(),
+            source_authority: AgentRuntimeBindingAuthorityV1::NativeCli {
+                authority: source_authority.clone(),
+            },
+            source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
+            provider_conversation_ref: AgentProviderConversationPlanV1::resume("conversation-1")
+                .unwrap(),
+            target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+            target_execution_profile: AgentExecutionProfileV1::CredentialReference {
+                reference_id: "account-b".into(),
+                credential_generation: Some("gen-b".into()),
+            },
+            target_launch_selection: None,
+            workspace_move: None,
+            pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            requested_at_ms: 110,
+            target_provider_id: None,
+        })
+        .unwrap();
+        let stopped = advance_agent_runtime_transition_v1(
+            &admitted,
+            &AgentRuntimeTransitionAdvanceRequestV1 {
+                schema_version: 1,
+                operation_id: transition_op.clone(),
+                expected_journal_revision: admitted.journal_revision,
+                advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+                advanced_at_ms: 115,
+            },
+        )
+        .unwrap();
+        let started = advance_agent_runtime_transition_v1(
+            &stopped,
+            &AgentRuntimeTransitionAdvanceRequestV1 {
+                schema_version: 1,
+                operation_id: transition_op.clone(),
+                expected_journal_revision: stopped.journal_revision,
+                advance: AgentRuntimeTransitionAdvanceV1::TargetStarted {
+                    authority: Box::new(AgentRuntimeBindingAuthorityV1::NativeCli {
+                        authority: started_target.clone(),
+                    }),
+                    launch_idempotency_key: Some(launch_identity.launch_idempotency_key),
+                    workspace: None,
+                },
+                advanced_at_ms: 120,
+            },
+        )
+        .unwrap();
+        let parked = advance_agent_runtime_transition_v1(
+            &started,
+            &AgentRuntimeTransitionAdvanceRequestV1 {
+                schema_version: 1,
+                operation_id: transition_op.clone(),
+                expected_journal_revision: started.journal_revision,
+                advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                    failure: AgentRuntimeTargetFailureV1::new(
+                        AgentRuntimeTargetFailureKindV1::AuthorityPublishFailed,
+                        "agent_runtime_transition_commit_refused",
+                    )
+                    .unwrap(),
+                    replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {
+                        authority: Some(Box::new(AgentRuntimeReplacementAuthorityV1(
+                            AgentRuntimeBindingAuthorityV1::NativeCli {
+                                authority: started_target.clone(),
+                            },
+                        ))),
+                    },
+                    replacement_workspace: None,
+                },
+                advanced_at_ms: 130,
+            },
+        )
+        .unwrap();
+
+        let mut rehost_target = started_target.clone();
+        rehost_target.binding.session_id = "session-3".into();
+        rehost_target.binding.credential_reference_id = None;
+        rehost_target.binding.binding_generation = 3;
+        rehost_target.binding.bound_at_ms = 140;
+        rehost_target.runner_instance = "instance-3".into();
+        rehost_target.host_instance_id = "host-3".into();
+        rehost_target.terminal_epoch = "terminal-3".into();
+        rehost_target.updated_at_ms = 140;
+
+        let commit = AgentRuntimeNativeRehostCommitV1 {
+            schema_version: 1,
+            operation_id: OperationIdV1::new("native-rehost-after-refusal").unwrap(),
+            request_source: AgentRuntimeNativeRehostSourceV1::from_authority(&started_target),
+            source_selection,
+            source_authority,
+            repair_transition: Some(AgentRuntimeNativeRehostRepairTransitionV1 {
+                operation_id: parked.intent.operation_id.clone(),
+                expected_journal_revision: parked.journal_revision,
+                retain_replacement_authority: false,
+                retired_replacement_authority: Some(AgentRuntimeReplacementAuthorityV1(
+                    AgentRuntimeBindingAuthorityV1::NativeCli {
+                        authority: started_target.clone(),
+                    },
+                )),
+            }),
+            target_authority: rehost_target,
+            target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            target_permission_mode: ProviderPermissionModeV1::Default,
+            target_launch_idempotency_key: OperationIdV1::new("launch-rehost-3").unwrap(),
+            target_provider_launch_reference: None,
+            committed_at_ms: 140,
+        };
+        assert_eq!(commit.expected_current_authority(), &started_target);
+        let superseded =
+            supersede_agent_runtime_transition_with_native_rehost_v1(&parked, &commit).unwrap();
+        assert_eq!(superseded.state, AgentRuntimeTransitionStateV1::Superseded);
+        assert!(superseded.replacement_authority.is_none());
+        assert_eq!(superseded.post_start_rejections, 1);
+
+        // Retaining a running native replacement is refused.
+        let mut retained = commit.clone();
+        retained.repair_transition = Some(AgentRuntimeNativeRehostRepairTransitionV1 {
+            operation_id: parked.intent.operation_id.clone(),
+            expected_journal_revision: parked.journal_revision,
+            retain_replacement_authority: true,
+            retired_replacement_authority: None,
+        });
+        assert!(
+            supersede_agent_runtime_transition_with_native_rehost_v1(&parked, &retained).is_err()
+        );
+
+        // Omitting retirement proof or naming a mismatched generation is refused.
+        let mut unretired = commit.clone();
+        unretired.repair_transition = Some(AgentRuntimeNativeRehostRepairTransitionV1 {
+            operation_id: parked.intent.operation_id.clone(),
+            expected_journal_revision: parked.journal_revision,
+            retain_replacement_authority: false,
+            retired_replacement_authority: None,
+        });
+        assert!(
+            supersede_agent_runtime_transition_with_native_rehost_v1(&parked, &unretired).is_err()
+        );
+
+        // Colliding with the retired replacement's generation or session ID is refused.
+        let mut stale_gen = commit.clone();
+        stale_gen.target_authority.binding.binding_generation = 2;
+        assert!(
+            supersede_agent_runtime_transition_with_native_rehost_v1(&parked, &stale_gen).is_err()
+        );
+
+        let mut same_session = commit;
+        same_session.target_authority.binding.session_id = started_target.binding.session_id;
+        assert!(
+            supersede_agent_runtime_transition_with_native_rehost_v1(&parked, &same_session)
+                .is_err()
         );
     }
 }

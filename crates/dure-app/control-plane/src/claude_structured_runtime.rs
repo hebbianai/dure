@@ -2161,8 +2161,8 @@ where
             {
                 Ok(Some(binding.clone()))
             }
+            Some(AgentRuntimeBindingAuthorityV1::NativeCli { .. }) | None => Ok(None),
             Some(_) => Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict),
-            None => Ok(None),
         }
     }
 
