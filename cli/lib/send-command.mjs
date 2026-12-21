@@ -21,7 +21,7 @@ import {
 import {
   ambiguousSendTarget, findListedChatAgent, findUnlistedTarget, registrationStateNow, sendThroughBackend,
 } from "./send-unlisted-target.mjs";
-import { nameOrShortId } from "./short-id.mjs";
+import { nameOrShortId, shortId } from "./short-id.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
@@ -56,7 +56,8 @@ Options:
   --to-client --parent   Leave it for the agent of a computer that started this one
   --to-client --via P ID Leave it for a computer to relay to Agent ID on its profile P
   --client ID            Another computer than the one whose agent started this one, or one
-                         of several that take messages from this backend
+                         of several that take messages from this backend, by its ID or the
+                         first 6 or more characters of it
   --window-label LABEL   Select the app window for terminal input or a Chat draft
   --idempotency-key KEY   Reuse a key for the same message in a Chat or through the app broker
   -h, --help             Show this help before specifying a recipient
@@ -406,7 +407,7 @@ export function formatDelivery(agent, input, opts) {
     })}\n`;
   }
   if (input?.receipt?.kind === "durable_message") {
-    return `Message accepted: ${input.receipt.interactionId}\n${deferred ? `${deferred.message}\n` : ""}Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`;
+    return `Message accepted.\n${deferred ? `${deferred.message}\n` : ""}Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`;
   }
   if (input?.receipt?.kind === "structured_chat") {
     const woke = input.receipt.woke ? " after waking it" : "";
@@ -499,9 +500,9 @@ async function successorAfterRefusal(error, agent, opts, findSuccessor) {
   if (!lookup?.current) return lookup;
   const { sessionId, workspaceId } = lookup.current;
   process.stderr.write(
-    `${agentDisplayName(agent)} now runs in Session ${sessionId} ` +
-      `(workspace ${workspaceId}); the app's agent registry still lists ` +
-      `${agent.sessionId}. Sending to the current Session.\n`,
+    `${agentDisplayName(agent)} now runs in Session ${shortId(sessionId)} ` +
+      `(workspace ${shortId(workspaceId)}); the app's agent registry still lists ` +
+      `${shortId(agent.sessionId)}. Sending to the current Session.\n`,
   );
   return lookup;
 }

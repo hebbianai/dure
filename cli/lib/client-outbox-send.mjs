@@ -19,7 +19,7 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
 import { SendFailure } from "./send-failure.mjs";
-import { shortId } from "./short-id.mjs";
+import { beginsWith, idBeginning, shortForm, shortId, shortIds } from "./short-id.mjs";
 
 export const CLIENT_OUTBOX_CAPABILITY = "client_outbox.v1";
 // A computer that reads this backend's outbox finds the agent a message is
@@ -166,32 +166,49 @@ function refusal(message, code) {
   return new SendFailure(code, `${message} Nothing was sent.`);
 }
 
-/** Several computers read this backend, so a send must name one: each as
- * the backend lists it, and `how` a send names it. */
-function severalComputers(clients, how) {
+/** Several computers read this backend, or have IDs that begin with
+ * `typed`, so a send must name one: each by its short ID among `all` the
+ * computers that read it, and `how` a send names it. */
+function severalComputers(clients, how, { typed, all = clients } = {}) {
+  const show = shortIds(all.map((client) => client.clientId));
   // Labels are other processes' words, so they are quoted as data.
-  const listed = clients.map((client) => `${client.clientId} (${JSON.stringify(client.label)})`).join(", ");
-  return refusal(`Several computers take messages from this backend${listed ? `: ${listed}` : ""}. Name one with ${how}.`,
-    "client_outbox_client_ambiguous");
+  const listed = clients.map((client) => `${show(client.clientId)} (${JSON.stringify(client.label)})`).join(", ");
+  const which = typed === undefined ? "Several computers take messages from this backend"
+    : `${clients.length} computers that take messages from this backend have IDs that begin with ${typed}`;
+  return refusal(`${which}${listed ? `: ${listed}` : ""}. Name one with ${how}.`, "client_outbox_client_ambiguous");
 }
+
+/** The whole ID of the one computer that reads this backend whose ID
+ * begins with `typed` (#2924), or the refusal that leaves nothing: for none,
+ * as the backend refuses an ID it doesn't know, and for several. */
+async function wholeClientId(typed, { backend, request, naming }) {
+  const clients = await readClients(backend, request);
+  const beginning = idBeginning(typed);
+  const fits = clients.filter((client) => beginsWith(client.clientId, beginning));
+  if (fits.length > 1) throw severalComputers(fits, naming, { typed, all: clients });
+  if (fits.length === 0) throw refusal(NO_SUCH_COMPUTER, "client_outbox_client_unknown");
+  return fits[0].clientId;
+}
+
+const NO_SUCH_COMPUTER = "No computer with that ID takes messages from this backend.";
 
 function remoteCode(error) {
   if (!(error instanceof BackendTransportError)) return undefined;
   return backendTransportErrorReport(error).error.remoteCode;
 }
 
-async function linkedClients(backend, request) {
-  try {
-    const response = await request(backend.profile, {
-      operation: "client_outbox.clients",
-      body: { schemaVersion: 1 },
-      requiredCapabilities: [CLIENT_OUTBOX_CAPABILITY],
-    }, backend.transportOptions);
-    return Array.isArray(response.result?.clients) ? response.result.clients : [];
-  } catch {
-    return [];
-  }
+/** The computers that read this backend's outbox. */
+async function readClients(backend, request) {
+  const response = await request(backend.profile, {
+    operation: "client_outbox.clients",
+    body: { schemaVersion: 1 },
+    requiredCapabilities: [CLIENT_OUTBOX_CAPABILITY],
+  }, backend.transportOptions);
+  return Array.isArray(response.result?.clients) ? response.result.clients : [];
 }
+
+/** The computers to name in a refusal: none when they can't be read. */
+const linkedClients = (backend, request) => readClients(backend, request).catch(() => []);
 
 /** Leaves `text` on a computer for `to`, `{ agent }`, `{ parent: true }` or
  * `{ relay: { profileId, agentId } }`, and returns the backend's receipt:
@@ -213,8 +230,9 @@ export async function sendToClient({
   } else if (!to?.parent && !AGENT.test(agent ?? "")) {
     throw refusal(`--to-client takes an agent name or Agent ID of 1 to 64 letters, digits, '.', '_', '-' or '/'; '${String(agent).slice(0, 80)}' isn't one.`, "dure_send_to_client_invalid");
   }
-  if (clientId !== undefined && !CLIENT_ID.test(clientId)) {
-    throw refusal("--client takes a computer ID as the backend lists it.", "dure_send_to_client_invalid");
+  if (clientId !== undefined && !CLIENT_ID.test(clientId) && !shortForm(clientId)) {
+    throw refusal("--client takes a computer's ID as the backend lists it, or 6 or more characters at its start.",
+      "dure_send_to_client_invalid");
   }
   if (!text.trim() || Buffer.byteLength(text, "utf8") > MAX_TEXT_BYTES) {
     throw refusal("A message to a computer holds 1 to 16384 bytes of text.", "dure_send_to_client_invalid");
@@ -233,19 +251,29 @@ export async function sendToClient({
   if (!keepsMessagesForComputers(backend)) {
     throw refusal("This host's backend can't leave messages for a computer. Update Dure on this host.", "dure_send_to_client_unsupported");
   }
+  const leave = async (computer) => (await request(backend.profile, {
+    operation: "client_outbox.send",
+    body: {
+      schemaVersion: 1,
+      ...(computer === undefined ? {} : { clientId: computer }),
+      ...(to.parent ? { parent: true } : { recipient: relay ? { relay } : { name: agent } }),
+      content: { kind: "message", text },
+      sender,
+    },
+    requiredCapabilities: [CLIENT_OUTBOX_CAPABILITY],
+  }, backend.transportOptions)).result;
+  const scope = { backend, request, naming };
   try {
-    const response = await request(backend.profile, {
-      operation: "client_outbox.send",
-      body: {
-        schemaVersion: 1,
-        ...(clientId === undefined ? {} : { clientId }),
-        ...(to.parent ? { parent: true } : { recipient: relay ? { relay } : { name: agent } }),
-        content: { kind: "message", text },
-        sender,
-      },
-      requiredCapabilities: [CLIENT_OUTBOX_CAPABILITY],
-    }, backend.transportOptions);
-    return response.result;
+    // An ID too short to be a computer's whole ID is the beginning of one. A
+    // longer one may be too: it is looked up once the backend knows no
+    // computer with that whole ID, which left nothing (#2924).
+    if (clientId !== undefined && !CLIENT_ID.test(clientId)) return await leave(await wholeClientId(clientId, scope));
+    try {
+      return await leave(clientId);
+    } catch (error) {
+      if (clientId === undefined || !shortForm(clientId) || remoteCode(error) !== "client_outbox_client_unknown") throw error;
+      return await leave(await wholeClientId(clientId, scope));
+    }
   } catch (error) {
     switch (remoteCode(error)) {
       case "client_outbox_no_linked_client":
@@ -254,7 +282,7 @@ export async function sendToClient({
         throw severalComputers(await linkedClients(backend, request), naming);
       case "client_outbox_client_unknown":
         throw refusal(clientId !== undefined
-          ? "No computer with that ID takes messages from this backend."
+          ? NO_SUCH_COMPUTER
           : "The computer whose agent started this one doesn't read messages from this backend now. Its person turns that on there with dure profiles messages" +
             (to.parent ? "." : `, or ${naming} names another computer.`), "client_outbox_client_unknown");
       // Only a backend from before --parent or --via refuses those as
@@ -283,12 +311,13 @@ export function formatToClient(to, receipt, { json = false } = {}) {
     const recipient = to.parent ? { parent: true } : to.relay ? { relay: to.relay } : { agent: to.agent };
     return `${JSON.stringify({ schemaVersion: 1, kind: "dure.send.to_client", ...recipient, receipt })}\n`;
   }
+  const [computer, entry] = [shortId(receipt.clientId), shortId(receipt.entryId)];
   if (to.relay) {
-    return `Left for ${to.relay.agentId} on ${to.relay.profileId}, through computer ${receipt.clientId}: entry ` +
-      `${receipt.entryId}, ${receipt.state}. That computer passes it on only if it relays messages from this ` +
+    return `Left for ${shortId(to.relay.agentId)} on ${to.relay.profileId}, through computer ${computer}: entry ` +
+      `${entry}, ${receipt.state}. That computer passes it on only if it relays messages from this ` +
       "backend to that one; for one that doesn't, this backend settles it unsupported.\n";
   }
-  const whom = to.parent ? "the agent that started this one" : to.agent;
-  return `Left for ${whom} on computer ${receipt.clientId}: entry ${receipt.entryId}, ${receipt.state}. ` +
+  const whom = to.parent ? "the agent that started this one" : shortId(to.agent);
+  return `Left for ${whom} on computer ${computer}: entry ${entry}, ${receipt.state}. ` +
     "That computer delivers it to its agent's inbox when it next reads this backend.\n";
 }
