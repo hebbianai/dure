@@ -64,4 +64,6 @@ export const work: Record<string, string> = {
 	"work.side.about.account": "계정",
 	"work.side.about.runsOn": "실행 위치",
 	"work.side.about.worksFor": "담당",
+	"work.side.about.stop": "중지",
+	"work.side.about.stopFailed": "이 에이전트를 중지하지 못했습니다.",
 };

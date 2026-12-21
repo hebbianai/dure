@@ -19,6 +19,7 @@ import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import { conversationKey } from "@/lib/team/teamModel";
 import { withAppAgents } from "@/lib/work/directConversationView";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
+import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";
 import "@/index.css";
@@ -360,6 +361,19 @@ const isTeam = scene === "team";
 
 useStore.setState({
 	projects: [project],
+	activeSpaceId: "space-main",
+	spaces: [{ id: "space-main", name: "Main", type: "workspace" }],
+	layouts: {
+		"space-main": {
+			panels: {
+				"pane-login-fix": {
+					id: "pane-login-fix",
+					contentComponent: "agent",
+					params: { agentRef: { agentId: loginFix.id } },
+				},
+			},
+		},
+	},
 	agents: [
 		leadAgent,
 		tokenMigration,
@@ -440,6 +454,31 @@ const principalId = isTeam ? "prn-dure-lead" : "prn-login-fix";
 useWorkSideStore.setState({
 	open: true,
 	tab: scene === "about" ? "about" : isTeam ? "team" : "work",
+});
+
+publishAgentSessionLaunchSelection("pane-login-fix", {
+	presentation: {
+		loaded: true,
+		hydrationError: false,
+		model: "claude-opus-4-6",
+		effort: "high",
+		permissionMode: "default",
+		switching: false,
+		error: null,
+		observedModel: null,
+		catalog: { offered: true, status: "idle" },
+		modelOptions: [
+			{ value: "claude-opus-4-6", label: "Opus 4.6" },
+			{ value: "claude-sonnet-4-6", label: "Sonnet 4.6" },
+		],
+		effortOptions: [
+			{ value: "high", label: "High" },
+			{ value: "medium", label: "Medium" },
+			{ value: "low", label: "Low" },
+		],
+		permissionOptions: [],
+	},
+	run: async () => {},
 });
 
 const SEEDED: FakeOrganization = {

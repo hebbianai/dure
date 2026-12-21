@@ -64,4 +64,6 @@ export const work: Record<string, string> = {
 	"work.side.about.account": "Conta",
 	"work.side.about.runsOn": "Executa em",
 	"work.side.about.worksFor": "Trabalha para",
+	"work.side.about.stop": "Parar",
+	"work.side.about.stopFailed": "Não foi possível parar este agente.",
 };

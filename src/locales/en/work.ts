@@ -65,4 +65,6 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.side.about.account": "Account",
 	"work.side.about.runsOn": "Runs on",
 	"work.side.about.worksFor": "Works for",
+	"work.side.about.stop": "Stop",
+	"work.side.about.stopFailed": "Could not stop this agent.",
 };

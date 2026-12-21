@@ -64,4 +64,6 @@ export const work: Record<string, string> = {
 	"work.side.about.account": "账户",
 	"work.side.about.runsOn": "运行于",
 	"work.side.about.worksFor": "隶属于",
+	"work.side.about.stop": "停止",
+	"work.side.about.stopFailed": "无法停止此智能体。",
 };

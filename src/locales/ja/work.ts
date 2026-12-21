@@ -64,4 +64,6 @@ export const work: Record<string, string> = {
 	"work.side.about.account": "アカウント",
 	"work.side.about.runsOn": "実行先",
 	"work.side.about.worksFor": "担当先",
+	"work.side.about.stop": "停止",
+	"work.side.about.stopFailed": "このエージェントを停止できませんでした。",
 };
