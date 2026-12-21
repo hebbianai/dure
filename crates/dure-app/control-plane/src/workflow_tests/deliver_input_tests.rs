@@ -979,22 +979,13 @@ async fn a_phone_watch_started_without_queued_input_sees_a_later_wait_and_delive
     use dure_phone_hub::permission::Asks;
     use dure_phone_hub::personal::PersonalBackend;
 
-    async fn quiet(next: &mut impl AsyncFnMut(Duration) -> Change) {
-        for _ in 0..8 {
-            match next(Duration::from_millis(100)).await {
-                Change::Silent => return,
-                Change::Changed => {}
-                Change::Ended => panic!("the phone watch ended before delivery"),
-            }
-        }
-        panic!("the phone watch did not settle between delivery changes");
-    }
-
     let chat = Chat::working().await;
     chat.provider.lacks_steering.store(true, Ordering::SeqCst);
     chat.state
         .phone_hub
-        .host(Arc::downgrade(&chat.state))
+        // Drive the route below so posting and delivery are separate steps.
+        // The phone test adapter still has the real backend for its watch.
+        .host(std::sync::Weak::new())
         .await
         .unwrap();
     personal::switch(&chat.state, true).await;
@@ -1028,8 +1019,7 @@ async fn a_phone_watch_started_without_queued_input_sees_a_later_wait_and_delive
     }
     personal::command(&chat.state, None, &post).await.unwrap();
     assert_eq!(next(Duration::from_secs(3)).await, Change::Changed);
-    // A post can publish its message and delivery bookkeeping separately.
-    quiet(&mut next).await;
+    assert_eq!(next(Duration::from_millis(100)).await, Change::Silent);
     // The first page may precede routing, while the watch has no queue yet.
     let before = personal::query(&chat.state, None, &personal::latest(&notes))
         .await
@@ -1059,7 +1049,7 @@ async fn a_phone_watch_started_without_queued_input_sees_a_later_wait_and_delive
         "{page}"
     );
     // That same watch is now subscribed to the conversation that has input.
-    quiet(&mut next).await;
+    assert_eq!(next(Duration::from_millis(100)).await, Change::Silent);
     chat.provider.lacks_steering.store(false, Ordering::SeqCst);
     chat.state
         .agent_conversations
