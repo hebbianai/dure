@@ -169,7 +169,9 @@ async fn holdings(store: &SqliteDomainStore, context: &DispatchContextReceipt) -
 /// deliveries, to its coordinator and to its worker, and nothing else.
 const JUST_REGISTERED: (i64, i64, i64) = (0, 1, 2);
 
-fn neutral(session: &WorkflowSessionGenerationV1) -> agent_orchestration::domain::WorkerSessionGeneration {
+fn neutral(
+    session: &WorkflowSessionGenerationV1,
+) -> agent_orchestration::domain::WorkerSessionGeneration {
     serde_json::from_value(serde_json::to_value(session).unwrap()).unwrap()
 }
 
@@ -249,7 +251,11 @@ async fn register(
 }
 
 /// A Message to the worker, as a send to the Agent opens it.
-fn message_to_worker(context: &DispatchContextReceipt, id: &str, at_ms: i64) -> OpenInteractionRequest {
+fn message_to_worker(
+    context: &DispatchContextReceipt,
+    id: &str,
+    at_ms: i64,
+) -> OpenInteractionRequest {
     OpenInteractionRequest {
         schema_version: agent_orchestration::domain::INTERACTION_SCHEMA_VERSION,
         idempotency_key: format!("message-{id}"),
@@ -281,7 +287,10 @@ fn message_to_worker(context: &DispatchContextReceipt, id: &str, at_ms: i64) -> 
 }
 
 /// The worker's read of its inbox through `context`'s endpoint fence.
-fn worker_read(context: &DispatchContextReceipt, acknowledge: Option<EventCursor>) -> ReadEventsRequest {
+fn worker_read(
+    context: &DispatchContextReceipt,
+    acknowledge: Option<EventCursor>,
+) -> ReadEventsRequest {
     ReadEventsRequest {
         schema_version: agent_orchestration::domain::INTERACTION_SCHEMA_VERSION,
         authority: context.target.authority.clone(),
@@ -301,7 +310,9 @@ fn worker_read(context: &DispatchContextReceipt, acknowledge: Option<EventCursor
 }
 
 fn target_authority() -> AgentCheckpointBindingAuthorityV1 {
-    let AgentRuntimeBindingAuthorityV1::NativeCli { authority: mut target } = native_authority()
+    let AgentRuntimeBindingAuthorityV1::NativeCli {
+        authority: mut target,
+    } = native_authority()
     else {
         unreachable!()
     };
@@ -335,7 +346,8 @@ async fn move_at_target_started() -> Move {
         unreachable!()
     };
     let provider = ProviderIdV1::new("claude").unwrap();
-    let source = WorkflowSessionGenerationV1::from_checkpoint_authority(&source_authority, &provider);
+    let source =
+        WorkflowSessionGenerationV1::from_checkpoint_authority(&source_authority, &provider);
     let agent = register(&store, &source, "agent", 105).await.unwrap();
 
     let mut plan = intent("transition-fold", "switch-fold");
@@ -359,7 +371,8 @@ async fn move_at_target_started() -> Move {
         .upsert_agent_checkpoint_binding_authority(&target_authority)
         .await
         .unwrap();
-    let target = WorkflowSessionGenerationV1::from_checkpoint_authority(&target_authority, &provider);
+    let target =
+        WorkflowSessionGenerationV1::from_checkpoint_authority(&target_authority, &provider);
     let started = store
         .advance_agent_runtime_transition(&advance(
             &plan.operation_id,
@@ -416,7 +429,11 @@ async fn a_commit_parks_the_targets_empty_registration_and_moves_the_agents_disp
     );
     // The parked registration's worker fence now names the stopped source.
     assert_eq!(
-        moved.context_on(&registration, &moved.source).await.endpoint_fence.session_identity,
+        moved
+            .context_on(&registration, &moved.source)
+            .await
+            .endpoint_fence
+            .session_identity,
         crate::orchestration_session_identity(&moved.source).unwrap()
     );
 }
@@ -434,7 +451,9 @@ async fn a_commit_keeps_refusing_a_target_registration_that_is_not_new_empty_and
 
     // The worker wrote a Message.
     let moved = move_at_target_started().await;
-    let registration = moved.register_target("worker-wrote", TARGET_STARTED_AT_MS + 1).await;
+    let registration = moved
+        .register_target("worker-wrote", TARGET_STARTED_AT_MS + 1)
+        .await;
     let mut update = message_to_worker(&registration, "worker-update", TARGET_STARTED_AT_MS + 2);
     let InteractionDraft::Message { common, .. } = &mut update.interaction else {
         unreachable!()
@@ -443,23 +462,36 @@ async fn a_commit_keeps_refusing_a_target_registration_that_is_not_new_empty_and
     common.audience = Audience {
         grants: vec![registration.coordinator_grant.clone()],
     };
-    moved.store.interaction_service().open(update).await.unwrap();
+    moved
+        .store
+        .interaction_service()
+        .open(update)
+        .await
+        .unwrap();
     moved.assert_refused(&registration).await;
 
     // A Message was delivered to the worker.
     let moved = move_at_target_started().await;
-    let registration = moved.register_target("delivered", TARGET_STARTED_AT_MS + 1).await;
+    let registration = moved
+        .register_target("delivered", TARGET_STARTED_AT_MS + 1)
+        .await;
     moved
         .store
         .interaction_service()
-        .open(message_to_worker(&registration, "delivered", TARGET_STARTED_AT_MS + 2))
+        .open(message_to_worker(
+            &registration,
+            "delivered",
+            TARGET_STARTED_AT_MS + 2,
+        ))
         .await
         .unwrap();
     moved.assert_refused(&registration).await;
 
     // The worker acknowledged its inbox, even only the run_created Event.
     let moved = move_at_target_started().await;
-    let registration = moved.register_target("acknowledged", TARGET_STARTED_AT_MS + 1).await;
+    let registration = moved
+        .register_target("acknowledged", TARGET_STARTED_AT_MS + 1)
+        .await;
     let read = moved
         .store
         .interaction_service()
@@ -476,7 +508,9 @@ async fn a_commit_keeps_refusing_a_target_registration_that_is_not_new_empty_and
 
     // The target holds a Dispatch that another Session registered.
     let moved = move_at_target_started().await;
-    let registration = moved.register_target("not-its-own", TARGET_STARTED_AT_MS + 1).await;
+    let registration = moved
+        .register_target("not-its-own", TARGET_STARTED_AT_MS + 1)
+        .await;
     sqlx::query(
         "UPDATE workflow_runs SET coordinator_session_id = 'another-session' WHERE run_id = ?1",
     )
@@ -492,7 +526,9 @@ async fn a_commit_keeps_refusing_a_target_registration_that_is_not_new_empty_and
 #[tokio::test]
 async fn a_completed_target_registration_is_left_where_it_is() {
     let moved = move_at_target_started().await;
-    let registration = moved.register_target("completed", TARGET_STARTED_AT_MS + 1).await;
+    let registration = moved
+        .register_target("completed", TARGET_STARTED_AT_MS + 1)
+        .await;
     moved
         .store
         .interaction_service()
@@ -526,7 +562,9 @@ async fn a_completed_target_registration_is_left_where_it_is() {
 #[tokio::test]
 async fn a_failed_fold_leaves_both_dispatches_and_the_move_as_they_were() {
     let moved = move_at_target_started().await;
-    let registration = moved.register_target("rolled-back", TARGET_STARTED_AT_MS + 1).await;
+    let registration = moved
+        .register_target("rolled-back", TARGET_STARTED_AT_MS + 1)
+        .await;
     let before = moved.launches_and_endpoints().await;
     // The registration moves first; fail the second move, the Agent's.
     sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -558,7 +596,9 @@ async fn a_failed_fold_leaves_both_dispatches_and_the_move_as_they_were() {
 #[tokio::test]
 async fn a_replayed_commit_and_a_second_fold_change_nothing() {
     let moved = move_at_target_started().await;
-    let registration = moved.register_target("replayed", TARGET_STARTED_AT_MS + 1).await;
+    let registration = moved
+        .register_target("replayed", TARGET_STARTED_AT_MS + 1)
+        .await;
     let committed = moved.commit().await.unwrap();
     let after = moved.launches_and_endpoints().await;
     let holdings_after = (
@@ -625,7 +665,9 @@ async fn a_replayed_commit_and_a_second_fold_change_nothing() {
 #[tokio::test]
 async fn an_unread_message_moves_with_the_agent_and_the_old_binding_is_refused() {
     let moved = move_at_target_started().await;
-    let registration = moved.register_target("unread", TARGET_STARTED_AT_MS + 1).await;
+    let registration = moved
+        .register_target("unread", TARGET_STARTED_AT_MS + 1)
+        .await;
     let unread = moved
         .store
         .interaction_service()
@@ -655,7 +697,12 @@ async fn an_unread_message_moves_with_the_agent_and_the_old_binding_is_refused()
 
     // The old binding: the source generation's worker fence and Session.
     let service = moved.store.interaction_service();
-    assert!(service.read_events(worker_read(&moved.agent, None)).await.is_err());
+    assert!(
+        service
+            .read_events(worker_read(&moved.agent, None))
+            .await
+            .is_err()
+    );
     assert!(
         service
             .read_events(worker_read(&moved.agent, Some(read.next_cursor)))
@@ -683,7 +730,11 @@ async fn an_unread_message_moves_with_the_agent_and_the_old_binding_is_refused()
             .await
             .is_err()
     );
-    assert!(register(&moved.store, &moved.source, "late", 150).await.is_err());
+    assert!(
+        register(&moved.store, &moved.source, "late", 150)
+            .await
+            .is_err()
+    );
     assert_eq!(holdings(&moved.store, &registration).await, JUST_REGISTERED);
     // The refused acknowledgement left the Message unread.
     let delivery_state: String = sqlx::query_scalar(
@@ -703,7 +754,9 @@ async fn an_unread_message_moves_with_the_agent_and_the_old_binding_is_refused()
 #[tokio::test]
 async fn a_later_send_reaches_the_agents_dispatch_and_never_the_parked_one() {
     let moved = move_at_target_started().await;
-    let registration = moved.register_target("later-send", TARGET_STARTED_AT_MS + 1).await;
+    let registration = moved
+        .register_target("later-send", TARGET_STARTED_AT_MS + 1)
+        .await;
     moved.commit().await.unwrap();
     let agent_holdings = holdings(&moved.store, &moved.agent).await;
 
@@ -735,7 +788,10 @@ async fn a_later_send_reaches_the_agents_dispatch_and_never_the_parked_one() {
 
     assert!(
         !sent.events.is_empty()
-            && sent.events.iter().all(|event| event.target == moved.agent.target)
+            && sent
+                .events
+                .iter()
+                .all(|event| event.target == moved.agent.target)
     );
     let (interactions, events, deliveries) = holdings(&moved.store, &moved.agent).await;
     assert_eq!(interactions, agent_holdings.0 + 1);

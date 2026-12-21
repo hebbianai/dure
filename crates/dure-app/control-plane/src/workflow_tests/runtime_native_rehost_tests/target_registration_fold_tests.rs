@@ -121,8 +121,7 @@ async fn recovery_commits_a_move_whose_target_registered_its_own_empty_inbox() {
     )
     .await
     .unwrap();
-    let registration_holdings =
-        holdings(&pool, registration_target.dispatch_id.as_str()).await;
+    let registration_holdings = holdings(&pool, registration_target.dispatch_id.as_str()).await;
     assert_eq!(registration_holdings, (0, 1, 2));
 
     // A backend that starts with the move at target_started commits it.
@@ -150,8 +149,10 @@ async fn recovery_commits_a_move_whose_target_registered_its_own_empty_inbox() {
             .unwrap(),
         agent_target
     );
-    let source_session =
-        WorkflowSessionGenerationV1::from_checkpoint_authority(&source_authority, &source.provider_id);
+    let source_session = WorkflowSessionGenerationV1::from_checkpoint_authority(
+        &source_authority,
+        &source.provider_id,
+    );
     assert_eq!(
         state
             .store

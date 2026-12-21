@@ -158,7 +158,8 @@ async fn is_empty_target_registration(
     };
     let undecodable = |error: sqlx::Error| storage("corrupt_workflow_dispatch", error.to_string());
     let dispatch_state: String = row.try_get("dispatch_state").map_err(undecodable)?;
-    let completion_result: Option<String> = row.try_get("completion_result").map_err(undecodable)?;
+    let completion_result: Option<String> =
+        row.try_get("completion_result").map_err(undecodable)?;
     let runtime_kind_id: String = row.try_get("runtime_kind_id").map_err(undecodable)?;
     let created_at_ms: i64 = row.try_get("created_at_ms").map_err(undecodable)?;
     let coordinator_agent_id: Option<String> =
@@ -172,15 +173,17 @@ async fn is_empty_target_registration(
     let interactions: i64 = row.try_get("interactions").map_err(undecodable)?;
     let other_events: i64 = row.try_get("other_events").map_err(undecodable)?;
     let held_deliveries: i64 = row.try_get("held_deliveries").map_err(undecodable)?;
-    Ok(coordinator_agent_id.as_deref() == Some(target_authority.agent_id.as_str())
-        && coordinator_binding_generation == Some(target_authority.binding_generation)
-        && coordinator_session_id.as_deref() == Some(request.target.session_id.as_str())
-        && runtime_kind_id == target_authority.runtime_kind_id.as_str()
-        && registered_since_ms.is_none_or(|since| created_at_ms >= since)
-        && dispatch_state == "starting"
-        && completion_result.is_none()
-        && blocked_by.is_none()
-        && interactions == 0
-        && other_events == 0
-        && held_deliveries == 0)
+    Ok(
+        coordinator_agent_id.as_deref() == Some(target_authority.agent_id.as_str())
+            && coordinator_binding_generation == Some(target_authority.binding_generation)
+            && coordinator_session_id.as_deref() == Some(request.target.session_id.as_str())
+            && runtime_kind_id == target_authority.runtime_kind_id.as_str()
+            && registered_since_ms.is_none_or(|since| created_at_ms >= since)
+            && dispatch_state == "starting"
+            && completion_result.is_none()
+            && blocked_by.is_none()
+            && interactions == 0
+            && other_events == 0
+            && held_deliveries == 0,
+    )
 }
