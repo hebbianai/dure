@@ -16,7 +16,10 @@ function currentRows() {
 		throw new Error("Work is still loading. Try again when the list opens.");
 	}
 	const state = useStore.getState();
-	const listed = workListAgents(state.agents, agentRelationsOfState(state), readNeedsPerson(), useAgentAttention.getState().displayStates);
+	const listed = workListAgents(
+		state.agents, agentRelationsOfState(state), readNeedsPerson(),
+		useAgentAttention.getState().displayStates, undefined, state.pinnedPanes,
+	);
 	return workConversationList(listed, directConversations().getState().rows).every;
 }
 

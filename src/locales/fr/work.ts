@@ -60,6 +60,7 @@ export const work: Record<string, string> = {
 	"work.conversation.openPane": "Ouvrir le volet de l’agent",
 	"work.conversation.nothingYet": "Rien pour l’instant. Ce que cet agent vous dit apparaît ici.",
 	"work.conversation.reading": "Lecture…",
+	"work.conversation.copySessionId": "Copier l’ID de la session",
 	"work.new.title": "Nouveau",
 	"work.new.draft": "Brouillon",
 	"work.new.agent": "Nouvel agent",
