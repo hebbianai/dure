@@ -50,7 +50,7 @@ export interface TalkAskApp {
 /** Whether the agent asks the person something its conversation shows: an
  * approval, or an answer it waits for. Any other wait, such as an error or
  * an exit, stays on its row and its agent's screen. */
-export function asksInTalk(card: NeedsYouCard): boolean {
+function asksInTalk(card: NeedsYouCard): boolean {
 	return card.status.kind === "approval" || card.status.kind === "input";
 }
 
