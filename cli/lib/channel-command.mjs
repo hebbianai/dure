@@ -4,6 +4,7 @@ import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { readThread, threadJson, threadText } from "./channel-read.mjs";
 import { agentDisplayName, matchingAgents } from "./client-registry.mjs";
+import { shortId } from "./short-id.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 
 // `dure channel`: the channels of the person's personal workspace, on the
@@ -311,7 +312,7 @@ async function authorNames(messages, { agentsIn, loadRegistry, speaker }) {
     const agentId = agents.get(principal);
     if (agentId === undefined) return speaker ? "the user" : "you";
     const agent = listed.find((it) => it.id === agentId);
-    return agent ? agentDisplayName(agent) : agentId;
+    return agent ? agentDisplayName(agent) : shortId(agentId);
   };
   return { nameOf, agentOf };
 }

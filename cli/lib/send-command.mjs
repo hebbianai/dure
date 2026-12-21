@@ -21,7 +21,7 @@ import {
 import {
   ambiguousSendTarget, findListedChatAgent, findUnlistedTarget, registrationStateNow, sendThroughBackend,
 } from "./send-unlisted-target.mjs";
-import { nameOrShortId } from "./short-id.mjs";
+import { nameOrShortId, shortId } from "./short-id.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
@@ -56,7 +56,8 @@ Options:
   --to-client --parent   Leave it for the agent of a computer that started this one
   --to-client --via P ID Leave it for a computer to relay to Agent ID on its profile P
   --client ID            Another computer than the one whose agent started this one, or one
-                         of several that take messages from this backend
+                         of several that take messages from this backend, by its ID or the
+                         first 6 or more characters of it
   --window-label LABEL   Select the app window for terminal input or a Chat draft
   --idempotency-key KEY   Reuse a key for the same message in a Chat or through the app broker
   -h, --help             Show this help before specifying a recipient
@@ -186,17 +187,17 @@ backend's own records as above and never in the app's list, and the message is t
 as with --track. From an agent of this computer to an Agent on a remote backend whose
 agents may message this computer's agents, named with --backend or placed there by the
 app's list, the header names the sender as dure send --to-client reaches it there,
-'<Agent ID> on client <computer ID>', and the message ends with the line that answers it
-from there: "Answer: \`dure send <first 8 characters of the Agent ID> <text>\`" when dure
-there and this computer's backend both find an agent by that beginning, else "To answer it,
-run \`dure send --to-client <Agent ID> --client <computer ID> <text>\`." When this
-computer's backend says that messages from agents there are off, the line is left out,
-and the sender is told on stderr that answers can't reach it until the person here runs
-dure profiles messages <ID> on; a line that would take the message over 64 KiB is left
-out too, and stderr quotes it. Once that backend took the message, this
-computer records that the agent wrote there, so that while the person here consents with
-scope introduced (dure profiles messages), answers from that backend reach it. --replaces
-works only on this computer's own backend.
+'<Agent ID> on client <computer ID>', each by its first 8 characters, and the message
+ends with the line that answers it from there: "Answer: \`dure send <first 8 characters
+of the Agent ID> <text>\`" when dure there and this computer's backend both find an
+agent by that beginning, else "To answer it, run \`dure send --to-client <Agent ID>
+--client <computer ID> <text>\`." When this computer's backend says that messages from
+agents there are off, the line is left out, and the sender is told on stderr that answers
+can't reach it until the person here runs dure profiles messages <ID> on; a line that
+would take the message over 64 KiB is left out too, and stderr quotes it. Once that
+backend took the message, this computer records that the agent wrote there, so that
+while the person here consents with scope introduced (dure profiles messages), answers
+from that backend reach it. --replaces works only on this computer's own backend.
 --to-client, as the first option, leaves a plain-text message (up to 16 KiB) for an agent
 on a computer that uses this backend, named as on that computer (an Agent ID or a name). It waits in this
 backend until that computer reads it over the backend profile it holds and puts it in its
@@ -406,7 +407,7 @@ export function formatDelivery(agent, input, opts) {
     })}\n`;
   }
   if (input?.receipt?.kind === "durable_message") {
-    return `Message accepted: ${input.receipt.interactionId}\n${deferred ? `${deferred.message}\n` : ""}Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`;
+    return `Message accepted.\n${deferred ? `${deferred.message}\n` : ""}Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`;
   }
   if (input?.receipt?.kind === "structured_chat") {
     const woke = input.receipt.woke ? " after waking it" : "";
@@ -437,7 +438,7 @@ async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendD
   const chat = typeof agent !== "string" && agent.chat === true;
   if (chat && replaces) {
     return { refusal: invalidSendArguments(`${name} is a Chat agent: dure send reaches it through its conversation, ` +
-      `which has no inbox for --replaces. Send without --replaces; dure transcript ${agent.id} shows the ` +
+      `which has no inbox for --replaces. Send without --replaces; dure transcript ${shortId(agent.id)} shows the ` +
       "conversation. Nothing was sent.") };
   }
   if (track && !chat) return { inbox: true };
@@ -499,9 +500,9 @@ async function successorAfterRefusal(error, agent, opts, findSuccessor) {
   if (!lookup?.current) return lookup;
   const { sessionId, workspaceId } = lookup.current;
   process.stderr.write(
-    `${agentDisplayName(agent)} now runs in Session ${sessionId} ` +
-      `(workspace ${workspaceId}); the app's agent registry still lists ` +
-      `${agent.sessionId}. Sending to the current Session.\n`,
+    `${agentDisplayName(agent)} now runs in Session ${shortId(sessionId)} ` +
+      `(workspace ${shortId(workspaceId)}); the app's agent registry still lists ` +
+      `${shortId(agent.sessionId)}. Sending to the current Session.\n`,
   );
   return lookup;
 }
@@ -696,7 +697,7 @@ async function sendCommand(args, {
   // names no sender there.
   const client = remote && !command ? await callerAsClient(backend, { environment, identify }) : undefined;
   const header = command ? undefined : formatDureSendHeader({
-    agentName: client ? `${client.agentId} on client ${client.clientId}`
+    agentName: client ? `${shortId(client.agentId)} on client ${shortId(client.clientId)}`
       : await senderName({ loadRegistry: named ? loadRegistry : () => registry, environment,
         callerBackend, requestBackend }),
     label: sender,
@@ -717,7 +718,7 @@ async function sendCommand(args, {
   // the sender learns why the message doesn't say how to answer it.
   const afterSending = async () => {
     if (client && opts.enter && !await introduce({ profileId: backend.profile.id, caller: { agentId: client.agentId } })) {
-      process.stderr.write(`Sent, but this computer's backend didn't record that ${client.agentId} wrote to ` +
+      process.stderr.write(`Sent, but this computer's backend didn't record that ${shortId(client.agentId)} wrote to ` +
         `${backend.profile.id}: answers from there reach it only while consent there has scope any ` +
         "(dure profiles messages).\n");
     }
