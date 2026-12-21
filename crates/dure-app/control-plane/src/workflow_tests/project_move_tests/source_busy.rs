@@ -120,6 +120,7 @@ fn switch_to(
         share_conversations: false,
         target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
         target_launch_selection: None,
+        target_provider_id: None,
     }
 }
 

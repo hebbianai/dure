@@ -430,7 +430,7 @@ fn refused_steer_requeue(
 pub(crate) fn refused_steer_requeue_id(
     id: &dure_app::AgentClientMessageIdV1,
 ) -> Result<dure_app::AgentClientMessageIdV1, AgentConversationApiErrorV1> {
-    dure_app::AgentClientMessageIdV1::new(format!("{}-queued", id.as_str()))
+    dure_app::AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(id.as_str()))
         .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)
 }
 
@@ -559,6 +559,29 @@ where
 
     pub(crate) fn notifications(&self) -> broadcast::Receiver<AgentConversationNotificationV1> {
         self.service.subscribe()
+    }
+
+    /// Where a provider's events stand in its conversation, for a backend
+    /// step that writes in the provider's place (#2553).
+    pub(crate) async fn provider_cursor(
+        &self,
+        interaction_session_id: &dure_app::AgentInteractionSessionIdV1,
+        runtime: &dure_app::AgentProviderRuntimeFenceV1,
+    ) -> Result<dure_app::AgentProviderCursorV1, crate::agent_conversation::AgentConversationErrorV1>
+    {
+        self.service
+            .provider_cursor(interaction_session_id, runtime)
+            .await
+    }
+
+    /// Commits a provider event and announces it, as a provider bridge does,
+    /// for a backend step that ends a provider's session in its place
+    /// (#2553).
+    pub(crate) async fn commit_provider_event(
+        &self,
+        event: &dure_app::AgentProviderEventCommitV1,
+    ) -> Result<(), crate::agent_conversation::AgentConversationErrorV1> {
+        self.service.commit_provider_event(event).await.map(|_| ())
     }
 
     /// The service that commits provider events and announces each change,

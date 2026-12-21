@@ -6,6 +6,7 @@ import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/p
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { appAdoptsBackgroundRuns, registerAgentRunInBackground, runReceiptSummary } from "./run-presentation.mjs";
 import { runCommandLine, withAgentId } from "./run-reference.mjs";
+import { shortIds } from "./short-id.mjs";
 
 /** The Hmux create refusal for a conversation another managed session holds. */
 const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict";
@@ -30,11 +31,11 @@ const SWITCH_HOLDER = /held for the runtime switch of (agent-[A-Za-z0-9_-]{1,128
  * sessions that run the conversation now; `heldBy` are the Agents that have the conversation: only this Run's own,
  * which an earlier try of the same request started, may be among them.
  * `mayHaveIt(folder)` finds the Agents whose conversation nobody knows: those
- * that worked `here` and don't run, and how many `others`. `runsItNow()`
- * looks once more, after a session that took the conversation since refused
- * the start, for the ID of the one Agent that runs it now, or none. Each
- * Agent in `heldBy` and `mayHaveIt` comes with the command that continues it,
- * as `retry`. */
+ * that worked `here` and don't run, and how many `others`.
+ * `runsItNow(except)` looks once more, after a session that took the
+ * conversation since refused the start, for the ID of the one Agent other than
+ * `except` that runs it now, or undefined. Each Agent in `heldBy` and
+ * `mayHaveIt` comes with the command that continues it, as `retry`. */
 export async function collectRunConversationResume({
   conversationId, providerId, projectId, projectPath, worktreePath, agentName, account, idempotencyKey,
   agentLookup = "none", notice, running = [], heldBy = [], mayHaveIt, runsItNow, backendProfileId, confirmRestart, backend, resolveAppBackend, descriptor, requestBackend = performBackendProfileRequest,
@@ -146,10 +147,9 @@ export async function collectRunConversationResume({
         "conversation with that Agent." } };
     }
     // Anything the look can't establish names nobody.
-    const [now, ...more] = (await runsItNow?.().catch(() => []) ?? [])
-      .filter((agentId) => agentId !== planned.plan.agentId);
+    const now = await runsItNow?.(planned.plan.agentId).catch(() => undefined);
     // It runs, so it is opened, not resumed.
-    if (now && more.length === 0) {
+    if (now) {
       return { ...refused, runningAgentId: now, error: { code, message: `Agent ${now} runs this conversation now, ` +
         "so nothing started and its session was left running. Open that Agent, below, to continue the conversation " +
         "there, or run this Apply again after it exits." } };
@@ -179,6 +179,7 @@ const notChecked = (count, providerId) => `Not checked: ${count} other ${provide
 
 export function formatRunConversationResume(report) {
   const head = `${report.providerId} conversation ${report.conversationId}: ${report.state}`;
+  const show = shortIds([report.sessionId, report.agentId].filter((id) => id !== undefined));
   return withAgentId([
     head,
     ...(report.agentId ? [`Agent: ${report.agentName} in project ${report.projectId}` +
@@ -189,7 +190,8 @@ export function formatRunConversationResume(report) {
         ? `the worktree ${report.worktreePath}` : "the project's root folder"}, with account ` +
         `${report.account}. It refuses a conversation another session still holds and never stops that session.`,
     ] : []),
-    ...(report.sessionId ? [`Session: ${report.sessionId}`, `Open: dure runs open ${report.agentId} --space <space-id>`] : []),
+    ...(report.sessionId ? [`Session: ${show(report.sessionId)}`,
+      `Open: ${dureCommandLine(["runs", "open", show(report.agentId)])} --space <space-id>`] : []),
     ...(report.registration?.state === "failed"
       ? [`Registration: failed (${report.registration.error.code}); the app lists this Agent once it is opened.`] : []),
     ...(report.error ? [`${report.error.remoteCode ?? report.error.code}: ${report.error.message ?? "Resume failed"}`] : []),
@@ -202,5 +204,6 @@ export function formatRunConversationResume(report) {
       `${report.state === "preview" ? "Apply" : "Retry"}: ${dureCommandLine(report.continuation.apply)}`,
       `Status: ${dureCommandLine(report.continuation.status)}`,
     ] : []),
-  ], report).join("\n");
+    // A Session means its Run record is there, which selects it by its short ID.
+  ], { agentId: report.agentId, ...(report.sessionId ? { show } : {}) }).join("\n");
 }

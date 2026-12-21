@@ -105,7 +105,7 @@ interface Offer extends PairingCode {
 export function MobileConnectivityPage({
 	onShowBackend,
 }: {
-	/** Open one server's row in Settings → Backends. */
+	/** Open one server's row in Settings → Servers. */
 	onShowBackend?: (profileId: string) => void;
 } = {}) {
 	const host = useHubHostState();
@@ -367,7 +367,7 @@ export function MobileConnectivityPage({
 	if (pairingServer)
 		return (
 			<>
-				<PageTitle title={t("settings.mobilePairing.title")} />
+				<PageTitle title={t("settings.nav.phone")} />
 				<ServerPairStep
 					server={pairingServer}
 					readDevices={servers.devices}
@@ -382,7 +382,7 @@ export function MobileConnectivityPage({
 
 	return (
 		<>
-			<PageTitle title={t("settings.mobilePairing.title")} desc={t("settings.mobile.subtitle")}>
+			<PageTitle title={t("settings.nav.phone")} desc={t("settings.mobile.subtitle")}>
 				{body !== "notice" && <PushServiceNote route={host.route} />}
 				{body !== "notice" && loaded && !readError && devices.length === 0 && !offer && (
 					<ConnectionOffNote route={host.route} />

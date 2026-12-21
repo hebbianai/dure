@@ -179,7 +179,9 @@ export function agentRuntimeChangeOutcome(value: unknown, change: AgentRuntimeCh
 
 export function agentRuntimeRestartableClosedSource(
   value: unknown,
-): { readonly selectionRevision: number; readonly interactionProfile: RuntimeInteractionProfile } | undefined;
+): { readonly selectionRevision: number; readonly interactionProfile: RuntimeInteractionProfile;
+  readonly executionProfile?: { readonly kind: string; readonly reference_id?: string;
+    readonly credential_generation?: string | null } } | undefined;
 
 export interface AgentRuntimeFence {
   readonly runtimeGeneration: string;

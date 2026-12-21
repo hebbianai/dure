@@ -37,6 +37,10 @@ async fn a_switch_keeps_a_source_whose_conversation_another_session_holds() {
     assert!(pending(&hmux).is_empty());
     assert_eq!(observed["state"], "stable");
     assert_eq!(observed["receipt"]["selectionRevision"], 1);
+    // Admitting the switch recorded the conversation the source's Host
+    // follows, so a client that reads the runtime again looks for the session
+    // that holds the conversation the switch resumed (#2880).
+    assert_eq!(observed["receipt"]["providerConversationRef"], CONTINUED);
 }
 
 /// The other session exited after the switch was admitted: its claim holds

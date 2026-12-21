@@ -144,6 +144,7 @@ async fn explicit_transition_replaces_failed_target(change_model: bool) {
             effort: None,
             permission_mode: None,
         }),
+        target_provider_id: None,
     };
     let mut stale = body.clone();
     stale.expected_source_revision = Some(parked.intent.source.revision + 1);
@@ -274,6 +275,7 @@ async fn stale_discard_revision_is_rejected_before_source_stop() {
             share_conversations: false,
             target_execution_profile: None,
             target_launch_selection: target_launch_selection.clone(),
+            target_provider_id: None,
         }
     };
 
@@ -916,6 +918,7 @@ async fn replacement_fences_the_exact_failed_operation_at_an_unchanged_selection
         share_conversations: false,
         target_execution_profile: Some(parked.intent.target_execution_profile.clone()),
         target_launch_selection: None,
+        target_provider_id: None,
     };
     // A different client wins and its successor also fails before selection advances.
     assert_eq!(

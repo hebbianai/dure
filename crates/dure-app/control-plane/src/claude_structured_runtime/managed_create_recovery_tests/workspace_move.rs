@@ -83,6 +83,7 @@ async fn rejected_workspace_cleanup_and_source_repair_survive_missing_destinatio
                 target_execution_profile: source.execution_profile.clone(),
                 provider_conversation_ref: source.provider_conversation_ref.clone(),
                 replaced_at_ms: 2,
+                target_provider_id: None,
             })
             .await
             .unwrap();
@@ -132,6 +133,7 @@ async fn rejected_workspace_cleanup_and_source_repair_survive_missing_destinatio
                 pending_scheduled_prompts: None,
                 continues_turn_stopped_by: None,
                 requested_at_ms: 2,
+                target_provider_id: None,
             })
             .unwrap();
         transition.state = AgentRuntimeTransitionStateV1::RepairRequired;

@@ -72,6 +72,7 @@ async fn remove_chat_worker(source: RemovalSource) {
                 share_conversations: false,
                 target_execution_profile: None,
                 target_launch_selection: None,
+                target_provider_id: None,
             },
         )
         .await
@@ -277,6 +278,7 @@ async fn park_failed_replacement(
             requested_at_ms: now_ms().unwrap(),
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();

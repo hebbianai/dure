@@ -102,6 +102,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for FreshAllocatingR
                     target_execution_profile: request.execution_profile,
                     provider_conversation_ref: source.provider_conversation_ref,
                     replaced_at_ms: 40,
+                    target_provider_id: None,
                 })
                 .await
                 .map_err(|_| {
@@ -343,6 +344,7 @@ async fn exercise_no_recipe_native_source(
             share_conversations: false,
             target_execution_profile: None,
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await;

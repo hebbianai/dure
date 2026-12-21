@@ -13,7 +13,7 @@ vi.mock("@/components/settings/ThemeSchemePicker", () => ({
   ThemeSchemePicker: () => null,
 }));
 
-import { AppearancePage } from "@/components/settings/AppearancePage";
+import { TextSettings, AppearancePage, UsageIndicators } from "@/components/settings/AppearancePage";
 import { t } from "@/lib/i18n";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
 
@@ -48,13 +48,13 @@ afterEach(() => {
 
 describe("AppearancePage 글꼴군", () => {
   it("설치된 글꼴을 읽어온다", async () => {
-    render(<AppearancePage />);
+    render(<TextSettings />);
     await waitFor(() => expect(systemFontFamiliesMock).toHaveBeenCalled());
   });
 
   it("저장된 글꼴이 목록에 있으면 그대로 보여준다", async () => {
     setFont("Menlo");
-    render(<AppearancePage />);
+    render(<TextSettings />);
     await waitFor(() => expect(triggerText()).toContain("Menlo"));
   });
 
@@ -63,7 +63,7 @@ describe("AppearancePage 글꼴군", () => {
     // 항목을 만들어 주지 않으면 Radix가 트리거를 빈칸으로 그리고, 그 값을
     // 되돌릴 방법이 사라진다.
     setFont("SF Mono");
-    render(<AppearancePage />);
+    render(<TextSettings />);
     await waitFor(() => expect(systemFontFamiliesMock).toHaveBeenCalled());
     await waitFor(() => expect(triggerText()).toContain("SF Mono"));
   });
@@ -71,20 +71,20 @@ describe("AppearancePage 글꼴군", () => {
   it("열거에 실패해도 저장된 글꼴이 사라지지 않는다", async () => {
     systemFontFamiliesMock.mockRejectedValue(new Error("nope"));
     setFont("SF Mono");
-    render(<AppearancePage />);
+    render(<TextSettings />);
     await waitFor(() => expect(triggerText()).toContain("SF Mono"));
   });
 
   it("번들 글꼴은 열거 결과와 무관하게 표시된다", async () => {
     systemFontFamiliesMock.mockResolvedValue([]);
     setFont("Geist Mono Variable");
-    render(<AppearancePage />);
+    render(<TextSettings />);
     await waitFor(() => expect(triggerText()).toContain("Geist Mono"));
   });
 
   it("시스템 기본은 빈 값으로 남는다", async () => {
     setFont("");
-    render(<AppearancePage />);
+    render(<TextSettings />);
     await waitFor(() => expect(systemFontFamiliesMock).toHaveBeenCalled());
     expect(triggerText()).not.toContain("목록에 없음");
   });
@@ -93,7 +93,7 @@ describe("AppearancePage 글꼴군", () => {
 describe("AppearancePage terminal line height", () => {
   it("commits line height independently from the font size", async () => {
     const previousFontSize = useStore.getState().terminalFontSize;
-    render(<AppearancePage />);
+    render(<TextSettings />);
     await waitFor(() => expect(systemFontFamiliesMock).toHaveBeenCalled());
 
     const field = screen.getByLabelText(
@@ -111,7 +111,6 @@ describe("AppearancePage resource monitor", () => {
   it("starts off and saves both toggle choices", async () => {
     useStore.setState({ uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "pro" } });
     render(<AppearancePage />);
-    await waitFor(() => expect(systemFontFamiliesMock).toHaveBeenCalled());
     const toggle = screen.getByRole("switch", {
       name: t("settings.appearance.resourceMonitor.title"),
     });
@@ -125,7 +124,7 @@ describe("AppearancePage resource monitor", () => {
   });
 });
 
-describe("AppearancePage usage rings", () => {
+describe("Usage indicators", () => {
   const usageSwitch = (provider: string) =>
     screen.queryByRole("switch", {
       name: t("settings.appearance.usage.title", { provider }),
@@ -135,9 +134,8 @@ describe("AppearancePage usage rings", () => {
     useStore.getState().setUiPrefs({ hiddenUsageProviders: [] });
   });
 
-  it("has a switch for each ring the title bar can draw", async () => {
-    const { unmount } = render(<AppearancePage />);
-    await waitFor(() => expect(systemFontFamiliesMock).toHaveBeenCalled());
+  it("has a switch for each ring the title bar can draw", () => {
+    const { unmount } = render(<UsageIndicators />);
     expect(usageSwitch("Claude")).toBeTruthy();
     expect(usageSwitch("Codex")).toBeTruthy();
     expect(usageSwitch("Antigravity")).toBeNull();
@@ -148,14 +146,13 @@ describe("AppearancePage usage rings", () => {
         { id: "acc-ag", provider: "antigravity", name: "work", dir: "/accounts/work" },
       ],
     });
-    render(<AppearancePage />);
+    render(<UsageIndicators />);
     expect(usageSwitch("Antigravity")).toBeTruthy();
   });
 
-  it("hides and shows one ring without changing another's choice", async () => {
+  it("hides and shows one ring without changing another's choice", () => {
     useStore.getState().setUiPrefs({ hiddenUsageProviders: ["codex"] });
-    render(<AppearancePage />);
-    await waitFor(() => expect(systemFontFamiliesMock).toHaveBeenCalled());
+    render(<UsageIndicators />);
     const toggle = usageSwitch("Claude") as HTMLElement;
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(usageSwitch("Codex")?.getAttribute("aria-checked")).toBe("false");
@@ -168,8 +165,7 @@ describe("AppearancePage usage rings", () => {
 
 describe("AppearancePage 레이아웃 (시안 2524:68410)", () => {
   it("카드 없이 구획으로 나누고, 이름 있는 구획만 라벨을 단다", async () => {
-    const { container } = render(<AppearancePage />);
-    await waitFor(() => expect(systemFontFamiliesMock).toHaveBeenCalled());
+    const { container } = render(<><TextSettings /><UsageIndicators /></>);
 
     for (const label of ["터미널 글꼴", "상태 표시줄"]) {
       expect(screen.getByText(label)).toBeTruthy();
@@ -180,7 +176,6 @@ describe("AppearancePage 레이아웃 (시안 2524:68410)", () => {
 
   it("테마 세그먼트가 프리퍼런스를 바꾼다", async () => {
     render(<AppearancePage />);
-    await waitFor(() => expect(systemFontFamiliesMock).toHaveBeenCalled());
 
     fireEvent.click(screen.getByRole("radio", { name: "라이트" }));
 
@@ -191,14 +186,12 @@ describe("AppearancePage 레이아웃 (시안 2524:68410)", () => {
 describe("AppearancePage 분할 패널", () => {
   it("does not expose a pane-dimming control", async () => {
     render(<AppearancePage />);
-    await waitFor(() => expect(systemFontFamiliesMock).toHaveBeenCalled());
 
     expect(screen.queryByLabelText("비활성 창 불투명도")).toBeNull();
   });
 
   it("구분선 두께는 정수 px로 저장된다", async () => {
     render(<AppearancePage />);
-    await waitFor(() => expect(systemFontFamiliesMock).toHaveBeenCalled());
 
     const field = screen.getByLabelText("구분선 두께");
     fireEvent.change(field, { target: { value: "3.6" } });
@@ -209,11 +202,10 @@ describe("AppearancePage 분할 패널", () => {
 });
 
 describe("AppearancePage language ownership", () => {
-	it("does not render a language picker — General owns the language setting", async () => {
+	it("does not render a language picker — the interface section owns the language setting", async () => {
 		// The same store value was exposed on two pages; a duplicated control is
 		// a second writer for one fact and doubles the surface a new user scans.
 		render(<AppearancePage />);
-		await waitFor(() => expect(systemFontFamiliesMock).toHaveBeenCalled());
 
 		expect(
 			screen.queryByRole("combobox", { name: /언어|Language/ }),

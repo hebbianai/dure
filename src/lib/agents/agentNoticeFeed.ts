@@ -11,6 +11,8 @@
 // person's name for the server (PR 8c). That backend tells no app of a relayed
 // notice, so none is shown or relayed twice. A phone that is paired with the
 // server too, and has the notice from there, is left out (#2247).
+// The notifier is told where an agent's notice is kept, and sends the desktop
+// none while a window shows that conversation's newest message (#2968).
 
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
@@ -30,6 +32,7 @@ import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	type DureAgentNoticeEventV1,
 	type DureAgentNoticeV1,
+	isNoticeId,
 	subscribeDureAgentNotices,
 } from "@/lib/ipc/dureAgentNotices";
 import {
@@ -41,14 +44,11 @@ import {
 	shownServerName,
 } from "@/lib/ipc/notifications";
 import { sameSshAddress } from "@/lib/ssh/sshAddress";
+import { followWindowChatViews } from "@/lib/team/chatViews";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
 type StoreState = ReturnType<typeof useStore.getState>;
-
-/** A key the hub takes for a relayed notice's sender: a push id of at most
- * 64 bytes. */
-const PHONE_KEY = /^[A-Za-z0-9._:+-]{1,64}$/;
 
 /** How often a relay the backend rate-limited is tried in all, and the
  * longest it waits between two tries. The server's one budget lets one
@@ -182,8 +182,7 @@ function relaySender(
 	const key = agent && agentSeatKey(agent);
 	if (
 		!agent ||
-		!key ||
-		!PHONE_KEY.test(key) ||
+		!isNoticeId(key) ||
 		agentNotificationsMuted(agent) ||
 		!currentHubAlertRules().agentMessages
 	)
@@ -305,6 +304,7 @@ export async function showBackendNotice(
 		.notify(agentId, "message", notice.text, {
 			eventId: `notify:${notice.id}`,
 			...(server === null ? {} : { server }),
+			...(notice.kept ? { kept: notice.kept } : {}),
 		})
 		.then((receipt) => receipt.desktop)
 		.catch(() => ({ status: "failed" as const, reason: "dispatch-failed" }));
@@ -318,8 +318,9 @@ type ServerConnections = Required<
 >;
 
 /** Follows the notices of this computer's backend and of each backend this
- * app's Agents run on, while this window shows the app's alerts. `servers`
- * hears of each backend but this computer's as its feed opens and ends. */
+ * app's Agents run on, and the windows' views, while this window shows the
+ * app's alerts. `servers` hears of each backend but this computer's as its
+ * feed opens and ends. */
 export function installAgentNoticeFeed(
 	servers?: ServerConnections,
 	subscribe: SubscribeBackendFeed<DureAgentNoticeEventV1> = subscribeDureAgentNotices,
@@ -327,8 +328,10 @@ export function installAgentNoticeFeed(
 		profileId: string,
 		notice: DureAgentNoticeV1,
 	) => Promise<void> = showBackendNotice,
+	followViews: () => () => void = followWindowChatViews,
 ): () => void {
-	return installBackendProfileFeedWatch<DureAgentNoticeEventV1>({
+	const stopViews = followViews();
+	const stopFeed = installBackendProfileFeedWatch<DureAgentNoticeEventV1>({
 		profiles: noticeProfiles,
 		subscribe,
 		apply: (profileId, event) => {
@@ -342,4 +345,8 @@ export function installAgentNoticeFeed(
 			if (profileId !== LOCAL_BACKEND_PROFILE) servers?.withdraw(profileId);
 		},
 	});
+	return () => {
+		stopFeed();
+		stopViews();
+	};
 }

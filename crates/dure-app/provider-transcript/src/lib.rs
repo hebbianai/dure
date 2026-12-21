@@ -52,8 +52,8 @@ pub use pi::{find_pi_conversation, pi_turn};
 pub use tools::{
     ActivitySize, MAX_TOOL_CALLS, MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES, NewerCursor,
     ProviderConversationActivity, ProviderToolCall, ProviderToolResult, ProviderToolState,
-    ToolEvent, ToolEventParser, bounded_input, claude_tool_events, codex_tool_events,
-    pi_tool_events, tool_events_for,
+    TOOL_SUMMARY_FIELDS, ToolEvent, ToolEventParser, bounded_input, claude_tool_events,
+    codex_tool_events, pi_tool_events, tool_events_for,
 };
 pub use transcript_file::{
     MAX_WINDOWS_DECODED_BYTES, TranscriptWindows, bounded_windows, transcript_name,

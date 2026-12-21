@@ -54,6 +54,7 @@ impl WorkspaceRuntime {
                 target_execution_profile: request.execution_profile,
                 provider_conversation_ref: request.provider_conversation_ref,
                 replaced_at_ms: binding.updated_at_ms + 1,
+                target_provider_id: None,
             })
             .await
             .unwrap();
@@ -469,6 +470,7 @@ fn chat_account_switch() -> agent_runtime_transition_apply::AgentRuntimeTransiti
         share_conversations: false,
         target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
         target_launch_selection: None,
+        target_provider_id: None,
     }
 }
 
