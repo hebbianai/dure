@@ -157,7 +157,9 @@ from all the phone's computers, one more every 864 s, and per binding and
 computer a burst of 10 refilling one a minute. So messages never hold back an
 approval, a question or a finished turn, and those still go once the messages
 are spent. A computer's own backend admits a computer's notices at 6 at once,
-then one a minute, so it does not reach that burst. A notice the service
+then one a minute, so it does not reach that burst, except for an agent's
+answer to the person's own message, which it alerts whatever its pace and day
+stand at: that burst and the phone's day still bound those. A notice the service
 refuses for a while (`429` with `Retry-After`) is tried again by the computer
 for 5 minutes; one past the phone's 100 a day waits longer than that and is
 dropped.

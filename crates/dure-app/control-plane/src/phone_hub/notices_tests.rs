@@ -147,6 +147,43 @@ fn twenty_senders_cannot_pass_the_hub_and_a_refusal_charges_nothing() {
     ));
 }
 
+/// A kept notice's alert held back by this computer names the limit that
+/// holds it longer, and how long (#3151): its pace for a minute, its day
+/// until UTC midnight.
+#[test]
+fn this_computers_limit_is_named_with_how_long_it_holds() {
+    let home = tempfile::tempdir().unwrap();
+    let start = Instant::now();
+    let mut admission = admission(home.path(), noon());
+    for _ in 0..HUB_PACE.burst {
+        assert_eq!(admission.admit_computer(start, noon()), Ok(()));
+    }
+    let paced = admission.admit_computer(start, noon());
+    assert_eq!(paced, Err(ComputerLimit::Pace(HUB_PACE.refill)));
+    assert_eq!(
+        paced.unwrap_err().json(),
+        json!({ "limit": "pace", "most": 6, "againInMs": 60_000 })
+    );
+
+    put_day_file(
+        home.path(),
+        br#"{"version":1,"date":"2026-12-14","count":100}"#,
+    );
+    let mut full = self::admission(home.path(), noon());
+    let day = full.admit_computer(start, noon());
+    assert_eq!(day, Err(ComputerLimit::Day(Duration::from_secs(12 * 60 * 60))));
+    assert_eq!(
+        day.unwrap_err().json(),
+        json!({ "limit": "day", "most": 100, "againInMs": 43_200_000 })
+    );
+    // Its pace, spent as well, holds for less than the day.
+    assert_eq!(
+        admission.admit_computer(start, noon()),
+        Err(ComputerLimit::Day(Duration::from_secs(12 * 60 * 60)))
+    );
+    assert_eq!(ComputerLimit::Unavailable.json(), Value::Null);
+}
+
 #[test]
 fn a_count_that_cannot_be_written_admits_nothing() {
     let home = tempfile::tempdir().unwrap();

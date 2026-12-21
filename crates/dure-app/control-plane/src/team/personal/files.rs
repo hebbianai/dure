@@ -142,7 +142,7 @@ impl Opened {
     }
 
     /// Adds the part of an upload that comes next, at `offset`, and says how
-    /// many of its bytes came so far. The part that came last, sent again
+    /// many of its bytes came so far. One that is there already, sent again
     /// as after a broken connection, is answered alike and not written
     /// twice: the bytes' hash at the end still says whether it was the same.
     pub(crate) fn upload_part(
@@ -160,8 +160,7 @@ impl Opened {
         }
         let more = u64::try_from(data.len()).unwrap_or(u64::MAX);
         let received = coming.incoming.bytes();
-        let again = offset < received && offset.saturating_add(more) == received;
-        if again {
+        if offset.saturating_add(more) <= received {
             coming.last = now;
             return Ok(received);
         }

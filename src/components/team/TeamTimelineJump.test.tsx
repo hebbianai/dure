@@ -3,6 +3,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { JUMP_MARK_MS, TeamTimeline } from "@/components/team/TeamTimeline";
 import { CHOICE_WAITS_MS, useChannelsView } from "@/lib/team/channelsViewStore";
 import { conversationKey, type TeamMessage } from "@/lib/team/teamModel";
@@ -36,7 +37,12 @@ const rows: TimelineRow[] = [1, 2, 3].map((seq) => ({
 }));
 
 function show() {
-	render(<TeamTimeline conversation={C} rows={rows} granted={[]} inThread={false} onOpenThread={() => {}} />);
+	const source = { snapshot: {}, actions: {} } as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
+	render(
+		<TeamChannelsProvider source={source}>
+			<TeamTimeline conversation={C} rows={rows} granted={[]} inThread={false} onOpenThread={() => {}} />
+		</TeamChannelsProvider>,
+	);
 }
 /** Whether the message `seq` is marked as the one the person went to. */
 const marked = (seq: number) => screen.getByText(`message ${seq}`).parentElement?.dataset.highlighted === "true";

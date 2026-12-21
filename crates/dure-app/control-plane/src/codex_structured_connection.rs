@@ -2,6 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::agent_conversation::AgentConversationService;
+use crate::attach_progress;
+use crate::backend_log::event::AttachStep;
 use crate::codex_app_server_protocol::{refuses_turn_pages, whole_thread_params};
 use crate::codex_connection_driver_protocol::{
     THREAD_ATTACH_METHOD, supports_thread_attach, thread_attach_params,
@@ -73,6 +75,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
     settings: &ProviderTurnSettings,
     conversation_service: Arc<AgentConversationService<S>>,
 ) -> Result<AttachedProviderConnection, Error> {
+    attach_progress::reached(AttachStep::Connect);
     let (client, incoming) = JsonRpcSocketClient::connect(endpoint, login.patience())
         .await
         .map_err(failed_at("connect"))?;
@@ -83,14 +86,17 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
     // handles it first, in order, once it runs.
     let early = incoming.collect_early(&client, MAX_ATTACH_INCOMING_BYTES);
     let opened = async {
+        attach_progress::reached(AttachStep::Initialize);
         let initialized = client
             .initialize_codex()
             .await
             .map_err(failed_at("initialize"))?;
         let driver_thread_attach = supports_thread_attach(&initialized);
         if let AttachLogin::Serves { home, .. } = login {
+            attach_progress::reached(AttachStep::Login);
             confirm_login(&client, &initialized, home).await?;
         }
+        attach_progress::reached(AttachStep::Config);
         let configuration = client
             .request(
                 "config/read",
@@ -124,6 +130,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
                 .is_some()
         });
         thread_params["config"] = thread_config(&binding.agent_id, orchestration_home);
+        attach_progress::reached(AttachStep::Thread);
         let reply = match open_thread(
             &client,
             driver_thread_attach,
@@ -185,15 +192,18 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
             .map_err(|_| unavailable())?,
         );
         let thread_settings = CodexThreadSettings::from_thread_answer(&response);
+        attach_progress::reached(AttachStep::History);
         let history = bridge
             .reconcile_history(response, reply.incoming_before)
             .await
             .map_err(|_| unavailable())?;
+        attach_progress::reached(AttachStep::ActiveTurn);
         bridge
             .hydrate_active_turn(history.newest_turn())
             .await
             .map_err(|_| unavailable())?;
         if let AttachLogin::Serves { .. } = login {
+            attach_progress::reached(AttachStep::Ready);
             bridge
                 .record_session_ready(thread_settings)
                 .await
