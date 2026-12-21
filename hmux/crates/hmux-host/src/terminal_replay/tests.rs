@@ -396,45 +396,62 @@ fn canonical_snapshot_keeps_blank_history_rows_above_the_screen() {
 
 #[test]
 fn canonical_snapshot_keeps_every_row_in_place() {
+    // Each transcript leaves a soft wrap that can't be joined back exactly.
     let wide_at_history_end = "0123456789012345678가X\r\nC\r\nD\r\n";
     let cleared_continuation = "01234567890123456789AB\r\x1b[K\nNEXT";
-    let cleared_continuation_in_history = "01234567890123456789AB\r\x1b[K\nN\r\nC\r\nD\r\nE";
+    let cleared_continuation_in_history = "01234567890123456789AB\r\x1b[K\nN\r\nC\r\nD\r\nE\r\nF";
     let autowrap_off = "01234567890123456789AB\r\nC\x1b[?7l";
-    for (transcript, screen, history_rows, cursor) in [
-        (wide_at_history_end, ["가X", "C", "D", ""], 1, (3, 0)),
+    // A line inserted above a continuation clears the wrap it continued.
+    let continuation_without_its_wrap = "ab\r\n01234567890123456789XY\x1b[1;2r\x1bM";
+    let cases = [
+        (
+            wide_at_history_end,
+            ["가X", "C", "D", ""],
+            &["0123456789012345678"][..],
+            (3, 0),
+        ),
         (
             cleared_continuation,
             ["01234567890123456789", "", "NEXT", ""],
-            0,
+            &[][..],
             (2, 4),
         ),
         (
             cleared_continuation_in_history,
-            ["N", "C", "D", "E"],
-            2,
+            ["C", "D", "E", "F"],
+            &["01234567890123456789", "", "N"][..],
             (3, 1),
         ),
         (
             autowrap_off,
             ["01234567890123456789", "AB", "C", ""],
-            0,
+            &[][..],
             (2, 1),
         ),
-    ] {
+        (
+            continuation_without_its_wrap,
+            ["", "ab", "XY", ""],
+            &[][..],
+            (0, 0),
+        ),
+    ];
+    for (transcript, screen, history, cursor) in cases {
         let mut replay = replay_with_limits(TerminalReplayLimits::default());
         replay.ingest_output(transcript.as_bytes()).unwrap();
 
         let snapshot = replay.snapshot(ScreenSnapshotProfile::Full).unwrap();
         let mut restored = vt100_parser(snapshot.rows, snapshot.columns, 100);
         restored.process(&snapshot.repaint_bytes);
-
         // Where a row sits matters here, not spaces at its end.
-        let rows = restored
-            .screen()
-            .rows(0, snapshot.columns)
-            .map(|row| row.trim_end().to_owned())
-            .collect::<Vec<_>>();
-        assert_eq!(rows, screen, "{transcript:?}");
+        let rows = |restored: &vt100::Parser| {
+            restored
+                .screen()
+                .rows(0, snapshot.columns)
+                .map(|row| row.trim_end().to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(rows(&restored), screen, "{transcript:?}");
         assert_eq!(
             restored.screen().cursor_position(),
             cursor,
@@ -443,9 +460,10 @@ fn canonical_snapshot_keeps_every_row_in_place() {
         restored.screen_mut().set_scrollback(usize::MAX);
         assert_eq!(
             restored.screen().scrollback(),
-            history_rows,
+            history.len(),
             "{transcript:?}"
         );
+        assert_eq!(rows(&restored)[..history.len()], *history, "{transcript:?}");
     }
 }
 

@@ -1885,13 +1885,17 @@ int hmux_ghostty_core_content_rows(HmuxGhosttyCore *core, uint16_t *rows) {
   return GHOSTTY_SUCCESS;
 }
 
-/* One row of `tag`'s rows, for reading its flags and cells. */
+/* One row of `tag`'s rows, for reading its flags and cells. The reference
+   is taken at the last column, so the core checks that the row's page is
+   `columns` wide (an unfinished reflow can leave one narrower) and every
+   column of the row can be read through it. */
 static int hmux_row_reference(HmuxGhosttyCore *core, GhosttyPointTag tag,
-                              uint32_t y, GhosttyGridRef *reference,
-                              GhosttyRow *row) {
+                              uint32_t y, uint16_t columns,
+                              GhosttyGridRef *reference, GhosttyRow *row) {
+  if (columns == 0) return HMUX_GHOSTTY_SHIM_ERROR;
   GhosttyPoint point = {
       .tag = tag,
-      .value = {.coordinate = {.x = 0, .y = y}},
+      .value = {.coordinate = {.x = columns - 1, .y = y}},
   };
   *reference = GHOSTTY_INIT_SIZED(GhosttyGridRef);
   int result = ghostty_terminal_grid_ref(core->terminal, point, reference);
@@ -1930,7 +1934,8 @@ int hmux_ghostty_core_blank_history_tail(HmuxGhosttyCore *core, size_t *rows) {
     GhosttyRow row = 0;
     result = hmux_row_reference(
         core, GHOSTTY_POINT_TAG_HISTORY,
-        (uint32_t)(observation.scrollback_rows - 1 - *rows), &reference, &row);
+        (uint32_t)(observation.scrollback_rows - 1 - *rows),
+        observation.columns, &reference, &row);
     if (result != GHOSTTY_SUCCESS) return result;
     bool has_text = false;
     result = hmux_row_has_text(&reference, observation.columns, &has_text);
@@ -1941,11 +1946,14 @@ int hmux_ghostty_core_blank_history_tail(HmuxGhosttyCore *core, size_t *rows) {
 }
 
 /* Whether the formatter can join soft-wrapped rows (`unwrap`) so that the
-   receiver wraps them again at the same columns. It can't when autowrap is
-   off, when a wrapped row with text is followed by a row without text (the
-   pair gets one line break), or when the last row ends in a spacer head (the
-   formatter then takes the next row's first cell). Otherwise every row ends
-   its line, which loses only the soft wraps. */
+   receiver wraps them again at the same columns. The formatter ends a row's
+   line unless the row wraps, and carries a row's blank cells into the next
+   row with text that continues a wrap. That is exact only where each wrapped
+   row with text is followed by a row with text that continues it, and each
+   such continuation follows a wrapped row with text. It also needs autowrap
+   on, and the last row not to end in a spacer head (the formatter then takes
+   the next row's first cell). Otherwise every row ends its line, which loses
+   only the soft wraps. */
 static int hmux_unwrap_is_exact(HmuxGhosttyCore *core, GhosttyPointTag tag,
                                 uint32_t last_row, uint16_t columns,
                                 bool *exact) {
@@ -1954,17 +1962,25 @@ static int hmux_unwrap_is_exact(HmuxGhosttyCore *core, GhosttyPointTag tag,
   for (uint32_t y = 0; *exact && y <= last_row; ++y) {
     GhosttyGridRef reference;
     GhosttyRow row = 0;
-    int result = hmux_row_reference(core, tag, y, &reference, &row);
+    if (hmux_row_reference(core, tag, y, columns, &reference, &row) !=
+        GHOSTTY_SUCCESS) {
+      /* A row the core can't give at full width keeps the line breaks; the
+         format reports any real fault itself. */
+      *exact = false;
+      break;
+    }
+    bool wraps = false, continues = false;
+    int result = ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP, &wraps);
     if (result != GHOSTTY_SUCCESS) return result;
-    bool wraps = false;
-    result = ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP, &wraps);
+    result = ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP_CONTINUATION, &continues);
     if (result != GHOSTTY_SUCCESS) return result;
     bool has_text = false;
-    if (wraps || previous_wraps_text) {
+    if (wraps || continues || previous_wraps_text) {
       result = hmux_row_has_text(&reference, columns, &has_text);
       if (result != GHOSTTY_SUCCESS) return result;
     }
     if (previous_wraps_text && !has_text) *exact = false;
+    if (y > 0 && has_text && continues != previous_wraps_text) *exact = false;
     previous_wraps_text = wraps && has_text;
     if (y == last_row && *exact) {
       reference.x = columns - 1;
