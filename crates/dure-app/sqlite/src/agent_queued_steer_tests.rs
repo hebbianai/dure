@@ -1,5 +1,8 @@
 use super::*;
-use dure_app::{AgentInputOriginV1, AgentInputReceiptV1, AgentNoticeSenderV1, AgentNoticeV1};
+use dure_app::{
+    AgentCompleteTurnEffectV1, AgentInputOriginV1, AgentInputReceiptV1, AgentNoticeSenderV1,
+    AgentNoticeV1,
+};
 use sqlx::Row as _;
 
 #[tokio::test]
