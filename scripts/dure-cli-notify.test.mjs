@@ -843,8 +843,8 @@ describe("dure notify asks the person (#2843)", () => {
 describe("notify message option placement", () => {
   it.each(["--json", "--file", "--help", "-h", "--option", "--field", "--many"])("refuses trailing %s before sending anything", async (flag) => {
     const { run, requests } = await fixture();
-    for (const separator of [[], ["--"]]) {
-      const result = await run([...separator, "수정 완료", flag]);
+    for (const message of [["--", "수정 완료"], ["수정 완료", "--"]]) {
+      const result = await run([...message, flag]);
       expect(result.code).toBe(2);
       expect(result.stderr).toBe(`${flag} came after the message; put options before the message or before --\n`);
     }
@@ -853,8 +853,9 @@ describe("notify message option placement", () => {
 
   it.each([
     [["--json", "use --json here"], "use --json here"],
+    [["use --json here", "--json"], "use --json here"],
     [["--json", "--", "-dash", "--unknown"], "-dash --unknown"],
-  ])("keeps message text with leading options: %j", async (args, message) => {
+  ])("keeps message text with options before or after it: %j", async (args, message) => {
     const { run, requests } = await fixture();
     expect((await run(args)).code).toBe(0);
     expect(requests[0].body.message).toBe(message);
