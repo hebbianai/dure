@@ -52,8 +52,9 @@ export function askFromValues(values) {
       }),
     } } };
   }
-  // Asked in words, which the person answers in theirs.
-  return values.permission ? { ask: permission } : {};
+  // Asked in words, which the person answers in theirs: a message, which
+  // nothing holds back, so asking leave changes nothing in it.
+  return {};
 }
 
 /** What to change, for each reason the host gives for a question it did not take. */

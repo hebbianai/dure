@@ -638,9 +638,11 @@ export async function runNotifyCommand(args, {
     }
   }
   // A backend that keeps what the person decided holds a question until
-  // the agent read it; a permission is never held (#2846).
+  // the agent read it; a permission is never held (#2846). Nor is one with
+  // files: they reached the backend first, and a held question would leave
+  // them there until the daily sweep, to be sent once more.
   let decisionsRead;
-  if (ask && !ask.permission) {
+  if (ask && !ask.permission && attachments.length === 0) {
     const backend = await loadNoticeBackend?.();
     loadNoticeBackend = async () => backend;
     if (await decisionsOffered({ backend, requestBackend })) decisionsRead = decisions.read ?? 0;

@@ -49,7 +49,7 @@ pub struct Decision {
 }
 
 /// Why `project` names no folder.
-pub(crate) fn check_project(project: &str) -> Result<(), &'static str> {
+pub fn check_project(project: &str) -> Result<(), &'static str> {
     check_line(project, MAX_PROJECT_BYTES).map_err(|_| "project")
 }
 

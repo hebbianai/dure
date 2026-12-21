@@ -406,9 +406,14 @@ pub(super) fn answer_framed(
         Query::Audit { after, limit } => host
             .audit_page(&actor, &caller.context, *after, *limit)
             .map(Answer::Audit),
-        // Offered only in a person's own workspace, where whoever has a
-        // place is the person or an agent of theirs: each reads it.
+        // Offered only in a person's own workspace, and read by the person:
+        // an agent learns what was decided for its own project when its
+        // question waits, from the backend that names that project, and
+        // never what was decided for another.
         Query::Decisions { project } => {
+            if caller.acting.is_some() {
+                return Err(Refusal::PersonOnly);
+            }
             check_project(project).map_err(|why| Refusal::InvalidDecision(why.into()))?;
             let decisions = host.facts.decisions(project, MAX_DECISIONS);
             Ok(Answer::Decisions(decisions))

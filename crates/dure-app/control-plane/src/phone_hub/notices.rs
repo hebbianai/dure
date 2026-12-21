@@ -48,6 +48,7 @@ use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Subject};
 use dure_phone_hub::notice::{HUB_PACE, KEPT_FOR, NoticeStore, SenderBudgets};
 use dure_team::ask::Question;
 use dure_team::conversation::{MAX_BODY_BYTES, beginning};
+use dure_team::decision::check_project;
 use dure_team::file::MAX_ATTACHMENTS;
 use dure_team::host::RECENT_TEXT_CHARACTERS;
 use dure_team::id::AttachmentId;
@@ -1202,9 +1203,25 @@ async fn project_of(state: &ServiceState, sender: &Sender) -> Option<String> {
         .await
         .ok()??;
     let root = PathBuf::from(&workspace.root_path);
-    let folder = tokio::task::spawn_blocking(move || crate::project_catalog::project_folder(&root));
-    let folder = folder.await.ok()??;
-    Some(folder.to_string_lossy().into_owned())
+    let project = tokio::task::spawn_blocking(move || project_folder(&root));
+    let project = project.await.ok()??;
+    // A folder the host can't name holds no decisions: its questions go out
+    // as ever, and none of their answers is kept.
+    check_project(&project).is_ok().then_some(project)
+}
+
+/// The project `root` belongs to (#2846): the Git directory every worktree
+/// of its repository shares, found from any folder of it, or the folder
+/// itself outside Git. None when it can't be read.
+fn project_folder(root: &Path) -> Option<String> {
+    match dure_git_checkout::locate_checkout(root) {
+        Ok(checkout) => Some(checkout.git_common_dir),
+        Err(_) => std::fs::canonicalize(root)
+            .ok()?
+            .into_os_string()
+            .into_string()
+            .ok(),
+    }
 }
 
 /// The answer for a question that waits for its agent to read what the

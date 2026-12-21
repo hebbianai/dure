@@ -1,6 +1,7 @@
 //! What the person decided for a project (#2846): they keep the answer they
-//! gave on a question's card, every agent of the project reads it, and only
-//! they keep or take one away.
+//! gave on a question's card, and only they keep, read or take one away. An
+//! agent learns it from the backend that names its project, when its
+//! question waits.
 
 mod support;
 
@@ -193,7 +194,7 @@ fn decided(number: u64) -> Result<Reply, Refusal> {
 }
 
 #[test]
-fn the_person_keeps_an_answer_from_its_card_and_every_agent_reads_it() {
+fn the_person_keeps_an_answer_from_its_card_for_its_project() {
     let mut ws = workspace();
     let asked = ws.answered("The saved login can't be read.\nKeep the old tokens or start fresh?");
     let person = ws.person();
@@ -208,8 +209,8 @@ fn the_person_keeps_an_answer_from_its_card_and_every_agent_reads_it() {
         conversation: ws.dm.clone(),
         seq: asked,
     };
-    assert_eq!(ws.decisions(&ws.agent()), Ok(vec![expected.clone()]));
     assert_eq!(ws.decisions(&person), Ok(vec![expected]));
+    assert_eq!(ws.decisions(&ws.agent()), Err(Refusal::PersonOnly));
     assert_eq!(
         ws.keep(&person, asked),
         decided(1),

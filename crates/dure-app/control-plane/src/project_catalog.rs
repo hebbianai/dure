@@ -427,16 +427,6 @@ pub(crate) fn repository_folder(root: &Path) -> Option<PathBuf> {
     common.parent().map(Path::to_path_buf)
 }
 
-/// The project `root` belongs to, which what the person decides for it
-/// holds for (#2846): the Git directory every worktree of its repository
-/// shares, or the folder itself outside Git. None when it can't be read.
-pub(crate) fn project_folder(root: &Path) -> Option<PathBuf> {
-    match git_directory(root).and_then(|directory| common_git_directory(&directory)) {
-        Ok(common) => Some(common),
-        Err(_) => fs::canonicalize(root).ok(),
-    }
-}
-
 fn observed_repository_id(root: &Path) -> Option<String> {
     let directory = git_directory(root).ok()?;
     let common = common_git_directory(&directory).ok()?;

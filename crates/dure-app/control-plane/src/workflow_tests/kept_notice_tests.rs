@@ -8,6 +8,7 @@ use std::sync::Weak;
 use dure_team::conversation::beginning;
 
 use super::child_result_delivery_tests::{ChatConversation, chat_coordinator};
+use super::dispatch_stop_tests::run_git;
 use super::native_session_lookup_tests::{seed_native_agent, seed_native_owner};
 use super::*;
 use crate::phone_hub::notices::{self, Notices};
@@ -677,18 +678,7 @@ async fn a_question_waits_until_its_agent_read_what_the_person_decided() {
     // Where the agents run: a folder outside Git is its own project.
     let folder = root.path().join("site");
     std::fs::create_dir(&folder).unwrap();
-    state
-        .store
-        .upsert_workspace(&WorkspaceRecordV1 {
-            workspace_id: WorkspaceIdV1::new("lookup-workspace").unwrap(),
-            project_id: ProjectIdV1::new("lookup-project").unwrap(),
-            root_path: folder.to_string_lossy().into_owned(),
-            base_commit_sha: None,
-            created_at_ms: 1,
-            updated_at_ms: 2,
-        })
-        .await
-        .unwrap();
+    runs_in(&state, &folder).await;
     let project = std::fs::canonicalize(&folder).unwrap();
     let choice = json!({
         "response": {
@@ -785,4 +775,67 @@ async fn a_question_waits_until_its_agent_read_what_the_person_decided() {
     let messages = timeline(&state, &conversation).await;
     let own = messages.iter().find(|message| message["seq"] == seq);
     assert_eq!(own.expect("posted")["ask"].get("project"), None);
+}
+
+/// Has the agents seeded by `seed_native_owner` run in `folder`.
+async fn runs_in(state: &ServiceState, folder: &Path) {
+    state
+        .store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: WorkspaceIdV1::new("lookup-workspace").unwrap(),
+            project_id: ProjectIdV1::new("lookup-project").unwrap(),
+            root_path: folder.to_string_lossy().into_owned(),
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 2,
+        })
+        .await
+        .unwrap();
+}
+
+/// A question's project (#2846) is the Git directory its repository's
+/// worktrees share, also for an agent in a folder deep inside it. A folder
+/// whose name the host can't keep names none, and its question goes out as
+/// ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_s_project_is_its_repository_and_one_without_a_name_goes_out() {
+    let (root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    let repository = root.path().join("mono");
+    let inside = repository.join("apps").join("web");
+    std::fs::create_dir_all(&inside).unwrap();
+    run_git(&repository, &["init", "--initial-branch=main"]);
+    let unnamed = root.path().join("notes ");
+    std::fs::create_dir(&unnamed).unwrap();
+    let choice = json!({
+        "response": {
+            "kind": "select",
+            "options": [{ "id": "1", "label": "Squash" }, { "id": "2", "label": "Merge" }],
+            "minSelections": 1,
+            "maxSelections": 1,
+        },
+    });
+    let mut asking = from(LEAD, "Squash or merge?");
+    asking["ask"] = choice;
+    asking["decisionsRead"] = json!(0);
+    let git = std::fs::canonicalize(repository.join(".git")).unwrap();
+    for (folder, project) in [
+        (&inside, json!(git.to_string_lossy())),
+        (&unnamed, Value::Null),
+    ] {
+        runs_in(&state, folder).await;
+        let answer = notify(&state, asking.clone()).await;
+        let kept = &answer["result"]["kept"];
+        assert_ne!(*kept, Value::Null, "{answer}");
+        let messages = timeline(&state, &kept["conversation"]).await;
+        let asked = messages
+            .iter()
+            .find(|message| message["seq"] == kept["seq"]);
+        let ask = &asked.expect("the question is kept")["ask"];
+        assert_eq!(
+            ask.get("project").cloned().unwrap_or(Value::Null),
+            project,
+            "{ask}"
+        );
+    }
 }

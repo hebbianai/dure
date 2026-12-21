@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runNotifyCommand } from "../cli/lib/notify-command.mjs";
 import { sendAnywayCommand } from "../cli/lib/notify-decisions.mjs";
@@ -75,20 +78,44 @@ describe("dure notify reads what the person decided before it asks (#2846)", () 
     expect(leave.sent()).not.toHaveProperty("decisionsRead");
     expect(leave.sent().ask).toMatchObject({ permission: true, response: { kind: "select" } });
 
+    // Leave asked in words is a message, as without the flag.
     const words = withBackend();
     expect(await words.run(["--permission", "Publish the 0.3.0 notes to the stores now?"])).toBe(0);
-    expect(words.sent().ask).toEqual({ permission: true });
+    expect(words.statusAsked()).toBe(false);
+    expect(words.sent()).not.toHaveProperty("ask");
+  });
+
+  it("never holds a question with files, which reached the backend before it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "dure-notify-decisions-"));
+    try {
+      const plan = join(root, "plan.png");
+      writeFileSync(plan, "the plan");
+      const backend = withBackend({ notice: (request) => {
+        if (request.operation !== "team.personal_upload") return { result: asked };
+        const step = request.body.do;
+        if (step === "begin") return { result: { schemaVersion: 1, upload: "upload-1" } };
+        if (step === "part") return { result: { schemaVersion: 1, received: request.body.offset } };
+        return { result: { schemaVersion: 1, reply: { reply: "uploaded", attachment: "file-1" } } };
+      } });
+      expect(await backend.run(["--file", plan, ...QUESTION])).toBe(0);
+      expect(backend.statusAsked()).toBe(false);
+      expect(backend.sent()).not.toHaveProperty("decisionsRead");
+      expect(backend.sent()).toMatchObject({ attachments: ["file-1"], ask: { response: { kind: "select" } } });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("holds the question, says what to do first and gives the command that sends it anyway", async () => {
     const backend = withBackend({ notice: () => ({ result: held(0, [
       decision(3, "The saved login can't be read. Keep the old tokens or start fresh?", "Start fresh"),
-      decision(7, "Store notes: English only, or every locale?", "Every locale"),
+      decision(7, "Store notes: English only, or every locale?", "Every locale."),
     ]) }) });
     expect(await backend.run(QUESTION)).toBe(3);
     const lines = backend.output.stdout.split("\n");
     expect(lines[0]).toMatch(/^Read what the person decided for site before you ask: your question was not sent\./u);
     expect(lines[0]).toContain(`("As you decided on ${day}: Every locale.")`);
+    expect(lines[0]).not.toContain("locale..");
     expect(lines[0]).toContain("A decision is never a permission");
     expect(lines[2]).toBe("  dure notify --decisions-read 7 --option 'Keep the old tokens' --option 'Start fresh' "
       + "'The saved login can'\\''t be read. Which?'");
@@ -97,7 +124,7 @@ describe("dure notify reads what the person decided before it asks (#2846)", () 
       `3. ${day}: The saved login can't be read. Keep the old tokens or start fresh?`,
       "   Start fresh",
       `7. ${day}: Store notes: English only, or every locale?`,
-      "   Every locale",
+      "   Every locale.",
       "",
     ]);
   });
@@ -112,7 +139,7 @@ describe("dure notify reads what the person decided before it asks (#2846)", () 
 
     const words = withBackend({ notice: () => ({ result: held(7, [decision(9, "Squash or merge?", "Squash")]) }) });
     expect(await words.run(["--decisions-read", "7", ...QUESTION])).toBe(3);
-    expect(words.output.stdout).toContain("\nDecided for site since 7:\n9. ");
+    expect(words.output.stdout).toContain("\nDecided for site after decision 7:\n9. ");
   });
 
   it("refuses a number it can't read, and one without a question", async () => {
@@ -130,11 +157,11 @@ describe("dure notify reads what the person decided before it asks (#2846)", () 
 
 describe("the command that sends a held question anyway", () => {
   it("says the newest decision read in front, once, and keeps the rest as given", () => {
-    expect(sendAnywayCommand(["--decisions-read=2", "--field", "Day=Monday", "--", "-1 or 2?"], 5, "linux"))
-      .toBe("dure notify --decisions-read 5 --field Day=Monday -- '-1 or 2?'");
-    expect(sendAnywayCommand(["--decisions-read", "2", "--option", "a b", "--option", "c", "Which?"], 3, "darwin"))
+    expect(sendAnywayCommand(["--decisions-read=2", "--field", "Day=Monday", "--", "-1 or 2?"], 5))
+      .toBe("dure notify --decisions-read 5 --field 'Day=Monday' -- '-1 or 2?'");
+    expect(sendAnywayCommand(["--decisions-read", "2", "--option", "a b", "--option", "c", "Which?"], 3))
       .toBe("dure notify --decisions-read 3 --option 'a b' --option c 'Which?'");
-    expect(sendAnywayCommand(["--option", "it's", "--option", "no", "Which?"], 1, "win32"))
-      .toBe("dure notify --decisions-read 1 --option 'it''s' --option no 'Which?'");
+    expect(sendAnywayCommand(["--option", "it's", "--option", "no", "Which?"], 1))
+      .toBe("dure notify --decisions-read 1 --option 'it'\\''s' --option no 'Which?'");
   });
 });

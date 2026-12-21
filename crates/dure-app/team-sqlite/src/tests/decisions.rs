@@ -93,8 +93,8 @@ async fn decisions_are_kept_and_a_number_is_never_given_twice() {
     let read = Query::Decisions {
         project: PROJECT.to_string(),
     };
-    let Ok(Answer::Decisions(kept)) = both.ask(&agent, &read).await else {
-        panic!("the agent reads them");
+    let Ok(Answer::Decisions(kept)) = both.ask(&person, &read).await else {
+        panic!("she reads them");
     };
     let kept: Vec<(u64, &str, &str)> = kept
         .iter()
