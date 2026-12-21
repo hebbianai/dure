@@ -13,6 +13,7 @@ import type {
 	TeamReply,
 	TeamWatched,
 } from "@/lib/team/client/contract";
+import { createEarlierReads } from "@/lib/team/client/earlierReads";
 import { createMemberReads, MEMBERS_PAGE } from "@/lib/team/client/memberReads";
 import { inTurn, MAX_RETRY_MS, type Retries, retries, spread } from "@/lib/team/client/pacing";
 import { createPeopleReads } from "@/lib/team/client/peopleReads";
@@ -396,6 +397,11 @@ export function createTeamClientStore(
 		state.workspaces.get(organization)?.moreMembers.get(conversation),
 	);
 	const people = createPeopleReads(askHost, retryMs);
+	const older = createEarlierReads(
+		(organization, conversation) => state.workspaces.get(organization)?.timelines.get(conversation)?.messages[0]?.seq,
+		(organization, conversation, range) =>
+			read(organization, { read: "timeline", conversation, range, limit: PAGE }, { read: "timeline", conversation, range }),
+	);
 	/** Everything the workspace shows, read from the start: on joining it,
 	 * and after a watch gap. Not reached when the host could not be
 	 * reached, or was too busy, for some of it; then how long it asked to be
@@ -874,17 +880,8 @@ export function createTeamClientStore(
 			}
 			return known() ?? refused;
 		},
-		/** Reads the messages before the oldest one held. */
-		async older(organization: OrganizationId, conversation: ConversationId) {
-			const oldest = state.workspaces.get(organization)?.timelines.get(conversation)?.messages[0];
-			if (!oldest) return;
-			const range = { before: oldest.seq };
-			await read(
-				organization,
-				{ read: "timeline", conversation, range, limit: PAGE },
-				{ read: "timeline", conversation, range },
-			);
-		},
+		/** Reads the messages before the oldest one held (`createEarlierReads`). */
+		older,
 		send,
 		takeDown,
 		/** The person read the conversation up to `seq`: shown at once, and
