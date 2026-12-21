@@ -42,7 +42,8 @@ vi.mock("@/lib/ipc/git", () => ({
 		code: 0,
 	}),
 }));
-vi.mock("@/lib/ipc/dureBackend", () => ({
+vi.mock("@/lib/ipc/dureBackend", async (original) => ({
+	...(await original<object>()),
 	createDureBackendRequester: () => backendRequest,
 	resolveSelectedDureBackendRouteAuthority: resolveRoute,
 }));

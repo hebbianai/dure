@@ -180,16 +180,30 @@ describe("providerInstallCommand", () => {
 			"codex",
 			"kimi",
 			"gemini",
+			"cursor",
 			"pi",
 			"hermes",
 			"qwen-code",
 			"antigravity",
 		]);
 		for (const provider of INSTALLABLE_PROVIDER_IDS) {
-			expect(providerInstallCommand(provider, "windows")).toBeDefined();
+			if (provider !== "cursor") {
+				expect(providerInstallCommand(provider, "windows")).toBeDefined();
+			}
 			expect(providerInstallCommand(provider, "macos")).toBeDefined();
 			expect(providerInstallCommand(provider, "linux")).toBeDefined();
 		}
+	});
+
+	it("offers Cursor's official POSIX installer and verifies its installed command", () => {
+		for (const platform of ["macos", "linux"] as const) {
+			const command = providerInstallCommand("cursor", platform);
+			expect(command).toBe("curl -fsSL https://cursor.com/install | bash");
+			expect(
+				providerInstallExecutionCommand("cursor", command ?? "", platform),
+			).toContain("cursor-agent");
+		}
+		expect(providerInstallCommand("cursor", "windows")).toBeUndefined();
 	});
 
 	it("uses the first-party Pi and Hermes installers", () => {

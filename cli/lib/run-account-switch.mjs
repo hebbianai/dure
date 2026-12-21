@@ -12,8 +12,8 @@ import { readRegisteredAccountProfiles, registeredAccountLabel, registeredAccoun
 import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-reference.mjs";
 import { runRecoverySteps } from "./run-recovery.mjs";
 import { serversStaying, serversStayingLine } from "./servers-staying.mjs";
-import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntimeSourceUnavailableReason,
-  sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
+import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntimeSelectionChange,
+  agentRuntimeSourceUnavailableReason, sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { accountsToShare, SHARE_CONVERSATIONS_FLAG, sharingLines, sharingParked, sharingUnsupported,
   staysBehindLines } from "./account-conversation-sharing.mjs";
 import { isSharingRefusal, SHARING_NOT_AGREED } from "./contracts/conversation-sharing-refusal.mjs";
@@ -113,6 +113,8 @@ export async function collectRunAccountSwitch({
     labelOf: (one) => registeredAccountLabel(profiles, one) });
   // A provider's one-time notices are dialogs in its terminal.
   const firstAgent = target === "terminal" && typeof accountAgentRan === "boolean" ? { accountAgentRan } : {};
+  // Whether recovery may move the Agent off the account, while it switches any.
+  const listing = typeof profile?.recoveryListed === "boolean" ? { recoveryListed: profile.recoveryListed } : {};
   // The exact command of one switch request; only it repeats that request.
   const request = (id) => {
     const start = ["runtime", "switch", run.agentId, target, "--account", account,
@@ -129,8 +131,8 @@ export async function collectRunAccountSwitch({
   const leftProfile = profiles.find(({ referenceId }) => referenceId === left);
   const staying = names ? { serversStaying: { names,
     account: leftProfile ? registeredAccountLabel(profiles, leftProfile) : left } } : {};
-  const prepared = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ...firstAgent, ...staying, target,
-    ...(sharesConversations.length ? { sharesConversations } : {}), ok: true, state: "preview", continuation: {
+  const prepared = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ...firstAgent, ...listing, ...staying,
+    target, ...(sharesConversations.length ? { sharesConversations } : {}), ok: true, state: "preview", continuation: {
     ...request(requestId),
     status: statusCommand(run.agentId, backend),
   } };
@@ -270,12 +272,8 @@ export async function collectRunAccountSwitch({
     // switch and an older one after: the Agent's runtime tells (#2662, #2877).
     const targetProfile = agentExecutionProfile(account, credentialGeneration);
     const { outcome, observed } = await readAgentRuntimeChangeOutcome(report.error, {
-      agentId: run.agentId, sourceRevision, backend, requestBackend,
-      ours: (transition) => transition.targetInteractionProfile === mode &&
-        sameAgentExecutionProfile(transition.targetExecutionProfile, targetProfile),
-      done: ({ receipt }) => receipt.selectionRevision === sourceRevision + 1 &&
-        receipt.authority?.interactionProfile === mode &&
-        sameAgentExecutionProfile(receipt.executionProfile, targetProfile),
+      agentId: run.agentId, backend, requestBackend,
+      ...agentRuntimeSelectionChange({ sourceRevision, interactionProfile: mode, executionProfile: targetProfile }),
     });
     const failure = ownLoginFailure(report.error.remoteCode);
     const login = TARGET_LOGIN[failure] && `The login of ${accountLabel ?? account} ${TARGET_LOGIN[failure]}`;
@@ -383,6 +381,12 @@ const statusCommand = (agentId, backend) => ["runtime", "get", agentId, "--backe
 const firstAgentLine = ({ selector }) =>
   `The new session may open on a one-time provider notice; check it with ${dureCommandLine(["read", selector])} before sending.`;
 
+/** Said when the selected account is one the recovery list leaves out: at its
+ * limit, automatic recovery keeps the Agent there unless a person turned
+ * recovery on for it. */
+const unlistedLine = (reference, account) => `Account ${account} is not on the recovery list: automatic recovery ` +
+  `keeps an agent there at its limit unless recovery was turned on for it with ${runCommandLine(reference, "recovery", "on")}.`;
+
 /** What a preview's Apply does to its source, by `report.source`. */
 const SOURCE_PREVIEW = {
   stopped: "This Agent is stopped. Apply restarts it with this account and its retained conversation.",
@@ -488,6 +492,8 @@ export function formatRunAccountSwitch(report, reference) {
     ...(report.state === "completed" && report.conversationId ? [`Conversation: ${report.conversationId}`] : []),
     ...(report.state === "completed" ? oldFolderLines(report) : []),
     ...(["preview", "completed"].includes(report.state) && report.accountAgentRan === false ? [firstAgentLine(reference)] : []),
+    ...(["preview", "completed"].includes(report.state) && report.recoveryListed === false
+      ? [unlistedLine(reference, account)] : []),
     ...(["preview", "completed"].includes(report.state) && report.serversStaying ? [serversStayingLine(report.serversStaying)] : []),
     ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ` +

@@ -1054,9 +1054,31 @@ describe("shared account picker with the deferred runtime service", () => {
 		expect(mocks.switchRuntime).toHaveBeenCalledTimes(3);
 	});
 
-	it("surfaces a retained-source refusal instead of waiting for another completed turn", async () => {
+	/** The session changed between the look and the stop, as when input
+	 * reached it (#2877): its next completed turn takes the same switch. */
+	it("waits for the next completed turn when the stop kept the session unsaid", async () => {
 		await pickBusyAccount();
-		const retained = sourceBusy("agent_runtime_source_retained");
+		mocks.switchRuntime.mockRejectedValueOnce(
+			sourceBusy("agent_runtime_source_retained"),
+		);
+		installWatch();
+		pushSessionRuntime(turnCompletedIdle("13"));
+		await vi.waitFor(() =>
+			expect(pendingSwitch()?.baselineRuntimeRevision).toBe("13"),
+		);
+		expect(pendingSwitch()?.lastError).toBeUndefined();
+		expect(mocks.switchRuntime).toHaveBeenCalledTimes(2);
+		resolveRevisionedSwitch();
+		pushSessionRuntime(turnCompletedIdle("14"));
+		await expectRevisionedCompletion();
+		expect(mocks.switchRuntime).toHaveBeenCalledTimes(3);
+	});
+
+	it("surfaces a source kept for a cause it names instead of waiting for another completed turn", async () => {
+		await pickBusyAccount();
+		const retained = sourceBusy("agent_runtime_source_retained", {
+			reasonCode: "managed_provider_recovery_pending",
+		});
 		mocks.switchRuntime.mockRejectedValue(retained);
 		installWatch();
 		pushSessionRuntime(runtime({ revision: "13", activity: "waiting" }));

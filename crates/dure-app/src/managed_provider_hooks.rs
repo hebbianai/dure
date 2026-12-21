@@ -1,5 +1,5 @@
 //! The managed terminal integrations of the providers whose hooks are
-//! scripts: Pi, Gemini, Qwen Code, Antigravity, OpenClaude, OpenCode and Kilo
+//! scripts: Pi, Gemini, Qwen Code, Antigravity, Cursor, OpenClaude, OpenCode and Kilo
 //! Code. Each
 //! is a set of owner-only files in one directory, whose launcher the
 //! integration document lists as the provider's `CommandWrapper`. The Dure
@@ -19,11 +19,12 @@ use crate::{
 
 /// The providers whose managed integration `managed_hook_integration_v1`
 /// renders, in the order a publisher writes them.
-pub const MANAGED_HOOK_PROVIDERS_V1: [&str; 7] = [
+pub const MANAGED_HOOK_PROVIDERS_V1: [&str; 8] = [
     "pi",
     "gemini",
     "qwen-code",
     "antigravity",
+    "cursor",
     "openclaude",
     "opencode",
     "kilocode",
@@ -326,6 +327,29 @@ pub fn managed_hook_integration_v1(
             files.extend(launch.extension_files.iter().copied().map(file));
             (files, launch.launcher, script)
         }
+        ("cursor", None) => {
+            let reporter = path("managed-cursor-hook.mjs");
+            let installer = quote(&path("managed-cursor-plugin.mjs"));
+            // Cursor loads this plugin only for this launch. A failed plugin
+            // preparation leaves the native CLI available without reporting.
+            let script = format!(
+                "#!/bin/sh\nset -u\nunset DURE_CURSOR_HOOK_PATH\nif plugin=$(node {installer} \"$1\"); then\n  export DURE_CURSOR_HOOK_PATH={}\n  provider=$1\n  shift\n  set -- \"$provider\" --plugin-dir \"$plugin\" \"$@\"\nfi\nexec \"$@\"\n",
+                quote(&reporter),
+            );
+            let files = vec![
+                hook((
+                    "managed-cursor-hook.mjs",
+                    include_str!("../resources/managed-cursor-hook.mjs"),
+                )),
+                file((
+                    "managed-cursor-plugin.mjs",
+                    include_str!("../resources/managed-cursor-plugin.mjs"),
+                )),
+                file(HOOK_EXTENSION),
+                file(REPORT),
+            ];
+            (files, "managed-cursor-launch.sh", script)
+        }
         ("pi", None) => {
             let extension = hook((
                 PI_EXTENSION_FILE,
@@ -463,6 +487,7 @@ mod tests {
         std::fs::create_dir_all(&directory).unwrap();
         for (provider, starts) in [
             ("antigravity", true),
+            ("cursor", true),
             ("gemini", false),
             ("qwen-code", false),
         ] {
@@ -724,6 +749,45 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&told).unwrap(), expected);
             std::fs::remove_file(&told).unwrap();
         }
+    }
+
+    #[test]
+    fn cursor_adds_only_its_launch_local_plugin_and_preserves_arguments() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = crate::provider_account_invocation::ScratchDir::new();
+        let integration = rendered("cursor");
+        let launcher = integration.files.last().unwrap();
+        let script = directory.path().join(launcher.name);
+        std::fs::write(&script, &launcher.contents).unwrap();
+        let node = directory.path().join("node");
+        std::fs::write(
+            &node,
+            "#!/bin/sh\n[ \"$#\" -eq 2 ] && [ -x \"$2\" ] || exit 2\nprintf '%s' '/fixture/plugin with spaces'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let provider = directory.path().join("provider with spaces");
+        std::fs::write(
+            &provider,
+            "#!/bin/sh\nprintf '%s\\n' \"$DURE_CURSOR_HOOK_PATH\" \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let output = std::process::Command::new("/bin/sh")
+            .arg(script)
+            .arg(provider)
+            .args(["agent", "--mode", "plan", "a 'quoted' prompt"])
+            .env_clear()
+            .env("PATH", directory.path())
+            .env("DURE_CURSOR_HOOK_PATH", "/inherited/reporter")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "/home/a b/.dure/channel/managed-cursor-hook.mjs\n--plugin-dir\n/fixture/plugin with spaces\nagent\n--mode\nplan\na 'quoted' prompt\n"
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@ import {
   collectAgentSpawnQuery,
 } from "./agent-spawn-query.mjs";
 import { formatRunReceipt } from "./spawn-receipt-text.mjs";
+import { wholeProjectId } from "./project-selector.mjs";
 import { resolveAppSelectedAccount } from "./app-selected-account.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
@@ -221,6 +222,8 @@ async function resolveAppRunAccount({ descriptor, providerId, backendProfileId, 
 }
 
 export async function collectAgentRun({
+  newAgent = false,
+  implicitProject = false,
   projectId,
   projectPath,
   providerId,
@@ -283,9 +286,17 @@ export async function collectAgentRun({
     const { code, ...details } = refused;
     return { report: failed("preview", code, { disposition: "terminal", ...details }), presentationProject: null };
   }
-  const preview = (selectedPreference) => collectAgentSpawnQuery({
-    action: "preview",
-    projectId,
+  // A project as people type it (project-selector.mjs), read once for each preview below.
+  const project = await wholeProjectId(projectId, { backend, requestBackend });
+  if (project.error) {
+    const { code, message } = project.error;
+    return { report: failed("preview", code, { disposition: "terminal", message }), presentationProject: null };
+  }
+  const preview = (selectedPreference, action = "preview") => collectAgentSpawnQuery({
+    action,
+    newAgent,
+    implicitProject,
+    projectId: project.projectId,
     projectPath,
     providerId,
     agentName,
@@ -370,7 +381,7 @@ export async function collectAgentRun({
     }
   }
 
-  const report = await collectAgentSpawnQuery({
+  const report = newAgent ? await preview(refusal ? undefined : interactionPreference, "apply") : await collectAgentSpawnQuery({
     action: "apply",
     operationId: previewReport.receipt.operationId,
     planToken: previewReport.receipt.plan.planToken,
