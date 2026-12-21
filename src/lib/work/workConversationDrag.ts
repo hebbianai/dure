@@ -23,6 +23,18 @@ export function isWorkConversationDrag(event: DragTypeEvent): boolean {
 	return readDragTypes(event).includes(WORK_CONVERSATION_DRAG_TYPE);
 }
 
+/** Whether a dragleave left the area itself: the pointer stands outside its
+ * box. Each thing in the area that the drag crosses is left too, with the
+ * pointer still inside. */
+export function dragLeftArea(event: {
+	clientX: number;
+	clientY: number;
+	currentTarget: Pick<Element, "getBoundingClientRect">;
+}): boolean {
+	const box = event.currentTarget.getBoundingClientRect();
+	return !(event.clientX >= box.left && event.clientX < box.right && event.clientY >= box.top && event.clientY < box.bottom);
+}
+
 /** The row a drop brings; undefined for anything else. */
 export function droppedWorkConversation(
 	dataTransfer: Pick<DataTransfer, "getData"> | null | undefined,

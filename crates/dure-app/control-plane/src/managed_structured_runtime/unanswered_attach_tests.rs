@@ -151,3 +151,8 @@ async fn a_running_provider_that_never_answers_is_replaced() {
 async fn a_running_provider_that_never_takes_the_connection_is_replaced() {
     assert_no_answer_replaces(HANDSHAKE).await;
 }
+
+#[tokio::test]
+async fn a_running_provider_that_never_lists_its_turns_is_replaced() {
+    assert_no_answer_replaces("thread/turns/list").await;
+}

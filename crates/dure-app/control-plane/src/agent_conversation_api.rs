@@ -31,7 +31,6 @@ use crate::{
     requests_persistent_connection, validate_request,
 };
 
-pub const CREATE_OPERATION: &str = "agent_conversation.create";
 pub const INSPECT_OPERATION: &str = "agent_conversation.inspect";
 pub const INSPECT_INPUT_OPERATION: &str = "agent_conversation.inspect_input";
 pub const READ_QUEUE_OPERATION: &str = "agent_conversation.read_queue";
@@ -373,6 +372,14 @@ impl AgentConversationRuntimeRegistry {
         {
             return Err(AgentConversationApiErrorV1::NotFound);
         }
+        self.for_stop(binding)
+    }
+
+    /// A close blocks new input before asking the exact runtime to stop.
+    pub(crate) fn for_stop(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<Arc<dyn AgentProviderCommands>, AgentConversationApiErrorV1> {
         let runtimes = self
             .runtimes
             .read()
@@ -528,7 +535,6 @@ where
         S: dure_app::AgentQueuedTurnStore,
     {
         match operation {
-            CREATE_OPERATION => Some(self.create(body).await),
             INSPECT_OPERATION => Some(self.inspect(body).await),
             READ_OPERATION => Some(self.read(body, form).await),
             READ_QUEUE_OPERATION => Some(self.read_queue(body, form).await),
@@ -674,24 +680,6 @@ where
             .start_recovery_turn(commands.as_ref(), &record.attempt_id)
             .await
             .map_err(Into::into)
-    }
-
-    async fn create(&self, body: &Value) -> Result<Value, AgentConversationApiErrorV1> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct CreateBody {
-            schema_version: u16,
-            binding: AgentInteractionBindingV1,
-        }
-
-        let body: CreateBody = serde_json::from_value(body.clone())
-            .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
-        if body.schema_version != AGENT_TIMELINE_SCHEMA_VERSION_V1 {
-            return Err(AgentConversationApiErrorV1::RequestInvalid);
-        }
-        self.runtime_registry.preflight(&body.binding)?;
-        let binding = self.service.create(&body.binding).await?;
-        Ok(json!({ "schemaVersion": 1, "binding": binding }))
     }
 
     async fn inspect(&self, body: &Value) -> Result<Value, AgentConversationApiErrorV1> {
@@ -958,7 +946,8 @@ where
         Ok(match receipt {
             None => InputState::Undelivered,
             Some(dure_app::AgentInputReceiptV1::Turn { receipt })
-                if receipt.state == dure_app::AgentTurnEffectStateV1::Failed =>
+                if receipt.state == dure_app::AgentTurnEffectStateV1::Failed
+                    && !deliver_input::unconfirmed(&receipt) =>
             {
                 InputState::SteerRefused
             }
@@ -1214,6 +1203,27 @@ async fn stream_subscription(
     }
 }
 
+// The page and binding have strict schemas shared by older clients. Keep
+// this optional desktop hint beside the read, outside both contracts.
+pub(crate) async fn project_place(
+    state: &ServiceState,
+    result: &mut Value,
+) -> Result<(), AgentConversationApiErrorV1> {
+    if let Some(id) = result
+        .pointer("/read/page/binding/agentId")
+        .and_then(Value::as_str)
+        && let Ok(agent) = AgentIdV1::new(id)
+        && state
+            .store
+            .agent_runs_in_cloud(&agent)
+            .await
+            .map_err(|_| AgentConversationApiErrorV1::StoreFailed)?
+    {
+        result["place"] = json!({"kind":"cloud"});
+    }
+    Ok(())
+}
+
 pub(super) async fn handle_subscription(
     state: Arc<ServiceState>,
     reader: BufReader<UnixStream>,
@@ -1231,10 +1241,11 @@ pub(super) async fn handle_subscription(
                 .await
                 .map_err(agent_conversation_api_error)?;
             subscription.initial = form.shape(subscription.initial);
-            Ok((
-                json!({ "schemaVersion": 1, "read": subscription.initial }),
-                subscription,
-            ))
+            let mut result = json!({ "schemaVersion": 1, "read": subscription.initial });
+            project_place(&state, &mut result)
+                .await
+                .map_err(agent_conversation_api_error)?;
+            Ok((result, subscription))
         },
         stream_subscription,
     )
@@ -1282,15 +1293,19 @@ where
                 "details": { "disposition": "retry_same" }
             })),
             Ok(permit) => {
+                let started = std::time::Instant::now();
                 let opened =
                     timeout(REQUEST_DEADLINE, open(Arc::clone(&state), request.body)).await;
                 drop(permit);
                 match opened {
-                    Err(_) => error(json!({
-                        "code": "backend_request_deadline_exceeded",
-                        "message": "backend request deadline exceeded",
-                        "details": { "disposition": "retry_same" }
-                    })),
+                    Err(_) => {
+                        crate::log_request_deadline_exceeded(&request.operation, started.elapsed());
+                        error(json!({
+                            "code": "backend_request_deadline_exceeded",
+                            "message": "backend request deadline exceeded",
+                            "details": { "disposition": "retry_same" }
+                        }))
+                    }
                     Ok(Err(failure)) => error(backend_error_body(failure)),
                     Ok(Ok((result, opened))) => {
                         match Arc::clone(&state.subscription_slots).try_acquire_owned() {

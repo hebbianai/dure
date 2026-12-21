@@ -17,8 +17,13 @@ import type {
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
+import {
+	NO_PREVIOUS_BACKEND,
+	usePreviousBackendStore,
+} from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 import { heldLiveText } from "@/test/chatLiveTextFixture";
+import { previousBackendFixture } from "@/test/previousBackendFixture";
 
 const mocks = vi.hoisted(() => ({
 	copyTextToClipboard: vi.fn(async () => true),
@@ -340,6 +345,68 @@ describe("AgentChatSurface", () => {
 		expect(screen.getByRole("alert").textContent).toContain(
 			"backend unavailable",
 		);
+	});
+
+	it("shows Updating your data for local chats across startup retries and reconnects once done", () => {
+		try {
+			const value = session();
+			value.page = undefined;
+			value.phase = "connecting";
+			const view = render(<AgentChatSurface session={value} />);
+			expect(screen.getByRole("status").textContent).toContain(
+				t("agents.chat.connecting"),
+			);
+
+			act(() =>
+				usePreviousBackendStore.setState({
+					shown: previousBackendFixture(null, null, false, true),
+				}),
+			);
+			expect(screen.getByRole("status").textContent).toContain(
+				t("common.backend.updatingData"),
+			);
+
+			// Across the CLI's 15-second readiness retry, a transient startup error
+			// keeps showing "Updating your data" instead of flashing an alert.
+			value.phase = "error";
+			value.error = "this computer's Dure backend has not started yet";
+			view.rerender(<AgentChatSurface session={value} />);
+			expect(screen.getByRole("status").textContent).toContain(
+				t("common.backend.updatingData"),
+			);
+			expect(screen.queryByRole("alert")).toBeNull();
+
+			// Once the upgrade finishes, the chat automatically retries connecting.
+			act(() =>
+				usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND }),
+			);
+			expect(value.retryConnection).toHaveBeenCalledTimes(1);
+
+			// Remote chats are unaffected by this computer's local store upgrade.
+			const baseRemote = session();
+			const remote: AgentChatSessionView = {
+				...baseRemote,
+				draftIdentity: {
+					...baseRemote.draftIdentity,
+					backendProfileId: "ssh-prod",
+				},
+				page: undefined,
+				phase: "connecting",
+			};
+			act(() =>
+				usePreviousBackendStore.setState({
+					shown: previousBackendFixture(null, null, false, true),
+				}),
+			);
+			view.rerender(<AgentChatSurface session={remote} />);
+			expect(screen.getByRole("status").textContent).toContain(
+				t("agents.chat.connecting"),
+			);
+		} finally {
+			act(() =>
+				usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND }),
+			);
+		}
 	});
 
 	it("keeps canonical row anchors when an older lifecycle row regroups a tool", async () => {

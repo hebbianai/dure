@@ -1,0 +1,99 @@
+use super::*;
+use crate::phone_hub::personal_route::{Route, Runtimes, pass};
+use crate::workflow_tests::team_personal_tests as personal;
+
+#[tokio::test]
+async fn work_keeps_its_delivery_notice_when_a_drain_is_unconfirmed_after_recovery() {
+    for working in [false, true] {
+        let chat = if working {
+            Chat::working().await
+        } else {
+            Chat::idle().await
+        };
+        let binding = &chat.conversation.binding;
+        chat.state
+            .agent_conversation_runtimes
+            .retire(&binding.interaction_session_id, &binding.runtime)
+            .unwrap();
+        chat.state
+            .phone_hub
+            .host(std::sync::Weak::new())
+            .await
+            .unwrap();
+        personal::switch(&chat.state, true).await;
+        let notes = personal::notes(&chat.state).await;
+        let principal = personal::add(&chat.state, binding.agent_id.as_str(), &notes).await;
+        let mut post = personal::post(&notes, TEXT, "work-unconfirmed");
+        if let dure_team::host::Command::Post { mentions, .. } = &mut post {
+            mentions.push(principal);
+        }
+        personal::command(&chat.state, None, &post).await.unwrap();
+        let opened = crate::phone_hub::personal_ops::opened_at_home(&chat.state).await;
+        pass(&chat.state, &opened, &mut Route::default(), &Runtimes)
+            .await
+            .unwrap();
+        let read = personal::query(&chat.state, None, &personal::latest(&notes))
+            .await
+            .unwrap();
+        assert_eq!(
+            read["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"],
+            if working {
+                "agent.step"
+            } else {
+                "delivery.waiting"
+            },
+            "{read}"
+        );
+
+        // The backend records the claim, then stops before calling the provider.
+        let prepared = if working {
+            chat.state
+                .store
+                .prepare_queued_agent_steer(
+                    &binding.interaction_session_id,
+                    &binding.runtime,
+                    now_ms().unwrap(),
+                )
+                .await
+                .unwrap()
+                .unwrap()
+        } else {
+            chat.state
+                .store
+                .prepare_queued_agent_turn(
+                    &binding.interaction_session_id,
+                    &binding.runtime,
+                    now_ms().unwrap(),
+                )
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        replace_runtime(&chat.state, binding, chat.provider.clone()).await;
+        let read = personal::query(&chat.state, None, &personal::latest(&notes))
+            .await
+            .unwrap();
+        assert_eq!(
+            read["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"],
+            "delivery.unconfirmed",
+            "{read}"
+        );
+        let effect = chat
+            .state
+            .store
+            .agent_input_effect(
+                &binding.interaction_session_id,
+                &prepared.intent.client_message_id,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            effect.state,
+            dure_app::AgentTurnEffectStateV1::Prepared
+                | dure_app::AgentTurnEffectStateV1::Uncertain
+        ));
+        assert!(chat.provider.heard().is_empty());
+        assert!(chat.queue().await.is_empty());
+    }
+}

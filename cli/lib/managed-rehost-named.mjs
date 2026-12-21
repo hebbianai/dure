@@ -1,4 +1,5 @@
-import { loadSessionClientProjection } from "./client-registry.mjs";
+import { agentDisplayName, loadSessionClientProjection } from "./client-registry.mjs";
+import { withAgentId } from "./run-reference.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { collectManagedRehostCommand } from "./managed-rehost-command.mjs";
 import {
@@ -256,14 +257,24 @@ export async function collectManagedRehostFinish({
   return { ...base, ...outcome };
 }
 
+function rehostAgentLabel(report, registry) {
+  if (report.agentName) return report.agentName;
+  if (report.name && report.name !== report.agentId) return report.name;
+  const listed = Array.isArray(registry?.agents)
+    ? registry.agents.find((agent) => agent.id === report.agentId)
+    : undefined;
+  return (listed ? agentDisplayName(listed) : undefined) || report.agentId;
+}
+
 export async function runManagedRehostFinish(opts, resolveBackend, command) {
   const report = await collectManagedRehostFinish({ opts, resolveBackend, command });
   const identity = [report.sourceSessionId, "--workspace", report.sourceWorkspaceId, "--operation-id", report.operationId];
-  const output = opts.json ? JSON.stringify(report) : [
+  const label = rehostAgentLabel(report, loadSessionClientProjection());
+  const lines = [
     report.ok
-      ? `${report.agentId}: restart finished (${report.receipt.sourceStopReceipt.sessionId} -> ${report.receipt.replacementReceipt.sessionId}, binding revision ${report.publicationResult.receipt.selectionRevision})`
+      ? `${label}: restart finished (${report.receipt.sourceStopReceipt.sessionId} -> ${report.receipt.replacementReceipt.sessionId}, binding revision ${report.publicationResult.receipt.selectionRevision})`
       : report.state === "running"
-        ? `${report.agentId}: rehost still running (operation ${report.operationId})\n${MANAGED_REHOST_RUNNING_GUIDANCE}`
+        ? `${label}: rehost still running (operation ${report.operationId})\n${MANAGED_REHOST_RUNNING_GUIDANCE}`
         : `${report.error.remoteCode ?? report.error.code}: ${report.error.message ?? "Restart is not finished"}`,
     ...(report.state === "refused" ? [] : [
       `Native execution: ${report.nativeExecution}. Binding publication: ${report.publication}.`,
@@ -278,7 +289,9 @@ export async function runManagedRehostFinish(opts, resolveBackend, command) {
           ...(opts.backend ? ["--backend", opts.backend] : []), "--json"])}`,
       ]),
     ]),
-  ].join("\n");
+  ];
+  const output = opts.json ? JSON.stringify(report)
+    : (label !== report.agentId ? withAgentId(lines, { agentId: report.agentId }) : lines).join("\n");
   (report.ok || report.state === "running" ? process.stdout : process.stderr).write(`${output}\n`);
   process.exitCode = managedRecoveryExitCode(report, 1);
 }
@@ -295,14 +308,15 @@ export async function runManagedRehostNamed(opts, registryPath, resolveBackend, 
 /** `dure hmux rehost`'s text for a report, for the backend the person chose
  * (`backendId`), if any. */
 export function formatManagedRehostNamed(report, backendId) {
-  return [
+  const label = rehostAgentLabel(report);
+  const lines = [
     report.state === "running"
-      ? `${report.agentId}: rehost still running\n${MANAGED_REHOST_RUNNING_GUIDANCE}`
+      ? `${label}: rehost still running\n${MANAGED_REHOST_RUNNING_GUIDANCE}`
       : report.ok
         ? report.continuation?.kind?.startsWith("runtime_")
-          ? `${report.agentId}: ${BACKEND_RECOVERY[report.continuation.kind].label.toLowerCase()} ${report.state}` +
+          ? `${label}: ${BACKEND_RECOVERY[report.continuation.kind].label.toLowerCase()} ${report.state}` +
             (report.conversationId ? ` (conversation ${report.conversationId})` : "")
-          : `${report.agentId}: rehost completed (${report.receipt.sourceStopReceipt.sessionId} -> ${report.receipt.replacementReceipt.sessionId})`
+          : `${label}: rehost completed (${report.receipt.sourceStopReceipt.sessionId} -> ${report.receipt.replacementReceipt.sessionId})`
         : [`${report.error.remoteCode ?? report.error.code}: ${report.error.message}`,
           ...formatNameCandidates(report.error.candidates)].join("\n"),
     `${report.continuation?.kind?.startsWith("runtime_") ? `Backend execution: ${report.backendExecution ?? "not_requested"}` : `Native execution: ${report.nativeExecution}`}. Binding publication: ${report.publication}.`,
@@ -316,5 +330,6 @@ export function formatManagedRehostNamed(report, backendId) {
       ? (report.continuation?.restartNow ? restartNowLines(report.continuation)
         : resumeLoginSteps(report.error, { selector: report.agentId, backendId }))
       : formatManagedRecoveryCommands(report.continuation)),
-  ].join("\n");
+  ];
+  return (label !== report.agentId ? withAgentId(lines, { agentId: report.agentId }) : lines).join("\n");
 }
