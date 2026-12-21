@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
+import { finishDevLaunchFixtureRunner } from "./lib/dev-launch-fixture-cleanup.mjs";
 import { appControlDirectory, worktreeDevIdentity } from "./lib/app-channel.mjs";
 import { computeBackendRuntimeFingerprint } from "./lib/backend-runtime-fingerprint.mjs";
 import { requireCurrentNodeDependencyInstall } from "./node-dependency-preflight.mjs";
@@ -35,7 +36,6 @@ import { DEV_CHAIN_RESTART_STATE } from "./lib/dev-chain-recovery.mjs";
 import { prepareDevLaunchCheckout } from "./lib/dev-launch-checkout.mjs";
 import {
   createDevLaunchFixtureRegistry,
-  finishDevLaunchFixtureRunner,
   FIXTURE_READINESS_TIMEOUT_MS,
   processGroupWitnessReadySource,
   runDevLaunchFixtureCleanup,

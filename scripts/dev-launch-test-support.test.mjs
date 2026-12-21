@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { finishDevLaunchFixtureRunner } from "./lib/dev-launch-test-support.mjs";
+import { finishDevLaunchFixtureRunner } from "./lib/dev-launch-fixture-cleanup.mjs";
 
 afterEach(() => {
   vi.useRealTimers();
