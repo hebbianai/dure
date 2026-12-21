@@ -12,6 +12,7 @@ export const COMPUTER_HELP = `dure computer <sub> — macOS desktop control (osa
   type --app A --foreground <text>    Activate the app, then type
   key --app A --foreground cmd+s      Activate the app, then send a key
   menu --app A <menu> <item>          Click a menu item
+  window --app A [path]              Capture only A's front window, even if covered
   screenshot [path]                  Capture the main display and return its path
   screenshot --display 2 [path]      Capture that display, as state numbers them
   screenshot --app A [path]          Capture the display with A's front window
@@ -59,7 +60,7 @@ characters, go as Unicode text, which apps that read physical keys (web VNC
 and remote-desktop canvases) cannot receive. A remote session behind such a
 page can still lose fast input; inspect the result.
 
-Input needs Accessibility permission; screenshot needs Screen Recording.`;
+Input needs Accessibility permission. Window and display captures need Screen Recording.`;
 
 // `app`: a command with a "required" or "optional" app also takes it as its
 // first argument. One with a "named" app takes it from --app alone, as its
@@ -71,6 +72,7 @@ const COMMANDS = new Map([
   ["type", { allowed: ["--app", "--pid", "--text", "--foreground"], app: "required" }],
   ["key", { allowed: ["--app", "--pid", "--key", "--foreground"], app: "required" }],
   ["menu", { allowed: ["--app"], app: "required" }],
+  ["window", { allowed: ["--app", "--pid"], app: "target" }],
   ["screenshot", { allowed: ["--app", "--display"], app: "named" }],
 ]);
 const MODIFIERS = new Map([
@@ -167,6 +169,9 @@ export function parseComputerArgs(args) {
   const pid = numberInstead("--pid", 2, 2_147_483_647, "a positive process ID greater than 1");
   const display = numberInstead("--display", 1, 99, "a display number from dure computer state");
   let app = options.get("--app");
+  if (command.app === "target" && pid === undefined && !app?.trim()) {
+    throw new Error(`Use --app NAME or --pid PID for computer ${sub}.`);
+  }
   if (app === undefined && pid === undefined && (command.app === "required" || command.app === "optional")) {
     app = positional.shift();
   }
@@ -201,8 +206,8 @@ export function parseComputerArgs(args) {
     if (!result.menu || !result.item) {
       throw new Error("Usage: dure computer menu <app> <menu> <item> (or --app <app> <menu> <item>)");
     }
-  } else if (sub === "screenshot") {
-    result.display = display;
+  } else if (sub === "screenshot" || sub === "window") {
+    if (sub === "screenshot") result.display = display;
     result.path = positional.shift();
     if (result.path === "") throw new Error("Screenshot path must not be empty.");
   }

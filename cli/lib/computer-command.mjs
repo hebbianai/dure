@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -9,7 +10,7 @@ import {
 import { loadAppControlDescriptor } from "./app-control-location.mjs";
 import { COMPUTER_HELP, parseComputerArgs } from "./computer-options.mjs";
 import { clickMacMenu, runMacComputerInput } from "./macos-computer-input.mjs";
-import { desktopState, displayToCapture } from "./macos-desktop.mjs";
+import { captureOptions, desktopState } from "./macos-desktop.mjs";
 import { spawnSync } from "./program-launch.mjs";
 
 // macOS checks a session's privacy access against the Dure copy that started
@@ -72,13 +73,15 @@ function runSubcommand(options, controlDirectory) {
     case "menu":
       clickMacMenu(options, osa);
       return `\x1b[32m✓\x1b[0m ${app}: ${options.menu} > ${options.item}`;
+    case "window":
     case "screenshot": {
-      const display = displayToCapture(options, osa);
-      const path = options.path ?? join(controlDirectory, `screenshot-${Date.now()}.png`);
+      const selector = captureOptions(options, osa);
+      if (!options.path) mkdirSync(controlDirectory, { recursive: true, mode: 0o700 });
+      const path = options.path ?? join(controlDirectory, `${sub}-${Date.now()}.png`);
       // A literal path after -- must not become a screencapture option.
       const result = spawnSync(
         "screencapture",
-        ["-x", ...(display === undefined ? [] : ["-D", String(display)]), resolve(path)],
+        ["-x", ...selector, resolve(path)],
         { encoding: "utf8" },
       );
       if (result.status !== 0) throw denied("screencapture failed (Screen Recording permission may be required).");

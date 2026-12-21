@@ -39,7 +39,7 @@ function readDesktopFacts(request) {
       return pids.indexOf(entry.kCGWindowOwnerPID) >= 0 && entry.kCGWindowAlpha > 0;
     }).map(function (entry) {
       var bounds = entry.kCGWindowBounds;
-      return { level: entry.kCGWindowLayer, x: bounds.X, y: bounds.Y, width: bounds.Width, height: bounds.Height };
+      return { id: entry.kCGWindowNumber, level: entry.kCGWindowLayer, x: bounds.X, y: bounds.Y, width: bounds.Width, height: bounds.Height };
     });
   }
   // All windows of these processes with their titles, shown now or not, each
@@ -62,7 +62,8 @@ function readDesktopFacts(request) {
   if (request.sub === "screenshot" && request.app === undefined) return facts;
   var processes = Application("System Events").applicationProcesses;
   var front = request.sub === "state" ? processes.whose({ frontmost: true })[0] : undefined;
-  facts.pids = request.app === undefined ? [front.unixId()] : processes.whose({ name: request.app }).unixId();
+  facts.pids = request.pid !== undefined ? [request.pid]
+    : request.app === undefined ? [front.unixId()] : processes.whose({ name: request.app }).unixId();
   facts.onScreen = windowsOnScreen(facts.pids);
   if (front) {
     facts.frontmost = front.name();
@@ -71,11 +72,11 @@ function readDesktopFacts(request) {
   return facts;
 }
 
-/** The desktop as `request` (the parsed `state` or `screenshot` command) needs
+/** The desktop as `request` (the parsed state or capture command) needs
  * it, read in one go. `osa` runs an osascript script and answers its output. */
-function readDesktop({ sub, app }, osa) {
+function readDesktop({ sub, app, pid }, osa) {
   const facts = JSON.parse(osa(
-    `${readDesktopFacts.toString()}\nJSON.stringify(readDesktopFacts(${JSON.stringify({ sub, app })}));`,
+    `${readDesktopFacts.toString()}\nJSON.stringify(readDesktopFacts(${JSON.stringify({ sub, app, pid })}));`,
     ["-l", "JavaScript"],
   ));
   if (facts.pids?.length === 0) {
@@ -121,21 +122,29 @@ export function desktopState(request, osa) {
   ].join("\n");
 }
 
-/** The number of the display a `screenshot` request picks, by itself or by the
- * app whose front window it shows; undefined where it picks none. */
-export function displayToCapture(request, osa) {
-  if (request.display === undefined && request.app === undefined) return undefined;
-  const { displays, onScreen } = readDesktop(request, osa);
-  if (request.app === undefined) {
-    if (request.display <= displays.length) return request.display;
+/** Only a display capture may omit the selector. Never widen a failed window
+ * lookup to the whole screen, which could expose another app's contents. */
+export function captureOptions(request, osa) {
+  const single = request.sub === "window";
+  if (!single && request.display === undefined && request.app === undefined) return [];
+  const { displays, onScreen, pids } = readDesktop(request, osa);
+  if (!single && request.app === undefined) {
+    if (request.display <= displays.length) return ["-D", String(request.display)];
     throw new Error(`computer_display_not_found: There is no display ${request.display}. This Mac has ${displays.length}; dure computer state lists them.`);
+  }
+  if (single && pids.length !== 1) {
+    throw new Error(`computer_app_ambiguous: Several running apps match. Select one with --pid: ${pids.join(", ")}.`);
   }
   // An app's menu bar item is on every display, so it says nothing about where
   // the app is.
-  const number = onScreen.filter(({ level }) => level < DOCK_LEVEL)
-    .map((window) => displayNumber(window, displays)).find((shown) => shown !== undefined);
-  if (number === undefined) {
-    throw new Error(`computer_window_not_on_display: No display shows a window of ${request.app}. It may be minimized, hidden or in another Space. If dure computer state names its display, use --display.`);
+  const front = onScreen.find((window) => window.level < DOCK_LEVEL && displayNumber(window, displays));
+  if (!front) {
+    throw new Error(`computer_window_not_on_display: No display shows a window of ${request.app ?? "PID " + request.pid}. Check dure computer state for minimized or hidden windows and other Spaces.`);
   }
-  return number;
+  if (!single) return ["-D", String(displayNumber(front, displays))];
+  if (!Number.isSafeInteger(front.id) || front.id <= 0 || front.id > 0xffffffff) {
+    throw new Error("computer_window_not_on_display: The window has no capture ID. Check the app's windows and retry.");
+  }
+  // Exclude attached windows (-a) and the shadow (-o).
+  return ["-a", "-o", "-l", String(front.id)];
 }

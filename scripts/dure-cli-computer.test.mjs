@@ -646,6 +646,35 @@ describe("dure computer screenshot of a chosen display", () => {
   });
 });
 
+describe("dure computer window", () => {
+  it.each([["--app", "Notes"], ["--pid", "42"]])("captures only the covered window by %s", (option, target) => {
+    const result = run(["computer", "window", option, target, "--", "--help"], desktop({
+      accessibility: false,
+      onScreen: [[41, ON_MAIN, { kCGWindowNumber: 12 }], [42, ON_MAIN, { kCGWindowLayer: 25, kCGWindowNumber: 13 }],
+        [42, ON_MAIN, { kCGWindowNumber: 14 }], [42, ON_SECOND, { kCGWindowNumber: 15 }]],
+    }));
+    expect(result).toMatchObject({ status: 0, stdout: "--help\n" });
+    expect(result.calls.slice(1)).toEqual([{ command: "screencapture", args: ["-x", "-a", "-o", "-l", "14", resolve("--help")] }]);
+    expect(result.inputs).toEqual([]);
+  });
+
+  it.each([[], [[42, ON_MAIN]], [[42, ON_MAIN, { kCGWindowNumber: 0 }]],
+    [[42, ON_MAIN, { kCGWindowNumber: 45, kCGWindowAlpha: 0 }]]])("never widens a missing window to a display", (...onScreen) => {
+    const result = run(["computer", "window", "--app", "Notes"], desktop({ onScreen }));
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr).toContain("computer_window_not_on_display");
+    expect(result.calls.some(({ command }) => command === "screencapture")).toBe(false);
+  });
+
+  it("does not pick among identically named apps", () => {
+    const fixture = desktop();
+    fixture.desktop.apps.push({ name: "Notes", unixId: 43, windows: [] });
+    const result = run(["computer", "window", "--app", "Notes"], fixture);
+    expect(result.stderr).toContain("computer_app_ambiguous");
+    expect(result.calls).toHaveLength(1);
+  });
+});
+
 describe("dure computer validation before OS effects", () => {
   it.each([
     ["computer"],
@@ -708,6 +737,10 @@ describe("dure computer validation before OS effects", () => {
     ["screenshot", "--app", ""],
     ["screenshot", "--app", "Notes", "first.png", "second.png"],
     ["screenshot", "--pid", "42"],
+    ["window"],
+    ["window", "Notes"],
+    ["window", "--app", "Notes", "--display", "1"],
+    ["window", "--app", "Notes", "one", "two"],
     ["state", "--display", "1"],
     ["type", "--pid", "0", "hello"],
     ["type", "--pid", "1", "hello"],

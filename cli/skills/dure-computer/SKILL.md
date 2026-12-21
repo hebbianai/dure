@@ -5,9 +5,8 @@ description: Drive the macOS desktop from `dure computer` — list running apps,
 
 # Dure computer
 
-`dure computer` is a thin osascript and `screencapture` wrapper: seven
-subcommands, no accessibility tree, no coordinate clicks, no per-window capture.
-Enough to drive an app by menu and keyboard; for a web page use `dure browser`.
+Keep the person's focus. Inspect one app with `state` and `window` and use
+background actions. For a web page use `dure browser`.
 
 ## Permissions decide whether any of this works
 
@@ -29,7 +28,7 @@ running, and use a session started from the installed app for desktop control.
   existing process through AppKit; it does not send a launch event to an app.
   When macOS refused a permission, the error names it: Accessibility or
   Automation. A denied `state` exits 1 without state output.
-- **Screen Recording** is required by `screenshot` (`--app` also looks the name
+- **Screen Recording** is required by `window` and `screenshot` (`--app` also looks the name
   up in System Events, as `apps` does), and a denial is not reliably
   an error: macOS can return a capture with the windows omitted while
   `screencapture` exits 0 and the CLI prints a path. Check the image, not the code.
@@ -163,6 +162,13 @@ Use `type` to send multiple characters.
 and enabled; it does not walk submenus.
 
 ## Screenshots
+
+Prefer `dure computer window --app Safari [path]` for a picture of just the
+app's front window. This works behind other windows. It excludes attached
+windows and shadows and never falls back to a display. Select one process
+with `--pid PID` if the name is ambiguous. The default file is
+`window-<epoch-ms>.png` in the app-channel directory. Delete it after use.
+Use the commands below only when a whole display is wanted.
 
 ```sh
 dure computer screenshot                    # the main display; prints the path it chose
