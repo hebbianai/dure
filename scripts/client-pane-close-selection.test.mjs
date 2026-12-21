@@ -10,6 +10,7 @@ import {
   parseClientPresentationCommand,
   runClientPresentationCommand,
 } from "../cli/lib/client-presentation-command.mjs";
+import { formatSpaceQuery } from "../cli/lib/space-query.mjs";
 
 const CAPABILITY = "pane.close_expected_binding_v1";
 const descriptor = (capabilities = [CAPABILITY]) => ({
@@ -297,5 +298,32 @@ describe("client pane close --exited", () => {
       "No pane in Space Tidy (space-a) has an exited session.",
       "Some panes or sessions could not be read; only panes whose exit the Host confirmed are selected.",
     ]);
+  });
+});
+
+// The SESSION column of dure spaces show and of the close's dry run names
+// each Session and workspace by the beginning that read, attach and send take
+// (#2924), more characters where two share 8; the column stays in place.
+describe("the panes' Sessions by their beginnings", () => {
+  const part = (head) => head.padEnd(32, "0");
+  const bound = (head, workspace) => ({ ...binding(`session-${part(head)}`), workspaceId: `workspace-${part(workspace)}` });
+  const hexPane = (head, workspace) => {
+    const paneBinding = bound(head, workspace);
+    return { ...pane(`term:${head}`, "exited"), binding: paneBinding,
+      runtime: { state: "current", binding: paneBinding, session: { ...paneBinding, liveness: { state: "exited" } } } };
+  };
+  const panes = [hexPane("970661a0", "5e5e5e01"), hexPane("970661a0ff", "5e5e5e01")];
+
+  it("shows them in dure spaces show", () => {
+    expect(formatSpaceQuery(spaceReport(panes)).split("\n").map((line) => line.split("\t").at(-1)))
+      .toEqual(["SESSION", "5e5e5e01/970661a00", "5e5e5e01/970661a0f"]);
+  });
+
+  it("shows them in the close's dry run", () => {
+    const selected = panes.map(({ id, type, title, binding: paneBinding }) => ({ panelId: id, type, title, binding: paneBinding }));
+    const report = { selection: "exited", dryRun: true, space: { id: "space-a", name: "Tidy" }, complete: true,
+      selected, closed: [], failed: [], notAttempted: [] };
+    expect(formatPaneCloseSelection(report).split("\n").slice(1, 4).map((line) => line.split("\t").at(-1)))
+      .toEqual(["SESSION", "5e5e5e01/970661a00", "5e5e5e01/970661a0f"]);
   });
 });
