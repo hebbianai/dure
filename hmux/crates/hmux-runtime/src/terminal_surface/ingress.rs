@@ -309,33 +309,6 @@ mod tests {
         .unwrap()
     }
 
-    fn default_colors_envelope() -> Vec<u8> {
-        let minor = hmux_runtime_contract::TERMINAL_DEFAULT_COLORS_PROTOCOL_VERSION.envelope_minor;
-        encode_record_for_minor(
-            minor,
-            8,
-            &TerminalStateRecord {
-                schema_minor: u32::from(minor),
-                terminal_epoch: "terminal-a".into(),
-                through_output_seq: 3,
-                state_revision: 4,
-                body: Some(terminal_state_record::Body::ViewportIntent(
-                    ViewportIntent {
-                        observed_projection_revision: 2,
-                        intent_seq: 1,
-                        intent: Some(viewport_intent::Intent::TerminalDefaultColors(
-                            terminal_state_protocol::TerminalDefaultColors {
-                                foreground_rgb: 0x12_34_56,
-                                background_rgb: 0x65_43_21,
-                            },
-                        )),
-                    },
-                )),
-            },
-        )
-        .unwrap()
-    }
-
     fn agent_prompt_envelope(target: Option<agent_prompt_input_intent::Target>) -> Vec<u8> {
         let minor = hmux_runtime_contract::TERMINAL_STATE_BASE_PROTOCOL_MINOR;
         encode_record_for_minor(
@@ -370,7 +343,6 @@ mod tests {
             attention_response_input: false,
             draft_resolution_input: false,
             wheel,
-            default_colors: false,
             history_find: false,
             base_protocol_minor: hmux_runtime_contract::TERMINAL_STATE_BASE_PROTOCOL_MINOR,
             host_provider_id: "codex",
@@ -579,27 +551,6 @@ mod tests {
         assert_eq!(record.metadata.protocol_minor, 5);
         assert_eq!(record.record.schema_minor, 5);
         assert_eq!(record.metadata.record_id, 7);
-    }
-
-    #[test]
-    fn default_colors_require_their_capability_and_exact_additive_minor() {
-        let refused = decode_upstream(&default_colors_envelope(), permissions(false)).unwrap();
-        assert!(matches!(
-            refused,
-            StructuredUpstream::Unauthorized(
-                hmux_runtime_contract::TERMINAL_DEFAULT_COLORS_CAPABILITY
-            )
-        ));
-
-        let mut selected = permissions(false);
-        selected.default_colors = true;
-        let decoded = decode_upstream(&default_colors_envelope(), selected).unwrap();
-        let StructuredUpstream::ViewportIntent { record } = decoded else {
-            panic!("selected default color capability must preserve viewport ingress");
-        };
-        assert_eq!(record.metadata.protocol_minor, 6);
-        assert_eq!(record.record.schema_minor, 6);
-        assert_eq!(record.metadata.record_id, 8);
     }
 
     fn history_find_envelope() -> Vec<u8> {

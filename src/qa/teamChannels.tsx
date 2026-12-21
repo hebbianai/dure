@@ -20,6 +20,8 @@ import {
 	type ConversationKey,
 	conversationKey,
 	conversationOf,
+	type TeamAnswerGiven,
+	type TeamAskResponse,
 	type TeamChannelsActions,
 	type TeamChannelsSnapshot,
 	type TeamListedConversation,
@@ -146,6 +148,21 @@ const unseen = (name: string) =>
 		.split(/\s+/)
 		.every((word) => [...word].every((character) => within(JOINS, character)));
 
+/** The words the host writes for an answer: the labels chosen, one a line,
+ * or a `label: value` line for each field, even one left empty. */
+function answerWords(response: TeamAskResponse, value: TeamAnswerGiven): string {
+	if (value.kind === "select" && response.kind === "select")
+		return response.options
+			.filter((option) => value.optionIds.includes(option.id))
+			.map((option) => option.label)
+			.join("\n");
+	if (value.kind === "fields" && response.kind === "fields")
+		return response.fields
+			.map((field) => `${field.label}: ${value.values.find((entry) => entry.id === field.id)?.value ?? ""}`.trimEnd())
+			.join("\n");
+	return "";
+}
+
 /** The fixture as the host would answer: it takes what the core would take,
  * and refuses with the core's reasons what it would refuse (a body over
  * 16 KB, a channel name already used). It never touches the view's state. */
@@ -246,13 +263,34 @@ export function fixtureActions(
 				return { ...each, reactions };
 			});
 		},
+		// As the host does: the person's message carries what was chosen, in
+		// words the host writes from it, and settles the question.
 		answer: async (conversation, seq, value) => {
-			const viewer = latest().viewer;
-			return changeOne(conversation, seq, (each) =>
-				each.question
-					? { ...each, question: { ...each.question, answer: { by: viewer, value, atMs: Date.now() } } }
-					: each,
-			);
+			update((snapshot) => {
+				const messages = snapshot.messages.get(conversation) ?? [];
+				const asked = messages.find((each) => each.seq === seq)?.ask;
+				if (asked?.state !== "open" || !asked.response) return snapshot;
+				const next = messages.reduce((max, each) => Math.max(max, each.seq), 0) + 1;
+				const atMs = Date.now();
+				const answer: TeamMessage = {
+					id: `${conversation}:${next}`,
+					conversation: conversationOf(conversation).conversation,
+					seq: next,
+					author: snapshot.viewer,
+					body: answerWords(asked.response, value),
+					mentions: [],
+					clientId: crypto.randomUUID(),
+					createdAtMs: atMs,
+					replies: 0,
+					answers: { seq, value },
+				};
+				const settled = { ...asked, state: "answered" as const, settledBy: next, settledAtMs: atMs };
+				return withMessages(snapshot, conversation, (list) => [
+					...list.map((each) => (each.seq === seq ? { ...each, ask: settled } : each)),
+					answer,
+				]);
+			});
+			return TAKEN;
 		},
 		markRead: async (conversation, seq) => {
 			update((snapshot) =>

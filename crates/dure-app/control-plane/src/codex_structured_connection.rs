@@ -2,12 +2,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::agent_conversation::AgentConversationService;
+use crate::codex_app_server_protocol::{refuses_turn_pages, whole_thread_params};
 use crate::codex_connection_driver_protocol::{
     THREAD_ATTACH_METHOD, supports_thread_attach, thread_attach_params,
 };
 use crate::codex_timeline_bridge::{CodexThreadSettings, CodexTimelineBridge};
 use crate::json_rpc_socket_client::{
-    JsonRpcSocketClient, JsonRpcSocketClientError, MAX_MESSAGE_BYTES,
+    JsonRpcSocketClient, JsonRpcSocketClientError, MAX_MESSAGE_BYTES, OrderedReply,
 };
 use crate::managed_provider_connection::{
     ActivityFuture, AttachLogin, AttachedProviderConnection, ManagedProviderConnection,
@@ -72,10 +73,9 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
     settings: &ProviderTurnSettings,
     conversation_service: Arc<AgentConversationService<S>>,
 ) -> Result<AttachedProviderConnection, Error> {
-    let (client, incoming) = JsonRpcSocketClient::connect(endpoint)
+    let (client, incoming) = JsonRpcSocketClient::connect(endpoint, login.patience())
         .await
         .map_err(failed_at("connect"))?;
-    let client = client.with_patience(login.patience());
     // What arrives before the replies, as a busy turn's notifications and
     // those the connection driver kept while no backend was attached, is
     // taken out while the attach waits: a full incoming channel stops the
@@ -124,15 +124,19 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
                 .is_some()
         });
         thread_params["config"] = thread_config(&binding.agent_id, orchestration_home);
-        let reply = if driver_thread_attach {
-            client
-                .request_ordered(
-                    THREAD_ATTACH_METHOD,
-                    thread_attach_params(thread_method, thread_params),
-                )
-                .await
-        } else {
-            client.request_ordered(thread_method, thread_params).await
+        let reply = match open_thread(
+            &client,
+            driver_thread_attach,
+            thread_method,
+            thread_params.clone(),
+        )
+        .await
+        {
+            Err(error) if thread_method == "thread/resume" && refuses_turn_pages(&error) => {
+                let whole = whole_thread_params(thread_params);
+                open_thread(&client, driver_thread_attach, thread_method, whole).await
+            }
+            reply => reply,
         }
         .map_err(failed_at(thread_method))?;
         let response = reply.result;
@@ -218,6 +222,23 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         commands: bridge.clone(),
         handler: bridge.spawn(incoming),
     })
+}
+
+/// Asks for the Chat's thread with `method`: through the connection driver's
+/// attach when it has one, which serves a thread it already runs as it is.
+async fn open_thread(
+    client: &JsonRpcSocketClient,
+    through_driver: bool,
+    method: &'static str,
+    params: serde_json::Value,
+) -> Result<OrderedReply, JsonRpcSocketClientError> {
+    if through_driver {
+        client
+            .request_ordered(THREAD_ATTACH_METHOD, thread_attach_params(method, params))
+            .await
+    } else {
+        client.request_ordered(method, params).await
+    }
 }
 
 /// Whether the app-server runs on the login a Chat that it serves names: in
@@ -335,7 +356,10 @@ mod tests {
     /// them it sends `retained` once a client is `initialized`, `between`
     /// after its `thread/resume` reply and `later` after the launch's last
     /// question (`model/list`). With `whole`, the `thread/resume` reply
-    /// holds the thread's turns rather than leaving them to pages.
+    /// holds the thread's turns rather than leaving them to pages. With
+    /// `pages_experimental`, it answers as Codex 0.129.0 to 0.150 answer a
+    /// client without the experimental API: it refuses `excludeTurns` and
+    /// `thread/turns/list`, and holds the turns in a reply without them.
     #[derive(Clone, Default)]
     struct Streaming {
         kept: usize,
@@ -345,6 +369,7 @@ mod tests {
         between: Vec<Value>,
         later: Vec<Value>,
         whole: bool,
+        pages_experimental: bool,
     }
 
     fn answer_event(method: &str, mut params: Value) -> Value {
@@ -409,7 +434,24 @@ mod tests {
                                 json!({ "id": id, "result": { "account": { "type": "apiKey" } } })
                             }
                             Some("config/read") => json!({ "id": id, "result": { "config": {} } }),
-                            Some("thread/resume") if streaming.whole => {
+                            Some(method @ ("thread/resume" | "thread/turns/list"))
+                                if streaming.pages_experimental
+                                    && (method == "thread/turns/list"
+                                        || request["params"]["excludeTurns"] == true) =>
+                            {
+                                let field = if method == "thread/resume" {
+                                    "thread/resume.excludeTurns"
+                                } else {
+                                    method
+                                };
+                                json!({ "id": id, "error": {
+                                    "code": -32600,
+                                    "message": format!("{field} requires experimentalApi capability"),
+                                }})
+                            }
+                            Some("thread/resume")
+                                if streaming.whole || streaming.pages_experimental =>
+                            {
                                 json!({ "id": id, "result": {
                                     "thread": { "id": "thread-history", "turns": turns },
                                     "cwd": cwd,
@@ -478,7 +520,9 @@ mod tests {
         service: &Arc<AgentConversationService<crate::SqliteDomainStore>>,
         turns: Value,
     ) {
-        let (client, incoming) = JsonRpcSocketClient::connect(socket_path).await.unwrap();
+        let (client, incoming) = JsonRpcSocketClient::connect(socket_path, Default::default())
+            .await
+            .unwrap();
         let earlier = CodexTimelineBridge::new(
             binding.clone(),
             client,
@@ -624,6 +668,44 @@ mod tests {
         assert_eq!(refused.code, "managed_provider_launch_failed");
         // What the server answered `thread/start`.
         assert_eq!(refused.detail.as_deref(), Some("thread/start: unavailable"));
+    }
+
+    /// Codex 0.129.0 to 0.150 refuse a `thread/resume` that leaves the turns
+    /// to pages. The attach asks again for the whole thread, and the Chat
+    /// goes on with the history it holds (#2653). Before, every launch after
+    /// the Chat's app-server ended failed there.
+    #[tokio::test]
+    async fn a_codex_that_refuses_turn_pages_resumes_the_whole_thread() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let socket_path = temporary.path().join("app.sock");
+        let server = app_server(
+            &socket_path,
+            temporary.path(),
+            json!([turn("completed", Some("Answer 1"))]),
+            Streaming {
+                pages_experimental: true,
+                ..Streaming::default()
+            },
+        );
+
+        let attached = attach(
+            &binding,
+            &socket_path,
+            temporary.path(),
+            AttachLogin::Serves {
+                home: None,
+                running: false,
+            },
+            &ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
+            Arc::clone(&service),
+        )
+        .await
+        .unwrap();
+
+        let stored = answers(&service, &binding).await;
+        attached.handler.abort();
+        server.abort();
+        assert_eq!(stored, (vec!["Answer 1".to_owned()], 0));
     }
 
     /// An app-server that says nothing gets longer when it was already

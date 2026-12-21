@@ -510,8 +510,13 @@ describe("hosted macOS turn wiring", () => {
       expect(turns, `${file} ${name}`).toHaveLength(1);
       const permissions = { actions: "read", contents: "read", "pull-requests": "read" };
       expect(workflow.jobs[turns[0]].permissions, file).toEqual(permissions);
-      // A caller of the calling workflow has to grant them as well.
-      for (const caller of callersOf(file)) expect(caller.job.permissions, caller.name).toEqual(permissions);
+      // A caller of the calling workflow grants exactly them. Only after-merge.yml
+      // calls a workflow with a job that asks for more: the one that ends a queue run.
+      for (const caller of callersOf(file)) {
+        expect(caller.job.permissions, `${caller.file} ${caller.name}`).toEqual(
+          caller.file === "after-merge.yml" ? { ...permissions, actions: "write" } : permissions,
+        );
+      }
       gated.push(`${file} ${name}`);
     };
     for (const [file, workflow] of Object.entries(workflows)) {
@@ -531,6 +536,7 @@ describe("hosted macOS turn wiring", () => {
     }
     expect(gated.sort()).toEqual([
       "control-plane-macos-artifact.yml build",
+      "full-verification-of-main.yml macos",
       "linux-desktop.yml packages",
       "macos-provisioning-check.yml check",
       "public-repository.yml desktop",

@@ -46,5 +46,9 @@ export const sidebarEnglishTranslations: Record<string, string> = {
 	"sidebar.rail.updatesNeedAction": "{count} updates need action",
 	"sidebar.rail.hideSidebar": "Hide sidebar",
 	"sidebar.rail.showSidebar": "Show sidebar",
+	"sidebar.rail.more": "More",
+	"sidebar.rail.moreEmpty": "All views are shown. Right-click an icon to hide it.",
+	"sidebar.rail.hide": "Hide",
+	"sidebar.rail.hideWhenNothingWaits": "Hide when nothing waits",
 	"sidebar.recentFiles.title": "Recent file",
 };

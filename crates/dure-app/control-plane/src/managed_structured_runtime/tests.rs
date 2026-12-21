@@ -575,7 +575,9 @@ async fn disconnected_runtime_slot_is_released_when_exact_stop_fails() {
         let (stream, _) = listener.accept().await.unwrap();
         let _socket = accept_async(stream).await.unwrap();
     });
-    let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+    let (client, incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+        .await
+        .unwrap();
     let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
     let bridge = Arc::new(
         CodexTimelineBridge::new(
@@ -738,7 +740,9 @@ async fn detach_fixture(peers: &[Peer]) -> DetachFixture {
                 }
             }
         });
-        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+            .await
+            .unwrap();
         let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
         let bridge = Arc::new(
             CodexTimelineBridge::new(
@@ -1026,7 +1030,9 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         let _socket = accept_async(stream).await.unwrap();
         let _ = closed.await;
     });
-    let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+    let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+        .await
+        .unwrap();
     let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
     let bridge = Arc::new(
         CodexTimelineBridge::new(

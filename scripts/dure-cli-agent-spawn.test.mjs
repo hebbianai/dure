@@ -33,6 +33,7 @@ import {
 } from "./fixtures/agent-spawn-receipts.mjs";
 import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import { collectAgentRun, formatAgentRun } from "../cli/lib/agent-run.mjs";
 import { leadRunPrompt } from "../cli/lib/lead-run-prompt.mjs";
 import { recordedStartupGate, stoppedAtStartupGate } from "../cli/lib/run-startup-gate.mjs";
@@ -41,9 +42,9 @@ import {
   agentSpawnQueryExitCode,
   collectAgentSpawnQuery,
   DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS,
-  formatAgentSpawnQuery,
   MAX_AGENT_SPAWN_APPLY_DEADLINE_MS,
 } from "../cli/lib/agent-spawn-query.mjs";
+import { formatAgentSpawnQuery } from "../cli/lib/spawn-receipt-text.mjs";
 import {
   presentAgentRunRuntime,
   resolveRunPresentationTarget,
@@ -294,6 +295,62 @@ describe("agent spawn query contract", () => {
       expect(JSON.stringify(report)).not.toContain("private locator");
     },
   );
+
+  it.each(["credential_overlay_wrong_type", "credential_overlay_wrong_target"])(
+    "names the entries of the account folder the backend lists, and what to do, for %s (#2733)", async (code) => {
+      const report = await collectAgentSpawnQuery({
+        action: "status",
+        idempotencyKey: "spawn-request-1",
+        backend: { profile: profile() },
+        requestBackend: async () => {
+          // As the transport keeps a backend's refusal.
+          throw new BackendTransportError("backend_transport_remote_error", {
+            details: remoteRefusalDetails(profile(), { code, message: `${code}: the account folder has its own ` +
+              "skills and history.jsonl where Dure links the shared ones from the provider's home; move them " +
+              "out of the folder and try again" }),
+          });
+        },
+      });
+      const said = "The account folder has its own skills and history.jsonl where Dure links the shared ones " +
+        "from the provider's home; move them out of the folder and try again.";
+      expect(report.error).toMatchObject({ remoteCode: code, message: said });
+      expect(formatAgentSpawnQuery(report)).toBe(`Dure agent spawn unavailable: ${code}\n${said}`);
+      // Any other remote text stays private.
+      expect(remoteRefusalDetails(profile(), { code, message: `${code}: private locator` }))
+        .not.toHaveProperty("remoteMessage");
+    },
+  );
+
+  describe("dure run prints the lines dure spawn does, each ID short (#2924)", () => {
+    const applied = (value) => ({ kind: "dure.agent_spawn.apply", action: "apply", found: true, receipt: value });
+
+    it("keeps every line in its place, the Session by its short ID and the operation whole for --operation-id", () => {
+      const value = succeededNativeReceipt();
+      expect([value.operationId, value.plan.agentId, value.plan.launch.sessionId]).toEqual([
+        "spawn-0123456789abcdef0123456789abcdef", "agent-0123456789abcdef0123456789abcdef",
+        "session-0123456789abcdef0123456789abcdef"]);
+      const presentation = { state: "opened", pane: { spaceId: "space-1", panelId: "panel-1" } };
+      const whole = formatAgentSpawnQuery(applied(value)).split("\n");
+      expect(formatAgentRun(applied(value), { presentation,
+        registration: { state: "failed", error: { code: "client_unreachable" } } }).split("\n")).toEqual([
+        `operation\t${value.operationId}`, `plan\t${value.plan.planToken}`, "state\tsucceeded", "agent\tcodex-1",
+        "account\tprovider_default", "session\t01234567", "pane\tspace-1/panel-1",
+        "registration\tfailed (client_unreachable); inspect with dure runs show 01234567",
+      ]);
+      // dure spawn's next step takes the whole operation ID and plan token.
+      expect(whole).toEqual([`operation\t${value.operationId}`, `plan\t${value.plan.planToken}`, "state\tsucceeded",
+        "agent\tcodex-1", "account\tprovider_default", `session\t${value.plan.launch.sessionId}`]);
+    });
+
+    it("names a Session and a parent that have other random parts, short", () => {
+      const value = succeededNativeReceipt();
+      value.plan.launch.sessionId = "runtime-native-4ab3cdef0000000000000000000000ff";
+      value.plan.request.parent = { sessionId: "session-1ead00000000000000000000000000ff", workspaceId: "workspace-1" };
+      const text = formatAgentRun(applied(value)).split("\n");
+      expect(text).toContain("parent\t1ead0000");
+      expect(text).toContain("session\t4ab3cdef");
+    });
+  });
 
   describe("a chat Run whose Codex login is not usable", () => {
     const stopped = async (value) => collectAgentSpawnQuery({

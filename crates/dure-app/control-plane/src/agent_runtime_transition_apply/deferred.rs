@@ -3,9 +3,7 @@ use super::*;
 use dure_app::{AgentQueuedTurnStore, AgentRuntimeTransitionWakeRequestV1};
 
 pub(crate) mod idle;
-pub(crate) mod idle_checkpoint;
 mod idle_policy;
-mod idle_window;
 mod reclamation;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -100,6 +98,17 @@ pub(crate) async fn hibernate(
     attempt_id: &str,
     body: HibernateBodyV1,
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
+    let _guard = state.agent_operations.acquire(&body.agent_id).await;
+    hibernate_locked(state, attempt_id, body).await
+}
+
+/// [`hibernate`], for a caller that holds the Agent's operation lock from
+/// its own check on: a Chat's move to this build (#2553).
+pub(crate) async fn hibernate_locked(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: HibernateBodyV1,
+) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1
         || body.expected_source_revision < 1
         || (body.wake_after_stop && body.expected_idle.is_some())
@@ -115,7 +124,6 @@ pub(crate) async fn hibernate(
     {
         return Err("agent_runtime_hibernate_request_invalid".into());
     }
-    let _guard = state.agent_operations.acquire(&body.agent_id).await;
     if !state.is_mutation_authority() {
         return Err("recovering: backend authority is switching generations".into());
     }
