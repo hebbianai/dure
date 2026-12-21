@@ -893,11 +893,6 @@ struct Named<'a> {
 }
 
 impl PhoneHost for Named<'_> {
-    async fn endpoint(&self, advertised: &str) -> Result<(String, u16), String> {
-        self.log.note(format!("{} endpoint", self.name))?;
-        Ok((advertised.trim().to_string(), 0))
-    }
-
     async fn relay(&self) -> Result<RelayStatus, String> {
         self.log.note(format!("{} relay", self.name))?;
         Ok(RelayStatus {
@@ -1169,7 +1164,6 @@ async fn pairing_reaches_the_routes_hub_and_the_servers() {
     assert_eq!(
         hubs.log(),
         [
-            "backend endpoint",
             "backend relay",
             "backend relay",
             "backend register",

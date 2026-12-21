@@ -1,4 +1,4 @@
-//! 폰이 붙는 TLS 리스너.
+//! The TLS steps of a phone's connection, which the relay carries.
 //!
 //! HTTP 가 아니다. 붙은 뒤에는 길이 접두 프레임이 흐르고, 그건 이 저장소가
 //! 이미 어디서나 쓰는 형식이다 — 터미널은 스트림이고, 요청/응답으로 감싸면
@@ -31,7 +31,7 @@ use super::identity::{self, DeviceToken, HubCertificate};
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::{self, HelloError, HubRequest};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::sync::Arc;
 
 // 오가는 문서의 모양과 그 상한은 `dure-hub-protocol` 이 소유한다. 폰이 같은
@@ -197,15 +197,6 @@ pub fn server_config(
     .with_no_client_auth()
     .with_single_cert(chain, key)?;
     Ok(Arc::new(config))
-}
-
-/// 리스너를 연다. 어느 주소에 붙일지는 호출부가 정한다.
-///
-/// `127.0.0.1` 이 아니라 고른 인터페이스에 붙는 것이 이 리스너의 존재 이유다 —
-/// 폰이 다른 기계에서 온다. 어떤 주소를 광고할지는 이미 화면이 고르고 있다
-/// (`mobile_pairing::network_choices`).
-pub fn bind(address: &str, port: u16) -> std::io::Result<TcpListener> {
-    TcpListener::bind((address, port))
 }
 
 /// One phone's connection, from this hub's side, once TLS wraps it.

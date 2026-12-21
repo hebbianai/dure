@@ -1,15 +1,18 @@
-//! A running hub and a paired phone, for tests that cross the real listener:
-//! each request goes over TLS with the device token, as the phone sends it.
+//! A running hub and a paired phone, for tests that cross the real path:
+//! each request goes through a relay on loopback and over TLS with the device
+//! token, as the phone sends it.
 
 use super::catalog::{HUB_CATALOG_VERSION, HubCatalog};
 use super::devices::DeviceRegistry;
 use super::identity::{self, DeviceToken};
+use super::listener;
 use super::pairing_codes::PairingCodes;
-use super::server::{CatalogSource, GatewayProcess, HubServer, HubServices, LiveConnections};
+use super::relay_dial::{self, RelayLink};
+use super::server::{CatalogSource, GatewayProcess, HubServices, LiveConnections};
+use super::test_phone;
 use dure_hub_protocol::hello::{self, HubRequest};
 use hmux_client::SessionDescriptor;
 use std::io::Write;
-use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +20,7 @@ use std::time::Duration;
 pub const BOX_ID: &str = "this-laptop";
 
 /// The phone's end of one request's stream.
-pub type PhoneStream = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
+pub type PhoneStream = test_phone::PhoneStream;
 
 struct NoSessions;
 
@@ -40,14 +43,15 @@ impl CatalogSource for NoSessions {
     }
 }
 
-/// A hub listening on a loopback port with one paired phone. Stops when
+/// A hub registered at a relay on loopback with one paired phone. Stops when
 /// dropped.
 pub struct TestHub {
-    server: HubServer,
-    port: u16,
+    link: Arc<RelayLink>,
+    relay: dure_relay::OnLoopback,
+    server_id: String,
     registry: Arc<DeviceRegistry>,
     phone: DeviceToken,
-    certificate: Vec<u8>,
+    fingerprint: String,
     /// The codes this hub redeems.
     pub codes: Arc<PairingCodes>,
     root: tempfile::TempDir,
@@ -56,9 +60,14 @@ pub struct TestHub {
 impl TestHub {
     /// Serve [`BOX_ID`] with what `serve` attaches to its services.
     pub fn start(serve: impl FnOnce(HubServices) -> HubServices) -> Self {
+        static RAISED: std::sync::Once = std::sync::Once::new();
+        // Each request holds four sockets through the relay, as at a host,
+        // which raises its limit as it starts.
+        RAISED.call_once(super::open_files::raise_at_startup);
         let _ = rustls::crypto::ring::default_provider().install_default();
         let root = tempfile::tempdir().unwrap();
-        let certificate = identity::load_or_create_certificate(root.path()).unwrap();
+        let certificate = Arc::new(identity::load_or_create_certificate(root.path()).unwrap());
+        let server_id = identity::load_or_create_server_id(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let phone = registry.register("test phone".into()).unwrap();
         let codes = Arc::new(PairingCodes::default());
@@ -73,24 +82,25 @@ impl TestHub {
             )
             .redeeming(Arc::clone(&codes)),
         );
-        let server = HubServer::default();
-        let port = server
-            .start_with_gateway(
-                "127.0.0.1",
-                0,
-                &certificate,
-                Arc::clone(&registry),
-                services,
-            )
-            .unwrap()
-            .port
-            .unwrap();
+        let relay = dure_relay::OnLoopback::serve(dure_relay::Relay::new()).unwrap();
+        let link = Arc::new(RelayLink::default());
+        relay_dial::start_with_gateway(
+            &link,
+            relay.endpoint().to_string(),
+            server_id.clone(),
+            Arc::clone(&certificate),
+            listener::server_config(&certificate).unwrap(),
+            Arc::clone(&registry),
+            services,
+        );
+        test_phone::wait_registered(&link);
         Self {
-            server,
-            port,
+            link,
+            relay,
+            server_id,
             registry,
             phone,
-            certificate: certificate.der,
+            fingerprint: certificate.fingerprint(),
             codes,
             root,
         }
@@ -111,9 +121,14 @@ impl TestHub {
         &self.phone.token
     }
 
-    /// What the listener holds open.
+    /// The hub's certificate fingerprint, as its phone pins it.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    /// What the hub holds open.
     pub(super) fn connections(&self) -> Arc<LiveConnections> {
-        self.server.connections()
+        self.link.connections()
     }
 
     /// Remove the paired phone, as the person does on this computer.
@@ -129,7 +144,7 @@ impl TestHub {
     /// The same, with its connections cut as the hub's host does it.
     pub fn remove_phone_now(&self) {
         self.remove_phone();
-        self.server.disconnect_device(self.phone_id());
+        self.link.disconnect_device(self.phone_id());
     }
 
     /// Rename the device list aside, as the backend does to the app's copy
@@ -177,33 +192,18 @@ impl TestHub {
 
     /// A TLS connection to the hub that has not greeted it yet.
     pub fn connect(&self) -> PhoneStream {
-        let mut roots = rustls::RootCertStore::empty();
-        roots
-            .add(rustls::pki_types::CertificateDer::from(
-                self.certificate.clone(),
-            ))
-            .unwrap();
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let socket = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        let socket = test_phone::through_relay(self.relay.endpoint(), &self.server_id).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        rustls::StreamOwned::new(
-            rustls::ClientConnection::new(
-                Arc::new(config),
-                "hebbian-hub.local".try_into().unwrap(),
-            )
-            .unwrap(),
-            socket,
-        )
+        test_phone::pinned(socket, &self.fingerprint)
     }
 }
 
 impl Drop for TestHub {
     fn drop(&mut self) {
-        self.server.stop();
+        self.link.stop();
+        self.link.join();
     }
 }
 

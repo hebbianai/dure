@@ -1,8 +1,8 @@
 //! 허브가 자신을 증명하는 것과, 폰이 자신을 증명하는 것.
 //!
-//! 폰은 이 앱이 띄운 리스너에 붙는다. SSH 가 아니므로 sshd 가 주던 두 가지를
-//! 우리가 져야 한다: 폰이 **맞는 기계**에 붙었다는 것과, 붙은 쪽이 **허락받은
-//! 기기**라는 것.
+//! A phone reaches the hub through the relay, not over SSH, so the hub carries
+//! the two things sshd gave: that the phone reached the **right machine**, and
+//! that what reached it is an **allowed device**.
 //!
 //! - 기계의 증명: 자체 서명 인증서. 페어링 때 그 지문을 폰이 고정하고, 이후
 //!   지문이 다르면 붙지 않는다. 인증서 기관이 없으므로 신뢰의 출발점은 책상에서

@@ -1,6 +1,6 @@
 //! What an authenticated phone asked for, and who answers it.
 //!
-//! The listener (`server.rs`) owns the connection up to the acknowledgement:
+//! `server.rs` owns the connection up to the acknowledgement:
 //! TLS, the device token, the deadline. From there each request kind is
 //! handed to the module of its family through one exhaustive `match`, so a
 //! kind this build adds is a compile error here until it has an answer. It

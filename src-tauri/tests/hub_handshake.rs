@@ -11,7 +11,7 @@
 use dure_phone_hub::identity::{self, fingerprint_of_der, mint_token};
 use dure_phone_hub::listener;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 
 /// 폰이 하는 일: 고정해 둔 지문과 같은 인증서만 받아들인다.
@@ -109,7 +109,7 @@ fn start_hub(devices: Vec<identity::DeviceToken>) -> Hub {
 
     // 포트 0: OS 가 빈 포트를 고른다. 고정 포트를 쓰면 시험 두 개가 동시에 돌 때
     // 하나가 "주소 사용 중" 으로 죽고, 그건 이 시험이 보려는 것과 무관하다.
-    let socket = listener::bind("127.0.0.1", 0).expect("리스너를 연다");
+    let socket = TcpListener::bind(("127.0.0.1", 0)).expect("리스너를 연다");
     let port = socket.local_addr().expect("주소").port();
 
     let handle = std::thread::spawn(move || {
@@ -137,33 +137,35 @@ fn start_hub(devices: Vec<identity::DeviceToken>) -> Hub {
 
 /// 폰이 하는 것: 지문을 고정해 붙고, 토큰을 보내고, 답을 읽는다.
 fn dial(hub: &Hub, pinned: &str, token: &str) -> Result<listener::HubHelloAck, String> {
-    let mut tls = connect(hub.port, pinned, token)?;
+    let transport =
+        TcpStream::connect(("127.0.0.1", hub.port)).map_err(|error| error.to_string())?;
+    let mut tls = connect(transport, pinned, token)?;
     serde_json::from_slice(&read_frame(&mut tls)?).map_err(|error| error.to_string())
 }
 
 type PhoneStream = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
 
 /// 붙어서 인사까지 보낸 스트림. 그 뒤에 무엇이 오는지는 부르는 쪽이 정한다.
-fn connect(port: u16, pinned: &str, token: &str) -> Result<PhoneStream, String> {
+fn connect(transport: TcpStream, pinned: &str, token: &str) -> Result<PhoneStream, String> {
     connect_for(
-        port,
+        transport,
         pinned,
         listener::encode_hello(token).map_err(|error| error.to_string())?,
     )
 }
 
-/// The same, greeting with a particular request.
-fn connect_for(port: u16, pinned: &str, hello: Vec<u8>) -> Result<PhoneStream, String> {
+/// The same, greeting with a particular request, over `transport`: a socket to
+/// the hub, or a connection the relay paired with it.
+fn connect_for(transport: TcpStream, pinned: &str, hello: Vec<u8>) -> Result<PhoneStream, String> {
     let config = client_config(pinned.to_string());
     let server_name = rustls::pki_types::ServerName::try_from("hebbian-hub.local")
         .map_err(|error| error.to_string())?;
     let connection =
         rustls::ClientConnection::new(config, server_name).map_err(|error| error.to_string())?;
-    let socket = TcpStream::connect(("127.0.0.1", port)).map_err(|error| error.to_string())?;
-    socket
+    transport
         .set_read_timeout(Some(std::time::Duration::from_secs(10)))
         .map_err(|error| error.to_string())?;
-    let mut tls = rustls::StreamOwned::new(connection, socket);
+    let mut tls = rustls::StreamOwned::new(connection, transport);
 
     tls.write_all(&hello).map_err(|error| error.to_string())?;
     tls.flush().map_err(|error| error.to_string())?;
@@ -247,13 +249,16 @@ fn a_valid_fingerprint_with_a_wrong_token_still_gets_nothing() {
 }
 
 // ---------------------------------------------------------------------------
-// 리스너 수명 — 위 시험들은 연결 하나를 손으로 받는다. 아래는 진짜 `HubServer`
-// 를 켜고, 그것이 목록을 흘리는지와 취소가 재시작 없이 먹히는지를 본다.
+// A running hub. The tests above take one connection by hand. The ones below
+// turn a real hub on at a relay on loopback, as a phone reaches it, and check
+// that it hands out its list and that a removal takes effect without a restart.
 // ---------------------------------------------------------------------------
 
 use dure_phone_hub::catalog::{HubCatalog, HubCatalogEntry, HUB_CATALOG_VERSION};
 use dure_phone_hub::devices::DeviceRegistry;
-use dure_phone_hub::server::{CatalogSource, HubServer};
+use dure_phone_hub::relay_dial::{self, RelayLink};
+use dure_phone_hub::server::CatalogSource;
+use dure_phone_hub::test_phone;
 
 struct OneSession;
 
@@ -305,33 +310,62 @@ impl CatalogSource for OneSession {
 }
 
 struct RunningHub {
-    server: HubServer,
-    port: u16,
+    link: Arc<RelayLink>,
+    relay: dure_relay::OnLoopback,
+    server_id: String,
     fingerprint: String,
-    registry: std::sync::Arc<DeviceRegistry>,
+    registry: Arc<DeviceRegistry>,
     _directory: tempfile::TempDir,
+}
+
+impl RunningHub {
+    /// A connection the relay paired with this hub, as a phone's.
+    fn transport(&self) -> Result<TcpStream, String> {
+        test_phone::through_relay(self.relay.endpoint(), &self.server_id)
+    }
+
+    /// Connect as the phone that holds `token`, which greets the hub.
+    fn connect(&self, token: &str) -> Result<PhoneStream, String> {
+        connect(self.transport()?, &self.fingerprint, token)
+    }
+
+    /// Turn the hub off: it leaves the relay and closes what it holds.
+    fn stop(&self) {
+        self.link.stop();
+        self.link.join();
+    }
+}
+
+impl Drop for RunningHub {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 fn run_hub() -> RunningHub {
     let directory = tempfile::tempdir().expect("임시 디렉터리");
     let certificate =
-        identity::load_or_create_certificate(directory.path()).expect("인증서를 만든다");
-    let registry = std::sync::Arc::new(DeviceRegistry::new(directory.path()));
-    let server = HubServer::default();
-    let status = server
-        .start(
-            "127.0.0.1",
-            0,
-            &certificate,
-            registry.clone(),
-            std::sync::Arc::new(OneSession),
-        )
-        .expect("허브가 선다");
+        Arc::new(identity::load_or_create_certificate(directory.path()).expect("인증서를 만든다"));
+    let server_id = identity::load_or_create_server_id(directory.path()).expect("server id");
+    let registry = Arc::new(DeviceRegistry::new(directory.path()));
+    let relay = dure_relay::OnLoopback::serve(dure_relay::Relay::new()).expect("a relay");
+    let link = Arc::new(RelayLink::default());
+    relay_dial::start(
+        &link,
+        relay.endpoint().to_string(),
+        server_id.clone(),
+        Arc::clone(&certificate),
+        listener::server_config(&certificate).expect("서버 설정"),
+        Arc::clone(&registry),
+        Arc::new(OneSession),
+    );
+    test_phone::wait_registered(&link);
 
     RunningHub {
-        server,
-        port: status.port.expect("포트"),
-        fingerprint: status.fingerprint.expect("지문"),
+        link,
+        relay,
+        server_id,
+        fingerprint: certificate.fingerprint(),
         registry,
         _directory: directory,
     }
@@ -343,7 +377,7 @@ fn an_authenticated_phone_receives_the_session_catalog() {
     let hub = run_hub();
     let phone = hub.registry.register("내 폰".into()).expect("등록");
 
-    let mut tls = connect(hub.port, &hub.fingerprint, &phone.token).expect("붙는다");
+    let mut tls = hub.connect(&phone.token).expect("붙는다");
     let ack: listener::HubHelloAck =
         serde_json::from_slice(&read_frame(&mut tls).unwrap()).unwrap();
     let catalog: HubCatalog = serde_json::from_slice(&read_frame(&mut tls).unwrap()).unwrap();
@@ -354,7 +388,7 @@ fn an_authenticated_phone_receives_the_session_catalog() {
     assert_eq!(catalog.sessions[0].session_id, "standalone_abc");
     // 폰이 attach 할 때 쓸 좌표가 실제로 건너왔는지.
     assert_eq!(catalog.sessions[0].host_instance_id, "host_1");
-    hub.server.stop();
+    hub.stop();
 }
 
 /// 인증을 통과하지 못한 쪽은 목록을 보지 못한다. ack 가 오지 않는 것만 보면
@@ -365,10 +399,10 @@ fn an_unregistered_phone_gets_no_catalog() {
     hub.registry.register("내 폰".into()).expect("등록");
     let stranger = mint_token("stranger".into(), "남".into()).unwrap();
 
-    let mut tls = connect(hub.port, &hub.fingerprint, &stranger.token).expect("TLS 는 선다");
+    let mut tls = hub.connect(&stranger.token).expect("TLS 는 선다");
 
     assert!(read_frame(&mut tls).is_err());
-    hub.server.stop();
+    hub.stop();
 }
 
 /// 취소가 앱을 다시 켤 때까지 미뤄지면, 잃어버린 폰을 지운 사람은 지워졌다고
@@ -380,14 +414,14 @@ fn revoking_a_device_takes_effect_without_restarting_the_hub() {
 
     // 먼저 붙는 것을 확인한다 — 아래 거부가 다른 이유로 일어난 것이 아님을
     // 같은 실행 안에서 보이기 위해서다.
-    let mut before = connect(hub.port, &hub.fingerprint, &phone.token).expect("붙는다");
+    let mut before = hub.connect(&phone.token).expect("붙는다");
     assert!(read_frame(&mut before).is_ok());
 
     assert!(hub.registry.revoke(&phone.device_id).expect("취소").is_some());
 
-    let mut after = connect(hub.port, &hub.fingerprint, &phone.token).expect("TLS 는 선다");
+    let mut after = hub.connect(&phone.token).expect("TLS 는 선다");
     assert!(read_frame(&mut after).is_err(), "취소된 토큰이 아직 통한다");
-    hub.server.stop();
+    hub.stop();
 }
 
 /// 등록도 마찬가지다 — 페어링은 허브가 이미 돌고 있을 때 일어난다. 켤 때 찍은
@@ -401,11 +435,11 @@ fn a_device_paired_while_the_hub_runs_can_connect_immediately() {
         .register("갓 페어링한 폰".into())
         .expect("등록");
 
-    let mut tls = connect(hub.port, &hub.fingerprint, &phone.token).expect("붙는다");
+    let mut tls = hub.connect(&phone.token).expect("붙는다");
     let ack: listener::HubHelloAck =
         serde_json::from_slice(&read_frame(&mut tls).unwrap()).unwrap();
     assert_eq!(ack.device_label, "갓 페어링한 폰");
-    hub.server.stop();
+    hub.stop();
 }
 
 /// A conversation request is answered in its own document, never with the
@@ -429,7 +463,7 @@ fn conversation_requests_are_answered_with_typed_refusals_not_the_catalog() {
         after: None,
     };
     let mut tls = connect_for(
-        hub.port,
+        hub.transport().expect("the relay pairs the phone"),
         &hub.fingerprint,
         encode_hello_for(&phone.token, read).expect("인사"),
     )
@@ -448,7 +482,7 @@ fn conversation_requests_are_answered_with_typed_refusals_not_the_catalog() {
         expected_conversation_id: None,
     };
     let mut tls = connect_for(
-        hub.port,
+        hub.transport().expect("the relay pairs the phone"),
         &hub.fingerprint,
         encode_hello_for(&phone.token, prompt).expect("인사"),
     )
@@ -465,7 +499,7 @@ fn conversation_requests_are_answered_with_typed_refusals_not_the_catalog() {
         session_id: "standalone_abc".into(),
     };
     let mut tls = connect_for(
-        hub.port,
+        hub.transport().expect("the relay pairs the phone"),
         &hub.fingerprint,
         encode_hello_for(&phone.token, background).expect("인사"),
     )
@@ -488,7 +522,7 @@ fn conversation_requests_are_answered_with_typed_refusals_not_the_catalog() {
         index: 0,
     };
     let mut tls = connect_for(
-        hub.port,
+        hub.transport().expect("the relay pairs the phone"),
         &hub.fingerprint,
         encode_hello_for(&phone.token, image).expect("인사"),
     )
@@ -512,7 +546,7 @@ fn conversation_requests_are_answered_with_typed_refusals_not_the_catalog() {
         index: 0,
     };
     let mut tls = connect_for(
-        hub.port,
+        hub.transport().expect("the relay pairs the phone"),
         &hub.fingerprint,
         encode_hello_for(&phone.token, attachment).expect("인사"),
     )
@@ -522,7 +556,7 @@ fn conversation_requests_are_answered_with_typed_refusals_not_the_catalog() {
         dure_hub_protocol::conversation::read_image(&mut tls).expect("an attachment answer");
     assert_eq!(picture.code, Some(ConversationRefusal::SessionNotFound));
     assert_eq!(picture.data_b64, None);
-    hub.server.stop();
+    hub.stop();
 }
 
 /// 끈 뒤에는 아무도 붙지 못한다. 스위치가 실제로 무언가를 끄지 않으면, 끈 줄 아는
@@ -532,10 +566,11 @@ fn a_stopped_hub_refuses_the_connection_entirely() {
     let hub = run_hub();
     let phone = hub.registry.register("내 폰".into()).expect("등록");
 
-    hub.server.stop();
+    hub.stop();
 
-    let result =
-        connect(hub.port, &hub.fingerprint, &phone.token).and_then(|mut tls| read_frame(&mut tls));
+    let result = hub
+        .connect(&phone.token)
+        .and_then(|mut tls| read_frame(&mut tls));
     assert!(result.is_err(), "{result:?}");
 }
 
@@ -545,6 +580,17 @@ fn token_in(offer: &dure_phone_hub::pairing::HubOffer) -> &str {
         dure_phone_hub::pairing::OfferGrant::Token(token) => token,
         grant => panic!("the code holds no token: {grant:?}"),
     }
+}
+
+/// A phone's connection from a code alone: through the relay it names, to the
+/// hub registered there by the server id it names.
+fn dial_from(offer: &dure_phone_hub::pairing::HubOffer) -> Result<TcpStream, String> {
+    let relay = offer.relay_endpoint.as_deref();
+    let server_id = offer.server_id.as_deref();
+    test_phone::through_relay(
+        relay.ok_or("the code names no relay")?,
+        server_id.ok_or("the code names no hub")?,
+    )
 }
 
 /// 페이로드 하나만으로 붙는다.
@@ -557,39 +603,25 @@ fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
     use dure_phone_hub::pairing;
 
     // --- 노트북 쪽 ---
-    let directory = tempfile::tempdir().expect("임시 디렉터리");
-    let certificate =
-        identity::load_or_create_certificate(directory.path()).expect("인증서를 만든다");
-    let registry = std::sync::Arc::new(DeviceRegistry::new(directory.path()));
-    let server = HubServer::default();
-    let status = server
-        .start(
-            "127.0.0.1",
-            0,
-            &certificate,
-            registry.clone(),
-            std::sync::Arc::new(OneSession),
-        )
-        .expect("허브가 선다");
-    let device = registry.register("내 폰".into()).expect("등록");
+    let hub = run_hub();
+    let device = hub.registry.register("내 폰".into()).expect("등록");
     let payload = pairing::encode(&pairing::offer_for(
-        status.address.as_deref().unwrap(),
-        status.port.unwrap(),
-        status.fingerprint.as_deref().unwrap(),
+        "127.0.0.1",
+        &hub.fingerprint,
         pairing::OfferGrant::Token(device.token.clone()),
         "내 노트북",
-        // 이 시험은 직결 경로만 본다. 릴레이는 자기 관통 시험을 따로 가진다
-        // (`hub::relay_dial`).
-        None,
+        (hub.relay.endpoint(), &hub.server_id),
         "hmux-pair:1?a=127.0.0.1&p=47821&t=token&k=ssh-ed25519&f=fingerprint&e=1",
     ));
 
     // --- 폰 쪽: 이 아래는 payload 말고 아무것도 쓰지 않는다 ---
     let offer = pairing::decode(&payload).expect("스캔한 것을 읽는다");
-    let (host, port) = offer.endpoint.rsplit_once(':').expect("호스트:포트");
+    // The phone dials the relay the code names; the address is only the TLS
+    // server name.
+    let (host, _) = offer.endpoint.rsplit_once(':').expect("호스트:포트");
     assert_eq!(host, "127.0.0.1");
     let mut tls = connect(
-        port.parse().expect("포트"),
+        dial_from(&offer).expect("the relay pairs the phone"),
         &offer.fingerprint,
         token_in(&offer),
     )
@@ -601,7 +633,7 @@ fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
     assert_eq!(offer.box_label, "내 노트북");
     // 목록까지 온다 — 폰 화면에 무언가 뜬다는 뜻이다.
     assert!(read_frame(&mut tls).is_ok());
-    server.stop();
+    hub.stop();
 }
 
 /// 페이로드의 지문이 이 허브의 것이 아니면 붙지 못한다. 지문을 실어 보내는
@@ -619,16 +651,19 @@ fn a_payload_carrying_another_machines_fingerprint_does_not_connect() {
 
     let payload = pairing::encode(&pairing::offer_for(
         "127.0.0.1",
-        hub.port,
         &other_fingerprint,
         pairing::OfferGrant::Token(device.token.clone()),
         "사칭",
-        None,
+        (hub.relay.endpoint(), &hub.server_id),
         "hmux-pair:1?a=127.0.0.1&p=47821&t=token&k=ssh-ed25519&f=fingerprint&e=1",
     ));
     let offer = pairing::decode(&payload).expect("형식은 맞다");
 
-    let result = connect(hub.port, &offer.fingerprint, token_in(&offer));
+    let result = connect(
+        dial_from(&offer).expect("the relay pairs the phone"),
+        &offer.fingerprint,
+        token_in(&offer),
+    );
     assert!(result.is_err(), "고정이 막지 못했다");
-    hub.server.stop();
+    hub.stop();
 }

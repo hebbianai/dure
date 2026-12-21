@@ -18,6 +18,21 @@ use std::time::Duration;
 /// The phone's end of one request.
 pub type PhoneStream = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
 
+/// Wait until the relay has taken `link`'s registration, so a phone reaches it.
+///
+/// # Panics
+///
+/// When that takes longer than five seconds.
+pub fn wait_registered(link: &crate::relay_dial::RelayLink) {
+    for _ in 0..100 {
+        if link.status().registered {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the link never registered: {:?}", link.status());
+}
+
 /// A connection through the relay to the hub registered as `server_id`.
 pub fn through_relay(relay_endpoint: &str, server_id: &str) -> Result<TcpStream, String> {
     let mut phone = TcpStream::connect(relay_endpoint).map_err(|error| error.to_string())?;
