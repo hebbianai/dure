@@ -1585,7 +1585,18 @@ impl TerminalReplay {
                 AgentPromptAdmission::Refused
             };
         }
-        self.admission_past_the_person(target)
+        let admission = self.admission_past_the_person(target);
+        // A held or in-flight fresh brief owns the terminal reservation before
+        // any other agent prompt, so an inbox wake that becomes eligible on
+        // the same report waits for the brief instead of spending its one
+        // attempt.
+        if admission == AgentPromptAdmission::Eligible
+            && !target.is_fresh()
+            && self.fresh_prompt_on_its_way(now)
+        {
+            return AgentPromptAdmission::Pending;
+        }
+        admission
     }
 
     /// The admission of a prompt that no input of the person's holds back:
