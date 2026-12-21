@@ -15,7 +15,6 @@ import {
 } from "@/lib/commands/appCommands";
 import { t } from "@/lib/i18n";
 import type { NativeSearchItem } from "@/lib/search/nativeSearch";
-import { railView } from "@/lib/sidebar/railViews";
 import {
 	resolveShortcuts,
 	type ShortcutOverrides,
@@ -85,30 +84,24 @@ function spaceCommandItems(
 	});
 }
 
-/** One row per view the window can open, in the rail's order, shown on the
- * rail or not: a view the person hid stays one search away. */
+/** One row per view the window can open, shown on the rail or not: a view
+ * the person hid stays one search away. */
 function viewCommandItems(
 	command: AppCommand,
 	context: AppCommandContext,
 ): NativeSearchItem[] {
-	return appCommandViewTargets(context).flatMap((id) => {
-		const view = railView(id);
-		if (!view) return [];
-		return [
-			{
-				id: `command:app:${command.id}:${id}`,
-				kind: "command",
-				title: t(command.title, { name: view.label() }),
-				detail: t("search.appCommand.label"),
-				keywords: [...commandKeywords(command), ...view.keywords],
-				action: {
-					type: "app-command",
-					command: command.id as ViewCommandId,
-					view: id,
-				},
-			},
-		];
-	});
+	return appCommandViewTargets(context).map((view) => ({
+		id: `command:app:${command.id}:${view.key}`,
+		kind: "command",
+		title: t(command.title, { name: view.name }),
+		detail: t("search.appCommand.label"),
+		keywords: [...commandKeywords(command), ...view.keywords],
+		action: {
+			type: "app-command",
+			command: command.id as ViewCommandId,
+			view: view.key,
+		},
+	}));
 }
 
 export function appCommandSearchItems(

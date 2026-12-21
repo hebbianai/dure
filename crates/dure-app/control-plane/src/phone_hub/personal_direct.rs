@@ -67,8 +67,9 @@ async fn open(
     ))
 }
 
-/// The name this backend runs `agent` under now, or none once it no longer
-/// runs it.
+/// The name the person knows `agent` by now
+/// ([`PhoneHubService::agent_name`](crate::phone_hub::PhoneHubService::agent_name)),
+/// or none once this backend no longer runs it.
 async fn live_name(
     state: &ServiceState,
     agent: &AgentRef,
@@ -84,7 +85,7 @@ async fn live_name(
         .agent(&agent_id)
         .await
         .map_err(|error| BackendDispatchError::from(format!("team_storage_failed: {error}")))?;
-    Ok(record.map(|record| record.display_name))
+    Ok(record.map(|record| state.phone_hub.agent_name(record)))
 }
 
 /// Fills in what the core does not know of this backend's agents in a

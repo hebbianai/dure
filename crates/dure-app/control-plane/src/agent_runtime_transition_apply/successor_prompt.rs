@@ -5,7 +5,8 @@
 //! wakeup to set again (`scheduled_prompts_notice`). It also says how that
 //! reaches the new session. A move automatic recovery made is not told to
 //! continue here: recovery's own prompt does that once the target is ready
-//! ([`crate::agent_recovery`]).
+//! ([`crate::agent_recovery`]). A move to another provider is told its
+//! handover instead ([`super::provider_handover`]).
 //!
 //! A Chat takes it as Dure's own input, as it takes a child's result: queued
 //! input its conversation starts a turn with once its new runtime is idle.
@@ -35,6 +36,7 @@ use sha2::{Digest, Sha256};
 
 use super::ServiceState;
 use super::native::target_attempt_operation_id;
+use super::provider_handover;
 use super::source_background_work::{dropped_wakeup, scheduled_prompts_notice};
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::agent_recovery::ACCOUNT_MOVE_ENDED;
@@ -118,6 +120,10 @@ pub(super) async fn tell_committed_target(
     state: &ServiceState,
     committed: &AgentRuntimeTransitionRecordV1,
 ) {
+    if committed.intent.moves_provider() {
+        tell_moved_target(state, committed).await;
+        return;
+    }
     let intent = &committed.intent;
     let recovery_continues =
         intent.continues_turn_stopped_by.is_some() && recovery_continues(state, intent).await;
@@ -165,22 +171,62 @@ pub(super) async fn tell_committed_target(
             .await;
         }
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-            if !still_stopped(state, binding).await {
-                return;
-            }
-            let title = notice.title;
-            if let Err(error) = AgentInbox::Conversation(binding.clone())
-                .deliver(state, inbox_message(notice, operation_id))
-                .await
-            {
-                eprintln!(
-                    "Runtime change {} could not tell its new conversation {} \"{title}\": {}",
-                    operation_id.as_str(),
-                    binding.interaction_session_id.as_str(),
-                    error.code,
-                );
+            if still_stopped(state, binding).await {
+                tell_conversation(state, binding, notice, operation_id).await;
             }
         }
+    }
+}
+
+/// Hands the work over to the provider `committed` moved the Agent to
+/// (#2857), also after a message the person sent meanwhile: that provider
+/// knows nothing of the conversation otherwise. Where the turn stopped is
+/// part of the handover.
+async fn tell_moved_target(state: &ServiceState, committed: &AgentRuntimeTransitionRecordV1) {
+    let Some(AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }) =
+        committed.target_authority.as_ref()
+    else {
+        return;
+    };
+    let rows = provider_handover::read(state, binding).await;
+    let intent = &committed.intent;
+    let notice = SuccessorNotice {
+        title: "Your work goes on here",
+        text: provider_handover::text(
+            intent.source.provider_id.as_str(),
+            intent.target_provider_id().as_str(),
+            intent.source.agent_id.as_str(),
+            rows.as_deref(),
+        ),
+    };
+    tell_conversation(
+        state,
+        binding,
+        notice,
+        target_attempt_operation_id(committed),
+    )
+    .await;
+}
+
+/// Gives `notice` to the Chat as Dure's own input; the backend's log says
+/// when it could not.
+async fn tell_conversation(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    notice: SuccessorNotice,
+    operation_id: &OperationIdV1,
+) {
+    let title = notice.title;
+    if let Err(error) = AgentInbox::Conversation(binding.clone())
+        .deliver(state, inbox_message(notice, operation_id))
+        .await
+    {
+        eprintln!(
+            "Runtime change {} could not tell its new conversation {} \"{title}\": {}",
+            operation_id.as_str(),
+            binding.interaction_session_id.as_str(),
+            error.code,
+        );
     }
 }
 

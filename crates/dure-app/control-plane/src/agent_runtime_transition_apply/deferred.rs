@@ -226,6 +226,7 @@ pub(crate) async fn hibernate_locked(
         target_interaction_profile: source.interaction_profile,
         target_execution_profile,
         target_launch_selection: None,
+        target_provider_id: None,
     };
     let admission = admission::load_or_admit_with_activation(
         state,

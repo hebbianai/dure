@@ -1195,6 +1195,7 @@ async fn failed_chat_retirement_advances_from_the_current_binding_generation() {
             requested_at_ms: 10,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1237,6 +1238,7 @@ async fn failed_chat_retirement_advances_from_the_current_binding_generation() {
             target_execution_profile: first.execution_profile.clone(),
             provider_conversation_ref: first.provider_conversation_ref.clone(),
             replaced_at_ms: 13,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1254,6 +1256,7 @@ async fn failed_chat_retirement_advances_from_the_current_binding_generation() {
             target_execution_profile: second.execution_profile.clone(),
             provider_conversation_ref: second.provider_conversation_ref.clone(),
             replaced_at_ms: 14,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1412,6 +1415,7 @@ async fn a_retried_chat_replacement_keeps_its_target_after_the_history_settles()
         requested_at_ms: source.updated_at_ms + 1,
         pending_scheduled_prompts: None,
         continues_turn_stopped_by: None,
+        target_provider_id: None,
     })
     .unwrap();
     let stopped = dure_app::advance_agent_runtime_transition_v1(
@@ -1604,6 +1608,7 @@ async fn a_chat_move_after_the_terminal_changed_conversation_opens_its_own_timel
             requested_at_ms: 10,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
