@@ -81,11 +81,12 @@ struct Mentioned {
 
 impl Mentioned {
     async fn start() -> Self {
-        let (root, state, _launcher, wakes) = fixture_with_delivery(
-            vec![LaunchOutcome::Succeed],
-            vec![DeliveryOutcome::Succeed; 4],
-        )
-        .await;
+        Self::with_wakes(vec![DeliveryOutcome::Succeed; 4]).await
+    }
+
+    async fn with_wakes(outcomes: Vec<DeliveryOutcome>) -> Self {
+        let (root, state, _launcher, wakes) =
+            fixture_with_delivery(vec![LaunchOutcome::Succeed], outcomes).await;
         let (context, _) = prepare_exact_session_run(&state).await;
         manage_coordinator(&state).await;
         state.phone_hub.host(Weak::new()).await.unwrap();
@@ -969,6 +970,15 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
         "{body}"
     );
     assert!(!body.contains("--reply-to"), "{body}");
+    let wakes = mentioned.wakes.requests();
+    assert_eq!(wakes.len(), 1);
+    let handoff = &wakes[0].handoff;
+    assert!(
+        handoff.contains("The person is waiting for an answer:"),
+        "{handoff}"
+    );
+    assert!(handoff.contains("> Which one?\n"), "{handoff}");
+    assert!(dure_provider_profile::transcript::inbox_wake::InboxWake::read(handoff).is_some());
 }
 
 /// A file the person sends their agent reaches it as a path on this
@@ -1018,6 +1028,13 @@ async fn a_file_the_person_sends_reaches_its_agent_as_a_path() {
         "{body}"
     );
     assert_eq!(std::fs::read(&path).unwrap(), PLAN);
+    let wakes = mentioned.wakes.requests();
+    assert!(wakes[0].handoff.contains("> The plan\n"));
+    assert!(
+        wakes[0]
+            .handoff
+            .contains(&format!("> File: {}\n", path.display()))
+    );
     // Given again, it is where it was put.
     let opened = mentioned.opened().await;
     let files = opened.files_of(direct.clone(), seq).await.unwrap();
@@ -1079,5 +1096,65 @@ async fn a_file_that_cant_be_put_here_holds_back_no_words() {
     assert!(
         body.ends_with("- plan.png: it could not be put on this computer\n"),
         "{body}"
+    );
+}
+
+/// The digest carries the person's words too, without reading their receipts.
+#[tokio::test]
+async fn a_persons_words_arrive_in_a_digest_and_stay_unread() {
+    let mut outcomes = vec![DeliveryOutcome::Fail("hmux_input_draft_pending", false); 4];
+    outcomes.push(DeliveryOutcome::Succeed);
+    let mentioned = Mentioned::with_wakes(outcomes).await;
+    let turns = Turns::new(counted(4, false));
+    let mut route = Route::default();
+    let mut deliveries = Vec::new();
+    for n in 0..5 {
+        let (_, delivery) = mentioned
+            .mention(&format!("Question {n}?"), &format!("digest-{n}"))
+            .await;
+        deliveries.push(delivery);
+        mentioned.pass(&mut route, &turns).await;
+    }
+    let wakes = mentioned.wakes.requests();
+    assert_eq!(wakes.len(), 5);
+    let handoff = &wakes[4].handoff;
+    for n in 0..5 {
+        assert!(handoff.contains(&format!("> Question {n}?\n")), "{handoff}");
+    }
+    let wake = dure_provider_profile::transcript::inbox_wake::InboxWake::read(handoff).unwrap();
+    assert_eq!(wake.messages, 5);
+    let opened = mentioned.opened().await;
+    for delivery in deliveries {
+        let ids = mention_ids(&opened.organization, &delivery);
+        assert!(
+            !mentioned
+                .state
+                .store
+                .orchestration_message_read(&ids.interaction_id)
+                .await
+                .unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_persons_wake_bounds_unicode_words_and_preserves_the_full_inbox_message() {
+    let mentioned = Mentioned::start().await;
+    let turns = Turns::new(counted(4, false));
+    let mut route = Route::default();
+    let text = "é".repeat(7000);
+    let (_, delivery) = mentioned.mention(&text, "long-person-message").await;
+    mentioned.pass(&mut route, &turns).await;
+    let wakes = mentioned.wakes.requests();
+    let handoff = &wakes[0].handoff;
+    assert!(handoff.contains("[Message continues in the inbox.]"));
+    assert!(handoff.len() < 4096);
+    assert!(!handoff.contains(&text));
+    let full = mentioned.message_of(&delivery).await;
+    assert!(
+        full["common"]["descriptionMarkdown"]
+            .as_str()
+            .unwrap()
+            .contains(&text)
     );
 }

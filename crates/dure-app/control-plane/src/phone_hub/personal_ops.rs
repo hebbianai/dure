@@ -259,7 +259,7 @@ async fn status(workspace: &PersonalWorkspace, unsaved: bool) -> Value {
 }
 
 /// The workspace, open, and this backend as the home of its agents.
-pub(super) async fn opened(
+pub(crate) async fn opened(
     state: &ServiceState,
     given: Option<&Arc<PersonalWorkspace>>,
 ) -> Result<(Opened, HomeId), BackendDispatchError> {
