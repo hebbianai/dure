@@ -120,6 +120,7 @@ describe("menuBarModel", () => {
 				id: "quick-message",
 				text: t("app.menuBar.quickMessage"),
 				picture: blank,
+				reveal: false,
 			});
 			expect(model.targets["quick-message"]).toEqual({ kind: "quickMessage" });
 		}
@@ -130,6 +131,12 @@ describe("menuBarModel", () => {
 		});
 		// No other row carries a key.
 		expect(items(held.native.items).filter((each) => each.accelerator !== undefined)).toHaveLength(1);
+	});
+
+	it("leaves the window where it is only for Quick message: every other row opens something in it", () => {
+		const model = menuBarModel(facts({ rows: [row("lead"), row("helper", { waits: true })], unreadChannels: 2 }));
+		const kept = items(model.native.items).filter((each) => each.reveal !== undefined);
+		expect(kept.map((each) => [each.id, each.reveal])).toEqual([["quick-message", false]]);
 	});
 
 	it("gives the row its key only where the menu draws it as that key", () => {

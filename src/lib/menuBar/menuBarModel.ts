@@ -147,7 +147,11 @@ export function menuBarModel({
 		text: string,
 		image: string,
 		target?: MenuBarTarget,
-		{ enabled = true, accelerator }: { enabled?: boolean; accelerator?: string | null } = {},
+		{
+			enabled = true,
+			accelerator,
+			reveal = true,
+		}: { enabled?: boolean; accelerator?: string | null; reveal?: boolean } = {},
 	) => {
 		items.push({
 			kind: "item",
@@ -156,6 +160,7 @@ export function menuBarModel({
 			picture: image,
 			...(enabled ? {} : { enabled: false }),
 			...(accelerator ? { accelerator } : {}),
+			...(reveal ? {} : { reveal: false }),
 		});
 		if (target) targets[id] = target;
 	};
@@ -191,9 +196,10 @@ export function menuBarModel({
 	items.push({ kind: "separator" });
 	// Always there: the box opens from here also where no key can be held. The
 	// system draws the key beside it while the key is held, where it can draw
-	// it as that key.
+	// it as that key. The box floats over the app the person is in, so Dure's
+	// window stays where it is.
 	const accelerator = menuBarAccelerator(quickMessageShortcut, look.platform);
-	item("quick-message", copy.quickMessage, blank(), { kind: "quickMessage" }, { accelerator });
+	item("quick-message", copy.quickMessage, blank(), { kind: "quickMessage" }, { accelerator, reveal: false });
 	item("open", copy.open, blank(), { kind: "open" });
 	item("settings", copy.settings, blank(), { kind: "settings" });
 	items.push({ kind: "separator" });
