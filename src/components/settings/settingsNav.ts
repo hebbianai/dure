@@ -64,7 +64,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
           ...titles("general", "autoSaveFiles autoSaveDelay defaultDiffView diffWordWrap diffFileTree minimap markdownReviewNotes")],
       }),
       page("shortcuts", Keyboard, t("settings.shortcuts.title"), {
-        shortcuts: [...labels("shortcuts"), ...allShortcuts().map(s => t(s.command))],
+        shortcuts: [...labels("shortcuts"), t("app.quickMessage.title"), ...allShortcuts().map(s => t(s.command))],
       }),
       page("notifications", Bell, t("settings.notifications.title"), {
         notifications: [...labels("notifications"), t("settings.notifications.sound.none"), t("settings.notifications.test.send")],
