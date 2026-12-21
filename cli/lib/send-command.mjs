@@ -11,6 +11,7 @@ import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavail
 import { isSessionUnavailable, sessionUnavailableFailure } from "./send-target-session.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
+import { successorNote } from "./agent-current-session.mjs";
 import { listedAgentsAmbiguity } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./backend-query-context.mjs";
@@ -22,7 +23,7 @@ import {
 import {
   ambiguousSendTarget, findListedChatAgent, findUnlistedTarget, registrationStateNow, sendThroughBackend,
 } from "./send-unlisted-target.mjs";
-import { nameOrShortId, shortId } from "./short-id.mjs";
+import { nameOrShortId } from "./short-id.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
 const SEND_OPTIONS = {
@@ -507,12 +508,7 @@ async function successorAfterRefusal(error, agent, opts, findSuccessor) {
     // The registered Session's own failure stays the answer.
   }
   if (!lookup?.current) return lookup;
-  const { sessionId, workspaceId } = lookup.current;
-  process.stderr.write(
-    `${agentDisplayName(agent)} now runs in Session ${shortId(sessionId)} ` +
-      `(workspace ${shortId(workspaceId)}); the app's agent registry still lists ` +
-      `${shortId(agent.sessionId)}. Sending to the current Session.\n`,
-  );
+  process.stderr.write(successorNote(agent, lookup.current, "Sending to the current Session."));
   return lookup;
 }
 

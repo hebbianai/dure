@@ -1,23 +1,27 @@
 /**
- * The home screen, checked for what it refuses to say.
+ * Home: the Work list (#3089), checked for what it draws from what the
+ * computers send, and for what it refuses to say.
  *
- * The mockup carries numbers this phone has no source for — a per-row age and
- * a count of approvals waiting. Those absences are the point of most of these
- * tests: a screen that renders a plausible number is claiming to have measured
- * something it never asked about, and somebody decides on it.
+ * Some numbers this phone has no source for — an age a census row never
+ * carried, a count of approvals waiting — would read as measured. Those
+ * absences are the point of several of these tests.
  */
 
-import { DEFAULT_SPACES_VIEW_OPTIONS } from "@/lib/spaces/spacesViewOptions";
+import type { PendingApproval } from "@/lib/agents/approvalRequest";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import type { RecentSource } from "@/lib/team/recentConversations";
+import { recentKey } from "@/lib/team/recentConversations";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CensusRow } from "./census";
 import type { HubLayout, HubProbeSession } from "./ipc";
 import type { RemoteSession } from "./sessions";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "./censusView";
-import { nextHomeRests } from "./homeProjection";
 import { readAppStore } from "./appStore";
 import { t } from "./i18n";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 
 const NOW = 1_700_000_000_000;
+const MINUTE = 60_000;
 
 function remote(sessionId: string, overrides: Partial<RemoteSession> = {}): RemoteSession {
   return {
@@ -51,13 +55,35 @@ function censusRow(
   };
 }
 
-function hubSession(sessionId: string, overrides: Partial<RemoteSession> = {}): HubProbeSession {
+function hubSession(sessionId: string, overrides: Partial<HubProbeSession> = {}): HubProbeSession {
   return {
-    ...remote(sessionId, overrides),
+    ...remote(sessionId),
     launch_program: null,
     box_id: "this-laptop",
     box_label: "맥북",
+    ...overrides,
   };
+}
+
+/** An agent its computer names, in the state it reports, last active
+ * `minutesAgo`. */
+function agent(
+  id: string,
+  displayState: string,
+  minutesAgo?: number,
+  overrides: Partial<HubProbeSession> = {},
+): HubProbeSession {
+  return hubSession(id, {
+    ...overrides,
+    presentation: {
+      agentId: `agent-${id}`,
+      kind: "agent",
+      displayState: displayState as never,
+      projectName: "Dure",
+      ...(minutesAgo === undefined ? {} : { activityAt: NOW - minutesAgo * MINUTE }),
+      ...overrides.presentation,
+    },
+  });
 }
 
 function layout(placements: HubLayout["placements"], order: string[]): HubLayout {
@@ -66,7 +92,6 @@ function layout(placements: HubLayout["placements"], order: string[]): HubLayout
 
 const noActions: CensusActions = {
   open: () => {},
-  selectDesktop: () => {},
   pair: () => {},
   settings: () => {},
   refresh: () => {},
@@ -85,6 +110,33 @@ function model(overrides: Partial<CensusModel> = {}): CensusModel {
   };
 }
 
+/** One computer, "맥북", answering with `sessions`. */
+function onLaptop(sessions: HubProbeSession[], reachable = true): Partial<CensusModel> {
+  return { hubs: [{ hubId: "h1", hubLabel: "맥북", reachable, sessions }] };
+}
+
+/** What an agent said to the person, by its id, as its computer keeps it. */
+function said(
+  id: string,
+  text: string,
+  minutesAgo: number,
+  patch: Partial<TeamRecentConversation> = {},
+): TeamRecentConversation {
+  return {
+    conversation: `cnv-${id}`,
+    kind: "dm",
+    with: [{ principal: `prn-${id}`, kind: "agent", agentId: `agent-${id}`, name: id }],
+    newest: { seq: 4, atMs: NOW - minutesAgo * MINUTE, author: `prn-${id}`, text, files: 0 },
+    unread: 0,
+    lastReadSeq: 4,
+    ...patch,
+  };
+}
+
+function inbox(rows: TeamRecentConversation[]): RecentSource[] {
+  return [{ id: "h1", label: "맥북", reachable: true, readAtMs: NOW, rows }];
+}
+
 const ONE_DESKTOP = {
   census: [censusRow("s-1")],
   layout: layout({ "s-1": { desktop: "Workspace", project: "agent-ide", order: 0 } }, [
@@ -92,30 +144,51 @@ const ONE_DESKTOP = {
   ]),
 };
 
-describe("home header", () => {
-  it.each(["flat", "grouped"])("hides unanswered-server cards in the %s home without removing sessions", (mode) => {
+const opens = (screen: HTMLElement) => [...screen.querySelectorAll<HTMLButtonElement>(".work-row__open")];
+const names = (root: ParentNode) =>
+  [...root.querySelectorAll(".work-row__name")].map((name) => name.textContent);
+const rowOf = (screen: HTMLElement, sessionId: string) =>
+  screen.querySelector(`[data-session-id="${sessionId}"]`)?.closest("li");
+
+beforeEach(() => {
+  vi.spyOn(Date, "now").mockReturnValue(NOW);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+describe("home", () => {
+  it("hides unanswered-server cards without removing sessions", () => {
     const screen = renderHomeScreen(model({
       ...ONE_DESKTOP,
-      ...(mode === "flat" ? { layout: layout({}, []) } : {}),
       failures: [{ serverId: "offline", serverLabel: "Offline server", message: "연결하지 못했습니다", detail: "connection refused" }],
     }), noActions);
     expect(screen.querySelector(".failures")).toBeNull();
     expect(screen.textContent).not.toContain("Offline server");
     expect(screen.textContent).not.toContain("connection refused");
-    expect(screen.querySelectorAll(".list__open")).toHaveLength(1);
+    expect(opens(screen)).toHaveLength(1);
   });
 
   /**
-   * The hub catalog carries no timestamps and no pending approvals. The mockup
-   * shows both; drawing either would be the screen counting something nobody
-   * asked it to count.
+   * A census row carries no time and no pending approvals. Drawing either
+   * would be the screen counting something nobody asked it to count.
    */
   it("prints no age and no pending count it was never given", () => {
-    const text = renderHomeScreen(model(ONE_DESKTOP), noActions).textContent ?? "";
+    const screen = renderHomeScreen(model(ONE_DESKTOP), noActions);
+    const text = screen.textContent ?? "";
 
+    expect(screen.querySelector(".work-row__time")).toBeNull();
     for (const claim of ["대기", "8분", "waiting", "pending"]) {
       expect(text).not.toContain(claim);
     }
+  });
+
+  it("draws no wordmark, Space strip, gear or floating +", () => {
+    const screen = renderHomeScreen(model(ONE_DESKTOP), noActions);
+    for (const gone of [".home__header", ".tabs", ".tab", ".fab", ".home__view-options", ".talks", ".finished", ".needs-you"])
+      expect(screen.querySelector(gone)).toBeNull();
+    expect(screen.textContent).not.toContain("Workspace");
   });
 
   /**
@@ -132,316 +205,149 @@ describe("home header", () => {
     const busy = renderHomeScreen(model({ ...ONE_DESKTOP, busy: true }), noActions);
     expect(busy.querySelector(".home__pull--busy .dure-loader")).not.toBeNull();
   });
-});
 
-describe("desktop tabs", () => {
-  const TWO = {
-    census: [censusRow("s-1"), censusRow("s-2")],
-    layout: layout(
-      {
-        "s-1": { desktop: "Workspace", project: "agent-ide", order: 0 },
-        "s-2": { desktop: "Onchain", project: "Gate1", order: 0 },
-      },
-      ["Workspace", "Onchain"],
-    ),
-    syncedAtMs: NOW,
-  };
+  /**
+   * VoiceOver claims one-finger drags for its own navigation, so a person
+   * using it needs another way to ask again than the pull.
+   */
+  it("asks again without the pull, and not twice at once", () => {
+    const refresh = vi.fn();
+    const screen = renderHomeScreen(model(ONE_DESKTOP), { ...noActions, refresh });
 
-  it("shows one tab per desktop and only the selected one's rows", () => {
-    const screen = renderHomeScreen(model(TWO), noActions);
+    const again = screen.querySelector<HTMLButtonElement>(".home__refresh");
+    expect(again?.textContent).toBe(t("다시 확인"));
+    again?.click();
+    expect(refresh).toHaveBeenCalledOnce();
 
-    expect([...screen.querySelectorAll(".tab")].map((tab) => tab.textContent)).toEqual([
-      "Workspace",
-      "Onchain",
-    ]);
-    expect(screen.textContent).toContain("s-1");
-    expect(screen.textContent).not.toContain("s-2");
+    const busy = renderHomeScreen(model({ ...ONE_DESKTOP, busy: true }), noActions);
+    expect(busy.querySelector<HTMLButtonElement>(".home__refresh")?.disabled).toBe(true);
   });
 
-  const OFFLINE = {
-    hubs: [{ hubId: "h1", hubLabel: "맥북", reachable: false, sessions: [hubSession("s-9")] }],
-    layout: layout({ "s-9": { desktop: "Workspace", project: "agent-ide", order: 0 } }, [
-      "Workspace",
-    ]),
-  };
+  it("puts the server keys that wait on the person above the rows, in their own list", () => {
+    const screen = renderHomeScreen(
+      model({
+        hubs: [{
+          hubId: "h1",
+          hubLabel: "맥북",
+          reachable: true,
+          sessions: [agent("a", "working", 2)],
+          keyAsks: [{
+            host_id: "host-1",
+            host_label: "Build box",
+            name: "db.example",
+            key_type: "ssh-ed25519",
+            fingerprint: "SHA256:key",
+            since: "2026-12-15T03:01:00Z",
+            asked_by: "a",
+            plain: true,
+          }],
+        }],
+      }),
+      noActions,
+    );
+    const lists = [...screen.querySelectorAll<HTMLElement>(".home__body ul.work-rows")];
+    expect(lists.map((list) => list.dataset.list)).toEqual(["keys", "rest"]);
+    expect(lists[0].querySelector(".key-ask")).not.toBeNull();
+  });
+});
 
-  it("keeps an unreachable Hub row disabled without raising an error card", () => {
-    const asked: string[] = [];
-    const screen = renderHomeScreen(model(OFFLINE), {
-      ...noActions,
-      open: (source) => {
-        asked.push(source.kind === "hub" ? source.hubLabel : source.serverLabel);
-      },
-    });
+describe("rows", () => {
+  const OFFLINE = onLaptop([hubSession("s-9")], false);
 
-    // 물러나던 표시가 전부 사라졌다.
-    expect(screen.querySelector(".project--offline")).toBeNull();
-    expect(screen.querySelector(".project__state")).toBeNull();
+  it("keeps an unreachable computer's row listed but shut, without an error card", () => {
+    const open = vi.fn();
+    const screen = renderHomeScreen(model(OFFLINE), { ...noActions, open });
 
-    const row = screen.querySelector<HTMLButtonElement>(".list__open");
+    const row = opens(screen)[0];
     expect(row?.disabled).toBe(true);
-    expect(screen.querySelector(".list__note")).toBeNull();
-
+    expect(screen.querySelector(".failures")).toBeNull();
     row?.click();
-    expect(asked).toEqual([]);
+    expect(open).not.toHaveBeenCalled();
   });
 
   it.each([OFFLINE, { census: [censusRow("s-1", {}, false)] }])(
     "does not open a menu from an unreachable row's long press",
     (offline) => {
       vi.useFakeTimers();
-      try {
-        const hold = vi.fn();
-        const screen = renderHomeScreen(model(offline), { ...noActions, hold });
-        screen.querySelector(".list__open")?.dispatchEvent(new Event("pointerdown"));
-        vi.advanceTimersByTime(600);
-        expect(hold).not.toHaveBeenCalled();
-      } finally {
-        vi.useRealTimers();
-      }
+      const hold = vi.fn();
+      const screen = renderHomeScreen(model(offline), { ...noActions, hold });
+      opens(screen)[0]?.dispatchEvent(new Event("pointerdown"));
+      vi.advanceTimersByTime(600);
+      expect(hold).not.toHaveBeenCalled();
     },
   );
 
-  /**
-   * 세션 자체가 아직 못 붙는 상태는 다른 사실이다. 잠시 뒤 다르게 답할 것이
-   * 없으므로 물어볼 것도 없고, 그 줄은 예전처럼 자기 이유를 직접 말하고 눌리지
-   * 않는다.
-   */
-  it("아직 못 붙는 세션은 예전처럼 자기 이유를 말하고 눌리지 않는다", () => {
-    const own = renderHomeScreen(
-      model({
-        hubs: [
-          {
-            hubId: "h1",
-            hubLabel: "맥북",
-            reachable: true,
-            sessions: [hubSession("s-9", { ready: false, lifecycle: "starting" })],
-          },
-        ],
-        layout: layout({ "s-9": { desktop: "Workspace", project: "agent-ide", order: 0 } }, [
-          "Workspace",
-        ]),
-      }),
-      noActions,
-    );
-    expect(own.querySelector(".session-row--unattachable")?.textContent).toContain("starting");
-    expect(own.querySelector<HTMLButtonElement>(".list__open")?.disabled).toBe(true);
+  it("opens the row's menu from a long press on a row that answers", () => {
+    vi.useFakeTimers();
+    const hold = vi.fn();
+    const screen = renderHomeScreen(model(onLaptop([agent("a", "working", 2)])), { ...noActions, hold });
+    const row = opens(screen)[0]!;
+    // jsdom has no pointer to capture.
+    row.setPointerCapture = () => {};
+    row.dispatchEvent(new Event("pointerdown"));
+    vi.advanceTimersByTime(600);
+    expect(hold).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "a" }), expect.anything());
   });
 
-  it("disables an unreachable row even without a project heading", () => {
-    const asked: string[] = [];
+  it("keeps unreachable SSH rows visible but shut", () => {
     const screen = renderHomeScreen(
-      model({
-        hubs: [
-          { hubId: "h1", hubLabel: "맥북", reachable: false, sessions: [hubSession("s-9")] },
-        ],
-        // 프로젝트 이름이 빈 자리 — 프로젝트 머리글 없이 그려진다.
-        layout: layout({ "s-9": { desktop: "Workspace", project: "", order: 0 } }, ["Workspace"]),
-      }),
-      {
-        ...noActions,
-        open: (source) => {
-          asked.push(source.kind === "hub" ? source.hubLabel : source.serverLabel);
-        },
-      },
-    );
-
-    expect(screen.querySelector(".project__header")).toBeNull();
-    screen.querySelector<HTMLButtonElement>(".list__open")?.click();
-    expect(screen.querySelector<HTMLButtonElement>(".list__open")?.disabled).toBe(true);
-    expect(asked).toEqual([]);
-  });
-
-  /**
-   * 끌기를 쓸 수 없는 사람에게도 다시 물어볼 길이 있어야 한다. VoiceOver 는 한
-   * 손가락 끌기를 자기 탐색에 쓰므로, 제스처만 남기면 그 사람에게는 새로고침이
-   * 아예 없는 것이 된다 — 없어진 동기화 줄은 초점을 받을 수 있었다.
-   */
-  it("끌기를 쓸 수 없어도 다시 확인할 수 있다", () => {
-    let asked = 0;
-    const screen = renderHomeScreen(model(ONE_DESKTOP), {
-      ...noActions,
-      refresh: () => {
-        asked += 1;
-      },
-    });
-
-    const again = screen.querySelector<HTMLButtonElement>(".home__refresh");
-    expect(again?.textContent).toBe(t("다시 확인"));
-    again?.click();
-    expect(asked).toBe(1);
-
-    // 이미 돌고 있으면 두 번째를 시작하지 않는다.
-    const busy = renderHomeScreen(model({ ...ONE_DESKTOP, busy: true }), noActions);
-    expect(busy.querySelector<HTMLButtonElement>(".home__refresh")?.disabled).toBe(true);
-  });
-
-  /** 닿는 기계는 물러나지 않는다 — 흐려진 목록은 그 자체로 주장이다. */
-  /**
-   * The other half of the same fact.
-   *
-   * A project belongs to a machine whether the phone reaches it through a
-   * paired laptop or straight over SSH, so an SSH server that stopped
-   * answering has to dim exactly like a laptop that is off. It used to fall
-   * through instead: its rows were dropped by the census, the group could not
-   * be drawn, and the screen ended on "이 묶음의 세션 N개는 지금 닿을 수
-   * 없습니다 — 그 컴퓨터가 꺼져 있습니다" — a sentence that also blamed the
-   * wrong machine, since the laptop may well have been on.
-   */
-  it("keeps unreachable SSH rows visible but disabled", () => {
-    const screen = renderHomeScreen(
-      model({
-        census: [censusRow("s-1", {}, false), censusRow("s-2", {}, false)],
-        layout: layout(
-          {
-            "s-1": { desktop: "Workspace", project: "agent-ide", order: 0 },
-            "s-2": { desktop: "Workspace", project: "agent-ide", order: 1 },
-          },
-          ["Workspace"],
-        ),
-      }),
+      model({ census: [censusRow("s-1", {}, false), censusRow("s-2", {}, false)] }),
       noActions,
     );
 
     // The rows are on screen — that is the whole point of remembering them.
-    expect(screen.textContent).toContain("s-1");
-    expect(screen.textContent).toContain("s-2");
-    expect(screen.querySelector(".project--offline")).toBeNull();
-    for (const open of screen.querySelectorAll<HTMLButtonElement>(".list__open")) {
-      expect(open.disabled).toBe(true);
-    }
-    // 여전히 묶음 아래 문장도, 세어 놓은 수도 없다.
+    expect(names(screen).sort()).toEqual(["s-1", "s-2"]);
+    for (const open of opens(screen)) expect(open.disabled).toBe(true);
     expect(screen.textContent).not.toContain("닿을 수 없습니다");
-    expect(screen.textContent).not.toContain("표시하지 않습니다");
   });
 
-  it("disables only the unreachable row in a mixed project", () => {
-    const asked: { kind: string; label: string }[] = [];
+  it("shuts only the unreachable row among rows that answer", () => {
+    const open = vi.fn();
     const screen = renderHomeScreen(
-      model({
-        census: [censusRow("s-1"), censusRow("s-2", {}, false)],
-        layout: layout(
-          {
-            "s-1": { desktop: "Workspace", project: "agent-ide", order: 0 },
-            "s-2": { desktop: "Workspace", project: "agent-ide", order: 1 },
-          },
-          ["Workspace"],
-        ),
-      }),
-      {
-        ...noActions,
-        open: (source) => {
-          asked.push(
-            source.kind === "ssh"
-              ? { kind: "ssh", label: source.serverLabel }
-              : { kind: "hub", label: source.hubLabel },
-          );
-        },
-      },
+      model({ census: [censusRow("s-1"), censusRow("s-2", {}, false)] }),
+      { ...noActions, open },
     );
 
-    expect(screen.querySelector(".project--offline")).toBeNull();
-    expect(screen.querySelector<HTMLButtonElement>(".list__open")?.disabled).toBe(false);
-    const dead = [...screen.querySelectorAll<HTMLButtonElement>(".list__open")][1];
+    const live = screen.querySelector<HTMLButtonElement>('[data-session-id="s-1"]');
+    const dead = screen.querySelector<HTMLButtonElement>('[data-session-id="s-2"]');
+    expect(live?.disabled).toBe(false);
     expect(dead?.disabled).toBe(true);
     dead?.click();
-    expect(asked).toEqual([]);
-  });
-
-  it("닿는 기계의 묶음은 그대로 둔다", () => {
-    const screen = renderHomeScreen(model(TWO), noActions);
-    expect(screen.querySelector(".project--offline")).toBeNull();
-    expect(screen.querySelector(".project__state")).toBeNull();
-  });
-
-  it("draws the desktop that was chosen", () => {
-    const screen = renderHomeScreen(model({ ...TWO, desktop: "Onchain" }), noActions);
-
-    expect(screen.textContent).toContain("s-2");
+    expect(open).not.toHaveBeenCalled();
+    live?.click();
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ kind: "ssh", serverLabel: "Gate1" }));
   });
 
   /**
-   * A name that is no longer in the listing — a desktop deleted on the laptop
-   * while the phone held it selected — must not empty the screen. A tab bar
-   * with nothing under it reads as a broken sync.
+   * Greying a row out without a reason reads as a dead session or a stuck
+   * app. A session that is not ready yet keeps its real state on its mark
+   * and its lifecycle word leads its line.
    */
-  it("falls back to the first desktop when the chosen one is gone", () => {
-    const screen = renderHomeScreen(model({ ...TWO, desktop: "Deleted" }), noActions);
-
-    expect(screen.textContent).toContain("s-1");
-    expect(screen.querySelector(".tab--on")?.textContent).toBe("Workspace");
+  it("says why a session that cannot be attached yet is shut, with its real state", () => {
+    const screen = renderHomeScreen(
+      model(onLaptop([hubSession("s-9", { ready: false, lifecycle: "starting" })])),
+      noActions,
+    );
+    const row = rowOf(screen, "s-9");
+    expect(row?.querySelector<HTMLButtonElement>(".work-row__open")?.disabled).toBe(true);
+    expect(row?.querySelector(".work-row__state")?.textContent).toContain("starting");
+    expect(row?.querySelector(".session-row__badge")?.getAttribute("aria-label")).toBe(t("common.connecting"));
   });
 
-  /**
-   * The row stands even with one desktop, and ends with the tab: the "+"
-   * that used to close it paired a computer, which read as "add a tab"
-   * (2026-09-15 승연). Pairing is under 설정 › 컴퓨터.
-   */
-  it("keeps the row for a single desktop, with nothing after the tab", () => {
-    const screen = renderHomeScreen(model(ONE_DESKTOP), noActions);
-
-    expect(screen.querySelectorAll(".tab")).toHaveLength(1);
-    expect(screen.querySelector(".tabs__add")).toBeNull();
-    expect(screen.querySelector(".tabs")?.lastElementChild?.classList.contains("tab")).toBe(true);
-  });
-});
-
-describe("session row", () => {
   /**
    * The row's job is to say which agent is sitting there. Borrowing Claude's
    * mark for a Codex session would make it name the wrong one.
    */
   it("does not lend the Claude mark to another provider", () => {
-    // 표식은 둘째 줄에 산다. 브랜치를 주어 그 줄을 세운다 — 한 기계짜리 묶음은
-    // 이제 짧은 줄로 그려지고, 짧은 줄에는 둘째 줄이 없다.
-    const branched = {
-      ...ONE_DESKTOP,
-      layout: layout(
-        { "s-1": { desktop: "Workspace", project: "agent-ide", order: 0, branch: "main" } },
-        ["Workspace"],
-      ),
-    };
-    const claude = renderHomeScreen(model(branched), noActions);
+    const claude = renderHomeScreen(model(ONE_DESKTOP), noActions);
     const codex = renderHomeScreen(
-      model({
-        ...branched,
-        census: [censusRow("s-1", { provider_id: "codex-cli" })],
-      }),
+      model({ ...ONE_DESKTOP, census: [censusRow("s-1", { provider_id: "codex-cli" })] }),
       noActions,
     );
 
-    expect(claude.querySelector(".session-row__provider")).not.toBeNull();
+    expect(claude.querySelector(".work-row__lead .session-row__provider")).not.toBeNull();
     expect(codex.querySelector(".session-row__provider--claude")).toBeNull();
     expect(codex.querySelector(".session-row__provider--codex")).not.toBeNull();
-  });
-
-  /**
-   * 3096:86209 은 이 자리에 worktree 경로를 그린다. 폰이 가진 그 사실은
-   * 브랜치이고, 노트북이 말해 줬을 때만 있다 — 그래서 알 때는 브랜치가 이기고,
-   * 모를 때는 위 시험이 지키는 머신이 그대로 남는다.
-   */
-  it("브랜치를 알면 그것을 그린다", () => {
-    const screen = renderHomeScreen(
-      model({
-        hubs: [{ hubId: "h1", hubLabel: "맥북", reachable: true, sessions: [hubSession("s-9")] }],
-        layout: layout(
-          {
-            "s-9": {
-              desktop: "Workspace",
-              project: "agent-ide",
-              order: 0,
-              branch: "worktree/card-tokens",
-            },
-          },
-          ["Workspace"],
-        ),
-      }),
-      noActions,
-    );
-
-    expect(screen.querySelector(".session-row__text--mono")?.textContent).toBe(
-      "worktree/card-tokens",
-    );
   });
 
   /**
@@ -451,21 +357,10 @@ describe("session row", () => {
    */
   it("marks an agent its computer says is muted, and no other", () => {
     const home = (presentation: HubProbeSession["presentation"]) =>
-      renderHomeScreen(
-        model({
-          hubs: [{
-            hubId: "h1",
-            hubLabel: "맥북",
-            reachable: true,
-            sessions: [{ ...hubSession("s-9"), presentation }],
-          }],
-          layout: layout({ "s-9": { desktop: "Workspace", project: "agent-ide", order: 0 } }, ["Workspace"]),
-        }),
-        noActions,
-      );
+      renderHomeScreen(model(onLaptop([{ ...hubSession("s-9"), presentation }])), noActions);
 
     const sign = home({ kind: "agent", notificationsMuted: true })
-      .querySelector(".session-row__meta > .session-row__muted:first-child");
+      .querySelector(".work-row__state > .session-row__muted:first-child");
     expect(sign?.getAttribute("role")).toBe("img");
     expect(sign?.getAttribute("aria-label")).toBe(t("agentSetting.notifications.mutedMarker"));
     expect(home({ kind: "agent" }).querySelector(".session-row__muted")).toBeNull();
@@ -480,28 +375,20 @@ describe("session row", () => {
   it("marks a held agent's pin with the lock, and keeps an organization's reason in words", () => {
     const held = (heldReason: string) =>
       renderHomeScreen(
-        model({
-          hubs: [{
-            hubId: "h1",
-            hubLabel: "맥북",
-            reachable: true,
-            sessions: [{
-              ...hubSession("s-9"),
-              presentation: {
-                kind: "agent",
-                displayState: "error",
-                continuesAtMs: Date.now() + 600_000,
-                heldReason,
-                heldAccount: "Work",
-              } as HubProbeSession["presentation"],
-            }],
-          }],
-          layout: layout({ "s-9": { desktop: "Workspace", project: "agent-ide", order: 0 } }, ["Workspace"]),
-        }),
+        model(onLaptop([{
+          ...hubSession("s-9"),
+          presentation: {
+            kind: "agent",
+            displayState: "error",
+            continuesAtMs: NOW + 600_000,
+            heldReason,
+            heldAccount: "Work",
+          } as HubProbeSession["presentation"],
+        }])),
         noActions,
       );
 
-    const pinned = held("pinned").querySelector(".session-row__meta > .session-row__field:first-child");
+    const pinned = held("pinned").querySelector(".work-row__state > .session-row__field:first-child");
     const lock = pinned?.firstElementChild;
     expect(lock?.classList.contains("session-row__pinned")).toBe(true);
     expect(lock?.getAttribute("role")).toBe("img");
@@ -510,276 +397,495 @@ describe("session row", () => {
 
     const organization = held("other_organization");
     expect(organization.querySelector(".session-row__pinned")).toBeNull();
-    expect(organization.querySelector(".session-row__meta > .session-row__field")?.textContent).toMatch(
+    expect(organization.querySelector(".work-row__state > .session-row__field")?.textContent).toMatch(
       /^Waiting until .+ on Work \(no other account in its organization\)$/,
     );
   });
 
-  /**
-   * Greying a row out without a reason reads as a dead session or a stuck app,
-   * and the person keeps pressing it. A session that is not ready yet stays
-   * where it is, with its real state on its mark and its lifecycle word on
-   * its own line (2026-09-15 승연, 안 3) — not a sentence, and no heading
-   * that files it with the ended ones.
-   */
-  it("keeps a session that cannot be attached yet in place, with its real state and why", () => {
-    const open = renderHomeScreen(model(ONE_DESKTOP), noActions);
-    expect(open.querySelector(".list__note")).toBeNull();
-    expect(open.querySelector(".list__heading")).toBeNull();
-
-    const shut = renderHomeScreen(
-      model({
-        ...ONE_DESKTOP,
-        census: [censusRow("s-1", { ready: false, lifecycle: "starting" })],
-      }),
+  it("shows the loader in the mark of the row this phone is opening", () => {
+    const screen = renderHomeScreen(
+      model({ ...onLaptop([agent("a", "working", 2), agent("b", "waiting", 3)]), opening: "a" }),
       noActions,
     );
-    expect(shut.querySelector<HTMLButtonElement>(".list__open")?.disabled).toBe(true);
-    expect(shut.querySelector(".list__note")).toBeNull();
-    expect(shut.querySelector(".list__heading")).toBeNull();
-    expect(shut.querySelector(".session-row--unattachable")?.textContent).toContain("starting");
-    expect(shut.querySelector(".session-row__badge")?.getAttribute("aria-label")).toBe(t("common.connecting"));
+    expect(rowOf(screen, "a")?.querySelector(".work-row__lead .dure-loader")).not.toBeNull();
+    expect(rowOf(screen, "b")?.querySelector(".dure-loader")).toBeNull();
   });
 });
 
-describe("ended fold", () => {
-  const placed = (ids: string[]) =>
-    layout(
-      Object.fromEntries(ids.map((id, order) => [id, { desktop: "Workspace", project: "agent-ide", order }])),
-      ["Workspace"],
+describe("the Work list", () => {
+  it("puts the pins first under their heading, a rule, then the rest", () => {
+    const screen = renderHomeScreen(
+      model(onLaptop([
+        agent("a", "waiting", 5),
+        agent("pin", "working", 30, { presentation: { pinned: true } }),
+        agent("b", "working", 1),
+      ])),
+      noActions,
     );
-  const hub = (sessions: HubProbeSession[]) => [{ hubId: "h1", hubLabel: "맥북", reachable: true, sessions }];
-  /** A live agent, one whose session its computer lists as exited, and one
-   * the desktop reports Exited while its session still stands. */
-  const sessions = () => [
-    hubSession("live"),
-    hubSession("gone", { ready: false, lifecycle: "exited" }),
-    { ...hubSession("quit"), presentation: { displayState: "exited" as const } },
-  ];
-  const titles = (screen: HTMLElement) =>
-    [...screen.querySelectorAll(".session-row__title")].map((title) => title.textContent);
+    const body = screen.querySelector(".home__body")!;
+    const pinned = body.querySelector<HTMLElement>('ul[data-list="pinned"]');
+    const rest = body.querySelector<HTMLElement>('ul[data-list="rest"]');
+    expect(pinned?.previousElementSibling?.textContent).toBe(t("spaces.pane.pinned"));
+    expect(names(pinned!)).toEqual(["pin"]);
+    expect(pinned?.nextElementSibling?.matches("hr.work-divider")).toBe(true);
+    expect(names(rest!)).toEqual(["b", "a"]);
+  });
 
-  /**
-   * The desktop's Work list folds a project's ended trees into a closed
-   * "Ended · N" at its bottom (#819); home does the same per group, from the
-   * same rule, and draws the rows only once the person opens it.
-   */
-  it("folds ended agents into a closed Ended at the bottom of the group", () => {
-    const setFoldOpen = vi.fn();
-    const closed = renderHomeScreen(
-      model({ hubs: hub(sessions()), layout: placed(["live", "gone", "quit"]) }),
-      { ...noActions, setFoldOpen },
-    );
-    expect(titles(closed)).toEqual(["live"]);
-    const toggle = closed.querySelector<HTMLButtonElement>(".home__fold-toggle");
-    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle?.textContent).toBe(`${t("work.list.ended")}2`);
-    expect(closed.querySelector(".list__heading:last-child .home__fold-toggle")).toBe(toggle);
-    toggle?.click();
-    expect(setFoldOpen).toHaveBeenCalledWith("ended:Workspace", true);
+  it("draws no pin heading and no rule while nothing is pinned", () => {
+    const screen = renderHomeScreen(model(onLaptop([agent("a", "working", 1)])), noActions);
+    expect(screen.querySelector(".work-heading")).toBeNull();
+    expect(screen.querySelector(".work-divider")).toBeNull();
+  });
 
-    const open = renderHomeScreen(
-      model({ hubs: hub(sessions()), layout: placed(["live", "gone", "quit"]), foldsOpen: ["ended:Workspace"] }),
-      { ...noActions, setFoldOpen },
+  it("puts what waits for the person first, then the newest words", () => {
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([agent("quiet", "waiting", 1), agent("spoke", "waiting", 50), agent("asks", "input", 90)]),
+        said: inbox([said("spoke", "Done with the tests.", 20)]),
+      }),
+      noActions,
     );
-    expect(titles(open)).toEqual(["live", "gone", "quit"]);
-    expect(open.querySelector(".home__fold-toggle")?.getAttribute("aria-expanded")).toBe("true");
-    // The fold says why they rest; no row repeats it.
-    expect(open.querySelector(".home__body")?.textContent).not.toContain("exited");
-    for (const badge of open.querySelectorAll(".home__fold ~ li .session-row__badge"))
-      expect(badge.getAttribute("aria-label")).toBe(t("common.exited"));
-    open.querySelector<HTMLButtonElement>(".home__fold-toggle")?.click();
-    expect(setFoldOpen).toHaveBeenLastCalledWith("ended:Workspace", false);
+    expect(names(screen)).toEqual(["asks", "spoke", "quiet"]);
+    expect(rowOf(screen, "asks")?.classList.contains("work-row--waits")).toBe(true);
+    expect(rowOf(screen, "spoke")?.classList.contains("work-row--waits")).toBe(false);
+  });
+
+  it("names the row's agent, when its newest words came, and the words on one line", () => {
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([agent("a", "waiting", 90)]),
+        said: inbox([said("a", "Two ways\n  to fix it.", 20)]),
+      }),
+      noActions,
+    );
+    const row = rowOf(screen, "a")!;
+    expect(row.querySelector(".work-row__name")?.textContent).toBe("a");
+    expect(row.querySelector(".work-row__time")?.textContent).toBe(t("work.time.minutes", { n: 20 }));
+    expect(row.querySelector(".work-row__words")?.textContent).toBe("Two ways to fix it.");
+  });
+
+  it("says what a row without words does, or what it waits for, or nothing", () => {
+    const screen = renderHomeScreen(
+      model(onLaptop([
+        agent("busy", "working", 1, { presentation: { detail: "worktree/search-index", detailSource: "location" } }),
+        agent("asks", "input", 2),
+        agent("still", "waiting", 3),
+      ])),
+      noActions,
+    );
+    expect(rowOf(screen, "busy")?.querySelector(".work-row__words")?.textContent).toBe("worktree/search-index");
+    expect(rowOf(screen, "asks")?.querySelector(".work-row__words")?.textContent).toBe(t("home.needsYou.input"));
+    expect(rowOf(screen, "still")?.querySelector(".work-row__words")).toBeNull();
+  });
+
+  it("says how many files the newest words brought when they brought no words", () => {
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([agent("a", "waiting", 9)]),
+        said: inbox([said("a", "", 2, { newest: { seq: 4, atMs: NOW - 2 * MINUTE, author: "prn-a", text: " ", files: 2 } })]),
+      }),
+      noActions,
+    );
+    expect(rowOf(screen, "a")?.querySelector(".work-row__words")?.textContent).toBe(
+      t("home.talks.files.other", { n: 2 }),
+    );
+  });
+
+  it("marks what was not read: a dot for one message, the count past one, and a question", () => {
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([agent("one", "waiting", 9), agent("three", "waiting", 9), agent("asks", "waiting", 9)]),
+        said: inbox([
+          said("one", "Ready.", 3, { unread: 1, lastReadSeq: 3 }),
+          said("three", "Three notes.", 2, { unread: 3, lastReadSeq: 1 }),
+          said("asks", "Which one?", 1, { asking: 1 }),
+        ]),
+      }),
+      noActions,
+    );
+    const mark = (id: string) => rowOf(screen, id)?.querySelector<HTMLElement>(".work-row__unread");
+    expect(mark("one")?.textContent).toBe("");
+    expect(mark("one")?.classList.contains("work-row__unread--count")).toBe(false);
+    expect(mark("one")?.getAttribute("aria-label")).toBe(t("home.talks.unread.one"));
+    expect(mark("three")?.textContent).toBe("3");
+    expect(mark("three")?.classList.contains("work-row__unread--count")).toBe(true);
+    expect(mark("three")?.getAttribute("aria-label")).toBe(t("home.talks.unread.other", { n: 3 }));
+    expect(mark("asks")?.getAttribute("aria-label")).toBe(t("home.talks.asks"));
+  });
+
+  it("puts the conversation the person just started with New first among the rows not pinned", () => {
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([]),
+        said: inbox([said("older", "Started.", 30), said("newer", "Ready.", 2)]),
+        firstTalk: recentKey("h1", "cnv-older"),
+      }),
+      noActions,
+    );
+    const rows = [...screen.querySelectorAll<HTMLElement>('ul[data-list="rest"] .work-row__name')];
+    expect(rows.map((row) => row.textContent)).toEqual(["older", "newer"]);
+  });
+
+  it("opens a row's conversation where it has one, and its agent otherwise", () => {
+    const openTalk = vi.fn();
+    const open = vi.fn();
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([agent("talks", "waiting", 9), agent("quiet", "working", 1)]),
+        said: inbox([said("talks", "Ready.", 3)]),
+      }),
+      { ...noActions, open, openTalk },
+    );
+    rowOf(screen, "talks")?.querySelector<HTMLButtonElement>(".work-row__open")?.click();
+    expect(openTalk).toHaveBeenCalledWith(expect.objectContaining({ key: recentKey("h1", "cnv-talks") }));
+    rowOf(screen, "quiet")?.querySelector<HTMLButtonElement>(".work-row__open")?.click();
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ kind: "hub", hubId: "h1" }));
+    expect(open.mock.calls[0][0].session.session_id).toBe("quiet");
+  });
+
+  it("keeps a row for a conversation whose agent no computer lists", () => {
+    const screen = renderHomeScreen(
+      model({ ...onLaptop([]), said: inbox([said("gone", "I was removed.", 4)]) }),
+      noActions,
+    );
+    expect(names(screen)).toEqual(["gone"]);
+    expect(screen.querySelector(".work-row__lead .session-row__provider")).toBeNull();
+  });
+
+  it("shows open the conversation the list stands over", () => {
+    const sessions = [agent("a", "working", 1), agent("b", "waiting", 3)];
+    const bySession = renderHomeScreen(
+      model({ ...onLaptop(sessions), current: { hubId: "h1", sessionId: "a" } }),
+      noActions,
+    );
+    expect(rowOf(bySession, "a")?.classList.contains("work-row--current")).toBe(true);
+    expect(rowOf(bySession, "a")?.querySelector(".work-row__open")?.getAttribute("aria-current")).toBe("true");
+    expect(rowOf(bySession, "b")?.classList.contains("work-row--current")).toBe(false);
+    expect(bySession.querySelectorAll("[aria-current]")).toHaveLength(1);
+
+    const byTalk = renderHomeScreen(
+      model({
+        ...onLaptop(sessions),
+        said: inbox([said("b", "Ready.", 2)]),
+        current: { talk: recentKey("h1", "cnv-b") },
+      }),
+      noActions,
+    );
+    expect(rowOf(byTalk, "b")?.classList.contains("work-row--current")).toBe(true);
+    expect(rowOf(byTalk, "a")?.classList.contains("work-row--current")).toBe(false);
   });
 
   /**
-   * An ended agent's row opens its last conversation where its computer reads
-   * it (#844); on a computer that predates that, it stays shut as before. It
-   * keeps the look of a row whose terminal cannot be attached.
+   * Ended agents, and the workers a lead manages, are no rows of the
+   * desktop's Work list; Search still finds them.
+   */
+  it("leaves ended agents to Search", () => {
+    const sessions = [
+      agent("live", "working", 1),
+      agent("gone", "exited", 5, { ready: false, lifecycle: "exited" }),
+      agent("quit", "exited", 9),
+    ];
+    const list = renderHomeScreen(model(onLaptop(sessions)), noActions);
+    expect(names(list)).toEqual(["live"]);
+    const search = renderHomeScreen(model({ ...onLaptop(sessions), search: { query: "" } }), noActions);
+    expect(names(search)).toEqual(["live", "gone", "quit"]);
+  });
+
+  /**
+   * An ended agent's row opens its last conversation where its computer
+   * reads it (#844); on a computer that predates that, it stays shut.
    */
   it("opens an ended agent on its last conversation where its computer reads it", () => {
     const open = vi.fn();
     const ended = (offers: boolean) =>
       renderHomeScreen(
         model({
-          hubs: hub([{ ...hubSession("gone", { ready: false, lifecycle: "exited" }), last_conversation: offers }]),
-          layout: placed(["gone"]),
-          foldsOpen: ["ended:Workspace"],
+          ...onLaptop([agent("gone", "exited", 5, { ready: false, lifecycle: "exited", last_conversation: offers })]),
+          search: { query: "" },
         }),
         { ...noActions, open },
-      ).querySelector<HTMLButtonElement>(".list__open");
+      ).querySelector<HTMLButtonElement>('[data-session-id="gone"]');
 
     const offered = ended(true);
     expect(offered?.disabled).toBe(false);
-    expect(offered?.closest(".session-row--unattachable")).not.toBeNull();
     offered?.click();
     expect(open).toHaveBeenCalledWith(expect.objectContaining({ session: expect.objectContaining({ session_id: "gone" }) }));
-
     expect(ended(false)?.disabled).toBe(true);
   });
 
-  it("draws no fold while nothing ended, and no empty screen when everything did", () => {
-    const live = renderHomeScreen(model({ hubs: hub([hubSession("live")]), layout: placed(["live"]) }), noActions);
-    expect(live.querySelector(".home__fold")).toBeNull();
-
-    const ended = renderHomeScreen(
-      model({ hubs: hub(sessions().slice(1)), layout: placed(["gone", "quit"]) }),
-      noActions,
-    );
-    expect(ended.querySelector(".home__fold-toggle")?.textContent).toBe(`${t("work.list.ended")}2`);
-    expect(ended.querySelector(".home__empty")).toBeNull();
-  });
-
-  it("leaves a pinned ended agent with the pins", () => {
-    const [live, gone, quit] = sessions();
+  /** Spaces are gone from the phone: a computer's sidebar decides no row. */
+  it("lists a row its computer seats in no Space", () => {
     const screen = renderHomeScreen(
-      model({
-        hubs: hub([live, { ...gone, presentation: { pinned: true } }, quit]),
-        layout: placed(["live", "gone", "quit"]),
-      }),
+      model({ ...onLaptop([hubSession("s-9")]), layout: layout({}, ["Workspace"]) }),
       noActions,
     );
-    expect(titles(screen)).toEqual(["gone", "live"]);
-    expect(screen.querySelector(".home__fold-toggle")?.textContent).toBe(`${t("work.list.ended")}1`);
-  });
-
-  /** A computer that does not answer cannot say anything ended now. */
-  it("never folds a row from a computer that does not answer", () => {
-    const screen = renderHomeScreen(
-      model({
-        census: [censusRow("gone", { ready: false, lifecycle: "exited" }, false)],
-        layout: placed(["gone"]),
-      }),
-      noActions,
-    );
-    expect(screen.querySelector(".home__fold")).toBeNull();
-    expect(titles(screen)).toEqual(["gone"]);
+    expect(screen.querySelector(".home__empty")).toBeNull();
+    expect(names(screen)).toEqual(["s-9"]);
   });
 });
 
-describe("idle fold", () => {
-  const HOUR = 60 * 60 * 1000;
-  // Local noon, so "today" and "yesterday" don't depend on when this runs.
-  beforeEach(() => {
-    vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 10, 30, 12).getTime());
-  });
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-  const placed = (ids: string[]) =>
-    layout(
-      Object.fromEntries(ids.map((id, order) => [id, { desktop: "Workspace", project: "agent-ide", order }])),
-      ["Workspace"],
-    );
-  /** An agent in the state the desktop reports, last active `hoursAgo`. */
-  const agent = (id: string, displayState: string, hoursAgo?: number, patch: Partial<HubProbeSession> = {}) => ({
-    ...hubSession(id),
-    ...patch,
-    presentation: {
-      displayState: displayState as never,
-      agentId: `agent-${id}`,
-      ...(hoursAgo === undefined ? {} : { activityAt: Date.now() - hoursAgo * HOUR }),
-      ...patch.presentation,
+describe("an approval in its row", () => {
+  const approval: PendingApproval = {
+    attentionId: "attention-7",
+    request: {
+      toolName: "Bash",
+      summary: "cargo test -p dure",
+      choices: ["approve", "approve_always", "deny"],
+      dialogName: "approve Bash: cargo test -p dure",
+      whole: true,
     },
-  });
-  /** Home as this phone draws it after reading these rows now, over what
-   * it saw before (`patch.rests`). */
-  const homeOf = (sessions: HubProbeSession[], patch: Partial<CensusModel> = {}, actions = noActions) => {
-    const listing = model({
-      hubs: [{ hubId: "h1", hubLabel: "맥북", reachable: true, sessions }],
-      layout: placed(sessions.map((row) => row.session_id)),
-      ...patch,
-    });
-    return renderHomeScreen(
-      { ...listing, rests: nextHomeRests(patch.rests ?? new Map(), listing, Date.now()) },
-      actions,
-    );
   };
-  const titles = (screen: HTMLElement) =>
-    [...screen.querySelectorAll(".session-row__title")].map((title) => title.textContent);
-  const folds = (screen: HTMLElement) =>
-    [...screen.querySelectorAll(".home__fold-toggle")].map((toggle) => toggle.textContent);
+  const asks = (overrides: Partial<HubProbeSession> = {}) =>
+    agent("asks", "blocked", 4, { ...overrides, presentation: { approval, ...overrides.presentation } });
+  const draw = (session: HubProbeSession) => {
+    const actions = {
+      ...noActions,
+      open: vi.fn(),
+      openTerminal: vi.fn(),
+      answerApproval: vi.fn(),
+    };
+    const screen = renderHomeScreen(model(onLaptop([session, agent("busy", "working", 1)])), actions);
+    const row = screen.querySelector<HTMLElement>('[data-needs-you="asks"]')!;
+    const button = (label: string) =>
+      [...row.querySelectorAll<HTMLButtonElement>("button")].find((each) => each.textContent === label)!;
+    const labels = () => [...row.querySelectorAll("button")].map((each) => each.textContent);
+    return { screen, row, button, labels, ...actions };
+  };
 
-  /** The founder's case (#924): one agent working beside imports that read
-   * Status unavailable, dated by their old transcripts, and one that ended. */
-  const catchtype = () => [
-    agent("lead", "working", 0),
-    agent("brief", "unknown", 16),
-    agent("video", "unknown", 40 * 24),
-    agent("corpus", "unknown", 3),
-    agent("done", "exited", 2, { ready: false, lifecycle: "exited" }),
-  ];
-
-  it("folds the trees resting for over an hour into a closed Idle above Ended", () => {
-    const setFoldOpen = vi.fn();
-    const closed = homeOf(catchtype(), {}, { ...noActions, setFoldOpen });
-    expect(titles(closed)).toEqual(["lead"]);
-    expect(folds(closed)).toEqual([`${t("work.list.idle")}3`, `${t("work.list.ended")}1`]);
-    const idle = closed.querySelector<HTMLButtonElement>(".home__fold-toggle");
-    expect(idle?.getAttribute("aria-expanded")).toBe("false");
-    idle?.click();
-    expect(setFoldOpen).toHaveBeenCalledWith("idle:Workspace", true);
-
-    // Opened, the most recently rested comes first; Ended stays closed.
-    const open = homeOf(catchtype(), { foldsOpen: ["idle:Workspace"] });
-    expect(titles(open)).toEqual(["lead", "corpus", "brief", "video"]);
-    // Each row keeps its own mark: a fold never says an agent ended.
-    for (const id of ["corpus", "brief", "video"])
-      expect(open.querySelector(`[data-session-id="${id}"] .session-row__badge`)?.getAttribute("aria-label"))
-        .not.toBe(t("common.exited"));
-  });
-
-  it("keeps in view what rested under an hour, what has a result today and what needs a person", () => {
-    const screen = homeOf([
-      agent("fresh", "unknown", 0.5),
-      agent("answered", "waiting", 5),
-      agent("asking", "input", 30),
-      agent("yesterday", "waiting", 16),
-      agent("unseen", "waiting"),
+  it("answers in place, Deny and Allow once, where the computer takes the answer from the phone", () => {
+    vi.useFakeTimers();
+    const { screen, row, button, labels, answerApproval, open } = draw(asks({ approval_answer: true }));
+    // First in the list, as what waits for the person.
+    expect(screen.querySelector(".home__body li")).toBe(row);
+    expect(row.querySelector(".work-approval__agent")?.textContent).toBe("asks");
+    expect(row.querySelector(".work-approval__tag")?.textContent).toBe(t("agents.status.approvalRequired"));
+    expect(row.querySelector(".work-row__time")?.textContent).toBe(t("work.time.minutes", { n: 4 }));
+    expect(row.querySelector(".needs-you__ask")?.textContent).toBe(t("chat.approval.title", { tool: "Bash" }));
+    expect(row.querySelector(".needs-you__summary")?.textContent).toBe("cargo test -p dure");
+    expect(row.querySelector(".needs-you__elsewhere")).toBeNull();
+    expect(labels()).toEqual([t("home.needsYou.open"), t("home.needsYou.deny"), t("home.needsYou.approve")]);
+    vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+    button(t("home.needsYou.approve")).click();
+    button(t("home.needsYou.deny")).click();
+    expect(answerApproval.mock.calls.map(([card, choice]) => [card.view.row.sessionId, choice])).toEqual([
+      ["asks", "approve"],
+      ["asks", "deny"],
     ]);
-    // A result from before today folds, as on the desktop's Work list; a
-    // wait first seen now, with no time known, stays in view for its first
-    // hour.
-    expect(titles(screen)).toEqual(["fresh", "answered", "asking", "unseen"]);
-    expect(folds(screen)).toEqual([`${t("work.list.idle")}1`]);
+    button(t("home.needsYou.open")).click();
+    expect(open.mock.calls[0][0].session.session_id).toBe("asks");
   });
 
-  /**
-   * A row its computer reports no state for — a plain shell with no provider
-   * in it, a session only an SSH census lists — reads its lifecycle alone,
-   * and a running session's quiet mark is no rest: the person may be typing
-   * into that shell. It never folds on its own.
-   */
-  it("keeps a row with no reported state in view long after it was first read", () => {
-    const shell = { ...hubSession("zsh", { provider_id: "local-shell" }), presentation: { kind: "term" as const } };
-    const listing = model({
-      census: [censusRow("server-tmux")],
-      hubs: [{ hubId: "h1", hubLabel: "맥북", reachable: true, sessions: [shell] }],
-      layout: placed(["server-tmux", "zsh"]),
-    });
-    const firstRead = nextHomeRests(new Map(), listing, Date.now() - 2 * HOUR);
-    const screen = homeOf([shell], { census: listing.census, layout: listing.layout, rests: firstRead });
-    expect(screen.querySelector(".home__fold")).toBeNull();
-    expect(titles(screen)).toEqual(["server-tmux", "zsh"]);
+  /** #3078: without `approval_answer` the phone answers nothing, and says why. */
+  it("opens the terminal with the reason where the computer takes no answer from the phone", () => {
+    const { row, button, labels, openTerminal, open, answerApproval } = draw(asks());
+    expect(row.querySelector(".needs-you__elsewhere")?.textContent).toBe(t("chat.approval.inTerminal"));
+    expect(labels()).toEqual([t("chat.openTerminal")]);
+    button(t("chat.openTerminal")).click();
+    expect(openTerminal.mock.calls.map(([source]) => source.session.session_id)).toEqual(["asks"]);
+    expect(open).not.toHaveBeenCalled();
+    expect(answerApproval).not.toHaveBeenCalled();
   });
 
-  it("draws no Idle fold before this phone has seen anything rest", () => {
-    const listing = model({
-      hubs: [{ hubId: "h1", hubLabel: "맥북", reachable: true, sessions: catchtype() }],
-      layout: placed(catchtype().map((row) => row.session_id)),
-    });
-    expect(folds(renderHomeScreen(listing, noActions))).toEqual([`${t("work.list.ended")}1`]);
+  it("opens a chat-owned agent's chat, with no terminal to send the person to", () => {
+    const { row, labels } = draw(asks({ agent_chat: true, session_class: "chat_owned" }));
+    expect(row.querySelector(".needs-you__elsewhere")).toBeNull();
+    expect(labels()).toEqual([t("home.needsYou.open")]);
   });
 
-  /** A computer that does not answer cannot say anything rests now. */
-  it("never folds a row from a computer that does not answer", () => {
-    const screen = homeOf([], {
-      census: [censusRow("quiet", {}, false)],
-      layout: placed(["quiet"]),
-      rests: new Map([["row:quiet", { kind: "found", at: Date.now() - 3 * HOUR }]]),
+  it("leaves once its answer reached the computer", () => {
+    const session = asks({ approval_answer: true });
+    const screen = renderHomeScreen(model(onLaptop([session])), noActions);
+    const key = screen.querySelector<HTMLElement>("[data-request]")?.dataset.request;
+    const answered = renderHomeScreen(
+      model({ ...onLaptop([session]), approvalAnswers: { [key!]: { attentionId: "attention-7", state: "sent" } } }),
+      noActions,
+    );
+    expect(answered.querySelector(".work-approval")).toBeNull();
+    expect(names(answered)).toEqual(["asks"]);
+  });
+});
+
+describe("an agent that exited unexpectedly", () => {
+  it("leads to its session's details instead of attaching", () => {
+    const info = vi.fn();
+    const open = vi.fn();
+    const screen = renderHomeScreen(
+      model(onLaptop([
+        agent("gone", "exited", 3, {
+          ready: false,
+          terminal_epoch: "epoch-gone",
+          failure: { code: "provider_exited", terminal_epoch: "epoch-gone", occurred_unix_ms: String(NOW) },
+        }),
+      ])),
+      { ...noActions, info, open },
+    );
+    const row = rowOf(screen, "gone")!;
+    expect(row.classList.contains("work-row--waits")).toBe(true);
+    expect(row.querySelector(".work-row__words")?.textContent).toBe(t("home.needsYou.unexpectedExit"));
+    row.querySelector<HTMLButtonElement>(".work-row__open")?.click();
+    expect(info).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "gone" }));
+    expect(open).not.toHaveBeenCalled();
+  });
+});
+
+describe("Search", () => {
+  const MAC = [
+    agent("billing", "working", 1, { presentation: { projectName: "payments", pinned: true } }),
+    agent("docs", "input", 3),
+    agent("index", "waiting", 8),
+  ];
+  const STUDIO = [agent("migrate", "working", 2, { box_label: "Studio" })];
+  const both = (search?: CensusModel["search"]) =>
+    model({
+      hubs: [
+        { hubId: "h1", hubLabel: "맥북", reachable: true, sessions: MAC },
+        { hubId: "h2", hubLabel: "Studio", reachable: true, sessions: STUDIO },
+      ],
+      said: inbox([said("index", "The search index is rebuilt.", 5)]),
+      ...(search ? { search } : {}),
     });
-    expect(screen.querySelector(".home__fold")).toBeNull();
-    expect(titles(screen)).toEqual(["quiet"]);
+  const chips = (screen: HTMLElement) =>
+    [...screen.querySelectorAll<HTMLButtonElement>(".work-scope")].map((chip) => [
+      chip.textContent,
+      chip.getAttribute("aria-pressed"),
+    ]);
+
+  it("stands as one pill at the top, which opens it", () => {
+    const search = vi.fn();
+    const screen = renderHomeScreen(both(), { ...noActions, search });
+    const pill = screen.querySelector<HTMLButtonElement>(".work-bar > button.work-search");
+    expect(pill?.textContent).toBe(t("work.search"));
+    expect(screen.querySelector(".work-scopes")).toBeNull();
+    pill?.click();
+    expect(search).toHaveBeenCalledWith({ query: "" });
+  });
+
+  it("offers All, Waiting, Working, Pinned and each computer, with the one taken pressed", () => {
+    const search = vi.fn();
+    const open = renderHomeScreen(both({ query: "" }), { ...noActions, search });
+    expect(open.querySelector(".work-scopes")?.getAttribute("aria-label")).toBe(t("work.search.scopes"));
+    expect(chips(open)).toEqual([
+      [t("work.scope.all"), "true"],
+      [t("work.scope.waiting", { n: 1 }), "false"],
+      [t("work.scope.working", { n: 2 }), "false"],
+      [t("spaces.pane.pinned"), "false"],
+      ["맥북", "false"],
+      ["Studio", "false"],
+    ]);
+    open.querySelectorAll<HTMLButtonElement>(".work-scope")[1].click();
+    expect(search).toHaveBeenLastCalledWith({ query: "", scope: { kind: "waiting" } });
+
+    const waiting = renderHomeScreen(both({ query: "", scope: { kind: "waiting" } }), noActions);
+    expect(chips(waiting).map(([, pressed]) => pressed)).toEqual(["false", "true", "false", "false", "false", "false"]);
+    expect(names(waiting)).toEqual(["docs"]);
+    const studio = renderHomeScreen(both({ query: "", scope: { kind: "computer", label: "Studio" } }), noActions);
+    expect(names(studio)).toEqual(["migrate"]);
+    const pinned = renderHomeScreen(both({ query: "", scope: { kind: "pinned" } }), noActions);
+    expect(names(pinned)).toEqual(["billing"]);
+  });
+
+  it("lists every row under a count until words are typed", () => {
+    const screen = renderHomeScreen(both({ query: "" }), noActions);
+    const heading = screen.querySelector(".work-results .group-heading");
+    expect(heading?.firstElementChild?.textContent).toBe(t("work.search.rows"));
+    expect(heading?.querySelector(".group-heading__count")?.textContent).toBe("4");
+    expect(names(screen)).toHaveLength(4);
+  });
+
+  it("finds rows by name, words or project as they are typed, without drawing home anew", () => {
+    const search = vi.fn();
+    const typed = vi.fn();
+    const screen = renderHomeScreen(both({ query: "" }), { ...noActions, search, typed });
+    const input = screen.querySelector<HTMLInputElement>(".work-search__input")!;
+    const type = (words: string) => {
+      input.value = words;
+      input.dispatchEvent(new Event("input"));
+    };
+    const heading = () => screen.querySelector(".work-results .group-heading")?.textContent;
+
+    type("payments");
+    expect(typed).toHaveBeenLastCalledWith({ query: "payments" });
+    expect(names(screen)).toEqual(["billing"]);
+    expect(heading()).toBe(t("work.search.matches.one"));
+    type("REBUILT index");
+    expect(names(screen)).toEqual(["index"]);
+    type("i");
+    expect(heading()).toBe(t("work.search.matches.other", { n: 3 }));
+    type("nothing like it");
+    expect(names(screen)).toEqual([]);
+    expect(screen.querySelector(".work-search__none")?.textContent).toBe(t("work.search.none"));
+    expect(search).not.toHaveBeenCalled();
+    // The field is the same one: the keyboard stays up.
+    expect(screen.querySelector(".work-search__input")).toBe(input);
+  });
+
+  it("clears its words with the clear button, and closes with Cancel", () => {
+    const search = vi.fn();
+    const typed = vi.fn();
+    const screen = renderHomeScreen(both({ query: "docs" }), { ...noActions, search, typed });
+    const clear = screen.querySelector<HTMLButtonElement>(".work-search__clear")!;
+    expect(screen.querySelector<HTMLInputElement>(".work-search__input")?.value).toBe("docs");
+    expect(clear.hidden).toBe(false);
+    clear.click();
+    expect(typed).toHaveBeenLastCalledWith({ query: "" });
+    expect(clear.hidden).toBe(true);
+    expect(names(screen)).toHaveLength(4);
+    screen.querySelector<HTMLButtonElement>(".work-search__cancel")?.click();
+    expect(search).toHaveBeenCalledWith(undefined);
+  });
+
+  it("takes the foot away while it is open", () => {
+    expect(renderHomeScreen(both(), noActions).querySelector(".work-foot")).not.toBeNull();
+    expect(renderHomeScreen(both({ query: "" }), noActions).querySelector(".work-foot")).toBeNull();
+  });
+});
+
+describe("the foot", () => {
+  const foot = (overrides: Partial<CensusModel>) => {
+    const screen = renderHomeScreen(model(overrides), noActions);
+    return {
+      words: screen.querySelector(".work-foot__computers")?.textContent,
+      on: screen.querySelector(".work-foot__dot")?.classList.contains("work-foot__dot--on"),
+    };
+  };
+
+  it("says how many of the paired computers are connected", () => {
+    expect(foot({})).toEqual({ words: t("work.foot.noComputer"), on: false });
+    expect(foot({ computers: { paired: 2, connected: 0 } })).toEqual({ words: t("work.foot.noComputer"), on: false });
+    expect(foot({ computers: { paired: 2, connected: 1 } })).toEqual({
+      words: t("work.foot.someComputers", { n: 1, of: 2 }),
+      on: false,
+    });
+    expect(foot({ computers: { paired: 1, connected: 1 } })).toEqual({ words: t("work.foot.computers.one"), on: true });
+    expect(foot({ computers: { paired: 3, connected: 3 } })).toEqual({
+      words: t("work.foot.computers.other", { n: 3 }),
+      on: true,
+    });
+  });
+
+  it("counts the computers that listed their sessions when it is told none", () => {
+    expect(
+      foot({
+        hubs: [
+          { hubId: "h1", hubLabel: "맥북", reachable: true, sessions: [] },
+          { hubId: "h2", hubLabel: "Studio", reachable: false, sessions: [] },
+        ],
+      }).words,
+    ).toBe(t("work.foot.someComputers", { n: 1, of: 2 }));
+  });
+
+  it("opens Settings, and the add sheet from +", () => {
+    const settings = vi.fn();
+    const add = vi.fn();
+    const screen = renderHomeScreen(model(ONE_DESKTOP), { ...noActions, settings, add });
+    const settingsButton = screen.querySelector<HTMLButtonElement>(".work-foot__settings");
+    expect(settingsButton?.querySelector(".work-foot__label")?.textContent).toBe(t("설정"));
+    settingsButton?.click();
+    expect(settings).toHaveBeenCalledOnce();
+    const plus = screen.querySelector<HTMLButtonElement>(".work-foot__add");
+    expect(plus?.getAttribute("aria-label")).toBe(t("새로 만들기"));
+    plus?.click();
+    expect(add).toHaveBeenCalledOnce();
   });
 });
 
@@ -787,9 +893,9 @@ describe("idle fold", () => {
  * Nothing to list — Figma 3096:86335.
  *
  * The mockup draws one sentence, "mac-studio.local에 연결됨.", and that sentence
- * asserts a computer answered and had nothing. This screen reaches five
- * different empty states and only one of them is that, so these tests pin which
- * one gets the mockup's sentence and which ones keep their own.
+ * asserts a computer answered and had nothing. This screen reaches several
+ * empty states and only one of them is that, so these tests pin which one
+ * gets the mockup's sentence and which ones keep their own.
  */
 describe("empty home", () => {
   const CONNECTED = {
@@ -806,18 +912,9 @@ describe("empty home", () => {
     // The mark, not the six-dot loader: this screen has finished asking.
     expect(screen.querySelector(".home__empty-mark")).not.toBeNull();
     expect(screen.querySelector(".home__empty .dure-loader")).toBeNull();
-  });
-
-  /** A saved filter hides nothing where nothing is listed. */
-  it("doesn't blame a filter for a computer that has no sessions", () => {
-    const viewOptions = {
-      ...DEFAULT_SPACES_VIEW_OPTIONS,
-      filters: { ...DEFAULT_SPACES_VIEW_OPTIONS.filters, status: ["working" as const] },
-    };
-    const empty = renderHomeScreen(model({ ...CONNECTED, viewOptions }), noActions).querySelector(".home__empty");
-    expect(empty?.textContent).toContain(t("{hub}에 연결됨.", { hub: "mac-studio.local" }));
-    expect(empty?.textContent).toContain(t("+를 눌러 에이전트를 시작하세요."));
-    expect(empty?.querySelector("button")).toBeNull();
+    expect(screen.querySelector(".home__empty button")).toBeNull();
+    // The + it points at stands in the foot.
+    expect(screen.querySelector(".work-foot__add")).not.toBeNull();
   });
 
   /**
@@ -844,26 +941,10 @@ describe("empty home", () => {
     );
   });
 
-  /** A saved filter survives a launch, and at launch it has nothing to hide. */
-  it("blames a filter only for sessions it has read", () => {
-    const viewOptions = {
-      ...DEFAULT_SPACES_VIEW_OPTIONS,
-      filters: { ...DEFAULT_SPACES_VIEW_OPTIONS.filters, status: ["working" as const] },
-    };
-    const text = (overrides: Partial<CensusModel>) =>
-      renderHomeScreen(model({ viewOptions, unread: { awaiting: ["studio"], outdated: [] }, ...overrides }), noActions)
-        .querySelector(".home__empty")?.textContent;
-
-    expect(text({})).toContain(t("home.awaiting.one", { computer: "studio" }));
-    expect(text(ONE_DESKTOP)).toContain(t("home.filtered"));
-  });
-
-  /** A remembered desktop stays selectable without exposing stale row counts. */
-  it("빈 채로 선 데스크탑은 답하지 않은 세션 수를 노출하지 않는다", () => {
+  /** A remembered layout lists no session that nothing answered for. */
+  it("lists nothing a remembered layout seats while nobody answers", () => {
     const screen = renderHomeScreen(
       model({
-        census: [],
-        hubs: [],
         layout: layout(
           {
             "s-1": { desktop: "Workspace", project: "agent-ide", order: 0 },
@@ -875,28 +956,9 @@ describe("empty home", () => {
       noActions,
     );
 
-    expect([...screen.querySelectorAll(".tab")].map((tab) => tab.textContent)).toEqual([
-      "Workspace",
-    ]);
-    expect(screen.querySelector(".home__empty")).not.toBeNull();
+    expect(screen.querySelector(".work-row")).toBeNull();
     expect(screen.querySelector(".home__empty-title")?.textContent).toBe(t("세션 없음"));
-    expect(screen.querySelector(".home__empty-body")?.textContent).toContain(
-      t("실행 중인 세션이 없습니다"),
-    );
-  });
-
-  /**
-   * With no tab the strip does not stand — it was a lone "+" under the
-   * wordmark (2026-09-15). Home is never reached with nothing paired, and
-   * pairing another computer keeps its door under 설정 › 컴퓨터; the strip and
-   * the strip comes back with the first tab.
-   */
-  it("hides the strip when there is no tab, and shows it for one desktop", () => {
-    const empty = renderHomeScreen(model(CONNECTED), noActions);
-    expect(empty.querySelectorAll(".tab")).toHaveLength(0);
-    expect(empty.querySelector(".tabs")).toBeNull();
-    const one = renderHomeScreen(model(ONE_DESKTOP), noActions);
-    expect(one.querySelector(".tabs")).not.toBeNull();
+    expect(screen.querySelector(".home__empty-body")?.textContent).toContain(t("실행 중인 세션이 없습니다"));
   });
 
   /**
@@ -937,37 +999,19 @@ describe("empty home", () => {
     expect(screen.querySelector(".home__empty")?.textContent).not.toContain("mac-studio.local");
   });
 
-  /**
-   * The sessions are alive and merely unplaced. "세션 없음" over that reads as
-   * every agent having died.
-   */
-  it("does not say there are no sessions when there are", () => {
-    const screen = renderHomeScreen(
-      model({
-        hubs: [{ hubId: "h1", hubLabel: "맥북", reachable: true, sessions: [hubSession("s-9")] }],
-        layout: layout({}, ["Workspace"]),
-      }),
-      noActions,
-    );
-
-    expect(screen.querySelector(".home__empty-title")?.textContent).toBe(t("표시할 세션 없음"));
-    expect(screen.querySelector(".home__empty")?.textContent).toContain("1");
+  it("is not drawn over Search, which says itself that nothing matches", () => {
+    const screen = renderHomeScreen(model({ ...CONNECTED, search: { query: "x" } }), noActions);
+    expect(screen.querySelector(".home__empty")).toBeNull();
+    expect(screen.querySelector(".work-search__none")?.textContent).toBe(t("work.search.none"));
   });
 });
 
 describe("phone update line", () => {
-  const TWO_TABS = {
+  const TWO = {
     hubs: [
       { hubId: "h1", hubLabel: "Studio", reachable: true, sessions: [hubSession("s-1")], newerPhoneFeature: 2 },
       { hubId: "h2", hubLabel: "Laptop", reachable: true, sessions: [hubSession("s-2")] },
     ],
-    layout: layout(
-      {
-        "s-1": { desktop: "Workspace", project: "agent-ide", order: 0 },
-        "s-2": { desktop: "Onchain", project: "Gate1", order: 0 },
-      },
-      ["Workspace", "Onchain"],
-    ),
   };
 
   /** The store lists `version`, as the phone last read it. */
@@ -980,39 +1024,38 @@ describe("phone update line", () => {
   });
   afterEach(() => localStorage.clear());
 
+  const words = (screen: HTMLElement) =>
+    [...screen.querySelectorAll(".phone-update")].map((line) => line.querySelector(".phone-update__words")?.textContent);
+
   it("holds the line until the store lists a newer phone than this one", async () => {
     localStorage.clear();
-    expect(renderHomeScreen(model(TWO_TABS), noActions).querySelector(".phone-update")).toBeNull();
+    expect(renderHomeScreen(model(TWO), noActions).querySelector(".phone-update")).toBeNull();
     await storeLists("0.0.1");
-    expect(renderHomeScreen(model(TWO_TABS), noActions).querySelector(".phone-update")).toBeNull();
+    expect(renderHomeScreen(model(TWO), noActions).querySelector(".phone-update")).toBeNull();
   });
 
-  it("names the computer that has features this version can't show, on every tab", () => {
-    for (const desktop of ["Workspace", "Onchain"]) {
-      const lines = renderHomeScreen(model({ ...TWO_TABS, desktop }), noActions).querySelectorAll(".phone-update");
-      expect([...lines].map((line) => line.querySelector(".phone-update__words")?.textContent)).toEqual([
-        t("home.phoneUpdate.one", { computer: "Studio" }),
-      ]);
-    }
+  it("names the computer that has features this version can't show, above the rows", () => {
+    const screen = renderHomeScreen(model(TWO), noActions);
+    expect(words(screen)).toEqual([t("home.phoneUpdate.one", { computer: "Studio" })]);
+    const line = screen.querySelector(".phone-update")!;
+    expect(line.compareDocumentPosition(screen.querySelector(".work-rows")!) & Node.DOCUMENT_POSITION_FOLLOWING)
+      .toBeTruthy();
   });
 
   it("says it once for every computer ahead, naming them", () => {
     const ahead = (count: number) => [
-      ...TWO_TABS.hubs.map((hub) => ({ ...hub, newerPhoneFeature: 2 })),
+      ...TWO.hubs.map((hub) => ({ ...hub, newerPhoneFeature: 2 })),
       { hubId: "h3", hubLabel: "Mini", reachable: true, sessions: [], newerPhoneFeature: 2 },
     ].slice(0, count);
-    const words = (count: number) => {
-      const lines = renderHomeScreen(model({ ...TWO_TABS, hubs: ahead(count) }), noActions).querySelectorAll(".phone-update");
-      return [...lines].map((line) => line.querySelector(".phone-update__words")?.textContent);
-    };
+    const said = (count: number) => words(renderHomeScreen(model({ hubs: ahead(count) }), noActions));
 
-    expect(words(2)).toEqual([t("home.phoneUpdate.two", { first: "Laptop", second: "Studio" })]);
-    expect(words(3)).toEqual([t("home.phoneUpdate.many", { computer: "Laptop", others: 2 })]);
+    expect(said(2)).toEqual([t("home.phoneUpdate.two", { first: "Laptop", second: "Studio" })]);
+    expect(said(3)).toEqual([t("home.phoneUpdate.many", { computer: "Laptop", others: 2 })]);
   });
 
   it("says nothing while every computer serves what this phone shows", () => {
     const screen = renderHomeScreen(
-      model({ ...TWO_TABS, hubs: TWO_TABS.hubs.map(({ newerPhoneFeature: _, ...hub }) => hub) }),
+      model({ hubs: TWO.hubs.map(({ newerPhoneFeature: _, ...hub }) => hub) }),
       noActions,
     );
     expect(screen.querySelector(".phone-update")).toBeNull();
@@ -1021,7 +1064,7 @@ describe("phone update line", () => {
   it("opens the store page from Update, and puts the line away from its close", () => {
     const opened: string[] = [];
     const dismissed: unknown[] = [];
-    const screen = renderHomeScreen(model(TWO_TABS), {
+    const screen = renderHomeScreen(model(TWO), {
       ...noActions,
       openLink: (url) => opened.push(url),
       dismissPhoneUpdate: (notice) => dismissed.push(notice),
@@ -1036,7 +1079,7 @@ describe("phone update line", () => {
   });
 
   it("offers neither button without the actions behind them", () => {
-    const line = renderHomeScreen(model(TWO_TABS), noActions).querySelector(".phone-update");
+    const line = renderHomeScreen(model(TWO), noActions).querySelector(".phone-update");
     expect(line?.querySelector("button")).toBeNull();
   });
 
@@ -1061,33 +1104,29 @@ describe("phone update line", () => {
 
   /**
    * Nothing of a computer whose list this version can't read shows, so the
-   * line says why instead, on every tab and before the store lists a newer
-   * phone, without a close. Update waits for the store, as everywhere.
+   * line says why instead, before the store lists a newer phone, without a
+   * close. Update waits for the store, as everywhere.
    */
   it("says which computers' sessions this version can't show, and stays", async () => {
     localStorage.clear();
     await storeLists("0.0.1");
     const opened: string[] = [];
     const unread = { awaiting: [], outdated: [{ hubId: "h3", hubLabel: "Mini" }] };
-    const draw = (desktop: string) =>
-      renderHomeScreen(model({ ...TWO_TABS, desktop, unread }), {
+    const draw = () =>
+      renderHomeScreen(model({ ...TWO, unread }), {
         ...noActions,
         openLink: (url) => opened.push(url),
         dismissPhoneUpdate: () => {
           throw new Error("this line stays");
         },
       });
-    const words = (screen: HTMLElement) =>
-      [...screen.querySelectorAll(".phone-update")].map((line) => line.querySelector(".phone-update__words")?.textContent);
-    for (const desktop of ["Workspace", "Onchain"]) {
-      const screen = draw(desktop);
-      expect(words(screen)).toEqual([t("home.phoneUpdate.unreadable.one", { computer: "Mini" })]);
-      expect(screen.querySelector(".phone-update__close")).toBeNull();
-    }
+    const before = draw();
+    expect(words(before)).toEqual([t("home.phoneUpdate.unreadable.one", { computer: "Mini" })]);
+    expect(before.querySelector(".phone-update__close")).toBeNull();
 
     localStorage.clear();
     await storeLists("99.0");
-    const screen = draw("Workspace");
+    const screen = draw();
     expect(words(screen)).toEqual([
       `${t("home.phoneUpdate.unreadable.one", { computer: "Mini" })} ${t("home.phoneUpdate.update")}`,
     ]);

@@ -20,8 +20,6 @@ import type { HubSessions } from "../src/allSessions";
 import type { CensusActions, CensusModel } from "../src/censusView";
 import { renderHomeScreen } from "../src/censusView";
 import type { HubProbeSession } from "../src/ipc";
-import iconPlusLarge from "../src/assets/icon-plus-lg.svg";
-import { glyph } from "../src/dom";
 import { renderAddSheet } from "../src/addSheetView";
 import { renderKeyStripScreen } from "../src/keyStripView";
 import { renderConfirmDialog } from "../src/confirmDialog";
@@ -90,7 +88,6 @@ const MORE = ["c1", "c2", "c3", "c4"];
 
 const noActions: CensusActions = {
   open: () => {},
-  selectDesktop: () => {},
   pair: () => {},
   settings: () => {},
   refresh: () => {},
@@ -128,21 +125,11 @@ function frame(caption: string, ...nodes: HTMLElement[]): void {
   document.getElementById("rail")?.append(figure);
 }
 
-function fab(): HTMLElement {
-  const button = document.createElement("button");
-  button.className = "fab";
-  button.type = "button";
-  button.setAttribute("aria-label", "새로 만들기");
-  button.append(glyph(iconPlusLarge, 24));
-  return button;
-}
-
 frame(
   "3096:86209 home/default (재연결 중)",
   renderHomeScreen(home({ busy: true }), noActions),
-  fab(),
 );
-frame("3096:86271 home/retry (다시 시도)", renderHomeScreen(home(), noActions), fab());
+frame("3096:86271 home/retry (다시 시도)", renderHomeScreen(home(), noActions));
 frame(
   "3096:86335 home/empty",
   renderHomeScreen(
@@ -152,12 +139,10 @@ frame(
     }),
     noActions,
   ),
-  fab(),
 );
 frame(
   "3096:86354 home + 추가",
   renderHomeScreen(home(), noActions),
-  fab(),
   renderAddSheet({ dismiss: () => {}, startAgent: () => {}, addHost: () => {} }),
 );
 

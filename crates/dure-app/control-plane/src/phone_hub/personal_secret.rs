@@ -26,6 +26,7 @@
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use dure_team::ask::{AskResponse, Question};
 use dure_team::id::{AgentRef, ClientId, ResourceId};
@@ -535,7 +536,9 @@ async fn run_command(
     process: Option<u32>,
     run: Run,
 ) -> Result<Value, BackendDispatchError> {
+    let started = Instant::now();
     let agent = the_agent(state, process, &run.agent).await?;
+    let resolve_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let agent_ref = agent_ref(&agent)?;
     if let Some((value, card)) = secrets(state).value_for(&run, &agent_ref) {
         return Ok(json!({ "schemaVersion": 1, "value": value, "card": card }));
@@ -565,7 +568,7 @@ async fn run_command(
         ask: Some(question),
         held: true,
     };
-    let receipt = notices::from_agent(state, said, agent).await?;
+    let receipt = notices::from_agent(state, said, agent, started, resolve_ms).await?;
     let kept = &receipt["kept"];
     if kept.is_object() {
         let asked = json!({ "conversation": kept["conversation"], "seq": kept["seq"] });

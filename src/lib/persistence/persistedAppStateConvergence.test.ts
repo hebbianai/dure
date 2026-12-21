@@ -20,6 +20,20 @@ import type { Agent, Project, SshHostConfig } from "@/types";
 
 type CommitOrder = "removal-first" | "change-first";
 
+describe("first-start invitations across concurrent clients", () => {
+	it("keeps the union of retired cards when two preference writers converge", () => {
+		const base = normalizePersistedState({ uiPrefs: { firstStartHintsSeen: [] } });
+		const local = { ...base, uiPrefs: { ...base.uiPrefs, firstStartHintsSeen: ["new" as const], onboardingDismissed: true } };
+		const remote = { ...base, uiPrefs: { ...base.uiPrefs, firstStartHintsSeen: ["phone" as const], onboardingDismissed: true } };
+		expect(convergePersistedAppState(base, local, remote).uiPrefs.firstStartHintsSeen).toEqual(["new", "phone"]);
+	});
+	it("keeps the legacy dismissal when a downgraded client drops the optional field", () => {
+		const base = normalizePersistedState({ uiPrefs: { firstStartHintsSeen: ["new"], onboardingDismissed: true } });
+		const older = normalizePersistedState({ uiPrefs: { onboardingDismissed: true } });
+		expect(convergePersistedAppState(base, base, older).uiPrefs.firstStartHintsSeen).toEqual(["new", "reply", "phone"]);
+	});
+});
+
 function project(
 	id: string,
 	path: string,
