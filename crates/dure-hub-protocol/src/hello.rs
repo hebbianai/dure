@@ -257,6 +257,10 @@ pub enum HubRequest {
     /// 이 값으로 할 수 있는 일은 켜져 있는 노트북에게 부탁하는 것뿐이라, 꺼진
     /// 노트북의 폴더 목록은 누를 수 없는 화면 하나로만 남는다.
     LaunchOffer,
+    /// Note-only New, with a bounded request after acknowledgement.
+    AgentSpawnOfferV1,
+    AgentSpawnStartV1,
+    AgentSpawnStatusV1,
     /// Read one folder and its immediate child directories on the hub.
     BrowseFolder {
         /// Absence starts at the home directory.

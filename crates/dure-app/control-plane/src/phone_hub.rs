@@ -70,6 +70,7 @@ mod kept_layout;
 mod live_states;
 mod local_box;
 mod mutes;
+mod new_agents;
 pub(crate) mod notices;
 pub(crate) mod personal_delivery;
 mod personal_direct;
@@ -1548,6 +1549,7 @@ impl PhoneHubService {
     /// What a phone reaches through this backend.
     fn services(&self, hosting: &Hosting) -> HubServices {
         let own_chats = Arc::new(chats::BackendChats::new(Weak::clone(&hosting.backend)));
+        let new_agents = Arc::new(new_agents::NewAgents::new(Arc::clone(&own_chats)));
         let local = Arc::new(local_box::BackendBox {
             hmux: self.hmux.clone(),
             records: Arc::clone(&own_chats),
@@ -1596,6 +1598,7 @@ impl PhoneHubService {
             Arc::new(LocalPastes::new(local.clone())),
             Arc::clone(&hosting.pastes),
         )
+        .serving_agent_spawn(new_agents)
         .marking_reads(reads)
         .holding_mutes(mutes)
         .serving_conversations(Arc::new(NudgedConversations {

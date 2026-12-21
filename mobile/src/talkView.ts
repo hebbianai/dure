@@ -37,7 +37,7 @@ import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
 import { type ComposerItem, type ComposerProblem, createComposerPictures, pictureStrip } from "./composerPictures";
 import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
-import { newActionId } from "./launch";
+import { newActionId } from "./actionId";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPersonal } from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
 import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
@@ -73,7 +73,7 @@ export interface TalkViewOptions {
 	/** How a picture shown large takes the platform's Back. */
 	readonly holdBack?: (close: () => void) => () => void;
 	readonly now?: () => number;
-	/** Names an answer (`launch.newActionId`). */
+	/** Names an answer (`actionId.newActionId`). */
 	readonly answerId?: () => string;
 }
 

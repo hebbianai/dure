@@ -35,7 +35,7 @@ use super::link::Gate;
 use super::message::{EntryKey, Kind, frame, frame_child_result, remote_sender, waiting_patterns};
 use super::reach::{account_of, profile_ids};
 use crate::ServiceState;
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage};
+use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, remote_notice};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::capability_wire::clock;
 use crate::child_result_delivery::ChildParent;
@@ -339,6 +339,7 @@ pub(crate) async fn decide(
     if *open != generation {
         return Decision::Stop;
     }
+    let from = InteractionSender::remote(remote_sender(&consent.profile_id, &entry.sender));
     let given = inbox
         .deliver(
             state,
@@ -346,12 +347,11 @@ pub(crate) async fn decide(
                 ids: key.ids_for(&recipient, kind),
                 title,
                 markdown,
-                from: Some(InteractionSender::remote(remote_sender(
-                    &consent.profile_id,
-                    &entry.sender,
-                ))),
+                chat_notice: matches!(entry.content, ClientOutboxContentV1::Message { .. })
+                    .then(|| remote_notice(&from))
+                    .flatten(),
+                from: Some(from),
                 hearing: Hearing::OwnTurn,
-                chat_notice: matches!(entry.content, ClientOutboxContentV1::Message { .. }),
             },
         )
         .await;

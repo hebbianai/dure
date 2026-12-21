@@ -118,6 +118,7 @@ impl GatewayProcess {
 /// 다시 읽어야 한다 — 게이트웨이는 없을 수 있고 답 받을 곳도 없을 수 있는데,
 /// 그 둘은 서로 무관하다. 한 묶음으로 두면 그 사실이 타입에 적힌다.
 pub(super) struct ServedHub<'a> {
+    pub agent_spawn: Option<&'a dyn super::agent_spawn::AgentSpawnBackend>,
     /// The connection it is served over. None in tests without one.
     pub connection: Option<&'a ConnectionRegistration>,
     /// What anything needs to write for the phone on it.
@@ -231,6 +232,7 @@ impl ServedHub<'_> {
 
 #[derive(Clone)]
 pub struct HubServices {
+    pub(crate) agent_spawn: Option<Arc<dyn super::agent_spawn::AgentSpawnBackend>>,
     pub(crate) source: Arc<dyn CatalogSource>,
     pub(crate) gateway: Option<GatewayProcess>,
     /// 세션의 변경 목록을 읽어 줄 수 있는 쪽.
@@ -312,6 +314,7 @@ impl HubServices {
             agent_chats: None,
             personal: None,
             server_messages: None,
+            agent_spawn: None,
             terminal_widths: None,
             home: None,
             attachments: None,
@@ -358,6 +361,7 @@ impl HubServices {
             agent_chats: self.agent_chats.as_deref(),
             personal: self.personal.as_ref(),
             server_messages: self.server_messages.as_ref(),
+            agent_spawn: self.agent_spawn.as_deref(),
             terminal_widths: self.terminal_widths.as_ref(),
             home: self.home.as_deref(),
             attachments: self.attachments.as_deref(),
@@ -552,6 +556,16 @@ impl HubServices {
         self.server_messages = Some(Arc::new(
             super::screen_link::server_messages::ServerLink::new(Arc::clone(link)),
         ));
+        self
+    }
+
+    /// Offer New only while the backend itself advertises its contract.
+    #[must_use]
+    pub fn serving_agent_spawn(
+        mut self,
+        backend: Arc<dyn super::agent_spawn::AgentSpawnBackend>,
+    ) -> Self {
+        self.agent_spawn = Some(backend);
         self
     }
 
@@ -1367,6 +1381,7 @@ impl CatalogSource for LocalSessions {
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
                 personal: None,
+                agent_spawn: None,
             };
             let recovery = recovery
                 .map(|task| task.join().unwrap_or_default())
@@ -1911,6 +1926,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
         }))
     }
 
