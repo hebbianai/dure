@@ -1,9 +1,5 @@
 import type { CensusModel } from "../src/censusView";
 import type { HubProbeSession } from "../src/ipc";
-import { queueKey } from "../src/chatQueue";
-import { heldRowKey, hostGroupId } from "../src/hostAccounts";
-import { dismissedTurnKey } from "../src/homeProjection";
-import { loadHomeViewOptions } from "../src/homeViewPreferences";
 
 const names = [
 	"계속 진행해",
@@ -109,73 +105,6 @@ for (const index of [3, 4])
 			switchingAccount: true,
 		},
 	};
-// Recently finished: the three idle agents serve their conversation; two have
-// an answer, so two cards stand and the third stays in the list only.
-for (const index of [0, 1, 2])
-	sessions[index] = { ...sessions[index], conversation: true };
-const finishedAnswers = {
-	[queueKey("qa", "this-laptop", "qa", "qa-0")]:
-		"Shipped the Recently finished section; 1195 mobile tests pass.",
-	[queueKey("qa", "this-laptop", "qa", "qa-1")]:
-		"The flaky test was a timing race in the census loop, now fixed and covered by a regression test that waits for the second catalog read.",
-};
-
-/**
- * Whose results the finished agents are, for the design captures (#1958):
- * the two answered agents above (`few`), the founder's case, where the
- * second is a worker a lead manages ("dure lead" › "roadmap-1804") beside
- * two of the person's own agents with an answer, or two chat-owned agents,
- * which serve no transcript, beside a terminal one (`chat`).
- */
-export type FinishedScenario = "few" | "founder" | "chat";
-
-function withFinished(
-	sessions: HubProbeSession[],
-	scenario: FinishedScenario,
-): { sessions: HubProbeSession[]; answers: Record<string, string> } {
-	if (scenario === "few") return { sessions, answers: finishedAnswers };
-	const rows = [...sessions];
-	const at = (index: number, patch: Partial<HubProbeSession>) => {
-		rows[index] = {
-			...rows[index],
-			...patch,
-			presentation: { ...rows[index].presentation, ...patch.presentation },
-		};
-	};
-	if (scenario === "chat") {
-		const chat = { session_class: "chat_owned", workspace_id: "", terminal_epoch: "", conversation: false, agent_chat: true };
-		at(0, { ...chat, session_name: "Release notes", provider_id: "claude", presentation: { provider: "claude" } });
-		at(2, { ...chat, session_name: "모바일 홈 다듬기", provider_id: "codex", presentation: { provider: "codex" } });
-		return {
-			sessions: rows,
-			answers: {
-				...finishedAnswers,
-				[queueKey("qa", "this-laptop", "", "qa-0")]:
-					"The release notes are ready: 14 changes, grouped by what people will notice first.",
-				[queueKey("qa", "this-laptop", "", "qa-2")]:
-					"홈 화면의 여백과 카드 순서를 정리했고, 테스트가 모두 통과했어요.",
-			},
-		};
-	}
-	at(13, {
-		session_name: "dure lead",
-		presentation: { agentId: "qa-dure-lead", displayState: "working" },
-	});
-	at(1, {
-		session_name: "roadmap-1804",
-		presentation: { agentId: "qa-roadmap-1804", managerAgentId: "qa-dure-lead" },
-	});
-	return {
-		sessions: rows,
-		answers: {
-			...finishedAnswers,
-			[queueKey("qa", "this-laptop", "qa", "qa-1")]:
-				"Slice done: dure send reaches a Chat agent with no app open; PR #1897 merged.",
-			[queueKey("qa", "this-laptop", "qa", "qa-2")]:
-				"Matched the Figma frame: cards, spacing and the empty state are in.",
-		},
-	};
-}
 /**
  * How many agents ended, for the design captures: none, the few above, or
  * many, every agent in the first Space past the ones that wait, have a result
@@ -315,12 +244,8 @@ export function createHomeFixture(
 	idle: IdleScenario = "none",
 	held: HeldScenario = "none",
 	recovery: RecoveryScenario = "none",
-	finished: FinishedScenario = "few",
 ): CensusModel {
-	const { sessions, answers } = withFinished(
-		withRecovery(withHeld(withIdle(withEnded(scenario), idle), held), recovery),
-		finished,
-	);
+	const sessions = withRecovery(withHeld(withIdle(withEnded(scenario), idle), held), recovery);
 	return {
 		census: [],
 		hubs: [{ hubId: "qa", hubLabel: "QA Mac", reachable: true, sessions }],
@@ -341,8 +266,6 @@ export function createHomeFixture(
 				]),
 			),
 		},
-		viewOptions: loadHomeViewOptions(),
-		finishedAnswers: answers,
 	};
 }
 
@@ -428,7 +351,6 @@ export function createCatchtypeFixture(): CensusModel {
 				]),
 			),
 		},
-		viewOptions: loadHomeViewOptions(),
 	};
 }
 
@@ -577,25 +499,19 @@ const HOST_HUB = { hubId: "build", label: "Build box" };
 /** The box the computer reaches the Host as. */
 const HOST_BOX = "ssh:build";
 
-/** The Host's chat agent with a result, and the turn it is of. */
+/** The Host's chat agent that finished a turn, and the turn it is of. */
 const HOST_RESULT = { sessionId: "host-1", read: { terminalEpoch: "count-1", turns: 3 } };
 
-/** The tab of the Host's own group (`&desktop=host`). */
-export const HOST_TAB = hostGroupId(HOST_HUB);
-
 /** `model`, with a full Host's own hub paired beside its computer: two of the
- * Host's agents the computer's sidebar placed, and two it never placed, which
- * sit in the Host's own group. The computer lists them all too. With
- * `dismissed`, the person dismissed the Host's result by its computer's card;
- * with `renamed`, they renamed the first of them on the computer. */
+ * Host's agents the computer's sidebar placed, and two it never placed. The
+ * computer lists them all too. With `renamed`, the person renamed the first
+ * of them on the computer. */
 export function withHost(
 	model: CensusModel,
 	scenario: HostScenario | null,
-	dismissed = false,
 	renamed = false,
 ): CensusModel {
 	if (!scenario) return model;
-	const result = heldRowKey(HOST_HUB, HOST_RESULT.sessionId);
 	const titles = ["Run the nightly build", "Profile the renderer", "Bisect the flaky test", "Update dependencies"];
 	const hostSessions: HubProbeSession[] = titles.map((title, index) => ({
 		...sessions[index + 20],
@@ -659,13 +575,6 @@ export function withHost(
 			servers: new Map([["srv-build", HOST_HUB]]),
 			boxes: new Map([[model.hubs[0].hubId, new Map([[HOST_BOX, HOST_HUB]])]]),
 		},
-		finishedAnswers: {
-			...model.finishedAnswers,
-			[result]: "Scrolling redraws each row once now; the long list stays at 60 fps.",
-		},
-		...(dismissed
-			? { seenResults: new Map([[dismissedTurnKey(result, HOST_RESULT.read), Date.now()]]) }
-			: {}),
 		layout: {
 			...model.layout,
 			placements: {

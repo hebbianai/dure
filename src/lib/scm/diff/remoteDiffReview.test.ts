@@ -272,7 +272,7 @@ describe("remote diff review", () => {
 					worktreePath: join(dir, "src"),
 				}),
 			),
-		).toContain("The review worktree path changed");
+		).toContain("git_read:worktree_replaced");
 		expect(
 			refusal(
 				remoteReviewSnapshotCommand({
@@ -280,7 +280,7 @@ describe("remote diff review", () => {
 					worktreeGitDir: "/elsewhere/.git",
 				}),
 			),
-		).toContain("The review worktree identity no longer matches");
+		).toContain("git_read:worktree_replaced");
 		expect(
 			refusal(
 				remoteReviewSnapshotCommand({
@@ -288,7 +288,7 @@ describe("remote diff review", () => {
 					baseCommitSha: "f".repeat(40),
 				}),
 			),
-		).toContain("Could no longer find the review base commit");
+		).toContain("git_read:base_commit_missing");
 	});
 
 	it("names a missing folder, a folder outside Git and a missing base branch", () => {

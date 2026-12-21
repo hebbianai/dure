@@ -5595,7 +5595,7 @@ fn provider_exit_classifies_a_pending_prompt_as_host_exiting() {
         .join()
         .unwrap()
         .expect_err("provider exit must refuse the pending prompt before PTY mutation");
-    assert_eq!(error.code(), "hmux_agent_prompt_refused");
+    assert_eq!(error.code(), "hmux_agent_prompt_refused", "{error:?}");
     assert_eq!(error.delivery_state(), "not_written");
     assert!(!fixture.received_prompt.exists());
 }

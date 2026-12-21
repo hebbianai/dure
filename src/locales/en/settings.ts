@@ -659,6 +659,8 @@ export const settingsEnglishTranslations = {
 	"settings.providers.cli.environmentFailed": "Looking up {command} on your PATH failed, so it was not checked.",
 	"settings.providers.cli.versionTimeout": "{command} --version did not finish within {seconds} seconds. Run it in a terminal to see why.",
 	"settings.providers.cli.versionFailed": "{command} --version failed. Run it in a terminal to see the error.",
+	"settings.providers.cli.interactiveEnvironmentTimeout": "Your interactive shell took too long to load PATH, so {command} could not be checked.",
+	"settings.providers.cli.interactiveEnvironmentFailed": "Your interactive shell failed to load PATH, so {command} could not be checked.",
 	"settings.providers.install.title": "Other agents",
 	"settings.providers.install.desc": "Not found on this computer. Install runs each one's official installer in a terminal pane.",
 	"settings.providers.cliUpdate.unknownChannel": "Update available ({version}), but the install method was not recognized — update manually via the vendor docs:",

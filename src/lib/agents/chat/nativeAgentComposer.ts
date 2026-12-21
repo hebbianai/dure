@@ -3,7 +3,10 @@ import {
 	hostTurnRuns,
 } from "@/lib/agents/agentStateModel";
 import type { NativeAgentChatPendingPrompt } from "@/lib/agents/chat/nativeAgentChat";
-import { hostPromptTakesMessage } from "@/lib/agents/hostPromptAdmission";
+import {
+	hostProgramAtRest,
+	hostPromptTakesMessage,
+} from "@/lib/agents/hostPromptAdmission";
 import type { AgentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
@@ -118,9 +121,14 @@ export function nativeAgentChatComposerState({
 			reason: requestAnswersHere ? "request" : "attention",
 		};
 	}
-	// During a turn only the program's own word that it is working says its
-	// prompt, and no dialog, takes the text; the Host refuses otherwise too.
-	const duringTurn = state === "working" && hostTurnRuns(runtime);
+	// During a turn, a program that reports itself at rest (for example after
+	// interrupting a turn with Escape) sits at its prompt again; the Host still
+	// decides admission. Otherwise only the program's own word that it is
+	// working says its prompt, and no dialog, takes the text.
+	const duringTurn =
+		state === "working" &&
+		hostTurnRuns(runtime) &&
+		!hostProgramAtRest(runtime.programStatus?.state);
 	if (duringTurn) {
 		const reason =
 			WORKING_TURN_REASON[inputWhileWorking] ??
@@ -128,13 +136,9 @@ export function nativeAgentChatComposerState({
 		if (reason) return { kind: "disabled", reason };
 	}
 	const waiting = pending.filter(({ released }) => !released);
-	// A program that works with only background work left takes a message at
-	// once, unless it still holds those queued before it.
-	const whileWorking =
-		inputWhileWorking === "accepted" &&
-		(programWorksTurn(runtime) ||
-			(runtime.programStatus?.state === "working" &&
-				waiting.some((prompt) => prompt.whileWorking)));
+	// The Host keeps `activity` working while queued prompts run, so a message
+	// queues into the turn only while the Host reports that turn running.
+	const whileWorking = duringTurn && inputWhileWorking === "accepted";
 	if (waiting.some(({ unconfirmed }) => unconfirmed)) {
 		return { kind: "disabled", reason: "unconfirmed" };
 	}
@@ -147,25 +151,13 @@ export function nativeAgentChatComposerState({
 		: { kind: "ready" };
 }
 
-/** Whether the program itself says its turn runs. That counts past a turn the
- * Host reports over: the turn's Stop hooks run on, and the messages queued
- * into it then run as a turn of their own, which nothing announces. Only
- * background work left running says it too, for as long as it runs. */
-function programWorksTurn(runtime: ComposerRuntime): boolean {
-	return runtime.programStatus?.state === "working" && !runtime.backgroundWork;
-}
-
 /** How far the provider is done with what was sent to it. */
 export interface NativeAgentChatRest {
-	/** Its turn is over at a prompt that takes a message, idle or with only
-	 * background work left running: the composer would be ready with nothing
-	 * sent or in flight, whatever the provider does with input during a
-	 * turn. */
+	/** Its turn is over at a prompt that takes a message (idle, only background
+	 * work left running, or the program at rest after an interrupted turn): the
+	 * composer would be ready with nothing sent or in flight, whatever the
+	 * provider does with input during a turn. */
 	readonly idle: boolean;
-	/** Nothing is queued any more either: the program says it is at rest,
-	 * which it does only once its Stop hooks and every queued message have
-	 * run. */
-	readonly queueEmpty: boolean;
 	/** The turns the Host has completed by then. */
 	readonly turnCompletedCount: string | undefined;
 }
@@ -181,7 +173,6 @@ export function nativeAgentChatRest({
 }): NativeAgentChatRest {
 	const idle =
 		runtime !== undefined &&
-		!programWorksTurn(runtime) &&
 		nativeAgentChatComposerState({
 			runtime,
 			state,
@@ -190,7 +181,6 @@ export function nativeAgentChatRest({
 		}).kind === "ready";
 	return {
 		idle,
-		queueEmpty: idle && runtime?.programStatus?.state !== "working",
 		turnCompletedCount: runtime?.turnCompletedCount,
 	};
 }

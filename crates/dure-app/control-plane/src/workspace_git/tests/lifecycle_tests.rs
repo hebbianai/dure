@@ -41,19 +41,47 @@ async fn creates_and_reopens_one_owned_worktree() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn independent_acquirers_converge_on_the_same_owned_worktree() {
+    async fn acquire_converging(
+        acquirer: GitWorkspaceAcquirer,
+        request: WorkspaceAcquireRequest,
+    ) -> (Result<WorkspaceHandle, WorkspaceFailure>, usize) {
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            match acquirer.acquire(request.clone()).await {
+                Err(failure)
+                    if attempts < 3
+                        && failure.code == "checkout_use_creation_reconcile_required"
+                        && failure.detail.as_deref()
+                            == Some("original Git execution still owns its lease") => {}
+                outcome => return (outcome, attempts),
+            }
+        }
+    }
+
     let root = repository().await;
     let request = request(root.path()).await;
-    let acquirer = GitWorkspaceAcquirer::default();
-    let other_acquirer = GitWorkspaceAcquirer::default();
+    let first = tokio::spawn(acquire_converging(
+        GitWorkspaceAcquirer::default(),
+        request.clone(),
+    ));
+    let second = tokio::spawn(acquire_converging(
+        GitWorkspaceAcquirer::default(),
+        request.clone(),
+    ));
 
-    let (first, second) = tokio::join!(
-        acquirer.acquire(request.clone()),
-        other_acquirer.acquire(request.clone())
-    );
+    let ((first, first_attempts), (second, second_attempts)) =
+        tokio::join!(async { first.await.unwrap() }, async {
+            second.await.unwrap()
+        });
 
     assert!(first.is_ok() && second.is_ok(), "{first:?} {second:?}");
+    assert!(
+        first_attempts == 1 || second_attempts == 1,
+        "at least one acquirer must complete without lease timeout retries ({first_attempts}, {second_attempts})"
+    );
     assert_eq!(first.unwrap(), second.unwrap());
     assert_eq!(list_worktrees(root.path()).await.unwrap().len(), 2);
 }

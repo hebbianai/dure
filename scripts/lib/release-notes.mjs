@@ -17,6 +17,8 @@ const BUILD_IDENTITY_PATH = "cli/lib/control-plane-build-identity.json";
 
 // #1812: `dure profiles add` may write a profile catalog of up to 1 MiB.
 const PROFILE_CATALOG_WRITER_1_MIB = "2982c9d4f1b78e8c5eac5bd540148b1415fa14b1";
+// #3216: the CLI installs without group or other write access and reinstalling repairs an older install.
+const CLI_INSTALL_MODES = "b3b6c5216551f22d0db75b83999a5c77bacbe483";
 
 const COMPATIBILITY_NOTES = Object.freeze([
   {
@@ -26,6 +28,10 @@ const COMPATIBILITY_NOTES = Object.freeze([
   {
     appliesTo: (source) => source.advertisedCapabilities() > OLDER_READER_LIMITS.capabilities,
     text: OLDER_READER_NOTICES.capabilities,
+  },
+  {
+    appliesTo: (source) => source.contains(CLI_INSTALL_MODES),
+    text: "The CLI is installed without group or other write access; run `dure install --global` to repair an existing install.",
   },
 ]);
 
