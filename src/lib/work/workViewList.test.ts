@@ -752,4 +752,40 @@ describe("a managing row", () => {
 			drawn({ rows: foldOf(list.groups[0], "ended").rows, folds: [] }),
 		).toEqual(["done-lead ▸"]);
 	});
+
+	it("hides ended trees nobody can resume from Ended folds while keeping trees with any resumable agent", () => {
+		const list = workViewList(
+			facts(
+				[
+					{ key: "live", projectId: "p-app" },
+					{ key: "resumable", projectId: "p-app" },
+					{ key: "dead-leaf", projectId: "p-app" },
+					{ key: "dead-lead", projectId: "p-app" },
+					{ key: "resumable-child", projectId: "p-app" },
+					{ key: "only-dead", projectId: "p-api" },
+				],
+				[
+					edge("dead-leaf", "live"),
+					edge("resumable-child", "dead-lead"),
+				],
+				{
+					ended: [
+						"resumable",
+						"dead-leaf",
+						"dead-lead",
+						"resumable-child",
+						"only-dead",
+					],
+					unresumable: ["dead-leaf", "dead-lead", "only-dead"],
+				},
+			),
+		);
+		// The project group whose only tree is unresumable ended is omitted.
+		expect(list.groups.map((group) => group.projectName)).toEqual(["app"]);
+		const app = list.groups[0];
+		// Live manager whose only child was an unresumable ended leaf drops its empty disclosure.
+		expect(app.rows).toEqual([{ key: "live", level: 0 }]);
+		// Resumable ended root and dead-lead with a resumable descendant both remain under Ended.
+		expect(keys(foldOf(app, "ended").rows)).toEqual(["resumable", "dead-lead"]);
+	});
 });

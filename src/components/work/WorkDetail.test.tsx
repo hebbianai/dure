@@ -2372,6 +2372,13 @@ describe("closing a column", () => {
 	});
 
 	it("returns focus to the closed fold that holds an ended agent's row", () => {
+		useStore.setState({
+			agents: agents.map((entry) =>
+				entry.id === "solo"
+					? { ...entry, conversationId: "conversation-solo" }
+					: entry,
+			),
+		});
 		useAgentAttention.setState({
 			displayStates: {
 				...useAgentAttention.getState().displayStates,
@@ -2390,6 +2397,32 @@ describe("closing a column", () => {
 		expect(document.activeElement?.textContent).toBe(
 			`${t("work.list.ended")} · 1`,
 		);
+	});
+
+	it("offers no Resume button for an ended agent nobody can resume (#2181)", () => {
+		useAgentAttention.setState({
+			displayStates: {
+				...useAgentAttention.getState().displayStates,
+				solo: "exited",
+			},
+		});
+		useWorkViewStore.getState().select("solo");
+		renderWork();
+		const conversation = within(column("solo")).getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		expect(within(conversation).getByRole("status").textContent).toBe(
+			t("sessions.recovery.ended"),
+		);
+		expect(
+			within(conversation).queryByRole("button", {
+				name: t("terminal.recovery.resume"),
+			}),
+		).toBeNull();
+		expect(
+			within(conversation).getByRole("button", { name: t("common.close") }),
+		).toBeTruthy();
+		expect(mocks.resume).not.toHaveBeenCalled();
 	});
 
 	it("returns focus to the nearest manager's row when the list folds the closed agent away", () => {

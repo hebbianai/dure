@@ -82,6 +82,7 @@ function agent(
 		projectId,
 		sessionId: `s-${id}`,
 		sessionKind,
+		conversationId: `conv-${id}`,
 		runtimeBinding: managedBindingFixture({ sessionId: `s-${id}` }),
 		...(parentSession
 			? { runParent: { sessionId: parentSession, workspaceId: "workspace-1" } }
@@ -1055,6 +1056,41 @@ describe("ended and idle agents", () => {
 			within(api).queryByText(new RegExp(t("work.list.ended"))),
 		).toBeNull();
 		expect(within(api).getByText("Agent solo")).toBeTruthy();
+	});
+
+	it("hides ended agents nobody can resume without deleting their records (#2181)", () => {
+		const unrecorded = { ...agent("unrecorded", "p-app"), conversationId: undefined };
+		const noCheckout = { ...agent("no-checkout", "p-app"), worktreePath: "" };
+		const goneProject = agent("gone-project", "p-gone");
+		const resumable = agent("resumable", "p-app");
+		useStore.setState({
+			agents: [unrecorded, noCheckout, goneProject, resumable],
+		});
+		useAgentAttention.setState({
+			...useAgentAttention.getInitialState(),
+			displayStates: {
+				unrecorded: "exited",
+				"no-checkout": "exited",
+				"gone-project": "exited",
+				resumable: "exited",
+			},
+		});
+		render(<WorkPane />);
+		const app = screen.getByRole("region", { name: "app" });
+		const fold = within(app)
+			.getByText(`${t("work.list.ended")} · 1`)
+			.closest("details") as HTMLDetailsElement;
+		expect(within(fold).getByText("Agent resumable")).toBeTruthy();
+		expect(within(fold).queryByText("Agent unrecorded")).toBeNull();
+		expect(within(fold).queryByText("Agent no-checkout")).toBeNull();
+		expect(screen.queryByText("Agent gone-project")).toBeNull();
+		// Records stay intact in the store.
+		expect(useStore.getState().agents.map((entry) => entry.id)).toEqual([
+			"unrecorded",
+			"no-checkout",
+			"gone-project",
+			"resumable",
+		]);
 	});
 
 	it("holds a row that ends under the pointer until the pointer leaves the list", () => {

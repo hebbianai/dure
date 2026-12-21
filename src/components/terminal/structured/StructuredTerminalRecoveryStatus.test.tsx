@@ -481,3 +481,34 @@ it("offers no Resume while a session the app could not list holds the conversati
 	expect(resumeButton()).toBeTruthy();
 	expect(resume).not.toHaveBeenCalled();
 });
+
+it("offers Close without Resume when an ended session cannot be resumed (#2181)", async () => {
+	const resume = vi.fn(async () => {});
+	const close = vi.fn();
+	render(
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:unresumable"
+			error="session_exited"
+			attachRecovery={{
+				ownerKey: "fixture-runtime",
+				intent: "resume",
+				context: "pane=agent:unresumable",
+				unresumable: true,
+				automatic: true,
+				resume,
+				close,
+			}}
+		/>,
+	);
+	await act(async () => {});
+	expect(screen.getByRole("status").textContent).toBe(
+		t("sessions.recovery.ended"),
+	);
+	expect(resumeButton()).toBeNull();
+	expect(paneActionSnapshot("agent:unresumable")?.actions).toEqual(["close"]);
+	await act(async () =>
+		screen.getByRole("button", { name: t("common.close") }).click(),
+	);
+	expect(close).toHaveBeenCalledOnce();
+	expect(resume).not.toHaveBeenCalled();
+});

@@ -53,6 +53,10 @@ export interface WorkViewListFacts {
 	/** Entries whose row reads Exited: their session is gone. An entry whose
 	 * state is unknown is not among them. */
 	readonly ended: readonly string[];
+	/** Ended entries nobody can resume (missing provider conversation, checkout,
+	 * or project): omitted from Ended folds when their whole subtree is ended
+	 * and unresumable, without deleting any record or conversation. */
+	readonly unresumable?: readonly string[];
 	/** Entries resting since over an hour ago (agentIdle), each with when it
 	 * came to rest. */
 	readonly idle: readonly {
@@ -239,6 +243,8 @@ interface WorkListTreeFacts {
 	/** The shared fold rule (endedFold.ts): absent while any of the tree is
 	 * not done with. */
 	readonly foldOf: WorkTreeFoldOf;
+	/** Entries that cannot be resumed when ended. */
+	readonly unresumable: ReadonlySet<string>;
 	/** When each idle entry came to rest. */
 	readonly restingSince: ReadonlyMap<string, number>;
 }
@@ -268,12 +274,15 @@ function workListTrees(
 	const rows = new Map<string, WorkListRow>();
 	// The latest rest in each tree, which orders an Idle fold.
 	const latestRest = new Map<string, number>();
+	// Subtrees containing at least one entry that can still be resumed.
+	const hasResumable = new Set<string>();
 	const rowOf = (key: string) => rows.get(key) as WorkListRow;
 	const branch: WorkBranchOf = (keys, place, foldOf) => {
 		const open: string[] = [];
 		const folded: Record<TreeFold, string[]> = { idle: [], ended: [] };
 		for (const key of keys) {
 			const kind = foldOf(key);
+			if (kind === "ended" && !hasResumable.has(key)) continue;
 			(kind === undefined ? open : folded[kind]).push(key);
 		}
 		// Idle trees by when they last came to rest, so the longest at rest is
@@ -309,13 +318,19 @@ function workListTrees(
 			}
 		}
 		if (latest !== undefined) latestRest.set(key, latest);
+		if (
+			!facts.unresumable.has(key) ||
+			children.some((child) => hasResumable.has(child))
+		) {
+			hasResumable.add(key);
+		}
 		// Beyond the last indented level, what it manages stands at its own
 		// level, under the manager it stands under.
 		const anchor =
 			depth + 1 > WORK_LIST_MAX_LEVEL && under !== undefined
 				? { manager: key, under }
 				: undefined;
-		const managed =
+		const managedBranch =
 			children.length === 0
 				? undefined
 				: branch(
@@ -323,6 +338,12 @@ function workListTrees(
 						{ key: workManagedKey(key), level: levelOf(depth + 1), anchor },
 						managedFoldOf,
 					);
+		const managed =
+			managedBranch &&
+			(managedBranch.rows.length > 0 ||
+				managedBranch.folds.some((fold) => fold.rows.length > 0))
+				? managedBranch
+				: undefined;
 		rows.set(key, {
 			key,
 			...(under === undefined ? {} : { under }),
@@ -377,10 +398,12 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 
 	const foldOf: WorkTreeFoldOf = (key) =>
 		treeFoldOf(facts.relations, key, foldSets);
+	const unresumable = new Set([...(facts.unresumable ?? []), ...stateless]);
 	const branch = workListTrees(roots, {
 		relations: facts.relations,
 		depth: facts.depth,
 		foldOf,
+		unresumable,
 		restingSince,
 	});
 	const group = (
@@ -393,11 +416,15 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 		...identity,
 		...branch(keys, { key: identity.key, level: 0 }, foldOf),
 	});
+	const hasContent = (candidate: WorkListBranch) =>
+		candidate.rows.length > 0 ||
+		candidate.folds.some((fold) => fold.rows.length > 0);
 
 	const groups: WorkListGroup[] = [];
 	if (facts.grouping === "none") {
 		if (roots.length > 0) {
-			groups.push(group({ key: workGroupKey("none", undefined) }, roots));
+			const built = group({ key: workGroupKey("none", undefined) }, roots);
+			if (hasContent(built)) groups.push(built);
 		}
 	} else {
 		const rootsByGroup = new Map<string | undefined, string[]>();
@@ -410,24 +437,25 @@ export function workViewList(facts: WorkViewListFacts): WorkViewList {
 		for (const { id, name, hint } of facts.projects) {
 			const keys = rootsByGroup.get(id);
 			if (keys) {
-				groups.push(
-					group(
-						{
-							key: workGroupKey("project", id),
-							projectId: id,
-							projectName: name,
-							...(hint ? { projectHint: hint } : {}),
-						},
-						keys,
-					),
+				const built = group(
+					{
+						key: workGroupKey("project", id),
+						projectId: id,
+						projectName: name,
+						...(hint ? { projectHint: hint } : {}),
+					},
+					keys,
 				);
+				if (hasContent(built)) groups.push(built);
 			}
 		}
 		const unassigned = rootsByGroup.get(undefined);
 		if (unassigned) {
-			groups.push(
-				group({ key: workGroupKey("project", undefined) }, unassigned),
+			const built = group(
+				{ key: workGroupKey("project", undefined) },
+				unassigned,
 			);
+			if (hasContent(built)) groups.push(built);
 		}
 	}
 

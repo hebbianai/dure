@@ -17,6 +17,7 @@ import {
 } from "@/lib/scheduling/maintenanceLaneInterval";
 import { accountReadingsBehind } from "@/lib/usage/accountReadingsBehind";
 import { accountUsageProfiles } from "@/lib/usage/accountUsageProfiles";
+import { subscribeProviderUsageRefresh } from "@/lib/usage/providerUsageRefresh";
 import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
 import { prepareUsageRefresh } from "@/lib/usage/usageRefreshPreparation";
 import type { AccountProfile } from "@/types";
@@ -107,6 +108,11 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 		claudeCollectorStatus()
 			.then((s) => !stop && setCollector(s))
 			.catch(() => {});
+		const unsubscribeRefresh = subscribeProviderUsageRefresh((next) => {
+			if (stop) return;
+			setU5(next.fiveHours);
+			setU24(next.twentyFourHours);
+		});
 		const timer = setMaintenanceLaneInterval(
 			load,
 			2 * 60 * 1000,
@@ -114,6 +120,7 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 		);
 		return () => {
 			stop = true;
+			unsubscribeRefresh();
 			clearMaintenanceLaneInterval(timer);
 		};
 	}, [accounts]);

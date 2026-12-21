@@ -1,6 +1,7 @@
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
+import { canResumeEndedAgent } from "@/lib/sessions/managed/endedAgentResumability";
 import { managedAgentWorktreeRecovery } from "@/lib/sessions/managed/managedAgentWorktreeRecovery";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
@@ -33,14 +34,15 @@ export function useEndedSessionRecovery(
 		agentAccountName(agent, state.accounts),
 	);
 	const continuation = useConversationContinuation(agent);
-	const project = useStore((state) =>
-		state.projects.find(({ id }) => id === agent.projectId),
-	);
+	const projects = useStore((state) => state.projects);
+	const project = projects.find(({ id }) => id === agent.projectId);
+	const resumable = canResumeEndedAgent(agent, projects);
 	const conversationId = managedConversationId(agent) ?? "";
 	const panelId = paneId ?? `agent:${agent.id}`;
 	const recovery: TerminalAttachRecovery = {
 		ownerKey: JSON.stringify([agent.id, agent.sessionId, conversationId]),
 		intent: "resume",
+		...(resumable ? {} : { unresumable: true }),
 		worktree: managedAgentWorktreeRecovery(agent, project),
 		...(signIn
 			? { signIn: { ...(accountName ? { accountName } : {}), signIn } }

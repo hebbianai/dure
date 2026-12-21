@@ -32,6 +32,7 @@ import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import type { NeedsPersonReason } from "@/lib/agents/needsPerson";
 import { isShellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
 import { t } from "@/lib/i18n";
+import { canResumeEndedAgent } from "@/lib/sessions/managed/endedAgentResumability";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { repositoryNameHint } from "@/lib/spaces/repositoryNameHint";
 import { type WorkViewList, workViewList } from "@/lib/work/workViewList";
@@ -179,6 +180,18 @@ export function useWorkView(): WorkView {
 		() => (endedKeys ? endedKeys.split("\n") : []),
 		[endedKeys],
 	);
+	const unresumableKeys = agents
+		.filter(
+			(agent) =>
+				displayStates[agent.id] === "exited" &&
+				!canResumeEndedAgent(agent, projects),
+		)
+		.map((agent) => agent.id)
+		.join("\n");
+	const unresumable = useMemo(
+		() => (unresumableKeys ? unresumableKeys.split("\n") : []),
+		[unresumableKeys],
+	);
 	// When each resting entry came to rest: the window's sighting with what
 	// the entry reads now. A shell with no provider has no state of its own:
 	// the list reads it from what it started.
@@ -248,6 +261,7 @@ export function useWorkView(): WorkView {
 				needsYou: nextUp.needsYou.map((entry) => entry.agentId),
 				resultsToday: nextUp.results.map((entry) => entry.agentId),
 				ended,
+				unresumable,
 				idle,
 				projects: projects.map(({ id, name }) => ({
 					id,
@@ -257,7 +271,7 @@ export function useWorkView(): WorkView {
 				depth,
 				grouping,
 			}),
-		[agents, shells, relations, nextUp, ended, idle, projects, sshHosts, depth, grouping],
+		[agents, shells, relations, nextUp, ended, unresumable, idle, projects, sshHosts, depth, grouping],
 	);
 	return useMemo(
 		() => ({
