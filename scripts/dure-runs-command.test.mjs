@@ -760,8 +760,9 @@ else { process.stderr.write("hmux: error: hmux_managed_rehost_unavailable: sourc
 
 describe("Run account switching", () => {
   /** `agentRan`: whether the backend says an agent ran on the "work" login;
-   * undefined for a backend that predates the list. */
-  function accountFixture(provider = "claude", kind = "local", mode = "native_cli", { agentRan } = {}) {
+   * undefined for a backend that predates the list. `policy`: the provider's
+   * recovery policy. */
+  function accountFixture(provider = "claude", kind = "local", mode = "native_cli", { agentRan, policy = null } = {}) {
     const f = fixture();
     f.entry.providerId = provider;
     f.runtime.receipt.providerId = provider;
@@ -774,7 +775,7 @@ describe("Run account switching", () => {
     f.requestBackend.mockImplementation(async (_backend, request) => {
       if (request.operation === "agent_spawn.list") return { result: f.page };
       if (request.operation === "agent_runtime.projection.inspect") return { result: f.runtime };
-      if (request.operation === "provider_recovery.get") return { result: { schemaVersion: 1, profiles: [profile], policy: null,
+      if (request.operation === "provider_recovery.get") return { result: { schemaVersion: 1, profiles: [profile], policy,
         ownConversations: [], ...(agentRan === undefined ? {} : { agentRan: agentRan ? [profile] : [] }) } };
       // As the backend's admission: a source already on the target login is
       // kept with its own selection; anything else selects the next revision.
@@ -810,6 +811,37 @@ describe("Run account switching", () => {
       const report = await collectRunsCommand(f);
       expect(report.accountSwitch).not.toHaveProperty("accountAgentRan");
       expect(formatRunsCommand(report)).not.toContain("one-time provider notice");
+    }
+  });
+
+  it("says that recovery keeps an agent on an account the recovery list leaves out (#3155)", async () => {
+    const policy = (accounts, enabled = true) => ({ schemaVersion: 1, providerId: "claude", revision: 2, enabled,
+      accounts, activatedAtMs: 1, updatedAtMs: 1 });
+    const other = { profile: { schemaVersion: 1, providerId: "claude", referenceId: "other",
+      credentialGeneration: "generation-9" }, name: "Other" };
+    const kept = (f) => "Account work is not on the recovery list: automatic recovery keeps an agent there at its " +
+      `limit unless recovery was turned on for it with dure runs recovery ${f.entry.name} on.`;
+    const unlisted = accountFixture("claude", "local", "native_cli", { policy: policy([other]) });
+    const preview = await collectRunsCommand(unlisted);
+    expect(preview.accountSwitch).toMatchObject({ state: "preview", recoveryListed: false });
+    expect(formatRunsCommand(preview)).toContain(kept(unlisted));
+    const applied = await collectRunsCommand({ ...unlisted, opts: { ...unlisted.opts, confirmRestart: true } });
+    expect(applied.accountSwitch).toMatchObject({ state: "completed", recoveryListed: false });
+    expect(formatRunsCommand(applied).split("\n").filter((line) => line === kept(unlisted))).toHaveLength(1);
+
+    const listed = accountFixture("claude", "local", "native_cli", { policy: policy([other, {
+      profile: { schemaVersion: 1, providerId: "claude", referenceId: "work", credentialGeneration: "generation-2" },
+      name: "Work" }]) });
+    const switched = await collectRunsCommand({ ...listed, opts: { ...listed.opts, confirmRestart: true } });
+    expect(switched.accountSwitch).toMatchObject({ state: "completed", recoveryListed: true });
+    expect(formatRunsCommand(switched)).not.toContain("not on the recovery list");
+
+    // With switching off, or no policy, the list decides nothing.
+    for (const f of [accountFixture("claude", "local", "native_cli", { policy: policy([other], false) }),
+      accountFixture()]) {
+      const report = await collectRunsCommand(f);
+      expect(report.accountSwitch).not.toHaveProperty("recoveryListed");
+      expect(formatRunsCommand(report)).not.toContain("not on the recovery list");
     }
   });
 
