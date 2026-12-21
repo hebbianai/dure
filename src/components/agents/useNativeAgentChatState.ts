@@ -29,25 +29,29 @@ const NONE_SENT: readonly NativeAgentChatPendingPrompt[] = [];
 
 /** The window's shared state of one conversation owner
  * (`nativeAgentChatOwnedStates`), held while this surface shows it. A write
- * made for an owner this surface has since left is dropped. */
+ * made for an owner this surface has since left is dropped, also once the
+ * surface shows an owner of the same key again (`useRuntimeOwnedValue`'s
+ * rule). */
 function useNativeAgentChatOwned(ownerKey: string) {
-	const held = useRef<{ key: string; owner: NativeAgentChatOwner }>(undefined);
+	// One time this surface shows the owner: its key shown again is another.
+	const shown = useMemo(() => ({ ownerKey }), [ownerKey]);
+	const held = useRef<{ shown: object; owner: NativeAgentChatOwner }>(undefined);
 	useLayoutEffect(() => {
-		const owner = nativeAgentChatOwnedStates.hold(ownerKey);
+		const owner = nativeAgentChatOwnedStates.hold(shown.ownerKey);
 		// Kept after the surface lets go: a send still on its way then tells
 		// the surfaces that stay how it ended.
-		held.current = { key: ownerKey, owner };
+		held.current = { shown, owner };
 		return owner.release;
-	}, [ownerKey]);
+	}, [shown]);
 	const values = useSyncExternalStore(
 		nativeAgentChatOwnedStates.subscribe,
 		useCallback(() => nativeAgentChatOwnedStates.read(ownerKey), [ownerKey]),
 	);
 	const set = useCallback(
 		(patch: NativeAgentChatOwned) => {
-			if (held.current?.key === ownerKey) held.current.owner.set(patch);
+			if (held.current?.shown === shown) held.current.owner.set(patch);
 		},
-		[ownerKey],
+		[shown],
 	);
 	return [values, set] as const;
 }

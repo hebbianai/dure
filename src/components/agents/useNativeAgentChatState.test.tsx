@@ -74,9 +74,12 @@ describe("useNativeAgentChatState", () => {
 		});
 		expect(pane.result.current).toMatchObject({ sending: false, pending: [] });
 
-		// Its key again is a new owner: it starts empty too.
+		// Its key again is a new owner: it starts empty too, and the first
+		// one's late write is not its own.
 		pane.rerender({ ownerKey: "owner epoch-1" });
 		expect(pane.result.current).toMatchObject({ sending: false, pending: [] });
+		act(() => setPending([prompt]));
+		expect(pane.result.current.pending).toEqual([]);
 	});
 
 	it("forgets what was sent once no surface shows the conversation", () => {
