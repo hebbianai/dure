@@ -118,6 +118,8 @@ export function nativeRuntimeReceipt(
  * contract's reader of a change (`agentRuntimeChangeOutcome`) reads it. */
 function runtimeInspectionWire(observed: Record<string, unknown>) {
 	const o = observed as Record<string, never>;
+	// The backend omits a launch setting that has no value.
+	const launch = (o.launchSelection ?? {}) as Record<string, string | null>;
 	if (o.state === "stable")
 		return {
 			schemaVersion: 1,
@@ -129,6 +131,10 @@ function runtimeInspectionWire(observed: Record<string, unknown>) {
 				selectionRevision: o.selectionRevision,
 				providerConversationRef: o.providerConversationRef,
 				transitionLineage: o.transitionLineage,
+				executionProfile: o.executionProfile,
+				...(launch.model == null ? {} : { model: launch.model }),
+				...(launch.effort == null ? {} : { effort: launch.effort }),
+				permissionMode: launch.permissionMode,
 				authority: {
 					interactionProfile: o.interactionProfile,
 					authority: { runtimeWorkspaceId: o.workspaceId },
@@ -147,6 +153,8 @@ function runtimeInspectionWire(observed: Record<string, unknown>) {
 			state: "transitioning",
 			stage: o.state === "repair_required" ? "repair_required" : o.stage,
 			operationId: o.operationId,
+			targetInteractionProfile: o.targetInteractionProfile,
+			targetExecutionProfile: o.targetExecutionProfile,
 		};
 	return { ...o, schemaVersion: 1 };
 }
@@ -154,10 +162,10 @@ function runtimeInspectionWire(observed: Record<string, unknown>) {
 /** A runtime client's `inspectChange` over a mocked `inspect`, which reads the
  * answer with the contract's own reader as the real client does. */
 export function inspectChangeOver(
-	inspect: () => Promise<Record<string, unknown>>,
+	inspect: (agentId: string, route: unknown) => Promise<Record<string, unknown>>,
 ) {
-	return async (_agentId: string, _route: unknown, change: AgentRuntimeChange) => {
-		const observed = await inspect();
+	return async (agentId: string, route: unknown, change: AgentRuntimeChange) => {
+		const observed = await inspect(agentId, route);
 		const wire = runtimeInspectionWire(observed);
 		return { outcome: agentRuntimeChangeOutcome(wire, change), observed };
 	};

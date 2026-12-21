@@ -1,4 +1,4 @@
-import { PanelRight } from "lucide-react";
+import { LayoutGrid, PanelRight } from "lucide-react";
 import {
 	type ReactNode,
 	useCallback,
@@ -23,17 +23,21 @@ import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
+import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
+import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import {
 	useAgentProjectName,
 	useBackendAgents,
 	useRowName,
 	type WorkRow,
 } from "@/components/work/useWorkConversations";
+import { nativeConversationViewAvailability } from "@/lib/agents/nativeConversationView";
 import { t } from "@/lib/i18n";
+import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { showReceivedFile } from "@/lib/files/receivedFile";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
 import type { TeamClient } from "@/lib/team/client/teamClient";
@@ -49,21 +53,66 @@ import type { Agent } from "@/types";
 
 /** The new Work screen's main area (#2651): the person's conversation with
  * the agent of the row the list shows, and its work beside it when asked.
- * Until the agent wrote to the person, its work is what shows, with its
- * timeline and its box. */
+ * Until the agent wrote to the person, a local Claude, Codex or Pi terminal
+ * shows its work, with its timeline and its own box; any other agent shows
+ * a box whose first send opens their conversation (#3111). */
 export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
-	const [workShown, setWorkShown] = useState(false);
 	const dayStart = useLocalDayTick();
 	const name = useRowName(row);
 	if (!row) return <PaneEmptyState title={t("work.list.empty")} />;
-	const agent = row.agent?.app;
-	if (!row.direct && agent) {
+	const agent = row.agent;
+	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} profile={agent.profile} name={name} dayStart={dayStart} />;
+	return <ConversationArea row={row} name={name} dayStart={dayStart} />;
+}
+
+/** An agent that has not written to the person: its own box where its
+ * provider shows one here, else the box that writes to it first. */
+function NotWrittenYet({
+	row,
+	agent,
+	profile,
+	name,
+	dayStart,
+}: {
+	row: WorkRow;
+	agent: Agent;
+	profile: string;
+	name: string;
+	dayStart: number;
+}) {
+	const { runtime } = useNativeAgentResponseState(agent);
+	// Judged from what is known at mount, so a moment without the runtime's
+	// state doesn't swap one box for the other.
+	if (nativeConversationViewAvailability(agent, runtime).offered) {
 		return (
 			<div className="flex min-h-0 min-w-0 flex-1">
 				<AgentWork agentId={agent.id} dayStart={dayStart} />
 			</div>
 		);
 	}
+	return (
+		<ConversationArea row={row} name={name} dayStart={dayStart}>
+			<WorkWriteFirst profile={profile} agentId={agent.id} name={name} />
+		</ConversationArea>
+	);
+}
+
+/** The conversation's place: its head, the conversation under it (or
+ * `children` before there is one), and the agent's work beside it when
+ * asked. */
+function ConversationArea({
+	row,
+	name,
+	dayStart,
+	children,
+}: {
+	row: WorkRow;
+	name: string;
+	dayStart: number;
+	children?: ReactNode;
+}) {
+	const [workShown, setWorkShown] = useState(false);
+	const agent = row.agent?.app;
 	return (
 		<WorkConversationArea openWork={agent ? () => setWorkShown(true) : undefined}>
 			<section className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -73,13 +122,15 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 					workShown={workShown}
 					onToggleWork={agent ? () => setWorkShown((shown) => !shown) : undefined}
 				/>
-				{row.direct && (
+				{row.direct ? (
 					<DirectConversationBody
 						conversation={row.direct.conversation}
 						name={name}
 						// Its work beside shows what it asks: the conversation keeps the line.
 						asking={workShown ? undefined : agent}
 					/>
+				) : (
+					children
 				)}
 			</section>
 			{agent && workShown && (
@@ -113,18 +164,30 @@ function WorkConversationHead({
 	const agent = row.agent?.app;
 	const project = useAgentProjectName(agent);
 	return (
-		<header className="flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline pr-2 pl-4">
+		<header className="@container/chat flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline pr-2 pl-4">
 			<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">{name}</h1>
 			{project && <span className="min-w-0 truncate text-meta text-muted-foreground">{project}</span>}
+			{agent && (
+				<ToolbarControl
+					label={t("work.conversation.openPane")}
+					icon={<LayoutGrid aria-hidden="true" className="size-3.5" />}
+					reveal={0}
+					className="ml-auto text-meta"
+					onClick={() => revealAgent(agent.id)}
+				>
+					{t("work.conversation.openPane")}
+				</ToolbarControl>
+			)}
 			{onToggleWork && (
 				<ToolbarControl
 					label={t("work.conversation.showWork")}
 					icon={<PanelRight aria-hidden="true" className="size-3.5" />}
-					status={t("work.conversation.showWork")}
 					aria-pressed={workShown}
-					className={cn("ml-auto text-meta", workShown && "bg-glass-tint-selected text-foreground")}
+					className={cn("text-meta", workShown && "bg-glass-tint-selected text-foreground")}
 					onClick={onToggleWork}
-				/>
+				>
+					{t("work.conversation.showWork")}
+				</ToolbarControl>
 			)}
 		</header>
 	);
