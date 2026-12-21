@@ -1,5 +1,5 @@
 import { Check } from "lucide-react";
-import { useId, useState } from "react";
+import { Fragment, useId, useState } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamKeepDecided } from "@/components/team/TeamDecisions";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
@@ -10,14 +10,15 @@ import { Label } from "@/components/ui/label";
 import { t } from "@/lib/i18n";
 import { answerFitsResponse } from "@/lib/interactions/interactionProjection";
 import { askNoteKey, fieldsAnswer, keptFor, settledAnswer, withinFieldBytes } from "@/lib/team/askCard";
-import type {
-	ConversationKey,
-	TeamAnswerGiven,
-	TeamAnswerValue,
-	TeamAskField,
-	TeamAskResponse,
-	TeamMessage,
-	TeamNotice,
+import {
+	type ConversationKey,
+	conversationOf,
+	type TeamAnswerGiven,
+	type TeamAnswerValue,
+	type TeamAskField,
+	type TeamAskResponse,
+	type TeamMessage,
+	type TeamNotice,
 } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 import { cn } from "@/lib/utils";
@@ -152,12 +153,33 @@ function Fields({
 	);
 }
 
+/** The line on a permission card from a server's agent: the leave it asks is
+ * for that server, named as the person calls it. A line breaks only between
+ * the name's words, so no word of it is cut. */
+function AsksOn({ server }: { server: string }) {
+	const [before = "", ...after] = t("team.question.permissionOn", { server: "\u0000" }).split("\u0000");
+	return (
+		<p className="m-0 text-muted-foreground">
+			{before}
+			{server.split(" ").map((word, at) => (
+				// A word may repeat, and words never reorder: its place is its key.
+				<Fragment key={at}>
+					{at > 0 && " "}
+					<span className="whitespace-nowrap">{word}</span>
+				</Fragment>
+			))}
+			{after.join("")}
+		</p>
+	);
+}
+
 /** The card under an agent's question (#2651): its choices, one click for a
  * single one, or its fields, filled in and sent at once; once settled, what
  * was chosen or filled in. Only the person it asks answers it, and only
  * from the card; a form this build can't draw shows its words and that a
  * newer Dure can answer. An answer is information for the agent, never a
- * permission; one chosen or filled in can be kept for the project (#2846). */
+ * permission; one chosen or filled in can be kept for the project (#2846).
+ * A server agent's question that asks leave says which server it is for. */
 export function TeamAsk({ conversation, message }: { conversation: ConversationKey; message: TeamMessage }) {
 	const { snapshot, actions } = useTeamChannels();
 	const [busy, setBusy] = useState(false);
@@ -186,10 +208,13 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 	const value = settled === "words" ? undefined : settled;
 	// Only the person it asked keeps what they answered.
 	const project = message.author === snapshot.viewer ? undefined : keptFor(ask, settled);
+	const { organization } = conversationOf(conversation);
+	const server = ask.permission ? snapshot.organizations.find((each) => each.id === organization)?.server : undefined;
 	return (
 		<div data-slot="team-ask" className="flex flex-col gap-1.5 pt-0.5">
 			{response.kind === "select" && <Choices response={response} settled={value} answering={answering} />}
 			{response.kind === "fields" && <Fields fields={response.fields} settled={value} answering={answering} />}
+			{server !== undefined && <AsksOn server={server} />}
 			{note && <p className="m-0 text-muted-foreground">{t(note)}</p>}
 			{notice && <TeamInlineNotice notice={notice} />}
 			{project && <TeamKeepDecided conversation={conversation} seq={message.seq} project={project} />}

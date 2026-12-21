@@ -69,7 +69,7 @@ import { askedProject, type ProjectDecisions } from "@/lib/team/projectDecisions
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
-import { grantedBetweenTwo, withAnswers, withAppAgents, withParties } from "@/lib/work/directConversationView";
+import { grantedBetweenTwo, withAppAgents, withBackend, withParties } from "@/lib/work/directConversationView";
 import { useWorkSideStore, type WorkSidePreviewTarget } from "@/lib/work/workSideStore";
 import type { Agent } from "@/types";
 
@@ -321,6 +321,7 @@ export function WorkConversationSource({ profile, children }: { profile?: string
 	// The workspace is known once the list reached that backend.
 	const { rows } = useSyncExternalStore(list.subscribe, list.getState);
 	const parties = useMemo(() => rows.flatMap((row) => (row.source.profile === profile ? row.with : [])), [rows, profile]);
+	const server = rows.find((row) => row.source.profile === profile)?.source.server;
 	const there = profile === undefined ? undefined : list.workspaceOf(profile);
 	const [tries, again] = useReducer((tried: number) => tried + 1, 0);
 	return (
@@ -335,6 +336,7 @@ export function WorkConversationSource({ profile, children }: { profile?: string
 			parties={parties}
 			files={there.files}
 			answers={there.answers === true}
+			{...(server === undefined ? {} : { server })}
 			decisions={there.decisions}
 		>
 			{children}
@@ -353,6 +355,7 @@ function ClientSource({
 	parties,
 	files,
 	answers,
+	server,
 	decisions,
 	children,
 }: {
@@ -365,6 +368,8 @@ function ClientSource({
 	files?: WorkspaceFiles;
 	/** That backend keeps which message a message answers. */
 	answers: boolean;
+	/** What the person calls the server that backend runs on. */
+	server?: string;
 	/** What the person decided there; absent while that backend keeps none. */
 	decisions?: ProjectDecisions;
 	children: ReactNode;
@@ -397,7 +402,10 @@ function ClientSource({
 	// The same snapshot while the people hold every party: the list changes
 	// more often than who is in.
 	const named = useMemo(() => withParties(read, parties), [read, parties]);
-	const snapshot = useMemo(() => withAnswers(withAppAgents(named, agents), answers), [named, agents, answers]);
+	const snapshot = useMemo(
+		() => withBackend(withAppAgents(named, agents), { answers, ...(server === undefined ? {} : { server }) }),
+		[named, agents, answers, server],
+	);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
 	return (
 		<TeamChannelsProvider source={source}>
