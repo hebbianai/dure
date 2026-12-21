@@ -5,7 +5,7 @@ mod fixture_executable;
 use fixture_executable::write_fixture_executable;
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -570,12 +570,18 @@ fn persistent_transport_fences_actions_and_streams_durable_invalidations() {
     assert_eq!(stopped["kind"], "dure.backend.response");
     server.join().unwrap().unwrap();
     // Each subscription under way ends with its connection, as before the
-    // backend let go of its listener first.
+    // backend let go of its listener first. macOS refuses a read timeout with
+    // `EINVAL` once the other end has closed; with it gone no read can block,
+    // so read without one.
     for mut connection in saturated_subscriptions {
-        connection
+        match connection
             .get_ref()
             .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+        {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::InvalidInput => {}
+            Err(error) => panic!("subscription read timeout failed: {error}"),
+        }
         let mut rest = Vec::new();
         connection
             .read_to_end(&mut rest)
