@@ -470,6 +470,9 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.other": "会話を共有できませんでした ({code})。",
 	"agents.accountSwitch.unfinished": "アカウントの切り替えを完了できませんでした。",
 	"agents.accountSwitch.stateUnknown": "エージェントが起動してからまだ何も報告していないため、待機中かどうか Dure には分かりません。メッセージを送り、返答が来てから切り替えてください。",
+	"agents.accountSwitch.accountFolder":
+		"新しいアカウントのフォルダーに独自の {entries} があり、Dure が共有のものをつなぐ場所をふさいでいます。フォルダーの外へ移してから、もう一度切り替えてください。",
+	"agents.accountSwitch.moreEntries": "ほか {count} 件",
 	"agents.accountSwitch.unchanged": "{reason}何も変更していません。",
 	"agents.accountSwitch.stopped": "{reason}エージェントは停止しました。再開すると、以前のアカウントで戻ります。",
 	"agents.accountSharing.oldFolders": "サインイン情報とプロジェクトの権限は各アカウントに残ります。以前のフォルダもそのまま残ります:",
@@ -802,4 +805,9 @@ export const agents: Record<string, string> = {
 	"agents.update.auto.title": "更新のたびにエージェントも更新",
 	"agents.update.auto.desc": "Dure を更新すると、エージェントは手が空いたときに新しいリリースで再起動します。予定済みのタスク、送信されていないテキスト、質問があるエージェントはあなたを待ちます。",
 	"agents.update.auto.needsBackend": "このコンピューターに新しい Dure バックエンドが必要です。",
+	"agents.update.askOne": "1 件に終了を依頼",
+	"agents.update.askMany": "{count} 件に終了を依頼",
+	"agents.update.state.asked": "バックグラウンド作業を終えるよう依頼しました。終わるまで待ちます。",
+	"agents.update.state.tryingAgain": "再起動が拒否されました。もう一度試します。",
+	"agents.update.state.updatedUntold": "更新済み。バックグラウンド作業を再開するよう Dure が伝えます。",
 };

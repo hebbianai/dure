@@ -18,6 +18,7 @@ import {
 	type AgentUpdateRunState,
 	agentUpdateRowInHand,
 	getAgentUpdateRun,
+	resumeAskedAgents,
 	startAutomaticAgentUpdate,
 	subscribeAgentUpdateRun,
 } from "@/lib/agents/agentUpdateRun";
@@ -271,6 +272,14 @@ export function useAutomaticAgentUpdate(): void {
 			startAutomaticAgentUpdate(older, agentUpdateBackend);
 		}
 	}, [on, supported, older]);
+}
+
+/** Agents asked to end their background work before the app was closed are
+ * restarted once they rest, as they were told, and told once they restarted.
+ * The main window runs this once. */
+export function useAskedAgents(): void {
+	const older = useOlderAgents();
+	useEffect(() => resumeAskedAgents(older, agentUpdateBackend), [older]);
 }
 
 /** The version the card was answered "Not now" for, and how to answer it. */

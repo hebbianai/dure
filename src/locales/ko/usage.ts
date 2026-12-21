@@ -22,7 +22,6 @@ export const usage: Record<string, string> = {
 	"usage.cleanup.busy": "다른 에이전트 작업이 진행 중입니다.",
 	"usage.cleanup.notStable": "관측 가능한 안정 상태의 런타임이 없습니다.",
 	"usage.cleanup.noConversation": "재개에 필요한 대화가 확인되지 않았습니다.",
-	"usage.cleanup.capacity": "관측기가 추적 가능한 한도에 도달했습니다.",
 	"usage.cleanup.unavailable": "필요한 런타임 근거를 확인할 수 없습니다.",
 	"usage.cleanup.otherReason": "이 버전에서 설명할 수 없는 사유입니다. 진단 코드를 확인하세요.",
 	"usage.cleanup.reasonCode": "진단 코드",

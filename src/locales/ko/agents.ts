@@ -469,6 +469,9 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.other": "대화를 공유하지 못했습니다 ({code}).",
 	"agents.accountSwitch.unfinished": "계정 전환을 끝내지 못했습니다.",
 	"agents.accountSwitch.stateUnknown": "에이전트가 시작된 뒤 아직 아무 상태도 알리지 않아, 지금 쉬고 있는지 Dure가 알 수 없습니다. 메시지를 하나 보내고, 답이 온 뒤에 전환하세요.",
+	"agents.accountSwitch.accountFolder":
+		"새 계정 폴더에서 Dure가 공유 항목을 연결하는 자리에 자체 {entries} 항목이 있습니다. 이 항목을 폴더 밖으로 옮긴 뒤 다시 전환하세요.",
+	"agents.accountSwitch.moreEntries": "그 밖의 {count}개",
 	"agents.accountSwitch.unchanged": "{reason} 아무것도 바뀌지 않았습니다.",
 	"agents.accountSwitch.stopped": "{reason} 에이전트가 멈췄습니다. 재개하면 이전 계정으로 다시 시작합니다.",
 	"agents.accountSharing.oldFolders": "로그인 정보와 프로젝트 권한은 각 계정에 그대로 남습니다. 이전 폴더도 그대로 보관됩니다:",
@@ -801,4 +804,9 @@ export const agents: Record<string, string> = {
 	"agents.update.auto.title": "업데이트할 때마다 에이전트도 업데이트",
 	"agents.update.auto.desc": "Dure를 업데이트하면 에이전트는 쉬는 때에 새 릴리스로 다시 시작합니다. 예약된 작업, 보내지 않은 텍스트, 질문이 있는 에이전트는 직접 처리할 때까지 기다립니다.",
 	"agents.update.auto.needsBackend": "이 컴퓨터에 더 새로운 Dure 백엔드가 필요합니다.",
+	"agents.update.askOne": "1개에 마무리 요청",
+	"agents.update.askMany": "{count}개에 마무리 요청",
+	"agents.update.state.asked": "백그라운드 작업을 끝내 달라고 요청했습니다. 끝낼 때까지 기다립니다.",
+	"agents.update.state.tryingAgain": "다시 시작이 거부되었습니다. 다시 시도합니다.",
+	"agents.update.state.updatedUntold": "업데이트됨. Dure가 백그라운드 작업을 다시 시작하라고 알려 줍니다.",
 };

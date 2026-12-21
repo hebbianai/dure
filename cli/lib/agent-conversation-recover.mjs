@@ -1,6 +1,6 @@
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
-import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
 import { sameAgentRuntimeFence } from "./contracts/agent-runtime.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 
@@ -36,8 +36,9 @@ function withRecoverGuidance(error, profile) {
  * whether the returned binding names a new provider runtime.
  */
 export async function recoverAgentConversation({
-  backend, expectedBinding, requestId, deadlineMs = 45_000, requestBackend = performBackendProfileRequest,
+  backend, expectedBinding, requestId, requestBackend = performBackendProfileRequest,
 }) {
+  const deadlineMs = BACKEND_WORKFLOW_DEADLINE_MS;
   let response;
   try {
     response = await requestBackend(

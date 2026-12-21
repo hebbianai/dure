@@ -537,17 +537,18 @@ pub(super) async fn load_or_admit_with_activation(
     .await?;
     // As a move's apply does (#2902): the launch also prepares the account
     // folder, and a refusal there after admission left the change admitted,
-    // for recovery to finish by itself once the login worked (#2662). A change
-    // in place starts nothing.
+    // for recovery to finish by itself once the login worked (#2662). The
+    // refusal names the check a start names (#2733). A change in place starts
+    // nothing.
     let prepared = if in_place {
         None
     } else {
         Some(Box::new(
             state
                 .credential_profiles
-                .prepare_for_launch(&source.provider_id, &target_execution_profile)
+                .prepare_for_launch_with_detail(&source.provider_id, &target_execution_profile)
                 .await
-                .map_err(|error| crate::BackendDispatchError::from(error.code().to_string()))?,
+                .map_err(crate::BackendDispatchError::from)?,
         ))
     };
 
