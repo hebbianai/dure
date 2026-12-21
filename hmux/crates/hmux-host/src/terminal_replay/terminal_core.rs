@@ -1,3 +1,4 @@
+use super::cold_history::ColdHistoryProjectionSource;
 use super::composite_viewport_source::HotHistoryViewportSource;
 use super::line_reading::RowCell;
 use super::terminal_history_transfer::TerminalHistoryTransferSource;
@@ -70,6 +71,7 @@ pub(super) trait TerminalCore: Send {
         &self,
         profile: ScreenSnapshotProfile,
         maximum: usize,
+        cold_history: Option<&ColdHistoryProjectionSource>,
     ) -> Result<SnapshotRepaint, TerminalReplayError>;
     fn checkpoint(&self, maximum: usize) -> Result<TerminalCoreCheckpoint, TerminalReplayError>;
     fn encode_input(

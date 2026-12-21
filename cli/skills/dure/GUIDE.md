@@ -91,7 +91,10 @@ worktree, or with paths that can name the same file, and exits 3 when there is
 any overlap (0 none, 2 not claimed). The overlap check errs toward reporting:
 a character class or `**` counts as a possible match. A claim stays until its
 holder or anyone else runs `dure claim --release HOLDER`; it does not expire
-with its Session.
+with its Session. Without HOLDER, `dure claim --release` releases this
+Session's claim or, when it holds none, the one claim recorded for this
+checkout, such as one you made in an earlier Session; when there are several,
+it lists each with the command that releases it.
 
 ## Check disk space and reclaim finished worktrees
 

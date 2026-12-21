@@ -45,6 +45,7 @@ use crate::managed_provider_connection::{
     AttachLogin, AttachedProviderConnection, ManagedProviderConnection, running_provider_answered,
 };
 
+mod agy_cloud;
 pub(crate) mod cloud;
 mod codex_cloud;
 mod configuration;

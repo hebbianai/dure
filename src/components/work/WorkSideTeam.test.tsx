@@ -189,6 +189,7 @@ describe("WorkSideTeam", () => {
 		expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
 			t("work.side.tab.work"),
 			t("work.side.tab.team"),
+			t("work.side.tab.files"),
 			t("work.side.tab.about"),
 		]);
 
@@ -204,6 +205,7 @@ describe("WorkSideTeam", () => {
 		);
 		expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
 			t("work.side.tab.work"),
+			t("work.side.tab.files"),
 			t("work.side.tab.about"),
 		]);
 	});

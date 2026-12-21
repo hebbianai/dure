@@ -5,7 +5,9 @@ import {
 	findWorkConversations,
 	rowMarkState,
 	shownWorkRow,
+	type NamedWorkRow,
 	workConversationList,
+	workRowDetails,
 } from "@/lib/work/conversationList";
 
 const agent = (id: string, more: Partial<ListAgent> = {}): ListAgent => ({
@@ -351,5 +353,61 @@ describe("shownWorkRow", () => {
 			key: "local\nlead",
 			waiting: false,
 		});
+	});
+});
+
+describe("workRowDetails", () => {
+	const place = (key: string, name: string, computer: string, agent?: NamedWorkRow["agent"]): NamedWorkRow => ({
+		key,
+		name,
+		computer,
+		...(agent ? { agent } : {}),
+	});
+	const checkout = (branch: string) => ({ name: branch, branch, worktreePath: `/work/${branch}` });
+
+	it("adds nothing to names no other row has", () => {
+		expect(workRowDetails([place("a", "lead", "This computer"), place("b", "docs", "Build server")])).toEqual(new Map());
+	});
+
+	it("adds the computer to each row of a name that runs on more than one", () => {
+		const details = workRowDetails([
+			place("a", "dure lead", "This computer"),
+			place("b", "dure lead", "Build server"),
+			place("c", "docs", "Build server"),
+		]);
+		expect(details).toEqual(
+			new Map([
+				["a", ["This computer"]],
+				["b", ["Build server"]],
+			]),
+		);
+	});
+
+	it("tells two of one name on one computer apart by where they work", () => {
+		const details = workRowDetails([
+			place("a", "dure", "This computer", checkout("agent/menu-bar")),
+			place("b", "dure", "This computer", checkout("agent/tray")),
+		]);
+		expect(details).toEqual(
+			new Map([
+				["a", ["agent/menu-bar"]],
+				["b", ["agent/tray"]],
+			]),
+		);
+	});
+
+	it("uses both where the computer alone leaves two alike", () => {
+		const details = workRowDetails([
+			place("a", "dure", "This computer", checkout("main")),
+			place("b", "dure", "Build server", checkout("agent/one")),
+			place("c", "dure", "Build server", checkout("agent/two")),
+		]);
+		expect(details).toEqual(
+			new Map([
+				["a", ["This computer"]],
+				["b", ["Build server", "agent/one"]],
+				["c", ["Build server", "agent/two"]],
+			]),
+		);
 	});
 });

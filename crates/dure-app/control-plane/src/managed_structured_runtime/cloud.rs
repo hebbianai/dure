@@ -8,6 +8,8 @@ pub(crate) fn diagnostic(code: &str) -> Option<&'static str> {
     match code {
         "cloud_runtime_unsupported" => Some("Update Dure to run agents in the cloud."),
         "cloud_environment_invalid" => Some("Paste the complete published environment ID."),
+        "cloud_remote_login" => Some("Choose the login that owns the remote project."),
+        "cloud_remote_cli" => Some("Install a CLI with remote project and conversation support."),
         _ => codex_cloud::diagnostic(code)
             .or_else(|| crate::claude_structured_runtime::cloud::diagnostic(code)),
     }
@@ -23,29 +25,52 @@ pub(crate) fn validate(
     provider: &ProviderIdV1,
     environment_id: Option<&str>,
 ) -> Result<(), String> {
-    if !supports_cloud(crate::control_plane_build_identity::capabilities()) {
+    validate_for(
+        provider.as_str(),
+        environment_id,
+        crate::control_plane_build_identity::capabilities(),
+    )
+}
+
+fn validate_for(
+    provider: &str,
+    environment_id: Option<&str>,
+    capabilities: &[String],
+) -> Result<(), String> {
+    if !supports_cloud(capabilities) {
         return Err("cloud_runtime_unsupported".into());
     }
-    match provider.as_str() {
-        "codex" if environment_id.is_none_or(codex_cloud::valid_environment) => Ok(()),
-        "codex" => Err("cloud_environment_invalid".into()),
-        "claude"
-            if environment_id.is_none()
-                && crate::control_plane_build_identity::capabilities()
-                    .iter()
-                    .any(|cap| cap == "agent_spawn.cloud_claude.v1") =>
-        {
-            Ok(())
+    let supports = |writer: &str| capabilities.iter().any(|cap| cap == writer);
+    match provider {
+        "antigravity" if !supports("agent_spawn.cloud_antigravity.v1") => {
+            Err("cloud_runtime_unsupported".into())
         }
+        "antigravity" if environment_id.is_some_and(agy_cloud::valid_project) => Ok(()),
+        "codex" if environment_id.is_none_or(codex_cloud::valid_environment) => Ok(()),
+        // Refusal harm (access): an unresolved remote project fell back to a machine default.
+        "codex" | "antigravity" => Err("cloud_environment_invalid".into()),
+        "claude" if supports("agent_spawn.cloud_claude.v1") && environment_id.is_none() => Ok(()),
         _ => Err("cloud_runtime_unsupported".into()),
     }
 }
 
+pub(super) fn executable(provider: &ManagedProviderExecutable) -> Result<PathBuf, Error> {
+    provider.current().map_err(|_| {
+        let code = match provider.kind {
+            ManagedProviderKind::Antigravity => "cloud_remote_cli",
+            _ => "cloud_cli_missing",
+        };
+        error(ErrorKind::RuntimeUnavailable, code).with_detail(diagnostic(code).map(str::to_owned))
+    })
+}
+
 pub(super) async fn preflight(provider: &ManagedProviderExecutable) -> Result<(), Error> {
-    let program = provider
-        .current()
-        .map_err(|_| error(ErrorKind::RuntimeUnavailable, "cloud_cli_missing"))?;
+    let program = executable(provider)?;
     match provider.kind {
+        ManagedProviderKind::Antigravity => agy_cloud::check(&program).await.map_err(|failure| {
+            Error::new(ErrorKind::RuntimeUnavailable, failure.code)
+                .with_detail(Some(failure.detail))
+        }),
         ManagedProviderKind::Codex => codex_cloud::check(&program).await.map_err(|failure| {
             Error::new(ErrorKind::RuntimeUnavailable, failure.code)
                 .with_detail(Some(failure.detail))
@@ -62,6 +87,33 @@ fn cloud_writes_require_a_reader_and_writer() {
     assert!(supports_cloud(
         crate::control_plane_build_identity::capabilities()
     ));
+}
+
+#[cfg(test)]
+#[test]
+fn remote_cloud_requires_a_distinct_unadvertised_writer_and_project() {
+    let mut caps = crate::control_plane_build_identity::capabilities().to_vec();
+    assert_eq!(
+        validate_for("antigravity", Some("project_a"), &caps),
+        Err("cloud_runtime_unsupported".into())
+    );
+    caps.push("agent_spawn.cloud_antigravity.v1".into());
+    for id in [
+        None,
+        Some(""),
+        Some("--help"),
+        Some("Project Name"),
+        Some("https://example.com"),
+    ] {
+        assert_eq!(
+            validate_for("antigravity", id, &caps).unwrap_err(),
+            "cloud_environment_invalid"
+        );
+    }
+    assert!(validate_for("antigravity", Some("project_a"), &caps).is_ok());
+    assert!(validate_for("codex", Some("project_a"), &caps).is_err());
+    caps.retain(|cap| cap != "agent_spawn.cloud_reader.v1");
+    assert!(validate_for("antigravity", Some("project_a"), &caps).is_err());
 }
 
 pub(crate) async fn run(
@@ -119,24 +171,9 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
             return Ok(binding);
         }
         let provider = &self.configuration.provider;
-        let program = provider.current().map_err(|_| {
-            error(ErrorKind::RuntimeUnavailable, "cloud_cli_missing")
-                .with_detail(diagnostic("cloud_cli_missing").map(str::to_owned))
-        })?;
-        let (_, cwd) = self.runtime_place(&binding, false, None).await?;
+        let (workspace, cwd) = self.runtime_place(&binding, false, None).await?;
         let (_, first_message) =
             structured_prompt_identity(&plan.operation_id).ok_or_else(invalid)?;
-        let commands = match provider.kind {
-            ManagedProviderKind::Codex => codex_cloud::CodexCloud::new(
-                program,
-                cwd,
-                self.credential_profiles.clone(),
-                environment_id,
-                first_message,
-                self.conversation_service.clone(),
-            ),
-            _ => return Err(unsupported()),
-        };
         let journal = crate::provider_timeline_journal::ProviderTimelineJournal::new(
             self.conversation_service.clone(),
             &binding,
@@ -146,8 +183,31 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
         if journal.sequence().await == 0 {
             journal.start_session().await.map_err(|_| unavailable())?;
         }
+        let commands: Arc<dyn crate::agent_conversation::AgentProviderCommands> =
+            match provider.kind {
+                ManagedProviderKind::Antigravity => Arc::new(
+                    agy_cloud::Remote::new(
+                        self,
+                        Arc::new(journal),
+                        workspace,
+                        cwd,
+                        environment_id.ok_or_else(invalid)?,
+                        first_message,
+                    )
+                    .await?,
+                ),
+                ManagedProviderKind::Codex => Arc::new(codex_cloud::CodexCloud::new(
+                    executable(provider)?,
+                    cwd,
+                    self.credential_profiles.clone(),
+                    environment_id,
+                    first_message,
+                    self.conversation_service.clone(),
+                )),
+                _ => return Err(unsupported()),
+            };
         self.runtime_registry
-            .register(binding.clone(), Arc::new(commands))
+            .register(binding.clone(), commands)
             .map_err(|_| conflict())?;
         Ok(binding)
     }
@@ -159,7 +219,19 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
         let slot = self.slot(binding).await;
         let stopping = slot.lock().await;
         if let Ok(commands) = self.runtime_registry.for_stop(binding) {
-            commands.stop_client().await.map_err(|_| stop_failed())?;
+            commands.stop_client().await.map_err(|failure| {
+                if binding.provider_id.as_str() == "antigravity" {
+                    stop_failed()
+                        .with_detail(Some(failure.detail))
+                        .retaining_source()
+                } else {
+                    stop_failed()
+                }
+            })?;
+        } else if binding.provider_id.as_str() == "antigravity" {
+            return Err(stop_failed()
+                .with_detail(Some("Remote stop is unconfirmed.".into()))
+                .retaining_source());
         }
         self.runtime_registry
             .retire(&binding.interaction_session_id, &binding.runtime)
@@ -168,4 +240,30 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
         self.remove_empty_slot(binding, &slot).await;
         Ok(StructuredStop::new(ManagedStopOutcome::Stopped, None))
     }
+}
+
+pub(crate) fn github_repository(origin: &str) -> Option<&str> {
+    let name = [
+        "https://github.com/",
+        "git@github.com:",
+        "ssh://git@github.com/",
+    ]
+    .iter()
+    .find_map(|prefix| origin.strip_prefix(prefix))?
+    .trim_end_matches('/');
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    valid_github_name(name).then_some(name)
+}
+
+pub(crate) fn valid_github_name(name: &str) -> bool {
+    let Some((owner, repo)) = name.split_once('/') else {
+        return false;
+    };
+    [owner, repo].into_iter().all(|s| {
+        !s.is_empty()
+            && s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    })
 }

@@ -130,6 +130,7 @@ const AGENTS: readonly Agent[] = [
 		minutes: 4,
 		state: "working",
 		project: "web",
+		manager: "login-fix",
 		said: { en: "Two of the three flaky tests are fixed.", ko: "불안정한 테스트 세 개 중 두 개를 고쳤어요." },
 	},
 	{
@@ -161,6 +162,27 @@ const AGENTS: readonly Agent[] = [
 		state: "working",
 		project: "billing",
 		manager: "billing-lead",
+	},
+	{
+		id: "token-tests",
+		name: "token-tests",
+		provider: "codex",
+		hub: "laptop",
+		minutes: 12,
+		state: "working",
+		project: "web",
+		manager: "login-fix",
+	},
+	// In a folder that is no project of its computer's.
+	{
+		id: "certificate-check",
+		name: "certificate-check",
+		provider: "claude",
+		hub: "studio",
+		minutes: 44,
+		state: "waiting",
+		project: "",
+		said: { en: "The certificate expires on March 3.", ko: "인증서는 3월 3일에 만료돼요." },
 	},
 	{
 		id: "onboarding-copy",

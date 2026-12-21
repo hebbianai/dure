@@ -1,7 +1,8 @@
 // What the window that shows the app's alerts runs while it does
 // (alertingWindow.ts): main while it is open, otherwise the full window torn
 // out first. A person may close main and go on in a torn-out window, and the
-// agents' alerts and the app icon's Needs you badge go on there.
+// agents' alerts, the app icon's Needs you badge and the menu bar item go on
+// there.
 import { installAgentAttentionNotifier } from "@/lib/agents/agentAttentionNotifier";
 import { installAgentMuteSync } from "@/lib/agents/agentMuteSync";
 import { installAgentNoticeFeed } from "@/lib/agents/agentNoticeFeed";
@@ -10,6 +11,7 @@ import { installManagedAgentSemanticObserverRuntime } from "@/lib/agents/managed
 import { publishHubAlertRules } from "@/lib/hub/alertRules";
 import { followHostAlertChoices } from "@/lib/hub/hostAlertChoices";
 import { hubPublishAlertRules, hubTellHostAlertChoices } from "@/lib/ipc/system";
+import { installMenuBarItem } from "@/lib/menuBar/menuBarItem";
 import type { AlertingWindowRole } from "@/lib/workspace/window/alertingWindow";
 import { startWindowServices } from "@/lib/workspace/windowServices";
 
@@ -25,6 +27,9 @@ interface AlertingWindowServices {
 	 * closed. */
 	installAlertRules(): () => void;
 	installAppIconBadge(): () => void;
+	/** The menu bar item, or the tray icon, with the badge's number and Work's
+	 * conversations (#3098). */
+	installMenuBarItem(): () => void;
 	/** Observes each managed agent's Host for this window. */
 	installHostObservation(): () => void;
 }
@@ -42,12 +47,13 @@ const alertingWindowServices: AlertingWindowServices = {
 	installMutes: () => installAgentMuteSync(),
 	installAlertRules: () => publishHubAlertRules(hubPublishAlertRules),
 	installAppIconBadge: () => installAppIconBadge(),
+	installMenuBarItem: () => installMenuBarItem(),
 	installHostObservation: () => installManagedAgentSemanticObserverRuntime(),
 };
 
 /** The app's alerts: each agent's attention episodes and agents' notices as
- * notifications, the rules the backend's hub follows for its own, and the app
- * icon's Needs you badge. */
+ * notifications, the rules the backend's hub follows for its own, the app
+ * icon's Needs you badge and the menu bar item that shows the same number. */
 export function startAlertingWindowServices(
 	role: AlertingWindowRole,
 	services: AlertingWindowServices = alertingWindowServices,
@@ -62,6 +68,7 @@ export function startAlertingWindowServices(
 		// the rules go from here, not from main alone.
 		own(services.installAlertRules());
 		own(services.installAppIconBadge());
+		own(services.installMenuBarItem());
 		// What the alerts read: main observes each managed agent's Host among
 		// its global services, where it also feeds main's runtime projection.
 		// A window standing in for main observes it for the alerts alone, once

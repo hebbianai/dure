@@ -8,6 +8,9 @@
  *   read; `files-failed`: each reason why one did not open; `text-files`: a
  *   long Markdown note, a code file and a log over 64 KB, as their first
  *   lines, under a message with emphasis and a link (#3114);
+ * - `markdown`: an answer with a heading, a list, a command, a table and a
+ *   link (#3014); `&picture`: and a picture and a file with it; `&scrolled`:
+ *   its table scrolled to the end;
  * - `unreachable`: the computer can't be reached, and an answer was refused;
  * - `gone`: the agent was removed; `gone-away`: and its computer can't be
  *   reached;
@@ -42,6 +45,7 @@ import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
 import { fixtureText } from "@/qa/teamChannelsTexts";
+import { markdownAnswer, markdownQuestion } from "./messageMarkdown";
 import { picturePng } from "./pictures";
 
 const query = new URLSearchParams(location.search);
@@ -158,6 +162,17 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		}),
 	],
 	empty: () => [],
+	markdown: async () => [
+		me(4, markdownQuestion()),
+		agent(1, markdownAnswer(), query.has("picture")
+			? {
+					attachments: [
+						await shot(1, "login-suite.png", 1200, 800),
+						await other("login-suite.log", "text/plain", 12_000),
+					],
+				}
+			: {}),
+	],
 };
 const messages = await (SCENES[scene === "files-opening" ? "files" : scene] ?? (() => question))();
 const gone = scene.startsWith("gone");
@@ -343,6 +358,13 @@ document.getElementById("root")!.append(
 	),
 );
 view.setVisible(true);
+if (query.has("scrolled")) {
+	// Once the answer is drawn.
+	setTimeout(() => {
+		const table = document.querySelector(".chat__table");
+		if (table) table.scrollLeft = table.scrollWidth;
+	}, 900);
+}
 if (scene === "unreachable") {
 	const input = document.querySelector<HTMLTextAreaElement>(".chat__input")!;
 	input.value = "B, please.";

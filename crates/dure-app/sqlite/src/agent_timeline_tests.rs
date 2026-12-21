@@ -3097,3 +3097,125 @@ async fn active_turn_reads_lifecycle_index_without_parsing_message_history() {
         );
     }
 }
+
+#[tokio::test]
+async fn latest_turn_completed_reads_lifecycle_index_without_walking_history() {
+    use sqlx::Row;
+
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("latest-turn-completed.sqlite")).await;
+    let binding = interaction_binding();
+
+    // Seed an older epoch with a higher sequence (must be ignored), two
+    // completed turns in the active epoch, and 3,000+ trailing rows after the
+    // newest completed turn including a corrupt non-lifecycle row.
+    for (epoch, seq, item_id, body) in [
+        (
+            "stale-epoch",
+            9999_i64,
+            "stale-completed",
+            r#"{"type":"lifecycle","state":"turn_completed","detail":null}"#,
+        ),
+        (
+            binding.timeline_epoch.as_str(),
+            5_i64,
+            "completed-1",
+            r#"{"type":"lifecycle","state":"turn_completed","detail":null}"#,
+        ),
+        (
+            binding.timeline_epoch.as_str(),
+            20_i64,
+            "completed-2",
+            r#"{"type":"lifecycle","state":"turn_completed","detail":null}"#,
+        ),
+        (
+            binding.timeline_epoch.as_str(),
+            21_i64,
+            "started-after",
+            r#"{"type":"lifecycle","state":"turn_started","detail":null}"#,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO agent_timeline_rows \
+             (interaction_session_id, timeline_epoch, sequence, item_id, body_json, created_at_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?3)",
+        )
+        .bind(binding.interaction_session_id.as_str())
+        .bind(epoch)
+        .bind(seq)
+        .bind(item_id)
+        .bind(body)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "WITH RECURSIVE numbers(n) AS (SELECT 100 UNION ALL SELECT n + 1 FROM numbers WHERE n < 3100) \
+         INSERT INTO agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, item_id, body_json, created_at_ms) \
+         SELECT ?1, ?2, n, 'trailing-message-' || n, \
+         json_object('type', 'message', 'role', 'assistant', 'markdown', printf('%8192s', 'history')), n FROM numbers",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE agent_timeline_rows SET body_json = '{' WHERE sequence = 3099")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    sqlx::query("ANALYZE").execute(&store.pool).await.unwrap();
+
+    let latest = store
+        .latest_agent_turn_completed(&binding.interaction_session_id)
+        .await
+        .unwrap()
+        .expect("newest completed turn in current epoch");
+    assert_eq!(latest.epoch, binding.timeline_epoch);
+    assert_eq!(latest.sequence, 20);
+
+    let missing = store
+        .latest_agent_turn_completed(&AgentInteractionSessionIdV1::new("unknown-session").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(missing, None);
+
+    let mut connection = store.pool.acquire().await.unwrap();
+    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        super::agent_timeline::LATEST_TURN_COMPLETED_SQL
+    )))
+    .bind(binding.interaction_session_id.as_str())
+    .fetch_all(&mut *connection)
+    .await
+    .unwrap();
+    let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
+    assert!(
+        details.iter().any(|line| line.contains(
+            "INDEX agent_timeline_rows_lifecycle (interaction_session_id=? AND timeline_epoch=? AND lifecycle_state=?)"
+        )),
+        "expected point seek on partial lifecycle index: {details:?}"
+    );
+    assert!(
+        !details
+            .iter()
+            .any(|line| line.contains("SCAN ") || line.contains("TEMP B-TREE")),
+        "query must not scan tables or sort in a temp B-tree: {details:?}"
+    );
+
+    let program = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN {}",
+        super::agent_timeline::LATEST_TURN_COMPLETED_SQL
+    )))
+    .bind(binding.interaction_session_id.as_str())
+    .fetch_all(&mut *connection)
+    .await
+    .unwrap();
+    for instruction in program {
+        let function: Option<String> = instruction.get("p4");
+        assert!(
+            !function.is_some_and(|name| name.starts_with("json_")),
+            "the indexed lookup must not parse payloads"
+        );
+    }
+}
