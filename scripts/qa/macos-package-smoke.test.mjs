@@ -19,7 +19,9 @@ const REFUSAL_OF_RESTRICTED_ENTITLEMENTS = new Map([
 ]);
 
 function macosMajorVersion() {
-	return Number.parseInt(spawnSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).stdout, 10);
+	const version = spawnSync("sw_vers", ["-productVersion"], { encoding: "utf8" });
+	expect(version.status).toBe(0);
+	return Number.parseInt(version.stdout, 10);
 }
 
 // Fixture apps that end before they show a window, so no window takes focus.
@@ -80,8 +82,10 @@ describe.runIf(process.platform === "darwin")("a start that ends before its wind
 		const ended = "the app exited before its window: killed by signal 9; the system refused its code signature: ";
 		expect(run.stderr).toContain(ended);
 		const reason = REFUSAL_OF_RESTRICTED_ENTITLEMENTS.get(macosMajorVersion());
-		if (reason) expect(run.stderr).toContain(`${ended}${reason}`);
-		else expect(run.stderr.split(ended)[1]).toMatch(/^.+ \(-\d+\)$/m);
+		// The reason ends its line, or the app's last output follows it.
+		const given = run.stderr.split(ended)[1].split("\n")[0].split("; its last output: ")[0];
+		if (reason) expect(given).toBe(reason);
+		else expect(given).toMatch(/^.+ \(-\d+\)$/);
 	}, 120_000);
 
 	test("an app that quits fails with its exit status and last output", () => {
