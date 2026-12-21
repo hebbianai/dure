@@ -46,7 +46,6 @@ export const en: Record<string, string> = {
   "new.permission.require_approvals": "Ask for approval",
   "new.permission.auto_edit": "Allow edits",
   "new.permission.bypass_approvals": "Full access",
-  "new.entryHint": "Start with a note",
 
   "terminal.enableInput": "Enable input",
   "terminal.reconnectNow": "Reconnect now",
@@ -447,7 +446,6 @@ export const en: Record<string, string> = {
   "표시할 세션 없음": "No sessions to show",
   "{hub}에 연결됨.": "Connected to {hub}.",
   "+를 눌러 에이전트를 시작하세요.": "Press + to start an agent.",
-  추가: "Add",
   "SSH 호스트 추가": "Add an SSH host",
   // 홈 목록의 길게 누르기 메뉴와 연결 실패 카드 (Figma 3356:85254 / 85402 / 85606)
   "세션 열기": "Open session",
@@ -573,7 +571,6 @@ export const en: Record<string, string> = {
   "커밋에 포함됨": "Included",
 
   "새로 만들기": "New",
-  "새 에이전트": "New agent",
   "짝지은 컴퓨터가 없습니다": "No paired computer",
 
 

@@ -6,7 +6,8 @@
  * - `first`: the list alone, as on a phone with no conversation yet;
  * - `search`: Search open, with `&search=<words>` typed and
  *   `&scope=waiting|working|pinned` taken;
- * - `computers`: the computers sheet over the list, one SSH host not answering.
+ * - `computers`: the computers sheet over the list, one SSH host not answering;
+ * - `some`: the list with that host not answering, as the foot says it.
  * The page lays the list out as `app.ts` does, in the same workspace.
  */
 import "../src/styles.css";
@@ -42,7 +43,7 @@ let model: CensusModel = {
 				},
 			}
 		: {}),
-	...(scene === "computers" ? { computers: { paired: 3, connected: 2 } } : {}),
+	...(scene === "computers" || scene === "some" ? { computers: { paired: 3, connected: 2 } } : {}),
 };
 
 /** login-fix's conversation, which the list stands over. */

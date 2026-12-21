@@ -11,13 +11,13 @@ describe("mobile message resolution", () => {
 		[
 			"en",
 			"Update the backend to start a new agent from this note.",
-			"New agent",
+			"Connect a computer",
 			"Biometric authentication for approvals",
 		],
 		[
 			"ko",
 			"이 내용으로 새 에이전트를 시작하려면 컴퓨터의 Dure를 업데이트하세요.",
-			"새 에이전트",
+			"컴퓨터 연결",
 			"승인 시 생체 인증",
 		],
 	] as const)(
@@ -25,7 +25,7 @@ describe("mobile message resolution", () => {
 		(language, note, legacy, biometricLabel) => {
 		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
 		expect(t("new.updateBackend")).toBe(note);
-		expect(t("새 에이전트")).toBe(legacy);
+		expect(t("컴퓨터 연결")).toBe(legacy);
 		expect(t("settings.security.approvalBiometric")).toBe(biometricLabel);
 		for (const id of [
 			"new.runBlocked",
