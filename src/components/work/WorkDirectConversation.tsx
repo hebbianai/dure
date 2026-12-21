@@ -49,11 +49,18 @@ import { grantedBetweenTwo, withAppAgents } from "@/lib/work/directConversationV
  * the agent of the row the list shows, and its work beside it when asked.
  * Until the agent wrote to the person, its work is what shows, with its
  * timeline and its box. */
-export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
+export function WorkDirectConversation({
+	row,
+	reading = false,
+}: {
+	row: WorkRow | undefined;
+	/** The conversation asked for is still read. */
+	reading?: boolean;
+}) {
 	const [workShown, setWorkShown] = useState(false);
 	const dayStart = useLocalDayTick();
 	const name = useRowName(row);
-	if (!row) return <PaneEmptyState title={t("work.list.empty")} />;
+	if (!row) return <PaneEmptyState title={t(reading ? "work.conversation.reading" : "work.list.empty")} />;
 	const agent = row.agent?.app;
 	if (!row.direct && agent) {
 		return (

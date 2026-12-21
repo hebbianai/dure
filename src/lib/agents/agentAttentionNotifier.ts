@@ -23,6 +23,7 @@ import {
   type NotificationDispatchReceipt,
   pushAgentNotification,
 } from "@/lib/ipc/notifications";
+import { agentAlertTarget } from "@/lib/settings/notificationActivation";
 import { selectNotificationPaneTarget } from "@/lib/settings/notificationPaneTarget";
 import { notifyPrefs, systemNotify } from "@/lib/settings/notify";
 import type { ChatMessagePlace } from "@/lib/team/chatAlerts";
@@ -31,6 +32,7 @@ import {
   agentPaneLocations,
   isAgentPaneSeen,
 } from "@/lib/workspace/layout/agentPaneLocations";
+import { workPreviewOn } from "@/lib/work/workPreview";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview, mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { isAlertingWindow } from "@/lib/workspace/window/alertingWindow";
@@ -267,7 +269,8 @@ export async function notifyAgentEvent(
     eventId?: string;
     /** The person's name for the server a command's message came from. */
     server?: string;
-    /** The conversation an agent's message is kept in (#2968). */
+    /** The conversation an agent's message is kept in (#2968), which a
+     *  click on its alert opens in Work (#3105). */
     kept?: ChatMessagePlace;
   },
 ): Promise<AgentNotificationReceipt> {
@@ -327,12 +330,14 @@ export async function notifyAgentEvent(
     }
     lastNotified.set(notificationId, now);
   }
-  const paneTarget = agent ? agentPaneTarget(st, agent.id) : undefined;
   const receipt = await systemNotify(title, body, {
     eventId: options?.eventId,
-    target: paneTarget
-      ? { kind: "pane", ...paneTarget, windowLabel: getCurrentWebviewWindow().label }
-      : undefined,
+    target: agentAlertTarget({
+      pane: agent ? agentPaneTarget(st, agent.id) : undefined,
+      kept: options?.kept,
+      windowLabel: getCurrentWebviewWindow().label,
+      workShown: workPreviewOn(),
+    }),
   });
   return { agent: sender, desktop: desktopReceipt(receipt), phone };
 }
