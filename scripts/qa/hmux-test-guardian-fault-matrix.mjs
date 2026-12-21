@@ -4,6 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { hmuxTestBinaries } from "../run-hmux-tests.mjs";
 
 const PHASES = [
   "host_starting_published",
@@ -19,15 +20,9 @@ const CLEANUP_WAIT_MS = 25_000;
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, "../..");
 const runner = path.join(repositoryRoot, "scripts/run-hmux-tests.mjs");
-const targetRoot = process.env.CARGO_TARGET_DIR
-  ? path.resolve(process.env.CARGO_TARGET_DIR)
-  : path.join(repositoryRoot, "hmux/target");
-const executableSuffix = process.platform === "win32" ? ".exe" : "";
-const hmuxCli = path.join(targetRoot, `debug/hmux${executableSuffix}`);
-const hmuxRuntime = path.join(
-  targetRoot,
-  `debug/hmux-runtime${executableSuffix}`,
-);
+// The programs the Hmux tests just built, for the target they built
+// (`CARGO_BUILD_TARGET`, such as the musl target on Linux), as the guardian finds them.
+const { hmuxCli, hmuxRuntime } = hmuxTestBinaries(process.env);
 
 export function guardianFaultEnvironmentForPhase(phase) {
   return phase === "test_body"

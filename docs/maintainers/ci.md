@@ -138,14 +138,17 @@ the commands of `pnpm verify:push:sampler`, on the pull request too. Its census
 code differs on macOS, so the desktop checks also run `pnpm sampler:test` and
 `pnpm sampler:clippy` there when the plan selects the sampler: a step of a job that takes a hosted Mac
 anyway, instead of a job that would take another.
-Hmux checks run on macOS
-ARM64, the only host on which the pinned Ghostty build inputs can prepare the
-terminal core that Hmux links. They run what needs that Mac (`pnpm
-hmux:verify:ci`): the tests of the crates that link the Ghostty core or start
-the runtime (the runtime, the Host, the CLI and the core), the tests of the
-modules whose code differs on macOS, and the lints, which also read that code.
-The job `Hmux tests on Linux` runs the other crates' tests (`pnpm
-hmux:test:workspace`); the local `pnpm hmux:test` runs both halves. The desktop
+The job `Hmux tests on Linux` runs every Hmux crate's tests in three parts. The
+`workspace` part runs the crates that neither link the Ghostty core nor start the
+runtime (`pnpm hmux:test:workspace`). The two `ghostty` parts run the other four
+(the runtime, the Host, the CLI and the core) as static `x86_64-unknown-linux-musl`
+programs, linked with the core that Linux x86_64 prepares. They are cut by test
+program: `hmux:test:ghostty:managed` runs the programs whose names start with
+`m`, `hmux:test:ghostty:rest` the others, the unit tests, the Host's timing test
+alone and the guardian's fault matrix. The Hmux checks on macOS ARM64 run what
+only a Mac checks (`pnpm hmux:verify:ci`): the tests of the modules whose code
+differs on macOS, the broker's descriptor census among them, and the lints,
+which also read that code. The local `pnpm hmux:test` runs every crate's tests. The desktop
 checks run the desktop app's tests on macOS without either Hmux program:
 tauri-build copies both into the app, so CI stands in for them with programs
 that fail the job if a check runs one, and Hmux's own tests run the runtime.

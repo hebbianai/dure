@@ -31,24 +31,36 @@ const planKey = (job) =>
 
 test("each cache step's key ends in the hash this module computes, named in the same job first", () => {
   const hashed = MAIN_CACHES.filter((cache) => cache.hash);
-  expect(hashed.map(({ name, prefix }) => [name, prefix])).toEqual([
-    ["ghostty-proof", "hmux-ghostty-vt-proof-"],
+  expect(hashed.map(({ name, prefix, targets }) => [name, prefix, targets])).toEqual([
+    ["ghostty-proof", "hmux-ghostty-vt-proof-", ["aarch64-apple-darwin", "x86_64-unknown-linux-musl"]],
   ]);
-  for (const { name, prefix } of hashed) {
-    const users = Object.entries(workflow.jobs).flatMap(([job, { steps = [] }]) =>
+  for (const { name, prefix, targets } of hashed) {
+    const users = Object.entries(workflow.jobs).flatMap(([job, { steps = [], strategy }]) =>
       steps
         .filter((step) => /^actions\/cache\/restore@/.test(step.uses ?? "") && String(step.with.key).startsWith(prefix))
-        .map((step) => ({ job, step, steps })),
+        .map((step) => ({ job, step, steps, strategy })),
     );
-    // Only the job that refills it on main uses it.
-    expect(new Set(users.map(({ job }) => job))).toEqual(new Set(["hmux"]));
-    for (const { job, step, steps } of users) {
-      expect(step.with.key, job).toMatch(new RegExp(`^${prefix}[^$]*(\\$\\{\\{ runner\\.(os|arch) \\}\\}-)*\\$\\{\\{ steps\\.main-cache-keys\\.outputs\\.${name} \\}\\}$`));
+    // Only the jobs that refill it on main use it, the Mac's and Linux's, which
+    // the same plan output selects.
+    expect(new Set(users.map(({ job }) => job))).toEqual(new Set(["hmux", "hmux-linux"]));
+    expect(new Set(users.map(({ job }) => planKey(job)))).toEqual(new Set(["runHmuxChecks"]));
+    const keyed = new Set();
+    for (const { job, step, steps, strategy } of users) {
+      // A key names its target, given in the step or by the part of the matrix.
+      const partTargets = (strategy?.matrix.include ?? []).map((part) => part.target).filter(Boolean);
+      const resolved = step.with.key.includes("${{ matrix.target }}")
+        ? partTargets.map((target) => step.with.key.replace("${{ matrix.target }}", target))
+        : [step.with.key];
+      for (const key of resolved) {
+        keyed.add(targets.find((target) => key.startsWith(`${prefix}${target}-`)));
+        expect(key, job).toMatch(new RegExp(`^${prefix}[^$]*(\\$\\{\\{ runner\\.(os|arch) \\}\\}-)*\\$\\{\\{ steps\\.main-cache-keys\\.outputs\\.${name} \\}\\}$`));
+      }
       const keys = steps.findIndex((other) => other.id === "main-cache-keys");
       expect(keys, job).toBeGreaterThan(-1);
       expect(keys, job).toBeLessThan(steps.indexOf(step));
       expect(steps[keys].run).toBe("node scripts/public-ci.mjs cache-keys");
     }
+    expect([...keyed].sort()).toEqual(targets);
   }
 });
 
@@ -70,14 +82,15 @@ test("names the job that keeps each cache on main, and only main's runs keep the
     expect(MAIN_CACHES.some((cache) => cache.job === planKey(job) && cache.rustCache)).toBe(true);
     expect(rust.with["save-if"], job).toBe(job === "app" ? oneOfMain : main);
   }
-  for (const [job, prefix] of [["hmux", "hmux-ghostty-vt-proof-"]]) {
+  for (const [job, prefix] of [["hmux", "hmux-ghostty-vt-proof-"], ["hmux-linux", "hmux-ghostty-vt-proof-"]]) {
     expect(MAIN_CACHES.some((cache) => cache.job === planKey(job))).toBe(true);
     const { steps } = workflow.jobs[job];
     const restore = steps.find((step) => step.uses?.startsWith("actions/cache/restore@") && step.with.key.startsWith(prefix));
     const save = steps.find((step) => step.uses?.startsWith("actions/cache/save@") && step.with.key.includes(`steps.${restore.id}.`));
     expect(save.with.path).toBe(restore.with.path);
     expect(save.with.key).toBe(`\${{ steps.${restore.id}.outputs.cache-primary-key }}`);
-    expect(save.if.startsWith("github.ref == 'refs/heads/main' && ")).toBe(true);
+    // On Linux one part of the matrix keeps it.
+    expect(save.if.replace(/^matrix\.part == 'ghostty:managed' && /, "").startsWith("github.ref == 'refs/heads/main' && ")).toBe(true);
     expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(restore));
   }
 });
@@ -299,6 +312,7 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
   const created_at = "2026-12-14T12:00:00Z";
   const current = [
     { key: `hmux-ghostty-vt-proof-aarch64-apple-darwin-macOS-ARM64-${hashes["ghostty-proof"]}`, created_at },
+    { key: `hmux-ghostty-vt-proof-x86_64-unknown-linux-musl-Linux-X64-${hashes["ghostty-proof"]}`, created_at },
     ...["ubuntu-24.04-Linux-x64", "windows-2025-Windows_NT-x64", "macos-15-Darwin-arm64"].map((system) => ({ key: `v0-rust-hub-protocol-${system}-e-l`, created_at })),
     ...["ubuntu-24.04-Linux-x64", "macos-15-Darwin-arm64"].map((system) => ({ key: `v0-rust-mobile-rust-${system}-e-l`, created_at })),
     { key: "v0-rust-windows-check-windows-2025-Windows_NT-x64-e-l", created_at },
@@ -332,6 +346,10 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
   });
   // One listing for all of them: a GitHub that hangs holds the run only once.
   expect(routes).toEqual(["repos/hebbianai/dure/actions/caches?ref=refs%2Fheads%2Fmain&sort=created_at&direction=desc&per_page=100"]);
+  // Each target the core is linked for has its own copy, and main lacks the
+  // cache while it lacks either.
+  for (const target of ["aarch64-apple-darwin", "x86_64-unknown-linux-musl"])
+    expect(read({ head, lastRun: repo.first, caches: current.filter(({ key }) => !key.includes(target)) })["ghostty-proof"], target).toBe(true);
   // A change to one cache's inputs makes only that cache stale.
   head = repo.commit({ "hmux/crates/terminal-core-ghostty/src/lib.rs": "ghostty 2\n" });
   expect(read({ head, lastRun: repo.first })).toEqual({

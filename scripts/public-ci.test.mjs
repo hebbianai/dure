@@ -938,12 +938,11 @@ describe("public CI workflow wiring", () => {
     const stopped = macosTurn.length > 0 ? " && needs.macos-turn.outputs.stop == ''" : "";
     expect(job.if).toBe(`\${{ needs.plan.outputs.${output} == 'true'${stopped} }}`);
     // The desktop job checks its stand-ins and tests the process sampler on
-    // macOS after the gate; the others end with it.
+    // macOS after the gate, and the Linux Hmux job's other parts test the crates
+    // that link the Ghostty core; the others end with it.
     const gateAt = job.steps.findIndex((step) => step.run === `pnpm ${gate}`);
     expect(job.steps.slice(gateAt + 1).map((step) => step.name)).toEqual(
-      name === "desktop"
-        ? ["Check that no check ran the stand-in", "Test and lint the process sampler on macOS"]
-        : [],
+      { desktop: ["Check that no check ran the stand-in", "Test and lint the process sampler on macOS"], "hmux-linux": ["Test Hmux with the Ghostty core"] }[name] ?? [],
     );
     expect(packageScripts[gate]).toBeTypeOf("string");
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
@@ -1598,17 +1597,48 @@ describe("public CI workflow wiring", () => {
     expect(fork).not.toContain("gh workflow run");
   });
 
-  it.each(["hmux"])("prepares the pinned Ghostty proof for %s on the only host that can build it", (name) => {
+  it.each([
+    ["hmux", "macos-15", "aarch64-apple-darwin"],
+    ["hmux-linux", "ubuntu-24.04", "x86_64-unknown-linux-musl"],
+  ])("prepares the pinned Ghostty proof for %s on %s, for its own target", (name, runner, target) => {
     const job = workflow.jobs[name];
-    expect(job["runs-on"]).toBe("macos-15");
+    expect(hostedRunner(job)).toBe(runner);
     const proof = job.steps.findIndex((step) => step.run?.includes("ensure-ghostty-vt-proof.mjs"));
-    expect(job.steps[proof].run).toContain("--target aarch64-apple-darwin");
-    expect(job.steps[proof].run).toContain("HMUX_GHOSTTY_VT_PROOF_PREFIX=");
+    const { run, env } = job.steps[proof];
+    expect(run.replace('"$TARGET"', env.TARGET === "${{ matrix.target }}" ? target : "$TARGET")).toContain(`--target ${target}`);
+    expect(run).toContain("HMUX_GHOSTTY_VT_PROOF_PREFIX=");
     expect(proof).toBeLessThan(job.steps.length - 1);
-    expect(hostedRunner(workflow.jobs.app)).toBe("ubuntu-24.04");
   });
 
-  it.each(["hmux"])("restores the pinned Ghostty build inputs for %s from the Actions cache before preparing the proof", (name) => {
+  it("tests the crates that link the Ghostty core on Linux as static programs of the target its proof is for", () => {
+    const job = workflow.jobs["hmux-linux"];
+    // The parts that name a target link the core; the other needs no proof.
+    expect(job.strategy.matrix.include).toEqual([
+      { part: "workspace" },
+      { part: "ghostty:managed", target: "x86_64-unknown-linux-musl" },
+      { part: "ghostty:rest", target: "x86_64-unknown-linux-musl" },
+    ]);
+    // Together the ghostty parts run what `hmux:test:ghostty` runs.
+    expect(packageScripts["hmux:test:ghostty"]).toBe("pnpm hmux:test:ghostty:managed && pnpm hmux:test:ghostty:rest");
+    const ghostty = job.steps.find((step) => step.name === "Test Hmux with the Ghostty core");
+    expect(ghostty.if).toBe("matrix.target");
+    expect(ghostty.env).toEqual({ CARGO_BUILD_TARGET: "${{ matrix.target }}", PART: "${{ matrix.part }}" });
+    // The wrapper gives cargo the C compiler the proof carries for that target.
+    expect(ghostty.run).toBe('sh scripts/with-hmux-build-environment.sh "$CARGO_BUILD_TARGET" -- pnpm "hmux:test:$PART"');
+    const plain = job.steps.find((step) => step.name === "Test Hmux");
+    expect(plain.if).toBe("${{ !matrix.target }}");
+    // Each step that prepares the proof runs only for a part that names a target.
+    const proofSteps = job.steps.filter((step) => /ghostty/i.test(`${step.name} ${step.id ?? ""}`) || step.id === "main-cache-keys");
+    expect(proofSteps.length).toBeGreaterThan(4);
+    for (const step of proofSteps)
+      expect(evaluateExpression(step.if, { matrix: { part: "workspace" }, github: { ref: "refs/heads/main" }, steps: {} }), step.name).toBeFalsy();
+    // The two ghostty parts build the same dependencies and share one Rust cache.
+    const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    expect(cache.with.key).toBe("${{ matrix.target || 'host' }}");
+    expect(cache.with["save-if"]).toBe("${{ github.ref == 'refs/heads/main' && matrix.part != 'ghostty:rest' }}");
+  });
+
+  it.each(["hmux", "hmux-linux"])("restores the pinned Ghostty build inputs for %s from the Actions cache before preparing the proof", (name) => {
     // The inputs are hash-checked by ensure-ghostty-vt-proof.mjs on every run, so
     // a cached copy saves an anonymous release download without trusting the cache.
     const job = workflow.jobs[name];
@@ -1621,7 +1651,10 @@ describe("public CI workflow wiring", () => {
     expect(job.steps[cache].with.key).toContain("hmux-ghostty-vt-provenance-v2");
   });
 
-  it.each(["hmux"])("takes the finished Ghostty proof for %s from main's cache, and keeps one only on main", (name) => {
+  it.each([
+    ["hmux", "aarch64-apple-darwin", {}],
+    ["hmux-linux", "${{ matrix.target }}", { part: "ghostty:managed", target: "x86_64-unknown-linux-musl" }],
+  ])("takes the finished Ghostty proof for %s from main's cache, and keeps one only on main", (name, target, matrix) => {
     const { steps } = workflow.jobs[name];
     const at = (match) => steps.findIndex((step) => match.test(step.uses ?? step.run ?? ""));
     const [restore, inputs, build, save] = [/cache\/restore@/, /^actions\/cache@/, /ensure-ghostty-vt-proof/, /cache\/save@/].map(at);
@@ -1636,7 +1669,7 @@ describe("public CI workflow wiring", () => {
     // The pin, the recipe and the builder decide what it contains: the key ends
     // in the hash main-caches.mjs computes from them, named before the restore.
     expect(steps[restore].with.key).toBe(
-      "hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ steps.main-cache-keys.outputs.ghostty-proof }}",
+      `hmux-ghostty-vt-proof-${target}-\${{ runner.os }}-\${{ runner.arch }}-\${{ steps.main-cache-keys.outputs.ghostty-proof }}`,
     );
     const keys = steps.findIndex((step) => step.id === "main-cache-keys");
     expect(steps[keys].run).toBe("node scripts/public-ci.mjs cache-keys");
@@ -1646,6 +1679,7 @@ describe("public CI workflow wiring", () => {
     const runs = (step, ref, hit) =>
       evaluateExpression(step.if.replaceAll("cache-hit", "cacheHit"), {
         github: { ref },
+        matrix,
         steps: { "ghostty-proof": { outputs: { cacheHit: hit } } },
       });
     expect(runs(steps[save], "refs/heads/main", "")).toBe(true);
@@ -1660,7 +1694,7 @@ describe("public CI workflow wiring", () => {
     const ghostty = (job) => job.steps.filter((step) => /ghostty/i.test(`${step.name ?? ""} ${step.run ?? ""} ${JSON.stringify(step.with ?? {})}`));
     expect(ghostty(workflow.jobs.hmux).length).toBeGreaterThan(0);
     expect(ghostty(workflow.jobs.desktop)).toEqual([]);
-    expect(ghostty(workflow.jobs["hmux-linux"])).toEqual([]);
+    expect(ghostty(workflow.jobs["hmux-linux"]).length).toBeGreaterThan(0);
   });
 });
 
