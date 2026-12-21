@@ -3,13 +3,19 @@ import type { RecentListRow } from "@/lib/team/recentConversations";
 import { createChatOnlyScreens } from "./chatOnlyScreen";
 import type { TalkController } from "./talkView";
 
-const made = vi.hoisted(() => ({ views: [] as { row: string; view: TalkController; end: () => void }[], sends: false }));
+const made = vi.hoisted(() => ({
+	views: [] as { row: string; view: TalkController; end: () => void; asks?: () => HTMLElement | undefined }[],
+	sends: false,
+	/** The card the conversation's agent asks with, as `talkAsk.ts` draws it. */
+	askCard: vi.fn(),
+}));
+vi.mock("./talkAsk", () => ({ talkAskCard: made.askCard }));
 vi.mock("./talkView", () => ({
-	createTalkView: ({ row }: { row: { conversation: string } }) => {
+	createTalkView: ({ row, asks }: { row: { conversation: string }; asks?: () => HTMLElement | undefined }) => {
 		let end = () => {};
 		const sent = made.sends ? new Promise<void>((resolve) => (end = resolve)) : undefined;
-		const view = { mount: vi.fn(), setVisible: vi.fn(), told: vi.fn(), agentWorks: vi.fn(), sent: () => sent, dispose: vi.fn() };
-		made.views.push({ row: row.conversation, view, end: () => end() });
+		const view = { mount: vi.fn(), setVisible: vi.fn(), told: vi.fn(), agentWorks: vi.fn(), asked: vi.fn(), sent: () => sent, dispose: vi.fn() };
+		made.views.push({ row: row.conversation, view, end: () => end(), asks });
 		return view;
 	},
 }));
@@ -97,5 +103,26 @@ describe("the conversation on screen", () => {
 		screens.sync(undefined);
 		screens.dispose();
 		expect(made.views[1]!.view.dispose).toHaveBeenCalledOnce();
+	});
+
+	it("draws again what its agent asks after each render, from the conversation it is (#3113)", () => {
+		const card = document.createElement("li");
+		made.askCard.mockReturnValue(card);
+		const asks = { listing: vi.fn(), answers: () => ({}), open: vi.fn(), answer: vi.fn() };
+		const screens = createChatOnlyScreens({
+			copyText: async () => true,
+			openLink: vi.fn(),
+			holdBack: vi.fn(),
+			agent: () => ({}),
+			talking: vi.fn(),
+			asks,
+		});
+		show(screens, "cnv-1");
+		const [made1] = made.views;
+		expect(made1!.view.asked).toHaveBeenCalledOnce();
+		screens.sync(talk("cnv-1"));
+		expect(made1!.view.asked).toHaveBeenCalledTimes(2);
+		expect(made1!.asks?.()).toBe(card);
+		expect(made.askCard).toHaveBeenCalledWith(asks, talk("cnv-1").talk);
 	});
 });

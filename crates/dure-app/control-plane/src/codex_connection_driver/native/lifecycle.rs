@@ -1,9 +1,10 @@
 //! A projection of the selected native client's ordered provider events.
 
 use super::CodexConnectionDriverError;
+use dure_app::AgentTurnFailureReasonV1;
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentStartupGate, AgentStateReport,
-    ProviderConversationIdentity, SessionFence,
+    AgentTurnFailure, ProviderConversationIdentity, SessionFence,
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf};
@@ -57,7 +58,52 @@ enum Turn {
         id: String,
         completion: CompletionDelivery,
     },
-    Ended(String),
+    /// A turn that failed or was interrupted, and how its end reads to the
+    /// Host.
+    Ended(String, Ending),
+}
+
+/// How a turn that did not succeed reads to the Host. Every report of the
+/// ended turn repeats it: the Host ends a gate or a failure at the first
+/// report without it, so a status read after the turn would end it early.
+#[derive(Clone, Copy)]
+enum Ending {
+    /// An ended turn and no more.
+    Plain,
+    /// The account's login is missing or expired, so Codex is signed out,
+    /// mid-conversation or at its start. The Host holds prompts at the
+    /// sign-in gate.
+    SignedOut,
+    /// The turn stopped at the account's limit, so a move to another account
+    /// goes at once instead of waiting for the person (#3246).
+    Limit(AgentTurnFailure),
+}
+
+impl Ending {
+    fn of(turn: &Value) -> Self {
+        match crate::codex_timeline_bridge::turn_failure_reason(turn) {
+            Some(AgentTurnFailureReasonV1::AuthenticationFailed) => Self::SignedOut,
+            Some(AgentTurnFailureReasonV1::UsageLimit) => Self::Limit(AgentTurnFailure::UsageLimit),
+            Some(AgentTurnFailureReasonV1::RateLimit) => Self::Limit(AgentTurnFailure::RateLimit),
+            _ => Self::Plain,
+        }
+    }
+
+    fn report(self, waiting: AgentStateReport) -> AgentStateReport {
+        match self {
+            Self::Plain => waiting,
+            Self::SignedOut => AgentStateReport {
+                attention: AgentRuntimeAttention::InputRequired,
+                startup_gate: Some(AgentStartupGate::Login),
+                ..waiting
+            },
+            Self::Limit(failure) => AgentStateReport {
+                attention: AgentRuntimeAttention::Error,
+                turn_failure: Some(failure),
+                ..waiting
+            },
+        }
+    }
 }
 
 #[derive(PartialEq)]
@@ -70,7 +116,7 @@ enum CompletionDelivery {
 impl Turn {
     fn id(&self) -> &str {
         match self {
-            Self::Active(id) | Self::Successful { id, .. } | Self::Ended(id) => id,
+            Self::Active(id) | Self::Successful { id, .. } | Self::Ended(id, _) => id,
         }
     }
 }
@@ -371,8 +417,15 @@ impl Lifecycle {
             report.turn_completed = false;
             report.turn_completion_id = None;
             report.working_ttl_ms = Some(86_400_000);
-            // A first-run gate is reported only while the provider waits.
-            report.startup_gate = None;
+            // A gate, a turn's failure and their attention are reported only
+            // while the provider waits; the Host refuses them beside work. The
+            // kept report repeats them once the work settles.
+            if report.startup_gate.take().is_some()
+                || report.attention == AgentRuntimeAttention::Error
+            {
+                report.attention = AgentRuntimeAttention::None;
+            }
+            report.turn_failure = None;
         }
         report
     }
@@ -519,7 +572,10 @@ impl Lifecycle {
                         if status == "inProgress" {
                             Turn::Active(id.into())
                         } else {
-                            Turn::Ended(id.into())
+                            // A resumed thread's last turn ended before this
+                            // session, maybe on the account a limit moved it
+                            // off: how it ended is not this session's to say.
+                            Turn::Ended(id.into(), Ending::Plain)
                         }
                     });
                 // Only a resume waits for a goal read. A fork starts with no goal.
@@ -599,26 +655,8 @@ impl Lifecycle {
                 match turn.get("status").and_then(Value::as_str) {
                     Some("failed" | "interrupted") => {
                         self.event_revision += 1;
-                        self.turn = Some(Turn::Ended(turn_id.into()));
-                        let waiting =
-                            self.report(fence, AgentRuntimeActivity::Waiting, None, false);
-                        // A turn refused because the account's login is missing
-                        // or expired leaves Codex signed out mid-conversation:
-                        // the Host holds prompts at the sign-in gate, as it
-                        // does when Codex starts signed out.
-                        Some(
-                            if crate::codex_timeline_bridge::turn_failure_reason(turn)
-                                == Some(dure_app::AgentTurnFailureReasonV1::AuthenticationFailed)
-                            {
-                                AgentStateReport {
-                                    attention: AgentRuntimeAttention::InputRequired,
-                                    startup_gate: Some(AgentStartupGate::Login),
-                                    ..waiting
-                                }
-                            } else {
-                                waiting
-                            },
-                        )
+                        self.turn = Some(Turn::Ended(turn_id.into(), Ending::of(turn)));
+                        Some(self.ended_report(fence))
                     }
                     Some("completed") => {
                         self.event_revision += 1;
@@ -649,10 +687,8 @@ impl Lifecycle {
             && message
                 .get("result")
                 .is_some_and(dure_provider_adapter::codex_account_signed_out);
-        signed_out.then(|| AgentStateReport {
-            attention: AgentRuntimeAttention::InputRequired,
-            startup_gate: Some(AgentStartupGate::Login),
-            ..self.report(fence, AgentRuntimeActivity::Waiting, None, false)
+        signed_out.then(|| {
+            Ending::SignedOut.report(self.report(fence, AgentRuntimeActivity::Waiting, None, false))
         })
     }
 
@@ -765,13 +801,11 @@ impl Lifecycle {
             Some("idle" | "systemError") if self.pending_turn_start() => None,
             // Codex retains systemError after a failed native turn. That is
             // not an end proof by itself; the exact ordered terminal event is.
-            Some("systemError") if matches!(self.turn, Some(Turn::Ended(_))) => {
-                Some(self.report(fence, AgentRuntimeActivity::Waiting, None, false))
+            Some("systemError") if matches!(self.turn, Some(Turn::Ended(..))) => {
+                Some(self.ended_report(fence))
             }
             Some("idle") => match &self.turn {
-                Some(Turn::Ended(_)) => {
-                    Some(self.report(fence, AgentRuntimeActivity::Waiting, None, false))
-                }
+                Some(Turn::Ended(..)) => Some(self.ended_report(fence)),
                 Some(Turn::Successful { .. }) => self.completion_report(fence),
                 // The stream has not confirmed termination. A metadata read
                 // alone must not manufacture an end or clear a protected draft.
@@ -810,6 +844,15 @@ impl Lifecycle {
                 false,
             ),
         )
+    }
+
+    /// The ended turn's report, with how it ended.
+    fn ended_report(&self, fence: &SessionFence) -> AgentStateReport {
+        let waiting = self.report(fence, AgentRuntimeActivity::Waiting, None, false);
+        match &self.turn {
+            Some(Turn::Ended(_, ending)) => ending.report(waiting),
+            _ => waiting,
+        }
     }
 
     /// Codex owns the complete active flags, including concurrent approvals.

@@ -841,6 +841,10 @@ CREATE TABLE IF NOT EXISTS agent_checkpoint_binding_authorities (
 )
 "#;
 
+// Nothing reads or writes agent_checkpoints or agent_checkpoint_receipts since
+// #3019. They stay because a backend from before #3019 (store 89 or older)
+// still reads them, and Stable may run one; a store step drops them once
+// Stable's oldest reader is past 89.
 const CREATE_AGENT_CHECKPOINTS: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_checkpoints (
     agent_id TEXT PRIMARY KEY REFERENCES agents(agent_id) ON DELETE CASCADE,
@@ -2324,6 +2328,44 @@ pub(crate) async fn preflight_database(path: &Path) -> Result<(), DomainStoreErr
         });
     }
     Ok(())
+}
+
+const UPGRADE_PROBE_BUSY_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Returns `true` when `path` is an existing store database whose committed
+/// schema version is older than [`CURRENT_STORE_SCHEMA_VERSION`].
+///
+/// Opens the database read-only with a short busy timeout so callers can probe
+/// safely while a migration transaction or `VACUUM INTO` backup is running.
+pub(crate) async fn database_needs_schema_upgrade(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() == 0 {
+        return false;
+    }
+
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .create_if_missing(false)
+        .busy_timeout(UPGRADE_PROBE_BUSY_TIMEOUT);
+    let Ok(mut connection) = SqliteConnection::connect_with(&options).await else {
+        return false;
+    };
+
+    let needs_upgrade = match table_exists(&mut connection, "store_metadata").await {
+        Ok(true) => match read_metadata(&mut connection).await {
+            Ok(metadata) => {
+                (1..CURRENT_STORE_SCHEMA_VERSION).contains(&metadata.schema_info.schema_version)
+                    && metadata.schema_info.validate_for_current_host().is_ok()
+            }
+            Err(_) => false,
+        },
+        _ => false,
+    };
+    let _ = connection.close().await;
+    needs_upgrade
 }
 
 async fn inspect_existing_database(path: &Path) -> Result<Option<Metadata>, DomainStoreErrorV1> {
