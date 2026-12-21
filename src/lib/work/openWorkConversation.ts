@@ -9,6 +9,7 @@ import {
 	type WorkConversationPlace,
 } from "@/lib/work/workConversationStore";
 import { workPreviewOn } from "@/lib/work/workPreview";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
 
 /** By where its backend keeps it, so one not listed yet, such as one an
@@ -18,6 +19,7 @@ export async function openWorkConversation({
 	conversation,
 }: WorkConversationPlace): Promise<void> {
 	await bringWindowForward();
+	useWorkNewStore.getState().close();
 	if (!workPreviewOn()) {
 		openTeamConversation({ organization, conversation });
 		return;

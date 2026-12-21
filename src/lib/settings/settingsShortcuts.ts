@@ -49,7 +49,7 @@ export function switchDesktopKeys(position: number): readonly string[] | undefin
 
 const SHORTCUT_DEFINITIONS = Object.freeze({
 	"native-search": appShortcut("common.unifiedSearch", ["⌘", "P"]),
-	"quick-dispatch": appShortcut("agents.quickDispatch.command", ["⌘", "N"]),
+	"quick-dispatch": appShortcut("work.new.title", ["⌘", "N"]),
 	"toggle-sidebar": appShortcut("settings.shortcuts.cmd.toggleSidebar", [
 		"⌘",
 		"S",

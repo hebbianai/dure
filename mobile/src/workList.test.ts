@@ -173,7 +173,7 @@ describe("the Work list's order", () => {
 		expect(names(workItems(list))).toEqual(["Agent pinned", "Agent gone", "Agent plain"]);
 	});
 
-	it("leaves a lead's worker and an ended agent to Search, but lists a worker that needs the person", () => {
+	it("lists every agent whose session goes on, a lead's worker too, and leaves an ended one to Search", () => {
 		const list = listOf(
 			model([
 				hub("alpha", "Alpha Mac", [
@@ -184,10 +184,9 @@ describe("the Work list's order", () => {
 				]),
 			]),
 		);
-		expect(names(list.rest)).toEqual(["Agent stuck", "Agent lead"]);
+		expect(names(list.rest)).toEqual(["Agent stuck", "Agent lead", "Agent worker"]);
 		expect(list.rest[0].waits).toBe(true);
-		// Newest activity first.
-		expect(names(list.others)).toEqual(["Agent worker", "Agent gone"]);
+		expect(names(list.others)).toEqual(["Agent gone"]);
 		expect(names(searchWork(list, { query: "worker" }))).toEqual(["Agent worker"]);
 		expect(names(searchWork(list, { query: "gone" }))).toEqual(["Agent gone"]);
 	});
