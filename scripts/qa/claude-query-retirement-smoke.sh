@@ -19,7 +19,8 @@ if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
   app_target_root="$app_target_root/$CARGO_BUILD_TARGET"
   hmux_target_root="$hmux_target_root/$CARGO_BUILD_TARGET"
 fi
-cargo build --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
+target_triple=${CARGO_BUILD_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}
+sh scripts/build-hmux-product-runtime.sh "$target_triple" -- cargo build --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
 cargo build --locked --manifest-path crates/dure-app/Cargo.toml \
   --package dure-control-plane --bin dure-claude-process-relay
 

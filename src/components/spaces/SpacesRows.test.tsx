@@ -703,6 +703,9 @@ describe("UnopenedAgentRow", () => {
       expect(button()?.textContent).toContain(
         `${agentRecoveryText({ continuesAtMs: atMs })} · agent/diff`,
       );
+      expect(
+        button()?.querySelector('.agent-status-dot[data-agent-tone="danger"]'),
+      ).toBeNull();
       // A person answered before the reset: the agent works again.
       rerender(
         <UnopenedAgentRow

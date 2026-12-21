@@ -4,7 +4,10 @@
 // order, as semantic values; each client turns them into its own copy. It
 // imports no store, i18n or React, so the phone's build can share it.
 import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	type AgentDisplayState,
+	recoveryAdjustedDisplayState,
+} from "@/lib/agents/agentStateModel";
 import type { AgentHostWait } from "@/lib/agents/inputReason";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
 import {
@@ -116,6 +119,9 @@ export interface AgentRowFacts extends AgentRecoveryNote {
 	readonly agentId: string;
 	readonly title: string;
 	readonly state?: AgentDisplayState;
+	/** True when `state` is a quiet fallback mark and nothing reported a state
+	 * (such as a plain shell running no provider). */
+	readonly stateUnreported?: boolean;
 	readonly needsPerson?: NeedsPerson;
 	/** Whether the agent has a result in the surface's own window. */
 	readonly hasResult?: boolean;
@@ -171,6 +177,7 @@ export interface AgentRowModel extends AgentRecoveryNote {
 	readonly dot: {
 		readonly state?: AgentDisplayState;
 		readonly unread: boolean;
+		readonly unnamed?: true;
 	};
 	readonly status?: AgentRowStatus;
 	readonly sinceMs?: number;
@@ -201,13 +208,17 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 		facts.spaceName,
 	].filter((value): value is string => Boolean(value));
 	const activity = agentRowActivity(facts, status);
+	const dotState = facts.state
+		? recoveryAdjustedDisplayState(facts.state, facts.continuesAtMs)
+		: undefined;
 	return {
 		agentId: facts.agentId,
 		title: facts.title,
 		// A result nobody has looked at keeps the unread ring.
 		dot: {
-			state: facts.state,
+			state: dotState,
 			unread: status?.kind === "result" && facts.unread !== false,
+			...(facts.stateUnreported ? { unnamed: true as const } : {}),
 		},
 		...(status ? { status } : {}),
 		...(facts.sinceMs === undefined ? {} : { sinceMs: facts.sinceMs }),
@@ -217,7 +228,7 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 			? { managed: facts.managed }
 			: {}),
 		...(activity ? { activity } : {}),
-		...agentRecoveryNote(facts, facts.state, status !== undefined),
+		...agentRecoveryNote(facts, dotState, status !== undefined),
 	};
 }
 

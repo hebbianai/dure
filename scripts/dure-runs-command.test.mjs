@@ -18,6 +18,7 @@ import { canonicalNativeReceipt, request as spawnRequest, succeededNativeReceipt
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
 import { retryWhileSourceBusy, withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
+import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
 import { AGENT_MANAGER_CAPABILITY, AGENT_MANAGER_SERVERS_CAPABILITY } from "../cli/lib/agent-manager-choice.mjs";
 
 function fixture() {
@@ -202,8 +203,66 @@ describe("durable Run commands", () => {
     const f = fixture();
     const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
     expect(report).toMatchObject({ ok: true, runs: [f.entry], nextCursor: null });
-    expect(f.requestBackend).toHaveBeenCalledOnce();
+    expect(operations(f)).toEqual(["agent_spawn.list", "sessions.list", "agent_runtime.projection.inspect"]);
+    expect(report.runs[0]).toMatchObject({ recovery: "unknown", liveness: "unknown" });
     expect(formatRunsCommand(report)).toContain("not liveness");
+  });
+  it.each([
+    [false, undefined, "healthy", "alive", "on"],
+    [true, "pinned", "exited", "exited", "off"],
+    [false, "unlisted", "exited", "exited", "off"],
+    [false, undefined, "exited", "exited", "on"],
+  ])("lists recovery and current liveness in JSON and text (%s/%s/%s)", async (pinned, kept, health, live, recovery) => {
+    const f = fixture();
+    f.backend.profile.expected = { capabilities: ["account_recovery.boundary.v1"] };
+    const authority = f.runtime.receipt.authority.authority;
+    // The original launch session can be different after an account switch.
+    f.entry.sessionId = "old-launch-session";
+    const row = hmuxSession(1, { session_id: authority.binding.sessionId, workspace_id: authority.runtimeWorkspaceId,
+      runner_principal: authority.runnerPrincipal, runner_instance: authority.runnerInstance,
+      channel_epoch: authority.channelEpoch, host_instance_id: authority.hostInstanceId, terminal_epoch: authority.terminalEpoch,
+      health, ...(health === "exited" ? { lifecycle: "exited", effectiveLifecycle: "exited", manifestLifecycle: "exited" } : {}) });
+    f.requestBackend.mockImplementation(async (_profile, request) => ({ result:
+      request.operation === "agent_spawn.list" ? f.page :
+      request.operation === "sessions.list" ? { schemaVersion: 1, complete: true, sessions: [row] } :
+      request.operation === "agent_recovery.pin.get" ? { schemaVersion: 1, agentId: f.entry.agentId, pinned,
+        pinnedAtMs: pinned ? 100 : null, ...(kept ? { kept } : {}) } : f.runtime }));
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(report.runs[0]).toMatchObject({ recovery, liveness: live });
+    expect(formatRunsCommand(report)).toContain(`${f.entry.name}\t${f.entry.providerId}\t${recovery}\t${live}\t`);
+    expect(operations(f).every((operation) => ["agent_spawn.list", "sessions.list", "agent_recovery.pin.get",
+      "agent_runtime.projection.inspect"].includes(operation))).toBe(true);
+  });
+  it.each(["alive", "exited", "unknown"])("reads Chat liveness as %s without waking it", async (live) => {
+    const f = fixture();
+    const receipt = succeededStructuredReceipt();
+    const binding = receipt.completed.find((step) => step.stage === "structured_launch").evidence.binding;
+    f.runtime.receipt.authority = { interactionProfile: "structured_protocol", binding };
+    const chatRuntime = { agentId: binding.agentId, interactionSessionId: binding.interactionSessionId,
+      timelineEpoch: binding.timelineEpoch, lifecycle: "running", activity: "waiting", attention: "none",
+      turnCompletedSequence: "1", executionProfile: binding.executionProfile };
+    const rows = [{ item: { itemId: "exit", body: { type: "lifecycle", state: "session_exited", detail: null } } }];
+    if (live === "unknown") rows.push({ item: { itemId: "ready", body: { type: "lifecycle", state: "session_ready" } } });
+    f.requestBackend.mockImplementation(async (_profile, request) => ({ result:
+      request.operation === "agent_spawn.list" ? f.page :
+      request.operation === "sessions.list" ? { schemaVersion: 1, complete: true,
+        sessions: live === "alive" ? [hmuxSession(1, { chatRuntime })] : [] } :
+      request.operation === "agent_conversation.read" ? { read: { type: "page", page: { binding, rows } } } : f.runtime }));
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(report.runs[0].liveness).toBe(live);
+    expect(formatRunsCommand(report)).toContain(`\tunknown\t${live}\t`);
+    expect(operations(f)).not.toContain("agent_runtime.wake");
+  });
+  it("keeps a Run visible with unknown facts when observation fails", async () => {
+    const f = fixture();
+    f.backend.profile.expected = { capabilities: ["account_recovery.boundary.v1"] };
+    f.requestBackend.mockImplementation(async (_profile, request) => {
+      if (request.operation === "agent_spawn.list") return { result: f.page };
+      throw new Error("backend unavailable");
+    });
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(report).toMatchObject({ ok: true, runs: [{ recovery: "unknown", liveness: "unknown" }] });
+    expect(formatRunsCommand(report)).toContain("\tunknown\tunknown\t");
   });
   it("lists each Run's observed pull request and the repositories it cannot observe", async () => {
     const f = fixture();
@@ -219,8 +278,8 @@ describe("durable Run commands", () => {
     ];
     const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
     expect(formatRunsCommand(report, now).split("\n")).toEqual([
-      "NAME\tPROVIDER\tLAUNCH STATE (not liveness)\tPULL REQUEST",
-      `${f.entry.name}\t${f.entry.providerId}\t${f.entry.launchState}\t#12 merged +1`,
+      "NAME\tPROVIDER\tRECOVERY\tLIVE\tLAUNCH STATE (not liveness)\tPULL REQUEST",
+      `${f.entry.name}\t${f.entry.providerId}\tunknown\tunknown\t${f.entry.launchState}\t#12 merged +1`,
       "Pull requests in /work/app are not observed: the GitHub CLI is not signed in on the backend's host; run gh auth login there (since 10m ago).",
       "Pull requests in /work/big are not observed: the GitHub API rate limit is spent until it resets (since just now).",
     ]);
@@ -235,7 +294,7 @@ describe("durable Run commands", () => {
     f.page.pullRequestObservation = [{ reason: "failed" }, "nonsense"];
     const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
     expect(formatRunsCommand(report).split("\n").slice(1)).toEqual([
-      `${f.entry.name}\t${f.entry.providerId}\t${f.entry.launchState}\t-`,
+      `${f.entry.name}\t${f.entry.providerId}\tunknown\tunknown\t${f.entry.launchState}\t-`,
     ]);
   });
   it("shows the backend's selected source without a registry", async () => {
@@ -3073,7 +3132,7 @@ describe("Agents the app lists, selected by name", () => {
   it("lists Runs by name, with no Agent ID", async () => {
     const f = listedFixture({ others: [namesake] });
     const text = formatRunsCommand(await f.collect(["list"]));
-    expect(text.split("\n")[1]).toBe("app/claude-1\tclaude\tsucceeded\t-");
+    expect(text.split("\n")[1]).toBe("app/claude-1\tclaude\tunknown\tunknown\tsucceeded\t-");
     expect(rawIds(text)).toEqual([]);
   });
 

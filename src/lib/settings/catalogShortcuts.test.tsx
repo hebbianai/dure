@@ -11,6 +11,7 @@ import {
 import { setShortcutCaptureActive } from "@/lib/settings/shortcutBindings";
 import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 import { useStore } from "@/store";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 
 const removers: (() => void)[] = [];
 
@@ -232,7 +233,7 @@ describe("catalog shortcuts", () => {
 
 	it("shows the keys bound now, and none once cleared", () => {
 		const { result } = renderHook(() => useShortcutKeys("quick-dispatch"));
-		expect(result.current).toEqual(["⌘", "N"]);
+		expect(result.current).toEqual(["Ctrl", "N"]);
 		act(() => {
 			useStore.setState({
 				shortcutOverrides: {
@@ -240,10 +241,22 @@ describe("catalog shortcuts", () => {
 				},
 			});
 		});
-		expect(result.current).toEqual(["⌘", "⇧", "K"]);
+		expect(result.current).toEqual(["Ctrl", "Shift", "K"]);
 		act(() => {
 			useStore.setState({ shortcutOverrides: { "quick-dispatch": null } });
 		});
 		expect(result.current).toEqual([]);
+	});
+
+	it("shows macOS glyphs on macOS and Ctrl/Shift on Windows", () => {
+		setDesktopPlatform("macos");
+		const mac = renderHook(() => useShortcutKeys("quick-dispatch"));
+		expect(mac.result.current).toEqual(["⌘", "N"]);
+		mac.unmount();
+
+		setDesktopPlatform("windows");
+		const win = renderHook(() => useShortcutKeys("new-desktop"));
+		expect(win.result.current).toEqual(["Ctrl", "Shift", "T"]);
+		win.unmount();
 	});
 });

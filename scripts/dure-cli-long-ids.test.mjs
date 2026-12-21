@@ -22,9 +22,6 @@ const WHOLE_ON_PURPOSE = [
   // dure storage's hint names a stopped holder whole where it can't tell that
   // dure remove resolves its 8 characters alike: a hint must work when run.
   /dure remove agent-[0-9a-f]{32} --backend /gu,
-  // dure runtime names the Agent whole on its first line: switch, hibernate
-  // and wake take whole IDs, fenced by the revision and operation get shows.
-  /^agent-[0-9a-f]{32}(?=: [a-z_]+)/gmu,
   // Workflow run, task and dispatch IDs stay whole too, since the backend lists
   // none of them to find one by its beginning; no command scanned here prints
   // one, so none is left out yet.
@@ -296,6 +293,9 @@ describe("what text prints whole on purpose", () => {
 });
 
 describe("dure runtime get takes the beginning text shows", () => {
+  // dure runtime names the Agent whole on its first line: switch, hibernate
+  // and wake take whole IDs, fenced by the revision and operation get shows.
+  const RUNTIME_FIRST_LINE = /^agent-[0-9a-f]{32}(?=: [a-z_]+)/u;
   const OTHER = `agent-${hex("970661ff", 32)}`;
   const RUNS = [STOPPED_RUN, { ...STOPPED_RUN, agentId: OTHER, operationId: `spawn-${hex("970661ff", 32)}` }];
   const withRuntime = (commands) => withAnswers({
@@ -321,7 +321,7 @@ describe("dure runtime get takes the beginning text shows", () => {
     expect(longRuns(printed[0].text)).toEqual([]);
     expect(printed[1].status, printed[1].text).toBe(0);
     expect(printed[1].text.startsWith(`${STOPPED}: stable`), printed[1].text).toBe(true);
-    expect(longRuns(printed[1].text)).toEqual([]);
+    expect(longRuns(printed[1].text.replace(RUNTIME_FIRST_LINE, ""))).toEqual([]);
     expect(requests.filter(({ operation }) => operation === "agent_runtime.projection.inspect")
       .map(({ body }) => body.agentId)).toEqual([STOPPED]);
     expect(JSON.parse(printed[2].text).error.candidates.map(({ agentId }) => agentId)).toEqual([STOPPED, OTHER]);
