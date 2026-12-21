@@ -75,6 +75,21 @@ describe("usePluginsEnabled (#2847)", () => {
 		rerender({ root: null });
 		expect(result.current.size).toBe(0);
 	});
+
+	it("counts a plugin whose plan changed since its review as off", async () => {
+		mocks.get.mockResolvedValue({
+			...permission("1"),
+			plan_comparison: "changed_since_review",
+		});
+		const { result } = renderHook(() =>
+			usePluginsEnabled([input.pluginId], input.workspaceRoot),
+		);
+		await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1));
+		await act(async () => {});
+		expect(result.current.size).toBe(0);
+		act(() => mocks.listeners[0](permission("2")));
+		await waitFor(() => expect([...result.current]).toEqual([input.pluginId]));
+	});
 });
 
 describe("usePluginPermissionWorkspace", () => {

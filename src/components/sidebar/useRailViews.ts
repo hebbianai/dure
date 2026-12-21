@@ -82,10 +82,12 @@ function markRailView(key: string, mark: "shown" | "hidden") {
 export function usePluginViewsShown(
 	containers: readonly DurePluginViewContainer[],
 ): DurePluginViewContainer[] {
-	const workspaceRoot = useStore((state) => {
-		const workspace = pluginWorkspaceContext(state.focusCtx, state.projects);
+	const focus = useStore((state) => state.focusCtx);
+	const projects = useStore((state) => state.projects);
+	const workspaceRoot = useMemo(() => {
+		const workspace = pluginWorkspaceContext(focus, projects);
 		return workspace?.source === "local" ? workspace.root : null;
-	});
+	}, [focus, projects]);
 	const enabled = usePluginsEnabled(
 		containers
 			.map((contribution) => contribution.plugin.manifest.id)
