@@ -285,8 +285,8 @@ export async function collectAgentRun({
     const { code, ...details } = refused;
     return { report: failed("preview", code, { disposition: "terminal", ...details }), presentationProject: null };
   }
-  const preview = (selectedPreference) => collectAgentSpawnQuery({
-    action: "preview",
+  const preview = (selectedPreference, action = "preview") => collectAgentSpawnQuery({
+    action,
     newAgent,
     implicitProject,
     projectId,
@@ -374,7 +374,7 @@ export async function collectAgentRun({
     }
   }
 
-  const report = await collectAgentSpawnQuery({
+  const report = newAgent ? await preview(refusal ? undefined : interactionPreference, "apply") : await collectAgentSpawnQuery({
     action: "apply",
     operationId: previewReport.receipt.operationId,
     planToken: previewReport.receipt.plan.planToken,
@@ -389,10 +389,6 @@ export async function collectAgentRun({
   // backend only now that it started there (#1799).
   if (report.receipt?.state === "succeeded" && validSpawnParentClient(parent)) {
     await introduce({ profileId: backend.profile.id, caller: { agentId: parent.agentId } });
-  }
-  if (newAgent && previewReport.place) {
-    report.place = previewReport.place;
-    report.conversation = previewReport.conversation;
   }
   return { report, presentationProject: presentationProject ?? null, interactionFallback };
 }

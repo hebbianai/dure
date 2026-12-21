@@ -1602,7 +1602,7 @@ const session = {
   terminalEpoch: "terminal-epoch-1"
 };
 const applyState = process.env.DURE_AGENT_SPAWN_FIXTURE_APPLY_STATE || "succeeded";
-const applied = request.operation === "agent_spawn.apply";
+const applied = request.operation === "agent_spawn.apply" || (request.operation === "agent_spawn.start" && !request.body.prepareOnly);
 const succeeded = applied && applyState === "succeeded";
 const promptUncertain = applied && applyState === "prompt_delivery_uncertain";
 // "login": Codex sat on its sign-in screen, so the carried prompt is queued.
@@ -1723,7 +1723,7 @@ process.stdout.write(JSON.stringify({
     receipt,
     ...(request.operation === "agent_spawn.start" ? {
       place: { kind: "project", projectId: "dure", path: "/remote/dure" },
-      conversation: { conversation: "personal-start", seq: 1 },
+      conversation: request.body.prepareOnly ? null : { conversation: "personal-start", seq: 1 },
     } : {}),
     ...((request.operation === "agent_spawn.preview" && request.body.includePresentationProject) || request.operation === "agent_spawn.start"
       ? {
@@ -1952,7 +1952,7 @@ describe("dure run and spawn CLI", () => {
       expect(client.requests.map(({ url }) => url)).toEqual(["/agent/launch-preference", "/hmux/attach"]);
       const observations = JSON.parse(readFileSync(remote.log, "utf8"));
       expect(observations[0].request.body.interactionPreference).toBe(interactionPreference ?? undefined);
-      expect(observations.map(({ request }) => request.operation)).toEqual(["agent_spawn.start", "agent_spawn.apply"]);
+      expect(observations.map(({ request }) => request.operation)).toEqual(["agent_spawn.start", "agent_spawn.start"]);
       expect(JSON.parse(result.stdout).presentation.state).toBe("opened");
     } finally { await client.close(); }
   });
@@ -2389,16 +2389,15 @@ describe("dure run and spawn CLI", () => {
     });
     expect(observations.map(({ request }) => request.operation)).toEqual([
       "agent_spawn.start",
-      "agent_spawn.apply",
+      "agent_spawn.start",
     ]);
     expect(observations[0].request.body.note).toBe(prompt);
     expect(report.receipt.plan.request.promptDigest).toBe(promptDigest);
     expect(observations[1].request.body).toMatchObject({
       schemaVersion: 1,
-      operationId: "spawn-0123456789abcdef0123456789abcdef",
-      planToken: `sha256:${"b".repeat(64)}`,
-      expectedLastSequence: 1,
-      prompt,
+      idempotencyKey: "run-request-1",
+      prepareOnly: false,
+      note: prompt,
     });
     expect(result.stdout).not.toContain(prompt);
     expect(existsSync(join(root, "server.json"))).toBe(false);
@@ -2450,9 +2449,9 @@ describe("dure run and spawn CLI", () => {
         preview.plan.request.executionProfile = intent.executionProfile;
         applied.plan = preview.plan;
         const { projectId, rootId, repositoryId } = preview.plan.authority;
-        return { schemaVersion: 1, receipt: preview,
+        return { schemaVersion: 1, receipt: body.prepareOnly ? preview : applied,
           place: { kind: "project", projectId, path: root },
-          conversation: { conversation: "personal-start", seq: 1 },
+          conversation: body.prepareOnly ? null : { conversation: "personal-start", seq: 1 },
           presentationProject: { projectId, rootId, repositoryId, root } };
       }
       return { schemaVersion: 1, receipt: applied };
@@ -2484,7 +2483,7 @@ describe("dure run and spawn CLI", () => {
       expect(summary).toMatchObject({ state: "succeeded", presentation: "opened" });
       expect(registration.state).toBe("registered");
       expect(backend.requests.map(({ operation }) => operation)).toEqual([
-        "provider_recovery.get", "agent_spawn.start", "agent_spawn.apply",
+        "provider_recovery.get", "agent_spawn.start", "agent_spawn.start",
       ]);
       const executionProfile = { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" };
       expect(backend.requests[1].body).toMatchObject({ executionProfile, interactionPreference: "native_cli" });
@@ -2532,7 +2531,7 @@ describe("dure run and spawn CLI", () => {
       expect(readFileSync(`${remote.log}.operations`, "utf8").trim().split("\n")).toEqual([
         "provider_recovery.get",
         "agent_spawn.start",
-        "agent_spawn.apply",
+        "agent_spawn.start",
       ]);
       expect(app.connections()).toBe(1);
     } finally {
@@ -2993,10 +2992,10 @@ describe("dure run and spawn CLI", () => {
     const composed = leadRunPrompt(goal);
     expect(composed).not.toBe(goal);
     const observations = JSON.parse(readFileSync(remote.log, "utf8"));
-    expect(observations.map(({ request }) => request.operation)).toEqual(["agent_spawn.start", "agent_spawn.apply"]);
+    expect(observations.map(({ request }) => request.operation)).toEqual(["agent_spawn.start", "agent_spawn.start"]);
     expect(observations[0].request.body.note).toBe(composed);
     expect(JSON.parse(result.stdout).receipt.plan.request.promptDigest).toBe(`sha256:${createHash("sha256").update(composed).digest("hex")}`);
-    expect(observations[1].request.body.prompt).toBe(composed);
+    expect(observations[1].request.body.note).toBe(composed);
     expect(JSON.parse(result.stdout)).toMatchObject({
       receipt: { state: "succeeded", plan: { request: { providerId: "codex" } } },
       presentation: { state: "headless" },
@@ -3020,7 +3019,7 @@ describe("dure run and spawn CLI", () => {
     const observations = JSON.parse(readFileSync(remote.log, "utf8"));
     expect(observations[0].request.body.note).toBe(composed);
     expect(JSON.parse(result.stdout).receipt.plan.request.promptDigest).toBe(`sha256:${createHash("sha256").update(composed).digest("hex")}`);
-    expect(observations[1].request.body.prompt).toBe(composed);
+    expect(observations[1].request.body.note).toBe(composed);
     expect(result.stdout).not.toContain("Merge policy");
   });
 
@@ -3138,7 +3137,7 @@ describe("dure run and spawn CLI", () => {
         backendRequests.map(
           ({ request }) => request.operation,
         ),
-      ).toEqual(["agent_spawn.start", "agent_spawn.apply"]);
+      ).toEqual(["agent_spawn.start", "agent_spawn.start"]);
     } finally {
       await client.close();
     }
@@ -3316,7 +3315,7 @@ describe("dure run and spawn CLI", () => {
         JSON.parse(readFileSync(remote.log, "utf8")).map(
           ({ request }) => request.operation,
         ),
-      ).toEqual(["agent_spawn.start", "agent_spawn.apply"]);
+      ).toEqual(["agent_spawn.start", "agent_spawn.start"]);
       expect(client.requests).toHaveLength(1);
     } finally {
       await client.close();

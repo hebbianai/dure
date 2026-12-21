@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
-	createAgentStartClient,
 	type AgentStartRequestV1,
+	createAgentStartClient,
 } from "./dureAgentStart";
 
 const authority = testDureBackendRouteAuthority(

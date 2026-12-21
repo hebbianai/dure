@@ -260,14 +260,24 @@ pub(crate) async fn preview_for_start(
     identity: (&str, bool),
 ) -> Result<AgentSpawnJournalReceiptV1, String> {
     let (nonce, service_resolved_base) = identity;
-    preview_inner(store, agent_providers, PreviewInput {
-        backend_id: &authority.backend_id, backend_generation: &authority.generation,
-        project, request, recorded_at_ms,
-        nonce: Some(nonce),
-        worktree_base_reconciliation: if service_resolved_base {
-            WorktreeBaseReconciliation::ServiceResolved
-        } else { WorktreeBaseReconciliation::Exact },
-    }).await
+    preview_inner(
+        store,
+        agent_providers,
+        PreviewInput {
+            backend_id: &authority.backend_id,
+            backend_generation: &authority.generation,
+            project,
+            request,
+            recorded_at_ms,
+            nonce: Some(nonce),
+            worktree_base_reconciliation: if service_resolved_base {
+                WorktreeBaseReconciliation::ServiceResolved
+            } else {
+                WorktreeBaseReconciliation::Exact
+            },
+        },
+    )
+    .await
 }
 
 async fn preview_inner(
