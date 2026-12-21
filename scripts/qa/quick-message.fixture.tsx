@@ -46,7 +46,9 @@ const state: QuickMessageState = {
 	applied: { from: "", seq: 0 },
 };
 
-/** The box as its window draws it, told `state` once. */
+/** The box as its window draws it, told `state` once. It stands in for the
+ * window without the window's hook, so nothing closes it: not Esc, and not
+ * the capture page losing the focus, which closes the real box. */
 function Box() {
 	const session = useQuickMessageMirror({
 		me: "qa-box",

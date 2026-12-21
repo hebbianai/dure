@@ -1,7 +1,9 @@
 // The quick message box's window (#3098) over a made-up main window and
 // native side: test files mock @/lib/ipc/quickMessage with
 // `fakeQuickMessageIpc`, then read what the box said in `quickWindow.told`
-// and answer it with `answerQuickWindow`.
+// and answer it with `answerQuickWindow`. Those that mock the window's
+// focus (@/lib/workspace/window/currentWindowFocus) with `fakeWindowFocus`
+// move it with `focusQuickWindow`.
 import { act } from "@testing-library/react";
 import { vi } from "vitest";
 import type { QuickMessageAsk, QuickMessageIntent, QuickMessageState } from "@/lib/quickMessage/quickMessageProtocol";
@@ -13,10 +15,15 @@ export const quickWindow = {
 	shown: undefined as (() => void) | undefined,
 	hide: vi.fn(async () => {}),
 	resize: vi.fn(async (_height: number) => {}),
+	/** Whether the box's window has the focus, and who hears it change. */
+	focused: false,
+	focusHeard: new Set<(focused: boolean) => void>(),
 	reset() {
 		quickWindow.told.length = 0;
 		quickWindow.heard = undefined;
 		quickWindow.shown = undefined;
+		quickWindow.focused = false;
+		quickWindow.focusHeard.clear();
 		quickWindow.hide.mockClear();
 		quickWindow.resize.mockClear();
 	},
@@ -41,6 +48,25 @@ export const fakeQuickMessageIpc = {
 	quickMessageHide: () => quickWindow.hide(),
 	quickMessageResize: (height: number) => quickWindow.resize(height),
 };
+
+export const fakeWindowFocus = {
+	subscribeCurrentWindowFocus: (heard: (focused: boolean) => void) => {
+		quickWindow.focusHeard.add(heard);
+		heard(quickWindow.focused);
+		return () => {
+			quickWindow.focusHeard.delete(heard);
+		};
+	},
+};
+
+/** The box's window takes or loses the focus. */
+export async function focusQuickWindow(focused: boolean): Promise<void> {
+	quickWindow.focused = focused;
+	await act(async () => {
+		for (const heard of [...quickWindow.focusHeard]) heard(focused);
+	});
+	await settleQuickWindow();
+}
 
 /** Lets what the box said reach the main window. */
 export async function settleQuickWindow(): Promise<void> {

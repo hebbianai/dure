@@ -1,0 +1,181 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
+import type { QuickMessageState, QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
+import {
+	answerQuickWindow,
+	focusQuickWindow,
+	quickAsks,
+	quickBoxRun,
+	quickWindow,
+	settleQuickWindow,
+} from "@/test/quickMessageWindowFake";
+
+vi.mock("@/lib/ipc/quickMessage", async () => (await import("@/test/quickMessageWindowFake")).fakeQuickMessageIpc);
+vi.mock("@/lib/workspace/window/currentWindowFocus", async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	...(await import("@/test/quickMessageWindowFake")).fakeWindowFocus,
+}));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setTitle: async () => {} }) }));
+vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	startWebviewKeyboardFocus: () => () => {},
+}));
+vi.mock("@/lib/quickMessage/quickMessageSettings", () => ({ readSavedSettings: async () => {} }));
+
+import { QuickMessageRoot } from "@/components/quickMessage/QuickMessageRoot";
+
+const lead: QuickRecipient = { id: "local\nlead", name: "lead", waits: false, kind: "message", files: true };
+const docs: QuickRecipient = { id: "local\ndocs", name: "docs", waits: false, kind: "opensInDure", files: false };
+
+let rev = 0;
+const state = (more: Partial<QuickMessageState> = {}): QuickMessageState => {
+	rev += 1;
+	return {
+		host: "host-1",
+		rev,
+		recipients: [lead, docs],
+		chosen: lead.id,
+		draft: { body: "", files: [], sending: false },
+		applied: { from: quickBoxRun(), seq: 0 },
+		...more,
+	};
+};
+
+let visibility: DocumentVisibilityState = "visible";
+async function becomes(next: DocumentVisibilityState) {
+	visibility = next;
+	await act(async () => {
+		document.dispatchEvent(new Event("visibilitychange"));
+	});
+	await settleQuickWindow();
+}
+
+/** The box drawn in a shown window that the system gave the focus. */
+async function shownInFront() {
+	render(<QuickMessageRoot />);
+	await settleQuickWindow();
+	await answerQuickWindow(state());
+	await focusQuickWindow(true);
+}
+
+const field = () => screen.getByPlaceholderText(t("team.composer.placeholder", { name: "lead" })) as HTMLTextAreaElement;
+const search = () => screen.getByRole("combobox", { name: t("app.quickMessage.findAgent") });
+const kinds = () => quickWindow.told.map((intent) => intent.kind);
+
+beforeEach(() => {
+	rev = 0;
+	visibility = "visible";
+	vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+	quickWindow.reset();
+});
+afterEach(() => {
+	cleanup();
+	vi.restoreAllMocks();
+});
+
+describe("the quick message box closes when its window loses the focus (#3098)", () => {
+	it("hides the one way Esc does once the focus goes, its words given to the main window first", async () => {
+		await shownInFront();
+		fireEvent.change(field(), { target: { value: "Half a thought" } });
+		// Moving between the field and the list stays in the window.
+		fireEvent.keyDown(field(), { key: "Tab" });
+		act(() => search().focus());
+		act(() => field().focus());
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+		expect(quickAsks()).toEqual([expect.objectContaining({ kind: "write", to: lead.id, body: "Half a thought" })]);
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+		// Shown again, the draft the main window kept is the box's.
+		await becomes("hidden");
+		await becomes("visible");
+		await answerQuickWindow(state({ draft: { body: "Half a thought", files: [], sending: false } }));
+		expect(field()).toHaveProperty("value", "Half a thought");
+	});
+
+	it("loses nothing while the system never gave it the focus, nor while it was hidden", async () => {
+		visibility = "hidden";
+		render(<QuickMessageRoot />);
+		await settleQuickWindow();
+		// Built at the press: the focus came and went before it was shown.
+		await focusQuickWindow(true);
+		await focusQuickWindow(false);
+		await becomes("visible");
+		await answerQuickWindow(state());
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		expect(kinds()).not.toContain("closed");
+	});
+
+	it("stays while its own file picker has the focus, whether a file was picked or not", async () => {
+		await shownInFront();
+		const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		await focusQuickWindow(false);
+		fireEvent(picker, new Event("cancel", { bubbles: true }));
+		await focusQuickWindow(true);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		await focusQuickWindow(false);
+		fireEvent.change(picker, { target: { files: [] } });
+		await focusQuickWindow(true);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		// Back from it, the box goes with the next loss.
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("closes once a Send on its way is refused, the refusal kept for its next showing", async () => {
+		await shownInFront();
+		fireEvent.change(field(), { target: { value: "Ship it" } });
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await settleQuickWindow();
+		await focusQuickWindow(false);
+		const sent = quickAsks().find((ask) => ask.kind === "send");
+		const seq = sent?.kind === "send" ? sent.seq : 0;
+		expect(seq).toBeGreaterThan(0);
+		await answerQuickWindow(state({ draft: { body: "Ship it", files: [], sending: true }, applied: { from: quickBoxRun(), seq } }));
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		const refused = { body: "Ship it", files: [], sending: false, notice: { reason: "denied" } };
+		await answerQuickWindow(state({ draft: refused, applied: { from: quickBoxRun(), seq } }));
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+		await becomes("hidden");
+		await becomes("visible");
+		await answerQuickWindow(state({ draft: refused, applied: { from: quickBoxRun(), seq } }));
+		expect(screen.getByRole("alert")).toBeTruthy();
+		expect(field()).toHaveProperty("value", "Ship it");
+	});
+
+	it("leaves the hiding to the main window when a Send is taken", async () => {
+		await shownInFront();
+		fireEvent.change(field(), { target: { value: "Ship it" } });
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await settleQuickWindow();
+		// The main window hides the box as the Send is taken: it loses the
+		// focus before the page hears it is hidden.
+		await focusQuickWindow(false);
+		await becomes("hidden");
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+	});
+
+	it("leaves the hiding to the main window it asked to bring Dure forward", async () => {
+		await shownInFront();
+		fireEvent.keyDown(field(), { key: "Tab" });
+		fireEvent.change(search(), { target: { value: "docs" } });
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "openInDure", id: docs.id }]);
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await focusQuickWindow(true);
+		fireEvent.change(search(), { target: { value: "nobody" } });
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()[1]).toEqual({ kind: "newAgent" });
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+	});
+});

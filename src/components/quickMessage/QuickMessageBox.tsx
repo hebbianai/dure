@@ -11,7 +11,7 @@ import type { QuickMessageSession } from "@/components/quickMessage/useQuickMess
 import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
-import { mirrorAwaitsSend, mirrorFiles, mirrorWaits } from "@/lib/quickMessage/quickMessageMirror";
+import { mirrorFiles, mirrorSending, mirrorWaits } from "@/lib/quickMessage/quickMessageMirror";
 import type { QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
 import { composingKey } from "@/lib/ui/imeComposition";
 
@@ -50,7 +50,7 @@ export function QuickMessageBox({
 	const sending = draft?.sending === true;
 	// While the words are on their way, what goes with them stays as shown,
 	// and so does whom they go to.
-	const locked = sending || mirrorAwaitsSend(mirror);
+	const locked = mirrorSending(mirror, state);
 	const readOnly = !state || !recipient || mirrorWaits(mirror) || sending;
 	const chips: QuickChip[] = mirrorFiles(mirror, draft?.files ?? []);
 	const pickerShown = state !== undefined && !locked && (picking || mirror.to === null);
