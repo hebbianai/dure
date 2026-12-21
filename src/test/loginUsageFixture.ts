@@ -1,4 +1,4 @@
-import type { AccountLoginUsage, CodexUsageSnapshot } from "@/lib/ipc";
+import type { AccountLoginUsage } from "@/lib/ipc";
 
 /** A limit window by its share used and its reset, in epoch seconds. */
 interface FixtureWindow {
@@ -9,6 +9,9 @@ interface FixtureWindow {
 interface FixtureLoginUsage {
 	/** When the reading behind the 5-hour and weekly windows was captured. */
 	capturedAt: number | null;
+	/** Which reading that is; left out unless a test says, as a backend from
+	 * before it was served leaves it out. */
+	source?: "check" | "statusLine" | null;
 	fiveHour?: FixtureWindow | null;
 	weekly?: FixtureWindow | null;
 	modelWeekly?: (FixtureWindow & { model: string })[];
@@ -26,6 +29,7 @@ interface FixtureLoginUsage {
 		resetAt: number;
 	}[];
 	credits?: { unlimited: boolean; balance: number | null } | null;
+	usageResetsAvailable?: number | null;
 	lastCheck?: { checkedAt: number; error: string | null } | null;
 }
 
@@ -38,6 +42,7 @@ export function servedLogin(
 	credentialId: string | null,
 	{
 		capturedAt,
+		source = null,
 		fiveHour = null,
 		weekly = null,
 		modelWeekly = [],
@@ -47,6 +52,7 @@ export function servedLogin(
 		separateLimits = [],
 		resetWindows = [],
 		credits = null,
+		usageResetsAvailable = null,
 		lastCheck = null,
 	}: FixtureLoginUsage,
 ): AccountLoginUsage {
@@ -59,6 +65,7 @@ export function servedLogin(
 		credentialId,
 		usage: {
 			capturedAtMs: ms(capturedAt),
+			...(source === null ? {} : { source }),
 			fiveHour: fiveHour && window(fiveHour),
 			weekly: weekly && window(weekly),
 			modelWeekly: modelWeekly.map((entry) => ({
@@ -87,7 +94,7 @@ export function servedLogin(
 				capturedAtMs: ms(capturedAt),
 			})),
 			credits,
-			usageResetsAvailable: null,
+			usageResetsAvailable,
 			lastCheck: lastCheck && {
 				checkedAtMs: lastCheck.checkedAt * 1000,
 				error: lastCheck.error,
@@ -97,10 +104,33 @@ export function servedLogin(
 	};
 }
 
-/** A Codex account's check as the usage report serves its limits
- * (`codexLogins`): the general "codex" limit's windows and credits, and each
- * other limit beside it, from the check's last success. */
-export function codexLogin(snapshot: CodexUsageSnapshot): AccountLoginUsage {
+/** One limit of a Codex account's check, as the App Server reported it. */
+interface CodexCheckLimit {
+	limitId: string;
+	limitName: string | null;
+	usedPercent: number | null;
+	usedPercentWeekly: number | null;
+	resetsAt: number | null;
+	weeklyResetsAt: number | null;
+	credits?: { unlimited: boolean; balance: string | null } | null;
+}
+
+/** A Codex account's check: its last success (`capturedAt`, with what it
+ * read) and its latest attempt, in epoch seconds. */
+export interface CodexCheck {
+	credentialId: string | null;
+	capturedAt: number | null;
+	attemptedAt: number | null;
+	error: string | null;
+	rateLimits: CodexCheckLimit[];
+	rateLimitResetsAvailable?: number | null;
+}
+
+/** A Codex account's check as the usage report serves it (`codexLogins`):
+ * the general "codex" limit's windows and credits, each other limit beside
+ * it and the usage resets, from the check's last success, and the latest
+ * attempt. */
+export function codexLogin(snapshot: CodexCheck): AccountLoginUsage {
 	// A test's limit may leave fields out: a missing one was not read.
 	const window = (
 		usedPercent: number | null | undefined,
@@ -111,6 +141,7 @@ export function codexLogin(snapshot: CodexUsageSnapshot): AccountLoginUsage {
 	const balance = Number(general?.credits?.balance ?? Number.NaN);
 	return servedLogin(snapshot.credentialId, {
 		capturedAt: snapshot.capturedAt,
+		source: snapshot.capturedAt === null ? null : "check",
 		fiveHour: general ? window(general.usedPercent, general.resetsAt) : null,
 		weekly: general
 			? window(general.usedPercentWeekly, general.weeklyResetsAt)
@@ -128,20 +159,12 @@ export function codexLogin(snapshot: CodexUsageSnapshot): AccountLoginUsage {
 					balance: Number.isFinite(balance) && balance >= 0 ? balance : null,
 				}
 			: null,
+		usageResetsAvailable:
+			snapshot.capturedAt === null
+				? null
+				: (snapshot.rateLimitResetsAvailable ?? null),
 		lastCheck: snapshot.attemptedAt === null
 			? null
 			: { checkedAt: snapshot.attemptedAt, error: snapshot.error },
 	});
-}
-
-/** A usage report with each Codex account's limits served from its
- * check (`codexLogins`), as the app serves them beside the checks, unless
- * the report gives its own. */
-export function withCodexLogins<
-	R extends { codexAccountSnapshots?: CodexUsageSnapshot[] },
->(report: R): R & { codexLogins: AccountLoginUsage[] } {
-	return {
-		codexLogins: (report.codexAccountSnapshots ?? []).map(codexLogin),
-		...report,
-	};
 }

@@ -93,6 +93,9 @@ export interface KeptPosts {
 	/** Calls `listener` each time what is kept changed, in any window, until
 	 * the returned function is called. */
 	onChange(listener: () => void): () => void;
+	/** Does `work` unless another window is doing it for these posts now:
+	 * then nothing, as what that one finds is kept here for every window. */
+	alone<T>(work: () => Promise<T>): Promise<T | undefined>;
 }
 
 interface Host {
@@ -269,16 +272,19 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 			kept.put(post);
 			return send(post);
 		},
-		/** The host was reached: asks it for each post without an answer. Says
-		 * whether something became of one. */
+		/** The host was reached: asks it for each post without an answer, unless
+		 * another window does now. Says whether something became of one here. */
 		settle(): Promise<boolean> {
-			settling ??= (async () => {
-				let settled = false;
-				for (const post of open()) settled = (await settleOne(post)) || settled;
-				return settled;
-			})().finally(() => {
-				settling = undefined;
-			});
+			settling ??= kept
+				.alone(async () => {
+					let settled = false;
+					for (const post of open()) settled = (await settleOne(post)) || settled;
+					return settled;
+				})
+				.then((settled) => settled === true)
+				.finally(() => {
+					settling = undefined;
+				});
 			return settling;
 		},
 		waits: () => open().length > 0,

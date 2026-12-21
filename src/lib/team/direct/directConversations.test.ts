@@ -115,6 +115,7 @@ function keeper(changed = () => {}): KeptPosts {
 			changed();
 		},
 		onChange: () => () => {},
+		alone: (work) => work(),
 	};
 }
 
