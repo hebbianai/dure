@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use dure_app::{AgentIdV1, DomainStore};
+use dure_app::{AgentIdV1, DomainStore, WorkspaceIdV1};
 use dure_hub_protocol::notice::{
     NoticeTextRefusal, check_kept_notice_text, check_notice_text, check_server_name, is_notice_id,
 };
@@ -208,6 +208,8 @@ pub(crate) struct Sender {
     pub(crate) name: String,
     pub(crate) project: Option<String>,
     pub(crate) provider: Option<String>,
+    /// Where it runs, which names the project its questions are asked for.
+    pub(crate) workspace_id: Option<WorkspaceIdV1>,
 }
 
 impl Sender {
@@ -245,6 +247,12 @@ struct NotifyRequest {
     /// (#2843): it goes only with a notice that is kept.
     #[serde(default)]
     ask: Option<Question>,
+    /// The newest decision of the project the agent read (#2846): a
+    /// question goes out only once it read every decision the person kept
+    /// for its project. 0 for none. An agent that does not say asks as
+    /// before.
+    #[serde(default)]
+    decisions_read: Option<u64>,
 }
 
 /// Its `Debug` leaves the text out, and what it asks.
@@ -257,6 +265,7 @@ impl std::fmt::Debug for NotifyRequest {
             .field("origin", &self.origin)
             .field("attachments", &self.attachments.len())
             .field("asks", &self.ask.is_some())
+            .field("decisions_read", &self.decisions_read)
             .finish_non_exhaustive()
     }
 }
@@ -912,7 +921,7 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
     if attachments.len() > MAX_ATTACHMENTS {
         return Err(invalid("attachments"));
     }
-    let ask = request.ask;
+    let mut ask = request.ask;
     match (request.sender, request.origin) {
         (Some(_), Some(_)) => Err(invalid("request")),
         // Only an agent's notice, which is kept, asks.
@@ -946,6 +955,16 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
             };
             check_kept_notice_text(&request.text, MAX_BODY_BYTES)
                 .map_err(|refusal| invalid(refusal_name(refusal)))?;
+            if let Some(question) = &mut ask {
+                // Only this backend names the project, from where the agent
+                // runs: one the request names is not taken.
+                question.project = project_of(state, &sender).await;
+                if let Some(held) =
+                    held_for_decisions(state, &sender, question, request.decisions_read).await
+                {
+                    return Ok(held);
+                }
+            }
             let said = Said {
                 text: request.text,
                 attachments,
@@ -1166,9 +1185,69 @@ pub(crate) async fn resolve(state: &ServiceState, claim: &CallerAgentClaimV1) ->
         key,
         project: (!project.is_empty()).then_some(project),
         provider: Some(agent.provider_id.as_str().to_string()),
+        workspace_id: Some(agent.workspace_id.clone()),
         name: state.phone_hub.agent_name(agent),
         agent_id,
     })
+}
+
+/// The project an agent runs in, as a decision the person keeps from its
+/// question's answer holds for ([`project_folder`]).
+///
+/// [`project_folder`]: crate::project_catalog::project_folder
+async fn project_of(state: &ServiceState, sender: &Sender) -> Option<String> {
+    let workspace = state
+        .store
+        .workspace(sender.workspace_id.as_ref()?)
+        .await
+        .ok()??;
+    let root = PathBuf::from(&workspace.root_path);
+    let folder = tokio::task::spawn_blocking(move || crate::project_catalog::project_folder(&root));
+    let folder = folder.await.ok()??;
+    Some(folder.to_string_lossy().into_owned())
+}
+
+/// The answer for a question that waits for its agent to read what the
+/// person decided for its project (#2846): the decisions kept since
+/// `read`, the newest it said it read. None, and the question goes out,
+/// for an agent that did not say, for a permission, when nothing was kept
+/// since, and when what was kept can't be read: a fault here never holds a
+/// question back.
+async fn held_for_decisions(
+    state: &ServiceState,
+    sender: &Sender,
+    question: &Question,
+    read: Option<u64>,
+) -> Option<Value> {
+    let read = read?;
+    if question.permission {
+        return None;
+    }
+    let project = question.project.as_deref()?;
+    let (opened, _) = super::personal_ops::opened(state, None).await.ok()?;
+    let kept = opened.decisions(project).await.ok()?;
+    let since: Vec<Value> = kept
+        .iter()
+        .filter(|decision| decision.number > read)
+        .map(|decision| {
+            json!({
+                "number": decision.number,
+                "question": decision.question,
+                "answer": decision.answer,
+                "decidedAtMs": decision.decided_at_ms,
+            })
+        })
+        .collect();
+    let newest = kept.iter().map(|decision| decision.number).max()?;
+    if since.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "schemaVersion": 1,
+        "status": "held",
+        "agent": sender.json(),
+        "held": { "newest": newest, "since": read, "decisions": since },
+    }))
 }
 
 /// Admit, tell the apps, hand the phones their part and answer.

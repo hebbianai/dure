@@ -681,10 +681,12 @@ pub(super) fn named(facts: &dyn HostFacts, name: &str) -> Option<ResourceId> {
     facts.channels_like(name, &mina, &reading_roles(), 1).pop()
 }
 
-/// What step 13 (#2651) made, taken away again: first in what takes a file
-/// back to any version before it. Step 14's indexes go with the table they
-/// are on.
+/// What step 13 (#2651) and the steps after it made, taken away again:
+/// first in what takes a file back to any version before it. Step 14's
+/// indexes go with the table they are on, and step 15's `decision` goes
+/// first.
 pub(super) const UNDO_13: &str = "
+    DROP TABLE decision;
     DROP TABLE open_ask;
     ALTER TABLE message DROP COLUMN answers;
     ALTER TABLE message DROP COLUMN ask;

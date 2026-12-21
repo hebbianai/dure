@@ -177,9 +177,9 @@ fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
         // Nothing a reader of a conversation sees, or that the membership log
         // does not say: the organization, its people, their devices and their
         // invites as the host keeps them, an agent's registration and chain, a
-        // file no message carries, deliveries, what one person chose to be
-        // alerted by and their alerts, what is set for retention, limits and
-        // counts, read marks, the log.
+        // file no message carries, what the person decided for a project,
+        // deliveries, what one person chose to be alerted by and their alerts,
+        // what is set for retention, limits and counts, read marks, the log.
         Change::Found(_)
         | Change::Freeze { .. }
         | Change::Unfreeze
@@ -196,6 +196,8 @@ fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
         | Change::Requested { .. }
         | Change::PutUpload(_)
         | Change::DropUpload { .. }
+        | Change::PutDecision(_)
+        | Change::DropDecision { .. }
         | Change::SetRetention { .. }
         | Change::SetNotifications { .. }
         | Change::Mute { .. }

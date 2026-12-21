@@ -114,10 +114,12 @@ impl Ceiling {
             Command::MarkRead { .. }
             | Command::SetNotifications { .. }
             | Command::MutePerson { .. }
-            | Command::FollowThread { .. } => Self::Marks,
-            Command::Leave { .. } | Command::UnseatAgent { .. } | Command::Delete { .. } => {
-                Self::Own
-            }
+            | Command::FollowThread { .. }
+            | Command::KeepDecision { .. } => Self::Marks,
+            Command::Leave { .. }
+            | Command::UnseatAgent { .. }
+            | Command::Delete { .. }
+            | Command::RemoveDecision { .. } => Self::Own,
             Command::CreateChannel { .. }
             | Command::OpenDm { .. }
             | Command::Join { .. }
@@ -413,6 +415,14 @@ impl<'a> Draft<'a> {
             }
             Command::SetLimit { limit, place, to } => {
                 self.set_limit(&self.actor()?, limit, place, to.as_ref())
+            }
+            // What the person decided is their word: an agent reads it, and
+            // never keeps or takes one away.
+            Command::KeepDecision { conversation, seq } => {
+                self.keep_decision(&self.themselves()?, conversation, *seq)
+            }
+            Command::RemoveDecision { number } => {
+                self.remove_decision(&self.themselves()?, *number)
             }
         }
     }

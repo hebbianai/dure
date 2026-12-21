@@ -7,6 +7,7 @@ mod keys;
 
 mod agents;
 mod asks;
+mod decisions;
 mod differential;
 mod file;
 mod files;

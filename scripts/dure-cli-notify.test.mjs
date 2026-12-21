@@ -174,7 +174,8 @@ describe("dure notify", () => {
     unlinkSync(join(root, ".dure/server.json"));
     const help = await run(["--help"]);
     expect(help.code).toBe(0);
-    expect(help.stdout).toContain("dure notify [--file PATH]... [--option LABEL... [--many] | --field LABEL[=VALUE]...] [--json] [--] <message...>");
+    expect(help.stdout).toContain("dure notify [--file PATH]... [--option LABEL... [--many] | --field LABEL[=VALUE]...] [--permission]\n"
+      + "            [--decisions-read N] [--json] [--] <message...>");
     const result = await run(["--json", "Hi"]);
     expect(result.code).toBe(1);
     expect(JSON.parse(result.stderr).error).toMatchObject({ code: "client_unavailable" });

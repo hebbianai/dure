@@ -12,6 +12,7 @@ import { TEAM_CAPABILITY } from "./channel-command.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
 import { ASK_HELP, askFromValues, notAskedWords, withdrawQuestion } from "./notify-ask.mjs";
+import { DECISIONS_HELP, decisionsOffered, decisionsReadFrom, heldWords, sendAnywayCommand } from "./notify-decisions.mjs";
 
 const NOTIFY_CAPABILITY = "agent.notify_v1";
 /** The backend's phone hub, which takes notices once it lists `notices.v1`
@@ -54,9 +55,10 @@ const UPLOADS_UNKNOWN = new Set(["backend_operation_unsupported", "team_operatio
 const NOTIFY_OPTIONS = {
   json: { type: "boolean" }, help: { type: "boolean", short: "h" }, file: { type: "string", multiple: true },
   option: { type: "string", multiple: true }, many: { type: "boolean" }, field: { type: "string", multiple: true },
-  withdraw: { type: "string" },
+  withdraw: { type: "string" }, permission: { type: "boolean" }, "decisions-read": { type: "string" },
 };
-const NOTIFY_HELP = `dure notify [--file PATH]... [--option LABEL... [--many] | --field LABEL[=VALUE]...] [--json] [--] <message...>
+const NOTIFY_HELP = `dure notify [--file PATH]... [--option LABEL... [--many] | --field LABEL[=VALUE]...] [--permission]
+            [--decisions-read N] [--json] [--] <message...>
 dure notify --withdraw SEQ [--json]
 
 Send the person one short message through this host's Dure backend. The Dure
@@ -91,6 +93,8 @@ backend, which keeps it with the message; the person opens it there.
 
 ${ASK_HELP}
 
+${DECISIONS_HELP}
+
 Words are joined with spaces. A message that is not kept is 1 to 280
 characters; line breaks are kept, and other control characters, invisible
 characters and characters that reorder text are refused. Each sender may send 3 at once, then 1 every 20 seconds,
@@ -104,7 +108,7 @@ desktop and the phones.
 Exit 0 when the message was kept for the person, shown, or queued for a phone;
 1 when none of those (notifications off, rate limited, failed, nothing to show
 it, or an app that did not say in time whether it did: "unconfirmed"); 2 for a
-usage error.
+usage error; 3 when a question waits for you to read what the person decided.
 --json prints the receipt; put -- before a message that starts with -.
 Put options before the message or before --. A separate own option after the
 message is refused even after --; quote it inside the message to send it as text.`;
@@ -380,7 +384,7 @@ function beginning(text, most) {
  * process cannot reach (`unreachable`), or one that is busy (`busy`). The
  * backend names the sender from the agent this process runs as.
  */
-async function noticeFromBackend({ loadBackend, message, attachments, ask, environment, requestBackend }) {
+async function noticeFromBackend({ loadBackend, message, attachments, ask, decisionsRead, environment, requestBackend }) {
   // Reading the recorded profile neither starts nor fails: no backend is null.
   const backend = await loadBackend?.();
   if (!backend?.profile?.expected?.capabilities?.includes(PHONE_HUB_CAPABILITY)) return { aside: { why: "none" } };
@@ -391,6 +395,7 @@ async function noticeFromBackend({ loadBackend, message, attachments, ask, envir
       body: {
         schemaVersion: 1, text: message, ...(sender ? { sender } : {}),
         ...(attachments.length > 0 ? { attachments } : {}), ...(ask ? { ask } : {}),
+        ...(decisionsRead !== undefined ? { decisionsRead } : {}),
       },
       requiredCapabilities: [PHONE_HUB_CAPABILITY],
     }, { ...backend.transportOptions, deadlineMs: BACKEND_DEADLINE_MS });
@@ -487,7 +492,8 @@ function withAppDesktop(backend, app) {
  */
 async function withdraw(values, positionals, { loadBackend, environment, requestBackend, stdout, refuse }) {
   const seq = Number(values.withdraw);
-  if (positionals.length > 0 || values.option || values.field || values.many || values.file) {
+  if (positionals.length > 0 || values.option || values.field || values.many || values.file
+    || values.permission || values["decisions-read"] !== undefined) {
     refuse("notify_usage", "--withdraw SEQ takes nothing else: it sends no message.");
     return 2;
   }
@@ -580,6 +586,11 @@ export async function runNotifyCommand(args, {
     return 2;
   }
   const { ask } = asked;
+  const decisions = decisionsReadFrom(values, ask);
+  if (decisions.usage) {
+    refuse("notify_usage", decisions.usage);
+    return 2;
+  }
   const message = trimWhiteSpace(positionals.join(" "));
   const agent = Boolean(callerClaim(environment));
   const problem = noticeTextProblem(message, { kept: agent });
@@ -626,17 +637,32 @@ export async function runNotifyCommand(args, {
       return error.code === "notify_message_invalid" ? 2 : 1;
     }
   }
+  // A backend that keeps what the person decided holds a question until
+  // the agent read it; a permission is never held (#2846).
+  let decisionsRead;
+  if (ask && !ask.permission) {
+    const backend = await loadNoticeBackend?.();
+    loadNoticeBackend = async () => backend;
+    if (await decisionsOffered({ backend, requestBackend })) decisionsRead = decisions.read ?? 0;
+  }
   let fromBackend;
   let aside = { why: "none" };
   try {
     const answer = await noticeFromBackend({
-      loadBackend: loadNoticeBackend, message, attachments, ask, environment, requestBackend,
+      loadBackend: loadNoticeBackend, message, attachments, ask, decisionsRead, environment, requestBackend,
     });
     if (answer?.aside) aside = answer.aside;
     else fromBackend = answer;
   } catch (error) {
     refuse(error.code, error.message);
     return error.code === "phone_hub_notice_invalid" ? 2 : 1;
+  }
+  if (fromBackend?.status === "held") {
+    const command = sendAnywayCommand(args, fromBackend.held.newest);
+    stdout(values.json
+      ? `${JSON.stringify({ ...fromBackend, ok: false, command })}\n`
+      : `${heldWords(fromBackend, command)}\n`);
+    return 3;
   }
   // Only this host's backend keeps files and questions; the app shows words.
   if (!fromBackend && attachments.length > 0) {

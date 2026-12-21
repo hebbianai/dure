@@ -5,6 +5,7 @@ use super::search::SearchCursor;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
 use crate::conversation::{Conversation, Delivery, Message, Range};
+use crate::decision::Decision;
 use crate::file::Upload;
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -226,6 +227,20 @@ pub trait HostFacts: PolicyFacts + Membership {
 
     /// The file its uploader sent under `client_id`, if it arrived before.
     fn upload_by_client(&self, uploader: &PrincipalId, client_id: &ClientId) -> Option<Upload>;
+
+    /// The decisions the person kept for `project`, oldest first, at most
+    /// `limit`.
+    fn decisions(&self, project: &str, limit: usize) -> Vec<Decision>;
+
+    /// The decision numbered `number`.
+    fn decision(&self, number: u64) -> Option<Decision>;
+
+    /// The decision kept from the question of this message.
+    fn decision_from(&self, conversation: &ResourceId, seq: u64) -> Option<Decision>;
+
+    /// The highest number a decision was ever given here, also one taken
+    /// away since: 0 before the first.
+    fn last_decision(&self) -> u64;
 
     /// What every file kept for `member` weighs, whether a message carries
     /// it yet or not: each file's bytes rounded up to the kibibyte

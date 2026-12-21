@@ -8,7 +8,7 @@ use std::sync::Weak;
 use dure_team::conversation::beginning;
 
 use super::child_result_delivery_tests::{ChatConversation, chat_coordinator};
-use super::native_session_lookup_tests::seed_native_owner;
+use super::native_session_lookup_tests::{seed_native_agent, seed_native_owner};
 use super::*;
 use crate::phone_hub::notices::{self, Notices};
 
@@ -662,4 +662,111 @@ async fn an_agents_notice_asks_and_a_question_it_cannot_ask_shows_nothing() {
         not_an_agent["error"]["details"]["reason"], "ask",
         "{not_an_agent}"
     );
+}
+
+/// What the person decided for a project holds back a question asked there
+/// until its agent read it (#2846). The backend names the project, from
+/// where the agent runs, and the agent names the newest decision it read.
+/// Nothing is held for an agent that names none, as one from before does,
+/// nor for a question that asks leave.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_waits_until_its_agent_read_what_the_person_decided() {
+    let (_root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    let choice = json!({
+        "response": {
+            "kind": "select",
+            "options": [{ "id": "1", "label": "Start fresh" }, { "id": "2", "label": "Keep going" }],
+            "minSelections": 1,
+            "maxSelections": 1,
+        },
+        "project": "/somewhere/else/.git",
+    });
+    let asking = |read: Option<u64>, ask: &Value| {
+        let mut asking = from(LEAD, "Which way?");
+        asking["ask"] = ask.clone();
+        if let Some(read) = read {
+            asking["decisionsRead"] = json!(read);
+        }
+        asking
+    };
+    let first = notify(&state, asking(Some(0), &choice)).await;
+    let kept = first["result"]["kept"].clone();
+    assert_ne!(kept, Value::Null, "nothing was decided yet: {first}");
+    let conversation = kept["conversation"].clone();
+    let messages = timeline(&state, &conversation).await;
+    let asked = messages
+        .iter()
+        .find(|message| message["seq"] == kept["seq"]);
+    let project = asked.expect("the question is kept")["ask"]["project"].clone();
+    assert!(project.is_string(), "{project}");
+    assert_ne!(
+        project, "/somewhere/else/.git",
+        "the request does not name it"
+    );
+
+    let answer = json!({
+        "schemaVersion": 1,
+        "command": {
+            "do": "post", "conversation": conversation, "body": "", "clientId": "a-1",
+            "answers": { "seq": kept["seq"], "value": { "kind": "select", "optionIds": ["1"] } },
+        },
+    });
+    personal(&state, "team.personal_command", answer)
+        .await
+        .unwrap();
+    let keep = json!({
+        "schemaVersion": 1,
+        "command": { "do": "keep_decision", "conversation": conversation, "seq": kept["seq"] },
+    });
+    let decided = personal(&state, "team.personal_command", keep)
+        .await
+        .unwrap();
+    assert_eq!(decided["reply"], json!({ "reply": "decided", "number": 1 }));
+    let before = timeline(&state, &conversation).await.len();
+
+    let held = notify(&state, asking(Some(0), &choice)).await;
+    let result = &held["result"];
+    assert_eq!(result["status"], "held", "{held}");
+    assert_eq!(result["held"]["newest"], 1);
+    assert_eq!(result["held"]["since"], 0);
+    let decision = &result["held"]["decisions"][0];
+    assert_eq!(decision["question"], "Which way?");
+    assert_eq!(decision["answer"], "Start fresh");
+    assert_eq!(
+        timeline(&state, &conversation).await.len(),
+        before,
+        "nothing is kept"
+    );
+
+    let read = notify(&state, asking(Some(1), &choice)).await;
+    assert_ne!(read["result"]["kept"], Value::Null, "it read them: {read}");
+    let mut leave = choice.clone();
+    leave["permission"] = json!(true);
+    let permission = notify(&state, asking(Some(0), &leave)).await;
+    assert_ne!(permission["result"]["kept"], Value::Null, "{permission}");
+
+    // An agent from before names nothing it read, and its question goes.
+    seed_native_agent(&state, "older-agent", "older-session", WORKSPACE, None).await;
+    let mut older = from("older-agent", "Which way?");
+    older["ask"] = choice.clone();
+    let older = notify(&state, older).await;
+    assert_ne!(older["result"]["kept"], Value::Null, "{older}");
+
+    // An agent's own post names no project: only this backend does.
+    let own = json!({
+        "schemaVersion": 1,
+        "command": {
+            "do": "post", "conversation": conversation, "body": "And now?", "clientId": "own-1",
+            "ask": choice,
+        },
+        "agent": { "agentId": LEAD },
+    });
+    let posted = personal(&state, "team.personal_command", own)
+        .await
+        .unwrap();
+    let seq = posted["reply"]["seq"].clone();
+    let messages = timeline(&state, &conversation).await;
+    let own = messages.iter().find(|message| message["seq"] == seq);
+    assert_eq!(own.expect("posted")["ask"].get("project"), None);
 }

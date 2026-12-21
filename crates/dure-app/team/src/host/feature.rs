@@ -44,6 +44,7 @@ features! {
     SEARCH = "search.v1",
     MESSAGES_READ = "messages.read.v1",
     CONVERSATIONS_ASK = "conversations.ask.v1",
+    CONVERSATIONS_DECISIONS = "conversations.decisions.v1",
 }
 
 /// What a host of this build offers a team. An app shows no control for what is
@@ -90,6 +91,7 @@ pub const PERSONAL_FEATURES: &[&str] = &[
     CONVERSATIONS_RECENT,
     FILES,
     CONVERSATIONS_ASK,
+    CONVERSATIONS_DECISIONS,
 ];
 
 fn offered<'r>(
@@ -168,6 +170,9 @@ impl Command {
             Self::MarkRead { .. } => vec![READ_STATE],
             Self::Moderate { .. } => vec![MODERATION],
             Self::SetAsk { .. } => vec![CONVERSATIONS_ASK],
+            Self::KeepDecision { .. } | Self::RemoveDecision { .. } => {
+                vec![CONVERSATIONS_DECISIONS]
+            }
             Self::SetLimit { limit, .. } => {
                 let counts = counted_by(limit);
                 std::iter::once(LIMITS).chain(counts).collect()
@@ -214,6 +219,7 @@ impl Query {
             Self::Search { .. } => Some(SEARCH),
             Self::Notifications => Some(NOTIFICATIONS),
             Self::Audit { .. } => Some(AUDIT),
+            Self::Decisions { .. } => Some(CONVERSATIONS_DECISIONS),
             Self::Hello | Self::Unsupported => None,
         }
     }
