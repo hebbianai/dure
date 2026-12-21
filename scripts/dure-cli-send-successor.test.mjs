@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runEnterCommand, runSendCommand } from "../cli/lib/send-command.mjs";
 import { hmuxSessionUnavailable, sessionExitedError, sessionUnavailableFailure } from "../cli/lib/send-target-session.mjs";
+import { shortId } from "../cli/lib/short-id.mjs";
 import { succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { runtimeOf } from "./fixtures/send-backend.mjs";
 import {
@@ -115,8 +116,8 @@ if (args.includes("capabilities")) {
 
 const after = (args, flag) => args.slice(args.indexOf(flag));
 
-/** A generated ID as text shows it: the first 8 characters of its random part (#2924). */
-const short = (id) => /^(?:[a-z]+-)*([0-9a-f]{8})[0-9a-f]{8,}$/u.exec(id)?.[1] ?? id;
+// Text names a Session by its short ID (#2924).
+const short = shortId;
 
 /** What the refusal says about the registered Session `sessionId`. */
 const refusedSession = {

@@ -178,37 +178,37 @@ function severalComputers(clients, how, { typed, all = clients } = {}) {
   return refusal(`${which}${listed ? `: ${listed}` : ""}. Name one with ${how}.`, "client_outbox_client_ambiguous");
 }
 
-/** The whole ID of the computer `typed` names, as the backend takes it: the
- * ID itself, or the one ID among the computers that read this backend that
- * begins with it (#2924). A beginning that fits none is kept, for the backend
- * to answer that no such computer reads it. */
+/** The whole ID of the one computer that reads this backend whose ID
+ * begins with `typed` (#2924), or the refusal that leaves nothing: for none,
+ * as the backend refuses an ID it doesn't know, and for several. */
 async function wholeClientId(typed, { backend, request, naming }) {
-  if (typed === undefined || !shortForm(typed)) return typed;
-  const clients = await linkedClients(backend, request);
-  if (clients.some((client) => client.clientId === typed)) return typed;
+  const clients = await readClients(backend, request);
   const beginning = idBeginning(typed);
   const fits = clients.filter((client) => beginsWith(client.clientId, beginning));
   if (fits.length > 1) throw severalComputers(fits, naming, { typed, all: clients });
-  return fits[0]?.clientId ?? typed;
+  if (fits.length === 0) throw refusal(NO_SUCH_COMPUTER, "client_outbox_client_unknown");
+  return fits[0].clientId;
 }
+
+const NO_SUCH_COMPUTER = "No computer with that ID takes messages from this backend.";
 
 function remoteCode(error) {
   if (!(error instanceof BackendTransportError)) return undefined;
   return backendTransportErrorReport(error).error.remoteCode;
 }
 
-async function linkedClients(backend, request) {
-  try {
-    const response = await request(backend.profile, {
-      operation: "client_outbox.clients",
-      body: { schemaVersion: 1 },
-      requiredCapabilities: [CLIENT_OUTBOX_CAPABILITY],
-    }, backend.transportOptions);
-    return Array.isArray(response.result?.clients) ? response.result.clients : [];
-  } catch {
-    return [];
-  }
+/** The computers that read this backend's outbox. */
+async function readClients(backend, request) {
+  const response = await request(backend.profile, {
+    operation: "client_outbox.clients",
+    body: { schemaVersion: 1 },
+    requiredCapabilities: [CLIENT_OUTBOX_CAPABILITY],
+  }, backend.transportOptions);
+  return Array.isArray(response.result?.clients) ? response.result.clients : [];
 }
+
+/** The computers to name in a refusal: none when they can't be read. */
+const linkedClients = (backend, request) => readClients(backend, request).catch(() => []);
 
 /** Leaves `text` on a computer for `to`, `{ agent }`, `{ parent: true }` or
  * `{ relay: { profileId, agentId } }`, and returns the backend's receipt:
@@ -251,20 +251,29 @@ export async function sendToClient({
   if (!keepsMessagesForComputers(backend)) {
     throw refusal("This host's backend can't leave messages for a computer. Update Dure on this host.", "dure_send_to_client_unsupported");
   }
-  const computer = await wholeClientId(clientId, { backend, request, naming });
+  const leave = async (computer) => (await request(backend.profile, {
+    operation: "client_outbox.send",
+    body: {
+      schemaVersion: 1,
+      ...(computer === undefined ? {} : { clientId: computer }),
+      ...(to.parent ? { parent: true } : { recipient: relay ? { relay } : { name: agent } }),
+      content: { kind: "message", text },
+      sender,
+    },
+    requiredCapabilities: [CLIENT_OUTBOX_CAPABILITY],
+  }, backend.transportOptions)).result;
+  const scope = { backend, request, naming };
   try {
-    const response = await request(backend.profile, {
-      operation: "client_outbox.send",
-      body: {
-        schemaVersion: 1,
-        ...(computer === undefined ? {} : { clientId: computer }),
-        ...(to.parent ? { parent: true } : { recipient: relay ? { relay } : { name: agent } }),
-        content: { kind: "message", text },
-        sender,
-      },
-      requiredCapabilities: [CLIENT_OUTBOX_CAPABILITY],
-    }, backend.transportOptions);
-    return response.result;
+    // An ID too short to be a computer's whole ID is the beginning of one. A
+    // longer one may be too: it is looked up once the backend knows no
+    // computer with that whole ID, which left nothing (#2924).
+    if (clientId !== undefined && !CLIENT_ID.test(clientId)) return await leave(await wholeClientId(clientId, scope));
+    try {
+      return await leave(clientId);
+    } catch (error) {
+      if (clientId === undefined || !shortForm(clientId) || remoteCode(error) !== "client_outbox_client_unknown") throw error;
+      return await leave(await wholeClientId(clientId, scope));
+    }
   } catch (error) {
     switch (remoteCode(error)) {
       case "client_outbox_no_linked_client":
@@ -273,7 +282,7 @@ export async function sendToClient({
         throw severalComputers(await linkedClients(backend, request), naming);
       case "client_outbox_client_unknown":
         throw refusal(clientId !== undefined
-          ? "No computer with that ID takes messages from this backend."
+          ? NO_SUCH_COMPUTER
           : "The computer whose agent started this one doesn't read messages from this backend now. Its person turns that on there with dure profiles messages" +
             (to.parent ? "." : `, or ${naming} names another computer.`), "client_outbox_client_unknown");
       // Only a backend from before --parent or --via refuses those as

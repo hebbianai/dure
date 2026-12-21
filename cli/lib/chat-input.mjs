@@ -7,7 +7,6 @@ import { agentInputOutcome, DELIVERED, isTurnBoundaryRefusal, settleAgentInput }
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
-import { shortId } from "./short-id.mjs";
 
 // Input to a Chat agent through the backend that owns its conversation,
 // whether the app lists the agent or not. The backend decides where it goes:
@@ -159,29 +158,27 @@ function notSent(code, reason, error) {
 export async function sendChatInput({
   agentId, text, idempotencyKey: givenKey, backend, requestBackend = performBackendProfileRequest, now = Date.now,
   expectedInteractionSessionId, beforeWrite, uncertainNext, pause = sleep,
-  checking = () => process.stderr.write(`Checking whether ${shortId(agentId)} has the message.\n`),
+  checking = () => process.stderr.write(`Checking whether ${agentId} has the message.\n`),
 }) {
   const idempotencyKey = givenKey ?? randomUUID();
-  // Text names the agent by its short ID, as dure transcript takes it.
-  const shown = shortId(agentId);
   const call = conversationRequest({ backend, requestBackend });
   // Reads come before any write, so a failed one sent nothing.
   const read = async (operation, body, capability) => {
     try {
       return await call(operation, body, capability);
     } catch (error) {
-      throw notSent("chat_conversation_unreadable", `Could not read the conversation of ${shown}`, error);
+      throw notSent("chat_conversation_unreadable", `Could not read the conversation of ${agentId}`, error);
     }
   };
   const binding = await inspectConversation(read, agentId);
   if (!binding) {
     throw new SendFailure("chat_conversation_unavailable",
-      `${shown} has no chat conversation on this backend. Nothing was sent.`);
+      `${agentId} has no chat conversation on this backend. Nothing was sent.`);
   }
   const { interactionSessionId } = binding;
   if (expectedInteractionSessionId !== undefined && interactionSessionId !== expectedInteractionSessionId) {
     throw new SendFailure("chat_conversation_changed",
-      `The conversation of ${shown} on its backend is not the one the app's Agent list shows. Nothing was sent; ` +
+      `The conversation of ${agentId} on its backend is not the one the app's Agent list shows. Nothing was sent; ` +
       "send again once the app lists its current one.");
   }
   const ids = chatInputIds(idempotencyKey);
@@ -191,26 +188,26 @@ export async function sendChatInput({
     const tail = await readConversationTail(read, interactionSessionId);
     if (tail) return tail;
     throw new SendFailure("chat_conversation_unavailable",
-      `The conversation of ${shown} changed while it was read. Nothing was sent; send again.`);
+      `The conversation of ${agentId} changed while it was read. Nothing was sent; send again.`);
   };
   const keyConflict = () => new SendFailure("idempotency_conflict",
     "This key belongs to a different Chat message. Nothing was sent. Check the original message before retrying.");
   const uncertain = (error, checked = "was not retried") => new SendFailure("chat_input_uncertain",
-    `Dure could not confirm the message to ${shown} (${error
+    `Dure could not confirm the message to ${agentId} (${error
       ? backendRefusalCode(error) ?? error.code ?? "request_failed" : "its provider has not confirmed it"}); ` +
-    `delivery is uncertain and ${checked}. ${uncertainNext?.() ?? `Read it with dure transcript ${shown} ` +
+    `delivery is uncertain and ${checked}. ${uncertainNext?.() ?? `Read it with dure transcript ${agentId} ` +
       `before sending again with --idempotency-key ${idempotencyKey}.`}`, { deliveryState: OUTCOME_UNKNOWN, cause: error });
   const input = (outcome) => {
     if (outcome.refused !== undefined) {
-      throw notSent("chat_input_refused", `The backend refused the message to ${shown}`, outcome.error);
+      throw notSent("chat_input_refused", `The backend refused the message to ${agentId}`, outcome.error);
     }
     if (outcome.failed) {
       throw new SendFailure("chat_input_failed",
-        `${shown} did not take the message (${providerFailure(outcome.providerReceipt)}).`);
+        `${agentId} did not take the message (${providerFailure(outcome.providerReceipt)}).`);
     }
     if (outcome.withdrawn) {
       throw new SendFailure("chat_input_withdrawn",
-        `The message to ${shown} was withdrawn from its queue before a turn took it, and was not sent again. ` +
+        `The message to ${agentId} was withdrawn from its queue before a turn took it, and was not sent again. ` +
         "Send it without --idempotency-key to send it as a new message.");
     }
     if (outcome.uncertain) throw uncertain(outcome.error);

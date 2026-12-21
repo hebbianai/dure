@@ -6,7 +6,6 @@ import {
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
-import { shortId } from "./short-id.mjs";
 import { CHAT_INPUT_TRACKING, MESSAGE_NOT_STORED, writeMessageTracking } from "./tracked-message.mjs";
 
 // `dure send --track` to a Chat agent and `dure wait --message` on its
@@ -42,7 +41,7 @@ export async function sendTrackedChatInput({
   const beforeWrite = ({ interactionSessionId, messageIds, cursor, activeTurn }) => {
     if (!record(cursor) || typeof cursor.epoch !== "string" || !Number.isSafeInteger(cursor.sequence)) {
       throw new SendFailure("chat_conversation_unavailable",
-        `The conversation of ${shortId(agentId)} did not say where it ends, so the message could not be tracked. Nothing was sent.`);
+        `The conversation of ${agentId} did not say where it ends, so the message could not be tracked. Nothing was sent.`);
     }
     // A steer joins the turn running now, whose end its provider names by
     // that turn's own prompt.
@@ -166,7 +165,6 @@ const DROPPED = {
  * [code, message] }` when no turn will, and otherwise `{ diagnostic }`.
  */
 export function chatInputOutcome(observation, { agentId }) {
-  const shown = shortId(agentId);
   switch (observation.state) {
     case "taken_up":
       return { completed: true };
@@ -176,19 +174,19 @@ export function chatInputOutcome(observation, { agentId }) {
     case "turn_ended":
       return { unknown: ["wait_message_turn_ended", `The turn it joined ended${observation.turnEnd === "turn_failed"
         ? " failed" : observation.turnEnd === "turn_canceled" ? " canceled" : ""} before Dure saw it taken up. ` +
-        `Read the conversation with dure transcript ${shown} to see whether the agent answered it before sending it again.`] };
+        `Read the conversation with dure transcript ${agentId} to see whether the agent answered it before sending it again.`] };
     case "replaced":
       return { unknown: ["wait_generation_changed",
         "The agent's conversation was replaced; what became of the message is not known. Do not resend."] };
     case "uncertain":
       return { unknown: ["wait_message_uncertain", "The backend has not confirmed that the agent's provider has it. " +
-        `Read the conversation with dure transcript ${shown}; do not resend.`] };
+        `Read the conversation with dure transcript ${agentId}; do not resend.`] };
     default:
       return { diagnostic: { reason: `chat_input_${observation.state}`, message: {
-        queued: `Queued in ${shown}'s conversation until its current turn ends.`,
-        reaching: `Being handed to ${shown}'s provider.`,
-        held: `${shown}'s provider has it and holds it behind other work, such as a long tool call.`,
-        reached: `${shown}'s provider has it; Dure has not seen a turn take it up yet.`,
+        queued: `Queued in ${agentId}'s conversation until its current turn ends.`,
+        reaching: `Being handed to ${agentId}'s provider.`,
+        held: `${agentId}'s provider has it and holds it behind other work, such as a long tool call.`,
+        reached: `${agentId}'s provider has it; Dure has not seen a turn take it up yet.`,
       }[observation.state] } };
   }
 }

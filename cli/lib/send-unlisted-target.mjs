@@ -20,7 +20,6 @@ import { hasNoSendBackend, requireSendBackend } from "./send-backend-refusal.mjs
 import { SendFailure, invalidSendArguments, requireChatInputKey, sendTargetUnavailable } from "./send-failure.mjs";
 import { FIND_LIVE } from "./send-target-session.mjs";
 import { sessionChatAgent } from "./session-chat-runtime.mjs";
-import { shortId } from "./short-id.mjs";
 
 // `dure send` to a target the app's Agent list does not name: any target on a
 // backend that runs without the app, or an Agent the app does not list. The
@@ -114,7 +113,7 @@ function nextStep(agentId, observation, backend) {
   const wake = agentRuntimeWakeTarget(observation);
   if (wake) return `Wake it with ${commandOn(runtimeWakeArgs(agentId, wake), backend)}, then send again.`;
   if (observation?.state === "transitioning") return agentRuntimeSourceUnavailableReason(observation);
-  return `See it with dure runs show ${shortId(agentId)}.`;
+  return `See it with dure runs show ${agentId}.`;
 }
 
 /** The input route the backend's runtime view gives an Agent, now or once the

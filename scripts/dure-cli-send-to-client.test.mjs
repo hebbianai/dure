@@ -66,17 +66,15 @@ describe("sendToClient", () => {
       },
       requiredCapabilities: [CLIENT_OUTBOX_CAPABILITY],
     }, {});
-    // A --client that may be the beginning of an ID is first looked up among the computers (#2924).
-    const sends = () => request.mock.calls.filter(([, { operation }]) => operation === "client_outbox.send");
     await sendToClient({ to: { agent: "claude-1" }, text: "hi", clientId: "computer-0123456789", backend: backend(),
       environment: insideTerminalAgent, request });
-    expect(sends()[1][1].body).toMatchObject({
+    expect(request.mock.calls[1][1].body).toMatchObject({
       clientId: "computer-0123456789",
       sender: { session: { sessionId: "session-1", workspaceId: "workspace-1" } },
     });
     // To the agent of a computer that started this one: the backend finds it.
     await sendToClient({ to: { parent: true }, text: "done", backend: backend(), environment: insideChatAgent, request });
-    expect(sends()[2][1].body).toEqual({
+    expect(request.mock.calls[2][1].body).toEqual({
       schemaVersion: 1,
       parent: true,
       content: { kind: "message", text: "done" },
@@ -158,30 +156,43 @@ describe("sendToClient", () => {
 describe("--client by the beginning of a computer's ID (#2924)", () => {
   const [desk, laptop, tower] = ["4cce086b", "4cce08ff", "711e9f4d"].map((seed) => seed.repeat(4));
   const clients = [{ clientId: desk, label: "desk" }, { clientId: laptop, label: "laptop" }, { clientId: tower, label: "tower" }];
-  const request = vi.fn(async (_profile, { operation }) =>
-    operation === "client_outbox.clients" ? { result: { schemaVersion: 1, clients } } : { result: receipt });
+  // As the backend answers: an ID shorter than a computer ID is invalid, and one no computer has is unknown.
+  const request = vi.fn(async (_profile, { operation, body }) => {
+    if (operation === "client_outbox.clients") return { result: { schemaVersion: 1, clients } };
+    if (body.clientId.length < 16) throw remote("client_outbox_request_invalid");
+    if (!clients.some(({ clientId }) => clientId === body.clientId)) throw remote("client_outbox_client_unknown");
+    return { result: { ...receipt, clientId: body.clientId } };
+  });
   const send = (clientId) => sendToClient({ to: { agent: "claude-1" }, text: "hi", clientId, backend: backend(),
     environment: insideChatAgent, request });
-  const sentTo = () => request.mock.calls.filter(([, { operation }]) => operation === "client_outbox.send")
-    .map(([, { body }]) => body.clientId);
+  const asked = () => request.mock.calls.map(([, { operation, body }]) =>
+    (operation === "client_outbox.send" ? body.clientId : operation));
 
   it("leaves the message for the one computer whose ID begins so, by its whole ID", async () => {
     request.mockClear();
-    await send("711e9f");
-    await send(desk);
-    // One that fits none goes as typed, and the backend answers that no such computer reads it.
-    await send("abcdef12");
-    expect(sentTo()).toEqual([tower, desk, "abcdef12"]);
+    await expect(send("711e9f")).resolves.toMatchObject({ clientId: tower });
+    expect(asked()).toEqual(["client_outbox.clients", tower]);
+    // A whole ID goes as typed, and the computers aren't read.
+    request.mockClear();
+    await expect(send(desk)).resolves.toMatchObject({ clientId: desk });
+    expect(asked()).toEqual([desk]);
+    // A beginning as long as a whole ID may be, once the backend knows no computer with that ID.
+    request.mockClear();
+    await expect(send(tower.slice(0, 20))).resolves.toMatchObject({ clientId: tower });
+    expect(asked()).toEqual([tower.slice(0, 20), "client_outbox.clients", tower]);
   });
 
-  it("refuses a beginning that fits several, naming each by its short ID, and leaves nothing", async () => {
+  it("refuses a beginning that fits several or none, naming each that fits by its short ID, and leaves nothing", async () => {
     request.mockClear();
     await expect(send("4cce08")).rejects.toMatchObject({
       code: "client_outbox_client_ambiguous",
       message: "2 computers that take messages from this backend have IDs that begin with 4cce08: 4cce086b (\"desk\"), " +
         "4cce08ff (\"laptop\"). Name one with --client ID. Nothing was sent.",
     });
-    expect(sentTo()).toEqual([]);
+    await expect(send("abcdef12")).rejects.toMatchObject({ code: "client_outbox_client_unknown",
+      message: "No computer with that ID takes messages from this backend. Nothing was sent." });
+    await expect(send("abcdef12".repeat(3))).rejects.toMatchObject({ code: "client_outbox_client_unknown" });
+    expect(asked()).toEqual(["client_outbox.clients", "client_outbox.clients", "abcdef12".repeat(3), "client_outbox.clients"]);
     // Fewer than 6 characters is no beginning.
     await expect(send("4cce0")).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
   });

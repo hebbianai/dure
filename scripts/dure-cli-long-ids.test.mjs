@@ -199,17 +199,18 @@ describe("dure send --to-client names computers, entries and agents by their beg
   const SENDER = `agent-${hex("970661a0", 32)}`;
   const CLIENTS = [{ clientId: DESK, label: "desk" }, { clientId: LAPTOP, label: "laptop" }, { clientId: TOWER, label: "tower" }];
   /** A backend whose outbox `CLIENTS` read, which refuses a send that names
-   * no computer, and the commands run inside the agent SENDER. */
+   * no computer or one it doesn't know, and the commands run inside the
+   * agent SENDER. */
   const sent = (commands) => withAnswers({
     capabilities: ["client_outbox.v1"],
     environment: { DURE_AGENT_ID: SENDER },
     resultOf: ({ operation, body }) => {
       if (operation === "client_outbox.clients") return { schemaVersion: 1, clients: CLIENTS };
       if (operation !== "client_outbox.send") return undefined;
-      if (body.clientId === undefined) {
-        throw new BackendTransportError("backend_transport_remote_error",
-          { details: { code: "client_outbox_client_ambiguous", disposition: "terminal" } });
-      }
+      const refused = (code) => new BackendTransportError("backend_transport_remote_error",
+        { details: { code, disposition: "terminal" } });
+      if (body.clientId === undefined) throw refused("client_outbox_client_ambiguous");
+      if (!CLIENTS.some(({ clientId }) => clientId === body.clientId)) throw refused("client_outbox_client_unknown");
       return { schemaVersion: 1, entryId: ENTRY, clientId: body.clientId, state: "queued" };
     },
   }, commands);

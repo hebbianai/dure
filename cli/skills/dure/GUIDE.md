@@ -493,7 +493,7 @@ dure transcript AGENT_ID --backend ID           # a chat agent's conversation
 `dure send` reaches it once the app lists it, and
 `dure send --backend ID AGENT_ID TEXT` reaches it before that. Either way the
 message names the agent that sends it as `SENDER_ID on client COMPUTER_ID`
-there, each by its first 8 characters, and introduces that agent to that backend once it took the message. It
+there, and introduces that agent to that backend once it took the message. It
 ends with the send that answers it from there: `dure send SENDER_SHORT_ID TEXT`,
 the first 8 characters of the sender's Agent ID, which there goes as
 `dure send --to-client` without `--client` does (several computers that read
