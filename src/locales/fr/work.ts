@@ -6,7 +6,7 @@ export const work: Record<string, string> = {
 	"work.list.noProject": "Sans projet",
 	"work.list.resultsToday": "Ont un résultat aujourd’hui",
 	"work.list.idle": "Inactifs",
-	"work.row.moveTo": "Déplacer vers",
+	"work.row.section": "Section",
 	"work.row.ungrouped": "Sans section",
 	"work.row.create": "Créer une section",
 	"work.row.sectionName": "Nom de la section",

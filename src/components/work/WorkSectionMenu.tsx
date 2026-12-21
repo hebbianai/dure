@@ -30,7 +30,7 @@ export function WorkSectionMenu({
 	return (
 		<ContextMenuSub>
 			<ContextMenuSubTrigger>
-				<FolderInput /> {t("work.row.moveTo")}
+				<FolderInput /> {t("work.row.section")}
 			</ContextMenuSubTrigger>
 			<ContextMenuSubContent className="max-h-[var(--radix-context-menu-content-available-height)] min-w-44 max-w-72 overflow-y-auto">
 				<ContextMenuRadioGroup value={current ?? ""} onValueChange={move}>

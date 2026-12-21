@@ -1,4 +1,4 @@
-import { Bell, BellOff, Copy, Eye, EyeOff, LayoutGrid, type LucideIcon, Mail, MailOpen, SquareArrowOutUpRight, Trash2 } from "lucide-react";
+import { Bell, BellOff, Copy, Eye, EyeOff, type LucideIcon, Mail, MailOpen, SquareArrowOutUpRight, Trash2 } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { AgentContextMenu } from "@/components/agents/AgentContextMenu";
 import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
@@ -13,7 +13,7 @@ import { type WorkRow, useRowName, workRowKeyOf } from "@/components/work/useWor
 import { WorkSectionDialog, WorkSectionMenu } from "@/components/work/WorkSectionMenu";
 import { useAgentNotificationsMute } from "@/lib/agents/agentNotificationMute";
 import { openAgentRemovalDialog } from "@/lib/agents/agentRemovalDialog";
-import { agentSourcePaneOwnerId, revealAgent } from "@/lib/agents/nextUpNavigation";
+import { agentSourcePaneOwnerId } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { showErrorToast } from "@/lib/toast";
@@ -26,7 +26,6 @@ import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWin
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 
 const ICONS: Readonly<Record<WorkRowMenuAction, LucideIcon>> = {
-	showInSpace: LayoutGrid,
 	mute: BellOff,
 	unmute: Bell,
 	read: MailOpen,
@@ -61,7 +60,6 @@ export function WorkRowMenu({ row, children, choices, names, shortId }: {
 	const notifications = useAgentNotificationsMute(agent?.id);
 	const select = useWorkConversationStore((state) => state.select);
 	const run: Readonly<Record<WorkRowMenuAction, () => void>> = {
-		showInSpace: () => agent && revealAgent(agent.id),
 		mute: notifications.toggle,
 		unmute: notifications.toggle,
 		openWindow: () => {
@@ -93,13 +91,13 @@ export function WorkRowMenu({ row, children, choices, names, shortId }: {
 				<ContextMenuItem onSelect={run[action]} variant={action === "delete" ? "destructive" : "default"}>
 					<Icon /> {label}
 				</ContextMenuItem>
-				{action === "showInSpace" && agent && <AgentManagerMenuItems agentIds={[agent.id]} />}
 			</Fragment>
 		);
 	});
 	const more = (
 		<>
 			<WorkSectionMenu names={names} current={section} move={move} create={() => setCreating(true)} />
+			{agent && <AgentManagerMenuItems agentIds={[agent.id]} />}
 			{entries}
 		</>
 	);

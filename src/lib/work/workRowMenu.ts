@@ -4,7 +4,7 @@
 import { t } from "@/lib/i18n";
 
 export type WorkRowMenuAction =
-	| "mute" | "unmute" | "showInSpace" | "openWindow"
+	| "mute" | "unmute" | "openWindow"
 	| "read" | "unread" | "copy" | "hide" | "restore" | "delete";
 
 export interface WorkRowMenuEntry {
@@ -36,9 +36,6 @@ export function workRowMenuEntries(context: WorkRowMenuContext): readonly WorkRo
 	}
 	if (context.appAgent && context.hasWindow) {
 		entries.push({ action: "openWindow", label: t("common.openInNewWindow") });
-	}
-	if (context.appAgent) {
-		entries.push({ action: "showInSpace", label: t("work.detail.showInSpace") });
 	}
 	if (context.appAgent && context.notificationsMuted !== undefined) {
 		entries.push(
