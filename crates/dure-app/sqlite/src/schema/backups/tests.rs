@@ -39,8 +39,8 @@ fn bak_files(directory: &Path) -> Vec<String> {
     names
 }
 
-fn upgrade_backups(names: &[String]) -> Vec<&String> {
-    let prefix = format!("{STORE}.schema-1-to-{CURRENT_STORE_SCHEMA_VERSION}.");
+fn upgrade_backups(names: &[String], from_version: u32) -> Vec<&String> {
+    let prefix = format!("{STORE}.schema-{from_version}-to-{CURRENT_STORE_SCHEMA_VERSION}.");
     names
         .iter()
         .filter(|name| name.starts_with(&prefix))
@@ -77,14 +77,16 @@ async fn an_upgrade_copies_the_store_once_and_keeps_only_the_newest_two_backups(
     );
     store.close().await;
 
+    // Steps 1 -> 2 and 2 -> 3 only add tables; step 3 -> 4 seeds rows and is
+    // the first step that takes a whole-store copy.
     let remaining = bak_files(root);
-    let upgrade = upgrade_backups(&remaining);
+    let upgrade = upgrade_backups(&remaining, 3);
     assert_eq!(
         upgrade.len(),
         1,
         "one copy for the whole upgrade: {remaining:?}"
     );
-    assert_eq!(schema_of(&root.join(upgrade[0])).await, 1);
+    assert_eq!(schema_of(&root.join(upgrade[0])).await, 3);
     let mut expected = vec![upgrade[0].clone(), newest_earlier];
     expected.extend(unrelated);
     expected.sort();
@@ -102,8 +104,11 @@ async fn a_failed_upgrade_keeps_every_backup_and_its_resumption_reuses_the_recor
     let mut connection = SqliteConnection::connect_with(&writable_connect_options(&path))
         .await
         .unwrap();
+    // Fault step 3 -> 4, the first step that writes rows and therefore takes a
+    // pre-migration backup and records a recovery marker.
     sqlx::query(
         "CREATE TRIGGER fail_upgrade BEFORE UPDATE OF schema_version ON store_metadata \
+         WHEN NEW.schema_version = 4 \
          BEGIN SELECT RAISE(ABORT, 'fault-injected upgrade failure'); END",
     )
     .execute(&mut connection)
@@ -120,8 +125,8 @@ async fn a_failed_upgrade_keeps_every_backup_and_its_resumption_reuses_the_recor
         .unwrap()
         .migration
         .expect("the failed step leaves its marker");
-    assert_eq!((marker.from_version, marker.to_version), (1, 2));
-    assert_eq!(schema_of(&marker.backup_path).await, 1);
+    assert_eq!((marker.from_version, marker.to_version), (3, 4));
+    assert_eq!(schema_of(&marker.backup_path).await, 3);
     let recorded = marker
         .backup_path
         .file_name()
@@ -244,6 +249,238 @@ async fn a_copy_that_fails_part_way_leaves_no_file_behind() {
         "{error}"
     );
     assert_eq!(bak_files(directory.path()), Vec::<String>::new());
+}
+
+async fn seed_v89_store(path: &Path, message_rows: i64) {
+    let store = SqliteDomainStore::open(path).await.unwrap();
+    let mut connection = store.pool.acquire().await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    for statement in [
+        "INSERT INTO projects (project_id, root_path, display_name, created_at_ms, updated_at_ms) \
+         VALUES ('proj-1', '/tmp/proj-1', 'Project 1', 1, 1)",
+        "INSERT INTO workspaces (workspace_id, project_id, root_path, base_commit_sha, created_at_ms, updated_at_ms) \
+         VALUES ('ws-1', 'proj-1', '/tmp/proj-1', NULL, 1, 1)",
+        "INSERT INTO agents (agent_id, workspace_id, provider_id, display_name, created_at_ms, updated_at_ms) \
+         VALUES ('agent-1', 'ws-1', 'claude', 'Agent 1', 1, 1)",
+        "INSERT INTO agent_interaction_sessions ( \
+             interaction_session_id, schema_version, agent_id, provider_id, execution_profile_json, \
+             provider_conversation_ref, runtime_generation, provider_epoch, timeline_epoch, \
+             binding_revision, history_complete, created_at_ms, updated_at_ms \
+         ) VALUES ('sess-1', 1, 'agent-1', 'claude', '{}', NULL, 'gen-1', 'pe-1', 'te-1', 1, 1, 1, 1)",
+        "INSERT INTO agent_timeline_rows ( \
+             interaction_session_id, timeline_epoch, sequence, item_id, turn_id, client_message_id, \
+             provider_message_id, body_json, created_at_ms \
+         ) VALUES ( \
+             'sess-1', 'te-1', 1, 'lifecycle-1', 'turn-1', 'cm-1', NULL, \
+             '{\"type\":\"lifecycle\",\"state\":\"running\"}', 1 \
+         )",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+    }
+    if message_rows > 0 {
+        sqlx::query(
+            "WITH RECURSIVE numbers(n) AS ( \
+                 SELECT 2 UNION ALL SELECT n + 1 FROM numbers WHERE n < ?1 \
+             ) \
+             INSERT INTO agent_timeline_rows ( \
+                 interaction_session_id, timeline_epoch, sequence, item_id, body_json, created_at_ms \
+             ) \
+             SELECT 'sess-1', 'te-1', n, 'msg-' || n, \
+                 json_object('type', 'message', 'role', 'assistant', 'markdown', printf('%8192s', 'history')), \
+                 n \
+             FROM numbers",
+        )
+        .bind(message_rows + 1)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    }
+    for statement in [
+        "DROP INDEX agent_timeline_rows_lifecycle",
+        "DROP INDEX agent_timeline_rows_lifecycle_sequence",
+        "ALTER TABLE agent_timeline_rows DROP COLUMN lifecycle_state",
+        "ALTER TABLE agent_timeline_rows DROP COLUMN body_type",
+        "UPDATE store_metadata SET schema_version = 89 WHERE singleton = 1",
+        "COMMIT",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+    }
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    drop(connection);
+    store.close().await;
+}
+
+#[tokio::test]
+async fn an_additive_step_on_a_seeded_store_finishes_without_a_copy() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let path = root.join(STORE);
+    seed_v89_store(&path, 2_000).await;
+    let earlier_backup = seed(root, &format!("{STORE}.schema-58-to-59.3000.8.0.0.bak"));
+    assert!(
+        std::fs::metadata(&path).unwrap().len() > 10 * 1024 * 1024,
+        "fixture should be a multi-megabyte seeded store"
+    );
+
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.schema_info().schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
+    let row_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_timeline_rows")
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(row_count, 2_001);
+    let index_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_schema \
+         WHERE type = 'index' AND name IN ( \
+             'agent_timeline_rows_lifecycle', 'agent_timeline_rows_lifecycle_sequence' \
+         )",
+    )
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(index_count, 2);
+    store.close().await;
+
+    assert_eq!(
+        bak_files(root),
+        vec![earlier_backup],
+        "additive step must take no whole-store copy and keep earlier backups"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_additive_step_leaves_the_store_at_the_old_version_without_a_copy() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let path = root.join(STORE);
+    seed_v89_store(&path, 500).await;
+    let mut connection = SqliteConnection::connect_with(&writable_connect_options(&path))
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_additive BEFORE UPDATE OF schema_version ON store_metadata \
+         WHEN NEW.schema_version = 90 \
+         BEGIN SELECT RAISE(ABORT, 'fault-injected additive failure'); END",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    connection.close().await.unwrap();
+
+    assert!(SqliteDomainStore::open(&path).await.is_err());
+    assert_eq!(
+        bak_files(root),
+        Vec::<String>::new(),
+        "failed additive step must create no backup file"
+    );
+    SqliteDomainStore::preflight(&path)
+        .await
+        .expect("rolled-back additive step leaves no interrupted-migration marker");
+
+    let mut connection = SqliteConnection::connect_with(&writable_connect_options(&path))
+        .await
+        .unwrap();
+    let metadata = read_metadata(&mut connection).await.unwrap();
+    assert_eq!(metadata.schema_info.schema_version, 89);
+    assert!(metadata.migration.is_none());
+    let added_columns: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_xinfo('agent_timeline_rows') \
+         WHERE name IN ('body_type', 'lifecycle_state')",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(added_columns, 0, "added columns must roll back on failure");
+    let added_indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_schema \
+         WHERE type = 'index' AND name IN ( \
+             'agent_timeline_rows_lifecycle', 'agent_timeline_rows_lifecycle_sequence' \
+         )",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(added_indexes, 0, "added indexes must roll back on failure");
+    let row_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_timeline_rows")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(row_count, 501);
+    sqlx::query("DROP TRIGGER fail_additive")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+
+    let recovered = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        recovered.schema_info().schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
+    let recovered_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_timeline_rows")
+        .fetch_one(&recovered.pool)
+        .await
+        .unwrap();
+    assert_eq!(recovered_rows, 501);
+    recovered.close().await;
+    assert_eq!(bak_files(root), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_multi_step_additive_upgrade_takes_no_copy() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let path = root.join(STORE);
+    seed_v89_store(&path, 100).await;
+    let mut connection = SqliteConnection::connect_with(&writable_connect_options(&path))
+        .await
+        .unwrap();
+    for statement in [
+        "ALTER TABLE agents DROP COLUMN given_name",
+        "ALTER TABLE agents DROP COLUMN named_by",
+        "DROP TABLE remote_servers",
+        "DROP TABLE remote_manager_choices",
+        "ALTER TABLE agent_runtime_closes DROP COLUMN resting_turn_json",
+        "UPDATE store_metadata SET schema_version = 86 WHERE singleton = 1",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    connection.close().await.unwrap();
+
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.schema_info().schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
+    let row_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_timeline_rows")
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(row_count, 101);
+    store.close().await;
+    assert_eq!(
+        bak_files(root),
+        Vec::<String>::new(),
+        "upgrading through purely additive steps (86 -> 90) must take no copy"
+    );
 }
 
 #[test]

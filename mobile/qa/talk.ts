@@ -24,6 +24,8 @@
  *   the box (#3113); `asks-terminal`: one only its terminal answers;
  *   `asks-question`: it waits for the person's answer; `asks-answered`: its
  *   computer took the answer and the agent works again.
+ *
+ * `&works` has the agent work now.
  */
 import "../src/styles.css";
 import { renderAgentChatScreen } from "../src/agentChatView";
@@ -332,6 +334,8 @@ const view = createTalkView({
 	copyText: async () => true,
 	showFile: () => (scene === "files-failed" ? Promise.reject("no_app") : Promise.resolve()),
 });
+// `&works` has its agent work now, as home's row for it says.
+view.agentWorks(query.has("works"));
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
 		{ title: agentName, machine: `dure · ${computer}` },

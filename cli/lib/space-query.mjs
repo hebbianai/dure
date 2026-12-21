@@ -6,7 +6,7 @@ import {
 
 import { selectSpace } from "./space-selection.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
-import { shortIds } from "./short-id.mjs";
+import { sessionCells } from "./short-id.mjs";
 
 const SPACE_QUERY_SCHEMA_VERSION = 1;
 function sessionKey(workspaceId, sessionId) {
@@ -343,14 +343,6 @@ export function formatSpaceQuery(report) {
   if (panes.length === 0) return `${report.space.id}\t${report.space.name}\t(no panes)`;
   const cell = sessionCells(panes.map((pane) => pane.runtime.session));
   return [SPACE_PANE_TABLE_HEADER, ...panes.map((pane) => spacePaneRow(pane, cell))].join("\n");
-}
-
-/** How a SESSION column shows each of `sessions`, the Sessions its panes are
- * bound to: `workspace/session`, each by the beginning that read, attach and
- * send take among them (#2924), or `-` for none. */
-export function sessionCells(sessions) {
-  const show = shortIds(sessions.flatMap((session) => (session ? [session.workspaceId, session.sessionId] : [])));
-  return (session) => (session ? `${show(session.workspaceId)}/${show(session.sessionId)}` : "-");
 }
 
 const SPACE_PANE_TABLE_HEADER = "PANE\tTYPE\tTITLE\tSTATE\tLIVE\tIDLE\tSESSION";

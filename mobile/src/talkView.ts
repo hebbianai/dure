@@ -86,6 +86,8 @@ export interface TalkController {
 	told(): void;
 	/** What its agent asks may have changed (`asks`). */
 	asked(): void;
+	/** Whether its agent works now, as home's row for it says. */
+	agentWorks(works: boolean): void;
 	/** Settles once the answer on its way went, or didn't. None: none is. */
 	sent(): Promise<void> | undefined;
 	dispose(): void;
@@ -162,6 +164,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	let readAtMs = pages && options.kept?.readAtMs;
 	/** The last read did not go through. */
 	let stale = false;
+	/** Its agent works now. */
+	let works = false;
 	/** The read under way, and the one asked for meanwhile. */
 	let reading: Promise<void> | undefined;
 	let next: Promise<void> | undefined;
@@ -392,6 +396,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (!stale) parts.push(loader(12));
 			const said = stale ? t("talk.unreachable", { computer }) : t("chat.loading");
 			parts.push(element("span", undefined, said));
+		} else if (works && !stale) {
+			// Under the last message, as an agent's own chat says it; what a
+			// computer that can't be reached said last is not said of now.
+			parts.push(loader(12), element("span", undefined, t("chat.status.working")));
 		}
 		status.replaceChildren(...parts);
 		status.hidden = parts.length === 0;
@@ -685,6 +693,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (visible) void refresh();
 		},
 		asked: paintAsks,
+		agentWorks(now) {
+			if (works === now) return;
+			works = now;
+			paintStatus();
+			frame.followEnd();
+		},
 		sent: () => sent,
 		dispose() {
 			if (disposed) return;

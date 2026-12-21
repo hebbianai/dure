@@ -8,7 +8,8 @@ pub(crate) fn diagnostic(code: &str) -> Option<&'static str> {
     match code {
         "cloud_runtime_unsupported" => Some("Update Dure to run agents in the cloud."),
         "cloud_environment_invalid" => Some("Paste the complete published environment ID."),
-        _ => codex_cloud::diagnostic(code),
+        _ => codex_cloud::diagnostic(code)
+            .or_else(|| crate::claude_structured_runtime::cloud::diagnostic(code)),
     }
 }
 
@@ -28,6 +29,14 @@ pub(crate) fn validate(
     match provider.as_str() {
         "codex" if environment_id.is_none_or(codex_cloud::valid_environment) => Ok(()),
         "codex" => Err("cloud_environment_invalid".into()),
+        "claude"
+            if environment_id.is_none()
+                && crate::control_plane_build_identity::capabilities()
+                    .iter()
+                    .any(|cap| cap == "agent_spawn.cloud_claude.v1") =>
+        {
+            Ok(())
+        }
         _ => Err("cloud_runtime_unsupported".into()),
     }
 }
@@ -55,7 +64,7 @@ fn cloud_writes_require_a_reader_and_writer() {
     ));
 }
 
-pub(super) async fn run(
+pub(crate) async fn run(
     store: &SqliteDomainStore,
     agent: &AgentIdV1,
 ) -> Result<Option<AgentSpawnJournalReceiptV1>, Error> {
@@ -73,7 +82,7 @@ pub(super) async fn run(
 
 // Moving a cloud Run to a local provider or another login cannot continue
 // its conversation. Never give a cloud thread ID to a local server.
-pub(super) async fn require_local(
+pub(crate) async fn require_local(
     store: &SqliteDomainStore,
     agent: &AgentIdV1,
 ) -> Result<(), Error> {

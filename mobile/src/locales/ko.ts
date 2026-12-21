@@ -46,7 +46,6 @@ export const ko: Record<string, string> = {
   "new.permission.require_approvals": "승인 요청",
   "new.permission.auto_edit": "편집 허용",
   "new.permission.bypass_approvals": "전체 접근",
-  "new.entryHint": "내용을 적어 시작하기",
 
   "terminal.enableInput": "입력 켜기",
   "terminal.reconnectNow": "지금 재연결",

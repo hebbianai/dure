@@ -280,6 +280,27 @@ describe("talkView", () => {
 		expect(sent("mark_read")).toHaveLength(1);
 	});
 
+	it("says its agent works under the last message, and not of a computer that can't be reached", async () => {
+		open();
+		await settle();
+		const status = () => host.querySelector<HTMLElement>(".chat__status")!;
+		expect(status().hidden).toBe(true);
+
+		view?.agentWorks(true);
+		expect(status().hidden).toBe(false);
+		expect(status().textContent).toBe(t("chat.status.working"));
+		view?.agentWorks(false);
+		expect(status().hidden).toBe(true);
+
+		view?.agentWorks(true);
+		query.mockRejectedValue(new Error("no route"));
+		view?.told();
+		await settle();
+		// What it read stays; nothing is said of now.
+		expect(words()).toEqual(["Fix it.", "A or B?"]);
+		expect(status().hidden).toBe(true);
+	});
+
 	it("reads and marks nothing while it isn't shown", async () => {
 		open();
 		view?.setVisible(false);
