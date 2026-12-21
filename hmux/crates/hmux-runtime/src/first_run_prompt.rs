@@ -5,22 +5,26 @@
 
 use hmux_runtime_contract::ProviderStateEnvironment;
 use std::ffi::OsString;
+use std::path::Path;
 
-/// Whether the provider `provider_id`, started with this runtime's
-/// environment changed by `provider_state`, still asks one of `prompts`.
+/// Whether the provider `provider_id`, started in `working_directory` with
+/// this runtime's environment changed by `provider_state`, still asks one of
+/// `prompts`.
 pub(crate) fn unanswered(
     provider_id: &str,
     prompts: &[String],
+    working_directory: &Path,
     provider_state: &ProviderStateEnvironment,
 ) -> bool {
     if prompts.is_empty() {
         return false;
     }
     let environment = |name: &str| provider_environment(provider_state, name);
-    prompts.iter().any(|feature| {
+    prompts.iter().any(|prompt| {
         dure_provider_hooks::first_run_prompt::first_run_prompt_unanswered(
             provider_id,
-            feature,
+            prompt,
+            working_directory,
             &environment,
             owner(),
         ) == Some(true)
@@ -78,10 +82,30 @@ mod tests {
             )]))
             .unwrap()
         };
-        assert!(!unanswered("claude", &prompts, &launch(&answered)));
-        assert!(unanswered("claude", &prompts, &launch(&unanswered_folder)));
-        assert!(!unanswered("claude", &[], &launch(&unanswered_folder)));
-        assert!(!unanswered("codex", &prompts, &launch(&unanswered_folder)));
+        assert!(!unanswered(
+            "claude",
+            &prompts,
+            root.path(),
+            &launch(&answered)
+        ));
+        assert!(unanswered(
+            "claude",
+            &prompts,
+            root.path(),
+            &launch(&unanswered_folder)
+        ));
+        assert!(!unanswered(
+            "claude",
+            &[],
+            root.path(),
+            &launch(&unanswered_folder)
+        ));
+        assert!(!unanswered(
+            "codex",
+            &prompts,
+            root.path(),
+            &launch(&unanswered_folder)
+        ));
 
         let removed = ProviderStateEnvironment::from_mutations(
             BTreeMap::new(),
@@ -89,5 +113,77 @@ mod tests {
         )
         .unwrap();
         assert_eq!(provider_environment(&removed, "CLAUDE_CONFIG_DIR"), None);
+    }
+
+    /// Folder trust is read from the launch's `CLAUDE_CONFIG_DIR` keyed by
+    /// the launch's working directory (so SSH projects read trust on their own
+    /// host too).
+    #[test]
+    fn the_launchs_config_dir_and_cwd_decide_folder_trust() {
+        let root = tempfile::tempdir().unwrap();
+        let trusted_account = root.path().join("ssh-trusted");
+        let untrusted_account = root.path().join("ssh-untrusted");
+        let trusted_workspace = root.path().join("workspace-trusted");
+        let trusted_child = trusted_workspace.join("nested");
+        let untrusted_workspace = root.path().join("workspace-untrusted");
+        for dir in [
+            &trusted_account,
+            &untrusted_account,
+            &trusted_child,
+            &untrusted_workspace,
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let canonical_trusted = std::fs::canonicalize(&trusted_workspace).unwrap();
+        let key = canonical_trusted.to_str().unwrap();
+        #[cfg(windows)]
+        let key = key.strip_prefix(r"\\?\").unwrap_or(key);
+        std::fs::write(
+            trusted_account.join(".claude.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "projects": { key: { "hasTrustDialogAccepted": true } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let trust = ["workspace_trust".to_owned()];
+        let launch = |folder: &std::path::Path| {
+            ProviderStateEnvironment::new(BTreeMap::from([(
+                "CLAUDE_CONFIG_DIR".to_owned(),
+                folder.to_string_lossy().into_owned(),
+            )]))
+            .unwrap()
+        };
+        assert!(!unanswered(
+            "claude",
+            &trust,
+            &trusted_workspace,
+            &launch(&trusted_account)
+        ));
+        assert!(!unanswered(
+            "claude",
+            &trust,
+            &trusted_child,
+            &launch(&trusted_account)
+        ));
+        assert!(unanswered(
+            "claude",
+            &trust,
+            &untrusted_workspace,
+            &launch(&trusted_account)
+        ));
+        assert!(unanswered(
+            "claude",
+            &trust,
+            &trusted_workspace,
+            &launch(&untrusted_account)
+        ));
+        assert!(!unanswered(
+            "codex",
+            &trust,
+            &untrusted_workspace,
+            &launch(&untrusted_account)
+        ));
     }
 }

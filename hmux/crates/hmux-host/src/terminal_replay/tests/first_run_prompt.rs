@@ -177,6 +177,40 @@ fn a_dialog_the_program_reports_first_sets_the_wait_aside_until_it_closes() {
     assert_eq!(published(&replay), RAISED, "now the Code Mode question");
 }
 
+/// When a newer Claude build reports its folder-trust dialog `blocked` and
+/// then moves straight to its prompt at rest (`idle`), the dialog is the wait
+/// while it is open and `first_run_prompt` is never raised.
+#[test]
+fn a_blocked_trust_dialog_followed_by_idle_never_raises_first_run_prompt() {
+    let (mut replay, started) = expecting_provider();
+    replay
+        .ingest_output(
+            b"\x1b]7501;state=blocked:app=claude-code:kind=permission:msg=dHJ1c3QgdGhpcyBmb2xkZXI=\x07",
+        )
+        .unwrap();
+    replay
+        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(
+        published(&replay),
+        (
+            AgentRuntimeAttention::InputRequired,
+            Some(AgentInputReason::TerminalDialog)
+        ),
+        "blocked trust dialog sets the first-run wait aside"
+    );
+
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    replay.ingest_output(b"\x1b]7501;state=clear\x07").unwrap();
+    replay.ingest_output(IDLE).unwrap();
+    replay
+        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE * 2)
+        .unwrap();
+    assert_eq!(published(&replay), PLAIN, "never raises after idle");
+}
+
 /// A program that reports its status within the grace showed no question,
 /// and the Host raises nothing.
 #[test]

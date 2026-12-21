@@ -189,6 +189,12 @@ fn prepare_windows_managed_create(
     })
     .and_then(|create| create.with_terminal_environment(terminal_environment))
     .and_then(|create| create.with_terminal_default_colors(terminal_default_colors))
+    .and_then(|create| {
+        create.with_first_run_prompts(dure_provider_hooks::first_run_prompt::first_run_prompts(
+            &provider_id,
+            [],
+        ))
+    })
     .map_err(|error| error.to_string())?;
     create = with_default_provider_state_environment(create)?;
     if let Some(conversation_id) = conversation_id.as_deref() {

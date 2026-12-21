@@ -2540,6 +2540,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     if first_run_prompt::unanswered(
         &packet.provider_id,
         &packet.first_run_prompts,
+        &packet.provider_cwd,
         &packet.provider_state_environment,
     ) {
         session_host.expect_first_run_prompt(

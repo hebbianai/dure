@@ -1521,6 +1521,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     if first_run_prompt::unanswered(
         &packet.provider_id,
         &packet.first_run_prompts,
+        &packet.provider_cwd,
         &packet.provider_state_environment,
     ) {
         // ConPTY may drop the program's own status (OSC 7501), so the

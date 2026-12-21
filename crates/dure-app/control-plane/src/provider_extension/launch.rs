@@ -166,6 +166,24 @@ pub(super) fn bind_session_channel(
     bind_launch_channel(source, &mut plan.launch)
 }
 
+fn session_first_run_prompts(
+    provider_id: &ProviderIdV1,
+    launch_features: &std::collections::BTreeSet<dure_app::ProviderLaunchFeatureIdV1>,
+) -> Vec<dure_app::ProviderLaunchFeatureIdV1> {
+    dure_provider_hooks::first_run_prompt::first_run_prompts(
+        provider_id.as_str(),
+        launch_features
+            .iter()
+            .map(dure_app::ProviderLaunchFeatureIdV1::as_str),
+    )
+    .into_iter()
+    .map(|name| {
+        dure_app::ProviderLaunchFeatureIdV1::new(name)
+            .expect("first-run prompt table names are valid launch feature ids")
+    })
+    .collect()
+}
+
 impl BundledAgentProvider {
     fn session_plan(
         &self,
@@ -189,20 +207,11 @@ impl BundledAgentProvider {
             launch_integration(self.integrations.as_ref(), request.provider_id, settings)?;
         let mut plan = native_session_plan(request, project_directory)?;
         plan.launch.executable = preflight.executable;
-        // The features' one-time questions, from the same features as the
-        // settings above, for the Host to wait on while the provider is
-        // behind one.
-        plan.first_run_prompts = request
-            .launch_features
-            .iter()
-            .filter(|feature| {
-                dure_provider_hooks::first_run_prompt::asks_first_run_prompt(
-                    request.provider_id.as_str(),
-                    feature.as_str(),
-                )
-            })
-            .cloned()
-            .collect();
+        // The provider's one-time questions (unconditional prompts such as
+        // folder trust, plus any turned-on launch features) for the Host to
+        // wait on while the provider is behind one.
+        plan.first_run_prompts =
+            session_first_run_prompts(request.provider_id, request.launch_features);
         integrate_session_launch(
             self.integrations.as_ref(),
             request.provider_id,
@@ -329,7 +338,9 @@ impl NativeAgentProviders {
         project_directory: Option<&Path>,
     ) -> Result<AgentProviderSessionLaunchPlanV1, ExtensionFailureCodeV1> {
         let provider_id = request.provider_id;
+        let launch_features = request.launch_features;
         let mut plan = native_session_plan(request, project_directory)?;
+        plan.first_run_prompts = session_first_run_prompts(provider_id, launch_features);
         if let Some(integration) = self.native_integration(provider_id)? {
             integrate_session_launch(
                 self.integrations.as_ref(),

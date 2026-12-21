@@ -988,10 +988,15 @@ mod permission_tests {
         // first-run prompts on the create through this one builder, and its
         // successors keep them; they bind no create identity.
         let mut named_request = request.clone();
-        named_request.first_run_prompts =
-            vec![dure_app::ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap()];
+        named_request.first_run_prompts = vec![
+            dure_app::ProviderLaunchFeatureIdV1::new("workspace_trust").unwrap(),
+            dure_app::ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap(),
+        ];
         let named = managed_create_request(&named_request, environment.clone(), None).unwrap();
-        assert_eq!(named.first_run_prompts(), ["experimental_code_mode"]);
+        assert_eq!(
+            named.first_run_prompts(),
+            ["workspace_trust", "experimental_code_mode"]
+        );
         assert_eq!(
             named.canonical_create_identity_json().unwrap(),
             managed.canonical_create_identity_json().unwrap()
@@ -1001,7 +1006,7 @@ mod permission_tests {
                 .unwrap()
                 .unwrap()
                 .first_run_prompts(),
-            ["experimental_code_mode"]
+            ["workspace_trust", "experimental_code_mode"]
         );
     }
 

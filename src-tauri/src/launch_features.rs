@@ -78,9 +78,9 @@ fn features_of(answer: &Value, provider: &ProviderIdV1) -> LaunchFeatures {
         .unwrap_or_default()
 }
 
-/// The launch features of `provider_id` that its provider asks about once
-/// before it turns them on: what a managed create names as its first-run
-/// prompts, so the Host waits on the person while the provider is behind one.
+/// The first-run prompts of `provider_id` for a launch turning on `features`:
+/// what a managed create names as its first-run prompts, so the Host waits on
+/// the person while the provider is behind one.
 pub(crate) fn first_run_prompts(provider_id: &str, features: &LaunchFeatures) -> Vec<String> {
     dure_provider_hooks::first_run_prompt::first_run_prompts(
         provider_id,
@@ -114,14 +114,18 @@ mod tests {
     }
 
     #[test]
-    fn code_mode_is_a_first_run_prompt_of_claude_alone() {
+    fn claude_names_folder_trust_always_and_code_mode_when_turned_on() {
         let code_mode = LaunchFeatures::from([feature("experimental_code_mode")]);
         assert_eq!(
             first_run_prompts("claude", &code_mode),
-            ["experimental_code_mode"]
+            ["workspace_trust", "experimental_code_mode"]
         );
-        assert!(first_run_prompts("claude", &LaunchFeatures::new()).is_empty());
+        assert_eq!(
+            first_run_prompts("claude", &LaunchFeatures::new()),
+            ["workspace_trust"]
+        );
         assert!(first_run_prompts("codex", &code_mode).is_empty());
+        assert!(first_run_prompts("codex", &LaunchFeatures::new()).is_empty());
     }
 
     #[test]

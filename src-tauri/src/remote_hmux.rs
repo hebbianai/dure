@@ -2485,9 +2485,20 @@ mod tests {
                 dure_app::ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap(),
             ])
         );
-        // The remote Host reads the account's answer where Claude runs.
+        // The remote Host reads the account's answers (folder trust and Code
+        // Mode) where Claude runs.
         let create = remote_managed_create_request(&kept.request, vec!["claude".into()]).unwrap();
-        assert_eq!(create.first_run_prompts(), ["experimental_code_mode"]);
+        assert_eq!(
+            create.first_run_prompts(),
+            ["workspace_trust", "experimental_code_mode"]
+        );
+        let mut plain_claude = managed_create_json();
+        plain_claude["providerId"] = serde_json::json!("claude");
+        let plain_claude =
+            prepare_remote_managed_create(serde_json::from_value(plain_claude).unwrap()).unwrap();
+        let plain_claude_create =
+            remote_managed_create_request(&plain_claude.request, vec!["claude".into()]).unwrap();
+        assert_eq!(plain_claude_create.first_run_prompts(), ["workspace_trust"]);
         let plain = remote_managed_create_request(&older.request, vec!["codex".into()]).unwrap();
         assert!(plain.first_run_prompts().is_empty());
         value["launchFeatures"] = serde_json::json!(["Not A Feature"]);

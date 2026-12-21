@@ -1043,12 +1043,38 @@ fn claude_code_mode_joins_the_one_settings_document_of_launch_and_resume() {
                 std::slice::from_ref(&expected)
             );
         }
-        // The plan names Code Mode's one-time question for the Host.
-        assert_eq!(
-            session.first_run_prompts,
-            features.iter().cloned().collect::<Vec<_>>()
-        );
+        // Every Claude launch names folder trust for the Host, plus Code Mode
+        // when turned on.
+        let mut expected_prompts =
+            vec![dure_app::ProviderLaunchFeatureIdV1::new("workspace_trust").unwrap()];
+        expected_prompts.extend(features.iter().cloned());
+        assert_eq!(session.first_run_prompts, expected_prompts);
     }
+    let codex = ProviderIdV1::new("codex").unwrap();
+    let codex_provider = BundledAgentProvider::new(
+        "test.bundled.codex",
+        "Test Codex",
+        "codex",
+        "/fixture/codex",
+        Arc::new(NativeWrapperIntegration),
+        test_structured_sessions([]),
+    );
+    let codex_plan = codex_provider
+        .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
+            provider_id: &codex,
+            permission_mode: &ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            provider_conversation_ref: None,
+            conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+            account_moved: false,
+            launch_features: &code_mode,
+        })
+        .unwrap();
+    assert!(
+        codex_plan.first_run_prompts.is_empty(),
+        "unrelated providers carry no Claude first-run prompts"
+    );
 }
 
 /// A launcher integration bound to a channel, as a host's published

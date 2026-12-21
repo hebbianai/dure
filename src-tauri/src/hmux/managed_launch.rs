@@ -385,5 +385,63 @@ mod tests {
             prepared.request.provider_cwd(),
             std::fs::canonicalize(repository).unwrap()
         );
+        assert!(
+            prepared.request.first_run_prompts().is_empty(),
+            "unrelated providers carry no first-run prompts"
+        );
+
+        crate::managed_hooks::publish_claude_settings_for_test(&home.join(".dure")).unwrap();
+        let claude_plain = prepare_managed_create_request(ManagedCreateLaunch {
+            replace_current: false,
+            account_moved: false,
+            launch_features: Default::default(),
+            idempotency_key: "claude-trust-create".to_string(),
+            session_id: "claude-trust-session".to_string(),
+            workspace_id: "claude-trust-workspace".to_string(),
+            provider_id: "claude".to_string(),
+            conversation_id: None,
+            permission_mode: PermissionMode::Default,
+            credential_id: None,
+            credential_generation: None,
+            provider_state_environment: ProviderStateEnvironment::default(),
+            cwd: std::fs::canonicalize(&home).unwrap().to_string_lossy().into_owned(),
+            command: "claude".to_string(),
+            initial_prompt: None,
+            rows: 24,
+            columns: 80,
+            terminal_environment: TerminalEnvironment::default(),
+            terminal_default_colors: TerminalDefaultColors::default(),
+        })
+        .expect("claude managed create prepares cleanly");
+        assert_eq!(claude_plain.request.first_run_prompts(), ["workspace_trust"]);
+
+        let claude_code_mode = prepare_managed_create_request(ManagedCreateLaunch {
+            replace_current: false,
+            account_moved: false,
+            launch_features: crate::launch_features::LaunchFeatures::from([
+                dure_app::ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap(),
+            ]),
+            idempotency_key: "claude-code-mode-create".to_string(),
+            session_id: "claude-code-mode-session".to_string(),
+            workspace_id: "claude-code-mode-workspace".to_string(),
+            provider_id: "claude".to_string(),
+            conversation_id: None,
+            permission_mode: PermissionMode::Default,
+            credential_id: None,
+            credential_generation: None,
+            provider_state_environment: ProviderStateEnvironment::default(),
+            cwd: std::fs::canonicalize(&home).unwrap().to_string_lossy().into_owned(),
+            command: "claude".to_string(),
+            initial_prompt: None,
+            rows: 24,
+            columns: 80,
+            terminal_environment: TerminalEnvironment::default(),
+            terminal_default_colors: TerminalDefaultColors::default(),
+        })
+        .expect("claude code-mode managed create prepares cleanly");
+        assert_eq!(
+            claude_code_mode.request.first_run_prompts(),
+            ["workspace_trust", "experimental_code_mode"]
+        );
     }
 }

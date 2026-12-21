@@ -236,3 +236,131 @@ fn a_send_during_the_question_follows_a_brief_its_sender_still_waits_with() {
     assert_the_brief_then_the_send(&fixture, sender, &send_finished);
     fixture.stop("first-run-send-waiting");
 }
+
+const PROBE: &str = "\\033]7501;?\\007";
+const BLOCKED_TRUST: &str =
+    "\\033]7501;state=blocked:app=claude-code:kind=permission:msg=dHJ1c3QgdGhpcyBmb2xkZXI=\\007";
+const CLEAR: &str = "\\033]7501;state=clear\\007";
+
+fn blocking_trust_provider() -> String {
+    format!(
+        "stty -echo; printf '{PROBE}{BLOCKED_TRUST}TRUST_FOLDER?\\r\\n'; \
+         while [ ! -e \"$1.answer\" ]; do sleep 0.02; done; \
+         printf '{CLEAR}{IDLE}TRUSTED\\r\\n'; {}",
+        reads_prompts()
+    )
+}
+
+fn folder_trust_launch(
+    label: &str,
+    account: &std::path::Path,
+    script: String,
+) -> UnixAgentPromptFixture {
+    let bin = account.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let provider = bin.join("claude");
+    fs::write(&provider, script).unwrap();
+    UnixAgentPromptFixture::with_launch(
+        label,
+        &format!("exec /bin/sh '{}' \"$1\"", provider.display()),
+        std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
+        "claude",
+        |request| {
+            request
+                .with_provider_state_environment(
+                    hmux_client::ProviderStateEnvironment::new(BTreeMap::from([(
+                        "CLAUDE_CONFIG_DIR".to_owned(),
+                        account.to_string_lossy().into_owned(),
+                    )]))
+                    .unwrap(),
+                )
+                .unwrap()
+                .with_first_run_prompts(vec!["workspace_trust".into()])
+                .unwrap()
+        },
+    )
+}
+
+/// A silent provider in an untrusted folder is raised after the grace and
+/// cleared once it reports its status; a trusted folder, or a provider that
+/// speaks first, is never raised.
+#[test]
+fn folder_trust_raises_only_for_a_silent_provider_in_an_untrusted_folder() {
+    let untrusted = tempfile::tempdir().unwrap();
+    let silent = folder_trust_launch(
+        "folder-trust-untrusted",
+        untrusted.path(),
+        questioning_provider(),
+    );
+    wait_for_screen_text(silent.created.session(), &["TURN_ON_FEATURE?"]);
+
+    let trusted = tempfile::tempdir().unwrap();
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    fs::write(
+        trusted.path().join(".claude.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "projects": {
+                cwd.to_str().unwrap(): { "hasTrustDialogAccepted": true }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let trusted_fixture = folder_trust_launch(
+        "folder-trust-trusted",
+        trusted.path(),
+        questioning_provider(),
+    );
+
+    let speaks_account = tempfile::tempdir().unwrap();
+    let speaks = folder_trust_launch(
+        "folder-trust-speaks",
+        speaks_account.path(),
+        questioning_provider(),
+    );
+    answer(&speaks, "answer", "ANSWERED");
+
+    thread::sleep(GRACE - Duration::from_secs(3));
+    assert_ne!(wait_of(&silent), RAISED, "not before the grace");
+    wait_until_raised(&silent, true, Duration::from_secs(8));
+    assert_ne!(wait_of(&trusted_fixture), RAISED, "trusted folder");
+    assert_ne!(wait_of(&speaks), RAISED, "provider that spoke first");
+
+    answer(&silent, "answer", "ANSWERED");
+    wait_until_raised(&silent, false, Duration::from_secs(4));
+
+    silent.stop("folder-trust-untrusted");
+    trusted_fixture.stop("folder-trust-trusted");
+    speaks.stop("folder-trust-speaks");
+}
+
+/// A Claude build that reports its folder-trust dialog `blocked` sets the
+/// first-run wait aside and shows `terminal_dialog` instead, then clears once
+/// answered.
+#[test]
+fn a_blocked_trust_dialog_sets_the_first_run_wait_aside() {
+    let account = tempfile::tempdir().unwrap();
+    let fixture = folder_trust_launch(
+        "folder-trust-blocked",
+        account.path(),
+        blocking_trust_provider(),
+    );
+    wait_for_screen_text(fixture.created.session(), &["TRUST_FOLDER?"]);
+    thread::sleep(GRACE + Duration::from_secs(2));
+    assert_eq!(
+        wait_of(&fixture),
+        (
+            hmux_client::AgentRuntimeAttention::InputRequired,
+            Some(hmux_client::AgentInputReason::TerminalDialog),
+        ),
+        "blocked trust dialog sets the first-run wait aside"
+    );
+
+    answer(&fixture, "answer", "TRUSTED");
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while wait_of(&fixture) != (hmux_client::AgentRuntimeAttention::None, None) {
+        assert!(Instant::now() < deadline, "wait never cleared after trust");
+        thread::sleep(Duration::from_millis(100));
+    }
+    fixture.stop("folder-trust-blocked");
+}
