@@ -1,31 +1,40 @@
 /** This close to its top, home shows what comes in: less than a heading. */
 const NEAR_TOP = 40;
 
-/** A request's card, or a section below the requests, by its distance from the
- * top edge of home's body. */
+/** A request's card, or a list of rows, by its distance from the top edge of
+ * home's body. */
 interface Place {
 	readonly name: string;
 	readonly begins: number;
 	readonly inView: boolean;
 }
 
-/** The places home can keep, from the top. The list orders itself anew as
- * agents work, so its rows are none, but its start is one. */
+/** The places home can keep: the requests, from the top, then the lists they
+ * stand in. A list's place is where its rows past its requests begin, so a
+ * request that comes in at its top moves nothing below it. The rows order
+ * themselves anew as agents work, so they are no places of their own. */
 function placesIn(body: Element): Place[] {
 	const view = body.getBoundingClientRect();
-	return [
-		...body.querySelectorAll<HTMLElement>(
-			"[data-request], .talks, .finished, .home__list",
-		),
-	].map((element) => {
+	const place = (element: HTMLElement, name: string, from: Element = element): Place => {
 		const { top, bottom } = element.getBoundingClientRect();
-		const { request } = element.dataset;
 		return {
-			name: request === undefined ? element.className : `request ${request}`,
-			begins: top - view.top,
+			name,
+			begins: from.getBoundingClientRect().top - view.top,
 			inView: bottom > view.top && top < view.bottom,
 		};
-	});
+	};
+	return [
+		...[...body.querySelectorAll<HTMLElement>("[data-request]")].map((request) =>
+			place(request, `request ${request.dataset.request}`),
+		),
+		...[...body.querySelectorAll<HTMLElement>("[data-list]")].map((list) =>
+			place(
+				list,
+				`list ${list.dataset.list}`,
+				[...list.children].find((row) => !(row as HTMLElement).dataset.request),
+			),
+		),
+	];
 }
 
 const placesRead = (body: Element): Place[] =>
@@ -41,12 +50,15 @@ function restoreReading(
 	body.scrollTop = scrollTop;
 	if (scrollTop < NEAR_TOP) return;
 	const after = new Map(placesIn(body).map((place) => [place.name, place]));
-	const kept = read.find(({ name }) => after.has(name));
+	// A request read is what to keep; a list only when none was.
+	const requests = read.filter(({ name }) => name.startsWith("request "));
+	const candidates = requests.length ? requests : read;
+	const kept = candidates.find(({ name }) => after.has(name));
 	if (kept)
 		body.scrollTop += (after.get(kept.name)?.begins ?? 0) - kept.begins;
 	// The rest of a card that stood above what they read may go.
 	const half = body.getBoundingClientRect().height / 2;
-	if (kept && (kept === read[0] || kept.begins < half)) return;
+	if (kept && (kept === candidates[0] || kept.begins < half)) return;
 	// The request they read is gone. What came into its place is read from its
 	// start.
 	const [first] = placesRead(body);
@@ -54,12 +66,11 @@ function restoreReading(
 }
 
 /** What a press on `button` is about, which its look does not say: the request
- * or the finished work of its card, and the chat, the open session or the list
- * it stands in. */
+ * of its card, and the chat, the open session or the list it stands in. */
 function aboutOf(button: Element) {
-	const card = button.closest<HTMLElement>("[data-request], [data-finished]");
+	const card = button.closest<HTMLElement>("[data-request]");
 	return {
-		card: card?.dataset.request ?? card?.dataset.finished,
+		card: card?.dataset.request,
 		within:
 			button.closest(".chat") ??
 			button.closest<HTMLElement>("[data-opened]")?.dataset.opened ??
@@ -99,9 +110,7 @@ export function preserveHomeScroll(
 	const previous = root.querySelector(".home__body");
 	const top = previous?.scrollTop ?? 0;
 	const read = previous ? placesRead(previous) : [];
-	const left = root.querySelector(".tabs")?.scrollLeft ?? 0;
-	const group = root.querySelector<HTMLElement>(".home")?.dataset.group;
-	const menu = root.querySelector(".home-menu");
+	const searching = root.querySelector(".work-search__input") !== null;
 	const focused =
 		document.activeElement instanceof HTMLElement &&
 		root.contains(document.activeElement)
@@ -110,32 +119,11 @@ export function preserveHomeScroll(
 	const refocus =
 		focused instanceof HTMLButtonElement ? sameButton(focused) : undefined;
 	render();
-	const nextMenu = root.querySelector(".home-menu");
-	if (nextMenu) {
-		const buttons = [...nextMenu.querySelectorAll<HTMLButtonElement>("button")];
-		const replacement = buttons.find(
-			(button) =>
-				button.getAttribute("aria-label") ===
-					focused?.getAttribute("aria-label") &&
-				button.getAttribute("role") === focused?.getAttribute("role") &&
-				button.textContent === focused?.textContent,
-		);
-		(replacement ?? buttons[0])?.focus({ preventScroll: true });
-	} else if (menu)
-		root
-			.querySelector<HTMLButtonElement>(".home__view-options")
-			?.focus({ preventScroll: true });
-	else if (
-		group &&
-		root.querySelector<HTMLElement>(".home")?.dataset.group === group
-	)
-		refocus?.(root)?.focus({ preventScroll: true });
+	// The list as it was, or Search as it was: the same rows to come back to.
+	const same =
+		previous !== null &&
+		(root.querySelector(".work-search__input") !== null) === searching;
+	if (same) refocus?.(root)?.focus({ preventScroll: true });
 	const body = root.querySelector(".home__body");
-	const tabs = root.querySelector(".tabs");
-	if (
-		body &&
-		root.querySelector<HTMLElement>(".home")?.dataset.group === group
-	)
-		restoreReading(body, top, read);
-	if (tabs) tabs.scrollLeft = left;
+	if (body && same) restoreReading(body, top, read);
 }

@@ -2,7 +2,7 @@
  * What the person reads on this phone, told to the computer (#2056): the
  * agent's read mark rises on the backend that hosts it, so the desktop
  * reads the result as read too. A result counts as read here when the
- * person dismisses its card or sees its agent's screen (`seenResults.ts`).
+ * person sees its agent's screen (`seenResults.ts`).
  *
  * Only for a row whose computer raises marks (`mark_read`) and names the
  * agent's turn count (`HomeRow.read`): the mark says "read through the
@@ -47,13 +47,13 @@ export function readMarkTarget(view: HomeRow): ReadMarkTarget | undefined {
 	};
 }
 
-/** A row's card key (`FinishedCard.key`). */
+/** A row's agent key (`agentKey`). */
 function cardKey(view: HomeRow): string | undefined {
 	const source = view.row.source;
 	return source.kind === "hub" ? agentKey(source) : undefined;
 }
 
-/** The mark for the row whose card key (`FinishedCard.key`) is `key`. */
+/** The mark for the row whose agent key (`agentKey`) is `key`. */
 export function readMarkTargetOf(
 	rows: readonly HomeRow[],
 	key: string,
@@ -152,7 +152,7 @@ export interface SharedSeenResults extends SeenResultsRecord {
 }
 
 /** This phone's seen record (`seenResults.ts`), telling each agent's
- * computer what the person saw or dismissed, by the rows home lists now.
+ * computer what the person saw, by the rows home lists now.
  * `heldAgent` names the agents on a full Host's account (`heldAgentKey`). */
 export function createSharedSeenResults(
 	rows: () => readonly HomeRow[],

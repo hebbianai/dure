@@ -32,16 +32,30 @@ export class GitHostUnreachable extends Error {
   }
 }
 
+/** The connection to the project's SSH Host dropped after git had started, so
+ *  git's answer did not come back whole. `reason` is the backend's own words. */
+export class GitHostDisconnected extends Error {
+  constructor(
+    readonly host: string,
+    readonly reason: string,
+  ) {
+    super(reason);
+    this.name = "GitHostDisconnected";
+  }
+}
+
 /** How the backend words an ssh_exec_once request that reached the Host, or
  *  never needed it: refused here as too large, or its answer didn't come back
  *  whole (ssh_exec_timeout, ssh_exec_output_limit). Git may have run, so these
  *  stay the request's own failure. Any other rejection is the connection. */
 const EXEC_REFUSAL = /\bssh_exec_[a-z_]+/;
+const CONNECTION_LOST = /^ssh_exec_connection_lost:\s*/;
 
 /** Runs a command on the SSH Host with this id, within the named budget or
  *  the route's own. It resolves with the command's result, its own failures
- *  included, and rejects with GitHostUnreachable when the connection to the
- *  Host fails before the command runs. */
+ *  included, rejects with GitHostUnreachable when the connection fails before
+ *  the command runs, and rejects with GitHostDisconnected when the connection
+ *  drops after the command has started. */
 async function sshHostExec(
   hostId: string | undefined,
   command: string,
@@ -53,6 +67,9 @@ async function sshHostExec(
   const exec = budget === undefined ? sshExecOnce(opts, command) : sshExecOnce(opts, command, budget);
   return exec.catch((error: unknown) => {
     const reason = errorMessage(error);
+    if (CONNECTION_LOST.test(reason)) {
+      throw new GitHostDisconnected(host.name, reason.replace(CONNECTION_LOST, "") || reason);
+    }
     throw EXEC_REFUSAL.test(reason) ? error : new GitHostUnreachable(host.name, reason);
   });
 }

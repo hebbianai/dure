@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { t } from "./i18n";
-import { relativeTime } from "./relativeTime";
+import { compactTime, relativeTime } from "./relativeTime";
 
 const NOW = 1_700_000_000_000;
 
@@ -28,5 +28,19 @@ describe("relativeTime", () => {
   /** A clock correction while the app slept must not print a negative age. */
   it("survives a clock that went backwards", () => {
     expect(relativeTime(NOW + 60_000, NOW)).toBe(t("방금"));
+  });
+});
+
+describe("compactTime", () => {
+  it("says now for the last minute, then a number and its unit", () => {
+    expect(compactTime(NOW - 59_000, NOW)).toBe(t("work.time.now"));
+    expect(compactTime(NOW - 2 * 60_000, NOW)).toBe(t("work.time.minutes", { n: 2 }));
+    expect(compactTime(NOW - 3 * 3_600_000, NOW)).toBe(t("work.time.hours", { n: 3 }));
+    expect(compactTime(NOW - 4 * 86_400_000, NOW)).toBe(t("work.time.days", { n: 4 }));
+  });
+
+  it("rounds down, and reads a clock that went backwards as now", () => {
+    expect(compactTime(NOW - 119_000, NOW)).toBe(t("work.time.minutes", { n: 1 }));
+    expect(compactTime(NOW + 60_000, NOW)).toBe(t("work.time.now"));
   });
 });

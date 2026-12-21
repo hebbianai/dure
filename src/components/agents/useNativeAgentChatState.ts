@@ -31,7 +31,7 @@ const NONE_SENT: readonly NativeAgentChatPendingPrompt[] = [];
  * keeps while it shows the conversation. */
 export function useNativeAgentChatState(
 	ownerKey: string,
-	{ idle, queueEmpty, turnCompletedCount }: NativeAgentChatRest,
+	{ idle, turnCompletedCount }: NativeAgentChatRest,
 ) {
 	// Kept before the views inside read through it: their effects run first.
 	useLayoutEffect(() => nativeTranscriptReads.retain(ownerKey), [ownerKey]);
@@ -62,27 +62,23 @@ export function useNativeAgentChatState(
 		useRuntimeOwnedValue<NativeAgentRequestAnswer>(ownerKey);
 	const [idleSinceMs, setIdleSinceMs] = useState<number>();
 
-	const [queueEmptySinceMs, setQueueEmptySinceMs] = useState<number>();
-
 	useEffect(() => {
 		setIdleSinceMs(idle ? Date.now() : undefined);
 	}, [idle]);
-	useEffect(() => {
-		setQueueEmptySinceMs(queueEmpty ? Date.now() : undefined);
-	}, [queueEmpty]);
 
-	// A queued prompt no read showed is no longer queued once the program says
-	// nothing is. A rest from before its send says nothing of it: the turn it
-	// was queued into may not have reached this view yet.
+	// A queued prompt no read showed is no longer queued once the Host reports
+	// the turn (including its queued prompts) at rest. A rest from before its
+	// send says nothing of it: the turn it was queued into may not have reached
+	// this view yet.
 	useEffect(() => {
-		if (queueEmptySinceMs === undefined) return;
+		if (idleSinceMs === undefined) return;
 		const released = nativeAgentChatPendingReleased(
 			pending,
 			turnCompletedCount,
-			{ queueEmptySinceMs },
+			{ idleSinceMs },
 		);
 		if (released !== pending) setPending(released);
-	}, [queueEmptySinceMs, pending, turnCompletedCount, setPending]);
+	}, [idleSinceMs, pending, turnCompletedCount, setPending]);
 
 	// Prompts nothing recorded (TUI-only input) release the composer once the
 	// runtime has stayed idle through the grace period; their rows stay as sent

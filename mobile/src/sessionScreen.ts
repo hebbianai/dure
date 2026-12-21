@@ -46,8 +46,7 @@ import type { TerminalKeyEvent } from "@/lib/terminal/state/terminalInputIntent"
 import type { RemoteSession } from "./sessions";
 import { sessionTitle } from "./sessions";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
-import { loadHomeViewOptions } from "./homeViewPreferences";
-import { renderSessionSwitcher, type SessionSibling } from "./sessionSwitcher";
+import { renderSessionSwitcher, type SessionSibling, SWITCHER_VIEW_OPTIONS } from "./sessionSwitcher";
 import type { TerminalPasteContent } from "./terminalPaste";
 import { showTerminalPasteMenu } from "./terminalPasteMenu";
 import { hasTerminalTextSelection } from "./terminalTextSelection";
@@ -751,7 +750,7 @@ export function renderSessionScreen(
 
   if (model.panel === "history") tray.append(historyPanel(model, actions));
   if (model.panel === "sessions") tray.append(renderSessionSwitcher(
-    model.siblings, model.viewOptions ?? loadHomeViewOptions(),
+    model.siblings, model.viewOptions ?? SWITCHER_VIEW_OPTIONS,
     model.session.session_id, model.opening, model.nowMs, actions.openSession,
   ));
   if (model.panel === "keys") tray.append(keysPanel(model, actions));

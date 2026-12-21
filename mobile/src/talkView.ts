@@ -678,6 +678,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 }
 
 /** Why these words may be old: their computer can't be reached, and since when. */
-export function staleText(computer: string, readAtMs: number, nowMs: number): string {
+function staleText(computer: string, readAtMs: number, nowMs: number): string {
 	return t("talk.stale", { computer, time: momentLabelIn(currentLanguage(), readAtMs, nowMs) });
 }

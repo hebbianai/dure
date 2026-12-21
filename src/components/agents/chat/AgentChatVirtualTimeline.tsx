@@ -50,31 +50,22 @@ export interface ChatTimelineContent {
 	keepMounted?: boolean;
 }
 
-/** The first visible layout opens at the end; a later resize keeps a view
- * that follows the end there. */
+/** Opens at the end and keeps a following view there across resizes, hiding
+ * and reparenting (moving a pane to another group), reconciling as unmeasured
+ * rows report their true heights. */
 function observeChatViewport(
 	endFollow: ScrollEndFollow,
 ): typeof observeElementRect<HTMLDivElement> {
-	return (instance, callback) => {
-		let firstVisibleLayout = true;
-		return observeElementRect(instance, (rect) => {
+	return (instance, callback) =>
+		observeElementRect(instance, (rect) => {
 			// A hidden pane has no usable geometry. Retain its window so unanswered
 			// request cards keep their local form state until the pane is shown again.
 			if (rect.height === 0) return;
-			const initialize = firstVisibleLayout;
-			firstVisibleLayout = false;
 			callback(rect);
-			if (initialize) {
+			if (endFollow.following) {
 				instance.scrollToEnd();
-			} else if (endFollow.following) {
-				instance.options.scrollToFn(
-					Math.max(0, instance.getTotalSize() - rect.height),
-					{},
-					instance,
-				);
 			}
 		});
-	};
 }
 
 /** One geometry owner handles windowing, prepend anchors and tail following.
@@ -280,12 +271,7 @@ export function AgentChatVirtualTimeline({
 		headerAdjustment.current = null;
 		if (!adjustment) return;
 		if (endFollow.following) {
-			deviation.scrollTo(
-				Math.max(
-					0,
-					virtualizer.getTotalSize() - (virtualizer.scrollRect?.height ?? 0),
-				),
-			);
+			virtualizer.scrollToEnd();
 		} else if (adjustment.offset > 0) {
 			virtualizer.scrollToOffset(
 				Math.max(0, deviation.offset() + adjustment.delta),
