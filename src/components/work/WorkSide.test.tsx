@@ -634,7 +634,7 @@ describe("WorkSide right panel", () => {
 
 		// Changing Model on the remote row passes ssh-dev and the inspected route authority.
 		const modelTrigger = within(aside).getByRole("combobox", {
-			name: t("agents.quickDispatch.modelLabel"),
+			name: t("agents.chat.modelLabel"),
 		});
 		openSelect(modelTrigger);
 		fireEvent.click(
@@ -718,7 +718,7 @@ describe("WorkSide right panel", () => {
 		// Opening Model asks for the computer in Work before probing or mutating either host.
 		openSelect(
 			within(asideMissing).getByRole("combobox", {
-				name: t("agents.quickDispatch.modelLabel"),
+				name: t("agents.chat.modelLabel"),
 			}),
 		);
 		expect(mocks.inspectLaunch).not.toHaveBeenCalled();
@@ -741,7 +741,7 @@ describe("WorkSide right panel", () => {
 		expect(await within(asideMissing).findByText("Sonnet 4.6")).toBeTruthy();
 		openSelect(
 			within(asideMissing).getByRole("combobox", {
-				name: t("agents.quickDispatch.modelLabel"),
+				name: t("agents.chat.modelLabel"),
 			}),
 		);
 		fireEvent.click(
@@ -809,7 +809,7 @@ describe("WorkSide right panel", () => {
 		expect(mocks.inspectLaunch).not.toHaveBeenCalled();
 		openSelect(
 			within(asideAmbiguous).getByRole("combobox", {
-				name: t("agents.quickDispatch.modelLabel"),
+				name: t("agents.chat.modelLabel"),
 			}),
 		);
 		expect(
