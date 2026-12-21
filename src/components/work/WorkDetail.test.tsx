@@ -24,6 +24,7 @@ import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
 import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
@@ -2457,7 +2458,7 @@ describe("the new Work screen, for an agent that never wrote to the person", () 
 
 	afterEach(() => {
 		if (workPreviewOn()) turnWorkPreview();
-		useWorkConversationStore.setState({ selected: null, all: false });
+		useWorkConversationStore.setState({ columns: [], selected: null, all: false });
 	});
 
 	it("shows the agent's work with its timeline and a place to write, not an empty page", async () => {
@@ -2488,6 +2489,31 @@ describe("the new Work screen, for an agent that never wrote to the person", () 
 		expect(screen.getByTestId("terminal").textContent).toBe("s-agy");
 		expect(mocks.open).not.toHaveBeenCalled();
 		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+		expect(screen.queryByTestId("terminal")).toBeNull();
+	});
+
+	it("keeps one right side for the window, in the selected one of those open side by side (#2651)", () => {
+		useStore.setState({
+			agents: [
+				...useStore.getState().agents,
+				agent("agy", { provider: "antigravity" }),
+				agent("agz", { provider: "antigravity" }),
+			],
+		});
+		useWorkConversationStore.setState({ columns: ["local\nagy", "local\nagz"], selected: "local\nagy", all: false });
+		render(<WorkMain />);
+		const showWork = { name: t("work.conversation.showWork") };
+		const [first] = screen.getAllByRole("button", showWork);
+		expect(screen.getAllByRole("button", showWork)).toHaveLength(2);
+		fireEvent.click(first);
+		// In the selected one alone; the other still offers its own.
+		expect(screen.getAllByTestId("terminal").map((each) => each.textContent)).toEqual(["s-agy"]);
+		expect(screen.getAllByRole("button", showWork)).toHaveLength(1);
+		// Asked for in the other, which that click selects, it stands there.
+		fireEvent.click(screen.getByRole("button", showWork));
+		expect(screen.getAllByTestId("terminal").map((each) => each.textContent)).toEqual(["s-agz"]);
+		expect(useWorkConversationStore.getState().selected).toBe("local\nagz");
+		act(() => useWorkSideStore.getState().close());
 		expect(screen.queryByTestId("terminal")).toBeNull();
 	});
 });
