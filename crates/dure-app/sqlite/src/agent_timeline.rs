@@ -2828,7 +2828,8 @@ pub(crate) async fn record_steer_intent(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("record_agent_steer_intent", error))?;
-    let result = record_steer_intent_on(&mut connection, intent, from).await?;
+    let notice = from.cloned().map(dure_app::AgentNoticeV1::remote_message);
+    let result = record_steer_intent_on(&mut connection, intent, notice).await?;
     if result.newly_prepared {
         crate::agent_person_inputs::record_on(&mut connection, intent, origin).await?;
     }
@@ -2844,7 +2845,7 @@ pub(crate) async fn record_steer_intent(
 pub(crate) async fn record_steer_intent_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
-    from: Option<&dure_app::AgentNoticeSenderV1>,
+    notice: Option<dure_app::AgentNoticeV1>,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     if let Some(mut receipt) = turn_effect_on(
         connection,
@@ -2883,11 +2884,11 @@ pub(crate) async fn record_steer_intent_on(
             reason: "the steering target is no longer the active turn".into(),
         });
     }
-    let body = match from {
-        Some(from) => {
-            from.validate()?;
+    let body = match notice {
+        Some(notice) => {
+            notice.validate()?;
             AgentTimelineItemBodyV1::Notice {
-                notice: dure_app::AgentNoticeV1::remote_message(from.clone()),
+                notice,
                 markdown: intent.input.clone(),
             }
         }
@@ -3166,7 +3167,7 @@ async fn complete_turn_effect_on(
         crate::agent_queued_steer::requeue_refused_on(
             connection,
             &binding,
-            &receipt.intent,
+            &receipt,
             completion.updated_at_ms,
         )
         .await?;

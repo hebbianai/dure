@@ -17,6 +17,9 @@ use tokio::sync::Semaphore;
 #[path = "agent_inbox_steer_tests.rs"]
 mod agent_inbox_steer;
 
+#[path = "work_delivery_recovery_tests.rs"]
+mod work_delivery_recovery;
+
 const DELIVER: &str = "agent_conversation.deliver_input";
 const CAPABILITY: &str = "agent_conversation.deliver_input.v1";
 const TEXT: &str = "Then run lint";
