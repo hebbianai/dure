@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  afterMergeStop,
   decideTurn,
   FRONT_LIMIT_MS,
+  GIVE_WAY_AFTER_MS,
+  GIVE_WAY_WHILE_PASSED_MS,
   lastMove,
   STALL_LIMIT_MS,
   TURN_JOB_NAME,
@@ -333,5 +336,73 @@ describe("the flood of 2026-12-12", () => {
     // Minutes with a free runner while someone stood in the line.
     expect(line.idle).toBeLessThanOrEqual(10);
     expect(line.minutes).toBeLessThan(flood.minutes);
+  });
+});
+
+describe("a run after the merge that stops waiting (#2866)", () => {
+  // Run 50749715253 waited 9 h 38 min in the line with a test that had failed at
+  // the start, while 228 newer runs were replaced behind it.
+  const own = (name, conclusion) => ({ name: `After the merge / ${name}`, status: "completed", conclusion });
+  const turn = own(`${TURN_JOB_NAME} / Join the line`, "success");
+  const late = NOW - GIVE_WAY_AFTER_MS;
+  const newer = [run(9, { status: "pending" }), run(8, { status: "pending" })];
+  // What it reads, and which of it it asked for.
+  const stop = ({ jobs = [turn], waiting = [], passedAt = NOW - MINUTE, ...overrides } = {}) => {
+    const reads = [];
+    const answer = afterMergeStop({
+      now: NOW,
+      askedAt: NOW - 10 * MINUTE,
+      event: "push",
+      attempt: 1,
+      jobs: () => (reads.push("jobs"), jobs),
+      newer: () => (reads.push("newer"), waiting),
+      lastPassedAt: () => (reads.push("passed"), passedAt),
+      ...overrides,
+    });
+    return { answer, reads };
+  };
+
+  it("stops at once when one of its own jobs failed, timed out or was cancelled, and names them", () => {
+    const jobs = [
+      turn,
+      own("App core checks (tests)", "failure"),
+      own("App core checks (backends)", "timed_out"),
+      own("Script checks (scripts)", "cancelled"),
+      own("Documentation checks", "success"),
+      own("Relay checks", "skipped"),
+      own("Frontend checks", null),
+    ];
+    const names = ["App core checks (tests)", "App core checks (backends)", "Script checks (scripts)"].map((name) => `After the merge / ${name}`);
+    expect(stop({ jobs })).toEqual({ answer: { stop: "failed", jobs: names }, reads: ["jobs"] });
+    // Also a dispatch or a rerun, which nothing replaces, and before any newer run waits.
+    expect(stop({ jobs, event: "workflow_dispatch" }).answer).toMatchObject({ stop: "failed" });
+    expect(stop({ jobs, attempt: 2 }).answer).toMatchObject({ stop: "failed" });
+  });
+
+  it("doesn't count its turn's own jobs, and reads nothing more within the hour", () => {
+    const jobs = [own(`${TURN_JOB_NAME} / Wait for its turn`, "cancelled"), own("App core checks (tests)", null), own("Desktop checks", "success")];
+    expect(stop({ jobs, waiting: newer })).toEqual({ answer: null, reads: ["jobs"] });
+  });
+
+  it("gives way after an hour in line, to a newer push's run that waits behind it", () => {
+    expect(GIVE_WAY_AFTER_MS).toBe(60 * MINUTE);
+    expect(stop({ waiting: newer, askedAt: late + 1 }).answer).toBeNull();
+    expect(stop({ waiting: newer, askedAt: late })).toEqual({ answer: { stop: "gave-way", run: newer[0] }, reads: ["jobs", "newer", "passed"] });
+    // Nothing newer waits, so it keeps its place however long it waited.
+    expect(stop({ askedAt: NOW - 5 * 60 * MINUTE })).toEqual({ answer: null, reads: ["jobs", "newer"] });
+  });
+
+  it("keeps its place once no run after the merge passed for three hours, so its macOS checks still run", () => {
+    expect(GIVE_WAY_WHILE_PASSED_MS).toBe(3 * 60 * MINUTE);
+    expect(stop({ waiting: newer, askedAt: late, passedAt: NOW - GIVE_WAY_WHILE_PASSED_MS + 1 }).answer).toMatchObject({ stop: "gave-way" });
+    for (const passedAt of [NOW - GIVE_WAY_WHILE_PASSED_MS, Number.NaN]) {
+      expect(stop({ waiting: newer, askedAt: late, passedAt }).answer, String(passedAt)).toBeNull();
+    }
+  });
+
+  it("never gives way for a dispatch or a rerun, which stand in groups of their own", () => {
+    for (const overrides of [{ event: "workflow_dispatch" }, { attempt: 2 }, { attempt: Number.NaN }]) {
+      expect(stop({ waiting: newer, askedAt: late, ...overrides }), JSON.stringify(overrides)).toEqual({ answer: null, reads: ["jobs"] });
+    }
   });
 });

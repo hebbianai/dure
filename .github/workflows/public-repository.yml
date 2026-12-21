@@ -466,7 +466,8 @@ jobs:
   # release asks for one first (#2866). The matrix's other runners wait with them.
   # A change that needs no hosted macOS job skips the turn, and other runs then
   # know from its result that this one needs none (the name is TURN_JOB_NAME in
-  # scripts/lib/hosted-macos-line.mjs).
+  # scripts/lib/hosted-macos-line.mjs). A run after the merge can stop waiting
+  # without a turn (its `stop` output): its hosted macOS jobs are then skipped.
   macos-turn:
     name: Hosted macOS turn
     needs: plan
@@ -546,7 +547,7 @@ jobs:
     # GitHub would then skip this job as well if the condition had no status
     # function.
     if: >-
-      ${{ needs.plan.outputs.run_shared_protocol_checks == 'true' && !cancelled() &&
+      ${{ needs.plan.outputs.run_shared_protocol_checks == 'true' && !cancelled() && needs.macos-turn.outputs.stop == '' &&
       needs.macos-turn.result == (needs.plan.outputs.run_macos_turn == 'true' && 'success' || 'skipped') }}
     strategy:
       fail-fast: false
@@ -615,7 +616,7 @@ jobs:
     name: Phone Rust checks (${{ matrix.os }})
     needs: [plan, macos-turn]
     if: >-
-      ${{ needs.plan.outputs.run_mobile_rust_checks == 'true' && !cancelled() &&
+      ${{ needs.plan.outputs.run_mobile_rust_checks == 'true' && !cancelled() && needs.macos-turn.outputs.stop == '' &&
       needs.macos-turn.result == (needs.plan.outputs.run_macos_turn == 'true' && 'success' || 'skipped') }}
     strategy:
       fail-fast: false
@@ -766,7 +767,7 @@ jobs:
   hmux:
     name: Hmux checks
     needs: [plan, macos-turn]
-    if: ${{ needs.plan.outputs.run_hmux_checks == 'true' }}
+    if: ${{ needs.plan.outputs.run_hmux_checks == 'true' && needs.macos-turn.outputs.stop == '' }}
     # The terminal-state tests link the exact-pin Ghostty core for macOS, which
     # only a Mac prepares and runs. Its lints also run in `linux-lints`.
     runs-on: macos-15
@@ -930,7 +931,7 @@ jobs:
   desktop:
     name: Desktop checks
     needs: [plan, macos-turn]
-    if: ${{ needs.plan.outputs.run_desktop_checks == 'true' }}
+    if: ${{ needs.plan.outputs.run_desktop_checks == 'true' && needs.macos-turn.outputs.stop == '' }}
     # The gate stages the product Hmux runtime sidecar the desktop crate
     # bundles, and that build links the exact-pin Ghostty core, so it runs on
     # the same host as the Hmux checks.
@@ -1106,6 +1107,23 @@ jobs:
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
     uses: ./.github/workflows/dependency-advisories.yml
 
+  # A run after the merge whose turn has waited an hour while a newer push's run
+  # waits behind it ends here, cancelled: the newer one checks every commit since
+  # the last run that passed, these among them, and nothing is reported (#2866).
+  give-way:
+    name: Give way to a newer run after the merge
+    needs: macos-turn
+    if: ${{ inputs.tier == 'after-merge' && needs.macos-turn.outputs.stop == 'gave-way' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: write # cancel this run; no code of the change runs here
+    steps:
+      - name: Cancel this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
+
   stop-early:
     name: Stop a change that does not compile
     # The jobs that compile, check types and lint. In the merge queue, once one of
@@ -1137,6 +1155,7 @@ jobs:
       - scripts-grouped
       - mobile-web
       - macos-turn
+      - give-way
       - macos-in-queue
       - linux-lints
       - shared-protocol
@@ -1190,6 +1209,7 @@ jobs:
           SCRIPTS_GROUPED_RESULT: ${{ needs.scripts-grouped.result }}
           MOBILE_WEB_RESULT: ${{ needs.mobile-web.result }}
           MACOS_TURN_RESULT: ${{ needs.macos-turn.result }}
+          GIVE_WAY_RESULT: ${{ needs.give-way.result }}
           MACOS_IN_QUEUE_RESULT: ${{ needs.macos-in-queue.result }}
           LINUX_LINTS_RESULT: ${{ needs.linux-lints.result }}
           SHARED_PROTOCOL_RESULT: ${{ needs.shared-protocol.result }}

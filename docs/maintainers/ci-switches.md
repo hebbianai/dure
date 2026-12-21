@@ -95,7 +95,8 @@ repository-administrator or personal tokens on the runner machine.
 ## The line for hosted macOS runners
 
 Runs outside `main`, its merge queue and releases stand in one line for hosted
-macOS runners and start one at a time, behind the merge queue
+macOS runners and start one at a time, behind the merge queue; a run after the
+merge waits by the same rule in a line of its own
 ([rule](ci.md#the-line-for-hosted-macos-runners),
 [decision](../../scripts/lib/hosted-macos-line.mjs)). While the repository has
 the label `ci: macos line off`, the rule before it applies: a run yields to a
