@@ -212,7 +212,7 @@ describe.skipIf(process.platform === "win32")(
 			const { hmuxLog } = fx;
 			const result = spawnSync(
 				process.execPath,
-				[cliPath, "send", "backend", "first\nsecond", "--no-enter"],
+				[cliPath, "send", "backend", "--no-enter", "first\nsecond"],
 				spawnOptions(fx),
 			);
 
@@ -291,7 +291,7 @@ describe.skipIf(process.platform === "win32")(
 			const fx = fixture();
 			const result = spawnSync(
 				process.execPath,
-				[cliPath, "send", "backend", "lane report", "--draft-wait", "2"],
+				[cliPath, "send", "backend", "--draft-wait", "2", "lane report"],
 				spawnOptions(fx),
 			);
 
@@ -339,7 +339,7 @@ describe.skipIf(process.platform === "win32")(
 				const fx = fixture();
 				const result = spawnSync(
 					process.execPath,
-					[cliPath, "send", "backend", "lane report", ...options],
+					[cliPath, "send", "backend", ...options, "lane report"],
 					spawnOptions(fx),
 				);
 
@@ -356,7 +356,7 @@ describe.skipIf(process.platform === "win32")(
 			const fx = fixture();
 			const result = spawnSync(
 				process.execPath,
-				[cliPath, "send", "backend", "lane report", "--ignore-draft"],
+				[cliPath, "send", "backend", "--ignore-draft", "lane report"],
 				spawnOptions(fx, { HMUX_FIXTURE_MODE: "draft-pending" }),
 			);
 
@@ -422,7 +422,7 @@ describe.skipIf(process.platform === "win32")(
 				const fx = fixture();
 				const result = spawnSync(
 					process.execPath,
-					[cliPath, "send", "backend", "lane report", "--ignore-draft"],
+					[cliPath, "send", "backend", "--ignore-draft", "lane report"],
 					spawnOptions(fx, env),
 				);
 
@@ -445,7 +445,7 @@ describe.skipIf(process.platform === "win32")(
 			const fx = fixture();
 			const result = spawnSync(
 				process.execPath,
-				[cliPath, "send", "backend", "lane report", "--ignore-draft"],
+				[cliPath, "send", "backend", "--ignore-draft", "lane report"],
 				spawnOptions(fx, { HMUX_FIXTURE_MODE: "old-host" }),
 			);
 
@@ -479,7 +479,7 @@ describe.skipIf(process.platform === "win32")(
 			const fx = fixture();
 			const result = spawnSync(
 				process.execPath,
-				[cliPath, "send", "backend", "lane report", ...options],
+				[cliPath, "send", "backend", ...options, "lane report"],
 				spawnOptions(fx),
 			);
 

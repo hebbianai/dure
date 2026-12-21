@@ -43,6 +43,7 @@ import { shareFileAtPointer } from "@/lib/platform/share";
 import { encodeDureDragPayload } from "@/lib/platform/productDragPayload";
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { fileTreeContextActions } from "@/lib/files/fileTreeContextActions";
+import { revealLabel } from "@/lib/files/revealLabel";
 import {
   buildFileTreeSearchCommand,
   FILE_TREE_SEARCH_LIMIT,
@@ -267,9 +268,9 @@ function TreeNode({
                 {t("common.openInNewWindow")}
               </ContextMenuItem>
             )}
-            {contextActions.includes("reveal-in-finder") && (
+            {contextActions.includes("reveal") && (
               <ContextMenuItem onClick={() => void revealItemInDir(entry.path)}>
-                {t("sidebar.fileTree.revealInFinder")}
+                {revealLabel()}
               </ContextMenuItem>
             )}
             {contextActions.includes("share") && (

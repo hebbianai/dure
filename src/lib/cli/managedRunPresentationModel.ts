@@ -731,6 +731,9 @@ export function projectManagedRunPresentationAgent(
 			? { executionProfile: request.executionProfile }
 			: {}),
 		started: true,
+		...(request.startedAtMs === undefined
+			? {}
+			: { startedAtMs: request.startedAtMs }),
 		skipPermissions: request.permissionMode === "skip_permissions",
 		...(credential
 			? {
