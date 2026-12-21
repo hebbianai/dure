@@ -6,6 +6,7 @@ import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
+import { revealLabel } from "@/lib/files/revealLabel";
 import { t } from "@/lib/i18n";
 import {
 	conversationKey,
@@ -160,7 +161,7 @@ describe("a file a message carries", () => {
 		expect(menuItem(t("common.save"))).not.toBeNull();
 		expect(menuItem(t("common.share"))).not.toBeNull();
 		// Not a file here, so not in Finder.
-		expect(menuItem(t("sidebar.fileTree.revealInFinder"))).toBeNull();
+		expect(menuItem(revealLabel())).toBeNull();
 		expect(menuItem(t("common.copy"))).toBeNull();
 		fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
 		cleanup();

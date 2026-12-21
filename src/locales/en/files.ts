@@ -15,4 +15,7 @@ export const filesEnglishTranslations: Record<string, string> = {
 		"This SSH command uses options that file paste cannot safely reuse. Open the destination through Dure’s SSH connection.",
 	"files.transfer.sshTransferUnsupported":
 		"Couldn’t send the file to the server: Dure for Windows can’t do that yet in a terminal running SSH. Copy it there another way, such as with scp.",
+	"files.reveal.finder": "Reveal in Finder",
+	"files.reveal.explorer": "Show in Explorer",
+	"files.reveal.folder": "Show in folder",
 };
