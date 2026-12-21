@@ -29,7 +29,6 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.detail.moveRight": "Move right",
 	"work.detail.removed": "This agent was removed.",
 	"work.conversation.label": "Conversation",
-	"work.conversation.none": "No conversation record to show here.",
 	"work.backgroundWork.failed": "{n} failed",
 	"work.backgroundWork.stopped": "{n} stopped",
 	"work.backgroundWork.done": "{n} done",
@@ -47,6 +46,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversations.unread": "{count} unread",
 	"work.conversations.notSent": "An answer of yours wasn't sent",
 	"work.conversation.showWork": "Show its work",
+	"work.conversation.openPane": "Open agent pane",
 	"work.conversation.nothingYet": "Nothing here yet. What this agent tells you shows here.",
 	"work.conversation.reading": "Reading…",
 };

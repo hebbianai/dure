@@ -194,7 +194,7 @@ describe("project client contract", () => {
     });
     expect(projectCommandExitCode(listed)).toBe(0);
     expect(formatProjectCommand(shown)).toContain(
-      `dure\tDure\t${rootId}\t${repositoryId}`,
+      "dure\tDure\t01234567\tfedcba98",
     );
     expect(JSON.stringify(listed)).not.toMatch(/(?:cwd|path|pane|layout|focus)/i);
   });

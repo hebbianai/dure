@@ -229,4 +229,14 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         runtime: &'a AgentProviderRuntimeFenceV1,
         dispatched_at_ms: i64,
     ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>>;
+
+    /// Claims the oldest queued person input that can join the running turn.
+    /// Input already refused as a steer waits for a new turn.
+    /// The claim and steering intent commit together.
+    fn prepare_queued_agent_steer<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        runtime: &'a AgentProviderRuntimeFenceV1,
+        dispatched_at_ms: i64,
+    ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>>;
 }

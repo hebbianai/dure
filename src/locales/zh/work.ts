@@ -28,7 +28,6 @@ export const work: Record<string, string> = {
 	"work.detail.moveRight": "向右移动",
 	"work.detail.removed": "此智能体已被移除。",
 	"work.conversation.label": "对话",
-	"work.conversation.none": "这里没有可显示的对话记录。",
 	"work.backgroundWork.failed": "{n} 个失败",
 	"work.backgroundWork.stopped": "{n} 个已停止",
 	"work.backgroundWork.done": "{n} 个完成",
@@ -46,6 +45,7 @@ export const work: Record<string, string> = {
 	"work.conversations.unread": "{count} 条未读",
 	"work.conversations.notSent": "有未发送的回复",
 	"work.conversation.showWork": "查看其工作",
+	"work.conversation.openPane": "打开智能体面板",
 	"work.conversation.nothingYet": "这里还没有内容。此智能体发给你的消息会显示在这里。",
 	"work.conversation.reading": "正在读取…",
 };

@@ -132,6 +132,9 @@ pub(crate) struct KeptAt {
     pub(crate) organization: OrgId,
     pub(crate) conversation: ResourceId,
     pub(crate) seq: u64,
+    /// It answers what the person wrote to the agent
+    /// ([`Opened::answers_the_person`](crate::team::Opened::answers_the_person)).
+    pub(crate) answers_the_person: bool,
 }
 
 impl KeptAt {
@@ -199,11 +202,16 @@ pub(crate) async fn keep_notice(
         )
         .await;
     match said {
-        Ok(Decided::Done((conversation, seq))) => Keeping::Kept(KeptAt {
-            organization: opened.organization.clone(),
-            conversation,
-            seq,
-        }),
+        Ok(Decided::Done((conversation, seq))) => {
+            // One that cannot be read as an answer is alerted as any other.
+            let answers = opened.answers_the_person(&conversation, seq).await;
+            Keeping::Kept(KeptAt {
+                organization: opened.organization.clone(),
+                conversation,
+                seq,
+                answers_the_person: answers.unwrap_or(false),
+            })
+        }
         Ok(Decided::Refused(refusal)) => Keeping::NotKept("refused", Some(json!(refusal))),
         Ok(Decided::RefusedAtHome(refusal)) => Keeping::NotKept("refused", Some(json!(refusal))),
         Err(error) => {

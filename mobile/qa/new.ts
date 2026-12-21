@@ -107,6 +107,7 @@ function conversation(): void {
 		keep: () => {},
 		draft: { read: () => undefined, write: () => {} },
 		copyText: async () => true,
+		showFile: async () => {},
 	});
 	host.replaceChildren(
 		renderAgentChatScreen(

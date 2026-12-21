@@ -47,10 +47,19 @@ describe("publishHubAlertRules", () => {
 	});
 
 	it("tells the rules the person set before startup", () => {
-		setPrefs({ managedAgentDone: true, agentMessage: false });
+		setPrefs({ agentMessage: false });
 		const { send, stop } = publish();
 		expect(send.mock.calls).toEqual([
-			[{ managedAgentDone: true, agentMessages: false }],
+			[{ managedAgentDone: false, agentMessages: false }],
+		]);
+		stop();
+	});
+
+	it("never asks for finished turns, whatever an older build stored (#3124)", () => {
+		setPrefs({ managedAgentDone: true } as never);
+		const { send, stop } = publish();
+		expect(send.mock.calls).toEqual([
+			[{ managedAgentDone: false, agentMessages: true }],
 		]);
 		stop();
 	});
@@ -72,20 +81,18 @@ describe("publishHubAlertRules", () => {
 
 	it("tells each change of the rules, and no other change, until cleanup", () => {
 		const { send, stop } = publish();
-		setPrefs({ managedAgentDone: true });
-		setPrefs({ sound: "Ping", agentDone: false });
 		setPrefs({ agentMessage: false });
-		setPrefs({ managedAgentDone: false });
+		setPrefs({ sound: "Ping", approvalRequired: false });
+		setPrefs({ agentMessage: true });
 		expect(send.mock.calls).toEqual([
 			[{ managedAgentDone: false, agentMessages: true }],
-			[{ managedAgentDone: true, agentMessages: true }],
-			[{ managedAgentDone: true, agentMessages: false }],
 			[{ managedAgentDone: false, agentMessages: false }],
+			[{ managedAgentDone: false, agentMessages: true }],
 		]);
 
 		stop();
-		setPrefs({ managedAgentDone: true });
-		expect(send).toHaveBeenCalledTimes(4);
+		setPrefs({ agentMessage: false });
+		expect(send).toHaveBeenCalledTimes(3);
 	});
 
 	it("goes on after a send that failed", async () => {
@@ -94,11 +101,11 @@ describe("publishHubAlertRules", () => {
 			throw new Error("no hub");
 		});
 		const stop = publishHubAlertRules(send);
-		setPrefs({ managedAgentDone: true });
+		setPrefs({ agentMessage: false });
 		await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2));
-		expect(send.mock.calls.map(([rules]) => rules.managedAgentDone)).toEqual([
-			false,
+		expect(send.mock.calls.map(([rules]) => rules.agentMessages)).toEqual([
 			true,
+			false,
 		]);
 		stop();
 		warn.mockRestore();

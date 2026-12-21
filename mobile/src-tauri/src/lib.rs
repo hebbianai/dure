@@ -51,6 +51,7 @@ pub mod push_key;
 /// Run by the iOS push sync; tested everywhere.
 #[cfg(any(target_os = "ios", test))]
 mod push_sync;
+mod received_file;
 pub mod relay;
 pub mod server_conversation;
 mod server_follow;
@@ -595,8 +596,9 @@ fn server_public_key(app: AppHandle, id: String) -> Result<String, CommandError>
 
 #[tauri::command]
 async fn reset_device(app: AppHandle) -> Result<(), CommandError> {
-    let roots = [config_root(&app)?, push_root(&app)?];
-    let config = roots[0].clone();
+    let config = config_root(&app)?;
+    let mut roots = vec![config.clone(), push_root(&app)?];
+    roots.extend(received_file::folder(&app));
     tauri::async_runtime::spawn_blocking(move || device_reset::reset(&roots))
         .await
         .map_err(|error| CommandError {
@@ -3406,6 +3408,7 @@ pub fn run() {
             if let Err(error) = push_ios::install_response_delegate(app.handle()) {
                 eprintln!("Alert taps will open the app without their agent: {error}");
             }
+            received_file::clear(app);
             // At every start: nothing this phone keeps goes into a device
             // backup, and credentials an older build kept in files move into
             // the platform's credential store.
@@ -3461,6 +3464,7 @@ pub fn run() {
             ssh_git_status,
             ssh_create_session,
             clipboard::read_terminal_clipboard,
+            received_file::show_received_file,
             hub_file_diff,
             session_paste::hub_stage_session_file,
             session_paste::ssh_stage_session_file,

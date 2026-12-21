@@ -28,7 +28,6 @@ export const work: Record<string, string> = {
 	"work.detail.moveRight": "오른쪽으로 이동",
 	"work.detail.removed": "이 에이전트는 제거되었습니다.",
 	"work.conversation.label": "대화",
-	"work.conversation.none": "여기에 표시할 대화 기록이 없습니다.",
 	"work.backgroundWork.failed": "{n}개 실패",
 	"work.backgroundWork.stopped": "{n}개 중지됨",
 	"work.backgroundWork.done": "{n}개 완료",
@@ -46,6 +45,7 @@ export const work: Record<string, string> = {
 	"work.conversations.unread": "읽지 않음 {count}개",
 	"work.conversations.notSent": "보내지 못한 답이 있음",
 	"work.conversation.showWork": "작업 보기",
+	"work.conversation.openPane": "작업창 열기",
 	"work.conversation.nothingYet": "아직 아무것도 없습니다. 이 에이전트가 하는 말이 여기에 표시됩니다.",
 	"work.conversation.reading": "읽는 중…",
 };
