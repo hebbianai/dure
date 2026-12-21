@@ -188,10 +188,29 @@ async fn a_restarted_turn_answers_its_received_stretch_once_and_leaves_a_late_me
     );
     assert!(
         opened
-            .person_message(conversation, late)
+            .person_message(conversation.clone(), late)
             .await
             .unwrap()
             .is_some()
+    );
+    let page = super::super::team_personal_tests::query(
+        &mentioned.state,
+        None,
+        &Query::Messages {
+            conversation,
+            range: Range::Latest,
+            limit: 200,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        page["answer"]["with"]["receipts"],
+        json!([
+            { "seq": first, "status": "answered" },
+            { "seq": second, "status": "answered" },
+            { "seq": late, "status": "sent" },
+        ])
     );
 }
 
@@ -238,6 +257,188 @@ async fn an_empty_final_response_posts_nothing() {
             .unwrap()
             .len(),
         1
+    );
+}
+
+#[tokio::test]
+async fn a_personal_receipt_is_read_only_after_the_agent_observes_its_message() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(&mentioned, &conversation, None, "question", "A question").await;
+    let receipts = || async {
+        super::super::team_personal_tests::query(
+            &mentioned.state,
+            None,
+            &Query::Messages {
+                conversation: conversation.clone(),
+                range: Range::Latest,
+                limit: 50,
+            },
+        )
+        .await
+        .unwrap()["answer"]["with"]["receipts"]
+            .clone()
+    };
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "sent" }]));
+    mentioned
+        .pass(&mut Route::default(), &Turns::new(counted(0, false)))
+        .await;
+    // Handing the wake to a terminal does not claim the model read it.
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "sent" }]));
+    let opened = mentioned.opened().await;
+    let deliveries = opened
+        .message_deliveries(conversation.clone(), vec![seq])
+        .await
+        .unwrap();
+    let ids = mention_ids(&opened.organization, &deliveries[0].id);
+    parent_message(&mentioned.state, &mentioned.context, &ids.interaction_id).await;
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "sent" }]));
+    super::super::inbox_digest_tests::worker_read(
+        &mentioned.state,
+        &mentioned.context,
+        "read-personal-input",
+        &json!(0),
+        128,
+        None,
+    )
+    .await;
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "read" }]));
+}
+
+#[tokio::test]
+async fn an_agents_conversation_read_mark_counts_as_read_but_the_persons_does_not() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(
+        &mentioned,
+        &conversation,
+        None,
+        "read-in-cli",
+        "Read this recent message",
+    )
+    .await;
+    let mark = Command::MarkRead {
+        conversation: conversation.clone(),
+        seq,
+    };
+    let receipts = || async {
+        super::super::team_personal_tests::query(
+            &mentioned.state,
+            None,
+            &Query::Messages {
+                conversation: conversation.clone(),
+                range: Range::Latest,
+                limit: 50,
+            },
+        )
+        .await
+        .unwrap()["answer"]["with"]["receipts"]
+            .clone()
+    };
+    command(&mentioned.state, None, &mark).await.unwrap();
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "sent" }]));
+    command(&mentioned.state, Some(AGENT), &mark).await.unwrap();
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "read" }]));
+}
+
+#[tokio::test]
+async fn chat_acceptance_stays_sent_until_the_completed_turn_proves_read() {
+    let mut mentioned = Mentioned::start().await;
+    let (mut chat, provider) = super::super::child_result_delivery_tests::chat_agent(
+        &mentioned.state,
+        "receipt-agent",
+        "Receipt agent",
+        "receipt-conversation",
+        "receipt-interaction",
+    )
+    .await;
+    mentioned.agent = add(&mentioned.state, "receipt-agent", &mentioned.notes).await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(
+        &mentioned,
+        &conversation,
+        None,
+        "chat-receipt",
+        "A question",
+    )
+    .await;
+    let opened = mentioned.opened().await;
+    let deliveries = opened
+        .message_deliveries(conversation.clone(), vec![seq])
+        .await
+        .unwrap();
+    let ids = mention_ids(&opened.organization, &deliveries[0].id);
+    let intent = dure_app::AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: chat.binding.interaction_session_id.clone(),
+        runtime: chat.binding.runtime.clone(),
+        turn_id: AgentTurnIdV1::new("receipt-turn").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(ids.input_id).unwrap(),
+        input: "A question".into(),
+        requested_at_ms: chat.at_ms(),
+    };
+    let effect = mentioned
+        .state
+        .agent_conversations
+        .service()
+        .start_turn(provider.as_ref(), &intent, None)
+        .await
+        .unwrap();
+    assert_eq!(effect.state, dure_app::AgentTurnEffectStateV1::Accepted);
+    let receipts = || async {
+        super::super::team_personal_tests::query(
+            &mentioned.state,
+            None,
+            &Query::Messages {
+                conversation: conversation.clone(),
+                range: Range::Latest,
+                limit: 50,
+            },
+        )
+        .await
+        .unwrap()["answer"]["with"]["receipts"]
+            .clone()
+    };
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "sent" }]));
+    let late = post(
+        &mentioned,
+        &conversation,
+        None,
+        "chat-receipt-late",
+        "Still queued",
+    )
+    .await;
+    let mut done = chat.lifecycle(
+        "receipt-completed",
+        AgentTimelineLifecycleStateV1::TurnCompleted,
+    );
+    if let AgentTimelineMutationV1::Append { item } = &mut done {
+        item.turn_id = Some(intent.turn_id);
+        item.client_message_id = Some(intent.client_message_id);
+    }
+    chat.commit(&mentioned.state, vec![done]).await;
+    let completed =
+        crate::agent_final_response::turn::read(&mentioned.state, &chat.binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(
+        !answer(
+            &mentioned.state,
+            &opened,
+            &mentioned.home(),
+            &chat.binding.agent_id,
+            &completed
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        receipts().await,
+        json!([
+            { "seq": seq, "status": "read" },
+            { "seq": late, "status": "sent" },
+        ])
     );
 }
 
@@ -410,6 +611,72 @@ async fn recovery_discovery_stops_after_four_pages_of_fifty_conversations() {
         .await
         .unwrap();
     assert_eq!(discovered.len(), 200);
+}
+
+#[tokio::test]
+async fn an_agents_message_page_reads_only_its_own_direct_conversation() {
+    let mentioned = Mentioned::start().await;
+    let own = direct(&mentioned).await;
+    post(&mentioned, &own, None, "own-question", "Your question").await;
+    let other = mentioned.seat("other-reader").await;
+    let opened = command(
+        &mentioned.state,
+        None,
+        &Command::OpenDm {
+            with: other,
+            via: None,
+        },
+    )
+    .await
+    .unwrap();
+    let other: ResourceId = serde_json::from_value(opened["reply"]["id"].clone()).unwrap();
+    post(
+        &mentioned,
+        &other,
+        None,
+        "private-question",
+        "Another agent's question",
+    )
+    .await;
+    let read = |conversation| Query::Messages {
+        conversation,
+        range: Range::Latest,
+        limit: 50,
+    };
+    let own_page =
+        super::super::team_personal_tests::query(&mentioned.state, Some(AGENT), &read(own.clone()))
+            .await
+            .unwrap();
+    assert_eq!(
+        own_page["answer"]["with"]["messages"][0]["body"],
+        "Your question"
+    );
+    let denied = super::super::team_personal_tests::query(
+        &mentioned.state,
+        Some(AGENT),
+        &read(other.clone()),
+    )
+    .await
+    .unwrap();
+    assert!(denied.get("refused").is_some(), "{denied}");
+    let listed = super::super::team_personal_tests::query(
+        &mentioned.state,
+        Some(AGENT),
+        &Query::Conversations {
+            after: None,
+            limit: 50,
+        },
+    )
+    .await
+    .unwrap();
+    let ids: Vec<_> = listed["answer"]["with"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["conversation"]["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&own.as_str()));
+    assert!(!ids.contains(&other.as_str()));
 }
 
 #[tokio::test]

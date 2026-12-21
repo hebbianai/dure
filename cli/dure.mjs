@@ -2986,7 +2986,7 @@ async function cmdIntegration(sub, opts) {
   const action = sub || "status";
   if (action === "launch") return runIntegrationLaunchCommand(opts, { cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL, fail });
   if (!new Set(["install", "update", "refresh", "uninstall", "status"]).has(action)) {
-    fail("Usage: dure integration <install|update|refresh|uninstall|status> [--global --approve-global-config] [--provider codex|claude] [--remote --backend ID] [--json]\n       dure integration launch --provider antigravity");
+    fail("Usage: dure integration <install|update|refresh|uninstall|status> [--global --approve-global-config] [--provider codex|claude] [--remote --backend ID] [--json]\n       dure integration launch --provider antigravity|cursor");
   }
   if (opts.rest.length > 1) {
     fail("Too many integration arguments.");

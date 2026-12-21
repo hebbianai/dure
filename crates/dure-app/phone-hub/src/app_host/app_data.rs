@@ -1,8 +1,8 @@
-//! What the app's data directory remembers of its phone hub.
+//! What the app's data directory remembers of the phone hub an earlier
+//! version hosted in the app, until its identity moves to the backend (#1246).
 //!
-//! "Handed over" is a recorded fact. Once it holds, the app hosts no hub and
-//! mints no identity, whatever a backend says: a second identity would be a hub
-//! no paired phone knows.
+//! "Handed over" is a recorded fact. Once it holds, nothing waits to move,
+//! whatever a backend says.
 
 use crate::identity::{self, IdentityError};
 use std::fs;
@@ -36,7 +36,7 @@ impl AppData {
     }
 
     /// Whether the phones moved to the backend. A directory that cannot be read
-    /// counts as moved: hosting here might be a second host.
+    /// counts as moved: its identity could not be moved from there anyway.
     #[must_use]
     pub fn handed_over(&self) -> bool {
         let moved = format!("{}{MOVED_SUFFIX}", identity::CERTIFICATE_FILE);
@@ -56,12 +56,6 @@ impl AppData {
         marker.write_all(MARKER_TEXT.as_bytes())?;
         marker.sync_all()?;
         fs::File::open(&self.0)?.sync_all()
-    }
-
-    /// The server id of the identity that is still here.
-    #[must_use]
-    pub fn server_id(&self) -> Option<String> {
-        identity::load_server_id(&self.0).ok()
     }
 
     /// Make the identity whole before it moves. One from before there was a
@@ -110,17 +104,14 @@ mod tests {
     #[test]
     fn an_identity_from_before_the_relay_gets_its_server_id() {
         let (root, app_data) = app_data();
+        let server_id = || identity::load_server_id(root.path()).ok();
         app_data.complete_identity().unwrap();
-        assert_eq!(
-            app_data.server_id(),
-            None,
-            "there is no identity to complete"
-        );
+        assert_eq!(server_id(), None, "there is no identity to complete");
 
         identity::load_or_create_certificate(root.path()).unwrap();
         app_data.complete_identity().unwrap();
-        let server_id = app_data.server_id().expect("a server id");
+        let first = server_id().expect("a server id");
         app_data.complete_identity().unwrap();
-        assert_eq!(app_data.server_id(), Some(server_id));
+        assert_eq!(server_id(), Some(first));
     }
 }

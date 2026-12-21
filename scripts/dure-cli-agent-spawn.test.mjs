@@ -2945,7 +2945,7 @@ describe("dure run and spawn CLI", () => {
       const { error } = JSON.parse(refused.stdout);
       expect(error).toMatchObject({ code: "run_send_delivery_unsupported", disposition: "terminal" });
       expect(error.message).toBe(
-        "--send-delivery inbox needs a provider with Dure's durable inbox (--provider claude, codex, antigravity). " +
+        "--send-delivery inbox needs a provider with Dure's durable inbox (--provider claude, codex, antigravity, cursor). " +
           `${provider} has none, so dure send could never reach this agent. ` +
           "Start it without --send-delivery, or with one of those providers. Nothing was started.",
       );

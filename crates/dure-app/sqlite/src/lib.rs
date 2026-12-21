@@ -779,10 +779,10 @@ impl AgentTimelineStore for SqliteDomainStore {
         &'a self,
         intent: &'a dure_app::AgentStartTurnIntentV1,
         origin: Option<dure_app::AgentInputOriginV1>,
-        from: Option<&'a dure_app::AgentNoticeSenderV1>,
+        notice: Option<&'a dure_app::AgentNoticeV1>,
     ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
         Box::pin(agent_timeline::record_steer_intent(
-            &self.pool, intent, origin, from,
+            &self.pool, intent, origin, notice,
         ))
     }
 

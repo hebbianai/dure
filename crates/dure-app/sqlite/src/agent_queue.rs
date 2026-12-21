@@ -1,9 +1,9 @@
 use dure_app::{
     AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentIdV1, AgentInputOriginV1,
     AgentInputReceiptV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
-    AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentQueuedInputPageV1,
-    AgentQueuedInputV1, AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore,
-    AgentRuntimeSelectionV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
+    AgentInteractionSessionIdV1, AgentNoticeKindV1, AgentProviderRuntimeFenceV1,
+    AgentQueuedInputPageV1, AgentQueuedInputV1, AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1,
+    AgentQueuedTurnStore, AgentRuntimeSelectionV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
     AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTurnEffectReceiptV1, DomainStoreErrorV1,
     DomainStoreFuture,
 };
@@ -366,7 +366,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
         &'a self,
         intent: &'a AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
-        from: Option<&'a dure_app::AgentNoticeSenderV1>,
+        notice: Option<&'a dure_app::AgentNoticeV1>,
     ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1> {
         Box::pin(async move {
             intent.validate()?;
@@ -412,12 +412,12 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             )
             .await?;
             crate::agent_person_inputs::record_on(&mut tx, intent, origin).await?;
-            if let Some(from) = from {
+            if let Some(notice) = notice {
                 crate::remote_message_notices::put_on(
                     &mut tx,
                     &intent.interaction_session_id,
                     &intent.client_message_id,
-                    from,
+                    notice,
                 )
                 .await?;
             }
@@ -468,7 +468,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             // Withdrawn as it reads now, before what waits in it is heard.
             receipt.intent =
                 crate::child_result_notices::as_it_reads_on(&mut tx, receipt.intent).await?;
-            // A remote message's notice never changes while it waits: the
+            // Dure's other notices never change while they wait: the
             // revision a person saw is its own, and no child's.
             let seen = request.notice_revision.as_deref();
             let seen = match crate::remote_message_notices::notice_on(
@@ -596,18 +596,19 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             if let Some((_, text)) = &taken {
                 queued.input.clone_from(text);
             }
-            // A link's input is Dure's notice of who it is from, read before
-            // it leaves the queue; the agent's input is the framed message.
+            // Dure's other notices wait beside their input, read before it
+            // leaves the queue: a link's input is its notice of who it is
+            // from, and the agent's input the framed message. One a newer
+            // Dure left is recorded as the input it is, never written back.
             let taken = match taken {
                 Some((notice, _)) => Some(notice),
-                None => {
-                    crate::remote_message_notices::notice_on(
-                        &mut tx,
-                        session,
-                        &queued.client_message_id,
-                    )
-                    .await?
-                }
+                None => crate::remote_message_notices::notice_on(
+                    &mut tx,
+                    session,
+                    &queued.client_message_id,
+                )
+                .await?
+                .filter(|notice| notice.kind != AgentNoticeKindV1::Unknown),
             };
             record_state_on(
                 &mut tx,

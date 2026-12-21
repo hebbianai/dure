@@ -6,9 +6,7 @@
 // name that looks like a beginning wins.
 import { loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
 import { hmuxCommand } from "./hmux-command.mjs";
-import { beginsWith, idBeginning, shortForm } from "./short-id.mjs";
-
-const fits = (id, text) => id === text || (shortForm(text) && beginsWith(id, idBeginning(text)));
+import { idFits as fits, shortForm } from "./short-id.mjs";
 
 /** The census rows `keep` selects, read without probing a Session, since only
  * their IDs are asked for. `collect` reads one page (collectSessionQuery). */

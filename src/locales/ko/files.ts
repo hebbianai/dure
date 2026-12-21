@@ -17,6 +17,7 @@ export const files: Record<string, string> = {
 		"파일을 서버로 보내지 못했습니다. Windows용 Dure는 SSH를 실행 중인 터미널에서 아직 파일을 보낼 수 없으니, scp 등 다른 방법으로 서버에 복사하세요.",
 	"files.message.more": "더 보기",
 	"files.message.saveFailed": "파일을 저장하지 못했습니다",
+	"files.message.cut": "처음 {size}만 보여 줍니다. 전체를 읽으려면 파일을 저장하세요.",
 	"files.reveal.finder": "Finder에서 보기",
 	"files.reveal.explorer": "탐색기에서 보기",
 	"files.reveal.folder": "폴더에서 보기",

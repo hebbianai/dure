@@ -1,5 +1,7 @@
 //! The task against a scripted app and backend. The script also holds the one
-//! rule everything here is for: the app and the backend never host at once.
+//! rule everything here is for: while an earlier version's identity waits in the
+//! app's data to move, nothing the task publishes lets a pairing reach a backend
+//! that does not host it, which would give the phones a second identity.
 
 use super::*;
 use crate::app_host::Home;
@@ -21,9 +23,10 @@ struct State {
     backend: BackendHub,
     /// What happens to the next move. Empty: the backend takes it.
     moves: Vec<Move>,
-    in_app_runs: bool,
     /// Whether the note of a move can be written.
     marks: bool,
+    /// The task said the phones moved, whether or not that was written.
+    moved: bool,
     started: bool,
     did: Vec<&'static str>,
     published: Vec<HostState>,
@@ -105,12 +108,11 @@ impl World {
                     stable: true,
                     handed_over: false,
                     in_app_on: true,
-                    in_app_server_id: Some("server-1".into()),
                 },
                 backend,
                 moves: Vec::new(),
-                in_app_runs: false,
                 marks: true,
+                moved: false,
                 started: true,
                 did: Vec::new(),
                 published: Vec::new(),
@@ -132,7 +134,6 @@ impl World {
             let facts = &mut world.state().facts;
             facts.handed_over = true;
             facts.in_app_on = false;
-            facts.in_app_server_id = None;
         }
         world
     }
@@ -168,14 +169,12 @@ impl State {
     }
 
     fn take_the_hub(&mut self) {
-        assert!(!self.in_app_runs, "the app still dials this identity");
         let generation = match &self.backend {
             BackendHub::Status(status) => status.screen.clone().unwrap().generation,
             _ => "g-1".into(),
         };
         self.backend = supported(Home::Hosted, &generation);
         self.facts.in_app_on = false;
-        self.facts.in_app_server_id = None;
     }
 }
 
@@ -198,26 +197,6 @@ impl AppEffects for World {
         let mut state = self.state();
         state.asked += 1;
         state.backend.clone()
-    }
-
-    async fn start_in_app(&self) {
-        let mut state = self.state();
-        assert!(!state.backend_hosts(), "two hosts of one identity");
-        assert!(
-            !state.facts.handed_over,
-            "a second identity after the phones moved"
-        );
-        if state.facts.in_app_on && !state.in_app_runs {
-            state.in_app_runs = true;
-            state.did.push("start in app");
-        }
-    }
-
-    async fn stop_in_app(&self) {
-        let mut state = self.state();
-        if std::mem::take(&mut state.in_app_runs) {
-            state.did.push("stop in app");
-        }
     }
 
     async fn hand_over(&self) -> Result<(), HandOverError> {
@@ -256,6 +235,7 @@ impl AppEffects for World {
 
     fn mark_handed_over(&self) {
         let mut state = self.state();
+        state.moved = true;
         if state.marks && !std::mem::replace(&mut state.facts.handed_over, true) {
             state.did.push("mark");
         }
@@ -290,7 +270,17 @@ impl AppEffects for World {
     }
 
     fn publish(&self, next: HostState) {
-        self.state().published.push(next);
+        let mut state = self.state();
+        let reaches = next.route == Route::Backend && !state.backend_hosts();
+        assert!(
+            !(reaches && state.facts.waits_to_move() && !state.moved),
+            "a pairing could give the backend a second identity: {next:?}"
+        );
+        assert!(
+            !(reaches && !state.facts.stable),
+            "a pairing could make the home another channel's: {next:?}"
+        );
+        state.published.push(next);
     }
 }
 
@@ -301,8 +291,8 @@ async fn settle() {
     }
 }
 
-const IN_APP: HostState = HostState {
-    route: Route::InApp,
+const WAITING: HostState = HostState {
+    route: Route::Waiting,
     notice: None,
 };
 const IN_BACKEND: HostState = HostState {
@@ -311,7 +301,8 @@ const IN_BACKEND: HostState = HostState {
 };
 
 /// The first launch after an update starts beside the old backend. Deciding
-/// then would host in the app and hand over a moment later.
+/// then would tell the person their phones are off, a moment before the new
+/// backend takes them.
 #[tokio::test(start_paused = true)]
 async fn the_first_decision_waits_for_the_start_up_activation() {
     let world = World::new(BackendHub::Undeclared);
@@ -330,15 +321,23 @@ async fn the_first_decision_waits_for_the_start_up_activation() {
     assert_eq!(world.now(), IN_BACKEND);
 }
 
+/// Nothing stands in for a backend that cannot host: the phones are off, and
+/// the person is told why. The identity that waits to move stays whole.
 #[tokio::test(start_paused = true)]
-async fn the_app_hosts_beside_a_backend_that_cannot() {
+async fn a_backend_that_cannot_host_turns_the_phones_off_with_its_notice() {
     let world = World::new(BackendHub::Undeclared);
     let task = world.start();
     settle().await;
     task.decide();
     settle().await;
-    assert_eq!(world.did(), ["start in app"]);
-    assert_eq!(world.now(), IN_APP);
+    assert_eq!(world.did(), [""; 0]);
+    assert_eq!(
+        world.now(),
+        HostState {
+            route: Route::Waiting,
+            notice: Some(Notice::BackendUnsupported),
+        }
+    );
 }
 
 /// Every main window that opens asks, and so do the end of a recovery and a
@@ -357,26 +356,27 @@ async fn triggers_at_once_make_one_decision() {
     assert_eq!(world.state().asked, before + 1);
 }
 
-/// The hub in the app is gone before the backend dials, and the fact is
+/// Nothing serves the phones while their identity moves, and the fact is
 /// written before anything else can decide.
 #[tokio::test(start_paused = true)]
-async fn a_hub_moves_in_order() {
+async fn an_identity_moves_in_order() {
     let world = World::new(BackendHub::Undeclared);
     let task = world.start();
     settle().await;
-    assert_eq!(world.did(), ["start in app"]);
+    world.state().published.clear();
 
     world.state().backend = supported(Home::Absent, "g-1");
     task.decide();
     settle().await;
-    assert_eq!(world.did(), ["stop in app", "hand over", "mark", "attach"]);
+    assert_eq!(world.did(), ["hand over", "mark", "attach"]);
     let routes: Vec<_> = world.state().published.iter().map(|s| s.route).collect();
-    assert_eq!(routes, [Route::Moving, Route::Backend]);
+    assert_eq!(routes, [Route::Waiting, Route::Backend]);
     assert_eq!(world.state().attached_to, ["g-1"]);
 }
 
 /// A lost answer says nothing. What the backend says next does, and until it
-/// says something nobody may host.
+/// says something nothing serves the phones. A move nothing refused is tried
+/// again by itself.
 #[tokio::test(start_paused = true)]
 async fn a_lost_answer_is_settled_by_what_the_backend_says() {
     let moved = World::new(supported(Home::Absent, "g-1"));
@@ -387,15 +387,15 @@ async fn a_lost_answer_is_settled_by_what_the_backend_says() {
 
     let stayed = World::new(supported(Home::Absent, "g-1"));
     stayed.state().moves = vec![Move::LostBefore];
-    let task = stayed.start();
+    let _task = stayed.start();
     settle().await;
-    assert_eq!(stayed.did(), ["hand over", "start in app"]);
-    assert_eq!(stayed.now(), IN_APP);
-    task.decide();
+    assert_eq!(stayed.did(), ["hand over"]);
+    assert_eq!(stayed.now(), WAITING);
+    tokio::time::sleep(FIRST_REST).await;
     settle().await;
     assert_eq!(
         stayed.did(),
-        ["stop in app", "hand over", "mark", "attach"],
+        ["hand over", "mark", "attach"],
         "nothing refused it, so it is tried again"
     );
 
@@ -405,7 +405,7 @@ async fn a_lost_answer_is_settled_by_what_the_backend_says() {
         let _task = silent.start();
         settle().await;
         assert_eq!(silent.did(), ["hand over"]);
-        assert_eq!(silent.now().route, Route::Moving);
+        assert_eq!(silent.now().route, Route::Waiting);
         silent.state().take_the_hub();
         tokio::time::sleep(FIRST_REST).await;
         settle().await;
@@ -413,34 +413,34 @@ async fn a_lost_answer_is_settled_by_what_the_backend_says() {
     }
 }
 
-/// A backend that did not start leaves the phones where they are, and takes
+/// While no backend answers, nothing serves the phones, and the backend takes
 /// them once it is there.
 #[tokio::test(start_paused = true)]
-async fn the_app_hosts_while_no_backend_answers() {
+async fn the_phones_wait_while_no_backend_answers() {
     let world = World::new(BackendHub::NoAnswer);
     let _task = world.start();
     settle().await;
-    assert_eq!(world.did(), ["start in app"]);
-    assert_eq!(world.now(), IN_APP);
+    assert_eq!(world.did(), [""; 0]);
+    assert_eq!(world.now(), WAITING);
 
     world.state().backend = supported(Home::Absent, "g-1");
     tokio::time::sleep(FIRST_REST).await;
     settle().await;
-    assert_eq!(world.did(), ["stop in app", "hand over", "mark", "attach"]);
+    assert_eq!(world.did(), ["hand over", "mark", "attach"]);
 }
 
-/// A backend that refused is not asked again on every trigger: each try takes
-/// the phones away for a moment. The person can ask, and another backend may
-/// take it.
+/// A backend that refused is not asked again on every trigger. The phones are
+/// off until the identity moves, and nothing may pair meanwhile. The person can
+/// ask, and another backend may take it.
 #[tokio::test(start_paused = true)]
 async fn a_refused_move_waits_for_the_person_or_another_backend() {
     let world = World::new(supported(Home::Absent, "g-1"));
     world.state().moves = vec![Move::Refused, Move::Refused];
     let task = world.start();
     settle().await;
-    assert_eq!(world.did(), ["hand over", "start in app"]);
+    assert_eq!(world.did(), ["hand over"]);
     let failed = HostState {
-        route: Route::InApp,
+        route: Route::Waiting,
         notice: Some(Notice::HandoverFailed {
             reason: "disk full".into(),
         }),
@@ -454,19 +454,19 @@ async fn a_refused_move_waits_for_the_person_or_another_backend() {
     assert_eq!(world.now(), failed);
 
     task.act(Action::TryAgain).await.unwrap();
-    assert_eq!(world.did(), ["stop in app", "hand over", "start in app"]);
+    assert_eq!(world.did(), ["hand over"]);
     assert_eq!(world.now(), failed);
 
     world.state().backend = supported(Home::Absent, "g-2");
     task.decide();
     settle().await;
-    assert_eq!(world.did(), ["stop in app", "hand over", "mark", "attach"]);
+    assert_eq!(world.did(), ["hand over", "mark", "attach"]);
     assert_eq!(world.now(), IN_BACKEND);
 }
 
 /// The backend may refuse after it took the identity: the last thing it writes
-/// fails. What it says next settles that too. The app would host an identity the
-/// backend hosts, or pair a phone with a second one.
+/// fails. What it says next settles that too, or a phone would be paired with a
+/// second identity.
 #[tokio::test(start_paused = true)]
 async fn a_refusal_after_the_move_is_settled_by_what_the_backend_says() {
     for copies in [Copies::Renamed, Copies::Left] {
@@ -484,25 +484,28 @@ async fn a_refusal_after_the_move_is_settled_by_what_the_backend_says() {
         let _task = world.start();
         settle().await;
         assert_eq!(world.did(), ["hand over"]);
-        assert_eq!(world.now().route, Route::Moving, "nobody knows who has it");
+        assert_eq!(world.now().route, Route::Waiting, "nobody knows who has it");
 
         world.state().backend = supported(Home::Absent, "g-1");
         tokio::time::sleep(FIRST_REST).await;
         settle().await;
-        assert_eq!(world.did(), ["start in app"], "and it is not asked again");
+        assert_eq!(world.did(), [""; 0], "and it is not asked again");
         assert_eq!(
-            world.now().notice,
-            Some(Notice::HandoverFailed {
-                reason: "disk full".into()
-            })
+            world.now(),
+            HostState {
+                route: Route::Waiting,
+                notice: Some(Notice::HandoverFailed {
+                    reason: "disk full".into()
+                }),
+            }
         );
     }
 }
 
-/// Once the phones moved, no answer of a backend brings a hub back into the
-/// app: the script fails on it.
+/// Once the phones moved, they are the backend's whatever it answers: nothing
+/// waits for an identity to move any more.
 #[tokio::test(start_paused = true)]
-async fn nothing_is_hosted_in_the_app_after_the_move() {
+async fn the_phones_stay_the_backends_after_the_move() {
     let world = World::handed_over(BackendHub::Undeclared);
     let task = world.start();
     settle().await;
@@ -522,49 +525,81 @@ async fn nothing_is_hosted_in_the_app_after_the_move() {
     assert_eq!(world.did(), [""; 0]);
 }
 
-/// The app starts while its backend is still starting, or is down. Its phones
-/// are the backend's from the first moment: a pairing or an alert that went to
-/// the app would find no phone there and mint a second identity.
+/// The released app starts while its backend is still starting, or is down.
+/// With no identity to move, its phones are the backend's from the first
+/// moment: an alert goes there, and a pairing says why it failed.
 #[tokio::test(start_paused = true)]
-async fn phones_that_moved_are_never_the_apps_while_the_backend_is_silent() {
+async fn the_released_apps_phones_are_the_backends_while_it_is_silent() {
+    let never_on = |silent| {
+        let world = World::new(silent);
+        world.state().facts.in_app_on = false;
+        world
+    };
     for silent in [BackendHub::NotYet, BackendHub::NoAnswer] {
-        let world = World::handed_over(silent);
-        world.state().started = false;
-        let task = world.start();
-        settle().await;
-        assert_eq!(
-            world.now(),
-            IN_BACKEND,
-            "an alert before the first decision"
-        );
+        for world in [World::handed_over(silent.clone()), never_on(silent.clone())] {
+            world.state().started = false;
+            let task = world.start();
+            settle().await;
+            assert_eq!(
+                world.now(),
+                IN_BACKEND,
+                "an alert before the first decision"
+            );
 
-        world.state().started = true;
-        world.0.started.notify_one();
-        let route = task.inside(|route| async move { Ok(route) }).await;
-        assert_eq!(route, Ok(Route::Backend));
+            world.state().started = true;
+            world.0.started.notify_one();
+            let route = task.inside(|route| async move { Ok(route) }).await;
+            assert_eq!(route, Ok(Route::Backend));
+        }
     }
 }
 
-/// The disk may be full when the move is noted. This app remembers it all the
-/// same.
+/// Another channel's app reaches no hub, also before the backend says whose
+/// the home is: its pairing would make the home its own and lock the released
+/// app's phones out. The script fails on it.
+#[tokio::test(start_paused = true)]
+async fn another_channels_app_reaches_no_hub() {
+    for backend in [
+        BackendHub::NotYet,
+        BackendHub::Undeclared,
+        supported(Home::Absent, "g-1"),
+        supported(Home::Copied, "g-1"),
+        supported(Home::Hosted, "g-1"),
+    ] {
+        let world = World::new(backend.clone());
+        {
+            let facts = &mut world.state().facts;
+            facts.channel = "dev-1".into();
+            facts.stable = false;
+            facts.in_app_on = false;
+        }
+        let task = world.start();
+        settle().await;
+        task.decide();
+        settle().await;
+        assert_eq!(world.now().route, Route::Waiting, "{backend:?}");
+        assert_eq!(world.did(), [""; 0], "{backend:?}");
+    }
+}
+
+/// The disk may be full when the move is noted, and the record of the app's
+/// hub is still there. This app remembers the move all the same: it moves no
+/// identity again, and its phones stay the backend's.
 #[tokio::test(start_paused = true)]
 async fn a_move_that_could_not_be_noted_still_holds() {
     let world = World::new(supported(Home::Hosted, "g-1"));
     world.state().marks = false;
-    world.state().facts.in_app_on = false;
-    let task = world.start();
+    let _task = world.start();
     settle().await;
     assert_eq!(world.did(), ["attach"]);
     assert!(!world.state().facts.handed_over);
+    assert!(world.state().facts.in_app_on);
 
-    world.state().backend = BackendHub::Undeclared;
-    task.decide();
+    world.state().backend = supported(Home::Absent, "g-2");
+    world.end(0, Ended::Closed);
     settle().await;
-    assert_eq!(
-        world.now().notice,
-        Some(Notice::BackendUnsupported),
-        "the app took its phones back"
-    );
+    assert_eq!(world.did(), [""; 0], "the identity moved once");
+    assert_eq!(world.now(), IN_BACKEND);
 }
 
 /// The backend was replaced: its stream closed, and the new one hosts after a
@@ -673,13 +708,13 @@ async fn what_runs_inside_lands_before_a_move_or_after_it() {
     let world = World::new(BackendHub::Undeclared);
     let task = world.start();
     let route = |task: HostTask| async move { task.inside(|route| async move { Ok(route) }).await };
-    assert_eq!(route(task.clone()).await, Ok(Route::InApp));
+    assert_eq!(route(task.clone()).await, Ok(Route::Waiting));
 
     let held = world.0.moving.acquire().await.unwrap();
     world.state().backend = supported(Home::Absent, "g-1");
     task.decide();
     settle().await;
-    assert_eq!(world.now().route, Route::Moving);
+    assert_eq!(world.now().route, Route::Waiting);
     let during = tokio::spawn(route(task.clone()));
     settle().await;
     assert!(!during.is_finished(), "it ran in the middle of the move");
@@ -700,7 +735,6 @@ async fn the_first_pairing_turns_on_the_backends_hub() {
     {
         let facts = &mut world.state().facts;
         facts.in_app_on = false;
-        facts.in_app_server_id = None;
     }
     let task = world.start();
     settle().await;
