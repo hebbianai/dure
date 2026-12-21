@@ -131,6 +131,53 @@ fn queued_notice(id: &str, text: &str) -> AgentStartTurnIntentV1 {
 }
 
 #[tokio::test]
+async fn a_refused_child_notice_drain_keeps_its_notice_in_the_fallback() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("child-notice-refused.sqlite")).await;
+    let started = start_turn();
+    store
+        .record_agent_turn_intent(&started, None)
+        .await
+        .unwrap();
+    let queued = queued_notice("child-results-refused", "The child finished.");
+    store.enqueue_agent_turn(&queued, None).await.unwrap();
+    store
+        .put_child_result_notices(&[notice("work-5", Some("child-results-refused"))])
+        .await
+        .unwrap();
+    let expected = tail(&store).await.queued_inputs.inputs[0]
+        .notice
+        .clone()
+        .unwrap();
+    let prepared = store
+        .prepare_queued_agent_steer(&queued.interaction_session_id, &queued.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: queued.interaction_session_id.clone(),
+            runtime: queued.runtime.clone(),
+            client_message_id: queued.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({ "code": "turn_not_running" })),
+            updated_at_ms: 201,
+        })
+        .await
+        .unwrap();
+    let page = tail(&store).await;
+    assert_eq!(page.queued_inputs.inputs.len(), 1);
+    let fallback = &page.queued_inputs.inputs[0];
+    assert_eq!(
+        fallback.client_message_id.as_str(),
+        "child-results-refused-queued"
+    );
+    assert_eq!(fallback.notice.as_ref(), Some(&expected));
+    assert_eq!(fallback.preview, prepared.intent.input);
+}
+
+#[tokio::test]
 async fn a_queued_notice_says_what_waits_in_it_when_a_turn_takes_it_and_hears_it_then() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("notice-dispatch.sqlite")).await;
