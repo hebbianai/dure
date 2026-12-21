@@ -222,13 +222,20 @@ async fn publication_never_invokes_recovery(publisher: Publisher, launch_referen
             progress_checkpointed: true,
             conversation: None,
         };
-        let publish = async |operation| RehostPublisher::publish(&state, &operation).await;
+        let unbound = operation("unbound-session");
         assert_eq!(
-            publish(operation("unbound-session")).await,
+            RehostPublisher::publish(&state, &unbound).await,
             Ok(Publication::NoAgent)
         );
+        let bound = operation(request.source().session_id());
+        // Only the mutation authority writes the store.
         assert_eq!(
-            publish(operation(request.source().session_id())).await,
+            RehostPublisher::publish(&state, &bound).await,
+            Err("runtime_idle_authority_unavailable".to_owned())
+        );
+        make_fixture_mutation_authority(&mut state);
+        assert_eq!(
+            RehostPublisher::publish(&state, &bound).await,
             Ok(Publication::Published)
         );
         assert_eq!(
