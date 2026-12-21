@@ -60,3 +60,8 @@
 .talk__asks > .work-approval {
   margin: 0;
 }
+
+/* A question has the approval's frame: one kind of card above the box. */
+.talk__asks > .talk-ask {
+  border: 1px solid color-mix(in srgb, var(--status-blocked) 24%, transparent);
+}
