@@ -79,6 +79,15 @@ pub(super) async fn preview_agent_spawn(
     authority: &BackendRequestAuthority,
     body: &Value,
 ) -> Result<Value, String> {
+    preview_agent_spawn_at(state, authority, body, None).await
+}
+
+pub(crate) async fn preview_agent_spawn_at(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    body: &Value,
+    resolved: Option<(&project_catalog::ProjectAuthority, &str)>,
+) -> Result<Value, String> {
     let incoming: AgentSpawnPreviewBody = serde_json::from_value(body.clone())
         .map_err(|_| "agent_spawn_request_invalid".to_string())?;
     if incoming.schema_version != AGENT_SPAWN_SCHEMA_VERSION_V1
@@ -100,7 +109,7 @@ pub(super) async fn preview_agent_spawn(
         claim.validate()?;
     }
     let catalog = projects_catalog_before_effects(state).await?;
-    let project = incoming
+    let project = resolved.map(|(project, _)| project.clone()).or_else(|| incoming
         .project_path
         .as_deref()
         .map_or_else(
@@ -111,7 +120,7 @@ pub(super) async fn preview_agent_spawn(
                     .and_then(|project_id| catalog.project(project_id.as_str()))
             },
             |path| catalog.project_for_path(path),
-        )
+        ))
         .ok_or_else(|| "agent_spawn_project_not_found".to_string())?;
     project_catalog::validate_project_root(&project).map_err(str::to_string)?;
     let presentation_project = incoming
@@ -209,7 +218,13 @@ pub(super) async fn preview_agent_spawn(
     workspace_git::validate_preview_policy(project.root(), &request.worktree, existing.is_none())
         .await?;
     let recorded_at_ms = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
-    let receipt = if service_resolved_base {
+    let receipt = if let Some((_, nonce)) = resolved {
+        agent_spawn_api::preview_for_start(
+            &state.store, state.agent_providers.as_ref(), authority,
+            project.projection().clone(), request,
+            recorded_at_ms, (nonce, service_resolved_base),
+        ).await?
+    } else if service_resolved_base {
         agent_spawn_api::preview_with_service_resolved_base(
             &state.store,
             state.agent_providers.as_ref(),
