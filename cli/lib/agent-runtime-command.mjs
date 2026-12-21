@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
-import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
 import { scheduledUntold } from "./background-work-summary.mjs";
 import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import {
@@ -164,7 +164,7 @@ export async function collectAgentRuntimeCommand({
   args,
   resolveBackend,
   requestId = randomUUID(),
-  deadlineMs = 45_000,
+  deadlineMs: ownDeadlineMs,
   expectedRevision,
   expectedOperationId,
   operationId,
@@ -188,6 +188,8 @@ export async function collectAgentRuntimeCommand({
   const base = { schemaVersion: 1, action, ...(idle ? {} : { agentId }), requestId };
   const failure = (error) => ({ ...base, ok: false, error });
   const lifecycle = action === "hibernate" || action === "wake";
+  const deadlineMs = ownDeadlineMs ??
+    (lifecycle || action === "switch" ? BACKEND_WORKFLOW_DEADLINE_MS : 45_000);
   const accountSwitch = action === "switch" && account !== undefined;
   const targetExecutionProfile = accountSwitch ? agentExecutionProfile(account, credentialGeneration) : undefined;
   const lifecycleBody = action === "hibernate"

@@ -890,6 +890,10 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
     );
     let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
     assert!(body.contains("`dure notify -- <text>`"), "{body}");
+    assert!(
+        body.contains("first say in one line what you are going to check"),
+        "{body}"
+    );
     assert!(!body.contains("--reply-to"), "{body}");
 }
 
