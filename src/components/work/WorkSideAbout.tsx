@@ -24,16 +24,14 @@ import {
 	useWorkSideAgentRunState,
 	useWorkSideResume,
 	useWorkSideRunsOn,
+	useWorkSideStop,
 } from "@/components/work/useWorkSideAbout";
 import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { openAgentUpdate } from "@/lib/agents/agentUpdateRun";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
-import {
-	type AboutLaunchField,
-	stopAndKeepAgent,
-} from "@/lib/work/workSideAbout";
+import type { AboutLaunchField } from "@/lib/work/workSideAbout";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { type Agent, PROVIDERS } from "@/types";
 
@@ -56,21 +54,24 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 	const runsOn = useWorkSideRunsOn(agent);
 	const worksFor = useWorksFor(agent.id);
 	const runState = useWorkSideAgentRunState(agent);
+	const stopAgent = useWorkSideStop(agent);
 	const resumeAgent = useWorkSideResume(agent);
 	// "Update agents" runs in the main window, and opens its list there.
 	const older = useOlderAgents();
 	const updatable =
 		isMainWindow() && older.some((entry) => entry.agentId === agent.id);
 
-	// Reset transient action state when switching to another agent.
+	// Reset transient action state when switching to another agent (including
+	// two hosts whose agents share the same ID).
 	useEffect(() => {
 		void agent.id;
+		void agent.sessionId;
 		setConfirmingStop(false);
 		setStopping(false);
 		setResuming(false);
 		setStoppedLocally(false);
 		setActionError(null);
-	}, [agent.id]);
+	}, [agent.id, agent.sessionId]);
 
 	// Once the runtime becomes ended in store, drop the local optimistic flag.
 	useEffect(() => {
@@ -84,15 +85,18 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 		setStopping(true);
 		setActionError(null);
 		try {
-			await stopAndKeepAgent(agent);
+			await stopAgent();
 			setConfirmingStop(false);
 			setStoppedLocally(true);
 		} catch (error) {
 			setConfirmingStop(false);
 			setActionError(
-				error instanceof Error && error.message.trim()
-					? error.message
-					: t("work.side.about.stopFailed"),
+				error instanceof Error &&
+					error.message === "client_agent_runtime_transition_ambiguous"
+					? t("work.side.about.ambiguousTarget")
+					: error instanceof Error && error.message.trim()
+						? error.message
+						: t("work.side.about.stopFailed"),
 			);
 		} finally {
 			setStopping(false);

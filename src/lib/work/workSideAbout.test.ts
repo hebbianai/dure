@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
+import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { t } from "@/lib/i18n";
 import {
 	inspectAgentLaunchSelection,
@@ -7,7 +9,14 @@ import {
 	stopAndKeepAgent,
 	updateAgentLaunchSelection,
 } from "@/lib/work/workSideAbout";
-import type { Agent } from "@/types";
+import { useStore } from "@/store";
+import {
+	agentFixture,
+	managedBindingFixture,
+	stopFenceFixture,
+} from "@/test/agentFixtures";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import type { Agent, Project } from "@/types";
 
 const AGENT: Agent = {
 	id: "agent-a",
@@ -19,6 +28,21 @@ const AGENT: Agent = {
 	worktreePath: "/repo/.worktrees/login-fix",
 	branch: "agent/login-fix",
 };
+
+const LOCAL_AUTHORITY = testDureBackendRouteAuthority("local", "gen-local");
+const REMOTE_AUTHORITY = testDureBackendRouteAuthority(
+	"ssh-dev",
+	"gen-remote",
+	"ssh-dev",
+);
+
+afterEach(() => {
+	useStore.setState({
+		agents: [],
+		projects: [],
+		agentRuntimeLaunchPresentation: {},
+	});
+});
 
 describe("resolveAboutSummary", () => {
 	it("prefers the GitHub issue title, falls back to the claim note, and omits when unknown", () => {
@@ -116,11 +140,12 @@ describe("resolveAboutLaunchFacts", () => {
 });
 
 describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
-	it("reads committed launchSelection from a stable or closed backend runtime", async () => {
+	it("reads committed launchSelection and routeAuthority from a stable or closed backend runtime", async () => {
 		const inspect = vi
 			.fn()
 			.mockResolvedValueOnce({
 				state: "stable",
+				routeAuthority: LOCAL_AUTHORITY,
 				launchSelection: {
 					model: "claude-opus-4-6",
 					effort: "high",
@@ -129,6 +154,7 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 			})
 			.mockResolvedValueOnce({
 				state: "closed",
+				routeAuthority: REMOTE_AUTHORITY,
 				source: {
 					selectionRevision: 2,
 					interactionProfile: "native_cli",
@@ -144,31 +170,48 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 		expect(
 			await inspectAgentLaunchSelection("agent-a", "local", createClient as never),
 		).toEqual({
-			model: "claude-opus-4-6",
-			effort: "high",
-			permissionMode: "default",
+			routeAuthority: LOCAL_AUTHORITY,
+			launchSelection: {
+				model: "claude-opus-4-6",
+				effort: "high",
+				permissionMode: "default",
+			},
 		});
 		expect(
-			await inspectAgentLaunchSelection("agent-a", "local", createClient as never),
+			await inspectAgentLaunchSelection(
+				"agent-a",
+				"ssh-dev",
+				createClient as never,
+			),
 		).toEqual({
-			model: "claude-sonnet-4-6",
-			effort: null,
-			permissionMode: "default",
+			routeAuthority: REMOTE_AUTHORITY,
+			launchSelection: {
+				model: "claude-sonnet-4-6",
+				effort: null,
+				permissionMode: "default",
+			},
 		});
 	});
 
-	it("updates model or effort via transitionAgentRuntime without an open pane", async () => {
+	it("passes backendProfileId, expectedRouteAuthority, and preserve profile to transitionAgentRuntime", async () => {
 		const transition = vi.fn().mockResolvedValue(undefined);
 		const outcome = await updateAgentLaunchSelection(
 			"agent-a",
 			"model",
 			"claude-sonnet-4-6",
+			{
+				backendProfileId: "ssh-dev",
+				expectedRouteAuthority: REMOTE_AUTHORITY,
+			},
 			transition as never,
 		);
 		expect(outcome).toEqual({});
 		expect(transition).toHaveBeenCalledTimes(1);
 		const request = transition.mock.calls[0][0];
 		expect(request.agentId).toBe("agent-a");
+		expect(request.backendProfileId).toBe("ssh-dev");
+		expect(request.expectedRouteAuthority).toEqual(REMOTE_AUTHORITY);
+		expect(request.targetInteractionProfile).toBe("preserve");
 		expect(
 			request.targetLaunchSelectionUpdate({
 				model: "claude-opus-4-6",
@@ -181,20 +224,144 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 			permissionMode: "default",
 		});
 	});
+
+	it("surfaces a clear message when transitionAgentRuntime declines an ambiguous target", async () => {
+		const transition = vi
+			.fn()
+			.mockRejectedValue(new Error("client_agent_runtime_transition_ambiguous"));
+		const outcome = await updateAgentLaunchSelection(
+			"agent-a",
+			"model",
+			"claude-sonnet-4-6",
+			{ backendProfileId: "ssh-dev" },
+			transition as never,
+		);
+		expect(outcome).toEqual({
+			error: t("work.side.about.ambiguousTarget"),
+			errorTitle: "client_agent_runtime_transition_ambiguous",
+		});
+	});
+});
+
+describe("same agent ID across local and remote hosts", () => {
+	const localProject: Project = {
+		id: "proj-local",
+		name: "dure-local",
+		kind: "local",
+		path: "/repo",
+		isRepo: true,
+	};
+	const remoteProject: Project = {
+		id: "proj-remote",
+		name: "dure-remote",
+		kind: "ssh",
+		sshHostId: "ssh-dev",
+		path: "/srv/repo",
+		isRepo: true,
+	};
+	const localAgent = agentFixture({
+		id: "shared-id",
+		name: "local-worker",
+		provider: "claude",
+		projectId: localProject.id,
+		sessionId: "sess-local",
+		runtimeBinding: managedBindingFixture({
+			source: "local",
+			hostId: "local",
+			backendProfileId: "local",
+			sessionId: "sess-local",
+		}),
+	});
+	const remoteAgent = agentFixture({
+		id: "shared-id",
+		name: "remote-worker",
+		provider: "claude",
+		projectId: remoteProject.id,
+		sessionId: "sess-remote",
+		runtimeBinding: managedBindingFixture({
+			source: "ssh",
+			hostId: "ssh-dev",
+			backendProfileId: "ssh-dev",
+			sessionId: "sess-remote",
+		}),
+	});
+
+	it("resolves by both backend profile and agent ID, and flags ambiguity otherwise", () => {
+		expect(
+			resolveBackendAgentTarget(
+				[localAgent, remoteAgent],
+				[localProject, remoteProject],
+				"shared-id",
+				"ssh-dev",
+			),
+		).toEqual({ kind: "match", agent: remoteAgent });
+		expect(
+			resolveBackendAgentTarget(
+				[localAgent, remoteAgent],
+				[localProject, remoteProject],
+				"shared-id",
+				"local",
+			),
+		).toEqual({ kind: "match", agent: localAgent });
+		expect(
+			resolveBackendAgentTarget(
+				[localAgent, remoteAgent],
+				[localProject, remoteProject],
+				"shared-id",
+			),
+		).toEqual({ kind: "ambiguous", candidates: [localAgent, remoteAgent] });
+	});
+
+	it("projects a remote transition without overwriting the local agent sharing the same ID", () => {
+		useStore.setState({
+			agents: [localAgent, remoteAgent],
+			projects: [localProject, remoteProject],
+			agentRuntimeLaunchPresentation: {},
+		});
+
+		projectAgentRuntimeTransition(
+			"shared-id",
+			{
+				agentId: "shared-id",
+				providerId: "claude",
+				interactionProfile: "native_cli",
+				executionProfile: { kind: "provider_default" },
+				selectionRevision: 4,
+				sessionId: "sess-remote-2",
+				workspaceId: "ws-remote",
+				launchIdempotencyKey: null,
+				stopFence: stopFenceFixture({ terminalEpoch: "epoch-remote-2" }),
+				providerConversationRef: null,
+				launchSelection: {
+					model: "claude-sonnet-4-6",
+					effort: "low",
+					permissionMode: "default",
+				},
+				backend: { id: "ssh-dev", generation: "gen-remote" },
+				backendProfileId: "ssh-dev",
+				routeAuthority: REMOTE_AUTHORITY,
+			},
+			"ssh-dev",
+		);
+
+		const agents = useStore.getState().agents;
+		expect(agents).toHaveLength(2);
+		expect(agents[0]).toBe(localAgent);
+		expect(agents[0].sessionId).toBe("sess-local");
+		expect(agents[1].sessionId).toBe("sess-remote-2");
+		expect(agents[1].runtimeBinding).toMatchObject({
+			source: "ssh",
+			hostId: "ssh-dev",
+			backendProfileId: "ssh-dev",
+		});
+	});
 });
 
 describe("stopAndKeepAgent", () => {
 	it("inspects the backend runtime and calls agent_runtime.stop with the exact route authority", async () => {
-		const routeAuthority = {
-			schemaVersion: 1 as const,
-			profileId: "local",
-			revision: `sha256:${"a".repeat(64)}`,
-			backend: { id: "dure-local", generation: "gen-1" },
-			target: { source: "local" as const, hostId: "local" as const },
-		};
 		const inspect = vi.fn().mockResolvedValue({
 			state: "active",
-			routeAuthority,
+			routeAuthority: LOCAL_AUTHORITY,
 		});
 		const stop = vi.fn().mockResolvedValue(undefined);
 		const createClient = vi.fn().mockReturnValue({ inspect, stop });
@@ -204,7 +371,44 @@ describe("stopAndKeepAgent", () => {
 		expect(result).toEqual({ alreadyStopped: false });
 		expect(createClient).toHaveBeenCalledWith({ profileId: "local" });
 		expect(inspect).toHaveBeenCalledWith("agent-a");
-		expect(stop).toHaveBeenCalledWith("agent-a", routeAuthority);
+		expect(stop).toHaveBeenCalledWith("agent-a", LOCAL_AUTHORITY);
+	});
+
+	it("targets the remote backend when stopping a remote agent and refuses an SSH agent with no backend profile", async () => {
+		const inspect = vi.fn().mockResolvedValue({
+			state: "active",
+			routeAuthority: REMOTE_AUTHORITY,
+		});
+		const stop = vi.fn().mockResolvedValue(undefined);
+		const createClient = vi.fn().mockReturnValue({ inspect, stop });
+
+		const remoteWithProfile: Agent = {
+			...AGENT,
+			runtimeBinding: managedBindingFixture({
+				source: "ssh",
+				hostId: "host-dev",
+				backendProfileId: "ssh-dev",
+				sessionId: "sess-remote",
+			}),
+		};
+		await stopAndKeepAgent(remoteWithProfile, createClient as never);
+		expect(createClient).toHaveBeenCalledWith({ profileId: "ssh-dev" });
+		expect(stop).toHaveBeenCalledWith("agent-a", REMOTE_AUTHORITY);
+
+		const remoteWithoutProfile: Agent = {
+			...AGENT,
+			runtimeBinding: {
+				schemaVersion: 1,
+				runtime: "hmux_managed_v1",
+				source: "ssh",
+				hostId: "host-dev",
+				sessionId: "sess-remote",
+				workspaceId: "ws-remote",
+			},
+		};
+		await expect(
+			stopAndKeepAgent(remoteWithoutProfile, createClient as never),
+		).rejects.toThrow("client_agent_runtime_transition_ambiguous");
 	});
 
 	it("no-ops when the runtime is already closed", async () => {

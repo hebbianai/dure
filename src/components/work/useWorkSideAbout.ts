@@ -9,12 +9,15 @@ import { useAgentServerName } from "@/components/agents/useAgentRowFacts";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
 import { useEndedSessionRecovery } from "@/components/sessions/useEndedSessionRecovery";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import {
+	agentTargetBackendProfileId,
+	resolveBackendAgentTarget,
+} from "@/lib/agents/agentBackendProfile";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import { t } from "@/lib/i18n";
-import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	readWorkClaims,
@@ -25,9 +28,11 @@ import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import {
 	type AboutLaunchFacts,
+	type InspectedAgentLaunchSelection,
 	inspectAgentLaunchSelection,
 	resolveAboutLaunchFacts,
 	resolveAboutSummary,
+	stopAndKeepAgent,
 	updateAgentLaunchSelection,
 } from "@/lib/work/workSideAbout";
 import { matchClaimToAgent } from "@/lib/work/workSideTeam";
@@ -57,12 +62,13 @@ export function useWorkSideRunsOn(agent: Agent): string {
 /** One-line task summary for About: the agent's claimed issue title (sharing
  * Team's 5-minute GitHub cache) or its claim note; absent when unknown. */
 export function useWorkSideAboutSummary(agent: Agent): string | undefined {
-	const profile = agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
-	const localRepoPath = useStore((state) => {
-		const project = state.projects.find((each) => each.id === agent.projectId);
+	const projects = useStore((state) => state.projects);
+	const profile = agentTargetBackendProfileId(agent, projects);
+	const localRepoPath = useMemo(() => {
+		const project = projects.find((each) => each.id === agent.projectId);
 		if (project?.kind !== "local" || !project.path) return undefined;
 		return agent.worktreePath || project.path;
-	});
+	}, [projects, agent.projectId, agent.worktreePath]);
 
 	const { sessionId, worktreePath } = agent;
 	const [claim, setClaim] = useState<WorkClaimV1 | undefined>(undefined);
@@ -70,6 +76,7 @@ export function useWorkSideAboutSummary(agent: Agent): string | undefined {
 	useEffect(() => {
 		let cancelled = false;
 		setClaim(undefined);
+		if (!profile) return;
 		const target = {
 			sessionId,
 			...(worktreePath ? { worktreePath } : {}),
@@ -132,18 +139,26 @@ export function useWorkSideAboutLaunch(agent: Agent): {
 	) => Promise<void>;
 	readonly onCheckUpdates: () => void;
 } {
-	const project = useStore((state) =>
-		state.projects.find((each) => each.id === agent.projectId),
+	const projects = useStore((state) => state.projects);
+	const project = useMemo(
+		() => projects.find((each) => each.id === agent.projectId),
+		[projects, agent.projectId],
 	);
 	const accounts = useStore((state) => state.accounts);
-	const storedSelection = useStore(
-		(state) => state.agentRuntimeLaunchPresentation[agent.id]?.launchSelection,
-	);
 	const profileId = agentRuntimeTransitionBackendProfileId(agent, project);
+	const expectedProfileId = profileId ?? agentTargetBackendProfileId(agent, projects);
+	const storedSelection = useStore((state) => {
+		const presentation = state.agentRuntimeLaunchPresentation[agent.id];
+		if (!presentation || expectedProfileId === undefined) return undefined;
+		if (presentation.routeAuthority.profileId !== expectedProfileId) {
+			return undefined;
+		}
+		return presentation.launchSelection;
+	});
 	const editable = profileId !== undefined;
 
-	const [inspectedSelection, setInspectedSelection] = useState<
-		DureAgentRuntimeLaunchSelectionV1 | undefined
+	const [inspected, setInspected] = useState<
+		InspectedAgentLaunchSelection | undefined
 	>(undefined);
 	const [switching, setSwitching] = useState(false);
 	const [failure, setFailure] = useState<{
@@ -152,13 +167,13 @@ export function useWorkSideAboutLaunch(agent: Agent): {
 	}>({});
 
 	useEffect(() => {
-		setInspectedSelection(undefined);
+		setInspected(undefined);
 		setFailure({});
 		if (!profileId) return;
 		let cancelled = false;
 		void inspectAgentLaunchSelection(agent.id, profileId)
-			.then((selection) => {
-				if (!cancelled && selection) setInspectedSelection(selection);
+			.then((result) => {
+				if (!cancelled && result) setInspected(result);
 			})
 			.catch(() => {
 				// Best-effort read; stored selection or Auto still applies.
@@ -166,7 +181,7 @@ export function useWorkSideAboutLaunch(agent: Agent): {
 		return () => {
 			cancelled = true;
 		};
-	}, [agent.id, profileId]);
+	}, [agent.id, agent.sessionId, profileId]);
 
 	const catalogSource = useMemo(
 		() =>
@@ -175,7 +190,7 @@ export function useWorkSideAboutLaunch(agent: Agent): {
 	);
 	const catalog = useProviderCatalog(catalogSource);
 
-	const selection = storedSelection ?? inspectedSelection;
+	const selection = storedSelection ?? inspected?.launchSelection;
 	const facts = useMemo(
 		() =>
 			resolveAboutLaunchFacts({
@@ -204,22 +219,25 @@ export function useWorkSideAboutLaunch(agent: Agent): {
 
 	const onSelectField = useCallback(
 		async (field: "model" | "effort", value: string | null) => {
-			if (!editable || switching) return;
+			if (!editable || !profileId || switching) return;
 			setSwitching(true);
 			setFailure({});
-			const outcome = await updateAgentLaunchSelection(agent.id, field, value);
+			const outcome = await updateAgentLaunchSelection(agent.id, field, value, {
+				backendProfileId: profileId,
+				expectedRouteAuthority: inspected?.routeAuthority,
+			});
 			setSwitching(false);
 			if (outcome.error) {
 				setFailure(outcome);
-			} else if (profileId) {
+			} else {
 				void inspectAgentLaunchSelection(agent.id, profileId)
 					.then((next) => {
-						if (next) setInspectedSelection(next);
+						if (next) setInspected(next);
 					})
 					.catch(() => {});
 			}
 		},
-		[agent.id, editable, switching, profileId],
+		[agent.id, editable, profileId, switching, inspected?.routeAuthority],
 	);
 
 	const onCheckUpdates = useCallback(() => {
@@ -248,6 +266,30 @@ export function useWorkSideAgentRunState(agent: Agent): WorkSideAgentRunState {
 	if (displayState === "exited" || lifecycle === "exited") return "ended";
 	if (displayState === "working") return "working";
 	return "resting";
+}
+
+/** Stops an agent on its exact owning backend, declining if the target is
+ * still ambiguous across multiple matching store entries. */
+export function useWorkSideStop(
+	agent: Agent,
+): () => Promise<{ readonly alreadyStopped: boolean }> {
+	return useCallback(async () => {
+		const state = useStore.getState();
+		const profileId = agentTargetBackendProfileId(agent, state.projects);
+		if (!profileId) {
+			throw new Error("client_agent_runtime_transition_ambiguous");
+		}
+		const resolved = resolveBackendAgentTarget(
+			state.agents,
+			state.projects,
+			agent.id,
+			profileId,
+		);
+		if (resolved.kind === "ambiguous") {
+			throw new Error("client_agent_runtime_transition_ambiguous");
+		}
+		return stopAndKeepAgent(agent, undefined, { backendProfileId: profileId });
+	}, [agent]);
 }
 
 /** Existing resume action for an ended/stopped agent, working with or without

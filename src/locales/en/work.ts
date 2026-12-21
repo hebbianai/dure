@@ -116,4 +116,5 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.side.about.stopWorkingQuestion": "Stop {name}? Its current turn ends. The conversation and folder stay, and Resume starts it again.",
 	"work.side.about.stopFailed": "Could not stop this agent.",
 	"work.side.about.resumeFailed": "Could not resume this agent.",
+	"work.side.about.ambiguousTarget": "More than one agent matches this ID. Open the agent's pane to confirm which one to change.",
 };

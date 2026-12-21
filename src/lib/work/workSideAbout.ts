@@ -16,6 +16,7 @@ import {
 	createDureAgentRuntimeClient,
 	type DureAgentRuntimeLaunchSelectionV1,
 } from "@/lib/ipc/dureAgentRuntime";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import type { WorkClaimV1 } from "@/lib/ipc/dureWorkClaims";
 import type { GitHubIssueSummary } from "@/lib/ipc/github";
@@ -161,33 +162,63 @@ export function resolveAboutLaunchFacts({
 	};
 }
 
-/** Reads an agent's committed launch selection directly from its owning
- * backend without requiring an open pane. */
+export interface InspectedAgentLaunchSelection {
+	readonly launchSelection: DureAgentRuntimeLaunchSelectionV1;
+	readonly routeAuthority: DureBackendRouteAuthorityV1;
+}
+
+/** Reads an agent's committed launch selection and backend route authority
+ * directly from its owning backend without requiring an open pane. */
 export async function inspectAgentLaunchSelection(
 	agentId: string,
 	profileId: string,
 	createClient: typeof createDureAgentRuntimeClient = createDureAgentRuntimeClient,
-): Promise<DureAgentRuntimeLaunchSelectionV1 | undefined> {
+): Promise<InspectedAgentLaunchSelection | undefined> {
 	const inspected = await createClient({ profileId }).inspect(agentId);
-	if (inspected.state === "stable") return inspected.launchSelection;
-	if (inspected.state === "closed") return inspected.source?.launchSelection;
-	if (inspected.state === "repair_required") {
-		return inspected.sourceLaunchSelection;
+	if (inspected.state === "stable") {
+		return {
+			launchSelection: inspected.launchSelection,
+			routeAuthority: inspected.routeAuthority,
+		};
+	}
+	if (inspected.state === "closed" && inspected.source) {
+		return {
+			launchSelection: inspected.source.launchSelection,
+			routeAuthority: inspected.routeAuthority,
+		};
+	}
+	if (inspected.state === "repair_required" && inspected.sourceLaunchSelection) {
+		return {
+			launchSelection: inspected.sourceLaunchSelection,
+			routeAuthority: inspected.routeAuthority,
+		};
 	}
 	return undefined;
 }
 
 /** Updates an agent's model or effort through the shared backend runtime
- * selection change (`transitionAgentRuntime`), independent of any open pane. */
+ * selection change (`transitionAgentRuntime`), targeting both backend profile
+ * and agent ID so two hosts sharing an ID never write to the wrong agent. */
 export async function updateAgentLaunchSelection(
 	agentId: string,
 	field: "model" | "effort",
 	value: string | null,
+	options?: {
+		readonly backendProfileId?: string;
+		readonly expectedRouteAuthority?: DureBackendRouteAuthorityV1;
+	},
 	transition: typeof transitionAgentRuntime = transitionAgentRuntime,
 ): Promise<{ readonly error?: string; readonly errorTitle?: string }> {
 	try {
 		await transition({
 			agentId,
+			...(options?.backendProfileId !== undefined
+				? { backendProfileId: options.backendProfileId }
+				: {}),
+			...(options?.expectedRouteAuthority
+				? { expectedRouteAuthority: options.expectedRouteAuthority }
+				: {}),
+			targetInteractionProfile: "preserve",
 			targetLaunchSelectionUpdate: (source) => ({
 				...source,
 				[field]: value,
@@ -195,18 +226,37 @@ export async function updateAgentLaunchSelection(
 		});
 		return {};
 	} catch (error) {
+		if (
+			error instanceof Error &&
+			error.message === "client_agent_runtime_transition_ambiguous"
+		) {
+			return {
+				error: t("work.side.about.ambiguousTarget"),
+				errorTitle: error.message,
+			};
+		}
 		const failure = agentRuntimeLaunchFailure(error);
 		return { error: failure.message, errorTitle: failure.detail };
 	}
 }
 
 /** Stops an agent's session while keeping the agent, its conversation, and its
- * folder — the exact `agent_runtime.stop` operation `dure stop --keep` uses. */
+ * folder — the exact `agent_runtime.stop` operation `dure stop --keep` uses.
+ * Never guesses `local` for an SSH agent whose backend profile is unknown. */
 export async function stopAndKeepAgent(
 	agent: Agent,
 	createClient: typeof createDureAgentRuntimeClient = createDureAgentRuntimeClient,
+	options?: { readonly backendProfileId?: string },
 ): Promise<{ readonly alreadyStopped: boolean }> {
-	const profileId = agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
+	const profileId =
+		options?.backendProfileId ??
+		agentManagerBackendProfileId(agent) ??
+		(agent.runtimeBinding?.source === "ssh"
+			? undefined
+			: LOCAL_BACKEND_PROFILE);
+	if (!profileId) {
+		throw new Error("client_agent_runtime_transition_ambiguous");
+	}
 	const client = createClient({ profileId });
 	const inspected = await client.inspect(agent.id);
 	if (inspected.state === "closed") {

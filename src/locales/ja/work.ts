@@ -115,4 +115,5 @@ export const work: Record<string, string> = {
 	"work.side.about.stopWorkingQuestion": "{name} を停止しますか？進行中のターンは終了します。会話とフォルダーは残り、「再開」でもう一度起動できます。",
 	"work.side.about.stopFailed": "このエージェントを停止できませんでした。",
 	"work.side.about.resumeFailed": "このエージェントを再開できませんでした。",
+	"work.side.about.ambiguousTarget": "この ID に一致するエージェントが複数あります。変更するエージェントのペインを開いて確認してください。",
 };

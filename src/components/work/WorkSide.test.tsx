@@ -13,12 +13,15 @@ import { WorkDirectConversation } from "@/components/work/WorkDirectConversation
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
-import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
 import type { WorkClaimListResultV1 } from "@/lib/ipc/dureWorkClaims";
 import type { GitHubIssueSummary } from "@/lib/ipc/github";
+import type { InspectedAgentLaunchSelection } from "@/lib/work/workSideAbout";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { workTeamGithubCache } from "@/lib/work/workTeamGithub";
 import { useStore } from "@/store";
+import { managedBindingFixture } from "@/test/agentFixtures";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { openSelect } from "@/test/select";
 import type { Agent, Project } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -34,9 +37,27 @@ const mocks = vi.hoisted(() => ({
 			numbers: readonly number[],
 		) => Promise<ReadonlyMap<number, GitHubIssueSummary> | null>
 	>(),
-	inspectLaunch: vi.fn<() => Promise<DureAgentRuntimeLaunchSelectionV1 | undefined>>(),
-	updateLaunch: vi.fn<() => Promise<{ error?: string }>>(),
-	stopAndKeepAgent: vi.fn<() => Promise<{ alreadyStopped: boolean }>>(),
+	inspectLaunch: vi.fn<
+		(
+			agentId: string,
+			profileId: string,
+		) => Promise<InspectedAgentLaunchSelection | undefined>
+	>(),
+	updateLaunch: vi.fn<
+		(
+			agentId: string,
+			field: "model" | "effort",
+			value: string | null,
+			options?: unknown,
+		) => Promise<{ error?: string }>
+	>(),
+	stopAndKeepAgent: vi.fn<
+		(
+			agent: Agent,
+			createClient?: unknown,
+			options?: { backendProfileId?: string },
+		) => Promise<{ alreadyStopped: boolean }>
+	>(),
 	resumeAgent: vi.fn<() => Promise<void>>(),
 }));
 
@@ -130,9 +151,19 @@ vi.mock("@/lib/work/workSideAbout", async (importOriginal) => {
 		await importOriginal<typeof import("@/lib/work/workSideAbout")>();
 	return {
 		...actual,
-		inspectAgentLaunchSelection: () => mocks.inspectLaunch(),
-		updateAgentLaunchSelection: () => mocks.updateLaunch(),
-		stopAndKeepAgent: () => mocks.stopAndKeepAgent(),
+		inspectAgentLaunchSelection: (agentId: string, profileId: string) =>
+			mocks.inspectLaunch(agentId, profileId),
+		updateAgentLaunchSelection: (
+			agentId: string,
+			field: "model" | "effort",
+			value: string | null,
+			options?: unknown,
+		) => mocks.updateLaunch(agentId, field, value, options),
+		stopAndKeepAgent: (
+			agent: Agent,
+			createClient?: unknown,
+			options?: { backendProfileId?: string },
+		) => mocks.stopAndKeepAgent(agent, createClient, options),
 	};
 });
 
@@ -485,5 +516,157 @@ describe("WorkSide right panel", () => {
 		await waitFor(() => {
 			expect(mocks.resumeAgent).toHaveBeenCalledTimes(1);
 		});
+	});
+
+	it("targets only the remote backend when local and remote hosts share an agent ID, and declines ambiguous stops", async () => {
+		const remoteProject: Project = {
+			id: "proj-remote",
+			name: "dure-remote",
+			kind: "ssh",
+			sshHostId: "ssh-dev",
+			path: "/srv/dure",
+			isRepo: true,
+		};
+		const localShared: Agent = {
+			...agentA,
+			id: "shared-id",
+			sessionId: "sess-local",
+			runtimeBinding: managedBindingFixture({
+				source: "local",
+				hostId: "local",
+				backendProfileId: "local",
+				sessionId: "sess-local",
+			}),
+		};
+		const remoteShared: Agent = {
+			...agentA,
+			id: "shared-id",
+			projectId: remoteProject.id,
+			sessionId: "sess-remote",
+			runtimeBinding: managedBindingFixture({
+				source: "ssh",
+				hostId: "ssh-dev",
+				backendProfileId: "ssh-dev",
+				sessionId: "sess-remote",
+			}),
+		};
+		const localAuthority = testDureBackendRouteAuthority("local", "gen-local");
+		const remoteAuthority = testDureBackendRouteAuthority(
+			"ssh-dev",
+			"gen-remote",
+			"ssh-dev",
+		);
+
+		mocks.inspectLaunch.mockResolvedValue({
+			routeAuthority: remoteAuthority,
+			launchSelection: {
+				model: "claude-sonnet-4-6",
+				effort: "low",
+				permissionMode: "default",
+			},
+		});
+		useStore.setState({
+			projects: [project, remoteProject],
+			agents: [localShared, remoteShared],
+			agentRuntimeLaunchPresentation: {
+				"shared-id": {
+					ownerKey: "local-owner",
+					routeAuthority: localAuthority,
+					selectionRevision: 9,
+					launchSelection: {
+						model: "claude-opus-4-6",
+						effort: "high",
+						permissionMode: "default",
+					},
+				},
+			},
+		});
+
+		const remoteRow: WorkRow = {
+			...directRow(remoteShared),
+			key: "ssh-dev\nshared-id",
+			agent: {
+				id: remoteShared.id,
+				profile: "ssh-dev",
+				managed: false,
+				leads: false,
+				needsPerson: false,
+				session: "live",
+				app: remoteShared,
+			},
+		};
+		useWorkSideStore.getState().openTab(remoteRow.key, "about");
+		renderConversation(remoteRow);
+
+		const aside = screen.getByRole("complementary", {
+			name: t("work.side.label"),
+		});
+		await waitFor(() => {
+			expect(mocks.inspectLaunch).toHaveBeenCalledWith("shared-id", "ssh-dev");
+		});
+		// Remote's inspected selection renders; local's cached presentation does not leak.
+		expect(await within(aside).findByText("Sonnet 4.6")).toBeTruthy();
+		expect(within(aside).queryByText("Opus 4.6")).toBeNull();
+
+		// Changing Model on the remote row passes ssh-dev and the inspected route authority.
+		const modelTrigger = within(aside).getByRole("combobox", {
+			name: t("agents.quickDispatch.modelLabel"),
+		});
+		openSelect(modelTrigger);
+		fireEvent.click(
+			await screen.findByRole("option", {
+				name: t("agents.quickDispatch.autoModel"),
+			}),
+		);
+		await waitFor(() => {
+			expect(mocks.updateLaunch).toHaveBeenCalledWith(
+				"shared-id",
+				"model",
+				null,
+				{
+					backendProfileId: "ssh-dev",
+					expectedRouteAuthority: remoteAuthority,
+				},
+			);
+		});
+
+		// Stop targets only ssh-dev.
+		fireEvent.click(
+			within(aside).getByRole("button", { name: t("work.side.about.stop") }),
+		);
+		await waitFor(() => {
+			expect(mocks.stopAndKeepAgent).toHaveBeenCalledWith(
+				remoteShared,
+				undefined,
+				{ backendProfileId: "ssh-dev" },
+			);
+		});
+
+		// If two entries still match both backend and agent ID, Stop declines cleanly and tells the person.
+		mocks.stopAndKeepAgent.mockClear();
+		useStore.setState({
+			agents: [
+				localShared,
+				remoteShared,
+				{ ...remoteShared, sessionId: "sess-remote-2" },
+			],
+		});
+		cleanup();
+		useWorkSideStore.getState().openTab(remoteRow.key, "about");
+		renderConversation(remoteRow);
+		const asideAmbiguous = screen.getByRole("complementary", {
+			name: t("work.side.label"),
+		});
+		fireEvent.click(
+			within(asideAmbiguous).getByRole("button", {
+				name: t("work.side.about.stop"),
+			}),
+		);
+		expect(
+			await within(asideAmbiguous).findByText(
+				t("work.side.about.ambiguousTarget"),
+			),
+		).toBeTruthy();
+		expect(mocks.stopAndKeepAgent).not.toHaveBeenCalled();
 	});
 });
