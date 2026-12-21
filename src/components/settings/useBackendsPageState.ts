@@ -87,7 +87,7 @@ export function useBackendsPageShown(): boolean {
 	);
 	const hosts = useBackendHosts().length > 0;
 	const previous = usePreviousBackendStore(
-		(state) => state.shown.backend !== null,
+		(state) => state.shown.backend !== null || state.shown.updatingData,
 	);
 	return backends || hosts || previous;
 }

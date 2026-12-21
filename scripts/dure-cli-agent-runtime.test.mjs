@@ -16,6 +16,7 @@ import {
 } from "../cli/lib/agent-runtime-command.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { createDureAgentRuntimeClient } from "../src/lib/ipc/dureAgentRuntime.ts";
+import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { installRemoteBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
 import {
   agentRuntimeBackendEnvelope,
@@ -882,5 +883,148 @@ describe("exact runtime account switch", () => {
     const report = await switched(transport, observe);
     expect(report).toMatchObject({ ok: true, result: { receipt: { selectionRevision: 2 } } });
     expect(report.targetExited).toBeUndefined();
+  });
+
+  it("prints agent names ahead of IDs in runtime, convergence and rehost text output (#1351)", async () => {
+    const { formatAgentRuntimeConvergence } = await import("../cli/lib/agent-runtime-convergence.mjs");
+    const { formatManagedRehostNamed } = await import("../cli/lib/managed-rehost-named.mjs");
+    const { formatNameCandidates } = await import("../cli/lib/managed-rehost-preview.mjs");
+
+    const agentId = "agent-51528e3b9058e6eae9e6cd867c9813d9";
+    const registry = { agents: [{ id: agentId, name: "claude-1" }] };
+
+    const runtimeText = formatAgentRuntimeCommand({
+      ok: true,
+      action: "get",
+      agentId,
+      requestId: "req-1",
+      result: { state: "stable", receipt: { authority: { interactionProfile: "native_cli" }, selectionRevision: 3 } },
+    }, { registry });
+    expect(runtimeText.split("\n")[0]).toBe("claude-1: stable (native_cli)");
+    expect(runtimeText).toContain(`ID: ${agentId}`);
+
+    const idleText = formatAgentRuntimeCommand({
+      ok: true,
+      action: "idle",
+      requestId: "req-2",
+      result: {
+        configuration: "enabled", afterMs: 60000, policyRevision: 1, observedAtMs: 1000, partial: false,
+        agents: [{ agentId, state: "active", reasonCode: null, observedIdleMs: 500 }],
+      },
+    }, { registry });
+    expect(idleText).toContain("claude-1: active · 500 ms observed idle");
+    expect(idleText).not.toContain(agentId);
+
+    const converged = formatAgentRuntimeConvergence({
+      ok: true,
+      agentId,
+      agentName: "claude-1",
+      expected: { credentialId: "cred-1", conversationId: "conv-1", sourceSessionId: "s-1" },
+      authority: { sessionId: "s-2", workspaceId: "w-1", selectionRevision: 4 },
+    });
+    expect(converged.split("\n")[0]).toBe("Agent claude-1 converged");
+    expect(converged).toContain(`ID: ${agentId}`);
+
+    const rehostText = formatManagedRehostNamed({
+      ok: true,
+      state: "completed",
+      agentId,
+      agentName: "claude-1",
+      nativeExecution: "completed",
+      publication: "published",
+      receipt: { sourceStopReceipt: { sessionId: "s-1" }, replacementReceipt: { sessionId: "s-2" } },
+    });
+    expect(rehostText.split("\n")[0]).toBe("claude-1: rehost completed (s-1 -> s-2)");
+    expect(rehostText).toContain(`ID: ${agentId}`);
+
+    const candidates = formatNameCandidates([
+      { agentId, name: "claude-1", project: "dure", providerId: "claude", sessionId: "s-1", retry: ["runs", "resume", agentId] },
+    ]);
+    expect(candidates[0]).toBe("  claude-1\t51528e3b\tdure\tclaude\ts-1");
+  });
+});
+
+// get reads one Agent by the beginning of its ID too, as text shows it; the
+// transitions keep whole IDs, fenced by the revision they read (#2924).
+describe("runtime get by the beginning of an Agent ID", () => {
+  const part = (head) => head.padEnd(32, "0");
+  const run = (head, name = "builder") => runOf({ agentId: `agent-${part(head)}`, operationId: `spawn-${part(head)}`, name });
+  const get = (f, agentId, agentList = { state: "absent", agents: [] }) => collectAgentRuntimeCommand({
+    args: ["get", agentId], resolveBackend: async () => f.backend, requestBackend: f.requestBackend,
+    loadAgentList: () => agentList });
+  const inspected = (f) => f.requests.filter((request) => request.operation === "agent_runtime.projection.inspect")
+    .map((request) => request.body.agentId);
+  const listedAgent = (head, extra = {}) =>
+    ({ id: `agent-${part(head)}`, name: "lister", project: "qa", sessionId: `session-${part(head)}`, ...extra });
+
+  it("reads the one Agent it fits by its whole ID", async () => {
+    const f = sendBackend({ runs: [run("970661a0"), run("12345678", "far")] });
+    const report = await get(f, "970661");
+    expect(report).toMatchObject({ ok: true, agentId: `agent-${part("970661a0")}` });
+    expect(inspected(f)).toEqual([`agent-${part("970661a0")}`]);
+  });
+
+  it("reads none of several it fits, and names each by the characters that tell them apart", async () => {
+    const f = sendBackend({ runs: [run("970661a0"), run("970661ff")] });
+    const report = await get(f, "970661");
+    expect(report).toMatchObject({ ok: false, agentId: "970661", error: { code: "run_selector_ambiguous" } });
+    // --json keeps whole IDs.
+    expect(report.error.candidates.map((candidate) => candidate.retry))
+      .toEqual([`agent-${part("970661a0")}`, `agent-${part("970661ff")}`].map((id) =>
+        ["runtime", "get", id, "--backend", "local"]));
+    const lines = formatAgentRuntimeCommand(report).split("\n");
+    expect(lines.slice(0, 5)).toEqual([
+      "run_selector_ambiguous: 2 Runs match 970661. Retry with one of them:",
+      "  builder\tqa\tsucceeded", "    dure runtime get 970661a0 --backend local",
+      "  builder\tqa\tsucceeded", "    dure runtime get 970661ff --backend local",
+    ]);
+    // Nor does it print the refused command as the one to inspect with.
+    expect(lines.slice(5).filter((line) => !line.startsWith("Request: "))).toEqual([]);
+    expect(inspected(f)).toEqual([]);
+  });
+
+  it("refuses a word that names one Agent and begins another's ID", async () => {
+    const named = runOf({ agentId: `agent-${part("12345678")}`, operationId: `spawn-${part("12345678")}`, name: "970661a0" });
+    const f = sendBackend({ runs: [run("970661a0"), named] });
+    const report = await get(f, "970661a0");
+    expect(report.error.message).toBe("2 Agents match 970661a0: by name and by the beginning of an ID. Retry with one of them:");
+    expect(formatAgentRuntimeCommand(report)).toContain("    dure runtime get 12345678 --backend local\n");
+    expect(formatAgentRuntimeCommand(report)).toContain("    dure runtime get 970661a00 --backend local\n");
+  });
+
+  it("reads a whole ID, or a name, as it was given, with no Run record read", async () => {
+    const f = sendBackend({ runs: [run("970661a0")] });
+    await get(f, `agent-${part("970661a0")}`);
+    await get(f, "agent-1");
+    expect(inspected(f)).toEqual([`agent-${part("970661a0")}`, "agent-1"]);
+    expect(f.requests.filter((request) => request.operation === "agent_spawn.list")).toEqual([]);
+  });
+
+  it("weighs the Agents of the app's list it may run, each retried by its ID, since get takes no name", async () => {
+    const f = sendBackend({ runs: [run("970661a0")] });
+    const report = await get(f, "970661", { state: "available", agents: [listedAgent("970661bb")] });
+    expect(report.error.message).toBe("2 Agents match 970661. Retry with one of them:");
+    const text = formatAgentRuntimeCommand(report);
+    expect(text).toContain("    dure runtime get 970661a0 --backend local\n");
+    expect(text).toContain("    dure runtime get 970661bb --backend local\n");
+    expect(text).not.toContain("get lister");
+    // An Agent the list places on another backend is not read here.
+    const there = listedAgent("970661bb", { runtimeBinding: { source: "ssh", hostId: "host-1", backendProfileId: "gpu-box" } });
+    const g = sendBackend({ runs: [run("970661a0")] });
+    expect(await get(g, "970661", { state: "available", agents: [there] })).toMatchObject({ ok: true,
+      agentId: `agent-${part("970661a0")}` });
+  });
+
+  it("selects none where nothing fits, the app's list was read in part, or the records can't be read", async () => {
+    const f = sendBackend({ runs: [run("970661a0")] });
+    const none = await get(f, "abcdef");
+    expect(none.error).toEqual({ code: "run_not_found", message: "No Agent on backend local has an ID that begins with abcdef." });
+    expect(formatAgentRuntimeCommand(none)).not.toContain("Inspect:");
+    const partial = await get(f, "970661", { state: "partial", agents: [] });
+    expect(partial.error.code).toBe("agent_list_incomplete");
+    expect(inspected(f)).toEqual([]);
+    const refused = await collectAgentRuntimeCommand({ args: ["get", "970661"], resolveBackend: async () => f.backend,
+      requestBackend: async () => { throw new BackendTransportError("backend_transport_capability_missing"); } });
+    expect(refused).toMatchObject({ ok: false, error: { code: "backend_transport_capability_missing" } });
   });
 });

@@ -162,6 +162,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
         };
         assert!(catalog.sessions.iter().all(|row| !row.mark_read));
         offer(&mut catalog, true, |box_id| box_id == "this-laptop");

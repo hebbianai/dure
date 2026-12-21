@@ -1,0 +1,582 @@
+/* The Work list (#3089, `workListView.ts`): Search over the rows, the rows,
+ * and the foot under the thumb, on one flat `glass/pane` like home before it.
+ * Numbers from the design (#3089 comment 7903463727): 30px marks, a 14.5px
+ * name over a 13px line, mono 11px times, 44px slots. */
+
+/* ── Search ──────────────────────────────────────────────────────────────── */
+
+.work-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: calc(10px + env(safe-area-inset-top)) 12px 8px;
+}
+
+.work-search {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  background: var(--glass-chrome);
+  color: var(--muted-foreground);
+  font: 400 calc(14 * var(--type))/1.2 var(--font-ui);
+  text-align: start;
+}
+
+.work-search__icon {
+  flex: none;
+  color: var(--muted-foreground);
+}
+
+.work-search__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-search--open {
+  padding-right: 8px;
+  border-color: var(--input);
+  background: var(--surface-sunken);
+  color: var(--foreground);
+}
+
+.work-search__input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--foreground);
+  /* 16px or more: iOS zooms the page into a smaller field. */
+  font: 400 max(16px, calc(15 * var(--type)))/1.2 var(--font-ui);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.work-search__input::placeholder {
+  color: var(--muted-foreground);
+}
+
+.work-search__input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.work-search__clear {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--glass-chip);
+  color: var(--muted-foreground);
+}
+
+.work-search__clear[hidden] {
+  display: none;
+}
+
+.work-search__cancel {
+  flex: none;
+  min-height: 40px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--foreground);
+  font: 500 calc(14 * var(--type-chrome))/1.2 var(--font-ui);
+}
+
+.work-scopes {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 0 12px 8px;
+  scrollbar-width: none;
+}
+
+.work-scopes::-webkit-scrollbar {
+  display: none;
+}
+
+.work-scope {
+  flex: none;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  background: none;
+  color: var(--muted-foreground);
+  font: 500 calc(12.5 * var(--type-chrome))/1.2 var(--font-ui);
+  white-space: nowrap;
+}
+
+.work-scope--on {
+  border-color: transparent;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.work-search__none {
+  margin: 4px 8px;
+  color: var(--muted-foreground);
+  font: 400 calc(13 * var(--type))/1.4 var(--font-ui);
+}
+
+/* ── The rows ────────────────────────────────────────────────────────────── */
+
+.work .home__body {
+  gap: 0;
+  margin-top: 0;
+  padding: 0 10px 12px;
+}
+
+.work-heading .group-heading {
+  margin: 4px 8px;
+}
+
+/* `flex: none`: in the scrolling column an empty item would shrink away. */
+.work-divider {
+  flex: none;
+  height: 1px;
+  margin: 6px 8px;
+  border: 0;
+  background: var(--border);
+}
+
+.work-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.work-row {
+  position: relative;
+}
+
+.work-row__open {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 10px 8px 8px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: inherit;
+  font-family: var(--font-ui);
+  text-align: start;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.work-row__open:active,
+.work-row--current .work-row__open {
+  background: var(--glass-chrome);
+}
+
+.work-row__open:disabled {
+  opacity: 0.5;
+}
+
+.work-row--current .work-row__open:disabled {
+  opacity: 1;
+}
+
+.work-row__lead {
+  flex: none;
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin-top: 2px;
+  border-radius: 9999px;
+  background: var(--glass-chrome);
+  color: var(--foreground);
+}
+
+.work-row__lead > .session-row__provider,
+.work-row__lead > .glyph {
+  width: 16px;
+  height: 16px;
+}
+
+.work-row__lead .session-row__badge {
+  --agent-status-dot-size: 8px;
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  box-shadow: 0 0 0 2px var(--glass-pane);
+}
+
+.work-row__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.work-row__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 20px;
+}
+
+.work-row__name {
+  overflow: hidden;
+  color: var(--foreground);
+  font: 500 calc(14.5 * var(--type))/1.3 var(--font-ui);
+  letter-spacing: -0.005em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-row--waits .work-row__name {
+  font-weight: 600;
+}
+
+/* Mono 11, tabular figures (TYPE.md), at the row's end. */
+.work-row__time {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--muted-foreground);
+  font: 400 calc(11 * var(--type-chrome))/1.35 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.work-row__sub {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* One quiet line, and two in the foreground while it waits for the person.
+   Korean breaks between words as everywhere (line-breaking.css). */
+.work-row__words {
+  display: -webkit-box;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font: 400 calc(13 * var(--type))/1.42 var(--font-ui);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+
+/* A path or a branch, as the old row set it: a value a person could paste. */
+.work-row__words--mono {
+  font-family: var(--font-mono);
+  font-size: calc(12 * var(--type));
+}
+
+.work-row--waits .work-row__words {
+  color: var(--foreground);
+  -webkit-line-clamp: 2;
+}
+
+/* The desktop Work row's unread mark (#2970): a dot, a number past one, in
+   the colour of what waits for the person, at the line's end. */
+.work-row__unread {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 5px 0 0 auto;
+  border-radius: 9999px;
+  background: var(--status-blocked);
+}
+
+.work-row__unread--count {
+  /* Drawn in its 18px pill, the count keeps its size at every Text Size: a
+     larger number would leave the pill. */
+  width: auto;
+  min-width: 18px;
+  height: 18px;
+  margin-top: 0;
+  padding: 0 5px;
+  box-sizing: border-box;
+  color: var(--background);
+  font: 600 11px/18px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* ── An approval, answered in its row ────────────────────────────────────── */
+
+.work-approval {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--status-blocked) 24%, transparent);
+  list-style: none;
+}
+
+.work-approval__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.work-approval__head .work-row__lead {
+  width: 24px;
+  height: 24px;
+  margin-top: 0;
+}
+
+.work-approval__head .work-row__lead > .session-row__provider,
+.work-approval__head .work-row__lead > .glyph {
+  width: 14px;
+  height: 14px;
+}
+
+.work-approval__agent {
+  overflow: hidden;
+  color: var(--foreground);
+  font: 600 calc(14 * var(--type))/1.25 var(--font-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The computer a server key was asked on, after the server's name. */
+.work-approval__where {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font: 400 calc(11 * var(--type-chrome))/1.364 var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-approval__tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--status-blocked) 18%, transparent);
+  color: var(--warn-ink);
+  font: 500 calc(11 * var(--type-chrome))/1.35 var(--font-ui);
+  white-space: nowrap;
+}
+
+.work-approval .needs-you__ask {
+  margin: 0;
+  font-weight: 500;
+}
+
+.work-approval .needs-you__summary,
+.work-approval .needs-you__problem,
+.work-approval .needs-you__elsewhere {
+  margin: 0;
+}
+
+.work-approval .needs-you__elsewhere {
+  color: var(--foreground);
+}
+
+.work-approval .needs-you__actions {
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.work-approval .needs-you__action--aside {
+  padding: 0 8px;
+  background: none;
+  color: var(--muted-foreground);
+}
+
+/* A server key that waits, above the rows. */
+/* ── The foot ────────────────────────────────────────────────────────────── */
+
+.work-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+  background: var(--glass-pane);
+}
+
+.work-foot__settings {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--glass-chip);
+  color: var(--foreground);
+}
+
+.work-foot__settings:active,
+.work-foot__computers:active {
+  background: var(--glass-chrome);
+}
+
+/* The computers entry: a chip that says how many answer, and opens the sheet
+   where one is paired or added. Its words wrap rather than lose the count. */
+.work-foot__computers {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 4px 14px 4px 12px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--glass-chip);
+  color: var(--foreground);
+}
+
+.work-foot__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--muted-foreground);
+}
+
+.work-foot__dot--on {
+  background: var(--status-run);
+}
+
+.work-foot__count {
+  font: 500 calc(13 * var(--type-chrome))/1.25 var(--font-ui);
+  text-align: start;
+}
+
+.work-foot__add {
+  flex: none;
+  margin-inline-start: auto;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+/* ── The list as a drawer over the open conversation ─────────────────────── */
+
+/* Below 840px the list stands over the conversation it was opened from, whose
+   edge stays in sight: the peek. A dim, never a blur (SOUL §4). From 840px
+   the list is the sidebar beside it, as before. */
+.workspace--drawer {
+  --work-peek: 44px;
+}
+
+@media (max-width: 340px) {
+  .workspace--drawer {
+    --work-peek: 32px;
+  }
+}
+
+.workspace__peek {
+  display: none;
+}
+
+@media (max-width: 839.98px) {
+  .workspace--drawer > .workspace__list {
+    position: fixed;
+    inset: 0 var(--work-peek) 0 0;
+    z-index: 1;
+  }
+
+  .workspace--drawer > .workspace__list > .home {
+    height: 100%;
+  }
+
+  .workspace--drawer > .workspace__detail {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 2;
+    overflow: hidden;
+    border-left: 1px solid var(--border);
+    box-shadow: -8px 0 28px rgb(0 0 0 / 50%);
+    transform: translateX(calc(100% - var(--work-peek)));
+  }
+
+  .workspace--drawer > .workspace__detail > .workspace__empty {
+    display: none;
+  }
+
+  .workspace--drawer > .workspace__peek {
+    position: fixed;
+    inset: 0 0 0 auto;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--work-peek);
+    padding: 0;
+    border: 0;
+    background: rgb(0 0 0 / 64%);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .workspace__peek-grip {
+    width: 4px;
+    height: 40px;
+    border-radius: 9999px;
+    background: oklch(1 0 0 / 32%);
+  }
+}
+
+@media (min-width: 840px) {
+  .workspace__behind {
+    display: none;
+  }
+}
+
+/* What the agent's state says leads the words, in their quiet type, the
+   fields parted by the info line's dot (`rowStateWords`). Inline, so the
+   line still clamps as one. */
+.work-row__state {
+  color: var(--muted-foreground);
+}
+
+.work-row__state .session-row__field {
+  display: inline;
+}
+
+.work-row__state .session-row__sign {
+  display: inline-flex;
+  margin-inline-end: 4px;
+  vertical-align: -1px;
+}
+
+.work-row__state:not(:last-child)::after {
+  content: "·";
+  margin: 0 4px;
+}

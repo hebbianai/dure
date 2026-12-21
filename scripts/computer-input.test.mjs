@@ -9,6 +9,7 @@ function desktop(overrides = {}) {
   return {
     calls,
     resolve: () => [target],
+    reserve: () => () => {},
     observe: () => ({ ...target, frontmostPid: 42 }),
     activate: (app) => { calls.push(["activate", app]); return true; },
     now: () => clock,
@@ -20,6 +21,27 @@ function desktop(overrides = {}) {
 const input = { sub: "type", app: "QA", text: "hello 한글", foreground: true };
 
 describe("computer input transaction", () => {
+  it("rechecks the process after another agent releases the app", () => {
+    let held = false;
+    const adapter = desktop({
+      reserve: () => { held = true; return () => { held = false; }; },
+      observe: () => held ? { ...target, generation: "replaced" } : target,
+    });
+    expect(performComputerInput(input, adapter).error.code).toBe("computer_target_changed");
+    expect(adapter.calls).toEqual([]);
+    expect(held).toBe(false);
+  });
+
+  it("stops between characters if the person starts typing into this app", () => {
+    let sent = 0;
+    const adapter = desktop({
+      observe: () => ({ ...target, frontmostPid: 42, keyboardIdleMs: sent ? 0 : 3000 }),
+      send: (_request, _target, check) => { check(); sent++; check(); sent++; },
+    });
+    const result = performComputerInput({ ...input, foreground: false }, adapter);
+    expect(result.error.code).toBe("computer_input_unconfirmed");
+    expect(sent).toBe(1);
+  });
   it.each(["io.hebbian.ade", "io.hebbian.ade.dev.a1b2c3", "io.hebbian.ade.release.d4e5"])(
     "sends nothing to Dure's own windows (%s), in either focus mode",
     (bundle) => {

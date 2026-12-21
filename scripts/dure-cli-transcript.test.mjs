@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { claudeCloudSession } from "../cli/lib/contracts/claude-cloud.mjs";
 import { handleMcpRequest } from "../cli/lib/orchestration-mcp-server.mjs";
 import { installRemoteBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
 import { writeRegistry } from "./lib/dure-session-test-fixture.mjs";
@@ -429,14 +430,20 @@ const remoteBinding = {
 /** An SSH backend that ran one Chat worker, work-3, and answers each request
  * for the Agent or Run it names, as the control plane does: an Agent ID it
  * does not know has no conversation binding. */
-function remoteWorkerBackend() {
+function remoteWorkerBackend({ cloud = false, providerId = "codex", result = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dure-remote-transcript-"));
   temporaryRoots.push(root);
+  const worker = cloud ? { ...remoteWorker, providerId } : remoteWorker;
+  const claudeCloud = cloud && providerId === "claude";
+  const binding = { ...remoteBinding, providerId: worker.providerId,
+    ...(claudeCloud ? { providerConversationRef: "session_fixture" } : {}) };
+  const capabilities = cloud ? [...REMOTE_CAPABILITIES, "agent_conversation.deliver_input.v1",
+    "agent_conversation.inspect_input"] : REMOTE_CAPABILITIES;
   const fixture = installRemoteBackendFixture(root, [], {
-    capabilities: REMOTE_CAPABILITIES,
+    capabilities,
   });
   const page = {
-    binding: remoteBinding,
+    binding,
     rows: [
       {
         cursor: { epoch: "timeline-1", sequence: 1 },
@@ -448,7 +455,7 @@ function remoteWorkerBackend() {
           body: {
             type: "message",
             role: "assistant",
-            markdown: "Waiting for the test run to finish.",
+            markdown: result ? "<https://github.com/sample/repo/pull/7>" : "Waiting for the test run to finish.",
           },
           createdAtMs: 1,
         },
@@ -456,7 +463,7 @@ function remoteWorkerBackend() {
     ],
     liveText: [],
     pendingRequests: [],
-    activeTurn: null,
+    activeTurn: claudeCloud && !result ? { turnId: "turn-1", clientMessageId: "msg-1" } : null,
     latestFailure: null,
     finalCursor: { epoch: "timeline-1", sequence: 1 },
     hasMore: false,
@@ -467,21 +474,35 @@ function remoteWorkerBackend() {
 const { appendFileSync, readFileSync } = require("node:fs");
 const request = JSON.parse(readFileSync(0, "utf8"));
 appendFileSync(process.env.DURE_SESSION_REQUEST_LOG, JSON.stringify(request) + "\\n");
-const run = ${JSON.stringify(remoteWorker)};
+const run = ${JSON.stringify(worker)};
+const binding = ${JSON.stringify(binding)};
+const cloud = ${cloud};
 const body = request.body;
 const answers = {
   "agent_spawn.list": () => ({ schemaVersion: 1, nextCursor: null,
     runs: [run].filter((entry) => [entry.name, entry.agentId, entry.operationId].includes(body.selector)) }),
-  "agent_runtime.projection.inspect": () => ({ schemaVersion: 1, state: "unmanaged", agentId: body.agentId }),
+  "agent_runtime.projection.inspect": () => cloud ? { schemaVersion: 1, state: "stable",
+    receipt: { schemaVersion: 1, agentId: run.agentId, selectionRevision: 1, providerId: run.providerId,
+      executionProfile: binding.executionProfile, permissionMode: "default",
+      authority: { interactionProfile: "structured_protocol", binding } },
+    projectionContext: { schemaVersion: 1, identity: { kind: "registered" },
+      agent: { agentId: run.agentId, providerId: run.providerId, workspaceId: run.workspaceId },
+      workspace: { workspaceId: run.workspaceId, projectId: run.projectId, rootPath: "/repo" },
+      project: { projectId: run.projectId, rootPath: "/repo" } } }
+    : { schemaVersion: 1, state: "unmanaged", agentId: body.agentId },
   "agent_conversation.inspect": () => ({ schemaVersion: 1,
-    binding: body.agentId === run.agentId ? ${JSON.stringify(remoteBinding)} : null }),
-  "agent_conversation.read": () => ({ schemaVersion: 1, read: { type: "page", page: ${JSON.stringify(page)} } }),
+    binding: body.agentId === run.agentId ? binding : null }),
+  "agent_conversation.inspect_input": () => ({ schemaVersion: 1, input: null }),
+  "agent_conversation.deliver_input": () => ({ schemaVersion: 1, delivery: "queued",
+    input: { kind: "queued", receipt: { intent: body, state: "queued" } } }),
+  "agent_conversation.read": () => ({ schemaVersion: 1, ...(cloud ? { place: { kind: "cloud" } } : {}),
+    read: { type: "page", page: ${JSON.stringify(page)} } }),
 };
 process.stdout.write(JSON.stringify({
   schemaVersion: 1, apiVersion: "dure.backend-transport/v1", kind: "dure.backend.response",
   requestId: request.requestId,
   backend: { id: "remote-backend", generation: "remote-generation-1", protocol: { major: 1, minor: 0 },
-    capabilities: ${JSON.stringify(REMOTE_CAPABILITIES)}, observedAtMs: Date.now() },
+    capabilities: ${JSON.stringify(capabilities)}, observedAtMs: Date.now() },
   result: answers[request.operation](),
 }));
 `,
@@ -513,6 +534,45 @@ process.stdout.write(JSON.stringify({
 }
 
 describe("dure transcript on a backend", () => {
+  it("uses only authenticated cloud links, never a local session or a link in user text", () => {
+    const page = { binding: { providerId: "claude", providerConversationRef: "cse_fixture" }, rows: [
+      { item: { body: { type: "message", role: "assistant", markdown: "<https://github.com/sample/repo/pull/6>" } } },
+      { item: { body: { type: "message", role: "user", markdown: "<https://github.com/sample/repo/pull/7>" } } },
+      { item: { body: { type: "provider_evidence", namespace: "claude", kind: "cloud_delivery", value: { delivery: "queued" } } } },
+    ] };
+    expect(claudeCloudSession(undefined, page)).toBeUndefined();
+    const cloud = claudeCloudSession({ kind: "cloud" }, page);
+    expect(cloud?.delivery).toBe("queued");
+    expect(cloud?.result).toBeUndefined();
+    page.binding.providerConversationRef = "session_fake/../../redirect";
+    expect(claudeCloudSession({ kind: "cloud" }, page)).toBeUndefined();
+  });
+  it.each([false, true])("shows a Claude session with a GitHub result only when observed (%s)", async (result) => {
+    const backend = remoteWorkerBackend({ cloud: true, providerId: "claude", result });
+    const read = await runCli(["read", "work-3", "--json"], backend.environment);
+    expect(read.code, read.stderr + read.stdout).toBe(0);
+    expect(JSON.parse(read.stdout).cloud).toEqual({
+      provider: "claude", delivery: "sent", url: "https://claude.ai/code/session_fixture",
+      status: result ? "result" : "working", stop: "Open Claude to stop this cloud session.",
+      ...(result ? { result: "https://github.com/sample/repo/pull/7" } : {}),
+    });
+  });
+  it("reads, follows up and shows the same headless Cloud Run by name", async () => {
+    const backend = remoteWorkerBackend({ cloud: true });
+    const cli = async (...args) => {
+      const result = await runCli([...args, "--json"], backend.environment);
+      expect(result.code, result.stderr + result.stdout).toBe(0);
+      return JSON.parse(result.stdout);
+    };
+    expect(await cli("read", "work-3")).toMatchObject({ binding: { agentId: remoteWorker.agentId },
+      entries: [{ role: "assistant", text: "Waiting for the test run to finish." }] });
+    expect(await cli("runs", "show", "work-3")).toMatchObject({ run: { agentId: remoteWorker.agentId } });
+    await cli("send", "--backend", "remote-build", "work-3", "continue");
+    const inputs = backend.requests().filter(({ operation }) => operation === "agent_conversation.deliver_input");
+    expect(inputs).toMatchObject([{ body: { interactionSessionId: remoteBinding.interactionSessionId,
+      input: expect.stringContaining("continue") } }]);
+  });
+
   it.each([
     ["the app lists no Agent", []],
     [

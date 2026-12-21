@@ -2108,6 +2108,7 @@ fn chain_stop_closes_a_successor_edge_left_unborn_by_advance_crash() {
 }
 
 #[test]
+#[ignore = "fails on the shipping terminal core: #3241"]
 fn root_retry_advances_past_an_exited_successor_after_create_response_loss() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");

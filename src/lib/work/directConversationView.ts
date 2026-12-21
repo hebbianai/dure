@@ -18,23 +18,31 @@ export function withAnswers(snapshot: TeamChannelsSnapshot, answers: boolean): T
 	return { ...snapshot, organizations: snapshot.organizations.map((each) => ({ ...each, answers: true })) };
 }
 
-/** The snapshot with every agent `parties` name that its people don't hold,
- * by the name its conversation gives it. The people are read when the
- * workspace opens and when who is in changes; a conversation that began
- * since is with an agent they don't list, and what it wrote would never be
- * named. `parties` are those of the backend's conversations. */
+/** A conversation can name an agent before the workspace lists it, or
+ * supply the backend agent id needed to look up its title and provider.
+ * Only fill gaps for the same principal on this backend. */
 export function withParties(snapshot: TeamChannelsSnapshot, parties: readonly TeamParty[]): TeamChannelsSnapshot {
 	let directory: Map<PrincipalId, TeamPrincipal> | undefined;
-	for (const { kind, principal, agentId, name = agentId } of parties) {
-		if (kind !== "agent" || name === undefined || (directory ?? snapshot.directory).has(principal)) continue;
+	for (const { kind, principal, agentId, name: partyName } of parties) {
+		if (kind !== "agent" || principal === snapshot.viewer) continue;
+		const held = (directory ?? snapshot.directory).get(principal);
+		if (held && (held.kind !== "agent" || held.owner !== snapshot.viewer)) continue;
+		if (held?.agentId && agentId && held.agentId !== agentId) continue;
+		const id = held?.agentId || agentId;
+		const name = held?.name.trim() ? held.name : partyName?.trim() || id;
+		if (!name || (held?.name === name && held.agentId === id)) continue;
 		directory ??= new Map(snapshot.directory);
+		if (held) {
+			directory.set(principal, { ...held, name, ...(id && { agentId: id }) });
+			continue;
+		}
 		directory.set(principal, {
 			kind: "agent",
 			id: principal,
 			name,
 			handle: handles([name])[0],
 			owner: snapshot.viewer,
-			...(agentId === undefined ? {} : { agentId }),
+			...(id && { agentId: id }),
 		});
 	}
 	return directory ? { ...snapshot, directory } : snapshot;

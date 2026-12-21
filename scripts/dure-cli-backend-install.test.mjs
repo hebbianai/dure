@@ -34,7 +34,7 @@ import {
   repinSshBackendProfile,
 } from "../cli/lib/backend-profile-add.mjs";
 import { BACKEND_PROFILES_KIND, loadBackendProfiles } from "../cli/lib/backend-profiles.mjs";
-import { backendSetupProgress } from "../cli/lib/backend-setup-command.mjs";
+import { backendSetupProgress, backendSetupProgressText } from "../cli/lib/backend-setup-command.mjs";
 import { exchangeSshStdio } from "../cli/lib/backend-ssh-stdio.mjs";
 import {
   debDataArchive,
@@ -319,6 +319,23 @@ describe("verified release download", () => {
 
     expect(readFileSync(asset.file)).toEqual(bytes);
     expect(asset.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
+  });
+
+  it("tells the package's recorded size before it asks for any of it", async () => {
+    const { key, signFor } = releaseKey();
+    const server = releaseServer({ bytes, signature: signFor(bytes, PAYLOAD) });
+    const asked = [];
+    const heard = [];
+    await downloadVerifiedReleaseAsset({
+      version: VERSION, name: PAYLOAD, directory: scratch("dure-release-"), publicKey: key,
+      fetchImpl: (url, init) => {
+        asked.push(new URL(url).pathname.split("/").at(-1));
+        return server.fetchImpl(url, init);
+      },
+      onStart: (start) => heard.push({ start, asked: [...asked] }),
+    });
+
+    expect(heard).toEqual([{ start: { size: bytes.length }, asked: [`v${VERSION}`] }]);
   });
 
   it("refuses bytes the release did not record", async () => {
@@ -1098,6 +1115,36 @@ describe("progress with --json", () => {
       '{"schemaVersion":1,"kind":"dure.backend.install.progress","stage":"check"}',
     );
   });
+
+  it("names the package's size, and once it installs how long the download took", () => {
+    expect(backendSetupProgress({ stage: "install", name: PAYLOAD, bytes: 101_693_709, downloadMs: 56_500 })).toEqual({
+      schemaVersion: 1, kind: "dure.backend.install.progress", stage: "install", name: PAYLOAD,
+      bytes: 101_693_709, downloadMs: 56_500,
+    });
+  });
+});
+
+describe("progress lines (#3099)", () => {
+  it("names the package's size while it downloads", () => {
+    expect(backendSetupProgressText({ stage: "download", name: PAYLOAD, bytes: 101_693_709 }))
+      .toBe(`Downloading and verifying ${PAYLOAD} (101.7 MB)…`);
+    // A package whose size the release did not give is named alone.
+    expect(backendSetupProgressText({ stage: "download", name: PAYLOAD })).toBe(`Downloading and verifying ${PAYLOAD}…`);
+  });
+
+  it.each([
+    [1_500, "1.5 s (67.8 MB/s)"],
+    [56_500, "57 s (1.8 MB/s)"],
+    [112_000, "1 min 52 s (0.9 MB/s)"],
+  ])("says the download took %i ms before the install begins", (downloadMs, said) => {
+    expect(backendSetupProgressText({ stage: "install", name: PAYLOAD, bytes: 101_693_709, downloadMs }))
+      .toBe(`Downloaded 101.7 MB in ${said}. Installing it on the host and starting its backend…`);
+  });
+
+  it("says only the install when it was not told the download", () => {
+    expect(backendSetupProgressText({ stage: "install", name: PAYLOAD }))
+      .toBe("Installing it on the host and starting its backend…");
+  });
 });
 
 const OLD_GENERATION = "local-v1-ffffffffffffffffffffffffffffffff";
@@ -1376,13 +1423,16 @@ describe("dure backend check", () => {
 describe("dure backend update", () => {
   const bytes = payloadArchive();
 
-  /** `computer()`, with `run` updating the host a profile reaches. */
+  /** `computer()`, with `run` updating the host a profile reaches, and the
+   * stages it went through in `progress`. */
   function updater(host, options) {
     const machine = computer(options);
     const { key, signFor } = releaseKey();
     const server = releaseServer({ bytes, signature: signFor(bytes, PAYLOAD) });
+    const progress = [];
     return {
       ...machine,
+      progress,
       run: (profileId = "vm-1") =>
         updateSshBackend(
           { profileId },
@@ -1393,10 +1443,26 @@ describe("dure backend update", () => {
             fetchImpl: server.fetchImpl,
             publicKey: key,
             temporaryRoot: scratch("dure-backend-update-download-"),
+            onProgress: (event) => progress.push(event),
           },
         ),
     };
   }
+
+  it("tells its progress the package's size and how long downloading it took (#3099)", async () => {
+    const host = linuxHost({
+      facts: factsOutput({ running: `${INSTALL_ROOT}/versions/0.2.80+0123456789abcdef/bin/dure-control-plane` }),
+    });
+    const { run, progress } = updater(host);
+
+    await run();
+
+    expect(progress.slice(0, 2)).toEqual([
+      { stage: "download", name: PAYLOAD, bytes: bytes.length },
+      { stage: "install", name: PAYLOAD, bytes: bytes.length, downloadMs: expect.any(Number) },
+    ]);
+    expect(Number.isSafeInteger(progress[1].downloadMs) && progress[1].downloadMs >= 0).toBe(true);
+  });
 
   it("connects with only the profile's own known_hosts file, installs, and pins the new backend", async () => {
     const host = linuxHost({

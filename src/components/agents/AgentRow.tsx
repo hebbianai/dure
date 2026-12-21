@@ -246,7 +246,7 @@ export function AgentRow({
 		!(row.status.kind === "error" && row.limitResetsAtMs !== undefined)
 			? agentRowStatusLabel(row.status)
 			: (agentRecoveryText(row, now) ??
-				(variant === "card" && row.dot.state
+				(variant === "card" && row.dot.state && !row.dot.unnamed
 					? activityLabel(row.dot.state)
 					: undefined)),
 		row.sinceMs === undefined ? undefined : formatRelativeAge(row.sinceMs, now),
@@ -266,7 +266,13 @@ export function AgentRow({
 				onSelect(row.agentId, event);
 			}
 		: undefined;
-	const dot = <ActivityDot activity={row.dot.state} unread={row.dot.unread} />;
+	const dot = (
+		<ActivityDot
+			activity={row.dot.state}
+			unread={row.dot.unread}
+			decorative={row.dot.unnamed}
+		/>
+	);
 
 	if (variant === "line") {
 		const trailing = [meta, managed].filter(Boolean).join(" · ");

@@ -116,7 +116,7 @@ describe("the Claude usage view: notices", () => {
 			"the account usage check measured the limits",
 			report(checked()),
 			"installed",
-			[t("usage.source.accountCheckCaptured", { ago: "2m" }), sharedTokens],
+			[t("usage.source.checkedAgo", { ago: "2m" }), sharedTokens],
 		],
 		[
 			"the last check failed and its reading is kept",
@@ -696,7 +696,7 @@ describe("the Antigravity usage view", () => {
 	});
 
 	it.each([
-		["a reading", check(), t("usage.source.accountCheckCaptured", { ago: "2m" })],
+		["a reading", check(), t("usage.source.checkedAgo", { ago: "2m" })],
 		[
 			"a check that failed since",
 			check({ attemptedAt: NOW, error: "antigravity_usage_timeout" }),

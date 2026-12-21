@@ -19,7 +19,7 @@ import type { Project, Space } from "@/types";
 const navigation = vi.hoisted(() => ({
 	agentRevealTargets: vi.fn(),
 	goToNextUp: vi.fn(),
-	revealAgent: vi.fn(),
+	openWaitingAgent: vi.fn(),
 }));
 const windows = vi.hoisted(() => ({ isMainWindow: vi.fn(() => true) }));
 vi.mock("@/lib/agents/nextUpNavigation", () => navigation);
@@ -365,7 +365,7 @@ describe("NextUpChip", () => {
 		expect(held.textContent).toContain(t("agents.row.heldPrompts.other", { n: 6 }));
 		expect(held.textContent).not.toContain(activityLabel("input"));
 		act(() => fireEvent.click(held));
-		expect(navigation.revealAgent).toHaveBeenCalledWith("working");
+		expect(navigation.openWaitingAgent).toHaveBeenCalledWith("working");
 	});
 
 	it("brings the chosen agent forward and closes the list", () => {
@@ -373,7 +373,7 @@ describe("NextUpChip", () => {
 		render(<NextUpChip />);
 		act(() => fireEvent.click(chip()));
 		act(() => fireEvent.click(screen.getByRole("button", { name: /Agent approval/ })));
-		expect(navigation.revealAgent).toHaveBeenCalledWith("approval");
+		expect(navigation.openWaitingAgent).toHaveBeenCalledWith("approval");
 		expect(screen.queryByRole("region")).toBeNull();
 	});
 

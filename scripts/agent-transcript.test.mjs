@@ -71,6 +71,20 @@ function page(rows, { hasMore = false, liveText = [], finalSequence, activeTurn 
 }
 
 describe("agent transcript policy", () => {
+  it("prints no blank entry for a refused steer projected as evidence", async () => {
+    const evidence = row(1, { type: "provider_evidence", namespace: "dure.delivery",
+      kind: "refused_steer", value: { queuedClientMessageId: "remote-1-queued" } });
+    // The CLI reads v7: the backend shapes a notice as its user message.
+    const notice = row(2, { type: "message", role: "user", markdown: "The build is green." });
+    const read = (rows) => collectAgentTranscript({ agentId: "agent-1", providerId: "codex",
+      interactionSessionId: "interaction-1", entryLimit: null, readPage: async () => page(rows) });
+    const plain = await read([notice]);
+    const replaced = await read([evidence, notice]);
+    expect(replaced.entries).toEqual(plain.entries);
+    expect(formatAgentTranscript(replaced)).toEqual(formatAgentTranscript(plain));
+    expect((await read([evidence])).entries).toEqual([]);
+  });
+
   it("exports automatic goal input without assigning it to a human author", async () => {
     const transcript = await collectAgentTranscript({ agentId: "agent-1", providerId: "codex",
       interactionSessionId: "interaction-1", entryLimit: null,
@@ -306,6 +320,22 @@ describe("agent transcript policy", () => {
     expect(formatAgentTranscript(transcript)).toContain(
       "Provider conversation: `conversation-1`",
     );
+  });
+
+  it("lists the person's attached files by name in Markdown and preserves the prompt in JSON", async () => {
+    const reference = String.raw`Read the attached image 1 before starting: \\?\C:\drop\shot 1.png`;
+    const markdown = `compare\n\n${reference}\nRead the attached image 2 before starting: /tmp/a\\b.log`;
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1", providerId: "codex", interactionSessionId: "interaction-1", entryLimit: null,
+      readPage: async () => page([
+        row(1, { type: "message", role: "user", markdown }),
+        row(2, { type: "message", role: "assistant", markdown: reference }),
+      ]),
+    });
+    const output = formatAgentTranscript(transcript);
+    expect(output).toContain("## User\n\ncompare\n\n### Attached files\n\n    shot 1.png\n    a\\b.log");
+    expect(output).toContain(`## Assistant\n\n${reference}`);
+    expect(JSON.parse(formatAgentTranscript(transcript, { json: true })).entries[0].text).toBe(markdown);
   });
 
   it("keeps what a person attached as references beside their words", () => {

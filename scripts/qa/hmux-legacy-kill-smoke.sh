@@ -13,7 +13,7 @@ if [ -z "$target_triple" ]; then
   exit 1
 fi
 
-cargo build \
+sh scripts/build-hmux-product-runtime.sh "$target_triple" -- cargo build \
   --manifest-path hmux/Cargo.toml \
   --package hmux-cli \
   --package hmux-runtime

@@ -1160,6 +1160,48 @@ describe("a compaction in a Chat agent's conversation", () => {
 });
 
 describe("waiting inputs", () => {
+	it("shows a remote steer once when its live delta is followed by a queued fallback", () => {
+		const notice = row(1);
+		notice.item.clientMessageId = "remote-1";
+		notice.item.body = {
+			type: "notice",
+			notice: {
+				kind: "remote_message",
+				revision: "remote-message",
+				sender: { label: "builder" },
+			},
+			markdown: "The build is green.",
+		};
+		expect(projectAgentChatTranscript([notice])).toHaveLength(1);
+		expect(
+			projectAgentChatTranscript(
+				[notice],
+				[{ clientMessageId: "remote-1-queued" }],
+			),
+		).toEqual([]);
+		const fallback = row(2);
+		fallback.item.clientMessageId = "remote-1-queued";
+		fallback.item.body = { type: "queued_input", state: "dispatched" };
+		const taken = row(3);
+		taken.item.clientMessageId = "remote-1-queued";
+		taken.item.body = notice.item.body;
+		const blocks = projectAgentChatTranscript([notice, fallback, taken]);
+		const shown = blocks.flatMap((block) =>
+			block.kind === "turn" ? block.rows : [block.row],
+		);
+		expect(
+			shown
+				.filter(({ timeline }) => timeline.item.body.type === "notice")
+				.map(({ timeline }) => timeline),
+		).toEqual([taken]);
+		notice.item.body = {
+			type: "provider_evidence", namespace: "dure.delivery", kind: "refused_steer",
+			value: { queuedClientMessageId: "remote-1-queued" },
+		};
+		expect(projectAgentChatTranscript([notice])).toEqual([]);
+		expect(projectAgentChatTranscript([notice, taken])).toEqual(projectAgentChatTranscript([taken]));
+	});
+
 	const queued = (
 		sequence: number,
 		markdown?: string,

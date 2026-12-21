@@ -29,6 +29,7 @@ const NOT_DELIVERED: ReadonlyMap<string, string> = new Map([
 	["agent.posts", "team.notDelivered.agentPosts"],
 	["delivery.refused", "team.notDelivered.refused"],
 	["delivery.expired", "team.notDelivered.expired"],
+	["delivery.unconfirmed", "team.notDelivered.unconfirmed"],
 ]);
 
 export function notDeliveredKey(reason: string): string {

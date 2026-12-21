@@ -50,3 +50,42 @@ describe("Dure's notice of a message from an agent on another backend", () => {
 		}
 	});
 });
+
+describe("Dure's notice in a v10 read", () => {
+	it("reads today's kinds with their summary, and a move by why it stopped", () => {
+		expect(
+			parseAgentNoticeV1({ ...remote, summary: "A message from an agent on build-box." }),
+		).toEqual(parseAgentNoticeV1(remote));
+		expect(
+			parseAgentNoticeV1({
+				kind: "account_move",
+				parts: [],
+				revision: "account-move",
+				summary: "Moved to another account. The agent continues.",
+			}),
+		).toEqual({ kind: "account_move", revision: "account-move" });
+	});
+
+	it("draws a kind or shape it doesn't know by its summary, and nothing without one", () => {
+		const summary = "Something a later Dure says.";
+		for (const notice of [
+			{ kind: "a_later_kind", parts: [], revision: "later-1", summary },
+			{ ...remote, extra: true, revision: "later-1", summary },
+			{ kind: "account_move", parts: [{}], revision: "later-1", summary },
+		]) {
+			expect(parseAgentNoticeV1(notice)).toEqual({
+				kind: "other",
+				revision: "later-1",
+				summary,
+			});
+		}
+		for (const notice of [
+			{ kind: "a_later_kind", parts: [], revision: "later-1" },
+			{ kind: "a_later_kind", summary: "" },
+			{ kind: "a_later_kind", summary: "Two\nlines." },
+			{ kind: "a_later_kind", summary: "x".repeat(513) },
+		]) {
+			expect(parseAgentNoticeV1(notice)).toBeUndefined();
+		}
+	});
+});

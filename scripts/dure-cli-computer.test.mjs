@@ -49,6 +49,8 @@ cp.spawnSync = (command, args) => {
   if (args[0] === "-l") {
     let activePid = fixture.frontmostPid ?? 7;
     let postedCount = 0;
+    let seconds = 0;
+    let lockAttempts = 0;
     const record = (kind, value) => fs.appendFileSync(${JSON.stringify(inputPath)}, JSON.stringify({ kind, ...value }) + "\\n");
     const apps = fixture.desktop?.apps ?? [];
     // As JXA: a filter answers for all its matches, and index 0 is the first.
@@ -64,13 +66,85 @@ cp.spawnSync = (command, args) => {
       return { 0: first, unixId: () => matches.map((app) => app.unixId) };
     };
     const events = {
-      applicationProcesses: { whose: (selector) => fixture.desktop
-        ? matching(selector)
-        : { unixId: () => { record("resolve", selector); return [42]; } } },
+      applicationProcesses: { whose: (selector) => {
+        if (fixture.desktop) return matching(selector);
+        if (selector.unixId) {
+          const menuBarItems = { byName: (menu) => ({ menus: [{ menuItems: { byName: (item) => ({
+            click() { record("menu", { pid: selector.unixId, menu, item }); },
+          }) } }] }) };
+          return [{ menuBars: [{ menuBarItems }] }];
+        }
+        return { unixId: () => { record("resolve", selector); return fixture.pids ?? [42]; } };
+      } },
       keystroke: () => { throw new Error("Global input is forbidden"); },
       keyCode: () => { throw new Error("Global input is forbidden"); },
     };
-    const native = Object.assign((text) => ({ dataUsingEncoding: () => ({ bytes: text }) }), {
+    const array = (values) => ({ count: values.length, objectAtIndex: (i) => values[i] });
+    const app = { AXWindows: fixture.windows ?? [], AXManualAccessibility: false };
+    const native = Object.assign((text) => fixture.windows ? text : ({ dataUsingEncoding: () => ({ bytes: text }) }), {
+      NSFileManager: { defaultManager: { createDirectoryAtPathWithIntermediateDirectoriesAttributesError() {} } },
+      open: (directory) => { if (fixture.trackLock) record("lock", { directory }); return 3; },
+      flock: () => ++lockAttempts <= (fixture.busy ?? 0) ? -1 : 0,
+      close: () => { if (fixture.trackLock) record("release", {}); return 0; },
+      CGEventSourceSecondsSinceLastEventType: () => fixture.typing ? 0 : (fixture.idle ?? 60) + seconds,
+      AXIsProcessTrusted: () => fixture.trusted !== false,
+      AXUIElementCreateApplication: (pid) => { record("ax", { pid }); return app; },
+      AXValueGetValue: (value, type, bytes) => { bytes.values = [value[0], 0, value[1]]; return true; },
+      NSApplication: { sharedApplication: { setActivationPolicy: () => {} } },
+      NSMakeRect: (x, y, width, height) => ({ origin: { x, y }, size: { width, height } }),
+      NSScreen: { screens: { firstObject: { frame: { size: { height: 1080 } } } } },
+      NSTextField: { labelWithString: (text) => ({ text, frame: { size: { width: 70 } } }) },
+      NSFont: { boldSystemFontOfSize: () => ({}) },
+      NSColor: { colorWithSRGBRedGreenBlueAlpha: () => ({}) },
+      NSCursor: { arrowCursor: { image: {} } },
+      NSImageView: { alloc: { initWithFrame: () => ({}) } },
+      NSView: { alloc: { initWithFrame: () => ({ layer: {}, addSubview(label) { this.label = label.text; } }) } },
+      NSPanel: { alloc: { initWithContentRectStyleMaskBackingDefer: (frame, style) => {
+        const contentView = { addSubview(view) { if (view.label) this.label = view.label; } };
+        return {
+          contentView, setFrameOrigin() {},
+          get orderFrontRegardless() {
+            record("pointer", { style, origin: frame.origin, ignoresMouse: this.ignoresMouseEvents, label: contentView.label });
+          },
+          orderOut() { record("hide", {}); },
+        };
+      } } },
+      AXUIElementGetPid: (element, pid) => { pid[0] = fixture.owner ?? 42; return 0; },
+      AXUIElementCopyActionNames: (element, result) => {
+        result[0] = { containsObject: (action) => element.AXRole === "AXCheckBox" && action === "AXPress" };
+        return 0;
+      },
+      AXUIElementPerformAction: (element, action) => {
+        record("press", { target: element.hash, action });
+        if (fixture.takesFocus) activePid = 42;
+        if (!fixture.ignore) element.AXValue = 1;
+        return fixture.pressError ?? 0;
+      },
+      AXUIElementIsAttributeSettable: (element, name, result) => {
+        result[0] = !fixture.readOnly && name === "AXValue";
+        return 0;
+      },
+      AXUIElementCopyAttributeValue: (element, name, result) => {
+        if (name === "AXValue" && element.AXSubrole === "AXSecureTextField") throw Error("Read a secret");
+        result[0] = element[name];
+        return result[0] === undefined ? -25205 : 0;
+      },
+      AXUIElementCopyMultipleAttributeValues: (element, names, options, result) => {
+        result[0] = array(names.map((name) => element[name]));
+        return 0;
+      },
+      AXUIElementCopyAttributeValues: (element, name, start, count, result) => {
+        result[0] = array((element[name] ?? []).slice(start, start + count));
+        return 0;
+      },
+      AXUIElementSetAttributeValue: (element, name, value) => {
+        record("set", { name, value, target: element === app ? "app" : element.hash });
+        if (fixture.setError) return fixture.setError;
+        if (!fixture.ignore) element[name] = value;
+        if (element === app && fixture.fullWindows) app.AXWindows = fixture.fullWindows;
+        return 0;
+      },
+      CFHash: (element) => element.hash,
       NSRunningApplication: { runningApplicationWithProcessIdentifier: (pid) => ({
         // As JXA answers: a nil app, and no bundle identifier.
         isNil: () => (fixture.noApp ?? []).includes(pid), terminated: false,
@@ -104,8 +178,8 @@ cp.spawnSync = (command, args) => {
       },
       responsibility_get_pid_responsible_for_pid: (pid) => (fixture.responsible ?? {})[pid] ?? pid,
       NSWorkspace: { sharedWorkspace: { frontmostApplication: { get processIdentifier() { return activePid; } } } },
-      NSProcessInfo: { processInfo: { systemUptime: 0 } },
-      NSRunLoop: { currentRunLoop: { runUntilDate: (seconds) => record("wait", { seconds }) } },
+      NSProcessInfo: { processInfo: { get systemUptime() { return seconds; } } },
+      NSRunLoop: { currentRunLoop: { runUntilDate: (delay) => { seconds += delay; record("wait", { seconds: delay }); } } },
       NSDate: { dateWithTimeIntervalSinceNow: (seconds) => seconds },
       TISCopyCurrentASCIICapableKeyboardLayoutInputSource: () => ({}),
       TISGetInputSourceProperty: () => ({}),
@@ -143,12 +217,6 @@ cp.spawnSync = (command, args) => {
       return { status: 1, stdout: "", stderr: "execution error: " + error + "\\n" };
     }
   }
-  if (String(args[1]).includes("get unix id of every process")) {
-    return { status: 0, stdout: (fixture.menuPids ?? "42") + "\\n", stderr: "" };
-  }
-  if (String(args[1]).includes("get bundle identifier of")) {
-    return { status: 0, stdout: (fixture.menuBundle ?? "com.apple.Notes") + "\\n", stderr: "" };
-  }
   return { status: 0, stdout: "", stderr: "" };
 };
 require("node:module").syncBuiltinESMExports();
@@ -156,7 +224,7 @@ require("node:module").syncBuiltinESMExports();
   const result = spawnSync(process.execPath, ["--require", preload, cli, ...args], {
     encoding: "utf8",
     timeout: 10_000,
-    env: { ...devTreeEnvironment(root, "computer-test"), PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` },
+    env: { ...devTreeEnvironment(root, "computer-test"), ...fixture.environment, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` },
   });
   expect(result.error).toBeUndefined();
   const calls = existsSync(callsPath)
@@ -329,34 +397,35 @@ describe("dure computer input", () => {
   ])("accepts menu arguments: %j", (...args) => {
     const result = run(["computer", ...args]);
     expect(result).toMatchObject({ status: 0, stderr: "" });
-    expect(result.calls.map(({ command }) => command)).toEqual(["osascript", "osascript", "osascript"]);
-    expect(result.calls[0].args[1]).toContain('unix id of every process whose name is "Notes"');
-    expect(result.calls[1].args[1]).toContain("bundle identifier of first process whose unix id is 42");
-    expect(result.calls[2].args[1]).toContain('first process whose unix id is 42 to click menu item "New Note" of menu "File"');
+    expect(result.calls.map(({ command }) => command)).toEqual(["osascript"]);
+    expect(result.inputs.filter(({ kind }) => kind !== "wait")).toEqual([
+      { kind: "resolve", name: "Notes" },
+      { kind: "menu", pid: 42, menu: "File", item: "New Note" },
+    ]);
   });
 
   it.each([
-    ["", "computer_app_not_running"],
-    ["42, 43", "computer_app_ambiguous"],
-  ])("clicks no menu unless one process has the name (%j)", (menuPids, code) => {
-    const result = run(["computer", "menu", "Notes", "File", "New Note"], { menuPids });
+    [[], "computer_app_not_running"],
+    [[42, 43], "computer_app_ambiguous"],
+  ])("clicks no menu unless one process has the name (%j)", (pids, code) => {
+    const result = run(["computer", "menu", "Notes", "File", "New Note"], { pids });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(code);
-    expect(result.calls.some(({ args }) => String(args[1]).includes("click menu item"))).toBe(false);
+    expect(result.inputs.some(({ kind }) => kind === "menu")).toBe(false);
   });
 
   it("clicks the menu of an app with no bundle identifier", () => {
-    const result = run(["computer", "menu", "Tool", "File", "Open"], { menuBundle: "missing value" });
+    const result = run(["computer", "menu", "Tool", "File", "Open"], { bundles: { 42: null } });
     expect(result).toMatchObject({ status: 0, stderr: "" });
-    expect(result.calls.at(-1).args[1]).toContain("click menu item");
+    expect(result.inputs).toContainEqual({ kind: "menu", pid: 42, menu: "File", item: "Open" });
   });
 
   it.each(["io.hebbian.ade", "io.hebbian.ade.dev.a1b2"])("clicks no menu of Dure's own app (%s)", (menuBundle) => {
-    const result = run(["computer", "menu", "Dure", "File", "New Window"], { menuBundle });
+    const result = run(["computer", "menu", "Dure", "File", "New Window"], { bundles: { 42: menuBundle } });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("computer_target_refused");
-    expect(result.calls).toHaveLength(2);
-    expect(result.calls.some(({ args }) => String(args[1]).includes("click menu item"))).toBe(false);
+    expect(result.calls).toHaveLength(1);
+    expect(result.inputs.some(({ kind }) => kind === "menu")).toBe(false);
   });
 
   it.each([
@@ -646,6 +715,195 @@ describe("dure computer screenshot of a chosen display", () => {
   });
 });
 
+describe("dure computer window", () => {
+  it.each([["--app", "Notes"], ["--pid", "42"]])("captures only the covered window by %s", (option, target) => {
+    const result = run(["computer", "window", option, target, "--", "--help"], desktop({
+      accessibility: false,
+      onScreen: [[41, ON_MAIN, { kCGWindowNumber: 12 }], [42, ON_MAIN, { kCGWindowLayer: 25, kCGWindowNumber: 13 }],
+        [42, ON_MAIN, { kCGWindowNumber: 14 }], [42, ON_SECOND, { kCGWindowNumber: 15 }]],
+    }));
+    expect(result).toMatchObject({ status: 0, stdout: "--help\n" });
+    expect(result.calls.slice(1)).toEqual([{ command: "screencapture", args: ["-x", "-a", "-o", "-l", "14", resolve("--help")] }]);
+    expect(result.inputs).toEqual([]);
+  });
+
+  it.each([[], [[42, ON_MAIN]], [[42, ON_MAIN, { kCGWindowNumber: 0 }]],
+    [[42, ON_MAIN, { kCGWindowNumber: 45, kCGWindowAlpha: 0 }]]])("never widens a missing window to a display", (...onScreen) => {
+    const result = run(["computer", "window", "--app", "Notes"], desktop({ onScreen }));
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr).toContain("computer_window_not_on_display");
+    expect(result.calls.some(({ command }) => command === "screencapture")).toBe(false);
+  });
+
+  it("does not pick among identically named apps", () => {
+    const fixture = desktop();
+    fixture.desktop.apps.push({ name: "Notes", unixId: 43, windows: [] });
+    const result = run(["computer", "window", "--app", "Notes"], fixture);
+    expect(result.stderr).toContain("computer_app_ambiguous");
+    expect(result.calls).toHaveLength(1);
+  });
+});
+
+const axWindow = (...children) => ({ AXRole: "AXWindow", hash: 1, AXChildren: children });
+const toggle = { AXRole: "AXCheckBox", AXTitle: "Show", AXEnabled: true, AXValue: 0, hash: 2 };
+const field = { AXRole: "AXTextField", AXDescription: "Name", AXEnabled: true, AXValue: "before", hash: 3 };
+const controls = { windows: [axWindow(toggle, field)] };
+
+describe("dure computer input coordination", () => {
+  it.each([
+    ["press", "--pid", "42", "Show"], ["fill", "--app", "Notes", "Name", "after"],
+    ["key", "Notes", "return"], ["type", "--pid", "42", "hello"], ["menu", "Notes", "File", "New Note"],
+    ["tree", "--app", "Notes", "--full"],
+  ])("waits for the PID lock and a typing pause before %s", (...args) => {
+    const ax = ["press", "fill", "tree"].includes(args[0]) ? controls : {};
+    const result = run(["computer", ...args], { ...ax, busy: 2, trackLock: true, frontmostPid: 42, idle: 1 });
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+    const order = result.inputs.map(({ kind }) => kind);
+    const firstAction = order.findIndex((kind) => ["press", "set", "posted", "menu"].includes(kind));
+    expect(firstAction).toBeGreaterThan(order.indexOf("lock"));
+    expect(result.inputs.find(({ kind }) => kind === "lock").directory).toMatch(/computer-input\/42$/);
+    expect(result.inputs.slice(0, firstAction).reduce((sum, input) => sum + (input.seconds ?? 0), 0)).toBeGreaterThanOrEqual(1);
+    expect(order.at(-1)).toBe("release");
+  });
+
+  it("lets a person type elsewhere while acting on a different app", () => {
+    const result = run(["computer", "press", "--pid", "42", "Show"], { ...controls, typing: true, frontmostPid: 7 });
+    expect(result.status).toBe(0);
+    expect(result.inputs.some(({ seconds }) => seconds === 0.1)).toBe(false);
+  });
+
+  it.each([{ busy: 500 }, { typing: true }])("leaves a busy app untouched and releases the descriptor", (fixture) => {
+    const result = run(["computer", "fill", "--app", "Notes", "Name", "after"],
+      { ...controls, trackLock: true, frontmostPid: 42, ...fixture });
+    expect(result.status).toBe(1);
+    expect(result.inputs.filter(({ kind }) => ["posted", "set", "activate", "release"].includes(kind))).toEqual([{ kind: "release" }]);
+  });
+
+  it("never locks or waits to read a tree", () => {
+    const result = run(["computer", "tree", "--pid", "42"], { ...controls, trackLock: true, frontmostPid: 42, typing: true });
+    expect(result.status).toBe(0);
+    expect(result.inputs.some(({ kind }) => kind === "lock")).toBe(false);
+  });
+});
+
+describe("dure computer tree", () => {
+  it("reads just the first window without writing, escaping data and skipping protected values", () => {
+    const secret = { ...field, AXSubrole: "AXSecureTextField", AXValue: "secret", hash: 4 };
+    const result = run(["computer", "tree", "--app", "Notes"], {
+      windows: [axWindow(toggle, { ...field, AXValue: "one\ntwo" }, secret), axWindow({ ...field, AXValue: "other" })],
+    });
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+    expect(result.stdout.trim().split("\n").map(JSON.parse)).toMatchObject([
+      { id: "@0-1", role: "AXWindow" },
+      { id: "@0.0-2", role: "AXCheckBox", title: "Show", value: 0, enabled: true },
+      { id: "@0.1-3", label: "Name", value: "one\ntwo" },
+      { id: "@0.2-4", value: null },
+    ]);
+    expect(result.inputs.filter(({ kind }) => !["resolve", "ax", "wait"].includes(kind))).toEqual([]);
+  });
+
+  it("bounds a wide tree, including its strings", () => {
+    const long = { ...field, AXValue: "x".repeat(300) };
+    const result = run(["computer", "tree", "--pid", "42"], { windows: [axWindow(...Array(280).fill(long))] });
+    expect(result.stdout.trim().split("\n")).toHaveLength(257);
+    expect(result.stdout).toContain("Tree truncated");
+    expect(result.stdout).not.toContain("x".repeat(160));
+  });
+
+  it("enables only manual accessibility on the selected app when explicitly asked", () => {
+    const result = run(["computer", "tree", "--app", "Notes", "--full"], {
+      windows: [axWindow()], fullWindows: controls.windows,
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Turned on full accessibility for Notes. It stays on until the app quits.");
+    expect(result.stdout).toContain("AXCheckBox");
+    expect(result.inputs.filter(({ kind }) => ["ax", "set", "activate"].includes(kind))).toEqual([
+      { kind: "ax", pid: 42 }, { kind: "set", name: "AXManualAccessibility", value: true, target: "app" },
+    ]);
+  });
+
+  it.each([
+    [[], { windows: [] }, "no accessible window"],
+    [[], { ...controls, trusted: false }, "Accessibility permission"],
+    [["--full"], { ...controls, setError: -25205 }, "without --full"],
+    [["--full"], { ...controls, bundles: { 42: "io.hebbian.ade" } }, "computer_target_refused"],
+  ])("reports unavailable controls or settings without activating", (options, fixture, error) => {
+    const result = run(["computer", "tree", "--pid", "42", ...options], fixture);
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr).toContain(error);
+    expect(result.inputs.filter(({ kind }) => kind === "set")).toHaveLength(fixture.setError ? 1 : 0);
+    expect(result.inputs.some(({ kind }) => kind === "activate")).toBe(false);
+  });
+});
+
+describe("dure computer background Accessibility input", () => {
+  const effects = (result) => result.inputs.filter(({ kind }) => !["wait", "resolve", "ax"].includes(kind));
+  const positioned = { windows: [axWindow({ ...toggle, AXPosition: [-300, 160], AXSize: [100, 30] })] };
+  it("draws a nonactivating click-through pointer on the control and removes it even after unconfirmed input", () => {
+    const result = run(["computer", "press", "--pid", "42", "Show"], { ...positioned, ignore: true });
+    expect(result.status).toBe(1);
+    expect(effects(result)).toEqual([
+      { kind: "pointer", style: 128, origin: { x: -250, y: 861 }, ignoresMouse: true, label: expect.stringContaining("Dure") },
+      { kind: "press", target: 2, action: "AXPress" },
+      { kind: "hide" },
+    ]);
+  });
+
+  it.each([[["--no-pointer"], {}], [[], { DURE_COMPUTER_POINTER: "0" }]])("can hide the agent pointer", (flags, environment) => {
+    const result = run(["computer", "press", "--pid", "42", ...flags, "Show"], { ...positioned, environment });
+    expect(result.status).toBe(0);
+    expect(effects(result)).toEqual([{ kind: "press", target: 2, action: "AXPress" }]);
+  });
+  it.each(["Show", "@0.0-2"])("presses %s exactly once, even with a lost reply", (selector) => {
+    const result = run(["computer", "press", "--app", "Notes", selector], { ...controls, pressError: -25204 });
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+    expect(effects(result)).toEqual([{ kind: "press", target: 2, action: "AXPress" }]);
+  });
+
+  it.each(["", "one two\n한글", "--help"])("replaces the exact field value with %j", (value) => {
+    const result = run(["computer", "fill", "--pid", "42", "--", "Name", value], controls);
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+    expect(effects(result)).toEqual([{ kind: "set", target: 3, name: "AXValue", value }]);
+  });
+
+  it("does not rewrite an already correct field", () => {
+    const result = run(["computer", "fill", "--pid", "42", "@0.1-3", "before"], controls);
+    expect(result.status).toBe(0);
+    expect(effects(result)).toEqual([]);
+  });
+
+  it.each([
+    [["press", "Show"], { ignore: true }, "no change"],
+    [["press", "Show"], { takesFocus: true }, "came forward"],
+    [["fill", "Name", "new"], { ignore: true }, "did not retain"],
+    [["fill", "Name", "new"], { setError: -25204 }, "did not confirm"],
+  ])("reports unconfirmed %j without repeating or falling back", ([sub, ...payload], fixture, reason) => {
+    const result = run(["computer", sub, "--app", "Notes", ...payload], { ...controls, ...fixture });
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr).toContain("computer_input_unconfirmed");
+    expect(result.stderr).toContain(reason);
+    expect(effects(result)).toHaveLength(1);
+  });
+
+  it.each([
+    [["press", "Show"], { windows: [axWindow(toggle, { ...toggle, hash: 7 })] }],
+    [["press", "@0.0-2"], { windows: [axWindow({ ...toggle, hash: 9 })] }],
+    [["press", "Show"], { windows: [axWindow({ ...toggle, AXEnabled: false })] }],
+    [["press", "Show"], { owner: 43 }],
+    [["press", "Name"], {}],
+    [["fill", "Name", "hi"], { readOnly: true }],
+    [["fill", "Show", "hi"], {}],
+    [["fill", "Name", "hi"], { windows: [axWindow({ ...field, AXSubrole: "AXSecureTextField" })] }],
+    [["press", "Show"], { bundles: { 42: "io.hebbian.ade" } }],
+    [["fill", "Name", "hi"], { bundles: { 42: "com.apple.WebKit.WebContent" } }],
+  ])("refuses unsafe or unsupported %j before any input", ([sub, ...payload], fixture) => {
+    const result = run(["computer", sub, "--pid", "42", ...payload], { ...controls, ...fixture });
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr).toContain("computer_target_refused");
+    expect(effects(result)).toEqual([]);
+  });
+});
+
 describe("dure computer validation before OS effects", () => {
   it.each([
     ["computer"],
@@ -708,6 +966,21 @@ describe("dure computer validation before OS effects", () => {
     ["screenshot", "--app", ""],
     ["screenshot", "--app", "Notes", "first.png", "second.png"],
     ["screenshot", "--pid", "42"],
+    ["window"],
+    ["window", "Notes"],
+    ["window", "--app", "Notes", "--display", "1"],
+    ["window", "--app", "Notes", "one", "two"],
+    ["tree"],
+    ["tree", "Notes", "--full"],
+    ["tree", "--app", "Notes", "--full", "--full"],
+    ["tree", "--pid", "42", "--foreground"],
+    ["press", "--pid", "42"],
+    ["press", "--app", "Notes", "Show", "extra"],
+    ["press", "--app", "Notes", "--foreground", "Show"],
+    ["fill", "--app", "Notes", "Name"],
+    ["fill", "--app", "Notes", "", "text"],
+    ["fill", "--pid", "42", "--full", "Name", "text"],
+    ["window", "--app", "Notes", "--full"],
     ["state", "--display", "1"],
     ["type", "--pid", "0", "hello"],
     ["type", "--pid", "1", "hello"],

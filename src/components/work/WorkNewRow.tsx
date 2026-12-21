@@ -1,6 +1,7 @@
 import { SquarePen } from "lucide-react";
 import { t } from "@/lib/i18n";
 import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
+import { formatShortcutLabels } from "@/lib/settings/shortcutBindings";
 import { draftAt, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
 import { cn } from "@/lib/utils";
@@ -25,7 +26,7 @@ export function WorkNewRow() {
 			<span className="text-meta text-muted-foreground">
 				{draft.body || draft.files.length
 					? t("work.new.draft")
-					: shortcut.join("")}
+					: formatShortcutLabels(shortcut)}
 			</span>
 		</button>
 	);

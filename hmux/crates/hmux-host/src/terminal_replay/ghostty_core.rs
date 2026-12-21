@@ -1167,6 +1167,46 @@ impl GhosttyCoreAdapter {
             .expect("format styled Ghostty core")
     }
 
+    /// The normal screen painted from its top row, after its history unless
+    /// `omit_history`. The formatter leaves out blank rows at the end of what
+    /// it formats, so the history goes whole into the receiver's scrollback,
+    /// trailing blank rows included, before the screen is painted.
+    fn styled_screen_after_history(
+        &self,
+        observation: Observation,
+        omit_history: bool,
+    ) -> Result<Vec<u8>, TerminalReplayError> {
+        let screen = self
+            .core
+            .format(Format::StyledActiveVt)
+            .map_err(|error| engine_error("format active screen", error.0))?;
+        if omit_history {
+            return Ok(screen);
+        }
+        // The history starts at the receiver's first column, in no style.
+        let mut bytes = b"\r\x1b[0m".to_vec();
+        bytes.extend(
+            self.core
+                .format(Format::StyledHistoryVt)
+                .map_err(|error| engine_error("format history", error.0))?,
+        );
+        let blank_tail = self
+            .core
+            .blank_history_tail()
+            .map_err(|error| engine_error("measure blank history", error.0))?;
+        // Each formatted row ends on the receiver's cursor line, which a line
+        // feed then pushes into scrollback; without any, that line stands for
+        // the first blank row.
+        let line_feeds = usize::from(observation.rows) + blank_tail
+            - usize::from(blank_tail == observation.scrollback_rows);
+        bytes.extend_from_slice(b"\x1b[0m");
+        for _ in 0..line_feeds {
+            bytes.extend_from_slice(b"\r\n");
+        }
+        bytes.extend_from_slice(&screen);
+        Ok(bytes)
+    }
+
     fn truncated_plain_repaint(
         &self,
         maximum: usize,
@@ -1363,8 +1403,8 @@ impl TerminalCore for GhosttyCoreAdapter {
     fn screen_contents(&self) -> String {
         String::from_utf8(
             self.core
-                .format(Format::Plain)
-                .expect("format plain Ghostty core"),
+                .format(Format::PlainActive)
+                .expect("format plain Ghostty screen"),
         )
         .expect("Ghostty plain formatter returns UTF-8")
     }
@@ -1407,19 +1447,14 @@ impl TerminalCore for GhosttyCoreAdapter {
         profile: ScreenSnapshotProfile,
         maximum: usize,
     ) -> Result<SnapshotRepaint, TerminalReplayError> {
-        let omit_history = if profile == ScreenSnapshotProfile::ViewportOnly {
-            let observation = self
-                .core
-                .observe()
-                .map_err(|error| engine_error("observe", error.0))?;
-            !observation.alternate_screen && observation.scrollback_rows > 0
-        } else {
-            false
-        };
-        let mut bytes = if omit_history {
-            self.core
-                .format(Format::StyledActiveVt)
-                .map_err(|error| engine_error("format active screen", error.0))?
+        let observation = self
+            .core
+            .observe()
+            .map_err(|error| engine_error("observe", error.0))?;
+        let history = !observation.alternate_screen && observation.scrollback_rows > 0;
+        let omit_history = history && profile == ScreenSnapshotProfile::ViewportOnly;
+        let mut bytes = if history {
+            self.styled_screen_after_history(observation, omit_history)?
         } else {
             self.styled_contents()
         };
@@ -2457,7 +2492,8 @@ fn codex_normal_history_uses_changed_rows_then_bounded_fallback() {
         "history projection must explicitly fall back when bounded pruning makes append arithmetic ambiguous"
     );
 
-    let contents = actor.terminal.screen_contents();
+    // The whole retained history, not only the screen.
+    let contents = String::from_utf8_lossy(&actor.terminal.styled_contents()).into_owned();
     assert!(contents.contains("CODEX_HISTORY_"));
     assert!(
         !contents.contains("Codex: inspecting workspace"),

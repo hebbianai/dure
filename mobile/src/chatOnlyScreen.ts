@@ -40,6 +40,8 @@ interface ChatOnlyController {
   setVisible(visible: boolean): void;
   /** Its computer told of a change in what agents said to the person. */
   told?(): void;
+  /** Whether the agent of its conversation works now. */
+  agentWorks?(works: boolean): void;
   /** Settles once what it sends went, or didn't. None: nothing is on its way. */
   sent?(): Promise<void> | undefined;
   dispose(): void;
@@ -96,7 +98,9 @@ interface ChatOnlyDeps {
   readonly holdBack: (close: () => void) => () => void;
   /** The way to the session of the agent a conversation is with, and its
    * project, as home lists it. */
-  readonly agent: (agentId: string) => { readonly project?: string; readonly open?: () => void };
+  readonly agent: (
+    agentId: string,
+  ) => { readonly project?: string; readonly open?: () => void; readonly works?: true };
   /** A conversation with an agent of this computer is open, or none. */
   readonly talking: (hubId: string | undefined) => void;
 }
@@ -154,6 +158,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       const { source, row } = screen.talk;
       const party = recentAgent(row);
       const agent = party?.agentId ? deps.agent(party.agentId) : undefined;
+      chat.agentWorks?.(agent?.works === true);
       return renderAgentChatScreen(
         {
           title: party?.name ?? t("talk.agent"),
@@ -164,21 +169,23 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     },
     /** An answer typed on an alert was not sent: it goes into the conversation's
      * field. One that is open is made again, to show it. */
-    putBack(hubId: string, conversation: string, unsent: Unsent): void {
+    putBack(hubId: string, conversation: string, unsent: Unsent): boolean {
       const key = recentKey(hubId, conversation);
       if (kept?.key === key) letGo();
       end(key);
       putBack(localStorage, hubId, conversation, unsent);
+      return keptDraft(localStorage, hubId, conversation)?.text.includes(unsent.text) === true;
     },
     /** This computer told of a change in what agents said to the person. */
     told(hubId: string): void {
       if (kept?.hubId === hubId) kept.chat.told?.();
     },
     /** After a render: the chat-only screen now up, or none. Its chat is
-     * shown; any other is let go. */
-    sync(screen: ChatOnlyScreen | undefined): void {
+     * shown, or kept unseen under the Work list (`visible` false), where it
+     * neither reads nor marks anything read; any other is let go. */
+    sync(screen: ChatOnlyScreen | undefined, visible = true): void {
       if (!screen || kept?.key !== keyOf(screen)) letGo();
-      kept?.chat.setVisible(true);
+      kept?.chat.setVisible(visible);
     },
     dispose(): void {
       letGo();

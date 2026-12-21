@@ -1,0 +1,28 @@
+.new-agent .chat__field { flex-wrap: wrap; align-items: end; padding: 12px; gap: 8px; }
+.new-agent__address { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; flex: 0 0 100%; min-width: 0; }
+.new-agent__to, .new-agent__name, .new-agent__run, .new-agent__lead {
+  border: 0; background: none; color: var(--muted-foreground); font: inherit; text-align: left;
+}
+.new-agent__to { padding: 0; color: var(--foreground); font-size: calc(13 * var(--type)); overflow-wrap: anywhere; }
+.new-agent__named { font-size: calc(12 * var(--type)); }
+.new-agent__name { padding: 0; }
+.new-agent__name-input { width: 100%; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--foreground); font: inherit; }
+.new-agent .chat__input { flex: 0 0 100%; padding: 8px 0; }
+.new-agent .chat__send { margin-bottom: 0; }
+.new-agent__settings { flex: 1 1 0; min-width: 0; }
+.new-agent__run { display: flex; flex-wrap: wrap; gap: 3px 5px; padding: 0; width: 100%; font-size: calc(11 * var(--type)); line-height: 1.6; }
+.new-agent__run-part { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.new-agent__run[hidden] { display: none; }
+.new-agent__lead { flex: none; margin: 0 20px 8px; padding: 8px 0; font-size: calc(12 * var(--type)); line-height: 1.5; }
+.new-agent__lead[hidden] { display: none; }
+.new-agent__feedback { color: var(--muted-foreground); font-size: calc(12 * var(--type)); line-height: 1.5; }
+.new-agent__feedback:empty { display: none; }
+.new-agent__feedback p { margin: 8px 0 0; }
+.new-agent__feedback .new-agent__choice { min-height: 36px; padding: 6px 0; }
+.new-agent__choice { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 48px; padding: 12px 20px; border: 0; background: none; color: var(--foreground); font: inherit; text-align: left; overflow-wrap: anywhere; }
+.new-agent__choice:active { background: var(--glass-tint-selected); }
+.new-agent__choice:disabled { opacity: .5; }
+.new-agent__value { color: var(--muted-foreground); text-align: right; }
+.new-agent__change { display: flex; align-items: center; gap: 8px; color: var(--muted-foreground); }
+.new-agent-sheet .sheet__panel { overflow-y: auto; max-height: 85dvh; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+.new-agent__truncated { margin: 12px 20px; color: var(--muted-foreground); font-size: calc(12 * var(--type)); }

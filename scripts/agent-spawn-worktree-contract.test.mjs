@@ -30,3 +30,13 @@ describe("agent spawn worktree names", () => {
     for (const branch of [undefined, null, 1, ["main"]]) expect(validBranch(branch)).toBe(false);
   });
 });
+
+it("reads a cloud checkout only on a saved Run", () => {
+  const cloud = { kind: "cloud", environmentId: "ws~asenvcfg_sample" };
+  expect(validWorktree({ kind: "cloud" })).toBe(true);
+  expect(validWorktree(cloud)).toBe(true);
+  expect(validWorktree(cloud, { allowUnresolvedBase: true })).toBe(false);
+  for (const environmentId of ["", "--flag", "https://example.com", "a".repeat(257)]) {
+    expect(validWorktree({ ...cloud, environmentId })).toBe(false);
+  }
+});

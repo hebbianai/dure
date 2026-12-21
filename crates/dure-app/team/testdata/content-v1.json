@@ -1,6 +1,6 @@
 {
   "about": {
-    "cases": "A message body, hostile ones among them, and the typed tree the one content parser (src/lib/team/messageContent.ts) gives it (design v2 section 12, #3014). Raw HTML is never interpreted, links survive only for https, http and mailto, a remote image is never fetched, and a heading, a table or a line of marks past the parser's bounds stays the text it was. The tree never leaves the client that reads it: a client that reads bodies with this parser is checked against this table."
+    "cases": "A message body, hostile ones among them, and the typed tree the one content parser (src/lib/team/messageContent.ts) gives it (design v2 section 12, #3014). Raw HTML is never interpreted, links survive only for https, http and mailto, a bracketed link to what reads as a file is a file link that only Dure's file viewer opens and never an address, a remote image is never fetched, and a heading, a table or a line of marks past the parser's bounds stays the text it was. The tree never leaves the client that reads it: a client that reads bodies with this parser is checked against this table."
   },
   "cases": [
     {
@@ -263,6 +263,324 @@
             {
               "type": "text",
               "text": "[x](/settings)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a link to a file",
+      "body": "See [the parser](src/lib/team/messageContent.ts).",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "See "
+            },
+            {
+              "type": "file_link",
+              "file": "src/lib/team/messageContent.ts",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "the parser"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a link to a file at a line",
+      "body": "[app](src/app.ts:12:3) and [notes](docs/notes.md#L4)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "file_link",
+              "file": "src/app.ts:12:3",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "app"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "file_link",
+              "file": "docs/notes.md#L4",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "notes"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a link to a file from home, beside the folder or by its name alone",
+      "body": "[notes](~/notes) [build](./scripts/build) [README.md](README.md)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "file_link",
+              "file": "~/notes",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "notes"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "file_link",
+              "file": "./scripts/build",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "build"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "file_link",
+              "file": "README.md",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "README.md"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a file address and a Windows path are links to their files",
+      "body": "[report](file:///tmp/out/report.csv) [a](C:\\Users\\me\\a.txt)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "file_link",
+              "file": "file:///tmp/out/report.csv",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "report"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "file_link",
+              "file": "C:\\Users\\me\\a.txt",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "a"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a file link's words hold no link or mention",
+      "body": "[@theo https://example.com `code` **b**](src/a.ts)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "file_link",
+              "file": "src/a.ts",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "@theo https://example.com "
+                },
+                {
+                  "type": "code",
+                  "text": "code"
+                },
+                {
+                  "type": "text",
+                  "text": " "
+                },
+                {
+                  "type": "strong",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "b"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a cell holds a link to a file",
+      "body": "| [x](src/a.ts) |\n|---|\n| **[y](b.md)** |",
+      "blocks": [
+        {
+          "type": "table",
+          "align": [
+            null
+          ],
+          "head": [
+            [
+              {
+                "type": "file_link",
+                "file": "src/a.ts",
+                "children": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          ],
+          "rows": [
+            [
+              [
+                {
+                  "type": "strong",
+                  "children": [
+                    {
+                      "type": "file_link",
+                      "file": "b.md",
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "y"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a picture of a file is a link to it, never an image",
+      "body": "![shot](out/shot.png)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "!"
+            },
+            {
+              "type": "file_link",
+              "file": "out/shot.png",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "shot"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a destination that reads as no file is text",
+      "body": "[a](src/) [b](#top) [c](Makefile) [d](/api/v1/users) [e](x) [f](src/*.ts)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "[a](src/) [b](#top) [c](Makefile) [d](/api/v1/users) [e](x) [f](src/*.ts)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a destination of another scheme or a host is text",
+      "body": "[a](ftp://a.example/x.txt) [b](tel:12) [c](localhost:3000) [d](example.com/a.html)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "[a](ftp://a.example/x.txt) [b](tel:12) [c](localhost:3000) [d](example.com/a.html)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a file on a network share is text",
+      "body": "[x](//server/share/a.txt)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "[x](//server/share/a.txt)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a path with a control character is text",
+      "body": "[x](a%0Ab.txt)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "[x](a%0Ab.txt)"
             }
           ]
         }

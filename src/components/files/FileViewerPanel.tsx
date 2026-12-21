@@ -155,7 +155,12 @@ export function FileViewerPanel(
         ) : error ? (
           <PanelStatus>
             <FileWarning className="size-6" />
-            <SshFailure error={error} onRetry={() => void document.load(activePath)} className="px-4">
+            <SshFailure
+              error={error}
+              hostId={props.params.source === "ssh" ? props.params.hostId : undefined}
+              onRetry={() => void document.load(activePath)}
+              className="px-4"
+            >
               {/* 원문 오류("No such file... (os error 2)")를 그대로 던지지 않는다 —
                   터미널에 찍힌 경로를 클릭했을 때 가장 흔한 원인은 그 사이 파일이
                   지워진 것이다(QA 산출물은 검증 직후 정리하는 규칙). 사람이 다음

@@ -182,12 +182,31 @@ fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / GIB as f64)
 }
 
+/// One reclaimable `CACHEDIR.TAG` build output folder named in a disk-pressure
+/// warning so the reader can free space immediately (#2685).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ReclaimableBuildOutputHint {
+    pub(crate) project_id: String,
+    pub(crate) path: String,
+    pub(crate) size_bytes: u64,
+}
+
 /// The warning a lead receives: a title and a Markdown body, both saying what
 /// is true at this reading.
+#[cfg(test)]
 pub(crate) fn warning_message(
     volume: &GitCheckoutVolume,
     fall_per_hour: Option<u64>,
     project_names: &[String],
+) -> (String, String) {
+    warning_message_with_candidates(volume, fall_per_hour, project_names, &[])
+}
+
+pub(crate) fn warning_message_with_candidates(
+    volume: &GitCheckoutVolume,
+    fall_per_hour: Option<u64>,
+    project_names: &[String],
+    candidates: &[ReclaimableBuildOutputHint],
 ) -> (String, String) {
     let line = volume.low_line();
     let falling = fall_per_hour.filter(|per_hour| *per_hour > 0);
@@ -223,10 +242,22 @@ pub(crate) fn warning_message(
     } else {
         body.push('.');
     }
+    body.push_str(" Builds in these projects' worktrees fail with \"No space left on device\" when it runs out.\n\n");
+    if !candidates.is_empty() {
+        body.push_str("Largest reclaimable build outputs in merged, unused worktrees. Each command removes all eligible worktrees and build outputs in that project. Omit `--yes` to preview.\n");
+        for candidate in candidates.iter().take(3) {
+            body.push_str(&format!(
+                "- **{}** `{}` — reclaim with `dure storage reclaim --project {} --yes`\n",
+                gib(candidate.size_bytes),
+                candidate.path.replace(['\n', '\r', '`'], "?"),
+                candidate.project_id,
+            ));
+        }
+        body.push('\n');
+    }
     body.push_str(&format!(
-        " Builds in these projects' worktrees fail with \"No space left on device\" when it runs out.\n\n\
-         - `dure storage` shows which worktrees hold the build output; `--project ID` measures one project.\n\
-         - `dure storage reclaim` lists the finished worktrees Dure created and removes nothing; with `--yes` it removes them. Branches and commits are kept.\n\n\
+        "- `dure storage` shows which worktrees hold the build output; `--project ID` measures one project.\n\
+         - `dure storage reclaim` lists eligible worktrees and build outputs. Add `--yes` to remove them. Branches and commits are kept.\n\n\
          This is the only warning until free space has recovered {} above its lowest point for an hour, or for 24 hours.",
         gib(line),
     ));
@@ -491,7 +522,7 @@ mod tests {
              It is falling about 15.0 GiB an hour, which reaches the 20.0 GiB line in about 3.0 hours. \
              Builds in these projects' worktrees fail with \"No space left on device\" when it runs out.\n\n\
              - `dure storage` shows which worktrees hold the build output; `--project ID` measures one project.\n\
-             - `dure storage reclaim` lists the finished worktrees Dure created and removes nothing; with `--yes` it removes them. Branches and commits are kept.\n\n\
+             - `dure storage reclaim` lists eligible worktrees and build outputs. Add `--yes` to remove them. Branches and commits are kept.\n\n\
              This is the only warning until free space has recovered 20.0 GiB above its lowest point for an hour, or for 24 hours."
         );
         let (title, body) = warning_message(&volume(12), Some(15 * GIB), &names[..1]);
@@ -505,5 +536,42 @@ mod tests {
         assert!(body.starts_with(
             "Free space on the volume holding Dure is **25.0 GiB of 1000.0 GiB**. Builds"
         ));
+    }
+
+    #[test]
+    fn falling_fast_warning_names_top_three_reclaimable_build_outputs_with_commands() {
+        let names = ["Dure".to_owned()];
+        let candidates = vec![
+            ReclaimableBuildOutputHint {
+                project_id: "dure".into(),
+                path: "/repo/.worktrees/a/target".into(),
+                size_bytes: 24 * GIB,
+            },
+            ReclaimableBuildOutputHint {
+                project_id: "dure".into(),
+                path: "/repo/.worktrees/b/target".into(),
+                size_bytes: 12 * GIB,
+            },
+            ReclaimableBuildOutputHint {
+                project_id: "tools".into(),
+                path: "/tools/.worktrees/c/target".into(),
+                size_bytes: 6 * GIB,
+            },
+            ReclaimableBuildOutputHint {
+                project_id: "tools".into(),
+                path: "/tools/.worktrees/d/target".into(),
+                size_bytes: 2 * GIB,
+            },
+        ];
+        let (title, body) =
+            warning_message_with_candidates(&volume(54), Some(15 * GIB), &names, &candidates);
+        assert_eq!(title, "Disk space is falling fast on this host");
+        assert!(body.contains("**24.0 GiB** `/repo/.worktrees/a/target` — reclaim with `dure storage reclaim --project dure --yes`"));
+        assert!(body.contains("**12.0 GiB** `/repo/.worktrees/b/target`"));
+        assert!(body.contains("**6.0 GiB** `/tools/.worktrees/c/target` — reclaim with `dure storage reclaim --project tools --yes`"));
+        assert!(
+            !body.contains("/tools/.worktrees/d/target"),
+            "only top three are listed"
+        );
     }
 }

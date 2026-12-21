@@ -34,6 +34,7 @@ impl CatalogSource for NoSessions {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
         }
     }
 }
@@ -80,7 +81,7 @@ impl ListeningHub {
         hello::read_ack(&mut tls).is_ok_and(|ack| ack.device_id == phone.device_id)
     }
 
-    /// Removes the phone as this app's own hub does.
+    /// Removes the phone as a hub does: its token first, then its connections.
     async fn cut(&self, device_id: &str) -> Result<Cut, String> {
         self.registry.revoke(device_id).unwrap();
         self.server.disconnect_device(device_id);
@@ -209,9 +210,6 @@ impl<'a> Servers<'a> {
 }
 
 impl Hubs for Servers<'_> {
-    fn in_app(&self) -> impl PhoneHost + '_ {
-        BackendHub::new(&self.build_box, "stable".to_string())
-    }
     fn backend(&self) -> Result<impl PhoneHost + '_, String> {
         Ok(BackendHub::new(&self.build_box, "stable".to_string()))
     }

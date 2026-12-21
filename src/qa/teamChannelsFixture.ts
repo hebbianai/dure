@@ -4,6 +4,7 @@
 // team contract can stand in for this file without touching the view.
 import type { FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import { atlasAsks } from "@/qa/teamChannelsAsks";
+import { fixtureTextAttachment } from "@/qa/teamChannelsTexts";
 import { withRestore } from "@/qa/teamRestoreFixture";
 import type { TeamChannelsApp, Written, WrittenListed } from "@/qa/teamChannelsWritten";
 import { personalChannelFixture, personalFixture } from "@/qa/teamPersonalFixture";
@@ -341,6 +342,15 @@ function fewFixture(): Written {
 		message("d-atlas", 1, VIEWER, at(8, 50), "Keep an eye on #design today, Ray may ask you for the CSP check."),
 		message("d-atlas", 2, "a-atlas", at(8, 51), "Will do."),
 		...atlasAsks(at, VIEWER),
+		// Text files an agent sends: a Markdown note, code, and a log over the
+		// 64 KB a card reads (#3114).
+		message("d-atlas", 3 + atlasAsks(at, VIEWER).length, "a-atlas", at(10, 30), "The copy rules I checked against, the renderer, and last night's build log.", {
+			attachments: [
+				fixtureTextAttachment("rules-md", "message-rules.md"),
+				fixtureTextAttachment("render-ts", "renderMessage.ts"),
+				fixtureTextAttachment("build-log", "build.log"),
+			],
+		}),
 	];
 	const notes = [
 		message("c-notes", 1, VIEWER, at(18, 0, 2), "Ideas for the onboarding flow:\n\n1. Start with one agent\n2. Show the Work view early\n3. Ask before the first push"),
@@ -373,7 +383,7 @@ function fewFixture(): Written {
 					listed("c-design", { name: "design", lastSeq: 14, unread: 4, mentions: 1 }),
 					listed("c-release", { name: "release", privateChannel: true }),
 					listed("d-ray", { dm: [VIEWER, "p-ray"], lastSeq: 1, unread: 1, mentions: 1 }),
-					listed("d-atlas", { dm: [VIEWER, "a-atlas"], lastSeq: 2 + atlasAsks(at, VIEWER).length }),
+					listed("d-atlas", { dm: [VIEWER, "a-atlas"], lastSeq: 3 + atlasAsks(at, VIEWER).length }),
 				],
 			}),
 			members: keyed(members),

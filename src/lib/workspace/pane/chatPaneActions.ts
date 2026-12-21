@@ -44,11 +44,6 @@ export interface ChatPaneSessionFacts {
 
 export interface ChatPaneHandlers {
 	readonly interrupt: () => Promise<void>;
-	/** The GUI's awaited recovery for one retained failure, never inferred text. */
-	readonly resendLastMessage?: {
-		readonly failureId: string;
-		readonly run: () => Promise<void>;
-	};
 	/** Present only when the usage-limit handoff policy has a target: the
 	 * pane-scoped switch to that account (Settings opt-in already checked). */
 	readonly handoff?: () => Promise<void>;
@@ -80,8 +75,8 @@ export function chatPaneActionEntry(
 	const status = chatPaneStatus(session);
 	const interruptOffered =
 		status === "turn_active" && !session.interrupting && !session.locked;
-	// Explicit resends and account moves require the same idle, unlocked pane
-	// that the composer and toolbar expose.
+	// Account moves require the same idle, unlocked pane that the toolbar
+	// exposes.
 	const idleActionsOffered =
 		status === "idle" && !session.locked && !session.accountMovesLocked;
 	const error =
@@ -103,9 +98,6 @@ export function chatPaneActionEntry(
 		}),
 		actions: {
 			...(interruptOffered ? { interrupt: handlers.interrupt } : {}),
-			...(idleActionsOffered && handlers.resendLastMessage
-				? { resend_last_message: handlers.resendLastMessage.run }
-				: {}),
 			...(idleActionsOffered && handlers.handoff
 				? { handoff: handlers.handoff }
 				: {}),

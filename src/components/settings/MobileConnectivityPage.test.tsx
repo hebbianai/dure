@@ -20,7 +20,7 @@ const {
 		hubRemovals: vi.fn(async () => []),
 		hubDevices: vi.fn(async () => [] as PairedDevice[]),
 		hubHostAct: vi.fn(async (_action: string) => {}),
-		hubHostState: vi.fn(async (): Promise<HubHostState> => ({ route: "in_app", notice: null })),
+		hubHostState: vi.fn(async (): Promise<HubHostState> => ({ route: "backend", notice: null })),
 		onHubHostState: vi.fn(async (_callback: (state: HubHostState) => void) => () => {}),
 		hubPairingOffer: vi.fn(
 			async (_label: string, _address: string, _relay: string, _oneTime: boolean) => ({
@@ -80,7 +80,7 @@ afterEach(() => {
 	hubDevices.mockResolvedValue([]);
 	hubHostAct.mockReset();
 	hubHostState.mockReset();
-	hubHostState.mockResolvedValue({ route: "in_app", notice: null });
+	hubHostState.mockResolvedValue({ route: "backend", notice: null });
 	hubConnectionOn.mockReset();
 	hubConnectionOn.mockResolvedValue(true);
 	hubPushService.mockReset();
@@ -344,17 +344,26 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 		expect(screen.queryByText(/phone_hub_not_hosted/)).toBeNull();
 	});
 
-	it("reads the device list again when the hub moves", async () => {
+	it("says it is getting the connection ready while nothing serves the phones, and reads the list once the backend does", async () => {
 		let publish: (state: HubHostState) => void = () => {};
 		onHubHostState.mockImplementationOnce(async (callback) => {
 			publish = callback;
 			return () => {};
 		});
+		hubHostState.mockResolvedValue({ route: "waiting", notice: null });
+		hubDevices.mockRejectedValue(new Error("The phone connection isn't ready yet"));
 		render(<MobileConnectivityPage />);
 		await waitFor(() => expect(hubDevices).toHaveBeenCalledTimes(1));
+		// The read has failed by now.
+		await act(async () => {});
+		expect(screen.queryByText("앱을 받고 페어링하세요.")).toBeNull();
+		expect(screen.queryByText("Dure 백엔드에서 폰 목록을 읽지 못했습니다.")).toBeNull();
+		expect(screen.queryByText(/isn't ready yet/)).toBeNull();
+		expect(screen.getByText("휴대폰 연결을 준비하고 있습니다…")).toBeTruthy();
 		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "내 폰" }]);
 		act(() => publish(backend));
 		expect(await screen.findByText("내 폰")).toBeTruthy();
+		expect(screen.queryByText("휴대폰 연결을 준비하고 있습니다…")).toBeNull();
 	});
 
 	it.each([
@@ -380,7 +389,7 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 			sent: "use_this_apps_backend",
 		},
 	] as const)("shows only the $notice.cause notice and runs its one action", async (row) => {
-		hubHostState.mockResolvedValue({ route: "in_app", notice: row.notice });
+		hubHostState.mockResolvedValue({ route: "backend", notice: row.notice });
 		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "내 폰" }]);
 		render(<MobileConnectivityPage />);
 
@@ -408,9 +417,9 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 		await waitFor(() => expect(hubHostAct).toHaveBeenCalledWith(row.sent));
 	});
 
-	it("keeps the page beside a failed handover and retries it", async () => {
+	it("shows only a failed handover's notice, with the phones off, and retries it", async () => {
 		hubHostState.mockResolvedValue({
-			route: "in_app",
+			route: "waiting",
 			notice: { cause: "handover_failed", reason: "백엔드가 답하지 않았습니다" },
 		});
 		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "내 폰" }]);
@@ -418,16 +427,18 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 
 		expect(
 			await screen.findByText(
-				"폰은 계속 이 앱을 통해 연결됩니다. 연결을 Dure 백엔드로 옮기는 작업이 끝나지 않았습니다.",
+				"이 컴퓨터에서 휴대폰 연결이 꺼져 있습니다: 연결을 옮기는 작업이 끝나지 않았습니다.",
 			),
 		).toBeTruthy();
-		expect(await screen.findByText("내 폰")).toBeTruthy();
+		expect(screen.queryByText("내 폰")).toBeNull();
+		expect(screen.queryByText("앱을 받고 페어링하세요.")).toBeNull();
+		expect(screen.queryByText("휴대폰 연결을 준비하고 있습니다…")).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
 		await waitFor(() => expect(hubHostAct).toHaveBeenCalledWith("try_again"));
 	});
 
 	it("says why an action failed and keeps its button", async () => {
-		hubHostState.mockResolvedValue({ route: "in_app", notice: { cause: "backend_unsupported" } });
+		hubHostState.mockResolvedValue({ route: "backend", notice: { cause: "backend_unsupported" } });
 		hubHostAct.mockRejectedValueOnce(new Error("backend_reconcile_cli_unavailable"));
 		render(<MobileConnectivityPage />);
 
@@ -487,7 +498,7 @@ describe("Settings → Mobile: whether phones can connect", () => {
 
 		hubDevices.mockRejectedValue(new Error("unreadable"));
 		render(<MobileConnectivityPage />);
-		expect(await screen.findByText(/unreadable/)).toBeTruthy();
+		expect(await screen.findByText(t("settings.mobile.devices.readFailed"))).toBeTruthy();
 		expect(hubConnectionOn).not.toHaveBeenCalled();
 		cleanup();
 
@@ -534,20 +545,21 @@ describe("Settings → Mobile: where phone alerts go", () => {
 		expect(line.previousElementSibling?.textContent).toBe(t("settings.mobile.subtitle"));
 	});
 
-	it("names a file that can't be used from home, with the way out, and asks again when the hub moves", async () => {
+	it("names a file that can't be used from home, with the way out, once the backend's hub serves", async () => {
 		let publish: (state: HubHostState) => void = () => {};
 		onHubHostState.mockImplementationOnce(async (callback) => {
 			publish = callback;
 			return () => {};
 		});
-		hubPushService.mockResolvedValue(brokenFile);
+		hubHostState.mockResolvedValue({ route: "waiting", notice: null });
+		hubPushService.mockRejectedValue(new Error("The phone connection isn't ready yet"));
 		render(<MobileConnectivityPage />);
+		await waitFor(() => expect(hubPushService).toHaveBeenCalledTimes(1));
+		hubPushService.mockResolvedValue(brokenFile);
+		act(() => publish({ route: "backend", notice: null }));
 		const line = await screen.findByText(unusable);
 		expect(line.className).toContain("text-status-warn");
 		expect(line.querySelector("svg")).not.toBeNull();
-		hubPushService.mockResolvedValue({ kind: "official" });
-		act(() => publish({ route: "backend", notice: null }));
-		await waitFor(() => expect(screen.queryByText(unusable)).toBeNull());
 		expect(hubPushService).toHaveBeenCalledTimes(2);
 	});
 
@@ -563,7 +575,7 @@ describe("Settings → Mobile: where phone alerts go", () => {
 	});
 
 	it("leaves the line out while one notice stands in for the page", async () => {
-		hubHostState.mockResolvedValue({ route: "in_app", notice: { cause: "backend_unsupported" } });
+		hubHostState.mockResolvedValue({ route: "backend", notice: { cause: "backend_unsupported" } });
 		hubPushService.mockResolvedValue(brokenFile);
 		render(<MobileConnectivityPage />);
 		expect(await screen.findByRole("button", { name: "이 앱의 백엔드 사용" })).toBeTruthy();

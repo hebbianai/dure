@@ -15,8 +15,8 @@ import { wholeProjectId } from "./project-selector.mjs";
 import { collectAgentManager, collectAgentManagerChoice, formatAgentManager, formatAgentManagerChoice }
   from "./agent-manager-choice.mjs";
 import { assertNoConversationProjectOptions } from "./conversation-project-options.mjs";
-import { formatRunCandidates, listRunRecords, resolveRunAgent, runtimeStateLabel, runtimeToActOn, withSelector }
-  from "./run-agent-selection.mjs";
+import { listRunRecords, resolveRunAgent, runtimeStateLabel, runtimeToActOn, withSelector } from "./run-agent-selection.mjs";
+import { formatRunCandidates } from "./run-candidates.mjs";
 import { collectConversationAgentResume, conversationAgentArgs, formatConversationAgentResume }
   from "./conversation-agent-resume.mjs";
 import { agentRunningConversation, conversationHolders, runningSessions } from "./conversation-holders.mjs";
@@ -27,6 +27,7 @@ import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse
 import { formatRecoveryPin, RECOVERY_SWITCHES, requestRecoveryPin } from "./recovery-pin.mjs";
 import { collectRunLaunch, formatRunLaunch, noRuntimeReason, readRunReceipt } from "./run-launch.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
+import { observeRunStatuses } from "./run-list-status.mjs";
 import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
 import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
 import { shortIds } from "./short-id.mjs";
@@ -76,6 +77,8 @@ For a Run that did not launch, show names the launch state, the stage and the er
 an Agent whose runtime the backend has recorded, as they are refused without one.
 Switch-account and resume read such an Agent's runtime once more before they refuse,
 and go on if the backend has recorded it since; otherwise they say how far its launch got.
+List shows recovery (on/off) and current liveness (alive/exited); either is unknown
+when its backend cannot report it. These are recovery and liveness in --json.
 launchState describes the original launch, not current process liveness. List is
 bounded to 64 records; continue with nextCursor until null. A name shared by
 several listed Agents, or by several Runs when no listed Agent has it, is refused
@@ -364,7 +367,8 @@ export async function collectRunsCommand({
     if (action === "list") {
       const { page, backend: listedBackend, error } = await listRunRecords({ backend, requestBackend, cursor: opts.cursor });
       return error ? failure(error) : { ...base, ok: true, backend: listedBackend, ...page,
-        runs: page.runs.map((entry) => withSelector(registry, entry)) };
+        runs: (await observeRunStatuses(page.runs, { backend, requestBackend, registry }))
+          .map((entry) => withSelector(registry, entry)) };
     }
     const found = await resolveRunAgent({ selector, registry, backend, requestBackend,
       retry: (agentId) => exactRunRetry({ action, agentId, opts, backendId: backend.profile.id }) });
@@ -614,9 +618,9 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
     ...(report.recovery?.continuation ? formatRunRecovery(report.recovery, reference) : []),
   ], reference).join("\n");
   if (report.action === "list") return [
-    "NAME\tPROVIDER\tLAUNCH STATE (not liveness)\tPULL REQUEST",
+    "NAME\tPROVIDER\tRECOVERY\tLIVE\tLAUNCH STATE (not liveness)\tPULL REQUEST",
     ...report.runs.map((entry) =>
-      `${listedName(entry)}\t${entry.providerId}\t${entry.launchState}\t${pullRequestCell(entry)}`),
+      `${listedName(entry)}\t${entry.providerId}\t${entry.recovery ?? "unknown"}\t${entry.liveness ?? "unknown"}\t${entry.launchState}\t${pullRequestCell(entry)}`),
     ...pullRequestObservationLines(report.pullRequestObservation, nowMs),
     ...(report.nextCursor ? [`Next cursor: ${report.nextCursor}`] : []),
   ].join("\n");
@@ -633,13 +637,14 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
 }
 
 function formatRun(report, reference, nowMs) {
-  const { run, runtime, parentSelector } = report;
+  const { run, runtime, parentSelector, manager } = report;
   const source = runtime.receipt?.authority?.authority;
   // Sessions and workspaces are taken by their short IDs (short-id.mjs); the
   // Agent's ID is shown as its reference says, and the operation whole, as
   // --operation-id takes it.
   const show = shortIds([reference.agentId, source?.binding.sessionId, source?.runtimeWorkspaceId,
-    run?.parent?.sessionId, run?.parent?.workspaceId].filter((id) => id !== undefined));
+    run?.parent?.sessionId, run?.parent?.workspaceId, manager?.sessionId, manager?.workspaceId]
+    .filter((id) => id !== undefined));
   // Open, switch-account and resume act on the recorded runtime and are refused
   // without one. Its provider may still run, when only recording it failed.
   const hasRuntime = runtime.state !== "unmanaged";
@@ -657,7 +662,7 @@ function formatRun(report, reference, nowMs) {
       ...(run.parent ? [`Parent session: ${show(run.parent.sessionId)} --workspace ${show(run.parent.workspaceId)}`] : []),
       ...(run.sendDelivery ? [`Send delivery: ${run.sendDelivery} (dure send uses only its durable inbox)`] : []),
     ] : ["No Run record: launched, resumed or imported by the app."]),
-    ...formatAgentManager(report),
+    ...formatAgentManager(report, show),
     ...(hasRuntime ? [
       `Open: ${runCommandLine(reference, "open")} --space <space-id>`,
       `Switch account: ${runCommandLine(reference, "switch-account")} --account <account>`,

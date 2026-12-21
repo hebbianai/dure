@@ -79,6 +79,7 @@ import { dispatchCliExternalWorkspaceRequest } from "@/lib/cli/cliExternalWorksp
 import { openExternalWorkspaceForPane } from "@/lib/workspace/externalWorkspace";
 import { dispatchCliWorktreePresentation } from "@/lib/cli/cliWorktreePresentation";
 import { dispatchCliUnopenedAgentVisibility } from "@/lib/cli/cliUnopenedAgentVisibility";
+import { workListCommand } from "@/lib/cli/cliWorkList";
 import { openLocalFilePane } from "@/lib/files/localFilePane";
 import { presentLocalFile } from "@/lib/files/localFilePresentation";
 
@@ -135,6 +136,17 @@ export async function startCliServer(
     stopPaneOwnerReporter = await installMountedPaneWindowReporter();
     unlistenRequests = await listen<CliRequest>("cli:request", async (e) => {
       const { reqId, action, params } = e.payload;
+      if (action === "work.list") {
+        if (getCurrentWebviewWindow().label !== "main" || !(await claimCliRequest(reqId))) return;
+        const result = await workListCommand(params).then(
+          (work) => ({ ok: true, work }),
+          (error) => ({ ok: false, error: {
+            code: "work_list_failed", message: error instanceof Error ? error.message : "Could not update Work.",
+          } }),
+        );
+        await completeCliRequest(reqId, result, action);
+        return;
+      }
       if (await dispatchCliAgentNotifyRequest(e.payload, {
         claim: claimCliRequest,
         complete: completeCliRequest,

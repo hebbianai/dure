@@ -1,4 +1,3 @@
-import { conversationActivityAt } from "@/lib/agents/chat/conversationPresentationState";
 import type { ProviderConversationRecord } from "@/lib/agents/providerConversationDiscovery";
 import {
 	type ProviderConversationProjectLocation,
@@ -64,25 +63,6 @@ export function agentRowActivityAt(
 	return conversationAt === undefined
 		? promptAt
 		: Math.max(promptAt, conversationAt);
-}
-
-/** When each of these agents was last active, by Agent id: its latest prompt
- * (`promptActivity`, by session id) or its provider conversation's latest
- * activity, the time its rows show. One whose activity was never seen has no
- * entry. */
-export function agentActivityTimes(
-	agents: readonly Agent[],
-	promptActivity: Readonly<Record<string, RecentAgentActivity | undefined>>,
-): ReadonlyMap<string, number> {
-	const times = new Map<string, number>();
-	for (const agent of agents) {
-		const at = agentRowActivityAt(
-			promptActivity[agent.sessionId],
-			conversationActivityAt(agent.id, managedConversationId(agent)),
-		);
-		if (at !== undefined) times.set(agent.id, at);
-	}
-	return times;
 }
 
 /** The last prompt an agent was given, from the same two observations as its

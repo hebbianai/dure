@@ -13,7 +13,7 @@ import {
 	providerGlyph,
 	trayBadge,
 } from "@/lib/menuBar/menuBarPictures";
-import { type WorkRowPlace, workRowDetails } from "@/lib/work/conversationList";
+import { type NamedWorkRow, workRowDetails } from "@/lib/work/conversationList";
 import type { WorkConversationPlace } from "@/lib/work/workConversationStore";
 import type { DesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
@@ -24,7 +24,7 @@ export const MENU_BAR_ROWS = 8;
 const NAME_LIMIT = 48;
 
 /** One of Work's rows, as the menu shows it. */
-export interface MenuBarConversation extends WorkRowPlace {
+export interface MenuBarConversation extends NamedWorkRow {
 	provider?: string;
 	/** Unread words, a question still open, or a question or approval in the
 	 * agent's own dialog: one mark for all. */

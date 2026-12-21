@@ -176,6 +176,43 @@ describe("dependencyEntries", () => {
     );
   });
 
+  test("keeps a unit in every folder that holds it, as builds of the same crates give it one fingerprint", () => {
+    const root = scratch();
+    // Hmux's runtime and its SSH host programs compile the same crates for one
+    // target in two folders, each with its own host folder, and a second
+    // workspace compiles the same macro for the host.
+    const runtime = "ws/target/x86_64-unknown-linux-musl/release";
+    const hosts = [host, "ws/target/remote-build/release", "other/target/release"];
+    for (const profile of [runtime, musl]) {
+      unit(root, profile, `dure-app-${ID("1")}`, N("1"), [N("2"), N("3")]);
+      compiled(root, profile, `dure-app-${ID("1")}`, [], new Date());
+      unit(root, profile, `serde-${ID("2")}`, N("2"));
+      write(root, [`${profile}/deps/libserde-${ID("2")}.rlib`]);
+    }
+    for (const profile of hosts) {
+      unit(root, profile, `serde_derive-${ID("3")}`, N("3"));
+      write(root, [`${profile}/deps/libserde_derive-${ID("3")}.dylib`]);
+    }
+    unit(root, "other/target/release", `dure-${ID("4")}`, N("4"), [N("3")]);
+    compiled(root, "other/target/release", `dure-${ID("4")}`, [], new Date());
+    expect(dependencyEntries(root, ["ws/target", "other/target"], own)).toEqual(
+      [
+        ...[runtime, musl].flatMap((profile) => [
+          `${profile}/.fingerprint/dure-app-${ID("1")}`,
+          `${profile}/.fingerprint/serde-${ID("2")}`,
+          `${profile}/deps/dure_app-${ID("1")}.d`,
+          `${profile}/deps/libserde-${ID("2")}.rlib`,
+        ]),
+        ...hosts.flatMap((profile) => [
+          `${profile}/.fingerprint/serde_derive-${ID("3")}`,
+          `${profile}/deps/libserde_derive-${ID("3")}.dylib`,
+        ]),
+        `other/target/release/.fingerprint/dure-${ID("4")}`,
+        `other/target/release/deps/dure-${ID("4")}.d`,
+      ].sort(),
+    );
+  });
+
   test("leaves out an own unit Cargo would compile again: a file it read is newer than its compilation, gone or unknown", () => {
     const root = scratch();
     const start = new Date("2026-12-01T10:00:00Z");

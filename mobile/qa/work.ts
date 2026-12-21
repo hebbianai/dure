@@ -1,0 +1,147 @@
+/**
+ * The phone's Work list for design captures (#3089), with the made-up agents
+ * of `workFixture.ts`. `&lang=en|ko` as the other pages, and `?scene=`
+ * - `list` (default): the list as a drawer over login-fix's conversation,
+ *   as the app opens on the last conversation;
+ * - `first`: the list alone, as on a phone with no conversation yet;
+ * - `search`: Search open, with `&search=<words>` typed and
+ *   `&scope=waiting|working|pinned` taken;
+ * - `computers`: the computers sheet over the list, one SSH host not answering;
+ * - `some`: the list with that host not answering, as the foot says it.
+ * The page lays the list out as `app.ts` does, in the same workspace.
+ */
+import "../src/styles.css";
+import "./device.css";
+import { recentKey } from "@/lib/team/recentConversations";
+import { renderAgentChatScreen } from "../src/agentChatView";
+import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/censusView";
+import { renderComputersSheet } from "../src/computersSheetView";
+import { element } from "../src/dom";
+import { t } from "../src/i18n";
+import { createTalkView } from "../src/talkView";
+import { watchTextSize } from "../src/textSize";
+import { drawerParts } from "../src/workDrawer";
+import { applyQaLanguage } from "./language";
+import { OPEN_TALK, workFixture } from "./workFixture";
+
+const query = new URLSearchParams(location.search);
+applyQaLanguage(query);
+watchTextSize();
+const ko = document.documentElement.lang === "ko";
+const scene = query.get("scene") ?? "list";
+const now = Date.now();
+const MINUTE = 60_000;
+const scope = query.get("scope");
+let model: CensusModel = {
+	...workFixture(ko, now),
+	...(scene === "first" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
+	...(scene === "search"
+		? {
+				search: {
+					query: query.get("search") ?? "",
+					...(scope === "waiting" || scope === "working" || scope === "pinned" ? { scope: { kind: scope } } : {}),
+				},
+			}
+		: {}),
+	...(scene === "computers" || scene === "some" ? { computers: { paired: 3, connected: 2 } } : {}),
+};
+
+/** login-fix's conversation, which the list stands over. */
+function conversation(): HTMLElement {
+	const said = (seq: number, author: string, minutes: number, body: string) => ({
+		id: `m-${seq}`,
+		conversation: OPEN_TALK.conversation,
+		seq,
+		author,
+		body,
+		createdAtMs: now - minutes * MINUTE,
+	});
+	const messages = ko
+		? [
+				said(1, "me", 52, "오늘 아침부터 main에서 로그인 테스트가 실패해요. 봐 줄래요?"),
+				said(2, "agent", 31, "찾았어요. 두 창에서 동시에 로그인하면 갱신 토큰이 사라져요."),
+				said(3, "agent", 3, "고치는 방법은 두 가지예요.\n\n- **A**는 옛 토큰을 일주일 유지해요.\n- **B**는 더 단순하지만 모두를 한 번 로그아웃시켜요.\n\n어느 쪽으로 할까요?"),
+			]
+		: [
+				said(1, "me", 52, "The login test fails on main since this morning. Can you look?"),
+				said(2, "agent", 31, "Found it. The refresh token is dropped when two windows sign in at once."),
+				said(3, "agent", 3, "Two ways to fix it:\n\n- **A** keeps the old tokens valid for a week.\n- **B** is simpler, but signs everyone out once.\n\nWhich one?"),
+			];
+	const answer = { answer: "messages", with: { messages, more: false } };
+	const view = createTalkView({
+		row: {
+			conversation: OPEN_TALK.conversation,
+			kind: "dm",
+			with: [{ principal: "agent", kind: "agent", agentId: OPEN_TALK.agent, name: OPEN_TALK.agent }],
+			newest: { seq: 3, atMs: now - 3 * MINUTE, author: "agent", text: "", files: 0 },
+			unread: 0,
+			asking: 0,
+			lastReadSeq: 3,
+		},
+		computer: "MacBook Pro",
+		query: async () => ({ result: { answer } }),
+		command: async () => ({ result: { reply: { reply: "done" } } }),
+		keep: () => {},
+		draft: { read: () => undefined, write: () => {} },
+		copyText: async () => true,
+		showFile: async () => {},
+	});
+	const page = renderAgentChatScreen(
+		{ title: OPEN_TALK.agent, machine: "web · MacBook Pro" },
+		{ back: () => {}, chat: (container) => view.mount(container), work: () => {} },
+	);
+	return page;
+}
+
+const root = document.getElementById("root")!;
+const actions: CensusActions = {
+	open: () => {},
+	openTalk: () => {},
+	answerApproval: () => {},
+	answerKey: () => {},
+	pair: () => {},
+	settings: () => {},
+	computers: () => {},
+	startNew: () => {},
+	refresh: () => {},
+	hold: () => {},
+	openLink: () => {},
+	dismissPhoneUpdate: () => {},
+	search: (search) => {
+		model = { ...model, search };
+		draw();
+		if (search) root.querySelector<HTMLInputElement>(".work-search__input")?.focus();
+	},
+	typed: (search) => {
+		model = { ...model, search };
+	},
+};
+
+function draw(): void {
+	const view = element("div", "view");
+	const under = scene !== "first";
+	const workspace = element("div", under ? "workspace workspace--drawer" : "workspace");
+	const sidebar = element("aside", "workspace__list");
+	sidebar.append(renderHomeScreen(model, actions));
+	const detail = element("div", "workspace__detail");
+	const empty = element("section", "workspace__empty");
+	empty.append(element("h1", undefined, t("workspace.selectSession")));
+	detail.append(empty);
+	workspace.append(sidebar, detail);
+	if (under) {
+		const parts = drawerParts(conversation(), OPEN_TALK.agent, () => {});
+		detail.append(parts.behind);
+		workspace.append(parts.peek);
+	}
+	view.append(workspace);
+	if (scene === "computers") {
+		const computers = [
+			{ id: "laptop", label: "MacBook Pro", connected: true },
+			{ id: "studio", label: "Studio", connected: true },
+			{ id: "build", label: "build-server", connected: false },
+		];
+		view.append(renderComputersSheet(computers, { dismiss: () => {}, pair: () => {}, addHost: () => {} }));
+	}
+	root.replaceChildren(view);
+}
+draw();

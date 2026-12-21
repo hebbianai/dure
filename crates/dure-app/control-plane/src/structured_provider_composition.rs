@@ -132,7 +132,7 @@ pub(super) fn prepare_managed_structured_runtime(
     let address_root = backend_root.address_for(&backend_root.durable().join(&directory))?;
     let configuration = managed_structured_runtime::ManagedStructuredRuntimeConfiguration::new(
         &descriptor.generation,
-        ManagedProviderExecutable::new(provider, provider.id()),
+        ManagedProviderExecutable::new(provider, provider.program()),
         provider_launcher_executable,
         &hmux_identity.runtime_executable_path,
         &hmux_identity.discovery_root,
