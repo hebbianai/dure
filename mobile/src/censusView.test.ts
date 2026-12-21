@@ -560,8 +560,12 @@ describe("the Work list", () => {
       }),
       noActions,
     );
-    const times = [...screen.querySelectorAll(".work-row__time")].map((time) => time.textContent);
-    expect(times).toEqual([`build-01 · ${t("work.time.minutes", { n: 2 })}`, t("work.time.minutes", { n: 3 })]);
+    const time = (name: string) =>
+      [...screen.querySelectorAll(".work-row, .work-approval")]
+        .find((row) => row.querySelector(".work-row__name")?.textContent === name)
+        ?.querySelector(".work-row__time")?.textContent;
+    expect(time("far")).toBe(`build-01 · ${t("work.time.minutes", { n: 2 })}`);
+    expect(time("a")).toBe(t("work.time.minutes", { n: 3 }));
     const where = [...screen.querySelectorAll(".work-row__where")].map((name) => name.textContent);
     expect(where).toEqual(["build-01"]);
     // Its parts stand beside the agent's name, so the server's is the one cut.
@@ -578,9 +582,14 @@ describe("the Work list", () => {
       noActions,
     );
     const rows = [...screen.querySelectorAll(".work-row")];
+    expect(rows).toHaveLength(2);
     const runsOn = (row: Element) => row.querySelector(".session-row__field")?.textContent;
-    expect(rows.map((row) => row.querySelector(".work-row__where")?.textContent)).toEqual(["build-01", undefined]);
-    expect(rows.map(runsOn)).toEqual([undefined, t("agents.row.runsOn", { location: "맥북" })]);
+    const where = (row: Element) => row.querySelector(".work-row__where")?.textContent;
+    const server = rows.filter((row) => where(row) !== undefined);
+    const own = rows.filter((row) => where(row) === undefined);
+    expect(server.map(where)).toEqual(["build-01"]);
+    expect(server.map(runsOn)).toEqual([undefined]);
+    expect(own.map(runsOn)).toEqual([t("agents.row.runsOn", { location: "맥북" })]);
   });
 
   it("says a conversation's agent works now in place of its newest words, unless a message waits", () => {
