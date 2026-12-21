@@ -28,6 +28,16 @@ vi.mock("@/lib/ipc", () => ({
 				],
 			},
 		],
+		codexLogins: [
+			{
+				credentialId: "account-next",
+				usage: {
+					capturedAtMs: Date.now(),
+					fiveHour: { usedPercent: 10, resetsAtMs: null },
+					weekly: { usedPercent: 20, resetsAtMs: null },
+				},
+			},
+		],
 		codexAccounts: [],
 		claude: {},
 		codex: {},

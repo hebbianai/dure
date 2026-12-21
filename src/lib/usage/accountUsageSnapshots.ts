@@ -1,16 +1,10 @@
 /** The app's periodic account usage check, applied to the readings the usage
  * UI shows. Each provider's check keeps one snapshot per account (the last
  * success, beside the latest attempt); this module is the one place that
- * finds an account's snapshot and its limits, says how fresh it is, and lays
- * Codex's over what the session logs observed. Claude's limits come merged
- * with its statusLine collector's reading, by the reader the backend uses. */
+ * finds an account's snapshot and its limits and says how fresh it is.
+ * Claude's and Codex's limits come read by the reader the backend uses. */
 
-import type {
-	AccountLoginUsage,
-	AccountUsageCheck,
-	CodexUsageSnapshot,
-} from "@/lib/ipc";
-import type { ProviderUsage } from "@/lib/usage/usageMeter";
+import type { AccountLoginUsage, AccountUsageCheck } from "@/lib/ipc";
 import {
 	parseLoginUsage,
 	type RegisteredLoginUsage,
@@ -40,27 +34,6 @@ export function accountLoginUsage(
 		(entry) => entry.credentialId === (credentialId ?? null),
 	);
 	return login ? parseLoginUsage(login.usage) : null;
-}
-
-/** App Server 실측 한도만 로그 기반 계정 사용량 위에 덮는다. 토큰 원장은
- * 그대로 보존하며, 실패 snapshot도 마지막 성공 rateLimits를 계속 쓴다. */
-export function applyCodexSnapshot(
-	usage: ProviderUsage,
-	snapshot: CodexUsageSnapshot | undefined,
-): ProviderUsage {
-	if (!snapshot?.capturedAt || snapshot.rateLimits.length === 0) return usage;
-	const general = snapshot.rateLimits.find(
-		(limit) => limit.limitId === "codex",
-	);
-	return {
-		...usage,
-		usedPercent: general?.usedPercent ?? null,
-		usedPercentWeekly: general?.usedPercentWeekly ?? null,
-		resetsAt: general?.resetsAt ?? null,
-		weeklyResetsAt: general?.weeklyResetsAt ?? null,
-		usedPercentCapturedAt: snapshot.capturedAt,
-		rateLimits: snapshot.rateLimits,
-	};
 }
 
 /** A window of the check's last reading whose reset has passed. The

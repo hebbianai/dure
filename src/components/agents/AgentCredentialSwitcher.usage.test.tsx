@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { t } from "@/lib/i18n";
 import type { UsageRecentReport } from "@/lib/ipc";
+import { withCodexLogins } from "@/test/loginUsageFixture";
 
 const { usageRecentMock } = vi.hoisted(() => ({ usageRecentMock: vi.fn() }));
 vi.mock("@/lib/ipc", async (original) => ({
@@ -51,7 +52,7 @@ const emptyUsage = {
 	usedPercentCapturedAt: null,
 	rateLimits: [],
 };
-const report = (workPercent = 41): UsageRecentReport => ({
+const report = (workPercent = 41): UsageRecentReport => withCodexLogins({
 	claude: emptyUsage,
 	codex: { ...emptyUsage, usedPercent: 99 },
 	codexAccounts: [],
@@ -130,6 +131,8 @@ describe("pane account usage", () => {
 			modelWeekly: [],
 			otherWindows: [],
 			groupWindows: [],
+			separateLimits: [],
+			credits: null,
 			resetWindows: [],
 		};
 		render(
@@ -161,6 +164,8 @@ describe("pane account usage", () => {
 			modelWeekly: [],
 			otherWindows: [],
 			groupWindows: [],
+			separateLimits: [],
+			credits: null,
 			resetWindows: [],
 		};
 		render(

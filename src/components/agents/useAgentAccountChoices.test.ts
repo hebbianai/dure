@@ -25,6 +25,8 @@ const usage = {
 	modelWeekly: [],
 	otherWindows: [],
 	groupWindows: [],
+	separateLimits: [],
+	credits: null,
 	resetWindows: [],
 };
 const idle = {

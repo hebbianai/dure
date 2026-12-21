@@ -8,7 +8,7 @@ import type {
 	UsageRecentReport,
 } from "@/lib/ipc";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
-import { claudeLogin } from "@/test/claudeLoginUsageFixture";
+import { servedLogin, withCodexLogins } from "@/test/loginUsageFixture";
 import { usageSurface } from "./providerUsageView";
 import type { CodexAccountUsage } from "./usageAccounts";
 import type { ProviderUsage } from "./usageMeter";
@@ -39,12 +39,12 @@ function usage(over: Partial<ProviderUsage> = {}): ProviderUsage {
 }
 
 function report(over: Partial<UsageRecentReport> = {}): UsageRecentReport {
-	return {
+	return withCodexLogins({
 		claude: usage(),
 		codex: usage(),
 		codexAccounts: [],
 		...over,
-	};
+	});
 }
 
 function claude(
@@ -96,7 +96,7 @@ function checked(
 	return {
 		claudeAccountSnapshots: [check],
 		claudeLogins: [
-			claudeLogin(null, {
+			servedLogin(null, {
 				capturedAt: check.capturedAt,
 				fiveHour: { usedPercent: 12, resetsAt: NOW + 3600 },
 				lastCheck: { checkedAt: check.attemptedAt ?? 0, error: check.error },
@@ -149,7 +149,7 @@ describe("the Claude usage view: notices", () => {
 					claudeCheck({ capturedAt: null, error: "claude_usage_login_expired" }),
 				],
 				claudeLogins: [
-					claudeLogin(null, {
+					servedLogin(null, {
 						capturedAt: null,
 						lastCheck: { checkedAt: NOW - 60, error: "claude_usage_login_expired" },
 					}),
@@ -165,7 +165,7 @@ describe("the Claude usage view: notices", () => {
 					claudeCheck({ error: "claude_usage_login_expired" }),
 				],
 				claudeLogins: [
-					claudeLogin(null, {
+					servedLogin(null, {
 						capturedAt: NOW - 10,
 						fiveHour: { usedPercent: 30, resetsAt: null },
 						lastCheck: { checkedAt: NOW - 60, error: "claude_usage_login_expired" },
@@ -204,7 +204,7 @@ describe("the Claude usage view: notices", () => {
 					claudeCheck({ capturedAt: null, error: "claude_usage_unavailable" }),
 				],
 				claudeLogins: [
-					claudeLogin(null, {
+					servedLogin(null, {
 						capturedAt: null,
 						lastCheck: { checkedAt: NOW - 60, error: "claude_usage_unavailable" },
 					}),
@@ -224,7 +224,7 @@ describe("the Claude usage view: notices", () => {
 			report({
 				claude: usage({ usedPercent: 40, usedPercentCapturedAt: NOW - 60 }),
 				claudeLogins: [
-					claudeLogin("acc-other", {
+					servedLogin("acc-other", {
 						capturedAt: NOW - 60,
 						fiveHour: { usedPercent: 40, resetsAt: null },
 					}),
@@ -291,7 +291,7 @@ describe("the Claude usage view: limits and metrics", () => {
 			report({
 				claudeAccountSnapshots: [claudeCheck()],
 				claudeLogins: [
-					claudeLogin(null, {
+					servedLogin(null, {
 						capturedAt: NOW - 120,
 						modelWeekly: [
 							{ model: "Fable 5.1", usedPercent: 97, resetsAt: NOW + 86400 + 7200 },
@@ -325,7 +325,7 @@ describe("the Claude usage view: limits and metrics", () => {
 			report({
 				claudeAccountSnapshots: [expired],
 				claudeLogins: [
-					claudeLogin(null, {
+					servedLogin(null, {
 						capturedAt: NOW - 4 * 86400,
 						resetWindows: [
 							{ kind: "fiveHour", resetAt: NOW - 4 * 86400 + 3600 },
@@ -364,7 +364,7 @@ describe("the Claude usage view: limits and metrics", () => {
 			report({
 				claudeAccountSnapshots: [expired],
 				claudeLogins: [
-					claudeLogin(null, {
+					servedLogin(null, {
 						capturedAt: NOW - 60,
 						weekly: { usedPercent: 12, resetsAt: NOW + 86400 },
 						lastCheck,

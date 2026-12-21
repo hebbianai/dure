@@ -226,8 +226,12 @@ export interface UsageRecentReport {
 	codex: import("@/lib/usage/usageMeter").ProviderUsage;
 	/** 계정별 Codex 사용량 + 미분류 묶음. */
 	codexAccounts: import("@/lib/usage/usageAccounts").CodexAccountUsage[];
-	/** 사용 여부와 무관하게 주기 수집한 credential별 마지막 성공 snapshot. */
+	/** Each Codex account's latest account usage check, used or not: how
+	 * its last attempt went. `codexLogins` has the limits. */
 	codexAccountSnapshots?: CodexUsageSnapshot[];
+	/** Each Codex account's limits from its account usage check, read as
+	 * the backend reads them; its session logs' are in `codexAccounts`. */
+	codexLogins?: AccountLoginUsage[];
 	/** Each Claude account's latest account usage check, used or not: how
 	 * its last attempt went. */
 	claudeAccountSnapshots?: ClaudeUsageSnapshot[];

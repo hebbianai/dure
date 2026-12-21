@@ -15,12 +15,12 @@ import {
 	loginResetWindows,
 	loginSeparateMeters,
 	providerAccountMeter,
+	withCodexCheck,
 } from "@/lib/usage/accountUsageMeter";
 import { usageProviderName } from "@/lib/usage/accountUsageProfiles";
 import {
 	accountLoginUsage,
 	accountSnapshotForCredential,
-	applyCodexSnapshot,
 	type ResetWindow,
 	shownResetWindows,
 	type UncheckedUsage,
@@ -488,7 +488,11 @@ function codexFacts(
 		u5.codexAccountSnapshots,
 		credentialId,
 	);
-	const usage = applyCodexSnapshot(resolved.usage, snapshot);
+	const usage = withCodexCheck(
+		resolved.usage,
+		accountLoginUsage(u5.codexLogins, credentialId),
+		nowSec,
+	);
 	return {
 		scoped: resolved.scoped,
 		observedOnly: Boolean(resolved.observedOnly),
@@ -664,9 +668,10 @@ const USAGE_SURFACES: Record<UsageRefreshProvider, UsageSurface> = {
 				u5.codexAccountSnapshots,
 				id,
 			);
+			const credits = accountLoginUsage(u5.codexLogins, id)?.credits ?? null;
 			return [
 				codexResetCreditsLabel(snapshot, nowSec),
-				codexCreditsLabel(snapshot, nowSec, reached),
+				codexCreditsLabel(snapshot, credits, nowSec, reached),
 			];
 		},
 	},

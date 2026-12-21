@@ -26,6 +26,22 @@ interface LoginResetWindow {
 	resetAtMs: number;
 }
 
+/** One of a login's limits beside its general one, as Codex reports a
+ * limit of its own for some models: by the provider's identifier, and its
+ * name when the provider gives one fit to show. */
+export interface LoginSeparateLimit {
+	id: string;
+	name: string | null;
+	fiveHour: LoginUsageWindow | null;
+	weekly: LoginUsageWindow | null;
+}
+
+/** Purchased credits, which keep an account working past a full window. */
+export interface LoginCredits {
+	unlimited: boolean;
+	balance: number | null;
+}
+
 /** What the host last recorded about one login's use. */
 export interface RegisteredLoginUsage {
 	/** When the reading behind the 5-hour and weekly windows was captured. */
@@ -38,7 +54,9 @@ export interface RegisteredLoginUsage {
 	otherWindows: LoginUsageWindow[];
 	/** Windows over one group of models (Antigravity's quotas). */
 	groupWindows: (LoginUsageWindow & { group: string; window: string })[];
+	separateLimits: LoginSeparateLimit[];
 	resetWindows: LoginResetWindow[];
+	credits: LoginCredits | null;
 }
 
 /** One registered login as its backend observed it on its host. */
@@ -88,6 +106,31 @@ function namedWindows<K extends string>(
 	});
 }
 
+function separateLimits(value: unknown): LoginSeparateLimit[] {
+	return (Array.isArray(value) ? value : []).flatMap((entry) => {
+		const limit = asRecord(entry);
+		const fiveHour = usageWindow(limit?.fiveHour);
+		const weekly = usageWindow(limit?.weekly);
+		if (typeof limit?.id !== "string" || !limit.id || !(fiveHour || weekly))
+			return [];
+		const name = typeof limit.name === "string" && limit.name ? limit.name : null;
+		return [{ id: limit.id, name, fiveHour, weekly }];
+	});
+}
+
+function credits(value: unknown): LoginCredits | null {
+	const credits = asRecord(value);
+	if (!credits) return null;
+	const balance = credits.balance;
+	return {
+		unlimited: credits.unlimited === true,
+		balance:
+			typeof balance === "number" && Number.isFinite(balance) && balance >= 0
+				? balance
+				: null,
+	};
+}
+
 function resetWindows(value: unknown): LoginResetWindow[] {
 	return (Array.isArray(value) ? value : []).flatMap((entry) => {
 		const reset = asRecord(entry);
@@ -121,7 +164,9 @@ export function parseLoginUsage(value: unknown): RegisteredLoginUsage | null {
 			({ usedPercent, resetsAtMs }) => ({ usedPercent, resetsAtMs }),
 		),
 		groupWindows: namedWindows(usage.groupWindows, "group", "window"),
+		separateLimits: separateLimits(usage.separateLimits),
 		resetWindows: resetWindows(usage.resetWindows),
+		credits: credits(usage.credits),
 	};
 }
 
