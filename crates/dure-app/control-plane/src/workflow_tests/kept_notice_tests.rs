@@ -393,7 +393,11 @@ async fn the_list_names_an_agent_as_the_desktop_shows_it() {
         desktop_order: vec!["Workspace".into()],
         ..SidebarLayout::default()
     });
-    assert_eq!(party().await["name"], "Login fix", "as the sidebar shows it");
+    assert_eq!(
+        party().await["name"],
+        "Login fix",
+        "as the sidebar shows it"
+    );
 
     notify(&state, from(&agent, "Done.")).await;
     kept.publish(SidebarLayout::default());
