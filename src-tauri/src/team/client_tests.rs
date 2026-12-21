@@ -36,6 +36,8 @@ fn post(client_id: &ClientId, body: String) -> Command {
         attachments: Vec::new(),
         client_id: client_id.clone(),
         // This transport carries a command whole and looks at nothing in it.
+        ask: None,
+        answers: None,
         signed: None,
     }
 }
