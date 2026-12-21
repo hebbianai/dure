@@ -440,7 +440,6 @@ mod tests {
     use super::*;
     use crate::account_usage_collector::apply_check as apply_probe_result;
     use crate::usage::CodexUsageSnapshot;
-    use std::io::Write as _;
 
     /// A profile with a login, read by a stand-in `codex` whose App Server
     /// answers the initialize, then runs `answers`, a shell script that reads
@@ -451,20 +450,15 @@ mod tests {
         answers: &str,
     ) -> (Result<CodexUsageReading, &'static str>, Vec<serde_json::Value>) {
         use std::collections::BTreeMap;
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::PermissionsExt;
 
         let directory = tempfile::tempdir().unwrap();
         let codex_home = directory.path().join("codex-home");
         std::fs::create_dir(&codex_home).unwrap();
         std::fs::write(codex_home.join("auth.json"), b"{}\n").unwrap();
         let executable = directory.path().join("codex");
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true).mode(0o700);
-        let mut script = options.open(&executable).unwrap();
-        script
-            .write_all(
-                format!(
-                    r#"#!/bin/sh
+        let script = format!(
+            r#"#!/bin/sh
 [ "$#" -eq 3 ] && [ "$1" = "app-server" ] && [ "$2" = "-c" ] && [ "$3" = "features.plugins=false" ] || exit 64
 read_request() {{ IFS= read -r request && printf '%s\n' "$request" >> "$0.requests"; }}
 read_request || exit 65
@@ -473,13 +467,17 @@ read_request || exit 66
 read_request || exit 67
 {answers}
 "#
-                )
-                .as_bytes(),
-            )
+        );
+        // Write through a short-lived child process so no sibling test thread's
+        // fork can inherit a writable descriptor and fail execve with ETXTBSY.
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"umask 077 && printf '%s' "$1" > "$2""#, "sh"])
+            .arg(&script)
+            .arg(&executable)
+            .status()
             .unwrap();
-        script.sync_all().unwrap();
-        // Linux refuses to execute a file still open for writing.
-        drop(script);
+        assert!(status.success(), "write codex probe fixture: {status}");
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         let resolved = crate::provider_preflight::ResolvedLoginCommandEnvironment {
             executable: executable.clone(),

@@ -9,11 +9,11 @@ access, and a maintainer decides.
 
 `QUEUE_RUNNERS=self` routes the public checks' Linux jobs, including their
 reusable workflows, to a maintainer-owned Linux machine. The `runs-on`
-expression permits only `merge_group` and `push` to `refs/heads/main` in
-`hebbianai/dure`. Every other value, including an absent variable, uses
-GitHub-hosted Ubuntu 24.04. Pull requests, manual dispatches, scheduled runs
-and workflow-run continuations always use hosted machines. macOS and Windows
-keep their existing runners.
+expression permits only `merge_group` in `hebbianai/dure`, reserving the pool
+for merge-queue entries. Every other value, including an absent variable, uses
+GitHub-hosted Ubuntu 24.04. Pushes to `main`, pull requests, manual dispatches,
+scheduled runs and workflow-run continuations always use hosted machines.
+macOS and Windows keep their existing runners.
 
 ```sh
 # Enable only after the runners and the lead's watchdog are healthy.
@@ -137,8 +137,9 @@ one goes on at the latest 15 minutes after it started.
 
 Pull requests leave their macOS checks to the merge queue, and the Windows
 installer to the nightly build, unless they have the label `ci: macos`
-([rule](ci.md#macos-checks-on-a-pull-request)). While the repository has the
-label `ci: macos on every pull request`, every pull request runs both itself
+([rule](ci.md#macos-checks-on-a-pull-request)). A maintainer's pull request also
+leaves its other Rust jobs to the queue. While the repository has the label
+`ci: macos on every pull request`, every pull request runs all of them itself
 again.
 
 ```sh

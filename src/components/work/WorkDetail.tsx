@@ -48,6 +48,7 @@ import { WorkAlsoManagedBy, WorkBreadcrumb } from "@/components/work/WorkBreadcr
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkManagedList } from "@/components/work/WorkManagedList";
 import { useAgentLaunchPaneId } from "@/components/work/useAgentLaunchPaneId";
+import { useWorkColumnClose } from "@/components/work/workColumnClose";
 import {
 	useWorkShell,
 	workShellRowFacts,
@@ -472,6 +473,19 @@ function WorkColumnActions({
 }) {
 	const pinned = useWorkViewStore((state) => state.pinned);
 	const close = useCloseWorkColumn();
+	// The new Work screen (#2651) opens and closes its own conversations: an
+	// agent's work in one of them has that close alone, none where nothing
+	// else is open, and no pin.
+	const ownClose = useWorkColumnClose();
+	if (ownClose !== undefined) {
+		return ownClose ? (
+			<span data-slot="work-column-actions" className={cn("flex items-center", className)}>
+				<IconButton title={t("common.close")} onClick={ownClose}>
+					<X />
+				</IconButton>
+			</span>
+		) : null;
+	}
 	return (
 		<span
 			data-slot="work-column-actions"

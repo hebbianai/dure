@@ -27,6 +27,8 @@ pub struct SessionHost {
     retained: VecDeque<CompletedProviderEpoch>,
     retained_epoch_limit: usize,
     controller_generation: u64,
+    #[cfg(feature = "ghostty-core")]
+    exited_terminal_state_revision: u64,
     rows: u16,
     columns: u16,
     replay_limits: TerminalReplayLimits,
@@ -186,6 +188,8 @@ impl SessionHost {
         replay_limits: TerminalReplayLimits,
         retained_epoch_limit: usize,
     ) -> Self {
+        #[cfg(feature = "ghostty-core")]
+        let exited_terminal_state_revision = replay.current_terminal_state_revision();
         Self {
             current: ProviderEpoch::Running {
                 provider_process,
@@ -194,6 +198,8 @@ impl SessionHost {
             retained: VecDeque::new(),
             retained_epoch_limit,
             controller_generation: 1,
+            #[cfg(feature = "ghostty-core")]
+            exited_terminal_state_revision,
             rows,
             columns,
             replay_limits,
@@ -621,6 +627,10 @@ impl SessionHost {
         else {
             unreachable!("the running state was verified before replacement");
         };
+        #[cfg(feature = "ghostty-core")]
+        {
+            self.exited_terminal_state_revision = replay.current_terminal_state_revision();
+        }
         let completed = CompletedProviderEpoch {
             tombstone: ExitTombstone {
                 provider_conversation_identity: final_snapshot
@@ -989,7 +999,8 @@ impl SessionHost {
     pub fn current_terminal_state_revision(&self) -> u64 {
         match &self.current {
             ProviderEpoch::Running { replay, .. } => replay.current_terminal_state_revision(),
-            ProviderEpoch::Exited(_) | ProviderEpoch::Transitioning => 0,
+            ProviderEpoch::Exited(_) => self.exited_terminal_state_revision,
+            ProviderEpoch::Transitioning => 0,
         }
     }
 
@@ -1576,5 +1587,20 @@ mod tests {
         );
         assert!(host.inspect(&predecessor).unwrap().1.is_some());
         assert!(host.inspect(&successor).unwrap().1.is_none());
+    }
+
+    #[cfg(feature = "ghostty-core")]
+    #[test]
+    fn provider_completion_retains_the_nonzero_terminal_state_revision() {
+        let mut host = host();
+        let current = fence("runner-1", 1, "terminal-1");
+        host.ingest_output(&current, b"before exit").unwrap();
+        let before_exit = host.current_terminal_state_revision();
+        assert!(before_exit > 0);
+
+        host.complete_provider(&current, exit_status(ProviderExitKind::Normal))
+            .unwrap();
+
+        assert_eq!(host.current_terminal_state_revision(), before_exit);
     }
 }

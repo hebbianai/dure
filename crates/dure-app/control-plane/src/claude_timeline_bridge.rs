@@ -15,7 +15,8 @@ use dure_app::{
     AgentProviderEventIdentityV1, AgentProviderGapV1, AgentProviderMessageIdV1,
     AgentProviderRuntimeFenceV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
     AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineMutationV1, AgentTimelineStore, AgentTimelineStreamIdV1,
+    AgentTimelineMessageRoleV1, AgentTimelineMutationV1, AgentTimelineReadDirectionV1,
+    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTimelineStreamIdV1,
     AgentTimelineTextFragmentV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
     AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, AgentTurnIdV1, MAX_AGENT_HISTORY_ITEMS_V1,
 };
@@ -118,6 +119,7 @@ pub struct ClaudeTimelineBridge<S, T> {
     /// runs the Query, so no input sent through this bridge can reach Claude.
     exited: AtomicBool,
     history_released: AtomicBool,
+    replay_gap_observed: AtomicBool,
     identity: ClaudeDch1QueryIdentity,
     interaction_session_id: AgentInteractionSessionIdV1,
     service: Arc<AgentConversationService<S>>,
@@ -146,6 +148,7 @@ where
             moves: None,
             exited: AtomicBool::new(false),
             history_released: AtomicBool::new(false),
+            replay_gap_observed: AtomicBool::new(false),
             identity,
             interaction_session_id,
             service,
@@ -270,6 +273,7 @@ where
                         })
                         .await
                         .map_err(conversation_error)?;
+                    self.replay_gap_observed.store(true, Ordering::Release);
                     after = dropped_through;
                 }
                 let prior_after = after;
@@ -596,10 +600,143 @@ where
                 }
             }
         }
+        if event.kind == "turn_completed" {
+            self.backfill_replay_gap_from_transcript().await;
+        }
         if event.kind == "query_exited" {
             self.exited.store(true, Ordering::Release);
         }
         Ok(())
+    }
+
+    /// Backfills assistant message rows in the just-finished turn from Claude's
+    /// own JSONL transcript when a Host replay gap (`provider_replay_gap`)
+    /// dropped streamed fragments during backend handover (#2565).
+    async fn backfill_replay_gap_from_transcript(&self) {
+        let Some(transcript_home) = self.transcript_home.as_ref() else {
+            return;
+        };
+        let Ok(AgentTimelineReadV1::Page { page }) = self
+            .service
+            .read(&AgentTimelineReadRequestV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: self.interaction_session_id.clone(),
+                direction: AgentTimelineReadDirectionV1::Tail,
+                cursor: None,
+                limit: 128,
+            })
+            .await
+        else {
+            return;
+        };
+        if !self.replay_gap_observed.load(Ordering::Acquire) && page.binding.history_complete {
+            return;
+        }
+        let Some(conversation_ref) = page.binding.provider_conversation_ref.clone() else {
+            return;
+        };
+
+        let mut saw_gap = false;
+        let mut assistant_rows: std::collections::BTreeMap<
+            String,
+            Vec<(AgentTimelineItemIdV1, String)>,
+        > = std::collections::BTreeMap::new();
+        let mut skipped_completed = false;
+        for row in page.rows.iter().rev() {
+            match &row.item.body {
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::TurnCompleted,
+                    ..
+                } if !skipped_completed => {
+                    skipped_completed = true;
+                }
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state:
+                        AgentTimelineLifecycleStateV1::TurnStarted
+                        | AgentTimelineLifecycleStateV1::TurnCompleted
+                        | AgentTimelineLifecycleStateV1::TurnFailed
+                        | AgentTimelineLifecycleStateV1::TurnCanceled,
+                    ..
+                }
+                | AgentTimelineItemBodyV1::Message {
+                    role: AgentTimelineMessageRoleV1::User,
+                    ..
+                } => break,
+                AgentTimelineItemBodyV1::HistoryBoundary { reason, .. }
+                    if reason == "provider_replay_gap" =>
+                {
+                    saw_gap = true;
+                }
+                AgentTimelineItemBodyV1::Message {
+                    role: AgentTimelineMessageRoleV1::Assistant,
+                    markdown,
+                } => {
+                    if let Some(provider_message_id) = row.item.provider_message_id.as_ref() {
+                        assistant_rows
+                            .entry(provider_message_id.as_str().to_owned())
+                            .or_default()
+                            .push((row.item.item_id.clone(), markdown.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !saw_gap || assistant_rows.is_empty() {
+            self.replay_gap_observed.store(false, Ordering::Release);
+            return;
+        }
+        let projects = transcript_home.join("projects");
+        for (provider_message_id, mut rows) in assistant_rows {
+            // We scanned newest-first, so reverse to chronological block order.
+            rows.reverse();
+            let projects = projects.clone();
+            let conversation_ref = conversation_ref.clone();
+            let message_id = provider_message_id.clone();
+            let Ok(Ok(texts)) = tokio::task::spawn_blocking(move || {
+                dure_provider_profile::transcript::claude_assistant_message_texts(
+                    &projects,
+                    &conversation_ref,
+                    &message_id,
+                )
+            })
+            .await
+            else {
+                continue;
+            };
+            if texts.is_empty() {
+                continue;
+            }
+            if rows.len() == texts.len() {
+                for ((item_id, existing), full) in rows.into_iter().zip(texts) {
+                    if full.len() > existing.len() {
+                        let _ = self
+                            .service
+                            .backfill_assistant_message(
+                                &self.interaction_session_id,
+                                &page.binding.timeline_epoch,
+                                &item_id,
+                                &full,
+                            )
+                            .await;
+                    }
+                }
+            } else if rows.len() == 1 {
+                let (item_id, existing) = rows.remove(0);
+                let full = texts.join("\n\n");
+                if full.len() > existing.len() {
+                    let _ = self
+                        .service
+                        .backfill_assistant_message(
+                            &self.interaction_session_id,
+                            &page.binding.timeline_epoch,
+                            &item_id,
+                            &full,
+                        )
+                        .await;
+                }
+            }
+        }
+        self.replay_gap_observed.store(false, Ordering::Release);
     }
 
     async fn ack(&self, sequence: i64) -> Result<(), ClaudeTimelineBridgeError> {

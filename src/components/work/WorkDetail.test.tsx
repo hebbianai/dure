@@ -24,6 +24,7 @@ import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
 import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
@@ -1881,6 +1882,54 @@ describe("Work detail", () => {
 		expect(mocks.terminal).not.toHaveBeenCalled();
 	});
 
+	it("shows where to stop a Claude cloud session and waits for a GitHub result", () => {
+		const running = chattySession();
+		const page = running.page!;
+		page.place = { kind: "cloud" };
+		page.binding.providerConversationRef = "session_fixture";
+		page.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
+		running.activeTurn = page.activeTurn;
+		mocks.chatSession.mockReturnValue(running);
+		useWorkViewStore.getState().select("chatty");
+		const mounted = render(<WorkMain />);
+		expect(screen.getByText(t("work.cloud.claudeWorking"))).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: t("work.cloud.claudeOpen") }),
+		).toBeTruthy();
+		expect(screen.getByText(t("work.cloud.claudeStop"))).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: t("agents.chat.interrupt") }),
+		).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: t("work.cloud.claudeResult") }),
+		).toBeNull();
+		mounted.unmount();
+
+		const result = {
+			...page.rows[0].item,
+			...page.activeTurn,
+			body: {
+				type: "message",
+				role: "assistant",
+				markdown: "<https://github.com/sample/repo/pull/8>",
+			},
+		} as const;
+		mocks.chatSession.mockReturnValue(
+			chattySession({
+				page: {
+					...page,
+					activeTurn: null,
+					rows: [{ cursor: page.rows[0].cursor, item: result }],
+				},
+			}),
+		);
+		render(<WorkMain />);
+		expect(screen.queryByText(t("work.cloud.claudeWorking"))).toBeNull();
+		expect(
+			screen.getByRole("button", { name: t("work.cloud.claudeResult") }),
+		).toBeTruthy();
+	});
+
 	it("sends to a Chat agent whether or not a turn runs", () => {
 		const idle = chattySession();
 		mocks.chatSession.mockReturnValue(idle);
@@ -2458,7 +2507,7 @@ describe("the new Work screen, for an agent that never wrote to the person", () 
 
 	afterEach(() => {
 		if (workPreviewOn()) turnWorkPreview();
-		useWorkConversationStore.setState({ selected: null, all: false });
+		useWorkConversationStore.setState({ columns: [], selected: null, all: false });
 	});
 
 	it("shows the agent's work with its timeline and a place to write, not an empty page", async () => {
@@ -2509,5 +2558,31 @@ describe("the new Work screen, for an agent that never wrote to the person", () 
 		expect(mocks.open).not.toHaveBeenCalled();
 		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
 		expect(screen.queryByTestId("terminal")).toBeNull();
+	});
+
+	it("opens the right side in the one asked of those open side by side, which keeps room for it (#2651)", () => {
+		useStore.setState({
+			agents: [
+				...useStore.getState().agents,
+				agent("agy", { provider: "antigravity" }),
+				agent("agz", { provider: "antigravity" }),
+			],
+		});
+		useWorkConversationStore.setState({ columns: ["local\nagy", "local\nagz"], selected: "local\nagy", all: false });
+		render(<WorkMain />);
+		const showWork = { name: t("work.conversation.showWork") };
+		const column = (key: string) => document.querySelector(`[data-work-column="${CSS.escape(key)}"]`);
+		expect(screen.getAllByRole("button", showWork)).toHaveLength(2);
+		fireEvent.click(screen.getAllByRole("button", showWork)[1]);
+		// In that one alone, which the click also selects; the other still
+		// offers its own and keeps its width.
+		expect(screen.getAllByTestId("terminal").map((each) => each.textContent)).toEqual(["s-agz"]);
+		expect(useWorkConversationStore.getState().selected).toBe("local\nagz");
+		expect(screen.getAllByRole("button", showWork)).toHaveLength(1);
+		expect(column("local\nagz")?.className).toContain("min-w-[45rem]");
+		expect(column("local\nagy")?.className).toContain("min-w-[22.5rem]");
+		act(() => useWorkSideStore.getState().close("local\nagz"));
+		expect(screen.queryByTestId("terminal")).toBeNull();
+		expect(column("local\nagz")?.className).toContain("min-w-[22.5rem]");
 	});
 });

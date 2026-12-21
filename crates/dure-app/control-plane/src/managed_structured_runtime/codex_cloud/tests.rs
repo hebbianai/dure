@@ -1,0 +1,294 @@
+use super::*;
+use crate::fixture_executable::write_fixture_executable;
+use crate::timeline_bridge_test_support::{
+    conversation_with_reference, newest_page, turn_boundaries,
+};
+use tempfile::TempDir;
+
+const THREAD: &str = "889433a9-049b-4b5a-af2f-8a8be49e0a34";
+
+fn fixture(dir: &TempDir, script: &str) -> PathBuf {
+    let cli = dir.path().join("codex");
+    write_fixture_executable(&cli, format!("#!/bin/sh\nset -eu\n{script}\n"));
+    cli
+}
+
+#[tokio::test]
+async fn requires_a_cloud_capable_codex() {
+    let dir = TempDir::new().unwrap();
+    assert_eq!(
+        check(&dir.path().join("absent")).await.unwrap_err().code,
+        "cloud_cli_missing"
+    );
+    for version in ["0.178.9", "0.179.0-alpha.1", "unknown"] {
+        let old = fixture(&dir, &format!("echo codex-cli {version}"));
+        assert_eq!(check(&old).await.unwrap_err().code, "cloud_cli_old");
+    }
+    for version in ["0.179.0", "0.180.0", "1.0.0"] {
+        check(&fixture(&dir, &format!("echo codex-cli {version}")))
+            .await
+            .unwrap();
+    }
+}
+
+async fn cloud(script: &str) -> (TempDir, CodexCloud, AgentInteractionBindingV1) {
+    let (temp, service, binding) = conversation_with_reference("codex", None).await;
+    let program = fixture(
+        &temp,
+        &format!(
+            r#"
+if [ "$1" = --version ]; then echo codex-cli 0.179.0; exit 0; fi
+echo "$*" >> args
+cat >> prompts
+{script}
+"#
+        ),
+    );
+    let provider = CodexCloud::new(
+        program,
+        temp.path().into(),
+        Arc::new(ProviderCredentialProfileRegistry::new(
+            temp.path().into(),
+            Arc::new(
+                SqliteDomainStore::open(temp.path().join("domain.sqlite"))
+                    .await
+                    .unwrap(),
+            ),
+        )),
+        Some("ws~asenvcfg_saved".into()),
+        AgentClientMessageIdV1::new("first").unwrap(),
+        service,
+    );
+    (temp, provider, binding)
+}
+
+fn intent(binding: &AgentInteractionBindingV1, id: &str) -> AgentStartTurnIntentV1 {
+    AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: AgentTurnIdV1::new(format!("turn-{id}")).unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(id).unwrap(),
+        input: format!("hello {id}\n"),
+        requested_at_ms: now_ms().unwrap(),
+    }
+}
+
+async fn finished(
+    provider: &CodexCloud,
+    binding: &AgentInteractionBindingV1,
+) -> AgentTimelinePageV1 {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let page = newest_page(&provider.service, binding).await;
+            if page.active_turn.is_none() {
+                return page;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn text_and_links_reach_work_and_the_next_input_resumes_the_returned_uuid() {
+    let (temp, provider, binding) = cloud(&format!(r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}","thread_url":"https://chatgpt.com/c/thread"}}'
+echo '{{"type":"turn.started"}}'
+echo '{{"type":"item.completed","item":{{"type":"agent_message","phase":"commentary","text":"Looking"}}}}'
+echo '{{"type":"item.completed","item":{{"type":"agent_message","phase":"final_answer","text":"Done"}}}}'
+echo '{{"type":"turn.completed","pr_url":"https://github.com/sample/repo/pull/1"}}'
+"#)).await;
+    assert!(!provider.steers());
+    provider
+        .service
+        .start_turn(&provider, &intent(&binding, "first"), None)
+        .await
+        .unwrap();
+    let page = finished(&provider, &binding).await;
+    assert_eq!(turn_boundaries(&page), ["TurnStarted", "TurnCompleted"]);
+    assert!(page.rows.iter().any(|row| matches!(&row.item.body, AgentTimelineItemBodyV1::Reasoning { text } if text == "Looking")));
+    let messages = page
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Message {
+                role: AgentTimelineMessageRoleV1::Assistant,
+                markdown,
+            } => Some(markdown.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages,
+        [
+            "<https://chatgpt.com/c/thread>",
+            "Done",
+            "<https://github.com/sample/repo/pull/1>"
+        ]
+    );
+    assert_eq!(
+        page.binding.provider_conversation_ref.as_deref(),
+        Some(THREAD)
+    );
+    provider
+        .service
+        .start_turn(&provider, &intent(&binding, "again"), None)
+        .await
+        .unwrap();
+    finished(&provider, &binding).await;
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("args")).unwrap(),
+        format!(
+            "exec --cloud --json --env ws~asenvcfg_saved -\nexec --cloud --json resume {THREAD} -\n"
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
+        "hello first\nhello again\n"
+    );
+}
+
+#[tokio::test]
+async fn rejects_unconfirmed_turns_and_never_restarts_a_thread_without_its_id() {
+    for (script, code) in [
+        ("echo 'Not signed in' >&2; exit 1", "cloud_sign_in"),
+        (
+            r#"echo '{"type":"error","message":"Environment not published"}'"#,
+            "cloud_environment_unavailable",
+        ),
+        (
+            r#"echo '{"type":"thread.started","thread_id":"unsafe"}'"#,
+            "cloud_not_resumable",
+        ),
+        (r#"echo '{"type":"turn.started"}'"#, "cloud_not_resumable"),
+    ] {
+        let (temp, mut provider, binding) = cloud(script).await;
+        provider.environment_id = None;
+        let error = provider
+            .start(&binding, &intent(&binding, "first"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, code);
+        assert_eq!(
+            provider
+                .start(&binding, &intent(&binding, "again"))
+                .await
+                .unwrap_err()
+                .code,
+            "cloud_not_resumable"
+        );
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("args")).unwrap(),
+            "exec --cloud --json -\n"
+        );
+    }
+}
+
+#[tokio::test]
+async fn failed_cloud_turns_propagate_limit_reasons() {
+    for (message, reason) in [
+        ("Usage limit reached", "usage_limit"),
+        ("Rate limit exceeded", "rate_limit"),
+    ] {
+        let (_temp, provider, binding) = cloud(&format!(
+            r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+echo '{{"type":"turn.failed","error":{{"message":"{message}"}}}}'
+"#
+        ))
+        .await;
+        provider
+            .service
+            .start_turn(&provider, &intent(&binding, "first"), None)
+            .await
+            .unwrap();
+        let page = finished(&provider, &binding).await;
+        assert_eq!(
+            turn_boundaries(&page),
+            ["TurnStarted", &format!("TurnFailed {reason}")]
+        );
+    }
+}
+
+#[tokio::test]
+async fn stop_sends_ctrl_c_to_only_the_matching_cli() {
+    let (temp, provider, binding) = cloud(&format!(
+        r#"
+trap 'echo interrupted > stopped; exit 130' INT
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+while true; do sleep 0.05; done
+"#
+    ))
+    .await;
+    let first = intent(&binding, "first");
+    provider
+        .service
+        .start_turn(&provider, &first, None)
+        .await
+        .unwrap();
+    let mut request = AgentInterruptTurnRequestV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: AgentTurnIdV1::new("another").unwrap(),
+        client_message_id: first.client_message_id,
+        interrupt_request_id: "interrupt".into(),
+        requested_at_ms: now_ms().unwrap(),
+    };
+    assert!(provider.interrupt(Some(&request)).await.is_err());
+    request.turn_id = first.turn_id;
+    provider
+        .service
+        .interrupt_turn(&provider, &request)
+        .await
+        .unwrap();
+    assert_eq!(
+        turn_boundaries(&finished(&provider, &binding).await),
+        ["TurnStarted", "TurnCanceled"]
+    );
+    assert!(temp.path().join("stopped").exists());
+}
+
+#[test]
+fn cloud_ids_carry_the_scope_but_never_urls_or_secrets() {
+    for id in ["ws~asenvcfg_saved", "asenvcfg_personal"] {
+        assert!(valid_environment(id));
+    }
+    for id in [
+        "",
+        "~asenvcfg_a",
+        "asenvcfg_",
+        "asenvcfg_base",
+        "ws~asenvcfg_base",
+        "https://example.org/asenvcfg_1",
+        "sk-fake",
+        "Bearer token",
+        "a~b~asenvcfg_x",
+        &format!("asenvcfg_{}", "x".repeat(256)),
+    ] {
+        assert!(!valid_environment(id));
+    }
+}
+
+#[tokio::test]
+async fn a_changed_login_never_falls_back_to_the_default() {
+    let (temp, provider, mut binding) = cloud("exit 1").await;
+    binding.execution_profile = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "missing".into(),
+        credential_generation: Some("generation-1".into()),
+    };
+    binding.provider_conversation_ref = Some(THREAD.into());
+    assert_eq!(
+        provider
+            .command(&binding, &intent(&binding, "again"))
+            .await
+            .unwrap_err()
+            .code,
+        crate::provider_credential_profile::ProviderCredentialProfileErrorV1::Unavailable.code()
+    );
+    assert!(!temp.path().join("args").exists());
+}
