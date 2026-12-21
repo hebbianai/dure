@@ -332,6 +332,69 @@ async fn a_chat_input_the_provider_did_not_take_does_not_get_an_answer() {
 }
 
 #[tokio::test]
+async fn a_completed_turn_marks_only_its_received_cutoff_as_the_agent_once() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let first = post(&mentioned, &conversation, None, "read-first", "One thought").await;
+    let second = post(
+        &mentioned,
+        &conversation,
+        None,
+        "read-second",
+        "Its next line",
+    )
+    .await;
+    let mut turn = completed(&mentioned, &conversation, vec![first, second], "read-turn").await;
+    turn.response = None;
+    let late = post(&mentioned, &conversation, None, "read-late", "Still queued").await;
+    let marks = || async {
+        let opened = mentioned.opened().await;
+        let person = opened.person.clone();
+        let agent = mentioned.agent.clone();
+        let place = conversation.clone();
+        opened
+            .look(move |facts| {
+                (
+                    facts.last_read(&agent, &place),
+                    facts.last_read(&person, &place),
+                )
+            })
+            .await
+            .unwrap()
+    };
+    let before = marks().await;
+    assert_eq!(before.0, 0);
+    turn.inputs_complete = false;
+    assert!(!reply(&mentioned, &turn).await);
+    assert_eq!(marks().await, before, "acceptance alone proves no read");
+    turn.inputs_complete = true;
+    assert!(
+        !reply(&mentioned, &turn).await,
+        "an empty answer posts nothing"
+    );
+    assert_eq!(marks().await, (second, before.1));
+    assert!(
+        second < late,
+        "the queued arrival stays beyond the read mark"
+    );
+    mentioned.restart().await;
+    assert!(!reply(&mentioned, &turn).await);
+    assert_eq!(
+        marks().await,
+        (second, before.1),
+        "a replay changes neither mark"
+    );
+    assert_eq!(
+        messages(&mentioned, &conversation)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[tokio::test]
 async fn recovery_discovery_is_read_only_and_runs_on_start_and_wake_not_a_timed_pass() {
     let mentioned = Mentioned::start().await;
     let conversation = direct(&mentioned).await;
