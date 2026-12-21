@@ -1,5 +1,5 @@
 import { AtSign, Paperclip } from "lucide-react";
-import { broughtFiles } from "@/components/files/broughtFiles";
+import { useAreaFileDrops } from "@/components/files/FileDropArea";
 import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNotice";
 import { TeamUnsettledPosts } from "@/components/team/TeamUnsent";
 import { useChannelsSelection, usePlaceNotice } from "@/components/team/useChannelsSelection";
@@ -14,6 +14,7 @@ import {
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
 import { useComposerPalette } from "@/components/agents/chat/useComposerPalette";
+import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { TeamNoticeText } from "@/components/team/TeamNotice";
@@ -31,6 +32,7 @@ import { nameInWords, teamPrincipalLine } from "@/lib/team/principalLine";
 import {
 	type ConversationKey,
 	principalName,
+	type TeamDraftFile,
 	type TeamNotice,
 	type TeamPrincipal,
 	type TeamRefusedChange,
@@ -42,7 +44,10 @@ const NOT_SENT = "not_sent";
 
 /** The composer of a conversation or a thread, on the floating glass box
  * every Dure chat shares. `@` lists the conversation's people and agents
- * and records the one picked, by id (design 9.2). Files ride as chips.
+ * and records the one picked, by id (design 9.2). Files picked, pasted or
+ * dropped ride as chips, taken as a Chat agent's box takes them
+ * (usePromptAttachments); so are those dropped on the conversation around
+ * it (FileDropArea).
  * Before sending it says which mentioned agent will not get the message;
  * after, why the host refused or limited it. It offers only what the host
  * grants here. */
@@ -131,7 +136,10 @@ export function TeamComposer({
 	const warnings = draftWarnings(snapshot, mentions);
 
 	const submit = async () => {
-		if (sending || (!draft.trim() && files.length === 0)) return;
+		if (sending) return;
+		// A file still being read goes with it: this comes back once it is in.
+		if (attachments.deferSubmit()) return;
+		if (!draft.trim() && files.length === 0) return;
 		changeDraft({ sending: true });
 		const outcome = await settle(() =>
 			actions.post(conversation, { body: draft, mentions, files }, threadRoot),
@@ -140,29 +148,51 @@ export function TeamComposer({
 		const kept = !outcome.taken && outcome.notice.reason === NOT_SENT;
 		// A refused post keeps its draft; one that went out, limited or not,
 		// clears it. So does one that is kept: Enter here would send the same
-		// words as another message.
-		changeDraft({
+		// words as another message. A file dropped while it went stays.
+		const clears = outcome.taken || kept;
+		change(here, (now) => ({
 			sending: false,
 			notice: kept ? undefined : outcome.notice,
-			...(outcome.taken || kept ? { body: "", chosen: [] } : {}),
-			...(outcome.taken ? { files: [] } : {}),
-		});
+			...(clears ? { body: "", chosen: [], files: now.files.filter((file) => !files.includes(file)) } : {}),
+		}));
 	};
-	const pick = (picked: readonly File[]) => {
-		if (!controls.upload) {
-			setNotice({ reason: "files" });
-			return;
-		}
-		const drafts = picked.map((file) => ({ fileName: file.name, mediaType: file.type, bytes: file.size }));
-		change(here, ({ files }) => ({ files: [...files, ...drafts] }));
-	};
+	// Why a file was not taken, where it was brought.
+	const [attachError, setAttachError] = useState<{ at: string; text: string }>();
+	const attachments = usePromptAttachments<TeamDraftFile>({
+		attachments: [...files],
+		setAttachments: (next) =>
+			change(here, ({ files }) => ({ files: typeof next === "function" ? next([...files]) : next })),
+		scope: here,
+		unavailable: controls.upload ? undefined : t("team.notice.noFiles"),
+		onError: (text) => setAttachError({ at: here, text }),
+		onAttach: () => setAttachError(undefined),
+		onReadyToSubmit: () => void submit(),
+		keep: (payload, file) => ({ ...payload, mediaType: file.type, bytes: file.size }),
+	});
+	// The person goes on in the field, as after a drop on it.
+	useAreaFileDrops(
+		controls.write && place !== "closed"
+			? (dropped) => {
+					inputRef.current?.focus();
+					attachments.take(dropped);
+				}
+			: undefined,
+	);
 	const takeBack = (refused: TeamRefusedChange) => {
 		const words = refused.body ?? "";
 		const mentioned = (refused.mentions ?? []).flatMap((id) => snapshot.directory.get(id) ?? []);
-		change(here, ({ body, chosen }) => ({
+		// Its files were sent already: they go again as they are.
+		const carried = (refused.attachments ?? []).map((sent) => ({
+			fileName: sent.name,
+			mediaType: sent.mediaType,
+			bytes: sent.bytes,
+			sent,
+		}));
+		change(here, ({ body, chosen, files }) => ({
 			// After what the person wrote since, never over it.
 			body: body.trim() ? `${body}\n\n${words}` : words,
 			chosen: [...chosen, ...mentioned.filter((principal) => !chosen.includes(principal))],
+			files: [...files, ...carried],
 			notice: undefined,
 		}));
 		actions.closeRefused(conversation, refused.id);
@@ -212,6 +242,16 @@ export function TeamComposer({
 				<>
 					{place === "told" && <TeamPlaceLine />}
 					{unsettled(true)}
+					{attachError?.at === here && (
+						<ChatAlert
+							tone="warn"
+							role="status"
+							className="mb-2"
+							dismiss={{ label: t("common.close"), onClick: () => setAttachError(undefined) }}
+						>
+							{attachError.text}
+						</ChatAlert>
+					)}
 					{notice && (
 						<ChatAlert
 							tone="warn"
@@ -284,7 +324,7 @@ export function TeamComposer({
 			header={
 				<ChatComposerAttachments
 					attachments={files}
-					onRemove={(index) => change(here, ({ files }) => ({ files: files.filter((_, at) => at !== index) }))}
+					onRemove={attachments.remove}
 				/>
 			}
 			input={{
@@ -303,7 +343,7 @@ export function TeamComposer({
 				onFocus: (event) => enter(event.currentTarget),
 				onSelect: (event) => setCaret(event.currentTarget.selectionStart),
 				onKeyDown: palette.onKeyDown,
-				...broughtFiles<HTMLTextAreaElement>(pick),
+				...attachments.inputProps,
 				...palette.inputAria,
 			}}
 			controls={
@@ -322,7 +362,7 @@ export function TeamComposer({
 								multiple
 								hidden
 								onChange={(event) => {
-									pick([...(event.currentTarget.files ?? [])]);
+									attachments.take([...(event.currentTarget.files ?? [])]);
 									event.currentTarget.value = "";
 								}}
 							/>

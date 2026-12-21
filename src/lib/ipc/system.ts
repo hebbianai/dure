@@ -314,6 +314,17 @@ export interface DroppedFilePayload {
 export const saveTempFiles = (files: DroppedFilePayload[]) =>
 	invoke<string[]>("save_temp_files", { files });
 
+/** Where a file from a conversation was put (#2651): `binary`, a kind the
+ * file window doesn't show, is in Downloads; any other kind alone in a new
+ * private folder of the system's temporary folder. */
+export interface ReceivedFile {
+	path: string;
+	kind: "text" | "markdown" | "image" | "pdf" | "video" | "binary";
+}
+
+export const saveReceivedFile = (file: DroppedFilePayload) =>
+	invoke<ReceivedFile>("save_received_file", { file });
+
 export const saveFilesToDirectory = (
 	directory: string,
 	files: DroppedFilePayload[],

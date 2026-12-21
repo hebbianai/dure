@@ -261,6 +261,16 @@ impl PushAlertContext {
         Some((self.hub.as_deref()?, self.session.as_ref()?, self.kind?))
     }
 
+    /// The message this alert is about: the conversation its computer keeps
+    /// it in, and its number there. A kept message's notice is named by that
+    /// place (`<conversation>:<seq>`). None for a notice that is in no
+    /// conversation.
+    pub fn message(&self) -> Option<(&str, u64)> {
+        let (conversation, seq) = self.notice.as_ref()?.as_str().rsplit_once(':')?;
+        let numbered = seq.bytes().all(|byte| byte.is_ascii_digit());
+        (numbered && !conversation.is_empty()).then_some((conversation, seq.parse().ok()?))
+    }
+
     /// What a reply from this alert needs: the computer to ask, the agent
     /// and its process. None for any alert that takes no reply.
     pub fn repliable(&self) -> Option<(&str, &PushId, &PushReply)> {
@@ -408,6 +418,21 @@ mod tests {
             .map(String::from)
         };
         assert_eq!(notice("message", r#""n.7f3a""#), Some("n.7f3a".to_string()));
+        // A message kept in a conversation is named by its place there.
+        for (named, place) in [
+            ("cnv-0b:7", Some(("cnv-0b", 7))),
+            ("n.7f3a", None),
+            (":7", None),
+            ("cnv-0b:", None),
+            ("cnv-0b:+7", None),
+            ("cnv-0b:99999999999999999999", None),
+        ] {
+            let context = PushAlertContext {
+                notice: PushId::try_from(named.to_string()).ok(),
+                ..PushAlertContext::default()
+            };
+            assert_eq!(context.message(), place, "{named}");
+        }
         assert_eq!(
             notice("message", &format!(r#""n.{}""#, "a".repeat(62))).map(|id| id.len()),
             Some(64)

@@ -11,11 +11,14 @@ import {
 	UNREADABLE,
 } from "@/lib/team/client/personalTeamClient";
 import { record } from "@/lib/team/client/wireReaders";
+import type { FileCalls } from "@/lib/team/client/workspaceFiles";
 import type { ConversationId, PrincipalId } from "@/lib/team/teamModel";
 
 /** What a backend lists once it keeps what its agents say to the person and
  * lists it: before that, none of it is asked for. */
 const KEEPS_WHAT_AGENTS_SAY = ["kept_notices.v1", "conversations.recent.v1"];
+/** What a backend lists once it keeps files. */
+const KEEPS_FILES = "files.v1";
 /** What a backend from before the request itself comes to: this computer's,
  * and a server's. */
 const FROM_BEFORE: ReadonlySet<string> = new Set(["hosting.update", "hosting.server_update"]);
@@ -26,7 +29,12 @@ const MOST_ITEMS = 50;
  * there said anything, from before it kept what its agents say, or no word
  * for now. */
 export type WorkspaceStatus =
-	| { says: "open"; workspace: PersonalWorkspaceFacts }
+	| {
+			says: "open";
+			workspace: PersonalWorkspaceFacts;
+			/** Files can be sent there and read. */
+			files: boolean;
+	  }
 	| { says: "empty" }
 	| { says: "old" }
 	| { says: "unreachable" };
@@ -43,7 +51,11 @@ export async function backendWorkspace(profile: string): Promise<WorkspaceStatus
 	if (!KEEPS_WHAT_AGENTS_SAY.every((feature) => offered.includes(feature))) return { says: "old" };
 	const { organizationId, person } = personal ?? {};
 	if (typeof organizationId === "string" && typeof person === "string")
-		return { says: "open", workspace: { organization: organizationId, person } };
+		return {
+			says: "open",
+			workspace: { organization: organizationId, person },
+			files: offered.includes(KEEPS_FILES),
+		};
 	return { says: personal?.unavailable ? "unreachable" : "empty" };
 }
 
@@ -65,7 +77,7 @@ export const openBackendConversation = (profile: string, agentId: string): Promi
 /** The requests of `PersonalCalls` to the backend behind `profile`, where the
  * person is `person`. A server is not asked which agents it runs: each row of
  * the list says who it is with. */
-export function backendCalls(profile: string, person: string): PersonalCalls {
+export function backendCalls(profile: string, person: string): PersonalCalls & FileCalls {
 	if (profile === LOCAL_BACKEND_PROFILE) return personalCalls;
 	const calls = workspaceCalls({ profile, person });
 	return { ...calls, watch: (cursor, limit) => calls.watch(cursor, Math.min(limit, MOST_ITEMS)) };

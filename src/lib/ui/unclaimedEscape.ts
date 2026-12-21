@@ -18,7 +18,6 @@ export interface EscapeKey {
 /** Surfaces that own Esc themselves: terminals and agent TUIs, editors, and
  * open dialogs or menus. Text inputs are matched by element type below. */
 const ESCAPE_OWNERS = [
-	".xterm",
 	"[data-terminal-surface-id]",
 	".cm-editor",
 	"[contenteditable]:not([contenteditable='false'])",

@@ -92,6 +92,26 @@ describe("personalInbox", () => {
 		expect(texts(inbox)).toEqual(["Tests pass."]);
 	});
 
+	it("says when a read that was asked for landed, and the one asked for meanwhile", async () => {
+		await listen();
+		let answer: (outcome: unknown) => void = () => {};
+		query.mockReturnValueOnce(new Promise((resolve) => (answer = resolve))).mockResolvedValue(said("Merged."));
+		notify("changed");
+		let landed = false;
+		const read = inbox.read(LAPTOP.id).then(() => (landed = true));
+		await settle();
+		expect(landed).toBe(false);
+		answer(said("Old."));
+		await read;
+		expect(texts(inbox)).toEqual(["Merged."]);
+		// One it doesn't know, and one that is unpaired meanwhile, keep nobody waiting.
+		await inbox.read("hub-9");
+		query.mockReturnValueOnce(new Promise(() => {}));
+		const unpaired = inbox.read(LAPTOP.id);
+		inbox.observe([], {}, {});
+		await unpaired;
+	});
+
 	it("asks only a computer that serves it, and one watch for each", async () => {
 		const { personal: _personal, ...older } = hub();
 		inbox.observe([LAPTOP], { [LAPTOP.id]: older }, {});

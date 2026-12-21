@@ -211,6 +211,57 @@ fn turns(range: std::ops::Range<usize>) -> Vec<Value> {
     range.flat_map(|index| turn(index, false)).collect()
 }
 
+/// An OpenCode that takes a request and says nothing gets longer when it was
+/// already running than when it was just started (#2512). The clock jumps
+/// ahead once it has the request, so nothing before that runs out of time.
+#[tokio::test]
+async fn a_running_opencode_gets_longer_to_answer() {
+    let (temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+    let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
+    for (running, waits) in [(false, 30), (true, 90)] {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let receipt = serde_json::to_vec(&crate::opencode_connection_driver::OpenCodeEndpoint {
+            version: 1,
+            port: server.local_addr().unwrap().port(),
+            password: "fixture-only".into(),
+        })
+        .unwrap();
+        let endpoint = temporary.path().join(format!("silent-{running}.sock"));
+        let driver = tokio::net::UnixListener::bind(&endpoint).unwrap();
+        let opencode = tokio::spawn(async move {
+            let (mut stream, _) = driver.accept().await.unwrap();
+            stream.write_all(&receipt).await.unwrap();
+            drop(stream);
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut request = [0; 1024];
+            assert_ne!(socket.read(&mut request).await.unwrap(), 0);
+            tokio::time::pause();
+            while matches!(socket.read(&mut request).await, Ok(size) if size > 0) {}
+        });
+        let asked = tokio::time::Instant::now();
+        let login = AttachLogin::Serves {
+            home: None,
+            running,
+        };
+
+        let attached = attach(
+            &binding,
+            &endpoint,
+            temporary.path(),
+            login,
+            &settings,
+            Arc::clone(&service),
+        )
+        .await;
+
+        assert!(attached.is_err());
+        let waited = asked.elapsed().as_secs();
+        assert!((waits..waits + 10).contains(&waited), "{running}: {waited}");
+        opencode.await.unwrap();
+        tokio::time::resume();
+    }
+}
+
 /// A bridge attached to the fake server, as `attach` builds one.
 async fn bridge(
     server: &FakeOpenCode,

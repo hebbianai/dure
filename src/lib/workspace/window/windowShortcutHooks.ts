@@ -52,7 +52,8 @@ export function closeActivePane(targetDesktopId?: string): boolean {
  *  pane을 persisted 경로로 닫아버릴 수 있다. */
 export function useClosePaneShortcut(targetDesktopId?: string) {
   // Capture phase, ahead of a terminal that would otherwise take the key.
-  // With Terminal first, a focused terminal keeps Cmd+W.
+  // With Terminal first, a focused terminal keeps Ctrl+W for its shell; Cmd+W,
+  // which a terminal never sends, still closes the pane.
   useCatalogShortcuts("capture", [
     { id: "close-pane", yieldTo: ["terminal-first"], run: () => closeActivePane(targetDesktopId) },
   ]);
