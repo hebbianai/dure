@@ -17,6 +17,7 @@ import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import type { WorkRowPlace } from "@/lib/work/conversationList";
 import { unreadAsCounted } from "@/lib/work/unreadAsCounted";
 import type { WorkConversationPlace } from "@/lib/work/workConversationStore";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { readWorkConversationList, readWorkRowName } from "@/lib/work/workRows";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -72,6 +73,8 @@ export function readWorkListedRows(limit = Number.POSITIVE_INFINITY): WorkListed
 		conversationPresentationRevision(),
 		direct.getState(),
 		unreadFrom,
+		// The agent New just started, which Work lists first.
+		useWorkNewStore.getState().started,
 		currentLang(),
 	];
 	const last = listed.get(limit);
@@ -133,6 +136,9 @@ export function followWorkListedRows(changed: () => void): () => void {
 			if (state.displayStates !== previous.displayStates || state.recoveryWaits !== previous.recoveryWaits) {
 				changed();
 			}
+		}),
+		useWorkNewStore.subscribe((state, previous) => {
+			if (state.started !== previous.started) changed();
 		}),
 		subscribeConversationPresentation(changed),
 		directConversations().subscribe(changed),
