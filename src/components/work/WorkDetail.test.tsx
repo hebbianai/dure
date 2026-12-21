@@ -1594,17 +1594,23 @@ describe("Work detail", () => {
 		expect(mocks.open).not.toHaveBeenCalled();
 	});
 
-	it("uses the terminal for a slow first read or an empty transcript", async () => {
-		for (const response of [
-			new Promise(() => {}),
-			Promise.resolve({ ...transcript, entries: [], finalResponse: null }),
-		]) {
-			mocks.read.mockReturnValueOnce(response);
-			useWorkViewStore.getState().select("d");
-			const mounted = render(<WorkMain />);
-			expect((await screen.findByTestId("terminal")).textContent).toBe("s-d");
-			mounted.unmount();
-		}
+	it.each(["slow", "empty"])("uses the terminal for a %s first read", async (kind) => {
+		mocks.read.mockReturnValueOnce(kind === "slow"
+			? new Promise(() => {})
+			: Promise.resolve({ ...transcript, entries: [], finalResponse: null }));
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		expect((await screen.findByTestId("terminal")).textContent).toBe("s-d");
+		expect(mocks.read).toHaveBeenCalled();
+	});
+
+	it("does not use a saved conversation as proof that an unobserved session ended", () => {
+		useStore.setState({ agentActivity: {}, sessionAgentRuntimeState: {} });
+		useAgentAttention.setState({ displayStates: {} });
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		expect(screen.getByTestId("terminal").textContent).toBe("s-d");
+		expect(mocks.read).not.toHaveBeenCalled();
 	});
 
 	it("keeps recovery when an ended agent's history is gone and never reattaches it", async () => {
