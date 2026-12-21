@@ -10,6 +10,8 @@ export interface PresentedMessageImage extends MessageImageV1 {
 	key: string;
 	/** The file the composer attached, by name. */
 	fileName?: string;
+	/** Its file on this computer: an attachment the composer saved here. */
+	path?: string;
 }
 
 /** The images a provider transcript entry references, as a message body
@@ -37,6 +39,14 @@ export interface PresentedMessageFile {
 	readonly path: string;
 }
 
+/** Only local files get automatic thumbnails. Resolving a Windows share or
+ * device path from a transcript could contact a server or open a device.
+ * A verbatim drive path from the composer is still a local file. */
+function canPreviewAttachment({ path, fileName }: PresentedMessageFile): boolean {
+	if (/^[\\/]{2}/.test(path) && !/^\\\\\?\\[A-Za-z]:\\/.test(path)) return false;
+	return isShownImageFile(fileName);
+}
+
 /** A person's message as its bubble shows it. The images are the ones the
  * message holds (`images`), then the image files the composer attached by
  * reference; every other attached file shows by name (`files`). Files the
@@ -60,7 +70,7 @@ export function presentUserMessage(
 		images.flatMap(({ pasteId }) => (pasteId === undefined ? [] : [pasteId])),
 	);
 	const attachedImages = attachments
-		.filter(({ fileName }) => isShownImageFile(fileName))
+		.filter(canPreviewAttachment)
 		.map(({ path, fileName }) => ({
 			source: { kind: "chat_attachment" as const, path },
 			fileName,
@@ -75,10 +85,11 @@ export function presentUserMessage(
 			(image, position) => ({
 				...image,
 				key: `${position}:${JSON.stringify(image.source)}`,
+				...(image.source.kind === "chat_attachment" ? { path: image.source.path } : {}),
 			}),
 		),
 		files: attachments
-			.filter(({ fileName }) => !isShownImageFile(fileName))
+			.filter((file) => !canPreviewAttachment(file))
 			.map(({ path, fileName }) => ({ fileName, path })),
 		...(imagesOnHost ? { imagesOnHost } : {}),
 	};

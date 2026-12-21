@@ -10,10 +10,48 @@ pub(crate) async fn apply(
     apply_locked(state, attempt_id, body).await
 }
 
-pub(crate) async fn apply_locked(
+pub(crate) fn apply_locked<'a>(
+    state: &'a ServiceState,
+    attempt_id: &'a str,
+    body: AgentRuntimeTransitionApplyBodyV1,
+) -> impl std::future::Future<
+    Output = Result<AgentRuntimeTransitionApplyReceiptV1, crate::BackendDispatchError>,
+> + 'a {
+    apply_with_activation(
+        state,
+        attempt_id,
+        body,
+        admission::TargetActivation::Immediate,
+    )
+}
+
+/// Recovery selects the next login, deferring its launch and old-turn
+/// continuation when the source had already ended without queued work.
+pub(crate) fn apply_recovery_locked<'a>(
+    state: &'a ServiceState,
+    attempt_id: &'a str,
+    body: AgentRuntimeTransitionApplyBodyV1,
+    on_next_start: bool,
+) -> impl std::future::Future<
+    Output = Result<AgentRuntimeTransitionApplyReceiptV1, crate::BackendDispatchError>,
+> + 'a {
+    apply_with_activation(
+        state,
+        attempt_id,
+        body,
+        if on_next_start {
+            admission::TargetActivation::OnNextStart
+        } else {
+            admission::TargetActivation::Immediate
+        },
+    )
+}
+
+async fn apply_with_activation(
     state: &ServiceState,
     attempt_id: &str,
     body: AgentRuntimeTransitionApplyBodyV1,
+    activation: admission::TargetActivation,
 ) -> Result<AgentRuntimeTransitionApplyReceiptV1, crate::BackendDispatchError> {
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1
         || body
@@ -50,12 +88,13 @@ pub(crate) async fn apply_locked(
         }
         AdmissionOutcome::Transition(Box::new(existing), None)
     } else {
-        load_or_admit(
+        admission::load_or_admit_with_activation(
             state,
             &body,
             operation_id,
             idempotency_key.clone(),
             &fingerprint,
+            activation,
         )
         .await?
     };

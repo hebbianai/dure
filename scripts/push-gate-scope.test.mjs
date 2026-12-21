@@ -482,7 +482,7 @@ describe("push-gate-scope", () => {
   it("keeps local-runtime-only Hmux implementation changes off mobile gates", () => {
     for (const path of [
       "hmux/crates/hmux-host/src/session_host.rs",
-      "hmux/crates/hmux-host/src/terminal_replay/terminal_model.rs",
+      "hmux/crates/hmux-host/src/terminal_replay/ghostty_core.rs",
       "hmux/crates/hmux-client/src/runtime_broker.rs",
       "hmux/crates/hmux-client/src/transport/unix_socket.rs",
     ]) {

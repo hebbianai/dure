@@ -640,6 +640,78 @@ describe("ChatComposer queueing", () => {
 		}
 	});
 
+	it("keeps a queued message's wording between one turn's end and the next one's start", () => {
+		// The backend ends a turn and starts the next queued one in two steps,
+		// so a healthy Chat can read as having no turn between them (#3099).
+		vi.useFakeTimers();
+		try {
+			const queued = [
+				{ clientMessageId: "queue-1", sequence: 1, preview: "next" },
+				{ clientMessageId: "queue-2", sequence: 2, preview: "after" },
+			];
+			const value = session("codex");
+			value.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
+			value.queuedMessages = queued;
+			const view = render(<ChatComposer session={value} disabled={false} />);
+			expect(screen.getByText(t("agents.chat.queuedHint"))).toBeTruthy();
+
+			view.rerender(
+				<ChatComposer
+					session={{ ...value, activeTurn: undefined }}
+					disabled={false}
+				/>,
+			);
+			act(() => {
+				vi.advanceTimersByTime(1_000);
+			});
+			expect(screen.getByText(t("agents.chat.queuedHint"))).toBeTruthy();
+			expect(
+				screen.queryByText(t("agents.chat.queuedUntilRunning")),
+			).toBeNull();
+
+			view.rerender(
+				<ChatComposer
+					session={{
+						...value,
+						activeTurn: { turnId: "turn-2", clientMessageId: "queue-1" },
+						queuedMessages: queued.slice(1),
+					}}
+					disabled={false}
+				/>,
+			);
+			act(() => {
+				vi.advanceTimersByTime(10_000);
+			});
+			expect(screen.getByText(t("agents.chat.queuedHint"))).toBeTruthy();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("says a queued message waits for the session once no turn has run for a while", () => {
+		// As while the backend keeps a provider it can't attach to yet (#3099).
+		vi.useFakeTimers();
+		try {
+			const value = session("codex");
+			value.activeTurn = undefined;
+			value.queuedMessages = [
+				{ clientMessageId: "queue-1", sequence: 1, preview: "next" },
+			];
+			render(<ChatComposer session={value} disabled={false} />);
+			expect(screen.getByText(t("agents.chat.queuedHint"))).toBeTruthy();
+
+			act(() => {
+				vi.advanceTimersByTime(5_000);
+			});
+			expect(
+				screen.getByText(t("agents.chat.queuedUntilRunning")),
+			).toBeTruthy();
+			expect(screen.queryByText(t("agents.chat.queuedHint"))).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("sends Enter during an active turn, for the session to steer, and renders the queue", () => {
 		const value = session("claude");
 		value.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
@@ -1261,7 +1333,7 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 		...patch,
 	});
 
-	it("names the change in words, offers its Resume in place of the exit's, keeps codes behind details, and says queued messages wait", () => {
+	it("names the change in words, offers its Resume in place of the exit's, keeps codes behind details, and says queued messages wait for the session", () => {
 		const value = exitedSession('{"code":143,"signal":null}');
 		value.queuedMessages = [
 			{ clientMessageId: "queue-1", sequence: 1, preview: "continue" },
@@ -1302,7 +1374,9 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 			screen.queryByText(t("agents.chat.runtimeRepair.account")),
 		).toBeNull();
 		expect(screen.getByText(t("agents.chat.providerExited"))).toBeTruthy();
-		expect(screen.getByText(t("agents.chat.queuedHint"))).toBeTruthy();
+		// No turn runs for them to follow (#3099).
+		expect(screen.getByText(t("agents.chat.queuedUntilRunning"))).toBeTruthy();
+		expect(screen.queryByText(t("agents.chat.queuedHint"))).toBeNull();
 	});
 
 	it("offers signing in again or another account, not Resume, when the session's own sign-in failed", () => {

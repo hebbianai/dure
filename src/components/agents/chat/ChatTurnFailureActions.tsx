@@ -34,13 +34,10 @@ export interface ChatTurnFailureRecovery {
 	readonly manageAccounts: () => void;
 	readonly chooseAccount?: () => void;
 	readonly signIn?: () => void;
-	/** The failure on screen was already answered by an account handoff:
-	 * say what moved where, and offer to resend the message that failed. */
-	readonly handedOff?: {
-		readonly fromName?: string;
-		readonly toName: string;
-		readonly resend?: () => void | Promise<void>;
-	};
+	/** The failure on screen was already answered by a move to another
+	 * account, which the conversation's own notice says: it offers nothing
+	 * more. */
+	readonly answered?: boolean;
 	/** The backend continues the failed turn on the same account at this
 	 * Unix millisecond, after the limit resets. */
 	readonly continuesAtMs?: number;
@@ -184,21 +181,16 @@ function accountActions(
 }
 
 /** What the latest failed turn offers beneath its sentence: the recoveries
- * its failure justifies that this surface can run, as quiet buttons; where
- * an account handoff already moved the conversation instead; and when the
- * failed turn continues by itself. Nothing when there is none of these. */
+ * its failure justifies that this surface can run, as quiet buttons, unless
+ * a move to another account already answered it; and when the failed turn
+ * continues by itself. Nothing when there is none of these. */
 export function ChatTurnFailureActions({
 	failure,
-	moved = false,
 }: {
 	failure: TurnFailurePresentation;
-	/** The turn already names the move that answered it, so the handoff
-	 * says nothing more. */
-	moved?: boolean;
 }) {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
 	const recovery = surface?.recovery;
-	const handedOff = recovery?.handedOff;
 	const available: Partial<Record<TurnFailureRecovery, RecoveryAction>> = {
 		...accountActions(recovery),
 		...(surface?.modelPicker
@@ -216,7 +208,7 @@ export function ChatTurnFailureActions({
 			run: checkForAppUpdatesInSettings,
 		},
 	};
-	const actions = handedOff
+	const actions = recovery?.answered
 		? []
 		: failure.recoveries.flatMap((kind) => {
 				const action = available[kind];
@@ -224,14 +216,6 @@ export function ChatTurnFailureActions({
 			});
 	const held = recovery?.held;
 	const notes = [
-		handedOff &&
-			!moved &&
-			(handedOff.fromName
-				? t("agents.chat.recovery.handedOff", {
-						from: handedOff.fromName,
-						to: handedOff.toName,
-					})
-				: t("agents.chat.recovery.handedOffTo", { to: handedOff.toName })),
 		held &&
 			recovery?.continuesAtMs !== undefined &&
 			t(HELD_CHAT_TEXT[held.reason], { account: held.account }),
@@ -240,8 +224,7 @@ export function ChatTurnFailureActions({
 				time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
 			}),
 	].filter((note): note is string => typeof note === "string");
-	const resend = handedOff?.resend;
-	if (actions.length === 0 && notes.length === 0 && !resend) return null;
+	if (actions.length === 0 && notes.length === 0) return null;
 	return (
 		<div
 			data-turn-failure-actions
@@ -262,21 +245,6 @@ export function ChatTurnFailureActions({
 					{action.label}
 				</Button>
 			))}
-			{resend && (
-				<Button
-					type="button"
-					size="xs"
-					variant="outline"
-					className={CHAT_QUIET_ACTION}
-					onClick={() => {
-						// The session owns the visible error and any uncertain
-						// request; this button never creates a retry itself.
-						void Promise.resolve(resend()).catch(() => {});
-					}}
-				>
-					{t("agents.chat.recovery.resend")}
-				</Button>
-			)}
 		</div>
 	);
 }

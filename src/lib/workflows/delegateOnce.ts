@@ -719,6 +719,7 @@ export function projectDelegateOnceWorker(
 			},
 		},
 		started: true,
+		startedAtMs: intent.createdAtMs,
 		// The coordinator started this worker from its Session: the Run
 		// parent every relation surface reads (agentRunParent.ts), with the
 		// coordinator as its lead so the link survives a rehost.

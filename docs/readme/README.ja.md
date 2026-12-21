@@ -6,78 +6,100 @@
 
 # Dure
 
-### あなたが導く。<br>エージェントが共に働く。
+### あなたが導く。<br>エージェントが報告する。
 
-AI コーディングエージェントのための**オープンソース・ワークスペース**。<br>
-専用 worktree とコードレビューを使い、複数のプロジェクトや SSH ホストの Claude Code、Codex、Pi をまとめて指揮できます。
+Claude Code、Codex、Gemini CLI など、すべてのエージェントとすべてのアカウントをひとつの場所に。<br>
+人にメッセージを送るように、チャットでエージェントに仕事を頼めます。<br>
+エージェントがエージェントを管理し、あなたはリードと話すだけです。<br>
+スマホからでもデスクトップからでも、このコンピューターやサーバーのエージェントに。
 
 **[macOS 版をダウンロード](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [ウェブサイト](https://www.dureai.dev/) &nbsp;·&nbsp; [ドキュメント](https://docs.dureai.dev/jp/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
-<sub>Apple Silicon · Linux ベータ版 · 使い慣れたコーディングエージェント CLI とアカウントをそのまま</sub>
+<sub>Apple Silicon · Linux ベータ版 · iPhone アプリ · 使い慣れたコーディングエージェント CLI とアカウントをそのまま</sub>
 
 [English](../../README.md) · [한국어](README.ko.md) · [简体中文](README.zh.md) · **日本語** · [Español](README.es.md) · [Français](README.fr.md) · [Português](README.pt.md)
 
 <br>
 
-<a href="https://www.dureai.dev/#hero-film">
-  <img src="media/workspace-tour.webp" alt="Claude Code、Codex、Pi とシェルを6つのペインに配置し、Spaces にプロジェクトとセッションを表示した Dure" width="960" />
+<a href="https://docs.dureai.dev/jp/introduction">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="media/work-dark.png" />
+    <img src="media/work-light.png" alt="Dure の作業画面：5 種類のエージェントがひとつのリストに並び、そのうちの 1 つとの会話と、Claude アカウントごとの上限の使用状況が表示されている" width="960" />
+  </picture>
 </a>
 
-**[▶ 29秒で見る Dure](https://www.dureai.dev/#hero-film)** · [MP4 をダウンロード](https://raw.githubusercontent.com/hebbianai/dure/main/docs/readme/media/workspace-tour.mp4)
-
-<sub>サンプルプロジェクトで実際のコーディングエージェント CLI を動かしたネイティブアプリの映像です。<br>GitHub の Issue 一覧はデモデータです。開発ビルドで収録しているため、ダウンロード版とは表示が異なる場合があります。</sub>
+<sub>アプリ自身のインターフェースをサンプルプロジェクトで描画した作業画面です。<br>エージェント、アカウント、メッセージ、ファイルはデモデータです。ダウンロード版とは表示が異なる場合があります。</sub>
 
 </div>
 
-## 仕事を進める四つの方法
+## Dure で得られること
 
-### エージェントは並列に、worktree は個別に
+### すべてのエージェントとアカウントを、ひとつの場所に
 
-**⌘N** または GitHub Issue からエージェントを開始します。プロジェクトとプロバイダーを選び、独立してファイルを変更するタスクには専用の Git worktree とブランチを割り当てられます。
+Claude Code、Codex、Gemini CLI などがひとつのリストに並んで動き、どれもあなた自身のログインを使います。Claude Code と Codex は持っているアカウントをすべて追加でき、エージェントごとに選べて、それぞれの上限までの残りも確認できます。あるアカウントが上限に達したら、エージェントを別のアカウントに移してください。同じ会話がそのまま続きます。この切り替えを Dure に任せることもできます（ベータ）。
 
-[並列タスクを始める →](https://docs.dureai.dev/jp/first-parallel-workflow)
+[コーディングエージェントとアカウント →](https://docs.dureai.dev/jp/providers) · [アカウントの自動復旧](https://docs.dureai.dev/jp/providers#使用量と上限を確認する)
 
-<a href="https://docs.dureai.dev/jp/first-parallel-workflow">
-  <img src="media/start-agent.png" alt="タスク、プロバイダー、専用 worktree の設定を選びます。" width="880" />
-</a>
+### 人にメッセージを送るように仕事を頼む
 
-<sub>タスク、プロバイダー、専用 worktree の設定を選びます。</sub>
+**作業**（Work）画面でエージェントを選び、同僚に送るようにメッセージを書きます。タスクでも、修正の指示でも、質問でもかまいません。エージェントは自分のセッションで作業し、結果や質問、ファイルを同じ会話に返します。AI が延々と話し続けるセッションの中で作業する必要はありません。エージェントが作業中に送ったメッセージもそのまま届きます。承認の依頼や質問はカードで表示され、その場で答えられます。すべてを見たいときは、**作業を表示**でセッションを開きます。
 
-### ローカルと SSH の仕事をまとめる Spaces
+[返事のしかた →](https://docs.dureai.dev/jp/introduction#返事のしかた)
 
-プロジェクトとセッションを Spaces で整理します。ペインの分割、タブの移動、別ウィンドウの表示で、ローカルと SSH の仕事を一緒に確認できます。
+### エージェントを管理するエージェント
 
-[Spaces とペイン →](https://docs.dureai.dev/jp/spaces-and-panes) · [SSH の設定](https://docs.dureai.dev/jp/remote-and-ssh)
-
-<a href="https://docs.dureai.dev/jp/spaces-and-panes">
-  <img src="media/pane-arrangement.png" alt="サンプルプロジェクトで実行中のエージェントのペインを配置する様子です。" width="880" />
-</a>
-
-<sub>サンプルプロジェクトで実行中のエージェントのペインを配置する様子です。</sub>
-
-### 会話の隣でコードをレビュー
-
-未コミットの変更や新規ファイルを含むローカル diff を確認します。ファイルや行にコメントを付け、紐づくエージェントへ送り、変更を統合する前に次の修正をレビューできます。
-
-[レビューとフィードバック →](https://docs.dureai.dev/jp/review-and-feedback)
-
-<a href="https://docs.dureai.dev/jp/review-and-feedback">
-  <img src="media/diff-review.png" alt="レビューコメントを付ける前にサンプルプロジェクトの diff を確認します。" width="880" />
-</a>
-
-<sub>レビューコメントを付ける前にサンプルプロジェクトの diff を確認します。</sub>
-
-### CLI 実行・スケジュールとエージェント連携
-
-Dure CLI でタスクを実行し、繰り返す仕事をスケジュールできます。CLI と MCP の統合を通じて、人とエージェントが進捗メッセージ、判断の依頼、完了報告をやり取りできます。
+1 体のエージェントに目標を渡し、あとはそのエージェントとだけ話します。リードは作業を Issue に分け、Issue ごとにワーカーを専用の Git worktree で起動し、ワーカーが止まらないように進め、チェックを通ったプルリクエストをマージして、最後に 1 つのレポートにまとめます。エージェントも、あなたと同じ `dure` CLI を使います。
 
 ```sh
+# リードとワーカー:
+dure run --provider claude \
+  --lead "Close the three open onboarding issues (#118, #119, #121). Cap: 2 workers."
+
+# スクリプトからエージェントを 1 体:
 dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
-dure ls
+
+# 伝えたいことがあるときにエージェントが実行するコマンド:
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
-[CLI 実行とスケジュール →](https://docs.dureai.dev/jp/cli-and-automation) · [メッセージと判断](https://docs.dureai.dev/jp/orchestration)
+[リードエージェントでチームを動かす →](https://docs.dureai.dev/jp/lead-agent-team) · [CLI 実行とスケジュール](https://docs.dureai.dev/jp/cli-and-automation) · [メッセージと判断の依頼](https://docs.dureai.dev/jp/orchestration)
+
+### スマホからでもデスクトップからでも、どのマシンでも
+
+この Mac のエージェントも、SSH でつないだサーバーのエージェントも同じリストに並び、同じやり方で仕事を頼めます。QR コードで iPhone を Mac とペアリングすれば、スマホからも同じことができます。スマホはエージェントを一覧し、会話を開き、仕事を送り、承認の依頼に答えます。通知には、どのエージェントが何を必要としているかが書かれています。
+
+[スマホから Dure を使う →](https://docs.dureai.dev/jp/settings#スマホから-dure-を使う) · [App Store](https://apps.apple.com/app/id6813029287) · [SSH の設定](https://docs.dureai.dev/jp/remote-and-ssh)
+
+### ターミナルを見張らずに、何体でも動かす
+
+エージェントのほうから知らせに来ます。作業が終わったとき、何かを見つけたとき、あなたが必要なとき、**作業**（Work）画面に結果や質問、ファイルを送ってきます。あなたを待っているエージェントが先頭に並ぶので、探し回る必要はありません。
+
+[最初のタスクを始める →](https://docs.dureai.dev/jp/quickstart) · [最初に見る画面](https://docs.dureai.dev/jp/introduction#最初に見る画面)
+
+### エージェントは止まらない
+
+Dure を終了しても、アップデートしても、ウィンドウを閉じても、エージェントは動き続けます。戻ってくると、Dure が今の状態をそのまま表示します。この Mac でも、SSH でつないだ自分のサーバーでも、Dure バックエンドを動かしているサーバーでも実行できます。サーバー上のエージェントは Mac がスリープしている間も作業を続けます。すべて同じリストに並びます。
+
+[Dure の実行方法 →](https://docs.dureai.dev/jp/ways-to-run) · [セッションと復旧](https://docs.dureai.dev/jp/session-model) · [SSH の設定](https://docs.dureai.dev/jp/remote-and-ssh)
+
+### オープンソースで、あなたのもの
+
+Dure は無料で、Apache-2.0 のオープンソースです。インストール済みのコーディングエージェント CLI を、あなた自身のサブスクリプションで動かします。Dure のアカウントを作る必要はありません。モデルの利用、使用量、料金は、あなたとプロバイダーの間だけのものです。
+
+[ソースとライセンス](#オープンソースの範囲) · [プライバシーとテレメトリ](https://docs.dureai.dev/jp/privacy-and-telemetry)
+
+### ターミナルはワンクリックで
+
+**作業を表示**を押すと、会話の横にエージェント自身のセッションが開きます。**Spaces** は作業台そのものです。ペインを分割してデスクトップやウィンドウに並べ、**⌘N** でタスクごとに Git worktree とブランチを用意し、diff に行単位でコメントしてエージェントに送り返せます。
+
+<a href="https://raw.githubusercontent.com/hebbianai/dure/main/docs/readme/media/workspace-tour.mp4">
+  <img src="media/workspace-tour.webp" alt="Claude Code、Codex、Pi とシェルを6つのペインに配置し、Spaces にプロジェクトとセッションを表示した Dure" width="880" />
+</a>
+
+<sub>**[▶ 29秒で見る Spaces](https://raw.githubusercontent.com/hebbianai/dure/main/docs/readme/media/workspace-tour.mp4)** · サンプルプロジェクトで実際のコーディングエージェント CLI を動かしたネイティブアプリの映像です。GitHub の Issue 一覧はデモデータです。</sub>
+
+[Spaces とペイン →](https://docs.dureai.dev/jp/spaces-and-panes) · [worktree で並列作業](https://docs.dureai.dev/jp/first-parallel-workflow) · [レビューとフィードバック](https://docs.dureai.dev/jp/review-and-feedback)
 
 ## 対応エージェント
 
@@ -85,7 +107,7 @@ dure ls
 
 インストール済みのコーディングエージェント CLI と既存のプロバイダーアカウントを利用できます。モデルへのアクセス、サブスクリプション、利用料金は各プロバイダーが管理します。
 
-Claude Code、Codex、OpenCode、Pi は、インストールされたランタイムが対応している場合に構造化チャットを利用できます。ターミナル、履歴、再開、アカウントの機能はプロバイダーによって異なります。 [プロバイダー別の機能を確認 →](https://docs.dureai.dev/jp/providers)
+Claude Code、Codex、OpenCode、Pi、Antigravity は、インストールされたランタイムが対応している場合に構造化チャットを利用できます。ターミナル、履歴、再開、アカウントの機能はプロバイダーによって異なります。 [プロバイダー別の機能を確認 →](https://docs.dureai.dev/jp/providers)
 
 ## インストールとプラットフォームの状況
 
@@ -94,7 +116,7 @@ Claude Code、Codex、OpenCode、Pi は、インストールされたランタ�
 | macOS · Apple Silicon | [公式ダウンロード](https://www.dureai.dev/download/mac/) |
 | Windows | ソース公開済み。ネイティブデスクトップの検証と公開インストーラーは準備中です。 |
 | Linux · x86_64, arm64 | 公開ベータ版: AppImage または Debian パッケージを[ダウンロード](https://www.dureai.dev/download/#linux)すると、アプリから更新できます。[Linux にインストールする](https://docs.dureai.dev/jp/install#linux-にインストールする) · [制限](https://docs.dureai.dev/jp/install#linux-ベータ版の制限) |
-| iOS | ソース公開済み。実機検証と公式配布は準備中です。 |
+| iOS | [App Store](https://apps.apple.com/app/id6813029287)（iPhone。macOS アプリとペアリングして使います）。 |
 | Android · ARM64 | [プレビュー版 APK をダウンロード](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 以降。エミュレーターで検証済み。実機検証は未実施です。 |
 
 ソースからのビルドと検証範囲は[プラットフォーム別の開発ガイド](../../CONTRIBUTING.md#platforms)をご覧ください。
@@ -103,7 +125,7 @@ Claude Code、Codex、OpenCode、Pi は、インストールされたランタ�
 
 1. Apple Silicon Mac で **[macOS 版 Dure をダウンロード](https://www.dureai.dev/download/mac/)**します。ディスクイメージを開き、アプリを**アプリケーション**フォルダに移動します。
 2. 対応するコーディングエージェント CLI をひとつ以上インストールし、ログインします。macOS のセキュリティ案内を含む[インストールガイド](https://docs.dureai.dev/jp/install)を確認してください。
-3. Dure で使い慣れた Git プロジェクトを開きます。**⌘N** を押して、小さなタスクから始めましょう。
+3. Dure で使い慣れた Git プロジェクトを開きます。**⌘N** を押して小さなタスクから始め、**作業**画面で見守りましょう。
 
 <details>
 <summary>知っておきたい境界</summary>
@@ -153,7 +175,7 @@ Dure の名称、ロゴ、アプリアイコン、およびコミュニティビ
 
 <div align="center">
 
-**あなたが導く。エージェントが共に働く。**
+**あなたが導く。エージェントが報告する。**
 
 [Dure をダウンロード](https://www.dureai.dev/download/mac/) · [ドキュメントを読む](https://docs.dureai.dev/jp/introduction) · [dureai.dev](https://www.dureai.dev/) · [X](https://x.com/hebbianai_) · [Discord](https://discord.gg/aTuRV6DXhb)
 

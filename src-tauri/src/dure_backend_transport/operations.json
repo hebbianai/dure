@@ -45,7 +45,9 @@
 		"agent_spawn.list": "agent_spawn.list",
 		"agent_spawn.parents": "agent_spawn.parents.v1",
 		"agent_spawn.preview": "agent_spawn.preview.v2",
+		"agent_spawn.start": "agent_spawn.start.v1",
 		"agent_spawn.status": "agent_spawn.status",
+		"agent_spawn.suggest_name": "agent_spawn.start.v1",
 		"backend.ping": "backend.connection.persistent",
 		"backend.release": "backend.release.v1",
 		"browser.resource": "browser.resource.v1",
@@ -72,6 +74,7 @@
 		"schedule.put": "schedule.put",
 		"schedule.run_once": "schedule.run_once",
 		"sessions.list": "sessions.list",
+		"work_claim.list": "work_claim.v1",
 		"workflow.delegate_once": "workflow.delegate_once",
 		"workspace_environment.invoke": "workspace_environment.v1"
 	},

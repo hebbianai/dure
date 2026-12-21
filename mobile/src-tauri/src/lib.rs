@@ -28,6 +28,7 @@ pub mod device_identity;
 pub mod device_key;
 pub mod device_reset;
 mod held_hosts;
+mod hub_agent_spawn;
 pub mod hub_client;
 pub mod hub_conversation;
 pub mod hub_key_asks;
@@ -50,6 +51,7 @@ pub mod push_key;
 /// Run by the iOS push sync; tested everywhere.
 #[cfg(any(target_os = "ios", test))]
 mod push_sync;
+mod received_file;
 pub mod relay;
 pub mod server_conversation;
 mod server_follow;
@@ -594,8 +596,9 @@ fn server_public_key(app: AppHandle, id: String) -> Result<String, CommandError>
 
 #[tauri::command]
 async fn reset_device(app: AppHandle) -> Result<(), CommandError> {
-    let roots = [config_root(&app)?, push_root(&app)?];
-    let config = roots[0].clone();
+    let config = config_root(&app)?;
+    let mut roots = vec![config.clone(), push_root(&app)?];
+    roots.extend(received_file::folder(&app));
     tauri::async_runtime::spawn_blocking(move || device_reset::reset(&roots))
         .await
         .map_err(|error| CommandError {
@@ -1574,30 +1577,6 @@ async fn hub_create_pull_request(
     Ok(hub_outcome(result))
 }
 
-/// The phone consumes the same target capabilities as the Hub wire. Only the
-/// version envelope is removed here; copying every field loses new capabilities.
-#[derive(Debug, Serialize)]
-pub struct LaunchOfferOutcome {
-    /// 노트북 화면이 이 표를 한 번이라도 내려보냈는가.
-    ///
-    /// 빈 목록과 갈라 두는 이유: 방금 켜진 노트북과 폴더가 하나도 없는 노트북은
-    /// 사람이 할 일이 다르다. 전자는 기다리면 되고, 후자는 노트북에서 폴더를
-    /// 등록해야 한다.
-    pub published: bool,
-    pub targets: Vec<dure_hub_protocol::launch_offer::LaunchTarget>,
-    pub kinds: Vec<dure_hub_protocol::launch_offer::AgentKind>,
-}
-
-/// 띄우기의 결과.
-#[derive(Debug, Serialize)]
-pub struct StartAgentOutcome {
-    pub started: bool,
-    pub agent_id: Option<String>,
-    pub session_id: Option<String>,
-    pub detail: Option<String>,
-    pub code: Option<String>,
-}
-
 #[derive(Debug, Serialize)]
 pub struct FolderBrowserOutcome {
     pub ok: bool,
@@ -1684,122 +1663,6 @@ async fn hub_create_folder(
         dure_hub_protocol::hello::HubRequest::CreateFolder { parent, name },
     )
     .await
-}
-
-/// "새 에이전트" 폼이 열렸다. 무엇을 고를 수 있는지 노트북에 묻는다.
-///
-/// [`hub_git_status`] 와 같은 모양이다 — 블로킹 왕복을 다른 스레드에 두고,
-/// 노트북이 거절한 것은 예외가 아니라 결과로 돌려준다.
-#[tauri::command]
-async fn hub_launch_offer(app: AppHandle, id: String) -> Result<LaunchOfferOutcome, CommandError> {
-    let entry = hub_target(&app, &id)?;
-    let offer = tauri::async_runtime::spawn_blocking(move || {
-        let relay = match (&entry.relay_endpoint, &entry.server_id) {
-            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
-            _ => None,
-        };
-        hub_client::send_launch_offer(&entry.endpoint, relay, &entry.fingerprint, &entry.token)
-    })
-    .await
-    .map_err(|error| CommandError {
-        code: "hub_join".to_string(),
-        message: error.to_string(),
-    })?
-    .map_err(|error| CommandError {
-        code: error.code().to_string(),
-        message: error.to_string(),
-    })?;
-
-    Ok(LaunchOfferOutcome {
-        published: offer.published,
-        targets: offer.targets,
-        kinds: offer.kinds,
-    })
-}
-
-/// 에이전트를 하나 띄워 달라고 한다.
-///
-/// `action_id` 를 화면에서 받는 이유: 이 값은 **한 번의 누름**을 뜻하고, 누름은
-/// 화면에서 일어난 사건이다. 여기서 지으면 화면이 재시도할 때마다 새 이름이
-/// 붙어, 답을 못 받아 다시 물은 것과 사람이 한 번 더 누른 것이 같아진다 — 그
-/// 순간 에이전트가 둘 뜬다.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StartAgentInput {
-    target_id: String,
-    kind_id: String,
-    action_id: String,
-    use_worktree: bool,
-    branch: Option<String>,
-    folder_path: Option<String>,
-}
-
-#[tauri::command]
-async fn hub_start_agent(
-    app: AppHandle,
-    id: String,
-    input: StartAgentInput,
-) -> Result<StartAgentOutcome, CommandError> {
-    let entry = hub_target(&app, &id)?;
-    let StartAgentInput {
-        target_id,
-        kind_id,
-        action_id,
-        use_worktree,
-        branch,
-        folder_path,
-    } = input;
-    // A blank means "not chosen", not an empty branch name.
-    let branch = branch
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let request = match folder_path.filter(|path| !path.trim().is_empty()) {
-        Some(folder_path) => dure_hub_protocol::hello::HubRequest::StartAgentInFolder {
-            target_id,
-            folder_path,
-            kind_id,
-            action_id,
-            use_worktree,
-            branch,
-        },
-        None => dure_hub_protocol::hello::HubRequest::StartAgent {
-            target_id,
-            kind_id,
-            action_id,
-            use_worktree,
-            branch,
-        },
-    };
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let relay = match (&entry.relay_endpoint, &entry.server_id) {
-            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
-            _ => None,
-        };
-        hub_client::send_start_agent(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
-    })
-    .await
-    .map_err(|error| CommandError {
-        code: "hub_join".to_string(),
-        message: error.to_string(),
-    })?
-    .map_err(|error| CommandError {
-        code: error.code().to_string(),
-        message: error.to_string(),
-    })?;
-
-    Ok(StartAgentOutcome {
-        started: result.started,
-        agent_id: result.agent_id,
-        session_id: result.session_id,
-        detail: result.detail,
-        code: result.code,
-    })
 }
 
 /// One session's provider account, as the paired computer's selector sees it.
@@ -2993,6 +2856,7 @@ fn describe(
             .map(hub_key_asks::HubProbeKeyAsk::from)
             .collect(),
         ssh_key_answer: catalog.ssh_key_answer,
+        agent_spawn: catalog.agent_spawn.clone(),
         personal: catalog.personal == Some(dure_hub_protocol::personal::HubPersonal::SERVED),
         boxes: catalog.boxes.clone(),
         held_hosts: catalog.held_hosts,
@@ -3063,6 +2927,8 @@ pub struct HubRow {
 /// 폰 화면이 그리는 것.
 #[derive(Debug, Serialize)]
 pub struct HubProbe {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_spawn: Option<dure_hub_protocol::agent_spawn::AgentSpawnCapability>,
     /// 이 결과가 어느 저장된 컴퓨터의 것인지. [`HubRow::id`] 와 같은 값이고,
     /// 곧 인증서 지문이다.
     ///
@@ -3542,6 +3408,7 @@ pub fn run() {
             if let Err(error) = push_ios::install_response_delegate(app.handle()) {
                 eprintln!("Alert taps will open the app without their agent: {error}");
             }
+            received_file::clear(app);
             // At every start: nothing this phone keeps goes into a device
             // backup, and credentials an older build kept in files move into
             // the platform's credential store.
@@ -3587,10 +3454,8 @@ pub fn run() {
             take_session_census,
             pair_from_scan,
             hub_git_status,
-            hub_launch_offer,
             hub_browse_folder,
             hub_create_folder,
-            hub_start_agent,
             hub_session_accounts,
             hub_switch_session_account,
             hub_set_agent_setting,
@@ -3599,6 +3464,7 @@ pub fn run() {
             ssh_git_status,
             ssh_create_session,
             clipboard::read_terminal_clipboard,
+            received_file::show_received_file,
             hub_file_diff,
             session_paste::hub_stage_session_file,
             session_paste::ssh_stage_session_file,
@@ -3611,6 +3477,9 @@ pub fn run() {
             hub_watch::hub_agent_chat_watch,
             hub_watch::hub_conversation_watch,
             hub_watch::hub_personal_watch,
+            hub_agent_spawn::hub_agent_spawn_offer,
+            hub_agent_spawn::hub_agent_spawn_start,
+            hub_agent_spawn::hub_agent_spawn_status,
             hub_personal::hub_personal_query,
             hub_personal::hub_personal_command,
             hub_watch::hub_unwatch,
@@ -3714,6 +3583,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
@@ -3751,6 +3621,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
         };
         let newer = |newest_phone_feature| {
             let ack = HubHelloAck {
@@ -3840,6 +3711,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
             ..catalog
         };
         let value =
@@ -3915,6 +3787,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
@@ -3984,6 +3857,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
         }
     }
 

@@ -32,7 +32,7 @@ fi
 cargo build --locked --manifest-path crates/dure-app/Cargo.toml \
   --package dure-control-plane \
   --bin dure-claude-process-relay
-cargo build --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
+sh scripts/build-hmux-product-runtime.sh "$target_triple" -- cargo build --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
 
 relay_bin="$app_target_root/debug/dure-claude-process-relay"
 hmux_runtime="$hmux_target_root/debug/hmux-runtime"

@@ -67,13 +67,10 @@ impl AgentQueuedInputPageV1 {
     #[must_use]
     pub fn for_read(mut self, version: u16) -> Self {
         for input in &mut self.inputs {
-            if input
+            input.notice = input
                 .notice
-                .as_ref()
-                .is_some_and(|notice| notice.kind.first_read_version() > version)
-            {
-                input.notice = None;
-            }
+                .take()
+                .and_then(|notice| notice.for_read(version));
         }
         self
     }
@@ -191,15 +188,16 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         self.enqueue_agent_turn_from(intent, origin, None)
     }
 
-    /// As [`Self::enqueue_agent_turn`], for input a link gave the
-    /// conversation from an agent on another backend (`from`, #1799): it
-    /// waits as Dure's notice of who it is from, which a turn that takes it
-    /// records. Only the backend's own delivery names `from`.
+    /// As [`Self::enqueue_agent_turn`], for input that is Dure's `notice`:
+    /// a message a link gave the conversation from an agent on another
+    /// backend (#1799), or a switch's continuation (#2790). It waits as that
+    /// notice, which a turn that takes it records. Only the backend's own
+    /// delivery names one.
     fn enqueue_agent_turn_from<'a>(
         &'a self,
         intent: &'a AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
-        from: Option<&'a crate::AgentNoticeSenderV1>,
+        notice: Option<&'a crate::AgentNoticeV1>,
     ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1>;
 
     fn cancel_queued_agent_turn<'a>(
@@ -224,6 +222,16 @@ pub trait AgentQueuedTurnStore: Send + Sync {
     /// Atomically claims the oldest input and prepares its existing turn effect.
     /// A replay never obtains permission to execute that effect again.
     fn prepare_queued_agent_turn<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        runtime: &'a AgentProviderRuntimeFenceV1,
+        dispatched_at_ms: i64,
+    ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>>;
+
+    /// Claims the oldest queued person input that can join the running turn.
+    /// Input already refused as a steer waits for a new turn.
+    /// The claim and steering intent commit together.
+    fn prepare_queued_agent_steer<'a>(
         &'a self,
         session: &'a AgentInteractionSessionIdV1,
         runtime: &'a AgentProviderRuntimeFenceV1,

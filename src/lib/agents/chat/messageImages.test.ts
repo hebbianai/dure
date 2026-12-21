@@ -105,7 +105,10 @@ describe("presentUserMessage", () => {
 			key: expect.any(String),
 			source: { kind: "chat_attachment", path: "/attachments/s1/1-shot.png" },
 			fileName: "1-shot.png",
+			// A file here: the viewer can show it in Finder (#3114).
+			path: "/attachments/s1/1-shot.png",
 		});
+		expect(message.images[0].path).toBeUndefined();
 	});
 
 	it("keys each image by its exact source", () => {
@@ -132,6 +135,36 @@ describe("presentUserMessage", () => {
 			images: [],
 			files: [],
 		});
+	});
+
+	it("uses Windows file names for display and keeps saved paths for reading", () => {
+		const shot = String.raw`\\?\C:\Users\a b\.dure\chat-attachments\s1\0-shot.png`;
+		const log = String.raw`D:\drop\1-build.log`;
+		const message = presentUserMessage(
+			buildPromptWithAttachments("compare", [shot, log]),
+		);
+		expect(message.text).toBe("compare");
+		expect(message.images).toMatchObject([
+			{
+				source: { kind: "chat_attachment", path: shot },
+				fileName: "0-shot.png",
+			},
+		]);
+		expect(message.files).toEqual([{ fileName: "1-build.log", path: log }]);
+	});
+
+	it("lists network and device paths without requesting a local thumbnail", () => {
+		const paths = [
+			String.raw`\\server\share\shot.png`,
+			String.raw`\\?\UNC\server\share\shot.png`,
+			String.raw`\\.\pipe\shot.png`,
+			"//server/share/shot.png",
+		];
+		const message = presentUserMessage(buildPromptWithAttachments("see", paths));
+		expect(message.images).toEqual([]);
+		expect(message.files).toEqual(
+			paths.map((path) => ({ path, fileName: "shot.png" })),
+		);
 	});
 
 	it("shows attached images as thumbnails and every other attached file by name", () => {

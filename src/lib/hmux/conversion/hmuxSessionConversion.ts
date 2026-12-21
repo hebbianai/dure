@@ -11,6 +11,7 @@ export {
 } from "./hmuxConversionProjection";
 import { emit } from "@tauri-apps/api/event";
 import { effectiveAgentPermissionMode } from "@/lib/agents/agentPermissionMode";
+import { withAgentPanePinsMoved } from "@/lib/agents/agentPin";
 import { isHmuxProviderSessionSourceBinding } from "@/lib/hmux/identity/hmuxProviderSessionSource";
 import { agentAccount, providerRunCmd } from "@/lib/agents/providers";
 import { resolvePaneById } from "@/lib/workspace/dock";
@@ -680,6 +681,15 @@ export function applyHmuxSessionConversionSync(value: unknown): boolean {
 							...current.layouts,
 							[validPayload.desktopId]: projected.layout,
 						},
+			// A pin on the shell is its agent's from here on.
+			pinnedPanes:
+				projected.state === "missing"
+					? current.pinnedPanes
+					: withAgentPanePinsMoved(
+							current.pinnedPanes,
+							{ [validPayload.desktopId]: projected.layout },
+							projectedAgents,
+						),
 			sessionCwd,
 		};
 	});
@@ -762,6 +772,12 @@ export async function retargetConvertedHmuxPane(
 				...current.layouts,
 				[inspection.desktopId]: projected.layout,
 			},
+			// A pin on the shell is its agent's from here on.
+			pinnedPanes: withAgentPanePinsMoved(
+				current.pinnedPanes,
+				{ [inspection.desktopId]: projected.layout },
+				projectedAgents,
+			),
 			sessionCwd,
 		};
 	});

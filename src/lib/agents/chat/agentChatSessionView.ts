@@ -18,6 +18,9 @@ type AgentChatSessionPhase = "detached" | "connecting" | "ready" | "error";
 export interface AgentChatRefusal {
 	readonly code: string;
 	readonly message: string;
+	/** The session's own login failure a Resume was refused for, one of
+	 * `AGENT_LOGIN_FAILURES` (#2662). */
+	readonly loginFailure?: string;
 }
 
 /** The person's Resume of the provider behind an exited conversation, for
@@ -150,10 +153,6 @@ interface AgentChatSessionActions {
 		input: string,
 		restore?: (input: string, error: unknown) => void,
 	): Promise<void>;
-	/** Sends retained text again, such as the last message after an account
-	 * handoff, as `send` does; unlike typed input, it is not the person's new
-	 * message. */
-	resend(input: string): Promise<void>;
 	dequeueMessage(
 		clientMessageId: string,
 		restore?: (input: string) => boolean,

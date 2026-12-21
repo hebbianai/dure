@@ -58,7 +58,6 @@ const mocks = vi.hoisted(() => ({
 	setAgentActivity: vi.fn(),
 	automaticPaneTitle: vi.fn(),
 	usageRecent: vi.fn(),
-	chatResend: vi.fn(),
 	autoSwitch: true,
 	launchFreshConversation: vi.fn(async () => ({})),
 	openAgentSessionWindow: vi.fn(async () => {}),
@@ -832,9 +831,6 @@ describe("StructuredAgentPanel mount", () => {
 		await expect(run({ kind: "recovery_switch_account" })).rejects.toMatchObject(
 			{ code: "client_chat_pane_action_unavailable", submitted: false },
 		);
-		await expect(run({ kind: "resend_last_message" })).rejects.toMatchObject({
-			code: "client_chat_pane_action_unavailable",
-		});
 
 		mocks.launchFreshConversation.mockClear();
 		await act(async () => {
@@ -1325,6 +1321,83 @@ describe("StructuredAgentPanel mount", () => {
 		}));
 	});
 
+	it.each([
+		[
+			"a login registered again",
+			"managed_provider_credential_stale",
+			"lifecycle-2",
+			true,
+		],
+		[
+			"a login that can't be used",
+			"managed_provider_credential_unavailable",
+			"lifecycle-2",
+			false,
+		],
+		[
+			"a refusal of an earlier exit",
+			"managed_provider_credential_stale",
+			"lifecycle-1",
+			false,
+		],
+	])(
+		"takes the current account again at a ready Chat for a Resume refused for %s: %s (#2662)",
+		(_case, loginFailure, exitItemId, again) => {
+			mocks.chatHook.mockReturnValue({
+				phase: "ready",
+				reconnecting: false,
+				sending: false,
+				interrupting: false,
+				answeringRequestId: undefined,
+				activeTurn: undefined,
+				page: {
+					rows: [
+						{
+							cursor: { epoch: "timeline-1", sequence: 2 },
+							item: {
+								itemId: "lifecycle-2",
+								turnId: null,
+								clientMessageId: null,
+								providerMessageId: null,
+								createdAtMs: 2,
+								body: {
+									type: "lifecycle",
+									state: "session_exited",
+									detail: null,
+								},
+							},
+						},
+					],
+				},
+				providerResume: {
+					exitItemId,
+					state: "failed",
+					refusal: {
+						code: "agent_conversation_conflict",
+						message: "refused",
+						loginFailure,
+					},
+				},
+			});
+
+			render(
+				<StructuredAgentPanel
+					agent={agent}
+					profile={profile}
+					panelProps={panelProps}
+					launchSelection={launchSelection}
+					onRuntimeInvalidated={vi.fn()}
+					switchCredential={vi.fn()}
+					switchToNativeTerminal={vi.fn()}
+				/>,
+			);
+
+			expect(mocks.accountProps).toMatchObject({
+				allowCurrentAccountReselect: again,
+			});
+		},
+	);
+
 	it("keeps the terminal escape available while a stale active turn reconnects", () => {
 		useStore.setState((state) => ({
 			uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
@@ -1534,7 +1607,11 @@ const switchCredentialMock = () =>
 				targetCredentialId: string | null,
 			) => Promise<AgentCredentialTransitionResult>
 		>()
-		.mockResolvedValue({ kind: "completed", conversationId: null });
+		.mockResolvedValue({
+			kind: "completed",
+			conversationId: null,
+			runtime: { continuesTurnStoppedBy: "usage_limit" },
+		} as AgentCredentialTransitionResult);
 
 describe("StructuredAgentPanel usage-limit handoff", () => {
 	const NOW_SEC = Math.floor(Date.now() / 1000);
@@ -1589,7 +1666,6 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 
 	beforeEach(() => {
 		mocks.autoSwitch = true;
-		mocks.chatResend.mockReset().mockResolvedValue(undefined);
 		mocks.accounts = [
 			{ id: "acc-a", provider: "codex", name: "personal", dir: "/accounts/codex-personal" },
 			{ id: "acc-b", provider: "codex", name: "work", dir: "/accounts/codex-work" },
@@ -1617,7 +1693,6 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 			activeTurn: undefined,
 			page: failedTurnPage,
 			interrupt: vi.fn(),
-			resend: mocks.chatResend,
 		});
 	});
 
@@ -1641,16 +1716,15 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 		return render(pinnedPanel(switchCredential, id));
 	}
 
-	function resendFromSurface() {
-		return (mocks.chatProps?.recovery as
-			| { handedOff?: { resend?: () => Promise<void> } }
-			| undefined)?.handedOff?.resend;
+	function answered() {
+		return (mocks.chatProps?.recovery as { answered?: boolean } | undefined)
+			?.answered;
 	}
 
 
     function observedRecovery(turnState: "prepared" | "accepted" | "uncertain" | "failed" | null) {
         const current = mocks.chatHook.mock.results[mocks.chatHook.mock.results.length - 1]?.value ?? {
-            phase: "ready", sending: false, reconnecting: false, interrupting: false, resend: mocks.chatResend,
+            phase: "ready", sending: false, reconnecting: false, interrupting: false,
         };
         mocks.chatHook.mockReturnValue({ ...current, page: { ...failedTurnPage, recovery: {
             attemptId: "server-attempt", failureItemId: failedTurnPage.latestFailure.itemId,
@@ -1669,104 +1743,33 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
         expect(paneActionSnapshot(`agent:${id}`)?.error).toBeTruthy();
         expect(recover).not.toHaveBeenCalled();
         await act(async () => { await expect(invokePaneAction(`agent:${id}`, action)).resolves.toMatchObject({ ok: true }); });
-        await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("resend_last_message"));
+        await waitFor(() => expect(answered()).toBe(true));
+        expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("handoff");
         expect(recover).toHaveBeenCalledExactlyOnceWith(id, "acc-b");
-        expect(mocks.chatResend).not.toHaveBeenCalled();
         pane.unmount();
     });
 
-    it.each(["prepared", "accepted", "uncertain"] as const)("does not offer GUI or CLI resend for a shared %s delivery", async (outcome) => {
+    it.each(["prepared", "accepted", "uncertain"] as const)("reads a shared %s delivery as answered, offering nothing more", async (outcome) => {
         const id = `backend-resume-${outcome}`;
         observedRecovery(outcome);
         const transition = switchCredentialMock();
         const view = renderPinned(transition, id);
         await act(async () => {});
-        expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("resend_last_message");
-        expect(resendFromSurface()).toBeUndefined();
+        expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("handoff");
+        expect(answered()).toBe(true);
         view.rerender(pinnedPanel(transition, id));
         expect(transition).not.toHaveBeenCalled();
-        expect(mocks.chatResend).not.toHaveBeenCalled();
     });
 
-	it("offers no resend once the switch tells the new conversation to continue the stopped turn", async () => {
-		const id = "handoff-continues";
-		const continues = switchCredentialMock().mockResolvedValue({
-			kind: "completed",
-			conversationId: null,
-			runtime: { continuesTurnStoppedBy: "usage_limit" },
-		} as AgentCredentialTransitionResult);
-		renderPinned(continues, id);
+	it.each(["handoff", "switch_account:acc-b"])("keeps the failed turn's actions when a switch through %s doesn't say it continues the turn", async (action) => {
+		const id = `handoff-untold-${action}`;
+		const untold = switchCredentialMock().mockResolvedValue({ kind: "completed", conversationId: null });
+		renderPinned(untold, id);
 		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("handoff"));
-		await act(async () => { await invokePaneAction(`agent:${id}`, "handoff"); });
+		await act(async () => { await invokePaneAction(`agent:${id}`, action); });
 		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("handoff"));
-		expect(continues).toHaveBeenCalledExactlyOnceWith(id, "acc-b");
-		expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("resend_last_message");
-		expect((mocks.chatProps?.recovery as { handedOff?: object } | undefined)?.handedOff).toMatchObject({ toName: "work" });
-		expect(resendFromSurface()).toBeUndefined();
-		expect(mocks.chatResend).not.toHaveBeenCalled();
-	});
-
-	it.each(["gui", "cli"])("awaits the retained failed message through the shared resend handler (%s)", async (surface) => {
-		const id = `resend-awaited-${surface}`;
-		renderPinned(switchCredentialMock(), id);
-        await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("handoff"));
-        await act(async () => { await invokePaneAction(`agent:${id}`, "handoff"); });
-		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("resend_last_message"));
-		let finish!: () => void;
-		mocks.chatResend.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
-		let settled = false;
-		const request = surface === "gui"
-			? resendFromSurface()?.()
-			: invokePaneAction(`agent:${id}`, "resend_last_message");
-		expect(request).toBeInstanceOf(Promise);
-		const observed = request?.then(() => { settled = true; });
-		expect(mocks.chatResend).toHaveBeenCalledExactlyOnceWith("finish the report");
-		await Promise.resolve();
-		expect(settled).toBe(false);
-		finish();
-		await observed;
-		expect(settled).toBe(true);
-	});
-
-	it.each(["gui", "cli"])("propagates a refused resend without a fresh submission (%s)", async (surface) => {
-		const id = `resend-refused-${surface}`;
-		renderPinned(switchCredentialMock(), id);
-        await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("handoff"));
-        await act(async () => { await invokePaneAction(`agent:${id}`, "handoff"); });
-		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("resend_last_message"));
-		mocks.chatResend.mockRejectedValue(new Error("agent_chat_turn_already_pending"));
-		if (surface === "gui") {
-			await expect(resendFromSurface()?.()).rejects.toThrow("agent_chat_turn_already_pending");
-		} else {
-			await expect(invokePaneAction(`agent:${id}`, "resend_last_message")).resolves.toMatchObject({
-				ok: false, error: { code: "pane_action_failed", message: "agent_chat_turn_already_pending" },
-			});
-		}
-		expect(mocks.chatResend).toHaveBeenCalledExactlyOnceWith("finish the report");
-	});
-
-	it.each([
-		["sending", { sending: true }],
-		["uncertain submission", { retryTurnAvailable: true }],
-		["reconnecting", { reconnecting: true }],
-		["not ready", { phase: "connecting" }],
-		["active turn", { activeTurn: { turnId: "next-turn" } }],
-		["missing retained input", { page: { latestFailure: { ...failedTurnPage.latestFailure, userInput: null }, rows: failedTurnPage.rows.filter((row) => row.item.body.type !== "message") } }],
-		["newer user input", { page: { latestFailure: null, rows: [...failedTurnPage.rows, failedTurnPage.rows[1]] } }],
-	])("removes GUI and CLI resend together when %s", async (label, patch) => {
-		const id = `resend-eligibility-${label}`;
-		const switchCredential = switchCredentialMock();
-		const view = renderPinned(switchCredential, id);
-        await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("handoff"));
-        await act(async () => { await invokePaneAction(`agent:${id}`, "handoff"); });
-		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("resend_last_message"));
-		expect(resendFromSurface()).toEqual(expect.any(Function));
-		const snapshots = mocks.chatHook.mock.results;
-		mocks.chatHook.mockReturnValue({ ...snapshots[snapshots.length - 1]?.value, ...patch });
-		view.rerender(pinnedPanel(switchCredential, id));
-		expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("resend_last_message");
-		expect(resendFromSurface()).toBeUndefined();
-		expect(mocks.chatResend).not.toHaveBeenCalled();
+		expect(untold).toHaveBeenCalledExactlyOnceWith(id, "acc-b");
+		expect(answered()).toBeFalsy();
 	});
 
 	it("hands the pane off once on request to the account with the lowest fresh usage", async () => {
@@ -1798,19 +1801,13 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 			expect(paneActionSnapshot("agent:agent-handoff")?.error).toBeUndefined(),
 		);
 		expect(paneActionSnapshot("agent:agent-handoff")?.actions).toEqual([
-			"resend_last_message",
 			"switch_account:acc-b",
 			"switch_account:default",
 			"switch_runtime:terminal",
 		]);
-		// The surface is told what happened and can resend the failed message.
-		const recovery = mocks.chatProps?.recovery as
-			| { handedOff?: { fromName?: string; toName: string; resend?: () => void } }
-			| undefined;
-		expect(recovery?.handedOff).toMatchObject({ fromName: "personal", toName: "work" });
-		mocks.chatResend.mockReset().mockResolvedValue(undefined);
-		recovery?.handedOff?.resend?.();
-		expect(mocks.chatResend).toHaveBeenCalledWith("finish the report");
+		// The failed turn offers nothing more: the conversation's own notice
+		// says the move continues it.
+		expect(answered()).toBe(true);
 	});
 
 	it("does not move the pane by itself for a failure replayed from before it mounted", async () => {
@@ -1884,7 +1881,7 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 		await waitFor(() =>
 			expect(paneActionSnapshot("agent:agent-stale")?.error).toBeUndefined(),
 		);
-		expect(paneActionSnapshot("agent:agent-stale")?.actions).toContain("resend_last_message");
+		expect(answered()).toBe(true);
 	});
 });
 

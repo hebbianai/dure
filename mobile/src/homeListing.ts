@@ -6,7 +6,7 @@
  */
 
 import type { RestSighting } from "@/lib/agents/agentIdle";
-import { recentList } from "@/lib/team/recentConversations";
+import { recentList, recentKey } from "@/lib/team/recentConversations";
 import { type HubSessions, heldAgentKey, mergeLayouts, type UnifiedSource } from "./allSessions";
 import { mergeSessions } from "./census";
 import { homeRows, nextHomeRests } from "./homeProjection";
@@ -33,6 +33,7 @@ interface ListingState {
 /** @param said is told that a computer's agents said something, or that what
  * they said was read. */
 export function createHomeListing(state: () => ListingState, said: (hubId: string) => void) {
+	let firstTalk: string | undefined;
 	const arrangements = createHostArrangements();
 	const inbox = createPersonalInbox({
 		query: personalCommands.hubPersonalQuery,
@@ -59,11 +60,14 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 			layout: mergeLayouts(hubLayouts),
 			arranged: arrangements.current(),
 			rests,
+			firstTalk,
 			said: oneOfEachAccount(inbox.sources(), held.hubs),
 		};
 	};
 	return {
 		current,
+		/** A newly started conversation leads Work until another New is sent. */
+		started: (hubId: string, conversation: string) => { firstTalk = recentKey(hubId, conversation); },
 		/** Every row home lists, as it is now. */
 		rows: () => homeRows(current(), Date.now()).rows,
 		/** The way from a conversation to its agent (`agentWay`). */

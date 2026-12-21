@@ -1750,6 +1750,63 @@ with open(lock_path, "a+") as lock:
     ]);
   });
 
+  it("sends an orchestration request again while the backend refuses it at admission, and nothing else (#3152)", async () => {
+    const root = fixture();
+    fs.writeFileSync(path.join(root, "backend-profiles.json"), JSON.stringify({
+      schemaVersion: 1, kind: "dure.backend_profiles", profiles: [{
+        id: "local", default: true,
+        transport: { kind: "local", endpoint: { kind: "unix_socket", path: path.join(root, "control-plane.sock") } },
+        auth: { kind: "peer" }, trust: { kind: "local_peer" },
+        expected: {
+          backendId: "dure-local", generation: "local-generation-1",
+          protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
+          capabilities: ["orchestration.invoke"],
+        },
+      }],
+    }), { mode: 0o600 });
+    const semantic = createOrchestrationRequest({
+      method: "events.read",
+      body: { schemaVersion: 1, authority: { workspaceId: "workspace-1" }, after: 0, limit: 10 },
+    });
+    const read = { apiVersion: "dure.orchestration/v1", method: "events.read",
+      receipt: { events: [], deliveries: [], nextCursor: 0 } };
+    const refused = (code) => new BackendTransportError("backend_transport_remote_error", {
+      details: { code, disposition: "retry_same" },
+    });
+    const ask = (answers) => {
+      const asked = [];
+      const pauses = [];
+      const result = requestOrchestrationThroughBackendProfile("backend-profile:local", semantic, {
+        environment: { DURE_HOME: root },
+        pause: async (ms) => { pauses.push(ms); },
+        performRequest: async (profile, transportRequest) => {
+          asked.push(transportRequest);
+          const answer = answers[asked.length - 1];
+          if (answer instanceof Error) throw answer;
+          return { result: answer };
+        },
+      });
+      return { result, asked, pauses };
+    };
+
+    const busy = ask([refused("backend_busy"), refused("recovering"), read]);
+    await expect(busy.result).resolves.toEqual(read);
+    expect(busy.asked.map((request) => request.body)).toEqual([semantic, semantic, semantic]);
+    expect(busy.pauses).toEqual([250, 1_000]);
+
+    const stays = ask(Array.from({ length: 4 }, () => refused("backend_busy")));
+    await expect(stays.result).rejects.toThrow(
+      "All its request slots stayed in use for about 4 s; run the same command again shortly");
+    expect(stays.asked).toHaveLength(4);
+
+    // Past admission the backend may have acted: that is never sent again.
+    for (const failure of [new BackendTransportError("backend_transport_timeout"), refused("orchestration_request_invalid")]) {
+      const once = ask([failure, read]);
+      await expect(once.result).rejects.toBe(failure);
+      expect(once.asked).toHaveLength(1);
+    }
+  });
+
   it("keeps the Dure CLI a thin client of the selected canonical authority", async () => {
     const observed = [];
     const output = [];
@@ -4347,39 +4404,39 @@ with open(lock_path, "a+") as lock:
   });
 });
 
-describe("the antigravity integration a Dure launch delivers", () => {
+describe.each(["antigravity", "cursor"])("the %s integration a Dure launch delivers", (provider) => {
   const integrationOf = (installed, channel = "test") =>
-    orchestrationLaunchIntegration({ cliScriptPath: installed.cli, channel, provider: "antigravity" });
+    orchestrationLaunchIntegration({ cliScriptPath: installed.cli, channel, provider });
 
-  it("is a provider with Dure's inbox whose integration is never installed in agy's configuration", () => {
-    expect(ORCHESTRATION_INTEGRATION_PROVIDERS).toEqual(["claude", "codex", "antigravity"]);
+  it("is a provider with Dure's inbox whose integration is never installed in the provider's configuration", () => {
+    expect(ORCHESTRATION_INTEGRATION_PROVIDERS).toEqual(["claude", "codex", "antigravity", "cursor"]);
     const root = fixture();
     const installed = installedCliFixture(root);
     const homeDirectory = path.join(root, "home");
     for (const action of ["install", "update", "uninstall"]) {
       expect(() => mutateOrchestrationIntegrations({
-        action, provider: "antigravity", cliScriptPath: installed.cli, channel: "test",
+        action, provider, cliScriptPath: installed.cli, channel: "test",
         homeDirectory, global: true, approval: true,
-      })).toThrow("antigravity gets its orchestration integration with each launch Dure makes");
+      })).toThrow(`${provider} gets its orchestration integration with each launch Dure makes`);
     }
-    expect(() => inspectOrchestrationIntegrations({ provider: "antigravity", cliScriptPath: installed.cli,
+    expect(() => inspectOrchestrationIntegrations({ provider, cliScriptPath: installed.cli,
       channel: "test", homeDirectory, global: true })).toThrow("nothing to install");
     // An install of every provider still installs only the ones it configures.
     expect(mutateOrchestrationIntegrations({ action: "install", cliScriptPath: installed.cli, channel: "test",
       homeDirectory, global: true, approval: true }).map((receipt) => receipt.provider)).toEqual(["claude", "codex"]);
-    expect(fs.existsSync(path.join(homeDirectory, ".gemini"))).toBe(false);
+    for (const folder of [".gemini", ".cursor"]) expect(fs.existsSync(path.join(homeDirectory, folder))).toBe(false);
     expect(() => orchestrationLaunchIntegration({ cliScriptPath: installed.cli, channel: "test", provider: "claude" }))
       .toThrow("claude has no launch-delivered orchestration integration");
   });
 
-  it("runs the CLI's own server and session-start command with an antigravity receipt", () => {
+  it("runs the CLI's own server and session-start command with the provider's receipt", () => {
     const root = fixture();
     const installed = installedCliFixture(root, "0.1.4+agy-source");
     const before = fs.readdirSync(root, { recursive: true }).sort();
     const launch = integrationOf(installed);
     expect(fs.readdirSync(root, { recursive: true }).sort()).toEqual(before);
     const receipt = {
-      schemaVersion: 1, provider: "antigravity", version: installed.buildId,
+      schemaVersion: 1, provider, version: installed.buildId,
       digest: orchestrationPayloadIdentity(installed.cli).digest, channel: "test",
       capabilities: [...ORCHESTRATION_CLIENT_CAPABILITIES],
     };
@@ -4412,39 +4469,39 @@ describe("the antigravity integration a Dure launch delivers", () => {
         "--receipt-json", JSON.stringify(launch.receipt),
       ],
     });
-    expect(launch.receipt).toMatchObject({ provider: "antigravity", version: installed.buildId });
+    expect(launch.receipt).toMatchObject({ provider, version: installed.buildId });
   });
 
-  it("is printed by dure integration launch for agy's launcher, and only for such a provider", () => {
+  it("is printed by dure integration launch for the provider's launcher, and only for such a provider", () => {
     const root = fixture();
     const env = { ...process.env, DURE_APP_CHANNEL: "dev-agy", DURE_HOME: root, HOME: root };
-    const launched = spawnSync(process.execPath, [CLI, "integration", "launch", "--provider", "antigravity"],
+    const launched = spawnSync(process.execPath, [CLI, "integration", "launch", "--provider", provider],
       { cwd: root, encoding: "utf8", env });
     expect(launched.status, launched.stderr).toBe(0);
     expect(launched.stdout.trim().split("\n")).toHaveLength(1);
     expect(JSON.parse(launched.stdout)).toEqual(JSON.parse(JSON.stringify(
-      orchestrationLaunchIntegration({ cliScriptPath: CLI, channel: "dev-agy", provider: "antigravity" }))));
+      orchestrationLaunchIntegration({ cliScriptPath: CLI, channel: "dev-agy", provider }))));
     expect(fs.readdirSync(root)).toEqual([]);
-    for (const refused of [["--provider", "claude"], [], ["--provider", "antigravity", "--global"]]) {
+    for (const refused of [["--provider", "claude"], [], ["--provider", provider, "--global"]]) {
       const result = spawnSync(process.execPath, [CLI, "integration", "launch", ...refused], { cwd: root, encoding: "utf8", env });
       expect(result.status, refused.join(" ")).not.toBe(0);
       expect(result.stdout).toBe("");
     }
   });
 
-  it("enrolls the Session as an antigravity Session through the session-start command", async () => {
+  it("enrolls the Session as the selected provider's Session through the session-start command", async () => {
     const { environment, context } = currentMcpContextFixture(fixture());
-    const launch = orchestrationLaunchIntegration({ cliScriptPath: CLI, channel: "test", provider: "antigravity" });
+    const launch = orchestrationLaunchIntegration({ cliScriptPath: CLI, channel: "test", provider });
     const integrationReceipt = JSON.parse(launch.lifecycle.args.at(-1));
     const request = vi.fn(async (_endpoint, operation) => {
       if (operation.method === "dispatch.context.get") {
-        expect(operation.body.session.providerId).toBe("antigravity");
+        expect(operation.body.session.providerId).toBe(provider);
         throw new BackendTransportError("backend_transport_remote_error", { details: { disposition: "unassigned" } });
       }
       expect(operation.method).toBe("run.create");
-      expect(operation.body.session).toMatchObject({ providerId: "antigravity", sessionId: "worker-session" });
+      expect(operation.body.session).toMatchObject({ providerId: provider, sessionId: "worker-session" });
       expect(operation.body.integrationReceipt).toEqual({
-        installRootRef: `install-antigravity-${integrationReceipt.digest.slice(0, 32)}`,
+        installRootRef: `install-${provider}-${integrationReceipt.digest.slice(0, 32)}`,
         version: integrationReceipt.version, digest: integrationReceipt.digest,
         channel: "test", capabilities: integrationReceipt.capabilities,
       });

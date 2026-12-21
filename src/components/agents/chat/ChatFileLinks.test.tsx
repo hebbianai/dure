@@ -228,9 +228,10 @@ describe("files an agent links in Chat", () => {
 				source: "local",
 			}),
 		);
-		// The file window reads only this computer's files.
+		// The file window reads only this computer's files: the name opens
+		// nothing, and the file is still there to save (#3114).
 		view.rerender(transcript(agentIn("there", "/srv"), sent));
-		expect(screen.queryByRole("button")).toBeNull();
+		expect(screen.queryByRole("button", { name: "standup 50%#2 10:30" })).toBeNull();
 		expect(screen.getByText("standup 50%#2 10:30")).toBeTruthy();
 	});
 

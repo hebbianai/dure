@@ -51,6 +51,9 @@ interface TeamOrganization {
 	/** The actions the host grants the reader on the organization itself,
 	 * such as `conversation.create` and `dm.open`. */
 	granted: readonly string[];
+	/** Its host keeps which message a message answers: one can be replied
+	 * to in a direct conversation there. */
+	answers?: true;
 	/** This app's own record of what it checked there was changed outside
 	 * it: nothing shows as signed until the person resets it. `prompt` says
 	 * whether the system then asks them to confirm it's them, as it does on
@@ -332,6 +335,8 @@ export interface TeamMessage {
 	body: string;
 	mentions: readonly PrincipalId[];
 	clientId: string;
+	/** A personal page's projection of the backend's existing receipts. */
+	receipt?: "sent" | "read" | "answered";
 	createdAtMs: number;
 	editedAtMs?: number;
 	deletedAtMs?: number;
@@ -418,6 +423,9 @@ export interface TeamChannelsSnapshot {
 	moreMembers?: ReadonlySet<ConversationKey>;
 	/** Top-level messages and replies, in sequence order. */
 	messages: ReadonlyMap<ConversationKey, readonly TeamMessage[]>;
+	/** Conversations with messages before the first one held: the host
+	 * gives them a page at a time (`showEarlier`). */
+	earlier?: ReadonlySet<ConversationKey>;
 	/** Where messages are missing that could not be checked: at a
 	 * conversation's top level, and in each of its threads. */
 	missing?: ReadonlyMap<ConversationKey, readonly TeamMissingMessages[]>;
@@ -482,6 +490,8 @@ interface TeamDraft {
 	body: string;
 	mentions: readonly PrincipalId[];
 	files: readonly TeamDraftFile[];
+	/** The message it replies to, by its number. */
+	answers?: number;
 }
 
 /** What the host says about a request: a refusal (`denied`,
@@ -527,9 +537,14 @@ export interface TeamChannelsActions {
 	/** The view shows this conversation, or one thread of it: a source that
 	 * reads from a host reads it now and keeps it current. */
 	show(conversation: ConversationKey, threadRoot?: number): void;
+	/** Reads the displayed page again while a delivery wait line is visible. */
+	refreshMessages?(conversation: ConversationKey, threadRoot?: number): Promise<unknown>;
 	/** Lists more of the conversation's members, while `moreMembers` says
 	 * the host has more. */
 	showMoreMembers(conversation: ConversationKey): Promise<TeamOutcome>;
+	/** Reads the page of messages before the first one held, while
+	 * `earlier` says the host has one: `came` says whether any did. */
+	showEarlier(conversation: ConversationKey): Promise<TeamOutcome<{ came: boolean }>>;
 	post(
 		conversation: ConversationKey,
 		draft: TeamDraft,
@@ -557,6 +572,15 @@ export interface TeamChannelsActions {
 		attachment: TeamAttachment,
 		seq: number,
 	): Promise<{ mime: string; dataB64: string }>;
+	/** At most the first `limit` bytes of one attachment of message `seq`,
+	 * for a text file's preview; `whole` when they are all of it. Rejects
+	 * when they cannot be read; the file keeps its chip then. */
+	readAttachmentHead(
+		conversation: ConversationKey,
+		attachment: TeamAttachment,
+		seq: number,
+		limit: number,
+	): Promise<{ bytes: Uint8Array; whole: boolean }>;
 	/** Puts one attachment of message `seq` in front of the person. Rejects
 	 * when it can't; its chip says so. */
 	openAttachment(conversation: ConversationKey, attachment: TeamAttachment, seq: number): Promise<void>;

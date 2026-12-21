@@ -470,6 +470,8 @@ pub struct UnreachableBox {
 /// 목록 한 번의 답.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HubCatalog {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_spawn: Option<crate::agent_spawn::AgentSpawnCapability>,
     pub hub_catalog_version: u16,
     pub sessions: Vec<HubCatalogEntry>,
     pub unreachable: Vec<UnreachableBox>,
@@ -1210,6 +1212,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
             boxes: Vec::new(),
             held_hosts: false,
         }

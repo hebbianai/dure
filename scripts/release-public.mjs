@@ -20,9 +20,8 @@ import {
   releaseCargoWorkspacesAt,
 } from "./lib/release-candidate.mjs";
 import { releasePushRemote } from "./lib/release-push.mjs";
-import { normalizeFullCommitSha, releaseCiEvidence } from "./lib/release-gate.mjs";
-import { mainChecksReach, readCheckedMain } from "./public-ci.mjs";
-import { decidesChecks, parseNullDelimitedGitPaths } from "./lib/push-gate-scope.mjs";
+import { normalizeFullCommitSha } from "./lib/release-gate.mjs";
+import { BETA_SOURCE_DEPTH, releaseSourceChecks } from "./lib/release-source-checks.mjs";
 import {
   COMPATIBILITY_REPOSITORY,
   LINUX_SIGNING_JOB,
@@ -207,24 +206,8 @@ function requireReleaseAdmin() {
   }
 }
 
-// Main's checked commits, read once, for a Beta's commits.
-let checkedMain;
-const { exactCi, betaCi, releaseCommitsCi } = releaseCiEvidence({
-  gh,
-  api,
-  repository: RELEASE_REPOSITORY,
-  checksReach: (head) =>
-    mainChecksReach({ head, ...(checkedMain ??= readCheckedMain({ repository: RELEASE_REPOSITORY })) }),
-  // The tag as this checkout has it, never a branch of the same name.
-  checkFilesChanged: (since, head) => {
-    let tag;
-    try {
-      tag = git("rev-parse", "--verify", "--quiet", `refs/tags/${since}^{commit}`);
-    } catch {
-      return null;
-    }
-    return parseNullDelimitedGitPaths(run("git", ["diff", "--name-only", "-z", `${tag}...${head}`])).filter(decidesChecks);
-  },
+const { exactCi, newestBetaSource, releaseCommitsCi, firstParents, sourceCi } = releaseSourceChecks({
+  gh, api, git, run, repository: RELEASE_REPOSITORY,
 });
 
 function checkVersionCommit(tagSha, sourceSha, tag) {
@@ -275,17 +258,31 @@ function preflight() {
     "release_selection_rerun_forbidden: rerun failed jobs or start a new unused version",
   );
   const ref = sourceRef();
-  const sourceSha = ["main", "refs/heads/main"].includes(ref)
-    ? workflowSha
-    : normalizeFullCommitSha(
-        api(`repos/${RELEASE_REPOSITORY}/commits/${encodeURIComponent(ref)}`).sha,
-      );
+  const versionsAt = (sha) => VERSION_FILES.map((file) =>
+    readVersionText(file, run("git", ["show", `${sha}:${file.path}`])),
+  );
+  let sourceSha;
+  if (!["main", "refs/heads/main"].includes(ref)) {
+    sourceSha = normalizeFullCommitSha(
+      api(`repos/${RELEASE_REPOSITORY}/commits/${encodeURIComponent(ref)}`).sha,
+    );
+  } else if (process.env.RELEASE_VERIFICATION === "beta") {
+    // A Beta of main builds main's newest checked commit, so no merge waits
+    // for a release (#2866). The version a Beta follows decides whether the
+    // checks changed since: the published one main's head follows, as its
+    // commits do, or else the commit's own.
+    const { published } = admission(workflowSha, versionsAt(workflowSha)[0]);
+    sourceSha = newestBetaSource(firstParents(workflowSha, BETA_SOURCE_DEPTH), {
+      since: (sha) => `v${published ?? versionsAt(sha)[0]}`,
+      log: (line) => console.error(line),
+    });
+  } else {
+    sourceSha = workflowSha;
+  }
   git(
     "fetch", "--no-tags", `https://github.com/${RELEASE_REPOSITORY}.git`, sourceSha,
   );
-  const versions = VERSION_FILES.map((file) =>
-    readVersionText(file, run("git", ["show", `${sourceSha}:${file.path}`])),
-  );
+  const versions = versionsAt(sourceSha);
   assert.equal(new Set(versions).size, 1, "release_source_inventory_mismatch");
   const selected = { ...admission(sourceSha, versions[0]), sourceRef: ref };
   assert.equal(
@@ -293,10 +290,11 @@ function preflight() {
     "",
     "release_clean_source_required",
   );
-  for (const sha of new Set([sourceSha, workflowSha])) {
-    if (selected.verification === "beta") betaCi(sha, { since: `v${selected.published ?? versions[0]}` });
-    else exactCi(sha);
-  }
+  sourceCi({
+    beta: selected.verification === "beta", since: `v${selected.published ?? versions[0]}`, sourceSha, workflowSha,
+  });
+  // A release of main's own history hands its compiled dependencies on (#2866).
+  const releaseOfMain = firstParents(workflowSha).includes(sourceSha);
   for (const repository of [RELEASE_REPOSITORY, COMPATIBILITY_REPOSITORY]) {
     for (const route of [
       `git/ref/tags/${selected.tag}`,
@@ -325,7 +323,7 @@ function preflight() {
       process.env.GITHUB_STEP_SUMMARY,
       `Source ref: ${ref}\n\nFrozen source: ${sourceSha}\n\nProtected workflow: ${workflowSha}\n\nVersion: ${selected.tag}; verification: ${selected.verification}\n`,
     );
-  output({ ...selected, published: selected.published ?? "" });
+  output({ ...selected, published: selected.published ?? "", releaseOfMain });
 }
 
 function version() {

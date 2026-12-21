@@ -5,6 +5,9 @@ pub(super) enum TargetActivation {
     Immediate,
     /// Hibernation: the target waits for a wake.
     Deferred,
+    /// Account recovery prepares an ended conversation for its next start;
+    /// neither this change nor a later wake resends its old failed turn.
+    OnNextStart,
     /// A hibernation whose recorded stop also wakes it, as one request asked.
     /// With `scheduled_work_holds`, the prompts the provider scheduled to run
     /// later hold it as running work does: the Agent waits for its person.
@@ -31,7 +34,7 @@ impl TargetActivation {
     fn may_end_scheduled_prompts(self) -> bool {
         match self {
             Self::Immediate => true,
-            Self::Deferred => false,
+            Self::Deferred | Self::OnNextStart => false,
             Self::WakeAfterStop {
                 scheduled_work_holds,
             } => !scheduled_work_holds,
@@ -43,24 +46,6 @@ impl TargetActivation {
             scheduled_work_holds: true,
         }
     }
-}
-
-pub(super) async fn load_or_admit(
-    state: &ServiceState,
-    body: &AgentRuntimeTransitionApplyBodyV1,
-    operation_id: OperationIdV1,
-    idempotency_key: String,
-    fingerprint: &str,
-) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
-    load_or_admit_with_activation(
-        state,
-        body,
-        operation_id,
-        idempotency_key,
-        fingerprint,
-        TargetActivation::Immediate,
-    )
-    .await
 }
 
 pub(super) async fn load_or_admit_with_activation(
@@ -363,23 +348,29 @@ pub(super) async fn load_or_admit_with_activation(
                 let (authority, provider_conversation_ref) =
                     converge_native_provider_conversation(state, &source, authority, &inspection)
                         .await?;
-                stopped_turn = inspection.settled_turn_failure();
                 if provider_conversation_ref.as_option().is_none()
                     && body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Discard
                 {
                     return Err("agent_runtime_provider_conversation_unavailable".into());
                 }
-                // A restart that wakes after its stop waits out a provider limit:
-                // once a turn settles there, the Host stops reporting what the
-                // provider scheduled to run later, so a wakeup can't be seen, the
-                // new session's notice can't be answered, and it would be lost.
-                if activation.wakes_after_stop() && inspection.is_at_provider_limit() {
-                    return Err(source_busy(AgentBusyReason::ProviderLimit, None));
-                }
+                // At its account's limit a switch goes at once, whatever else
+                // the session holds: never refused as busy, never waiting for a
+                // turn, and its turn continues on the new account even beside
+                // work it left or unsent input, which its stop ends. A wakeup
+                // it had set may be lost; the new session is told
+                // (`successor_prompt`). The founder's rule (#2662).
+                let at_limit = super::native::limit_change_goes_over(
+                    &body.source_stop_policy,
+                    activation == TargetActivation::Immediate,
+                    &inspection,
+                );
+                let goes_at_limit = at_limit.is_some();
+                stopped_turn = inspection.settled_turn_failure().or(at_limit);
                 // A turn that settled on a provider error (a usage limit, or one
                 // its reporter did not name) is a stop boundary too: nothing runs
                 // and the conversation resumes.
                 if body.source_stop_policy.requires_idle()
+                    && !goes_at_limit
                     && !inspection.is_exited_exact()
                     && !inspection.is_stop_boundary()
                 {
@@ -410,7 +401,10 @@ pub(super) async fn load_or_admit_with_activation(
                 // them doesn't take the source: at a turn that settled on an
                 // error, which it would also clear before anyone saw it, and
                 // where the records still name some.
-                if activation.scheduled_work_holds() && !inspection.is_exited_exact() {
+                if activation.scheduled_work_holds()
+                    && !goes_at_limit
+                    && !inspection.is_exited_exact()
+                {
                     if inspection.is_settled_on_error() {
                         return Err(source_busy(AgentBusyReason::AttentionRequired, None));
                     }
@@ -595,13 +589,17 @@ pub(super) async fn load_or_admit_with_activation(
         requested_at_ms,
         target_provider_id: target_provider,
     }
-    .continuing_turn_stopped_by(stopped_turn);
+    .continuing_turn_stopped_by(if activation == TargetActivation::OnNextStart {
+        None
+    } else {
+        stopped_turn
+    });
     if in_place {
         return commit_in_place(state, &intent).await;
     }
     let admitted = match activation {
         TargetActivation::Immediate => state.store.admit_agent_runtime_transition(&intent).await,
-        TargetActivation::Deferred => {
+        TargetActivation::Deferred | TargetActivation::OnNextStart => {
             state
                 .store
                 .admit_deferred_agent_runtime_transition(&intent)
@@ -936,8 +934,8 @@ async fn validate_replay_source_fences(
 
 /// Why a Chat conversation's last turn stopped, as its timeline keeps it
 /// until a later turn: also while its runtime is stopped. A store that cannot
-/// say gives nothing, so the switch goes on untold and its person is shown
-/// the command that continues the turn.
+/// say gives nothing, so the switch goes on untold: its receipt names no
+/// continued turn, and the failed turn keeps its actions.
 async fn chat_stopped_turn(
     state: &ServiceState,
     binding: &dure_app::AgentInteractionBindingV1,

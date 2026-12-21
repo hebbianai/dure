@@ -132,7 +132,7 @@ export const PROVIDERS = {
     modelFlag: "--model",
     headlessFlag: "-p",
     configFile: "~/.cursor/cli-config.json",
-    mcpSetup: "cursor-agent mcp login",
+    mcpSetup: "~/.cursor/mcp.json",
     configDirEnv: "CURSOR_CONFIG_DIR",
   },
   copilot: {
@@ -391,6 +391,9 @@ export const PROVIDERS = {
     // Windows agy starts without the lifecycle plugin, so it would never
     // leave "working", and it keeps its default account.
     basic: true,
+    // Its Chat runtime speaks the Agent Client Protocol to `agy acp`
+    // (acp_timeline_bridge), on macOS and Linux like every Chat runtime.
+    structuredChat: true,
     // The login stays in the account's folder on its host.
     credentialFiles: [],
     logo: "antigravity",

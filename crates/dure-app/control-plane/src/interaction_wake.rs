@@ -19,6 +19,7 @@ use super::{BackendDispatchError, ServiceState, now_ms, orchestration_service_er
 use crate::hmux_session_inspection::HmuxSessionInspection;
 
 mod digest;
+mod person;
 mod unread;
 
 pub(super) async fn wake_exact_session_delivery(
@@ -128,6 +129,27 @@ async fn claim_and_deliver(
     let handoff = match backlog {
         Some(backlog) => digest::handoff(backlog, digest::reads_by_selection(context)),
         None => InboxWake::for_message(wake_reference(claim.delivery.receipt_id.as_str())),
+    };
+    let handoff = match person::include(
+        state,
+        handoff,
+        claim.delivery.receipt_id.as_str(),
+        backlog.map(|backlog| backlog.through.get()),
+    )
+    .await
+    {
+        Ok(handoff) => handoff,
+        Err(_) => {
+            return record_queued_wake(
+                state,
+                context,
+                &claim.delivery,
+                wake_capability,
+                person::UNAVAILABLE,
+                claimed_at_ms,
+            )
+            .await;
+        }
     };
     let held_messages = claim.backlog.as_ref().and_then(held_messages);
     let request =
@@ -474,7 +496,8 @@ const SIGNED_OUT_WAKE_REASON: &str = "provider_wake_signed_out";
 /// as a turn's start or end gives, nothing proves its prompt is ready: the
 /// Host would refuse the prompt, and typing could answer such a question. The
 /// wake waits for the agent's next turn without a prompt attempt; the message
-/// stays in the inbox (#1925).
+/// stays in the inbox (#1925). Cursor's session-start hook reports identity
+/// only; its first activity report likewise proves it passed startup (#3110).
 const FIRST_TURN_WAKE_REASON: &str = "provider_wake_awaits_first_turn";
 
 /// Whether a wake to an observed `provider_id` session must wait for its
@@ -483,7 +506,7 @@ const FIRST_TURN_WAKE_REASON: &str = "provider_wake_awaits_first_turn";
 /// cancelled, at a limit or on an error, its report proves the prompt was
 /// past any startup question.
 fn awaits_first_turn(provider_id: &str, provider_reported: bool) -> bool {
-    provider_id == "antigravity" && !provider_reported
+    matches!(provider_id, "antigravity" | "cursor") && !provider_reported
 }
 
 /// The Host held the wake: the provider is stopped at a usage or rate limit
@@ -496,6 +519,7 @@ const HELD_AT_LIMIT_WAKE_REASON: &str = "hmux_input_held_at_limit";
 /// inbox was not read yet. Other reasons cannot change by waiting.
 const RETRYABLE_WAKE_REASONS: &[&str] = &[
     UNREAD_WAKE_REASON,
+    person::UNAVAILABLE,
     // Retried with a look at the Session only: no prompt is attempted until
     // the provider has reported from its process.
     FIRST_TURN_WAKE_REASON,
@@ -673,11 +697,12 @@ mod tests {
     }
 
     #[test]
-    fn an_antigravity_wake_waits_for_the_first_turn_its_process_finishes() {
-        // Restarted or just started: nothing reported from this process yet.
-        assert!(awaits_first_turn("antigravity", false));
-        // Any report, however its turn ended, proves the prompt was reached.
-        assert!(!awaits_first_turn("antigravity", true));
+    fn a_wake_without_a_ready_prompt_waits_for_its_process_to_report() {
+        for provider in ["antigravity", "cursor"] {
+            // A session-start identity alone does not prove prompt readiness.
+            assert!(awaits_first_turn(provider, false));
+            assert!(!awaits_first_turn(provider, true));
+        }
         // Other providers report their prompt themselves.
         assert!(!awaits_first_turn("claude", false));
         assert!(!awaits_first_turn("codex", false));

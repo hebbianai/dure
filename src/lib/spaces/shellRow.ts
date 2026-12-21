@@ -53,16 +53,22 @@ export type ShellMarkFacts = Pick<
 	readonly endedSessions: Readonly<Record<string, true>>;
 };
 
-/** The state a plain shell pane's mark shows, from the status table every
- * row draws from: hollow once the Host lists its Hmux Session as ended,
- * whatever was last reported, else the Host's state for the provider running
- * in it, else the quiet mark of a session known only to be running. The
- * shell's row and the rest watch both read it, so the two never disagree on
- * whether a shell is at rest. */
-export function shellPaneState(
+/** What a plain shell pane's mark shows and whether anything reported it.
+ * A plain shell known only to be running draws the quiet `waiting` dot with
+ * `reported: false` so a card never claims it is "Waiting for response". */
+export interface ShellPaneMark {
+	readonly state: AgentDisplayState;
+	readonly reported: boolean;
+}
+
+/** The state a plain shell pane's mark shows, and whether the Host reported
+ * it: hollow once the Host lists its Hmux Session as ended, whatever was last
+ * reported, else the Host's state for the provider running in it, else the
+ * quiet mark of a session known only to be running (`reported: false`). */
+export function shellPaneMark(
 	pane: Pick<SpacePane, "sessionId" | "hmuxIdentity">,
 	facts: ShellMarkFacts,
-): AgentDisplayState {
+): ShellPaneMark {
 	const session = pane.hmuxIdentity;
 	if (
 		session &&
@@ -70,10 +76,22 @@ export function shellPaneState(
 			hmuxSessionMetadataKey(session.workspaceId, session.sessionId)
 		]
 	) {
-		return "exited";
+		return { state: "exited", reported: true };
 	}
 	const reported = runningProvider(pane.sessionId, facts)
 		? sessionRuntimeDisplayState(facts.sessionAgentRuntimeState[pane.sessionId])
 		: undefined;
-	return reported ?? "waiting";
+	return reported
+		? { state: reported, reported: true }
+		: { state: "waiting", reported: false };
+}
+
+/** The state a plain shell pane's mark shows, from the status table every
+ * row draws from. The shell's row and the rest watch both read it, so the two
+ * never disagree on whether a shell is at rest. */
+export function shellPaneState(
+	pane: Pick<SpacePane, "sessionId" | "hmuxIdentity">,
+	facts: ShellMarkFacts,
+): AgentDisplayState {
+	return shellPaneMark(pane, facts).state;
 }

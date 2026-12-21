@@ -27,11 +27,15 @@ describe("notice tables", () => {
 		for (const reason of [
 			"agent.incoming",
 			"agent.queued",
+			"agent.step",
+			"agent.approval",
+			"agent.question",
 			"conversation.agent_run",
 			"member.mentions",
 			"agent.posts",
 			"delivery.refused",
 			"delivery.expired",
+			"delivery.unconfirmed",
 		]) {
 			expect(notDeliveredKey(reason)).not.toBe("team.notDelivered.other");
 			expect(en[notDeliveredKey(reason)], reason).toBeTruthy();

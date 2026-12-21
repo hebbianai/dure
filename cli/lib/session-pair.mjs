@@ -6,9 +6,7 @@
 // name that looks like a beginning wins.
 import { loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
 import { hmuxCommand } from "./hmux-command.mjs";
-import { beginsWith, idBeginning, shortForm } from "./short-id.mjs";
-
-const fits = (id, text) => id === text || (shortForm(text) && beginsWith(id, idBeginning(text)));
+import { idFits as fits, shortForm } from "./short-id.mjs";
 
 /** The census rows `keep` selects, read without probing a Session, since only
  * their IDs are asked for. `collect` reads one page (collectSessionQuery). */
@@ -64,8 +62,9 @@ export async function wholeSessionPair({ sessionId, workspaceId, alone = false, 
 
 // Where each command parsed by parseOpts takes its Session, by position.
 // `alone` marks a command that takes a Session without its workspace.
-const SESSION_WORDS = { read: { at: 0, alone: true }, attach: { at: 0 }, inspect: { at: 0, alone: true },
-  transcript: { at: null } };
+// Transcript selects an Agent, so its Agent selection takes the beginning of
+// a workspace there, among the Agents' workspaces rather than the live ones.
+const SESSION_WORDS = { read: { at: 0, alone: true }, attach: { at: 0 }, inspect: { at: 0, alone: true } };
 
 function sessionWord(cmd, rest) {
   if (cmd === "sessions") return rest[0] === "show" ? { at: 1, alone: true } : null;

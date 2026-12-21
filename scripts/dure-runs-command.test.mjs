@@ -7,7 +7,7 @@ import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { sameAgentExecutionProfile } from "../cli/lib/contracts/agent-runtime.mjs";
-import { MANAGED_REHOST_RUNNING_EXIT_CODE } from "../cli/lib/managed-rehost-named.mjs";
+import { MANAGED_REHOST_RUNNING_EXIT_CODE, formatManagedRehostNamed } from "../cli/lib/managed-rehost-named.mjs";
 import { CONVERSATION_RESOLVE_CAPABILITY } from "../cli/lib/conversation-holders.mjs";
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "../cli/lib/run-account-switch.mjs";
@@ -18,6 +18,7 @@ import { canonicalNativeReceipt, request as spawnRequest, succeededNativeReceipt
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
 import { retryWhileSourceBusy, withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
+import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
 import { AGENT_MANAGER_CAPABILITY, AGENT_MANAGER_SERVERS_CAPABILITY } from "../cli/lib/agent-manager-choice.mjs";
 
 function fixture() {
@@ -202,8 +203,66 @@ describe("durable Run commands", () => {
     const f = fixture();
     const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
     expect(report).toMatchObject({ ok: true, runs: [f.entry], nextCursor: null });
-    expect(f.requestBackend).toHaveBeenCalledOnce();
+    expect(operations(f)).toEqual(["agent_spawn.list", "sessions.list", "agent_runtime.projection.inspect"]);
+    expect(report.runs[0]).toMatchObject({ recovery: "unknown", liveness: "unknown" });
     expect(formatRunsCommand(report)).toContain("not liveness");
+  });
+  it.each([
+    [false, undefined, "healthy", "alive", "on"],
+    [true, "pinned", "exited", "exited", "off"],
+    [false, "unlisted", "exited", "exited", "off"],
+    [false, undefined, "exited", "exited", "on"],
+  ])("lists recovery and current liveness in JSON and text (%s/%s/%s)", async (pinned, kept, health, live, recovery) => {
+    const f = fixture();
+    f.backend.profile.expected = { capabilities: ["account_recovery.boundary.v1"] };
+    const authority = f.runtime.receipt.authority.authority;
+    // The original launch session can be different after an account switch.
+    f.entry.sessionId = "old-launch-session";
+    const row = hmuxSession(1, { session_id: authority.binding.sessionId, workspace_id: authority.runtimeWorkspaceId,
+      runner_principal: authority.runnerPrincipal, runner_instance: authority.runnerInstance,
+      channel_epoch: authority.channelEpoch, host_instance_id: authority.hostInstanceId, terminal_epoch: authority.terminalEpoch,
+      health, ...(health === "exited" ? { lifecycle: "exited", effectiveLifecycle: "exited", manifestLifecycle: "exited" } : {}) });
+    f.requestBackend.mockImplementation(async (_profile, request) => ({ result:
+      request.operation === "agent_spawn.list" ? f.page :
+      request.operation === "sessions.list" ? { schemaVersion: 1, complete: true, sessions: [row] } :
+      request.operation === "agent_recovery.pin.get" ? { schemaVersion: 1, agentId: f.entry.agentId, pinned,
+        pinnedAtMs: pinned ? 100 : null, ...(kept ? { kept } : {}) } : f.runtime }));
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(report.runs[0]).toMatchObject({ recovery, liveness: live });
+    expect(formatRunsCommand(report)).toContain(`${f.entry.name}\t${f.entry.providerId}\t${recovery}\t${live}\t`);
+    expect(operations(f).every((operation) => ["agent_spawn.list", "sessions.list", "agent_recovery.pin.get",
+      "agent_runtime.projection.inspect"].includes(operation))).toBe(true);
+  });
+  it.each(["alive", "exited", "unknown"])("reads Chat liveness as %s without waking it", async (live) => {
+    const f = fixture();
+    const receipt = succeededStructuredReceipt();
+    const binding = receipt.completed.find((step) => step.stage === "structured_launch").evidence.binding;
+    f.runtime.receipt.authority = { interactionProfile: "structured_protocol", binding };
+    const chatRuntime = { agentId: binding.agentId, interactionSessionId: binding.interactionSessionId,
+      timelineEpoch: binding.timelineEpoch, lifecycle: "running", activity: "waiting", attention: "none",
+      turnCompletedSequence: "1", executionProfile: binding.executionProfile };
+    const rows = [{ item: { itemId: "exit", body: { type: "lifecycle", state: "session_exited", detail: null } } }];
+    if (live === "unknown") rows.push({ item: { itemId: "ready", body: { type: "lifecycle", state: "session_ready" } } });
+    f.requestBackend.mockImplementation(async (_profile, request) => ({ result:
+      request.operation === "agent_spawn.list" ? f.page :
+      request.operation === "sessions.list" ? { schemaVersion: 1, complete: true,
+        sessions: live === "alive" ? [hmuxSession(1, { chatRuntime })] : [] } :
+      request.operation === "agent_conversation.read" ? { read: { type: "page", page: { binding, rows } } } : f.runtime }));
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(report.runs[0].liveness).toBe(live);
+    expect(formatRunsCommand(report)).toContain(`\tunknown\t${live}\t`);
+    expect(operations(f)).not.toContain("agent_runtime.wake");
+  });
+  it("keeps a Run visible with unknown facts when observation fails", async () => {
+    const f = fixture();
+    f.backend.profile.expected = { capabilities: ["account_recovery.boundary.v1"] };
+    f.requestBackend.mockImplementation(async (_profile, request) => {
+      if (request.operation === "agent_spawn.list") return { result: f.page };
+      throw new Error("backend unavailable");
+    });
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(report).toMatchObject({ ok: true, runs: [{ recovery: "unknown", liveness: "unknown" }] });
+    expect(formatRunsCommand(report)).toContain("\tunknown\tunknown\t");
   });
   it("lists each Run's observed pull request and the repositories it cannot observe", async () => {
     const f = fixture();
@@ -219,8 +278,8 @@ describe("durable Run commands", () => {
     ];
     const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
     expect(formatRunsCommand(report, now).split("\n")).toEqual([
-      "NAME\tPROVIDER\tLAUNCH STATE (not liveness)\tPULL REQUEST",
-      `${f.entry.name}\t${f.entry.providerId}\t${f.entry.launchState}\t#12 merged +1`,
+      "NAME\tPROVIDER\tRECOVERY\tLIVE\tLAUNCH STATE (not liveness)\tPULL REQUEST",
+      `${f.entry.name}\t${f.entry.providerId}\tunknown\tunknown\t${f.entry.launchState}\t#12 merged +1`,
       "Pull requests in /work/app are not observed: the GitHub CLI is not signed in on the backend's host; run gh auth login there (since 10m ago).",
       "Pull requests in /work/big are not observed: the GitHub API rate limit is spent until it resets (since just now).",
     ]);
@@ -235,7 +294,7 @@ describe("durable Run commands", () => {
     f.page.pullRequestObservation = [{ reason: "failed" }, "nonsense"];
     const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
     expect(formatRunsCommand(report).split("\n").slice(1)).toEqual([
-      `${f.entry.name}\t${f.entry.providerId}\t${f.entry.launchState}\t-`,
+      `${f.entry.name}\t${f.entry.providerId}\tunknown\tunknown\t${f.entry.launchState}\t-`,
     ]);
   });
   it("shows the backend's selected source without a registry", async () => {
@@ -760,8 +819,9 @@ else { process.stderr.write("hmux: error: hmux_managed_rehost_unavailable: sourc
 
 describe("Run account switching", () => {
   /** `agentRan`: whether the backend says an agent ran on the "work" login;
-   * undefined for a backend that predates the list. */
-  function accountFixture(provider = "claude", kind = "local", mode = "native_cli", { agentRan } = {}) {
+   * undefined for a backend that predates the list. `policy`: the provider's
+   * recovery policy. */
+  function accountFixture(provider = "claude", kind = "local", mode = "native_cli", { agentRan, policy = null } = {}) {
     const f = fixture();
     f.entry.providerId = provider;
     f.runtime.receipt.providerId = provider;
@@ -774,7 +834,7 @@ describe("Run account switching", () => {
     f.requestBackend.mockImplementation(async (_backend, request) => {
       if (request.operation === "agent_spawn.list") return { result: f.page };
       if (request.operation === "agent_runtime.projection.inspect") return { result: f.runtime };
-      if (request.operation === "provider_recovery.get") return { result: { schemaVersion: 1, profiles: [profile], policy: null,
+      if (request.operation === "provider_recovery.get") return { result: { schemaVersion: 1, profiles: [profile], policy,
         ownConversations: [], ...(agentRan === undefined ? {} : { agentRan: agentRan ? [profile] : [] }) } };
       // As the backend's admission: a source already on the target login is
       // kept with its own selection; anything else selects the next revision.
@@ -810,6 +870,37 @@ describe("Run account switching", () => {
       const report = await collectRunsCommand(f);
       expect(report.accountSwitch).not.toHaveProperty("accountAgentRan");
       expect(formatRunsCommand(report)).not.toContain("one-time provider notice");
+    }
+  });
+
+  it("says that recovery keeps an agent on an account the recovery list leaves out (#3155)", async () => {
+    const policy = (accounts, enabled = true) => ({ schemaVersion: 1, providerId: "claude", revision: 2, enabled,
+      accounts, activatedAtMs: 1, updatedAtMs: 1 });
+    const other = { profile: { schemaVersion: 1, providerId: "claude", referenceId: "other",
+      credentialGeneration: "generation-9" }, name: "Other" };
+    const kept = (f) => "Account work is not on the recovery list: automatic recovery keeps an agent there at its " +
+      `limit unless recovery was turned on for it with dure runs recovery ${f.entry.name} on.`;
+    const unlisted = accountFixture("claude", "local", "native_cli", { policy: policy([other]) });
+    const preview = await collectRunsCommand(unlisted);
+    expect(preview.accountSwitch).toMatchObject({ state: "preview", recoveryListed: false });
+    expect(formatRunsCommand(preview)).toContain(kept(unlisted));
+    const applied = await collectRunsCommand({ ...unlisted, opts: { ...unlisted.opts, confirmRestart: true } });
+    expect(applied.accountSwitch).toMatchObject({ state: "completed", recoveryListed: false });
+    expect(formatRunsCommand(applied).split("\n").filter((line) => line === kept(unlisted))).toHaveLength(1);
+
+    const listed = accountFixture("claude", "local", "native_cli", { policy: policy([other, {
+      profile: { schemaVersion: 1, providerId: "claude", referenceId: "work", credentialGeneration: "generation-2" },
+      name: "Work" }]) });
+    const switched = await collectRunsCommand({ ...listed, opts: { ...listed.opts, confirmRestart: true } });
+    expect(switched.accountSwitch).toMatchObject({ state: "completed", recoveryListed: true });
+    expect(formatRunsCommand(switched)).not.toContain("not on the recovery list");
+
+    // With switching off, or no policy, the list decides nothing.
+    for (const f of [accountFixture("claude", "local", "native_cli", { policy: policy([other], false) }),
+      accountFixture()]) {
+      const report = await collectRunsCommand(f);
+      expect(report.accountSwitch).not.toHaveProperty("recoveryListed");
+      expect(formatRunsCommand(report)).not.toContain("not on the recovery list");
     }
   });
 
@@ -3041,7 +3132,7 @@ describe("Agents the app lists, selected by name", () => {
   it("lists Runs by name, with no Agent ID", async () => {
     const f = listedFixture({ others: [namesake] });
     const text = formatRunsCommand(await f.collect(["list"]));
-    expect(text.split("\n")[1]).toBe("app/claude-1\tclaude\tsucceeded\t-");
+    expect(text.split("\n")[1]).toBe("app/claude-1\tclaude\tunknown\tunknown\tsucceeded\t-");
     expect(rawIds(text)).toEqual([]);
   });
 
@@ -3575,6 +3666,68 @@ describe("Chat Agents", () => {
     expect(text).toContain(guidance);
     expect(text).toContain(`Status: dure runs show ${f.entry.name}`);
   });
+
+  const STALE = "The session's account was registered again since the session started";
+  const CHOOSE_AGAIN = () => "Nothing was restarted. Switch it to that account again to resume with it.";
+  const MISSING = "its folder is missing from the accounts in this backend's Dure home";
+  const ONCE_USABLE = () => "Nothing was restarted. Once that account can be used again, run the same command again.";
+  // A switch to the account a Codex session names answers that nothing changed.
+  const NO_STEP = () => "the one the session names. Nothing was restarted.";
+  const refusedFor = (code, reasonCode) => chatFixture(() => {
+    throw new BackendTransportError("backend_transport_remote_error", { details: { code, reasonCode } });
+  });
+
+  it.each([
+    ["agent_conversation_conflict", "managed_provider_credential_stale", STALE, CHOOSE_AGAIN],
+    ["agent_conversation_conflict", "claude_conversation_credential_stale", STALE, CHOOSE_AGAIN],
+    ["agent_conversation_conflict", "codex_app_server_credential_stale", "runs on another account folder", NO_STEP],
+    ["agent_conversation_runtime_unavailable", "managed_provider_credential_unavailable", MISSING, ONCE_USABLE],
+    ["agent_conversation_runtime_unavailable", "claude_conversation_credential_unavailable", MISSING, ONCE_USABLE],
+    ["agent_conversation_runtime_unavailable", "codex_app_server_credential_unavailable", "nobody is signed in", ONCE_USABLE],
+  ])("words a %s Resume refused for the session's own login (%s), once, with no retry of it (#2662)",
+    async (code, reasonCode, why, next) => {
+      const f = refusedFor(code, reasonCode);
+      const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+      expect(report).toMatchObject({ ok: false, recovery: { state: "refused", backendExecution: "refused",
+        publication: "unchanged" }, error: { remoteCode: code, reasonCode } });
+      expect(operations(f).filter((operation) => operation === "agent_conversation.recover")).toHaveLength(1);
+      expect(runsCommandExitCode(report)).toBe(2);
+      const text = formatRunsCommand(report);
+      expect(text).toContain(why);
+      expect(text).toContain(next(f));
+      if (next === CHOOSE_AGAIN) {
+        expect(text).toContain(`Switch account: dure runs switch-account ${f.entry.name} --account ACCOUNT --confirm-restart`);
+      } else expect(text).not.toContain("switch-account");
+      expect(text).not.toContain(reasonCode);
+      // `dure hmux rehost <chat> --confirm-restart` prints the same refusal,
+      // with no restart now to offer, and the switch on the backend chosen.
+      const rehost = formatManagedRehostNamed(report.recovery, "build-box");
+      expect(rehost).toContain(why);
+      expect(rehost).toContain("Backend execution: refused. Binding publication: unchanged.");
+      expect(rehost).not.toContain("Restart now");
+      if (next === CHOOSE_AGAIN) {
+        expect(rehost).toContain(`Switch account: dure runs switch-account ${f.entry.agentId} --account ACCOUNT ` +
+          "--confirm-restart --backend build-box");
+      } else expect(rehost).not.toContain("switch-account");
+      expect(text).not.toContain("runtime changed since it was read");
+      expect(text).not.toContain("sign in again");
+      expect(text).not.toContain("Retry after checking status");
+      expect(text).not.toContain("Resume again:");
+    });
+
+  it.each(["agent_conversation_conflict", "agent_conversation_runtime_unavailable"])(
+    "reads a %s Resume refused for a reason it doesn't know as it read before", async (code) => {
+      const plain = refusedFor(code, undefined);
+      const before = await collectRunsCommand({ ...plain, opts: { ...plain.opts, confirmRestart: true } });
+      for (const reasonCode of ["agent_future_login_reason", "constructor"]) {
+        const f = refusedFor(code, reasonCode);
+        const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+        expect(report.error.reasonCode, reasonCode).toBe(reasonCode);
+        expect(report.recovery.state, reasonCode).toBe("unknown");
+        expect(report.error.message, reasonCode).toBe(before.error.message);
+        expect(formatRunsCommand(report), reasonCode).not.toContain(reasonCode);
+      }
+    });
 
   it.each([
     ["names another Agent", (binding) => { binding.agentId = "agent-other"; }],

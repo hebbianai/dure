@@ -73,6 +73,11 @@ const codeResults = {
   RELAY_RESULT: "RUN_RELAY_CHECKS",
 };
 const fixtures = [];
+// Test the hosted branch here; ci-queue-runners.test.mjs exhausts event routing.
+const hostedRunner = (job, os = "ubuntu-24.04") => job["runs-on"].startsWith("${{")
+  ? runInNewContext(job["runs-on"].slice(3, -2), { vars: {}, github: {}, matrix: { os } })
+  : job["runs-on"];
+
 // Evaluates a GitHub expression as JavaScript, with GitHub's null-safe property
 // access and hyphenated job ids.
 const evaluateExpression = (source, context) =>
@@ -1145,7 +1150,11 @@ describe("public CI workflow wiring", () => {
     const { part: parts } = job.strategy.matrix;
     // A failure in one part must not hide what the others find.
     expect(job.strategy["fail-fast"]).toBe(false);
-    expect(job.steps.at(-1)).toEqual({ name: "Test app core", run: "pnpm app:verify:${{ matrix.part }}" });
+    expect(job.steps.at(-1)).toEqual({
+      name: "Test app core",
+      env: { CARGO_INCREMENTAL: "0" },
+      run: "pnpm app:verify:${{ matrix.part }}",
+    });
     expect(parts).toEqual(["tests", "control-plane", "backends", "backend-replacement", "backend-links"]);
     const lints = workflow.jobs["app-lints"];
     expect([lints.needs].flat()).toEqual(["plan"]);
@@ -1176,8 +1185,9 @@ describe("public CI workflow wiring", () => {
     const backendTests = readFileSync(resolve(repositoryRoot, "crates/dure-app/control-plane/tests/default_checkpoint.rs"), "utf8");
     for (const name of selected) expect(backendTests).toMatch(new RegExp(`^mod ${name.replace(/::$/, "")};$`, "m"));
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    // The parts share one copy, which the control plane's saves: all but one build that package.
-    expect(cache.if).toBeUndefined();
+    // Hosted parts share the control plane's copy. Persistent runners keep
+    // their local caches without the action's destructive cargo/bin cleanup.
+    expect(cache.if).toBe("runner.environment == 'github-hosted'");
     expect(cache.with).toEqual({
       workspaces: "crates/dure-app\n",
       "shared-key": "app-core",
@@ -1215,7 +1225,7 @@ describe("public CI workflow wiring", () => {
     const { os, exclude } = job.strategy.matrix;
     const excluded = (planned) =>
       exclude.map((entry) => evaluateExpression(entry.os, { needs: { plan: { outputs: { run_macos_turn: planned } } } }));
-    expect(job["runs-on"]).toBe("${{ matrix.os }}");
+    expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
     expect(os).toEqual(systems);
     expect(excluded("false")).toEqual(["macos-15"]);
     expect(excluded("true")).toEqual(["none"]);
@@ -1240,7 +1250,7 @@ describe("public CI workflow wiring", () => {
 
   it("checks the phone crate on Linux with its local gate's commands, and compiles it for iOS on macOS", () => {
     const job = workflow.jobs["mobile-rust"];
-    const on = (system) => job.steps.filter((step) => step.if === undefined || step.if === `runner.os == '${system}'`);
+    const on = (system) => job.steps.filter((step) => step.if === undefined || evaluateExpression(step.if, { runner: { os: system, environment: "github-hosted" } }));
     const commands = (system) => on(system).map((step) => step.run).filter(Boolean);
     // The local gate wraps the same commands in the build storage admission a
     // shared computer needs, which a hosted runner doesn't.
@@ -1267,8 +1277,9 @@ describe("public CI workflow wiring", () => {
     // rustup installs the iOS standard library with the pinned toolchain.
     const { toolchain } = parseToml(readFileSync(resolve(repositoryRoot, "rust-toolchain.toml"), "utf8"));
     expect(toolchain.targets).toContain("aarch64-apple-ios");
-    for (const step of job.steps.filter((step) => step.if)) expect(["runner.os == 'Linux'", "runner.os == 'macOS'"]).toContain(step.if);
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    expect(cache.if).toBe("runner.environment == 'github-hosted'");
+    for (const step of job.steps.filter((step) => step.if && step !== cache)) expect(["runner.os == 'Linux'", "runner.os == 'macOS'", "runner.os == 'Linux' && runner.environment == 'github-hosted'"]).toContain(step.if);
     // The pairing tests build the Hmux CLI into the crate's own target, which is
     // the one folder the cache keeps.
     expect(cache.with.workspaces.trim().split("\n")).toEqual(["mobile/src-tauri"]);
@@ -1283,7 +1294,7 @@ describe("public CI workflow wiring", () => {
     expect([job.needs].flat()).toEqual(["plan"]);
     expect(job.if).toBe("${{ needs.plan.outputs.run_windows_checks == 'true' }}");
     expect(job.strategy.matrix.os).toEqual(["windows-2025"]);
-    expect(job["runs-on"]).toBe("${{ matrix.os }}");
+    expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
     // PowerShell, a Windows job's default: the vendored OpenSSL's build needs
     // Strawberry Perl, and Git Bash puts its own perl first. Only the download
     // of Node, which builds nothing, runs in Git Bash.
@@ -1320,7 +1331,7 @@ describe("public CI workflow wiring", () => {
     expect([job.needs].flat()).toEqual(["plan"]);
     expect(job.if).toBe("${{ needs.plan.outputs.run_sampler_checks == 'true' }}");
     expect(job.strategy.matrix.os).toEqual(["ubuntu-24.04"]);
-    expect(job["runs-on"]).toBe("${{ matrix.os }}");
+    expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
     expect(job.steps.map((step) => step.run).filter(Boolean)).toEqual([
       "rustup show active-toolchain",
       "bash scripts/fetch-pinned-node.sh",
@@ -1392,7 +1403,7 @@ describe("public CI workflow wiring", () => {
 
   it("lints on Linux what the Hmux and desktop checks build, without a step that needs a Mac", () => {
     const job = workflow.jobs["linux-lints"];
-    expect(job["runs-on"]).toBe("ubuntu-24.04");
+    expect(hostedRunner(job)).toBe("ubuntu-24.04");
     expect([job.needs].flat()).toEqual(["plan"]);
     const commands = job.steps.map((step) => step.run ?? "").join("\n");
     expect(commands).not.toMatch(/ghostty|pnpm/);
@@ -1526,7 +1537,7 @@ describe("public CI workflow wiring", () => {
     const job = workflow.jobs["macos-in-queue"];
     expect(job.name).toBe("macOS checks run in the merge queue");
     expect(job.if).toBe("${{ needs.plan.outputs.macos_in_queue == 'true' }}");
-    expect(job["runs-on"]).toBe("ubuntu-24.04");
+    expect(hostedRunner(job)).toBe("ubuntu-24.04");
     expect(job.steps[0].with).toMatchObject({ "persist-credentials": false, "sparse-checkout": "scripts" });
     const say = job.steps.at(-1);
     // A branch of another repository is a fork's.
@@ -1560,7 +1571,7 @@ describe("public CI workflow wiring", () => {
     expect(job.steps[proof].run).toContain("--target aarch64-apple-darwin");
     expect(job.steps[proof].run).toContain("HMUX_GHOSTTY_VT_PROOF_PREFIX=");
     expect(proof).toBeLessThan(job.steps.length - 1);
-    expect(workflow.jobs.app["runs-on"]).toBe("ubuntu-24.04");
+    expect(hostedRunner(workflow.jobs.app)).toBe("ubuntu-24.04");
   });
 
   it.each(["hmux", "desktop"])("restores the pinned Ghostty build inputs for %s from the Actions cache before preparing the proof", (name) => {
@@ -2237,7 +2248,7 @@ describe("public CI change planning", () => {
     [".github/workflows/public-repository.yml", true],
     // Modules the phone's build of these crates leaves out with their features.
     ["hmux/crates/hmux-client/src/runtime_broker.rs", false],
-    ["hmux/crates/hmux-host/src/terminal_replay/terminal_model.rs", false],
+    ["hmux/crates/hmux-host/src/terminal_replay/ghostty_core.rs", false],
     // Crates the phone doesn't link.
     ["crates/hebbian-process-sampler/src/lib.rs", false],
     ["crates/dure-app/src/lib.rs", false],

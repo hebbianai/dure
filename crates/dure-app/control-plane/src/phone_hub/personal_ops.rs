@@ -114,6 +114,10 @@ pub(super) async fn serve(
             if let Decided::Done(Answer::Recent(page)) = &mut asked {
                 personal_direct::name_parties(state, &opened, page).await?;
             }
+            if let Decided::Done(Answer::Messages(page)) = &mut asked {
+                super::personal_delivery::annotate(state, &opened, page).await?;
+                super::personal_receipts::annotate(state, &opened, page).await?;
+            }
             Ok(decided(
                 asked,
                 |answer| json!({ "schemaVersion": 1, "answer": answer }),
@@ -151,9 +155,20 @@ pub(super) async fn serve(
         WATCH => {
             let request: WatchRequest = parse(body)?;
             let (opened, home) = opened(state, given).await?;
-            let watched = opened
-                .watch(&home, request.cursor, request.limit, WATCH_WAIT)
-                .await;
+            let watched = tokio::select! {
+                watched = opened.watch(&home, request.cursor.clone(), request.limit, WATCH_WAIT) => watched,
+                changed = super::personal_delivery::changed(state) => {
+                    changed?;
+                    let mut asked = opened.ask(&home, Who::Person { present: BTreeSet::new() }, Query::Watch {
+                        cursor: request.cursor,
+                        limit: request.limit,
+                    }).await;
+                    if let Ok(Decided::Done(Answer::Watched(watched))) = &mut asked {
+                        watched.gap = true;
+                    }
+                    asked
+                }
+            };
             match watched {
                 Ok(watched) => Ok(decided(
                     watched,
@@ -259,7 +274,7 @@ async fn status(workspace: &PersonalWorkspace, unsaved: bool) -> Value {
 }
 
 /// The workspace, open, and this backend as the home of its agents.
-pub(super) async fn opened(
+pub(crate) async fn opened(
     state: &ServiceState,
     given: Option<&Arc<PersonalWorkspace>>,
 ) -> Result<(Opened, HomeId), BackendDispatchError> {
@@ -273,6 +288,18 @@ pub(super) async fn opened(
     };
     let opened = workspace.opened().await.map_err(personal_error)?;
     Ok((opened, home))
+}
+
+/// Reads an existing workspace without founding it for a status request.
+pub(crate) async fn existing(state: &ServiceState) -> Result<Option<Opened>, BackendDispatchError> {
+    state
+        .phone_hub
+        .personal()
+        .await?
+        .0
+        .opened_if_kept()
+        .await
+        .map_err(personal_error)
 }
 
 /// The workspace, open: for a test to reach what a request does not.

@@ -46,6 +46,7 @@ export function channelsSnapshot(
 	const members = new Map<ConversationKey, readonly PrincipalId[]>();
 	const moreMembers = new Set<ConversationKey>();
 	const messages = new Map<ConversationKey, readonly TeamMessage[]>();
+	const earlier = new Set<ConversationKey>();
 	const missing = new Map<ConversationKey, readonly TeamMissingMessages[]>();
 	const organizationMembers = new Map<OrganizationId, readonly PrincipalId[]>();
 	const unsent = new Map<ConversationKey, TeamUnsent[]>();
@@ -84,6 +85,7 @@ export function channelsSnapshot(
 		for (const conversation of held.moreMembers.keys()) moreMembers.add(keyOf(conversation));
 		for (const [conversation, window] of held.timelines) {
 			messages.set(keyOf(conversation), window.messages);
+			if (window.older) earlier.add(keyOf(conversation));
 			if (window.missing !== undefined) missing.set(keyOf(conversation), [{ seq: window.missing }]);
 		}
 		for (const [key, window] of held.threads) {
@@ -140,6 +142,7 @@ export function channelsSnapshot(
 		conversations,
 		members,
 		moreMembers,
+		earlier,
 		messages,
 		missing,
 		// Milestones are not in the contract at the people-only milestone.
@@ -250,8 +253,16 @@ export function channelsActions(
 			const { organization, conversation } = conversationOf(key);
 			void store.show(organization, conversation, threadRoot);
 		},
+		refreshMessages(key, threadRoot) {
+			const { organization, conversation } = conversationOf(key);
+			return store.refreshMessages(organization, conversation, threadRoot);
+		},
 		showMoreMembers: (key) =>
 			inConversation(key, (organization, conversation) => store.showMoreMembers(organization, conversation)),
+		showEarlier: (key) => {
+			const { organization, conversation } = conversationOf(key);
+			return store.older(organization, conversation);
+		},
 		post: (key, draft, threadRoot) =>
 			inConversation(key, async (organization, conversation) => {
 				// A reply answers the root the view shows.
@@ -267,6 +278,7 @@ export function channelsActions(
 					body: draft.body,
 					mentions: draft.mentions,
 					clientId,
+					...(draft.answers === undefined ? {} : { answers: { seq: draft.answers } }),
 					...(attachments.length ? { attachments } : {}),
 				});
 				if (!outcome.taken) return outcome;
@@ -338,6 +350,12 @@ export function channelsActions(
 			mime: attachment.mediaType,
 			dataB64: bytesToBase64(await readFile(key, attachment, seq)),
 		}),
+		readAttachmentHead: async (key, attachment, seq, limit) => {
+			if (!files) throw new Error("team_files_unsupported");
+			const head = await files.files.head({ conversation: conversationOf(key).conversation, seq }, attachment, limit);
+			if ("refused" in head) throw new Error(head.refused.reason);
+			return head;
+		},
 		openAttachment: async (key, attachment, seq) => {
 			if (!files) throw new Error("team_files_unsupported");
 			await files.show(attachment, await readFile(key, attachment, seq));

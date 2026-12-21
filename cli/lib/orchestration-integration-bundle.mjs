@@ -44,6 +44,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "app-control-location.mjs",
   "app-observation.mjs",
   "client-presentation-command.mjs",
+  "client-work.mjs",
   "client-pane-close-selection.mjs",
   "client-presentation-state.mjs",
   "client-project-backend.mjs",
@@ -87,6 +88,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "contracts/conversation-sharing-refusal.mjs",
   "contracts/account-preparation-check.mjs",
   "short-id.mjs",
+  "backend-admission.mjs",
 ]);
 
 // A remote delivery also carries the installer its runner imports.

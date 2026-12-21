@@ -695,6 +695,8 @@ pub(super) fn signed(
         not_delivered: Vec::new(),
         reactions: Vec::new(),
         attachments: Vec::new(),
+        ask: None,
+        answers: None,
         device: Some(joined.device.clone()),
         sent_at_ms: Some(1_000),
         signed: Some(SignedAs {
@@ -774,6 +776,7 @@ pub(super) fn listing_on(conversations: &[&Conversation], next: Option<ResourceI
 pub(super) fn messages_page(messages: Vec<Message>) -> Value {
     answered(Answer::Messages(MessagePage {
         messages,
+        receipts: Vec::new(),
         more: true,
         following: None,
     }))
