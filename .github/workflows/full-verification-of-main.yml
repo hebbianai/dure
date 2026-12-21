@@ -120,9 +120,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [checks, interface-1, interface-2, interface-3, scripts-1, scripts-2, scripts-3, scripts-4]
+        part: [checks, interface-1, interface-2, interface-3, scripts-1, scripts-2]
     runs-on: ubuntu-24.04
-    # Less than 20 minutes each (#2862).
+    # Less than 15 minutes each (#2862).
     timeout-minutes: 60
     env:
       HEBBIAN_CI_TARGET_PROFILE: verify

@@ -55,7 +55,7 @@ describe("the parts of the full verification", () => {
     expect(checkParts(twice)).toEqual(["gate app-core runs in 2 parts: app-core, checks"]);
     const unknown = { ...PARTS, checks: { ...PARTS.checks, gates: [...PARTS.checks.gates, "nothing"] } };
     expect(checkParts(unknown)).toEqual(["part checks names nothing, which the release's plan has not"]);
-    const { "scripts-4": _, ...short } = PARTS;
+    const { "scripts-2": _, ...short } = PARTS;
     expect(checkParts(short)).toEqual(["a shard of the script tests runs in no part"]);
     const onLinux = { ...PARTS, checks: { ...PARTS.checks, gates: [...PARTS.checks.gates, "desktop"] } };
     onLinux["hmux-and-desktop"] = { ...PARTS["hmux-and-desktop"], gates: ["hmux-core", "mobile-rust"] };
@@ -72,24 +72,29 @@ describe("the parts of the full verification", () => {
       expect(selected).toContain(`vitest run --project src --shard=${shard}/${INTERFACE_SHARDS}`);
     }
     for (let shard = 1; shard <= SCRIPT_SHARDS; shard += 1) {
-      expect(selected).toContain(`corepack pnpm exec vitest run --project scripts --shard=${shard}/${SCRIPT_SHARDS}`);
+      const runs = selected.filter((entry) => entry.startsWith("corepack pnpm exec vitest run --project scripts --exclude "));
+      expect(runs.filter((entry) => entry.endsWith(` --shard=${shard}/${SCRIPT_SHARDS}`))).toHaveLength(1);
     }
   });
 
-  it("run each script test with an invocation of its own in one Linux shard, and on a Mac too if it takes a macOS path", () => {
-    const shardsOf = Object.entries(PARTS).filter(([name]) => name.startsWith("scripts-"));
+  it("run each script test once: on a Mac if its code takes a macOS path, on Linux otherwise", () => {
+    const everywhere = Object.values(PARTS).flatMap(({ javascript }) => javascriptSelection(javascript, commands));
     for (const project of SCRIPT_TEST_PROJECTS.filter(({ separateInvocations }) => separateInvocations)) {
       for (const file of project.paths) {
-        const holders = shardsOf.filter(([, { javascript }]) =>
-          javascriptSelection(javascript, commands).some((entry) => entry.invocation?.args.includes(file)));
-        expect(holders, file).toHaveLength(1);
-        const mac = onMacs.filter((entry) => entry.invocation.args.at(-1) === file);
-        expect(mac, file).toHaveLength(macos.has(file) ? 1 : 0);
+        expect(everywhere.filter((entry) => entry.invocation?.args.at(-1) === file), file).toHaveLength(1);
+        expect(onMacs.some((entry) => entry.invocation.args.at(-1) === file), file).toBe(macos.has(file));
       }
+    }
+    const macFiles = onMacs.find((entry) => entry.invocation.args[5] === "scripts").invocation.args.slice(6, -1);
+    const linuxRuns = everywhere.filter((entry) => entry.invocation?.args.includes("--exclude"));
+    expect(linuxRuns).toHaveLength(SCRIPT_SHARDS);
+    for (const { invocation } of linuxRuns) {
+      const excluded = invocation.args.flatMap((argument, index) => (invocation.args[index - 1] === "--exclude" ? [argument] : []));
+      expect(excluded).toEqual(macFiles);
     }
   });
 
-  it("run the script tests whose code takes a macOS path once more on the Macs, in two halves", () => {
+  it("run the script tests whose code takes a macOS path on the Macs, in two halves", () => {
     const wholes = onMacs.filter((entry) => entry.invocation.args[5] === "scripts");
     expect(wholes.map((entry) => entry.invocation.args.at(-1))).toEqual(["--shard=1/2", "--shard=2/2"]);
     const files = wholes[0].invocation.args.slice(6, -1);

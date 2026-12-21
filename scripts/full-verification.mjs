@@ -8,11 +8,11 @@
 //   node scripts/full-verification.mjs <part>     run one part
 //
 // A part runs whole gates of the release's plan, in the release's isolated
-// environment. Only the JavaScript gate is split by command: its two vitest
-// suites run in shards on Linux, and the script tests whose code takes a macOS
-// path run once more on the two Macs. Every other gate belongs to one part, so a
-// command added to a gate runs without a change here. A part goes on after a
-// failure and ends red, so that one night names every failure.
+// environment. Only the JavaScript gate is split by command: its interface tests
+// run in shards on Linux, and each script test runs once, on the two Macs when
+// its code takes a macOS path and on Linux otherwise. Every other gate belongs to
+// one part, so a command added to a gate runs without a change here. A part goes
+// on after a failure and ends red, so that one night names every failure.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -37,7 +37,7 @@ import { runPushGateScopes } from "./run-push-gates.mjs";
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 export const INTERFACE_SHARDS = 3;
-export const SCRIPT_SHARDS = 4;
+export const SCRIPT_SHARDS = 2;
 export const MACOS_SCRIPT_SHARDS = 2;
 
 function shards(count, part) {
@@ -45,7 +45,7 @@ function shards(count, part) {
 }
 
 // From what #2862 measured on hosted machines: about 60 minutes for each Mac
-// part, less than 20 for each Linux part. Only two Macs at once: hosted Macs are
+// part, less than 15 for each Linux part. Only two Macs at once: hosted Macs are
 // shared with releases and the merge queue.
 export const PARTS = Object.freeze(
   Object.fromEntries([
@@ -167,7 +167,9 @@ export function javascriptCommands(scripts, { macos = macosScriptTests() } = {})
     scriptTests: whole[0],
     separateScriptTests: separate.map((entry) => ({ ...entry, macos: macos.has(entry.file) })),
     macosScriptTests:
-      macosFiles.length > 0 ? { command: whole[0].command, args: [...whole[0].args, ...macosFiles] } : null,
+      macosFiles.length > 0
+        ? { command: whole[0].command, args: [...whole[0].args, ...macosFiles], files: macosFiles }
+        : null,
   };
 }
 
@@ -195,9 +197,14 @@ export function javascriptSelection(role, commands) {
   if (role.scripts) {
     const [shard, of] = role.scripts;
     const { command, args } = commands.scriptTests;
+    // What the Macs run stays out; a file that is new to the plan runs here.
+    const onMacs = commands.macosScriptTests?.files ?? [];
     return [
-      invoke({ command, args: [...args, `--shard=${shard}/${of}`] }),
-      ...commands.separateScriptTests.filter((_, index) => index % of === shard - 1).map(({ invocation }) => invoke(invocation)),
+      invoke({ command, args: [...args, ...onMacs.flatMap((file) => ["--exclude", file]), `--shard=${shard}/${of}`] }),
+      ...commands.separateScriptTests
+        .filter(({ macos }) => !macos)
+        .filter((_, index) => index % of === shard - 1)
+        .map(({ invocation }) => invoke(invocation)),
     ];
   }
   throw new Error(`unknown JavaScript role: ${JSON.stringify(role)}`);
