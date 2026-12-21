@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
 import { agentFixture } from "@/test/agentFixtures";
+import { PROVIDERS } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	rows: [] as WorkRow[],
@@ -26,8 +27,8 @@ vi.mock("@/lib/agents/agentNotificationMute", () => ({
 	}),
 }));
 vi.mock("@/lib/agents/agentInstalls", () => ({
-	useAvailableProviders: () => [],
-	useVisibleProviders: () => [],
+	useAvailableProviders: () => ["codex"],
+	useVisibleProviders: () => ["codex"],
 }));
 vi.mock("@/lib/agents/fork", () => ({ forkAgent: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ message: vi.fn() }));
@@ -90,6 +91,7 @@ describe("the menu of a Work row (#2965)", () => {
 			t("common.agentRename.menu"),
 			t("work.detail.showInSpace"),
 			t("agents.notifications.mute"),
+			`${t("agents.fork.toLabel", { label: PROVIDERS.codex.label })} · ${t("common.newConversation")}`,
 		]);
 		fireEvent.click(screen.getByRole("menuitem", { name: t("work.detail.showInSpace") }));
 		expect(mocks.revealAgent).toHaveBeenCalledWith("mine");
