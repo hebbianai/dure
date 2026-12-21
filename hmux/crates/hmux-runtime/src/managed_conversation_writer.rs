@@ -1,7 +1,5 @@
 use crate::agent_state_report::ObservedConversation;
-use hmux_client::recovery_journal::managed_create_ledger::{
-    self, ConversationContinuationClaim,
-};
+use hmux_client::recovery_journal::managed_create_ledger::{self, ConversationContinuationClaim};
 use hmux_host::local_discovery::{ManifestCommon, SessionClass};
 use std::path::Path;
 
