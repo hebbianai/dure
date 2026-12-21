@@ -333,8 +333,18 @@ pub(super) async fn stop_exact(
     configuration: &ManagedStructuredRuntimeConfiguration,
     descriptor: &SessionDescriptor,
 ) -> Result<(), Error> {
+    stop_exact_found(configuration, descriptor)
+        .await
+        .map(|_| ())
+}
+
+/// [`stop_exact`], and whether the provider still ran.
+pub(super) async fn stop_exact_found(
+    configuration: &ManagedStructuredRuntimeConfiguration,
+    descriptor: &SessionDescriptor,
+) -> Result<ManagedStopOutcome, Error> {
     match request_exact_stop(configuration, descriptor).await? {
-        ExactStopDisposition::Retired(_) => Ok(()),
+        ExactStopDisposition::Retired(outcome) => Ok(outcome),
         ExactStopDisposition::DefinitivePreEffectRefusal => Err(stop_failed()),
     }
 }

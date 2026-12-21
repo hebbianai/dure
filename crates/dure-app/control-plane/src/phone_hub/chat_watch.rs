@@ -300,10 +300,11 @@ impl Conversation {
     /// resumed or filled from its provider's records gains rows of turns that
     /// ended long ago, and may start a timeline anew.
     ///
-    /// So a finished turn counts while it is fresh, and so does a failed one
-    /// in a timeline nothing was heard of. A failure in a known timeline
-    /// stands until someone goes on, however late it is told. What cannot be
-    /// read is told: one alert too many costs less than one lost.
+    /// So a failed turn in a timeline nothing was heard of counts while it is
+    /// fresh. A failure in a known timeline stands until someone goes on,
+    /// however late it is told. What cannot be read is told: one alert too
+    /// many costs less than one lost. A finished turn alerts nothing by
+    /// itself (#3124), so it is never due here.
     pub(super) async fn already_past(
         &self,
         store: &SqliteDomainStore,
@@ -313,21 +314,12 @@ impl Conversation {
         now_ms: u64,
     ) -> bool {
         let new_here = known.is_none_or(|heard| heard.epoch != reading.terminal_epoch);
-        let row = match (episode.kind, reading.attention) {
-            (EpisodeKind::TurnFinished, _) => {
-                let Ok(sequence) = i64::try_from(reading.turn_completed_count) else {
-                    return false;
-                };
-                AgentTimelineRowKey::Sequence(sequence)
-            }
-            (EpisodeKind::Approval, AgentRuntimeAttention::Error) if new_here => {
-                let Some(failure) = reading.attention_id.as_deref() else {
-                    return false;
-                };
-                AgentTimelineRowKey::Item(failure)
-            }
-            _ => return false,
+        let failed = episode.kind == EpisodeKind::Approval
+            && reading.attention == AgentRuntimeAttention::Error;
+        let (true, Some(failure)) = (failed && new_here, reading.attention_id.as_deref()) else {
+            return false;
         };
+        let row = AgentTimelineRowKey::Item(failure);
         let written = store
             .agent_timeline_row_time(&self.interaction_session_id, &self.timeline_epoch, row)
             .await;

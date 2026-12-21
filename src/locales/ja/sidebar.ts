@@ -10,7 +10,6 @@ export const sidebar: Record<string, string> = {
 	"sidebar.fileTree.emptyFolder": "（空）",
 	"sidebar.fileTree.loadFailedRetry": "読み込めませんでした — 再試行",
 	"sidebar.fileTree.noFiles": "ファイルがありません",
-	"sidebar.fileTree.revealInFinder": "Finderで表示",
 	"sidebar.fileTree.search": "ファイルを検索",
 	"sidebar.fileTree.searchResults": "ファイル検索結果",
 	"sidebar.files.allFiles": "すべてのファイル",

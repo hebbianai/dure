@@ -1,6 +1,7 @@
 import { t } from "@/lib/i18n";
 import {
 	AGENT_LOGIN_FAILURES,
+	clearsBySwitchingAgain,
 	ownLoginFailure,
 	resumeLoginFailure,
 } from "../../../cli/lib/contracts/agent-login-failures.mjs";
@@ -54,17 +55,21 @@ export function ownLoginCause(
 	return keptLoginCause(code, reasonCode) ?? causeOf(ownLoginFailure(code));
 }
 
-/** Why a Resume was refused, when the backend names the session's own login
- * as its reason (#2662): the cause, and for a login that changed, choosing
- * its account again, which reads that login anew. A Resume doesn't by
- * itself: what was added under the account may be another account. Undefined
- * for any other reason, which reads as before. */
+/** A Resume refused for the session's own login, when the backend names it
+ * as its reason (#2662): the failure, and its cause with choosing the
+ * account again when that clears it, which reads that login anew. A Resume
+ * doesn't by itself: what was added under the account may be another
+ * account. Undefined for any other reason, which reads as before. */
 export function resumeLoginRefusal(
-	code: unknown,
 	reasonCode: unknown,
-): string | undefined {
-	const reason = causeOf(resumeLoginFailure(reasonCode));
-	return reason && code === "agent_conversation_conflict"
-		? t("agents.chat.resumeLoginChanged", { reason })
-		: reason;
+): { failure: string; message: string } | undefined {
+	const failure = resumeLoginFailure(reasonCode);
+	const reason = causeOf(failure);
+	if (!failure || !reason) return undefined;
+	return {
+		failure,
+		message: clearsBySwitchingAgain(failure)
+			? t("agents.chat.resumeLoginChanged", { reason })
+			: reason,
+	};
 }

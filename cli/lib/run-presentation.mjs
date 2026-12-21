@@ -6,10 +6,13 @@ import {
 } from "./app-control-client.mjs";
 import { backendHostLinksOrNone } from "./backend-host-links.mjs";
 import { AGENT_SPAWN_SEND_DELIVERIES, agentSpawnLaunchProjection } from "./agent-spawn-query.mjs";
-import { stoppedAtStartupGate } from "./run-startup-gate.mjs";
+import { startupGateGuidance, stoppedAtStartupGate } from "./run-startup-gate.mjs";
 import { runLoginGuidance } from "./spawn-credential-refusal.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
-export { resolveClientSpaceTarget as resolveRunPresentationTarget } from "./space-selection.mjs";
+export {
+  resolveClientSpaceTarget as resolveRunPresentationTarget,
+  resolveRunSpaceTarget,
+} from "./space-selection.mjs";
 import { parseAgentRuntimeInspectionEnvelope, sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 import { GENERATION_FIELDS } from "./session-runtime-projection.mjs";
@@ -314,15 +317,26 @@ export function runReceiptSummary(report, presentation = null) {
     parent: validSpawnParent(plan?.request?.parent) ? plan.request.parent : null,
     parentAgent: validSpawnParentAgent(plan?.request?.parentAgent) ? plan.request.parentAgent : null,
     sendDelivery: AGENT_SPAWN_SEND_DELIVERIES.includes(plan?.request?.sendDelivery) ? plan.request.sendDelivery : null,
+    ...(plan?.request?.worktree?.kind === "cloud" && plan.request.providerId === "claude" && receipt?.state === "succeeded"
+      ? { cloud: { provider: "claude", delivery: "sent", stop: "Open Claude to stop this cloud session.", read: `dure read ${plan.agentId} --json` } }
+      : {}),
+    ...(plan?.request?.worktree?.kind === "cloud" && plan.request.providerId === "antigravity" && receipt?.state === "succeeded"
+      ? { cloud: { provider: "antigravity", delivery: "sent", read: `dure read ${plan.agentId} --json` } }
+      : {}),
     startupGate: stoppedAtStartupGate(receipt),
-    error: runReceiptError(report, token),
+    error: runReceiptError(report, token, presentation),
   };
 }
+
+/** What to do about a Run that stopped short, where the CLI knows: a Codex
+ * login it can't use, or a first-run question only a person answers. */
+export const runReceiptGuidance = (report, presentation = null) =>
+  runLoginGuidance(report) ?? startupGateGuidance(report, presentation);
 
 /** Why a Run stopped short, from the receipt's recovery or terminal code:
  *  the stage that failed, its machine code, the bounded detail line, and what
  *  to do about it where the CLI knows (`message`). */
-function runReceiptError(report, token) {
+function runReceiptError(report, token, presentation) {
   const receipt = report?.receipt;
   const recovery = receipt?.recovery;
   const code = token(recovery?.error_code) ?? token(receipt?.terminalCode);
@@ -330,7 +344,8 @@ function runReceiptError(report, token) {
   const detail = recovery?.error_code === code && typeof recovery.error_detail === "string"
     ? recovery.error_detail
     : null;
-  return { stage: token(recovery?.stage ?? recovery?.inputs?.stage), code, detail, message: runLoginGuidance(report) };
+  return { stage: token(recovery?.stage ?? recovery?.inputs?.stage), code, detail,
+    message: runReceiptGuidance(report, presentation) };
 }
 
 /** App capability: presentation requests may carry the Run's `parent`, the

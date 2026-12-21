@@ -4,7 +4,7 @@ import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNot
 import { TeamUnsettledPosts } from "@/components/team/TeamUnsent";
 import { useChannelsSelection, usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
@@ -60,11 +60,18 @@ export function TeamComposer({
 	granted,
 	threadRoot,
 	placeholder,
+	to,
+	focusRequested,
+	onFocusRequestHandled,
 }: {
 	conversation: ConversationKey;
 	granted: readonly string[];
 	threadRoot?: number;
 	placeholder: string;
+	to?: ReactNode;
+	/** An explicit action asked for this box; ordinary navigation never does. */
+	focusRequested?: boolean;
+	onFocusRequestHandled?: () => void;
 }) {
 	const { snapshot, actions } = useTeamChannels();
 	const controls = composerControls(granted, threadRoot !== undefined);
@@ -100,6 +107,11 @@ export function TeamComposer({
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
 	const pendingCaret = useRef<number | null>(null);
+	useLayoutEffect(() => {
+		if (!focusRequested || !inputRef.current) return;
+		inputRef.current.focus();
+		onFocusRequestHandled?.();
+	}, [focusRequested, onFocusRequestHandled, place, controls]);
 
 	useLayoutEffect(() => {
 		const at = pendingCaret.current;
@@ -261,6 +273,7 @@ export function TeamComposer({
 
 	return (
 		<ChatComposerShell
+			to={to}
 			layout="start"
 			onSubmit={() => void submit()}
 			notices={

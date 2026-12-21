@@ -394,6 +394,23 @@ describe("managed Run start order", () => {
 });
 
 describe("managed Run Agent projection", () => {
+	it("keeps when the Run started on the Agent it records, and no time where the request has none", () => {
+		const made = projectManagedRunPresentationAgent(
+			state(),
+			{ ...request, startedAtMs: 1_700_000_000_000 },
+			project,
+			binding(),
+		);
+		expect(made.agent.startedAtMs).toBe(1_700_000_000_000);
+		const unrecorded = projectManagedRunPresentationAgent(
+			state(),
+			request,
+			project,
+			binding(),
+		);
+		expect(Object.keys(unrecorded.agent)).not.toContain("startedAtMs");
+	});
+
 	it("creates one projection and reuses it without a second writer", () => {
 		const initial = state();
 		const created = projectManagedRunPresentationAgent(

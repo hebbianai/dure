@@ -1,13 +1,18 @@
 ---
 title: "What is Dure?"
-description: "Dure is an open-source app for working with AI coding agents. Run Claude Code, Codex and other agents on all your accounts in one place; they report to you on your Mac and your iPhone."
+description: "Dure is an open-source app for working with AI coding agents: all your agents and accounts in one place, work given by message, agents that manage agents, from your phone or your desktop."
 ---
 
 import { ProductFigure } from "/snippets/app-capture.jsx";
 
 [Dure](https://www.dureai.dev/) is an open-source app for working with AI coding agents. You lead: you set the goal and decide what to keep. Your agents do the work with their own tools and report back to you.
 
-Claude Code, Codex, Gemini CLI and other agents run in one place, on the accounts you already have. Run as many as you like. When one finishes, finds something or needs you, it comes to you, on your Mac and on your iPhone.
+- **Many agents and accounts in one place.** Claude Code, Codex, Gemini CLI and other agents run in one list, on the accounts you already have. Add every Claude Code and Codex account you have and pick one for each agent.
+- **You give work the way you message a person.** Write to an agent in a chat and it answers there, instead of working inside a session where the AI talks on and on.
+- **Agents manage agents.** A [lead agent](/en/lead-agent-team) splits the work, starts workers and keeps them moving. You talk to the lead.
+- **From your phone or your desktop, on any machine.** Hand work to agents on this computer and on your servers over SSH, from the desktop app or [your iPhone](/en/settings#use-dure-from-your-phone).
+
+Run as many as you like. When one finishes, finds something or needs you, it comes to you, on your Mac and on your iPhone.
 
 Dure is a workspace, not a coding model or a provider subscription. It works with native coding-agent CLIs such as Claude Code and Codex. Keep your existing provider accounts; subscriptions and usage charges remain separate from Dure. See [supported agents](/en/providers) for each provider's capabilities.
 
@@ -15,7 +20,7 @@ Dure is a workspace, not a coding model or a provider subscription. It works wit
 
 Dure opens in **Work**: one list of every agent you run, whatever its provider and wherever it runs. Agents that wait for you come first, then the newest messages. A count marks what you haven't read.
 
-Select an agent to open your conversation with it. Its messages, its files and your answers are there, and one line under its last message says what it is doing now. An agent that hasn't written to you yet is in the list too.
+Select an agent to open your conversation with it. Its messages, its files and your answers are there, and one line under its last message says what it is doing now. An agent that hasn't written to you yet is in the list too, and you can write to it first.
 
 The bar on the left switches between Work and **Spaces**, where the panes are.
 
@@ -24,7 +29,7 @@ The bar on the left switches between Work and **Spaces**, where the panes are.
 An agent writes to you with one command:
 
 ```sh
-dure notify "The price import is done. Three rows were rejected." --file ./report.md
+dure notify --file ./report.md "The price import is done. Three rows were rejected."
 ```
 
 Dure keeps the message in your conversation with that agent and shows a notification on your desktop. Your paired phone gets it too when its notifications are set to **All**. A message can carry up to 10 files: pictures show in the conversation, and other files open in Dure with a click.
@@ -35,9 +40,9 @@ When an agent needs an approval or asks a question in its own session, its row m
 
 ## How you answer
 
-Write in the box under the conversation. Your answer reaches the agent even while it is busy, and the agent replies in the same conversation. Attach files with the paperclip, a drop or a paste.
+Write in the box under the conversation, to answer an agent or to give it work before it has written to you. Your message reaches the agent even while it is busy, and the agent replies in the same conversation. Attach files with the paperclip, a drop or a paste.
 
-For an approval or a question in the agent's own session, choose **Show its work**: the session opens beside the conversation, and you answer there. Away from your desk, [your phone](/en/settings#use-dure-from-your-phone) names the agent and what it needs. Approve once or always allow, or reply in its session.
+An approval or a question from the agent's own session shows as a card under the conversation, and you answer it there. If only the terminal can answer it, the card says so and opens the terminal. **Show its work** opens the whole session beside the conversation. Away from your desk, [your phone](/en/settings#use-dure-from-your-phone) names the agent and what it needs. Approve once or always allow, or reply in its session.
 
 ## Where Spaces fits
 

@@ -23,7 +23,10 @@ use crate::agent_conversation_api::AgentConversationRuntimeRegistry;
 use crate::attach_progress;
 use crate::backend_log::{
     self,
-    event::{self, AgentRef, AttachStep, AttachTarget, ChatProvider, ReplaceCause, RuntimeRef},
+    event::{
+        self, AgentRef, AttachStep, AttachTarget, ChatProvider, LostProvider, ReplaceCause,
+        RuntimeRef,
+    },
 };
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::provider_credential_profile::{
@@ -42,6 +45,9 @@ use crate::managed_provider_connection::{
     AttachLogin, AttachedProviderConnection, ManagedProviderConnection, running_provider_answered,
 };
 
+mod agy_cloud;
+pub(crate) mod cloud;
+mod codex_cloud;
 mod configuration;
 mod provider;
 mod runtime;
@@ -189,29 +195,30 @@ where
         true
     }
 
-    /// Whether `binding`'s conversation has a turn running, as its timeline
-    /// last heard: what replacing its runtime would cut.
-    async fn turn_running(&self, binding: &AgentInteractionBindingV1) -> bool {
-        !matches!(
-            self.conversation_service
-                .read(&dure_app::AgentTimelineReadRequestV1 {
-                    schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-                    interaction_session_id: binding.interaction_session_id.clone(),
-                    direction: dure_app::AgentTimelineReadDirectionV1::Tail,
-                    cursor: None,
-                    limit: 1,
-                })
-                .await,
-            Ok(dure_app::AgentTimelineReadV1::Page { page }) if page.active_turn.is_none()
-        )
-    }
-
     async fn open_runtime(
         &self,
         request: StructuredProviderOpenRequestV1,
     ) -> Result<AgentInteractionBindingV1, Error> {
         self.configuration.new_session_availability()?;
-        validate_request(&request)?;
+        let binding = self.ensure_binding(&request).await?;
+        let settings =
+            ProviderTurnSettings::new(request.permission_mode, request.model, request.effort);
+        self.open_binding(
+            binding,
+            settings,
+            ManagedLaunchMode::Ensure,
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    async fn ensure_binding(
+        &self,
+        request: &StructuredProviderOpenRequestV1,
+    ) -> Result<AgentInteractionBindingV1, Error> {
+        validate_request(request)?;
         let agent = self
             .store
             .agent(&request.agent_id)
@@ -231,30 +238,20 @@ where
                 validate_existing_binding(
                     self.configuration.provider.kind.id(),
                     &binding,
-                    &request,
+                    request,
                 )?;
                 binding
             }
             None => {
                 let binding =
-                    initial_binding(&agent, &request, &self.configuration.backend_generation)?;
+                    initial_binding(&agent, request, &self.configuration.backend_generation)?;
                 self.conversation_service
                     .create(&binding)
                     .await
                     .map_err(|_| unavailable())?
             }
         };
-        let settings =
-            ProviderTurnSettings::new(request.permission_mode, request.model, request.effort);
-        self.open_binding(
-            binding,
-            settings,
-            ManagedLaunchMode::Ensure,
-            None,
-            None,
-            None,
-        )
-        .await
+        Ok(binding)
     }
 
     async fn attach_existing_runtime(
@@ -643,7 +640,7 @@ where
                 }
                 let descriptor = current.descriptor.clone();
                 let files = current.files.clone();
-                stop_exact(&self.configuration, &descriptor).await?;
+                stop_lost_provider(&self.configuration, &binding, &descriptor).await?;
                 cleanup_runtime_files(&files);
                 self.runtime_registry
                     .retire(&binding.interaction_session_id, &binding.runtime)
@@ -816,14 +813,14 @@ where
                     && error.kind == ErrorKind::LaunchFailed
                 {
                     // A provider that was running when this backend came, and
-                    // answered, keeps running while a turn runs in it: stopping
-                    // it for an attach it refused cut that turn (#3099).
-                    // Recovery attaches again, for a while; a provider that
-                    // ended since is replaced then, and a quiet one, or one
-                    // that never answered (#2512), now.
+                    // answered, keeps running: stopping it for an attach it
+                    // refused cut its turn (#3099) and ended the commands it
+                    // started, which Dure can't read, so a quiet one may have
+                    // them too (#3100). Recovery attaches again, for a while; a
+                    // provider that ended since is replaced then, and one that
+                    // never answered (#2512) now.
                     if !started
                         && running_provider_answered(attach_began)
-                        && self.turn_running(&binding).await
                         && self.launch_failures.keeps_running(
                             &binding.interaction_session_id,
                             &binding.runtime.runtime_generation,
@@ -921,7 +918,7 @@ where
             // the middle of its turn (#2467).
             let detached = bridge.detached() || ending.load(std::sync::atomic::Ordering::SeqCst);
             let stopped = !detached
-                && stop_exact(&configuration, &runtime.descriptor)
+                && stop_lost_provider(&configuration, &binding, &runtime.descriptor)
                     .await
                     .is_ok();
             let _ = runtime_registry.retire(&binding.interaction_session_id, &binding.runtime);
@@ -1068,6 +1065,31 @@ where
             .ok_or_else(conflict)?;
         if current != *binding {
             return Err(conflict());
+        }
+        // Validate a Codex account switch's target login before stopping the
+        // running Chat, so switching to a signed-out login retains the source
+        // instead of parking the agent in repair_required (#2816).
+        if self.configuration.provider.kind == ManagedProviderKind::Codex
+            && transition.intent.target_interaction_profile
+                == dure_app::AgentInteractionProfileV1::StructuredProtocol
+            && transition.intent.target_provider_id() == &binding.provider_id
+            && transition.intent.target_execution_profile != binding.execution_profile
+        {
+            let prepared = self
+                .prepare_credential(
+                    &binding.provider_id,
+                    &transition.intent.target_execution_profile,
+                )
+                .await
+                .map_err(Error::retaining_source)?;
+            if let Ok(executable) = self.configuration.provider.current() {
+                crate::codex_structured_connection::confirm_target_login(
+                    &executable,
+                    &prepared.environment,
+                    prepared.expected_home.as_deref(),
+                )
+                .await?;
+            }
         }
         let mut target_binding = binding.clone();
         target_binding.runtime = transition_runtime(transition);
@@ -1857,6 +1879,30 @@ fn stop_failed() -> Error {
 }
 
 /// Notes in the backend's log that `retired`'s runtime was replaced, and why.
+/// Stops `binding`'s provider, whose connection ended while this backend
+/// ran and wasn't handed on, and logs whether it still ran (#3099): a lost
+/// connection to a running provider ends its turn and its commands. No log
+/// or rig has shown one yet; reattaching to it would need recovery to be
+/// asked from here.
+async fn stop_lost_provider(
+    configuration: &ManagedStructuredRuntimeConfiguration,
+    binding: &AgentInteractionBindingV1,
+    descriptor: &SessionDescriptor,
+) -> Result<(), Error> {
+    let found = stop_exact_found(configuration, descriptor).await;
+    backend_log::record(event::chat_connection_lost(
+        AgentRef::of(binding.agent_id.as_str()),
+        RuntimeRef::of(&binding.runtime.runtime_generation),
+        ChatProvider::of(binding.provider_id.as_str()),
+        match &found {
+            Ok(ManagedStopOutcome::Stopped) => LostProvider::Stopped,
+            Ok(ManagedStopOutcome::AlreadyExited) => LostProvider::Ended,
+            Err(_) => LostProvider::StopFailed,
+        },
+    ));
+    found.map(|_| ())
+}
+
 fn record_replaced(retired: &AgentInteractionBindingV1, cause: ReplaceCause) {
     backend_log::record(event::chat_runtime_replaced(
         AgentRef::of(retired.agent_id.as_str()),

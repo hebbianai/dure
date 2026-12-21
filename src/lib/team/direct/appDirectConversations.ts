@@ -1,7 +1,7 @@
 // The one list of the person's conversations with their agents in this window
 // (#2825), over the app's own backends.
 import { useEffect, useSyncExternalStore } from "react";
-import { noticeProfiles } from "@/lib/agents/agentNoticeFeed";
+import { noticeProfiles } from "@/lib/agents/agentBackendProfile";
 import { t } from "@/lib/i18n";
 import { backendCalls, backendWorkspace, openBackendConversation } from "@/lib/ipc/backendWorkspace";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";

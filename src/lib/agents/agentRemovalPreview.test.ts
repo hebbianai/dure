@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { sameAgentRemovalPreview } from "@/lib/agents/agentRemovalPreview";
+import { retainedNewAgentFolder, sameAgentRemovalPreview } from "@/lib/agents/agentRemovalPreview";
 import { agentFixture } from "@/test/agentFixtures";
 
 describe("Agent removal preview", () => {
+    it("names only a retained owned folder, including paths on another platform", () => {
+        const path = "/Users/person/Dure/Agents/release-notes-1a2b3c4d";
+        expect(retainedNewAgentFolder(path, false)).toBe(path);
+        expect(retainedNewAgentFolder(path, true)).toBeUndefined();
+        expect(retainedNewAgentFolder("/project/agent", false)).toBeUndefined();
+        expect(retainedNewAgentFolder("/home/person/Dure/Agents/../project", false)).toBeUndefined();
+        const windows = "C:\\Users\\person\\Dure\\Agents\\release-notes-1a2b3c4d";
+        expect(retainedNewAgentFolder(windows, false)).toBe(windows);
+    });
 	it("accepts already-absent cleanup but reconfirms expansion back to disk deletion", () => {
 		const preview = {
 			agents: [agentFixture()],

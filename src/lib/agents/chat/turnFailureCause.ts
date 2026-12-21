@@ -90,9 +90,6 @@ export interface LatestTurnFailure {
 	/** Provider timestamp of the failure; stable across history replay into a
 	 * new session, which is what a once-per-episode fence must key on. */
 	readonly createdAtMs: number;
-	/** The user message that opened the failed turn, so it can be resent
-	 * verbatim after a recovery; absent when the turn had no user row. */
-	readonly userInput?: string;
 }
 
 /** The authoritative failure, with its provider cause when `rows` (the
@@ -109,6 +106,5 @@ export function latestTurnFailure(
 		...(cause ? { cause } : {}),
 		itemId: failure.itemId,
 		createdAtMs: failure.createdAtMs,
-		...(failure.userInput !== null ? { userInput: failure.userInput } : {}),
 	};
 }

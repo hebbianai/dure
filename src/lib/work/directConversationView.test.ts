@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { TeamChannelsSnapshot, TeamPrincipal } from "@/lib/team/teamModel";
-import { type AppAgent, grantedBetweenTwo, withAnswers, withAppAgents } from "@/lib/work/directConversationView";
+import {
+	type AppAgent,
+	grantedBetweenTwo,
+	withAnswers,
+	withAppAgents,
+	withParties,
+} from "@/lib/work/directConversationView";
 
 describe("a conversation between the person and one agent", () => {
 	it("offers no @ and no thread", () => {
@@ -14,6 +20,68 @@ describe("a conversation between the person and one agent", () => {
 		const snapshot = { organizations: [{ id: "o", granted: [] }] } as unknown as TeamChannelsSnapshot;
 		expect(withAnswers(snapshot, true).organizations).toEqual([{ id: "o", granted: [], answers: true }]);
 		expect(withAnswers(snapshot, false)).toBe(snapshot);
+	});
+
+	it("names the agent of a conversation that began after the people were read", () => {
+		const me: TeamPrincipal = { kind: "person", id: "p-me", name: "Me", handle: "me", role: "owner" };
+		const held: TeamPrincipal = { kind: "agent", id: "p-a", name: "a", handle: "a", owner: "p-me", agentId: "a" };
+		const snapshot = {
+			viewer: "p-me",
+			directory: new Map<string, TeamPrincipal>([
+				["p-me", me],
+				["p-a", held],
+			]),
+		} as unknown as TeamChannelsSnapshot;
+		const named = withParties(snapshot, [
+			{ principal: "p-a", kind: "agent", agentId: "a", name: "Its name on the backend" },
+			{ principal: "p-new", kind: "agent", agentId: "new", name: "Marketing Lead", here: true },
+			{ principal: "p-unnamed", kind: "agent", agentId: "unnamed-id" },
+			{ principal: "p-me", kind: "person" },
+			{ principal: "p-what", kind: "unknown", name: "What" },
+			{ principal: "p-bare", kind: "agent" },
+		]);
+		expect(named.directory.get("p-new")).toEqual({
+			kind: "agent",
+			id: "p-new",
+			name: "Marketing Lead",
+			handle: "marketing-lead",
+			owner: "p-me",
+			agentId: "new",
+		});
+		// Its id on the backend, where the backend names it by nothing else.
+		expect(named.directory.get("p-unnamed")).toMatchObject({ name: "unnamed-id", agentId: "unnamed-id" });
+		// One the people hold stays as they have it, and the person too.
+		expect(named.directory.get("p-a")).toBe(held);
+		expect(named.directory.get("p-me")).toBe(me);
+		// Nothing says who these are.
+		expect(named.directory.has("p-what")).toBe(false);
+		expect(named.directory.has("p-bare")).toBe(false);
+		expect(snapshot.directory.size).toBe(2);
+		// The app's title and provider follow, as for any agent it lists.
+		const shown = withAppAgents(named, new Map([["new", { provider: "antigravity", title: "marketing-lead" }]]));
+		expect(shown.directory.get("p-new")).toMatchObject({ name: "marketing-lead", provider: "antigravity" });
+		// Nobody missing: the same snapshot.
+		expect(withParties(snapshot, [{ principal: "p-a", kind: "agent", agentId: "a", name: "a" }])).toBe(snapshot);
+		expect(withParties(snapshot, [])).toBe(snapshot);
+	});
+
+	it("fills a missing agent link from the same principal without replacing known identities", () => {
+		const held: TeamPrincipal = { kind: "agent", id: "p-a", name: " ", handle: "editor", owner: "me" };
+		const other: TeamPrincipal = { ...held, id: "p-b", name: "Other", agentId: "b" };
+		const me: TeamPrincipal = { kind: "person", id: "me", name: "Me", handle: "me" };
+		const snapshot = {
+			viewer: "me",
+			directory: new Map<string, TeamPrincipal>([["p-a", held], ["p-b", other], ["me", me]]),
+		} as unknown as TeamChannelsSnapshot;
+		const named = withParties(snapshot, ["p-a", "p-b", "me"].map((principal) => ({
+			principal, kind: "agent", name: "Story editor", agentId: "a",
+		})));
+		expect(named.directory.get("p-a")).toEqual({ ...held, name: "Story editor", agentId: "a" });
+		const shown = withAppAgents(named, new Map([["a", { provider: "codex", title: "Editor" }]]));
+		expect(shown.directory.get("p-a")).toMatchObject({ name: "Editor", provider: "codex" });
+		expect(shown.directory.get("p-b")).toBe(other);
+		expect(shown.directory.get("me")).toBe(me);
+		expect(snapshot.directory.get("p-a")).toBe(held);
 	});
 
 	it("gives an agent the provider and the title the app knows it by", () => {

@@ -267,4 +267,5 @@ Commands target the local backend and return JSON; `doctor` prints a line per
 step unless given `--json`. Creation acknowledges a
 pending record; use `list` to observe completion. Preserve the returned
 `requestId` when retrying after a lost acknowledgement. Read the latest revision
-before a lifecycle change.
+before a lifecycle change. `--id` takes an environment's whole ID, or 6 or more
+of the characters after `env-`, as `doctor` shows them.

@@ -5,7 +5,12 @@
  * - `answered`: the person's answers after the question;
  * - `long`: two days of them, with a list, code and files;
  * - `files`: pictures and other files, from both; `files-opening`: one is being
- *   read; `files-failed`: each reason why one did not open;
+ *   read; `files-failed`: each reason why one did not open; `text-files`: a
+ *   long Markdown note, a code file and a log over 64 KB, as their first
+ *   lines, under a message with emphasis and a link (#3114);
+ * - `markdown`: an answer with a heading, a list, a command, a table and a
+ *   link (#3014); `&picture`: and a picture and a file with it; `&scrolled`:
+ *   its table scrolled to the end;
  * - `unreachable`: the computer can't be reached, and an answer was refused;
  * - `gone`: the agent was removed; `gone-away`: and its computer can't be
  *   reached;
@@ -14,7 +19,16 @@
  * - `attach`: files wait in the field with an answer; `attach-many`: as many as
  *   go; `sending`: they are on their way; `attach-refused`: the computer is too
  *   old to take them; `attach-lost`: the app ended before they were sent;
+ * - `delivery`: messages waiting for a step, approval, question or unknown reason;
+ * - `unconfirmed`: a message whose arrival is unknown, with a manual way to send again;
  * - `empty`: nothing was read yet and the computer can't be reached.
+ * - `receipts`: answered, read and sent messages beside a delivery wait;
+ * - `asks-approval`: the agent asks for an approval the phone answers, above
+ *   the box (#3113); `asks-terminal`: one only its terminal answers;
+ *   `asks-question`: it waits for the person's answer; `asks-answered`: its
+ *   computer took the answer and the agent works again.
+ *
+ * `&works` has the agent work now.
  */
 import "../src/styles.css";
 import { renderAgentChatScreen } from "../src/agentChatView";
@@ -24,8 +38,14 @@ import type { ComposerItem } from "../src/composerPictures";
 import { t } from "../src/i18n";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "../src/personalCommands";
 import { createTalkView } from "../src/talkView";
+import { talkAskCard } from "../src/talkAsk";
+import type { HubProbeSession } from "../src/ipc";
+import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
+import { fixtureText } from "@/qa/teamChannelsTexts";
+import { markdownAnswer, markdownQuestion } from "./messageMarkdown";
 import { picturePng } from "./pictures";
 
 const query = new URLSearchParams(location.search);
@@ -35,6 +55,8 @@ document.documentElement.setAttribute("data-screen", "session");
 
 const MINUTE = 60_000;
 const scene = query.get("case") ?? "question";
+const computer = scene === "receipts" ? "Work computer" : ["delivery", "unconfirmed"].includes(scene) ? "Laptop" : "MacBook Pro";
+const agentName = scene === "receipts" ? "phone-layout" : "login-fix";
 const now = Date.now();
 let seq = 0;
 const said = (author: string, minutesAgo: number, body: string, more: object = {}) => {
@@ -55,6 +77,8 @@ const file = async (name: string, mediaType: string, bytes: Uint8Array<ArrayBuff
 };
 const shot = (index: number, name: string, width: number, height: number) =>
 	file(name, "image/png", base64ToBytes(picturePng(index, width, height)));
+/** A text file with real lines, as the backend marks one. */
+const text = (name: string) => file(name, "text/plain", new TextEncoder().encode(fixtureText(name) ?? ""));
 /** Of the types a backend finds by the bytes. */
 const other = (name: string, mediaType: "application/pdf" | "text/plain" | "application/octet-stream", size: number) =>
 	file(name, mediaType, new Uint8Array(size));
@@ -65,6 +89,27 @@ const question = [
 	agent(3, "Two ways to fix it:\n\n- **A** keeps the old tokens valid for a week.\n- **B** is simpler, but signs everyone out once.\n\nWhich one?"),
 ];
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
+	receipts: () => [
+		me(8, "Please check the phone layout."),
+		me(7, "Use the narrow screen too."),
+		agent(5, "Both sizes fit. The change is ready."),
+		me(3, "Please check the dark theme."),
+		{ ...me(0, "And include the Korean screen."), notDelivered: [{ agent: "agent", limit: "agent.step" }] },
+	],
+	unconfirmed: () => [
+		agent(4, "I am checking the build."),
+		said("me", 1, "Please check the phone layout too.", {
+			notDelivered: [{ agent: "agent", limit: "delivery.unconfirmed" }],
+		}),
+	],
+	delivery: () => [
+		agent(4, "I am running the checks."),
+		...["step", "approval", "question", "future"].map((reason, index) =>
+			said("me", 3 - index, ["Check the phone layout too.", "Keep the current settings.", "Use the smaller option.", "Send the result here."][index], {
+				notDelivered: [{ agent: "agent", limit: `agent.${reason}` }],
+			}),
+		),
+	],
 	answered: () => [
 		...question,
 		me(2, "B, please."),
@@ -96,6 +141,12 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 			],
 		}),
 	],
+	"text-files": async () => [
+		me(40, "Can you write down how fixtures are named?"),
+		agent(31, "The rules, the renderer and _today's_ build log, as [the policy](https://example.com/policy) asks:", {
+			attachments: [await text("message-rules.md"), await text("renderMessage.ts"), await text("build.log")],
+		}),
+	],
 	long: async () => [
 		agent(1500, "The nightly run found 3 flaky tests. I have a fix for two of them.", {
 			attachments: [await other("flaky-tests.csv", "text/plain", 900)],
@@ -111,11 +162,27 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		}),
 	],
 	empty: () => [],
+	markdown: async () => [
+		me(4, markdownQuestion()),
+		agent(1, markdownAnswer(), query.has("picture")
+			? {
+					attachments: [
+						await shot(1, "login-suite.png", 1200, 800),
+						await other("login-suite.log", "text/plain", 12_000),
+					],
+				}
+			: {}),
+	],
 };
 const messages = await (SCENES[scene === "files-opening" ? "files" : scene] ?? (() => question))();
 const gone = scene.startsWith("gone");
 const away = ["unreachable", "gone-away", "empty"].includes(scene);
-const answer = { answer: "messages", with: { messages, more: scene === "long" } };
+const answer = { answer: "messages", with: { messages, more: scene === "long", ...(scene === "receipts" ? {
+	receipts: [
+		{ seq: 4, status: "answered" }, { seq: 5, status: "answered" },
+		{ seq: 7, status: "read" }, { seq: 8, status: "sent" },
+	],
+} : {}) } };
 /** What the failed answer's notice puts into the field. */
 const givenBack = scene.startsWith("given-back") ? "B, please. And add a line to the release notes." : undefined;
 const pictureItem = (index: number, name: string, width: number, height: number): ComposerItem => {
@@ -197,17 +264,83 @@ const command = (asked: PersonalCommand): Promise<PersonalOutcome> => {
 	return reached({ result: { received: asked.offset + base64ToBytes(asked.data).length } });
 };
 
-const view = createTalkView({
-	row: {
-		conversation: "cnv",
-		kind: "dm",
-		with: [{ principal: "agent", kind: "agent", agentId: "agent-login", name: "login-fix", ...(gone ? { here: false } : {}) }],
-		newest: { seq, atMs: now, author: "agent", text: "", files: 0 },
-		unread: 1,
-		asking: 0,
-		lastReadSeq: scene === "question" || scene === "unreachable" ? 2 : seq,
+const row: TeamRecentConversation = {
+	conversation: "cnv",
+	kind: "dm",
+	with: [{ principal: "agent", kind: "agent", agentId: "agent-login", name: agentName, ...(gone ? { here: false } : {}) }],
+	newest: { seq, atMs: now, author: "agent", text: "", files: 0 },
+	unread: 1,
+	asking: 0,
+	lastReadSeq: scene === "question" || scene === "unreachable" ? 2 : seq,
+};
+
+/** The agent as its computer lists it in the `asks-` scenes: in which state,
+ * and whether the computer takes its approval's answer from the phone. */
+const ASKING: Record<string, readonly [string, boolean]> = {
+	"asks-approval": ["blocked", true],
+	"asks-terminal": ["blocked", false],
+	"asks-question": ["input", true],
+	"asks-answered": ["working", true],
+};
+const asking = scene in ASKING ? ASKING[scene] : undefined;
+const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubProbeSession => ({
+	session_id: "session-login",
+	session_name: agentName,
+	workspace_id: "qa",
+	session_class: "standalone",
+	lifecycle: "ready",
+	provider_id: "claude",
+	runner_principal: "qa",
+	runner_instance: "i",
+	channel_epoch: "e",
+	host_instance_id: "h",
+	terminal_epoch: "epoch-login",
+	capabilities: [],
+	ready: true,
+	box_id: "this-laptop",
+	box_label: computer,
+	approval_answer: answers,
+	presentation: {
+		displayState: displayState as never,
+		activityAt: now - 2 * MINUTE,
+		projectName: "dure",
+		kind: "agent",
+		provider: "claude",
+		agentId: "agent-login",
+		approval: {
+			attentionId: "attention-1",
+			request: {
+				toolName: "Bash",
+				summary: "pnpm vitest run src/auth/session.test.ts",
+				choices: ["approve", "approve_always", "deny"],
+				dialogName: "approve Bash: pnpm vitest run src/auth/session.test.ts",
+				whole: true,
+			},
+		},
 	},
-	computer: "MacBook Pro",
+});
+const asks =
+	asking &&
+	(() =>
+		talkAskCard(
+			{
+				listing: () => ({
+					census: [],
+					hubs: [{ hubId: "laptop", hubLabel: computer, reachable: true, sessions: [listedAgent(asking)] }],
+					layout: { desktop_order: [], placements: {} },
+					said: [{ id: "laptop", label: computer, reachable: true, readAtMs: now, rows: [row] }],
+				}),
+				answers: () => ({}),
+				open: () => {},
+				answer: async () => {},
+			},
+			{ key: recentKey("laptop", row.conversation) } as RecentListRow,
+		));
+
+const view = createTalkView({
+	row,
+	...(asks ? { asks } : {}),
+	computer,
 	query: (asked) => (asked.read === "file" ? fileAnswer(asked) : reached({ result: { answer } })),
 	command,
 	...(away && scene !== "empty" ? { kept: { readAtMs: now - 95 * MINUTE, answer } } : {}),
@@ -216,13 +349,22 @@ const view = createTalkView({
 	copyText: async () => true,
 	showFile: () => (scene === "files-failed" ? Promise.reject("no_app") : Promise.resolve()),
 });
+// `&works` has its agent work now, as home's row for it says.
+view.agentWorks(query.has("works"));
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
-		{ title: "login-fix", machine: "dure · MacBook Pro" },
+		{ title: agentName, machine: `dure · ${computer}` },
 		{ back: () => {}, chat: (container) => view.mount(container), ...(gone ? {} : { work: () => {} }) },
 	),
 );
 view.setVisible(true);
+if (query.has("scrolled")) {
+	// Once the answer is drawn.
+	setTimeout(() => {
+		const table = document.querySelector(".chat__table");
+		if (table) table.scrollLeft = table.scrollWidth;
+	}, 900);
+}
 if (scene === "unreachable") {
 	const input = document.querySelector<HTMLTextAreaElement>(".chat__input")!;
 	input.value = "B, please.";
@@ -232,7 +374,7 @@ if (scene === "unreachable") {
 const soon = () => new Promise((passed) => setTimeout(passed, 10));
 if (scene === "sending" || scene === "attach-refused") {
 	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
-	const refused = t("talk.refused.update", { computer: "MacBook Pro" });
+	const refused = t("talk.refused.update", { computer });
 	while (!halted && !document.body.textContent?.includes(refused)) await soon();
 	document.documentElement.dataset.tapped = "all";
 }

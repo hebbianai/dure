@@ -1,7 +1,8 @@
-//! An attach to a running provider that refuses it, while a turn runs,
-//! leaves the provider running for a while: stopping it cut the turn, as a
-//! backend update did to a Chat whose history it could not read (#3099). A
-//! quiet provider, or one that refuses for longer, is replaced as before.
+//! An attach to a running provider that refuses it leaves the provider
+//! running for a while: stopping it cut its turn, as a backend update did to
+//! a Chat whose history it could not read (#3099), and ended the commands it
+//! started. Dure can't read those, so a provider with no turn running is kept
+//! too (#3100). One that refuses for longer is replaced as before.
 
 use super::left_login_tests::{Fixture, fixture};
 use super::*;
@@ -73,14 +74,18 @@ async fn a_refused_attach_leaves_a_provider_that_runs_a_turn_running() {
     assert!(!fixture.stopped(), "{}", fixture.hmux_calls());
 }
 
+/// Codex lists a thread's commands only to a client that asks for its
+/// experimental API, which changes what it sends in every turn, so Dure
+/// doesn't: a provider with no turn running may still run commands (#3100).
 #[tokio::test]
-async fn a_refused_attach_replaces_a_quiet_provider() {
+async fn a_refused_attach_leaves_a_quiet_provider_running_too() {
     let fixture = refusing_chat(false).await;
 
-    let _ = attach(&fixture).await;
+    let refused = attach(&fixture).await.unwrap_err();
 
-    assert!(fixture.stopped(), "{}", fixture.hmux_calls());
-    assert!(replaced(&fixture).await);
+    assert_eq!(refused.code, "managed_provider_attach_pending");
+    assert!(!fixture.stopped(), "{}", fixture.hmux_calls());
+    assert!(!replaced(&fixture).await);
 }
 
 #[tokio::test]

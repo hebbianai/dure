@@ -292,6 +292,50 @@ describe("the chat of a chat-owned agent", () => {
     expect(message?.textContent).not.toContain("Untrusted");
   });
 
+  it("draws a move to another account and a notice it doesn't know as one quiet line each (#2790)", async () => {
+    const told = "Your previous turn stopped at a usage limit. Continue where you left off.";
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              {
+                kind: "message",
+                sequence: 1,
+                role: "user",
+                text: told,
+                notice: {
+                  kind: "account_move",
+                  stopped_by: "usage_limit",
+                  summary: "Moved to another account after a usage limit. The agent continues.",
+                },
+              },
+              {
+                kind: "message",
+                sequence: 2,
+                role: "user",
+                text: "Later.",
+                notice: { kind: "a_later_kind", summary: "Something a later Dure says." },
+              },
+            ],
+            latest: 2,
+          }),
+        ),
+      ),
+    });
+    await flush();
+    expect(container.querySelectorAll(".chat__row--user")).toHaveLength(0);
+    const notices = [...container.querySelectorAll<HTMLElement>(".chat__notice")];
+    expect(notices.map((notice) => notice.dataset.notice)).toEqual(["account_move", "other"]);
+    const [moved, later] = notices;
+    expect(moved?.querySelector(".chat__summary-part")?.textContent).toBe(
+      `${t("agentChat.notice.accountMove.limit")}\u00a0`,
+    );
+    // It opens onto what the agent was told.
+    expect(moved?.querySelector(".chat__summary-text")?.textContent).toContain("Continue where you left off.");
+    expect(later?.querySelector(".chat__summary-part")?.textContent).toBe("Something a later Dure says.\u00a0");
+  });
+
   it("opens a remote message onto the whole of it once its first line is cut, and a short one not at all", async () => {
     const laidOut: (() => void)[] = [];
     vi.stubGlobal(

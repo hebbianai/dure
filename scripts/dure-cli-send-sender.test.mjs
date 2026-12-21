@@ -93,7 +93,7 @@ describe("dure send header", () => {
   it("adds the header for an exact Session target", async () => {
     quiet();
     const c = collaborators("session-1");
-    await runSendCommand(["session-1", "hello", "--from", "release bot"], c);
+    await runSendCommand(["session-1", "--from", "release bot", "hello"], c);
     expect(c.failures).toEqual([]);
     expect(c.sendExactSession.mock.calls[0][1]).toBe("[dure send · unregistered · label release bot] hello");
   });
@@ -178,7 +178,7 @@ describe("dure send header", () => {
   ])("refuses %j before anything is sent", async (flags, message) => {
     quiet();
     const c = collaborators();
-    await runSendCommand(["lead", "hello", ...flags], c);
+    await runSendCommand(["lead", ...flags, ...(flags.length === 1 ? [] : ["hello"])], c);
     expect(c.failures).toEqual([message]);
     expect(c.send).not.toHaveBeenCalled();
     expect(c.sendTracked).not.toHaveBeenCalled();
@@ -218,7 +218,7 @@ describe("dure send header", () => {
   ])("refuses the key %j before anything is sent", async (flags, message) => {
     quiet();
     const c = collaborators();
-    await runSendCommand(["lead", "--track", "hello", ...flags], c);
+    await runSendCommand(["lead", "--track", ...flags, ...(flags.length === 1 ? [] : ["hello"])], c);
     expect(c.failures).toEqual([message]);
     expect(c.sendTracked).not.toHaveBeenCalled();
   });
@@ -227,7 +227,7 @@ describe("dure send header", () => {
     quiet();
     const c = collaborators();
     const name = "봇".repeat(64);
-    await runSendCommand(["lead", "hi", "--from", name], c);
+    await runSendCommand(["lead", "--from", name, "hi"], c);
     expect(c.failures).toEqual([]);
     expect(c.send.mock.calls[0][2]).toBe(`[dure send · unregistered · label ${name}] hi`);
   });
@@ -420,5 +420,46 @@ describe("dure send header from an Agent the app's list does not name", () => {
     expect(sentText(c)).toBe("[dure send · unregistered] hello");
     expect(c.f.operations()).not.toContain("agent_runtime.native_session.resolve.v1");
     expect(c.f.requests.filter((request) => request.operation === "agent_spawn.list")).toHaveLength(1);
+  });
+});
+
+
+describe("send message option placement", () => {
+  it.each(["--help", "-h", "--client", "--to-client", "--via"])(
+    "refuses %s if the send parser leaves it in the message", async (flag) => {
+      quiet();
+      const c = collaborators();
+      c.parseOptions = parseOpts;
+      await runSendCommand(["lead", "hello", flag], c);
+      expect(c.failures).toEqual([`${flag} came after the message; put options before the message or before --`]);
+      expect(c.send).not.toHaveBeenCalled();
+      expect(c.sendTracked).not.toHaveBeenCalled();
+    });
+
+  it.each(["--json", "--file", "--stdin", "--track", "--from", "--replaces", "--no-enter", "--help", "-h"])(
+    "refuses trailing %s before any delivery", async (flag) => {
+      quiet();
+      for (const message of [["--", "hello"], ["hello", "--"]]) {
+        const c = collaborators();
+        c.fail = vi.fn();
+        await runSendCommand(["lead", ...message, flag], c);
+        expect(c.fail).toHaveBeenCalledWith(`${flag} came after the message; put options before the message or before --`, 2);
+        expect(c.send).not.toHaveBeenCalled();
+        expect(c.sendExactSession).not.toHaveBeenCalled();
+        expect(c.sendTracked).not.toHaveBeenCalled();
+      }
+    });
+
+  it.each([
+    [["--json", "use --json here"], "use --json here"],
+    [["use --json here", "--json"], "use --json here"],
+    [["hello", "--no-enter"], "hello"],
+    [["--json", "--", "-dash", "--unknown"], "-dash --unknown"],
+  ])("keeps quoted and dash text with parsed options: %j", async (args, text) => {
+    quiet();
+    const c = collaborators();
+    await runSendCommand(["lead", ...args], c);
+    expect(c.failures).toEqual([]);
+    expect(c.send.mock.calls[0][2]).toBe(`[dure send · unregistered] ${text}`);
   });
 });

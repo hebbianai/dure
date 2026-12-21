@@ -31,9 +31,27 @@ export { runBackendRemoveHereCommand } from "./backend-remove-here.mjs";
 
 const backendUsage = (name) => commandUsage(BACKEND_COMMANDS, name);
 
+/** `bytes` in megabytes, as a download's size and rate are said: 101.7 MB. */
+const megabytes = (bytes) => (bytes / 1e6).toFixed(1);
+
+/** How long `ms` took: 1.5 s under ten seconds, then 48 s, then 1 min 52 s. */
+function took(ms) {
+  if (ms < 10_000) return `${(ms / 1_000).toFixed(1)} s`;
+  const seconds = Math.round(ms / 1_000);
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}
+
+/** What the download took, said before the install begins (#3099). */
+function downloaded({ bytes, downloadMs }) {
+  if (!Number.isSafeInteger(bytes) || !Number.isSafeInteger(downloadMs)) return "";
+  const rate = downloadMs > 0 ? ` (${megabytes(bytes / (downloadMs / 1_000))} MB/s)` : "";
+  return `Downloaded ${megabytes(bytes)} MB in ${took(downloadMs)}${rate}. `;
+}
+
 const PROGRESS = Object.freeze({
-  download: ({ name }) => `Downloading and verifying ${name}…`,
-  install: () => "Installing it on the host and starting its backend…",
+  download: ({ name, bytes }) =>
+    `Downloading and verifying ${name}${Number.isSafeInteger(bytes) ? ` (${megabytes(bytes)} MB)` : ""}…`,
+  install: (event) => `${downloaded(event)}Installing it on the host and starting its backend…`,
   connect: () => "Connecting to the new backend…",
   check: () =>
     "Setting its start at boot, removing releases nothing uses there and checking what else it needs…",
@@ -65,18 +83,27 @@ const progressFor = (opts) => {
   process.stderr.on("error", () => {});
   return (event) => {
     process.stderr.write(
-      `${opts.json ? JSON.stringify(backendSetupProgress(event)) : PROGRESS[event.stage](event)}\n`,
+      `${opts.json ? JSON.stringify(backendSetupProgress(event)) : backendSetupProgressText(event)}\n`,
     );
   };
 };
 
-/** The JSON line a stage prints: `stage`, and the package name while it downloads. */
-export function backendSetupProgress({ stage, name }) {
+/** The line a stage prints without --json. */
+export function backendSetupProgressText(event) {
+  return PROGRESS[event.stage](event);
+}
+
+/** The JSON line a stage prints: `stage`; the package name and size (`bytes`)
+ * while it downloads and once it installs; and then how long the download and
+ * its check took (`downloadMs`). */
+export function backendSetupProgress({ stage, name, bytes, downloadMs }) {
   return {
     schemaVersion: 1,
     kind: "dure.backend.install.progress",
     stage,
     ...(name === undefined ? {} : { name }),
+    ...(bytes === undefined ? {} : { bytes }),
+    ...(downloadMs === undefined ? {} : { downloadMs }),
   };
 }
 

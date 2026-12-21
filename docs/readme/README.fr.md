@@ -9,7 +9,9 @@
 ### Vous donnez le cap.<br>Vos agents vous rendent compte.
 
 Claude Code, Codex, Gemini CLI et d'autres, avec tous vos comptes, au même endroit.<br>
-Lancez-en autant que vous voulez. Ils viennent à vous, sur votre Mac et sur votre iPhone.
+Confiez du travail à un agent comme vous écririez à une personne, dans un chat.<br>
+Des agents gèrent des agents, et vous parlez à l'agent chef.<br>
+Depuis votre téléphone ou votre ordinateur, vers des agents sur cette machine et sur vos serveurs.
 
 **[Télécharger pour macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Site web](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentation (anglais)](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
@@ -38,27 +40,15 @@ Claude Code, Codex, Gemini CLI et d'autres tournent côte à côte dans une mêm
 
 [Agents de programmation et comptes →](https://docs.dureai.dev/en/providers) · [Récupération automatique de compte](https://docs.dureai.dev/en/providers#read-usage-and-limits)
 
-### Lancez de nombreux agents sans surveiller autant de terminaux
+### Confiez du travail comme vous écrivez à une personne
 
-Vos agents viennent à vous. Quand l'un d'eux a terminé, a trouvé quelque chose ou a besoin de vous, il vous écrit dans **Travail** (Work) : un résultat, une question, un fichier. Vous répondez dans la même conversation, même pendant qu'il travaille. Les agents qui vous attendent passent en premier : vous n'avez jamais à les chercher.
+Choisissez un agent dans **Travail** (Work) et écrivez-lui comme à un collègue : une tâche, une correction, une question. Il travaille dans sa propre session et répond dans la même conversation par un résultat, une question ou un fichier : vous n'êtes pas dans une session où l'IA parle sans fin. Écrivez-lui encore pendant qu'il travaille, votre message lui parvient quand même. Une approbation ou une question de sa part s'affiche sous forme de carte, à laquelle vous répondez sur-le-champ, et **Voir son travail** ouvre toute la session quand vous le voulez.
 
-[Lancez votre première tâche →](https://docs.dureai.dev/en/quickstart) · [Ce que vous voyez d'abord](https://docs.dureai.dev/en/introduction#what-you-see-first)
+[Comment répondre →](https://docs.dureai.dev/en/introduction#how-you-answer)
 
-### Vos agents continuent
+### Des agents qui gèrent des agents
 
-Quittez Dure, mettez-le à jour ou perdez la fenêtre : les agents continuent de tourner, et Dure vous les montre là où ils en sont à votre retour. Lancez-les sur ce Mac, sur vos serveurs en SSH ou sur un serveur qui exécute un backend Dure, où ils continuent pendant que votre Mac est en veille. Ils sont tous dans la même liste.
-
-[Façons d'exécuter Dure →](https://docs.dureai.dev/en/ways-to-run) · [Sessions et reprise](https://docs.dureai.dev/en/session-model) · [Configuration SSH](https://docs.dureai.dev/en/remote-and-ssh)
-
-### Répondez d'où vous voulez
-
-Associez votre iPhone à votre Mac par QR code. L'alerte nomme l'agent et dit ce dont il a besoin. Approuvez une fois ou autorisez toujours, répondez dans la session de l'agent, et le travail avance pendant que vous êtes loin de votre bureau.
-
-[Utiliser Dure depuis votre téléphone →](https://docs.dureai.dev/en/settings#use-dure-from-your-phone) · [App Store](https://apps.apple.com/app/id6813029287)
-
-### Des agents qui dirigent des agents
-
-Donnez un objectif à un agent. Il découpe le travail en issues, lance un worker pour chacune dans son propre worktree Git, fusionne les pull requests qui passent et termine par un seul rapport. Les agents utilisent la même CLI `dure` que vous.
+Donnez un objectif à un agent et ne parlez qu'à lui. L'agent chef découpe le travail en issues, lance un worker pour chacune dans son propre worktree Git, les fait avancer, fusionne les pull requests qui passent et termine par un seul rapport. Les agents utilisent la même CLI `dure` que vous.
 
 ```sh
 # Un agent chef et ses workers :
@@ -70,10 +60,28 @@ dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
 
 # Ce qu'un agent exécute quand il a quelque chose pour vous :
-dure notify "The README review is done. Two links are broken." --file ./review.md
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
 [Diriger une équipe avec un agent chef →](https://docs.dureai.dev/en/lead-agent-team) · [Exécutions et planifications en CLI](https://docs.dureai.dev/en/cli-and-automation) · [Messages et décisions](https://docs.dureai.dev/en/orchestration)
+
+### Depuis votre téléphone ou votre ordinateur, sur n'importe quelle machine
+
+Les agents de ce Mac et ceux de vos serveurs en SSH sont dans une même liste, et vous leur confiez du travail de la même façon. Associez votre iPhone à votre Mac par QR code et faites-le aussi de là : le téléphone liste vos agents, ouvre leurs conversations, leur envoie du travail et répond à leurs demandes d'approbation. L'alerte nomme l'agent et dit ce dont il a besoin.
+
+[Utiliser Dure depuis votre téléphone →](https://docs.dureai.dev/en/settings#use-dure-from-your-phone) · [App Store](https://apps.apple.com/app/id6813029287) · [Configuration SSH](https://docs.dureai.dev/en/remote-and-ssh)
+
+### Lancez de nombreux agents sans surveiller autant de terminaux
+
+Vos agents viennent à vous. Quand l'un d'eux a terminé, a trouvé quelque chose ou a besoin de vous, il vous écrit dans **Travail** (Work) : un résultat, une question, un fichier. Les agents qui vous attendent passent en premier : vous n'avez jamais à les chercher.
+
+[Lancez votre première tâche →](https://docs.dureai.dev/en/quickstart) · [Ce que vous voyez d'abord](https://docs.dureai.dev/en/introduction#what-you-see-first)
+
+### Vos agents continuent
+
+Quittez Dure, mettez-le à jour ou perdez la fenêtre : les agents continuent de tourner, et Dure vous les montre là où ils en sont à votre retour. Lancez-les sur ce Mac, sur vos serveurs en SSH ou sur un serveur qui exécute un backend Dure, où ils continuent pendant que votre Mac est en veille. Ils sont tous dans la même liste.
+
+[Façons d'exécuter Dure →](https://docs.dureai.dev/en/ways-to-run) · [Sessions et reprise](https://docs.dureai.dev/en/session-model) · [Configuration SSH](https://docs.dureai.dev/en/remote-and-ssh)
 
 ### Open source, et à vous
 
@@ -99,7 +107,7 @@ Dure est gratuit et open source sous licence Apache-2.0. Il exécute les outils 
 
 Utilisez les CLI d'agents déjà installées et vos comptes de fournisseur existants. L'accès aux modèles, les abonnements et les frais d'utilisation restent gérés par vos fournisseurs.
 
-Claude Code, Codex, OpenCode et Pi disposent d'intégrations de chat structuré lorsque l'environnement installé les prend en charge. Les fonctions de terminal, d'historique, de reprise et de compte varient selon le fournisseur. [Consulter les capacités par fournisseur →](https://docs.dureai.dev/en/providers)
+Claude Code, Codex, OpenCode, Pi et Antigravity disposent d'intégrations de chat structuré lorsque l'environnement installé les prend en charge. Les fonctions de terminal, d'historique, de reprise et de compte varient selon le fournisseur. [Consulter les capacités par fournisseur →](https://docs.dureai.dev/en/providers)
 
 ## Installation et disponibilité par plateforme
 

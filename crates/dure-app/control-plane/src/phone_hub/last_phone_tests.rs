@@ -193,8 +193,7 @@ async fn what_was_saved_for_phones_goes_with_the_last_one() {
     let phone = Phone::pair(&service).await;
     let (screen, _) = attach(&service, "stable").await.expect("the owner");
     let rules = AlertRules {
-        managed_agent_done: true,
-        ..AlertRules::default()
+        agent_messages: true,
     };
     screen.publish_alert_rules(rules);
     screen.publish_layout(work_sidebar());

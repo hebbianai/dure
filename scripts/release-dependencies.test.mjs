@@ -176,6 +176,43 @@ describe("dependencyEntries", () => {
     );
   });
 
+  test("keeps a unit in every folder that holds it, as builds of the same crates give it one fingerprint", () => {
+    const root = scratch();
+    // Hmux's runtime and its SSH host programs compile the same crates for one
+    // target in two folders, each with its own host folder, and a second
+    // workspace compiles the same macro for the host.
+    const runtime = "ws/target/x86_64-unknown-linux-musl/release";
+    const hosts = [host, "ws/target/remote-build/release", "other/target/release"];
+    for (const profile of [runtime, musl]) {
+      unit(root, profile, `dure-app-${ID("1")}`, N("1"), [N("2"), N("3")]);
+      compiled(root, profile, `dure-app-${ID("1")}`, [], new Date());
+      unit(root, profile, `serde-${ID("2")}`, N("2"));
+      write(root, [`${profile}/deps/libserde-${ID("2")}.rlib`]);
+    }
+    for (const profile of hosts) {
+      unit(root, profile, `serde_derive-${ID("3")}`, N("3"));
+      write(root, [`${profile}/deps/libserde_derive-${ID("3")}.dylib`]);
+    }
+    unit(root, "other/target/release", `dure-${ID("4")}`, N("4"), [N("3")]);
+    compiled(root, "other/target/release", `dure-${ID("4")}`, [], new Date());
+    expect(dependencyEntries(root, ["ws/target", "other/target"], own)).toEqual(
+      [
+        ...[runtime, musl].flatMap((profile) => [
+          `${profile}/.fingerprint/dure-app-${ID("1")}`,
+          `${profile}/.fingerprint/serde-${ID("2")}`,
+          `${profile}/deps/dure_app-${ID("1")}.d`,
+          `${profile}/deps/libserde-${ID("2")}.rlib`,
+        ]),
+        ...hosts.flatMap((profile) => [
+          `${profile}/.fingerprint/serde_derive-${ID("3")}`,
+          `${profile}/deps/libserde_derive-${ID("3")}.dylib`,
+        ]),
+        `other/target/release/.fingerprint/dure-${ID("4")}`,
+        `other/target/release/deps/dure-${ID("4")}.d`,
+      ].sort(),
+    );
+  });
+
   test("leaves out an own unit Cargo would compile again: a file it read is newer than its compilation, gone or unknown", () => {
     const root = scratch();
     const start = new Date("2026-12-01T10:00:00Z");
@@ -720,12 +757,14 @@ describe("releaseDependencies", () => {
   });
 
   test("uses nothing a release of another source built, or a run whose selection can't be read", () => {
+    const other = "f".repeat(40);
     const { found, logs } = find(
       [run(499), run(498), run(497), run(496)],
       Object.fromEntries([499, 498, 497, 496].map((id) => [id, [artifact(id)]])),
       {
+        comparisons: { [`repos/${repository}/compare/${other}...${head}`]: { status: "diverged" } },
         selections: {
-          499: selection(499, { sourceRef: "release/0.2", sourceSha: "f".repeat(40) }),
+          499: selection(499, { sourceRef: "release/0.2", sourceSha: other }),
           498: selection(1),
           497: new Error("no release-selection artifact"),
         },
@@ -733,10 +772,27 @@ describe("releaseDependencies", () => {
     );
     expect(found).toEqual({ runId: "496", artifactId: "4960" });
     expect(logs.slice(0, 3)).toEqual([
-      `Not using ${name} of run 499: its release-selection record is not of a release of its own workflow commit`,
+      `Not using ${name} of run 499: its source is not in its workflow commit's history`,
       `Not using ${name} of run 498: its release-selection record is not of a release of its own workflow commit`,
       `Not using ${name} of run 497: its release-selection record cannot be read`,
     ]);
+  });
+
+  test("takes a Beta's archive of an older commit of main, which a Beta builds when main's head isn't checked yet", () => {
+    const older = "c".repeat(40);
+    const behind = "b".repeat(40);
+    const { found, logs } = find([run(499), run(498)], { 499: [artifact(499)], 498: [artifact(498)] }, {
+      comparisons: {
+        [`repos/${repository}/compare/${behind}...${head}`]: { status: "behind" },
+        [`repos/${repository}/compare/${older}...${head}`]: { status: "ahead" },
+      },
+      selections: {
+        499: selection(499, { sourceSha: behind, verification: "beta" }),
+        498: selection(498, { sourceSha: older, verification: "beta" }),
+      },
+    });
+    expect(found).toEqual({ runId: "498", artifactId: "4980" });
+    expect(logs[0]).toBe(`Not using ${name} of run 499: its source is not in its workflow commit's history`);
   });
 
   test("skips expired artifacts, other names and artifacts another run lists", () => {

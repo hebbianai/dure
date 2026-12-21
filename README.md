@@ -9,7 +9,9 @@
 ### You lead.<br>Your agents report back.
 
 Claude Code, Codex, Gemini CLI and more, with all your accounts, in one place.<br>
-Run as many as you like. They come to you, on your Mac and your iPhone.
+Give an agent work the way you'd message a person, in a chat.<br>
+Agents manage agents, and you talk to the lead.<br>
+From your phone or your desktop, to agents on this computer and on your servers.
 
 **[Download for macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Website](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentation](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
@@ -38,27 +40,15 @@ Claude Code, Codex, Gemini CLI and others run side by side in one list, each sig
 
 [Coding agents and accounts →](https://docs.dureai.dev/en/providers) · [Automatic account recovery](https://docs.dureai.dev/en/providers#read-usage-and-limits)
 
-### Run many agents without watching many terminals
+### Give work the way you message a person
 
-Your agents come to you. When one finishes, finds something or needs you, it writes to you in **Work**: a result, a question, a file. You answer in the same conversation, even while it is busy. Agents that wait for you come first, so you never go looking.
+Pick an agent in **Work** and write to it as you would to a colleague: a task, a correction, a question. It works in its own session and answers in the same conversation with a result, a question or a file, so you are not inside a session where the AI talks on and on. Write again while it is busy and your message still reaches it. An approval or a question it has shows as a card you answer on the spot, and **Show its work** opens the whole session when you want it.
 
-[Start your first task →](https://docs.dureai.dev/en/quickstart) · [What you see first](https://docs.dureai.dev/en/introduction#what-you-see-first)
+[How you answer →](https://docs.dureai.dev/en/introduction#how-you-answer)
 
-### Your agents keep going
+### Agents manage agents
 
-Quit Dure, update it or lose the window: the agents keep running, and Dure shows them where they are when you come back. Run them on this Mac, on your servers over SSH, or on a server that runs a Dure backend, where they go on while your Mac sleeps. They are all in the same list.
-
-[Ways to run Dure →](https://docs.dureai.dev/en/ways-to-run) · [Sessions and recovery](https://docs.dureai.dev/en/session-model) · [SSH setup](https://docs.dureai.dev/en/remote-and-ssh)
-
-### Answer from anywhere
-
-Pair your iPhone with your Mac by QR code. The alert names the agent and says what it needs. Approve once or always allow, reply in the agent's session, and the work moves on while you are away from your desk.
-
-[Use Dure from your phone →](https://docs.dureai.dev/en/settings#use-dure-from-your-phone) · [App Store](https://apps.apple.com/app/id6813029287)
-
-### Agents that lead agents
-
-Give one agent a goal. It splits the work into issues, starts a worker for each in its own Git worktree, merges the pull requests that pass and ends with one report. Agents use the same `dure` CLI you do.
+Give one agent a goal and talk only to it. The lead splits the work into issues, starts a worker for each in its own Git worktree, keeps them moving, merges the pull requests that pass and ends with one report. Agents use the same `dure` CLI you do.
 
 ```sh
 # A lead and its workers:
@@ -70,10 +60,28 @@ dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
 
 # What an agent runs when it has something for you:
-dure notify "The README review is done. Two links are broken." --file ./review.md
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
 [Run a team with a lead agent →](https://docs.dureai.dev/en/lead-agent-team) · [CLI runs and schedules](https://docs.dureai.dev/en/cli-and-automation) · [Messages and decisions](https://docs.dureai.dev/en/orchestration)
+
+### From your phone or your desktop, on any machine
+
+Agents on this Mac and on your servers over SSH are in one list, and you hand each of them work the same way. Pair your iPhone with your Mac by QR code and do it from there too: the phone lists your agents, opens their conversations, sends them work and answers their approvals. Its alert names the agent and says what it needs.
+
+[Use Dure from your phone →](https://docs.dureai.dev/en/settings#use-dure-from-your-phone) · [App Store](https://apps.apple.com/app/id6813029287) · [SSH setup](https://docs.dureai.dev/en/remote-and-ssh)
+
+### Run many agents without watching many terminals
+
+Your agents come to you. When one finishes, finds something or needs you, it writes to you in **Work**: a result, a question, a file. Agents that wait for you come first, so you never go looking.
+
+[Start your first task →](https://docs.dureai.dev/en/quickstart) · [What you see first](https://docs.dureai.dev/en/introduction#what-you-see-first)
+
+### Your agents keep going
+
+Quit Dure, update it or lose the window: the agents keep running, and Dure shows them where they are when you come back. Run them on this Mac, on your servers over SSH, or on a server that runs a Dure backend, where they go on while your Mac sleeps. They are all in the same list.
+
+[Ways to run Dure →](https://docs.dureai.dev/en/ways-to-run) · [Sessions and recovery](https://docs.dureai.dev/en/session-model) · [SSH setup](https://docs.dureai.dev/en/remote-and-ssh)
 
 ### Open source and yours
 
@@ -99,7 +107,7 @@ Dure is free and open source under Apache-2.0. It runs the coding-agent CLIs you
 
 Use your installed coding-agent CLIs and existing provider accounts. Model access, subscriptions and usage charges stay with your providers.
 
-Claude Code, Codex, OpenCode and Pi have structured-chat integrations where the installed runtime supports them. Terminal, history, resume and account features vary by provider. [Check provider capabilities →](https://docs.dureai.dev/en/providers)
+Claude Code, Codex, OpenCode, Pi and Antigravity have structured-chat integrations where the installed runtime supports them. Terminal, history, resume and account features vary by provider. [Check provider capabilities →](https://docs.dureai.dev/en/providers)
 
 ## Install and platform status
 

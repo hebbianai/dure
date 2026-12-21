@@ -498,25 +498,45 @@ pub(super) async fn native_final_response(
     selection: &AgentRuntimeSelectionV1,
     conversation_id: &str,
 ) -> Result<Option<String>, BackendDispatchError> {
+    let roots = native_transcript_roots(state, selection).await?;
+    let provider = selection.provider_id.as_str().to_owned();
+    let conversation = conversation_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        transcript::read_roots(&roots, &provider, &conversation)
+            .map(|transcript| transcript.final_response)
+    })
+    .await
+    .map_err(|_| "agent_runtime_native_history_unavailable")?
+    .map_err(|_| "agent_runtime_native_history_unavailable".into())
+}
+
+async fn native_transcript_roots(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+) -> Result<transcript::TranscriptRoots, BackendDispatchError> {
     let resolved = state
         .credential_profiles
         .resolve(&selection.provider_id, &selection.execution_profile)
         .await
         .map_err(|error| error.code())?;
-    let provider = selection.provider_id.as_str().to_owned();
     let home = provider_credential_profile::provider_state_directory(
         &selection.provider_id,
         resolved.as_ref(),
     )
     .ok_or("agent_runtime_native_history_unavailable")?;
+    Ok(transcript::TranscriptRoots::in_state_directory(&home))
+}
+
+pub(super) async fn native_final_turn(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    conversation_id: &str,
+) -> Result<Option<transcript::final_turn::FinalTurn>, BackendDispatchError> {
+    let roots = native_transcript_roots(state, selection).await?;
+    let provider = selection.provider_id.as_str().to_owned();
     let conversation = conversation_id.to_owned();
     tokio::task::spawn_blocking(move || {
-        transcript::read_roots(
-            &transcript::TranscriptRoots::in_state_directory(&home),
-            &provider,
-            &conversation,
-        )
-        .map(|transcript| transcript.final_response)
+        transcript::final_turn::read(&roots, &provider, &conversation)
     })
     .await
     .map_err(|_| "agent_runtime_native_history_unavailable")?

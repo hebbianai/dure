@@ -164,4 +164,4 @@ dure environment resume --id ENVIRONMENT_ID --revision CURRENT_REVISION
 dure environment destroy --id ENVIRONMENT_ID --revision CURRENT_REVISION
 ~~~
 
-명령은 로컬 백엔드를 대상으로 하며 JSON을 반환합니다. `doctor`는 `--json`이 없으면 단계마다 한 줄씩 출력합니다. 생성 요청은 대기 중인 레코드를 접수했다는 응답만 반환하므로 `list`로 완료를 확인하세요. 응답을 받지 못해 재시도할 때는 반환된 `requestId`를 그대로 사용하세요. 생명주기를 변경하기 전에 최신 revision을 읽으세요.
+명령은 로컬 백엔드를 대상으로 하며 JSON을 반환합니다. `doctor`는 `--json`이 없으면 단계마다 한 줄씩 출력합니다. 생성 요청은 대기 중인 레코드를 접수했다는 응답만 반환하므로 `list`로 완료를 확인하세요. 응답을 받지 못해 재시도할 때는 반환된 `requestId`를 그대로 사용하세요. 생명주기를 변경하기 전에 최신 revision을 읽으세요. `--id`에는 환경 ID 전체나, `doctor`가 보여 주듯 `env-` 뒤의 6자 이상을 넣을 수 있습니다.

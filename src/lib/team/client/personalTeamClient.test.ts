@@ -5,6 +5,7 @@ import {
 	type PersonalClientOptions,
 	createPersonalTeamClient,
 } from "@/lib/team/client/personalTeamClient";
+import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 
 const WORKSPACE = { organization: "org-mine", person: "prn-me" };
 
@@ -787,5 +788,36 @@ describe("the personal workspace's watch", () => {
 		backend.answer("k4", { gap: true });
 		await vi.waitFor(() => expect(again).toEqual([{ gap: true, events: [] }]));
 		stopAgain();
+	});
+});
+
+describe("the personal workspace in the client store", () => {
+	it("names an agent let in by its first message after the window read who is in (#2958)", async () => {
+		let registered = false;
+		let second: (page: unknown) => void = () => {};
+		const pages: Promise<unknown>[] = [
+			Promise.resolve({ schemaVersion: 1, answer: { answer: "watched", with: { gap: true, events: [], cursor: "k1", more: false } } }),
+			new Promise((resolve) => {
+				second = resolve;
+			}),
+		];
+		const given = calls({
+			watch: vi.fn(() => pages.shift() ?? new Promise<unknown>(() => {})),
+			// The backend knows it in the workspace only once it wrote.
+			agents: vi.fn(async () => ({
+				schemaVersion: 1,
+				agents: registered ? [{ agentId: "ag-scout", principal: "prn-scout" }] : [],
+			})),
+		});
+		const store = createTeamClientStore(client(given, [{ id: "ag-scout", name: "Scout" }]));
+		await store.start();
+		const people = () => store.getState().workspaces.get("org-mine")?.people;
+		await vi.waitFor(() => expect(people()?.has("prn-me")).toBe(true));
+		expect(people()?.has("prn-scout")).toBe(false);
+		registered = true;
+		const said = { event: "posted", ...message(1, "prn-scout", "Done.") };
+		second({ schemaVersion: 1, answer: { answer: "watched", with: { gap: false, events: [said], cursor: "k2", more: false } } });
+		await vi.waitFor(() => expect(people()?.get("prn-scout")?.name).toBe("Scout"));
+		store.stop();
 	});
 });

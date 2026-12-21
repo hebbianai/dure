@@ -1,5 +1,5 @@
 import { reportManagedHook, sendManagedReport } from "./managed-hook-report.mjs";
-import { execFile } from "node:child_process";
+import { enrollManagedLaunch } from "./managed-orchestration-launch.mjs";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,8 +10,10 @@ const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";
 const fenceKeys = ["workspace_id", "session_id", "runner_principal", "runner_instance",
   "channel_epoch", "host_instance_id", "terminal_epoch"];
 const conversationIdPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/iu;
-/** The `terminationReason`s agy (1.5.30) is known to end a turn with. */
-const knownTerminations = new Set(["NO_TOOL_CALL", "ERROR", "USER_CANCELED", "MAX_INVOCATIONS"]);
+/** Every Stop `terminationReason` Antigravity documents (antigravity.google/docs/hooks). */
+const knownTerminations = new Set(["NO_TOOL_CALL", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS",
+  "MAX_TOKEN_BUDGET_EXCEEDED", "ERROR", "USER_CANCELED", "TERMINAL_STEP_TYPE", "TERMINAL_CUSTOM_HOOK",
+  "INJECTED_RESPONSE"]);
 
 /** A `terminationReason` as a diagnostic may name it: agy's identifier, never
  * other text. */
@@ -205,35 +207,6 @@ export async function reportResumedTurn(conversationId, folder, environment,
   }
 }
 
-/** The orchestration commands Dure's launcher selected for this launch
- * (`dure integration launch --provider antigravity`); none outside one. */
-export function antigravityOrchestrationLaunch(environment) {
-  const value = environment.DURE_ANTIGRAVITY_ORCHESTRATION;
-  if (typeof value !== "string" || value === "") return undefined;
-  const launch = JSON.parse(value);
-  const command = (entry) => typeof entry?.command === "string" && isAbsolute(entry.command)
-    && Array.isArray(entry.args) && entry.args.every((argument) => typeof argument === "string");
-  if (launch?.schemaVersion !== 1 || !command(launch.mcp) || !command(launch.lifecycle)) {
-    throw new Error("DURE_ANTIGRAVITY_ORCHESTRATION does not name the orchestration commands");
-  }
-  return launch;
-}
-
-function runLifecycle(command, args, environment) {
-  return new Promise((resolve, reject) => {
-    execFile(command, args, { env: environment, timeout: 25_000, maxBuffer: 1024 * 1024 }, (error, _output, diagnostics) => {
-      // Only the first line: the failure, never the context it carried.
-      if (error) reject(new Error(String(diagnostics).trim().split("\n")[0] || error.message));
-      else resolve();
-    });
-  });
-}
-
-/** The waits between a launch's attempts to open its inbox, 60.5 s in all;
- * with each attempt capped at 25 s, a launch gives up within about four and a
- * half minutes. A restart's new Session is bound to its agent only after its
- * launch has started, so the first attempts can come too early. */
-const LAUNCH_RETRY_MS = Object.freeze([500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000]);
 const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 /** Open the Session's durable inbox the way Claude Code's session-start hook
@@ -244,25 +217,14 @@ const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
  * messages before anyone types to it. Enrolling is idempotent, so trying
  * again, or a new conversation's `SessionStart` opening it too, changes
  * nothing. */
-export async function enrollAntigravityLaunch(environment, run = runLifecycle,
-  waits = LAUNCH_RETRY_MS, sleep = wait) {
-  const launch = antigravityOrchestrationLaunch(environment);
-  if (!launch) return;
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await run(launch.lifecycle.command, launch.lifecycle.args, environment);
-      return;
-    } catch (error) {
-      if (attempt >= waits.length) throw error;
-      await sleep(waits[attempt]);
-    }
-  }
+export async function enrollAntigravityLaunch(environment, run, waits, sleep) {
+  await enrollManagedLaunch("DURE_ANTIGRAVITY_ORCHESTRATION", environment, run, waits, sleep);
 }
 
 /** At the start of a new conversation, open the inbox again, once: a
  * conversation started inside a running agy has no launch of its own. A
  * subagent's session is the agent's own and opens nothing. */
-export async function enrollAntigravitySession(input, environment, run = runLifecycle) {
+export async function enrollAntigravitySession(input, environment, run) {
   if (input?.hookEventName !== "SessionStart") return;
   if (input.rootConversationId !== undefined && input.rootConversationId !== input.conversationId) return;
   await enrollAntigravityLaunch(environment, run, []);

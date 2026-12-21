@@ -27,10 +27,12 @@ import { selectNotificationPaneTarget } from "@/lib/settings/notificationPaneTar
 import { notifyPrefs, systemNotify } from "@/lib/settings/notify";
 import type { ChatMessagePlace } from "@/lib/team/chatAlerts";
 import { windowChatViews } from "@/lib/team/chatViews";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import {
   agentPaneLocations,
   isAgentPaneSeen,
 } from "@/lib/workspace/layout/agentPaneLocations";
+import { agentWorkPlace, workOpensAgent } from "@/lib/work/agentInWork";
 import { workPreviewOn } from "@/lib/work/workPreview";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview, mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
@@ -61,24 +63,28 @@ interface AgentNotificationPolicy {
   readonly dispatchedWorkers: boolean;
   /** The phone push kind the event rides, or none. */
   readonly phone: PhonePushKind | null;
+  /** A click opens the person's conversation with the agent in Work, with
+   *  the request and the card that answers it, while Work answers it
+   *  (#3113); otherwise the pane. */
+  readonly answeredInWork: boolean;
 }
 
 const NOTIFICATION_POLICY: Readonly<Record<AgentNotificationKind, AgentNotificationPolicy>> = {
-  approval: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, phone: "approval" },
+  approval: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, phone: "approval", answeredInWork: true },
   // A question or trust prompt open in the terminal waits for the person, as
   // an approval does, under the same switch. A dispatched worker's question
   // is not a separate cue for the user: its unread dot remains.
-  input: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: false, phone: "input" },
+  input: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: false, phone: "input", answeredInWork: true },
   // A signed-out agent cannot go on by itself, a dispatched worker or a
   // managed one included: only a person can sign it in. Phones hear it on
   // the input push, whose body is generic, under the same "all" preference
   // that hears a question.
-  signIn: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, phone: "input" },
-  exited: { pref: "agentExited", suppressWhenVisible: true, dispatchedWorkers: true, phone: null },
+  signIn: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, phone: "input", answeredInWork: false },
+  exited: { pref: "agentExited", suppressWhenVisible: true, dispatchedWorkers: true, phone: null, answeredInWork: false },
   // `dure notify`: a visible pane shows nothing of it, so does not hide it; its
   // kept conversation in view does (`kept`). A dispatched worker sent it on
   // purpose. A backend raises the phones' part itself (`phone_hub/notices.rs`).
-  message: { pref: "agentMessage", suppressWhenVisible: false, dispatchedWorkers: true, phone: null },
+  message: { pref: "agentMessage", suppressWhenVisible: false, dispatchedWorkers: true, phone: null, answeredInWork: false },
 };
 
 /** The agent a notification names, as a receipt reports it. */
@@ -300,12 +306,24 @@ export async function notifyAgentEvent(
     eventId: options?.eventId,
     target: agentAlertTarget({
       pane: agent ? agentPaneTarget(st, agent.id) : undefined,
-      kept: options?.kept,
+      work: options?.kept ?? (agent && policy.answeredInWork ? requestPlace(st, agent) : undefined),
       windowLabel: getCurrentWebviewWindow().label,
       workShown: workPreviewOn(),
     }),
   });
   return { agent: sender, desktop: desktopReceipt(receipt), phone };
+}
+
+/** The person's conversation with the agent, which shows its request with
+ *  the card that answers it, while Work answers that request (#3113). An
+ *  agent the list read no conversation with opens its pane. */
+function requestPlace(st: ReturnType<typeof useStore.getState>, agent: StoreAgent) {
+  if (!workOpensAgent(agent, st.sessionAgentRuntimeState[agent.sessionId])) return undefined;
+  const list = directConversations();
+  return agentWorkPlace(agent, {
+    rows: list.getState().rows,
+    organizationOf: (profile) => list.workspaceOf(profile)?.organization,
+  });
 }
 
 /** The pane a click on the agent's notification opens. */

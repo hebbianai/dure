@@ -34,7 +34,7 @@ export const BACKEND_MODULE_HELP = `  dure claim [HOLDER] [--issue N] [--branch 
                                       List finished worktrees Dure created; --yes removes them, keeping branches
   dure channel list [--json]
                                       List the channels of your personal workspace (Beta)
-  dure channel post CHANNEL TEXT... [--reply-to N] [--mention AGENT]... [--json]
+  dure channel post CHANNEL [--reply-to N] [--mention AGENT]... [--json] TEXT...
                                       Post there as yourself, or as the agent whose shell runs it
   dure channel read CHANNEL N [--json]
                                       Read message N with its thread, and mark it read`;

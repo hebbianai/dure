@@ -141,7 +141,7 @@ function hostCommand(command: TeamCommand): unknown {
 
 /** What a mention of `name` is written as: its words in lower case, joined
  * by dashes; another one's handle gets a number. */
-function handles(names: readonly string[]): string[] {
+export function handles(names: readonly string[]): string[] {
 	const taken = new Set<string>();
 	return names.map((name) => {
 		const base =

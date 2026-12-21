@@ -54,8 +54,8 @@ import {
   currentControlPlaneBundleIdentity,
 } from "./control-plane-contract.mjs";
 import { HUB_LAUNCH_REASON_ENVIRONMENT } from "./hub-run-records.mjs";
-import { localBackendServiceEnvironment } from "./local-backend-environment.mjs";
-import { LocalBackendError } from "./local-backend-error.mjs";
+import { localBackendServiceEnvironment, localBackendServiceWorkingDirectory } from "./local-backend-environment.mjs";
+import { LocalBackendError, bundleRuntimeError } from "./local-backend-error.mjs";
 import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
 import {
   LOCAL_BACKEND_ID,
@@ -657,6 +657,17 @@ async function pingObservation(descriptor) {
   }
 }
 
+// The Claude runtime the CLI bundle of `cliScriptPath` carries, or null for a
+// source checkout. A bundle it refuses fails as what repairs it.
+function bundledClaudeRuntime(root, cliScriptPath) {
+  try {
+    return resolveBundledClaudeStructuredRuntime({ appRoot: root, cliScriptPath });
+  } catch (error) {
+    if (!(error instanceof ClaudeStructuredRuntimeBundleError)) throw error;
+    throw bundleRuntimeError(error);
+  }
+}
+
 function claudeRuntimeForControlPlane({
   controlPlaneIdentity,
   currentControlPlaneIdentity,
@@ -677,10 +688,7 @@ function claudeRuntimeForControlPlane({
   } catch {
     return currentRuntime;
   }
-  return resolveBundledClaudeStructuredRuntime({
-    appRoot: root,
-    cliScriptPath,
-  });
+  return bundledClaudeRuntime(root, cliScriptPath);
 }
 
 function currentService(
@@ -764,10 +772,8 @@ function startService({
   // and removes it from its own environment. An older hub ignores it.
   serviceEnvironment[HUB_LAUNCH_REASON_ENVIRONMENT] = launchReason ?? "unspecified";
   const child = spawn(executable, argv, {
-    detached: true,
-    env: serviceEnvironment,
-    stdio: "ignore",
-    windowsHide: true,
+    cwd: localBackendServiceWorkingDirectory(environment), detached: true,
+    env: serviceEnvironment, stdio: "ignore", windowsHide: true,
   });
   child.unref();
   return startedProcess(child);
@@ -1070,16 +1076,7 @@ async function ensureService(options) {
       }
     }
   }
-  let claudeRuntime;
-  try {
-    claudeRuntime = resolveBundledClaudeStructuredRuntime({
-      appRoot: root,
-      cliScriptPath: options.cliScriptPath,
-    });
-  } catch (error) {
-    if (!(error instanceof ClaudeStructuredRuntimeBundleError)) throw error;
-    fail("cli_update_required", { cause: error });
-  }
+  const claudeRuntime = bundledClaudeRuntime(root, options.cliScriptPath);
   const controlPlaneIdentity = resolveControlPlaneIdentity(
     options.cliScriptPath,
     options.environment,

@@ -10,26 +10,26 @@ describe("mobile message resolution", () => {
 	it.each([
 		[
 			"en",
-			"Installation on AWS is unknown. It will be checked when you start.",
-			"Start agent",
+			"Update the backend to start a new agent from this note.",
+			"Connect a computer",
 			"Biometric authentication for approvals",
 		],
 		[
 			"ko",
-			"AWS의 설치 여부는 아직 모릅니다. 시작할 때 확인합니다.",
-			"에이전트 시작",
+			"이 내용으로 새 에이전트를 시작하려면 컴퓨터의 Dure를 업데이트하세요.",
+			"컴퓨터 연결",
 			"승인 시 생체 인증",
 		],
 	] as const)(
 		"resolves semantic IDs and legacy messages in %s",
 		(language, note, legacy, biometricLabel) => {
 		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
-		expect(t("launch.provider.checkOnStart", { host: "AWS" })).toBe(note);
-		expect(t("에이전트 시작")).toBe(legacy);
+		expect(t("new.updateBackend")).toBe(note);
+		expect(t("컴퓨터 연결")).toBe(legacy);
 		expect(t("settings.security.approvalBiometric")).toBe(biometricLabel);
 		for (const id of [
-			"launch.worktree.unsupported",
-			"launch.worktree.originalFolder",
+			"new.runBlocked",
+			"new.offline",
 			"settings.security.approvalBiometric",
 			"settings.security.enableApprovalBiometricReason",
 			"settings.security.disableApprovalBiometricReason",
@@ -94,14 +94,5 @@ describe("mobile message resolution", () => {
 		expect(recoveryText({ continuesAtMs: atMs, heldReason: "pinned" }, atMs - 60_000)).toBe(
 			pinned.replace("{time}", time),
 		);
-	});
-
-	/** A finished turn is all Dure knows, so a result never reads as "done". */
-	it.each([
-		["en", "Has a result"],
-		["ko", "결과 있음"],
-	] as const)("names a finished turn as a result in %s", (language, result) => {
-		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
-		expect(t("home.finished.title")).toBe(result);
 	});
 });

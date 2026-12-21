@@ -1061,4 +1061,162 @@ describe("mobile structured terminal", () => {
 
     surface.dispose();
   });
+
+  describe("content-reduced notice (#2626)", () => {
+    function frameAt(revision: bigint, contentReduced?: boolean): ArrayBuffer {
+      const record = decodeTerminalStateRecord(viewportRecord()).record;
+      if (record.body.case !== "viewportFrame") throw new Error("Expected a viewport");
+      record.stateRevision = revision;
+      record.throughOutputSeq = 4n + revision;
+      record.body.value.projectionRevision = revision;
+      if (contentReduced !== undefined) {
+        record.body.value.contentReduced = contentReduced;
+      }
+      return encodeTerminalStateRecord(revision, record).buffer as ArrayBuffer;
+    }
+
+    function mountPushed(
+      initial: ArrayBuffer,
+      options: Parameters<typeof mountStructuredTerminal>[3] = {},
+    ) {
+      let deliver: ((record: ArrayBuffer) => void) | undefined;
+      let reads = 0;
+      const mounted = mountScripted([], options, {
+        next: () => {
+          reads += 1;
+          if (reads === 1) return Promise.resolve(initial);
+          return new Promise<ArrayBuffer>((resolve) => {
+            deliver = resolve;
+          });
+        },
+      });
+      const flush = async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      const push = async (record: ArrayBuffer, expectNext = true) => {
+        const before = reads;
+        deliver?.(record);
+        await flush();
+        if (expectNext) expect(reads).toBeGreaterThan(before);
+      };
+      const waitReady = async () => {
+        await flush();
+        expect(reads).toBe(2);
+      };
+      const notice = () => mounted.host.querySelector<HTMLElement>(".structured-terminal__notice");
+      return { ...mounted, push, waitReady, notice };
+    }
+
+    it("stays quiet for a frame without content_reduced and for a short reduced burst", async () => {
+      vi.useFakeTimers();
+      // Initial frame omits contentReduced entirely, as an older Host sends it.
+      const mounted = mountPushed(frameAt(3n));
+      try {
+        await mounted.waitReady();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(mounted.notice()?.hidden).toBe(true);
+
+        // Short burst under 1 second: says nothing.
+        await mounted.push(frameAt(4n, true));
+        await vi.advanceTimersByTimeAsync(900);
+        await mounted.push(frameAt(5n, false));
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(mounted.notice()?.hidden).toBe(true);
+      } finally {
+        mounted.surface.dispose();
+        mounted.host.remove();
+        vi.useRealTimers();
+      }
+    });
+
+    it("shows once for a lasting reduced screen, dismisses on tap or timeout, and repeats only after three whole seconds", async () => {
+      vi.useFakeTimers();
+      const mounted = mountPushed(frameAt(3n, true));
+      try {
+        await mounted.waitReady();
+        await vi.advanceTimersByTimeAsync(999);
+        expect(mounted.notice()?.hidden).toBe(true);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(mounted.notice()?.hidden).toBe(false);
+        expect(mounted.notice()?.textContent).toBe(t("terminal.chrome.contentReduced"));
+
+        // Dismissed by tap; staying reduced does not show it again.
+        mounted.notice()?.click();
+        expect(mounted.notice()?.hidden).toBe(true);
+        await mounted.push(frameAt(4n, true));
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(mounted.notice()?.hidden).toBe(true);
+
+        // Whole for under 3 seconds does not re-arm it.
+        await mounted.push(frameAt(5n, false));
+        await vi.advanceTimersByTimeAsync(2_900);
+        await mounted.push(frameAt(6n, true));
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(mounted.notice()?.hidden).toBe(true);
+
+        // Whole for 3 seconds, then reduced for 1 second: shows again, and expires on its own.
+        await mounted.push(frameAt(7n, false));
+        await vi.advanceTimersByTimeAsync(3_000);
+        await mounted.push(frameAt(8n, true));
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(mounted.notice()?.hidden).toBe(false);
+        expect(mounted.notice()?.textContent).toBe(t("terminal.chrome.contentReduced"));
+
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(mounted.notice()?.hidden).toBe(true);
+      } finally {
+        mounted.surface.dispose();
+        mounted.host.remove();
+        vi.useRealTimers();
+      }
+    });
+
+    it("gives way to an actionable notice and to a lost connection", async () => {
+      vi.useFakeTimers();
+      const unavailable: string[] = [];
+      const mounted = mountPushed(frameAt(3n, true), {
+        onUnavailable: (detail) => unavailable.push(detail),
+      });
+      try {
+        await mounted.waitReady();
+        // An actionable notice already up is not overwritten when the reduced timer fires.
+        mounted.surface.writeNotice(t("terminal.inputUnconfirmed"));
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(mounted.notice()?.hidden).toBe(false);
+        expect(mounted.notice()?.textContent).toBe(t("terminal.inputUnconfirmed"));
+
+        // Re-arm and let the content-reduced notice appear, then verify an actionable notice replaces it.
+        await mounted.push(frameAt(4n, false));
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(mounted.notice()?.hidden).toBe(true);
+
+        await mounted.push(frameAt(5n, true));
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(mounted.notice()?.textContent).toBe(t("terminal.chrome.contentReduced"));
+
+        mounted.surface.writeNotice("Action needed");
+        expect(mounted.notice()?.textContent).toBe("Action needed");
+
+        // Re-arm and let content-reduced show, then verify a lost connection takes over.
+        await mounted.push(frameAt(6n, false));
+        await vi.advanceTimersByTimeAsync(6_000);
+        await mounted.push(frameAt(7n, true));
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(mounted.notice()?.textContent).toBe(t("terminal.chrome.contentReduced"));
+
+        await mounted.push(
+          new TextEncoder().encode(JSON.stringify({ kind: "closed", retryDirective: "reconnect" }))
+            .buffer as ArrayBuffer,
+          false,
+        );
+        expect(unavailable).toEqual([t("terminal.connectionLost")]);
+        expect(mounted.notice()?.hidden).toBe(true);
+      } finally {
+        mounted.surface.dispose();
+        mounted.host.remove();
+        vi.useRealTimers();
+      }
+    });
+  });
 });

@@ -81,6 +81,16 @@ pub trait AgentProviderCommands: Send + Sync {
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a>;
 
+    /// For a per-turn client without a persistent session host.
+    fn stop_client(&self) -> AgentProviderCommandFuture<'_> {
+        Box::pin(async {
+            Err(AgentProviderCommandErrorV1::new(
+                "stop_client_unsupported",
+                "This provider does not run a per-turn client.",
+            ))
+        })
+    }
+
     /// Whether the provider has a mid-turn channel ([`Self::steer_turn`]).
     /// A steer to one without is refused before anything is recorded, and
     /// clients fall back to queueing.
@@ -339,6 +349,33 @@ where
         Ok(receipt)
     }
 
+    pub async fn backfill_assistant_message(
+        &self,
+        interaction_session_id: &AgentInteractionSessionIdV1,
+        timeline_epoch: &dure_app::AgentTimelineEpochV1,
+        item_id: &dure_app::AgentTimelineItemIdV1,
+        markdown: &str,
+    ) -> Result<bool, AgentConversationErrorV1> {
+        let Some(cursor) = self
+            .store
+            .backfill_agent_timeline_assistant_message(
+                interaction_session_id,
+                timeline_epoch,
+                item_id,
+                markdown,
+            )
+            .await?
+        else {
+            return Ok(false);
+        };
+        self.publish_after_commit(
+            interaction_session_id.clone(),
+            cursor,
+            vec![AgentConversationNotificationKindV1::Timeline],
+        );
+        Ok(true)
+    }
+
     pub async fn reconcile_history(
         &self,
         snapshot: &AgentHistorySnapshotV1,
@@ -468,20 +505,20 @@ where
             .map(Some)
     }
 
-    /// Queues `intent`; `from`, an agent on another backend, only for input
-    /// this backend's own link gives (#1799).
+    /// Queues `intent`; as Dure's `notice` only for input this backend
+    /// itself gives (#1799, #2790).
     pub(crate) async fn enqueue_turn(
         &self,
         intent: &AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
-        from: Option<&dure_app::AgentNoticeSenderV1>,
+        notice: Option<&dure_app::AgentNoticeV1>,
     ) -> Result<dure_app::AgentQueuedTurnRecordV1, AgentConversationErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
         let receipt = self
             .store
-            .enqueue_agent_turn_from(intent, origin, from)
+            .enqueue_agent_turn_from(intent, origin, notice)
             .await?;
         self.publish_after_commit(
             intent.interaction_session_id.clone(),
@@ -707,10 +744,28 @@ where
     where
         P: AgentProviderCommands + ?Sized,
     {
+        self.steer_turn_from(provider, intent, origin, None).await
+    }
+
+    /// [`Self::steer_turn`], with the steered row kept as Dure's `notice`
+    /// when the input is one.
+    pub(crate) async fn steer_turn_from<P>(
+        &self,
+        provider: &P,
+        intent: &AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        notice: Option<&dure_app::AgentNoticeV1>,
+    ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1>
+    where
+        P: AgentProviderCommands + ?Sized,
+    {
         if !provider.steers() {
             return Err(AgentConversationErrorV1::Provider(steer_unsupported()));
         }
-        let prepared = self.store.record_agent_steer_intent(intent, origin).await?;
+        let prepared = self
+            .store
+            .record_agent_steer_intent_from(intent, origin, notice)
+            .await?;
         self.execute_prepared_steer(provider, intent, prepared)
             .await
     }

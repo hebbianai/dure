@@ -399,6 +399,87 @@ log_codes! {
         /// A provider started for the Chat could not be attached.
         NewRuntimeFailed => "new_runtime_failed",
     }
+
+    /// What became of a Chat's provider when the backend's connection to it
+    /// ended.
+    LostProvider {
+        /// It still ran, and the backend stopped it.
+        Stopped => "stopped",
+        /// It had ended already.
+        Ended => "ended",
+        /// The backend's stop of it failed: it may still run.
+        StopFailed => "stop_failed",
+    }
+
+    /// Which backend operation passed its request deadline (#3099).
+    BackendOperation {
+        AgentConversationDeliverInput => "agent_conversation.deliver_input",
+        AgentConversationInspect => "agent_conversation.inspect",
+        AgentConversationInspectInput => "agent_conversation.inspect_input",
+        AgentConversationRead => "agent_conversation.read",
+        AgentConversationSubscribe => "agent_conversation.subscribe",
+        AgentConversationStartTurn => "agent_conversation.start_turn",
+        AgentConversationSteerTurn => "agent_conversation.steer_turn",
+        AgentConversationEnqueueTurn => "agent_conversation.enqueue_turn",
+        AgentConversationRecover => "agent_conversation.recover",
+        AgentConversationInterruptTurn => "agent_conversation.interrupt_turn",
+        AgentConversationAnswerPending => "agent_conversation.answer_pending",
+        AgentConversationActivitySubscribe => "agent_conversation.activity.subscribe",
+        AgentRuntimeProjectionInspect => "agent_runtime.projection.inspect",
+        AgentRuntimeTransition => "agent_runtime.transition",
+        AgentRuntimeWake => "agent_runtime.wake",
+        AgentRuntimeHibernate => "agent_runtime.hibernate",
+        AgentRuntimeStop => "agent_runtime.stop",
+        AgentRuntimeRemove => "agent_runtime.remove",
+        AgentRuntimeRepair => "agent_runtime.repair",
+        AgentSpawnStart => "agent_spawn.start",
+        AgentSpawnApply => "agent_spawn.apply",
+        AgentSpawnList => "agent_spawn.list",
+        SessionsShow => "sessions.show",
+        StorageInspect => "storage.inspect",
+        StorageReclaim => "storage.reclaim",
+        OrchestrationMessageSubmit => "orchestration.message.submit",
+        Other => "other",
+    }
+
+    /// Fixed refusal code reported when a request passed its deadline (#3099).
+    RequestDeadlineCode {
+        BackendRequestDeadlineExceeded => "backend_request_deadline_exceeded",
+    }
+}
+
+impl BackendOperation {
+    pub(crate) fn of(operation: &str) -> Self {
+        match operation {
+            "agent_conversation.deliver_input" => Self::AgentConversationDeliverInput,
+            "agent_conversation.inspect" => Self::AgentConversationInspect,
+            "agent_conversation.inspect_input" => Self::AgentConversationInspectInput,
+            "agent_conversation.read" => Self::AgentConversationRead,
+            "agent_conversation.subscribe" => Self::AgentConversationSubscribe,
+            "agent_conversation.start_turn" => Self::AgentConversationStartTurn,
+            "agent_conversation.steer_turn" => Self::AgentConversationSteerTurn,
+            "agent_conversation.enqueue_turn" => Self::AgentConversationEnqueueTurn,
+            "agent_conversation.recover" => Self::AgentConversationRecover,
+            "agent_conversation.interrupt_turn" => Self::AgentConversationInterruptTurn,
+            "agent_conversation.answer_pending" => Self::AgentConversationAnswerPending,
+            "agent_conversation.activity.subscribe" => Self::AgentConversationActivitySubscribe,
+            "agent_runtime.projection.inspect" => Self::AgentRuntimeProjectionInspect,
+            "agent_runtime.transition" => Self::AgentRuntimeTransition,
+            "agent_runtime.wake" => Self::AgentRuntimeWake,
+            "agent_runtime.hibernate" => Self::AgentRuntimeHibernate,
+            "agent_runtime.stop" => Self::AgentRuntimeStop,
+            "agent_runtime.remove" => Self::AgentRuntimeRemove,
+            "agent_runtime.repair" => Self::AgentRuntimeRepair,
+            "agent_spawn.start" => Self::AgentSpawnStart,
+            "agent_spawn.apply" => Self::AgentSpawnApply,
+            "agent_spawn.list" => Self::AgentSpawnList,
+            "sessions.show" => Self::SessionsShow,
+            "storage.inspect" => Self::StorageInspect,
+            "storage.reclaim" => Self::StorageReclaim,
+            "orchestration.message.submit" => Self::OrchestrationMessageSubmit,
+            _ => Self::Other,
+        }
+    }
 }
 
 impl ChatProvider {
@@ -525,6 +606,20 @@ log_events! {
         cause: ReplaceCause,
     );
 
+    /// The backend's connection to a Chat's provider ended while the backend
+    /// ran, and wasn't handed to a next backend: its side of the connection
+    /// closed or a send on it failed. `outcome` says whether the provider
+    /// still ran, and the backend stopped it, which ended its turn and the
+    /// commands it started, had ended already, or may still run because the
+    /// stop failed (#3099). The next attach replaces the runtime
+    /// (`chat_runtime_replaced`).
+    chat_connection_lost(
+        agent: Option<AgentRef>,
+        runtime: Option<RuntimeRef>,
+        provider: Option<ChatProvider>,
+        outcome: LostProvider,
+    );
+
     /// A Chat's driver refused a message from its Codex too large to pass
     /// on (#3099): a reply became an error answer to its request, a request
     /// of Codex's was refused to Codex, a notification was dropped. `id` is
@@ -536,6 +631,14 @@ log_events! {
         method: Option<CodexMethod>,
         id: Option<Count>,
         size: Count,
+    );
+
+    /// A backend request passed its deadline (#3099): which operation, how
+    /// long it waited, and its fixed refusal code.
+    request_deadline_exceeded(
+        operation: BackendOperation,
+        elapsed: Duration,
+        code: RequestDeadlineCode,
     );
 
     /// This many events were not written: too many at once, or the disk
@@ -635,5 +738,34 @@ mod tests {
         assert!(gone(1).repeats(&gone(1)));
         assert!(!gone(1).repeats(&gone(2)));
         assert!(!gone(1).repeats(&lost(1)));
+    }
+
+    #[test]
+    fn request_deadline_exceeded_logs_known_operation_elapsed_and_fixed_code() {
+        assert_eq!(
+            BackendOperation::of("agent_conversation.deliver_input"),
+            BackendOperation::AgentConversationDeliverInput
+        );
+        assert_eq!(
+            BackendOperation::of("unknown.secret.path"),
+            BackendOperation::Other
+        );
+        let first = request_deadline_exceeded(
+            BackendOperation::AgentConversationDeliverInput,
+            Duration::from_millis(20_005),
+            RequestDeadlineCode::BackendRequestDeadlineExceeded,
+        );
+        let second = request_deadline_exceeded(
+            BackendOperation::AgentConversationDeliverInput,
+            Duration::from_millis(20_500),
+            RequestDeadlineCode::BackendRequestDeadlineExceeded,
+        );
+        assert!(first.repeats(&second));
+        let other_op = request_deadline_exceeded(
+            BackendOperation::AgentConversationRead,
+            Duration::from_millis(20_005),
+            RequestDeadlineCode::BackendRequestDeadlineExceeded,
+        );
+        assert!(!first.repeats(&other_op));
     }
 }

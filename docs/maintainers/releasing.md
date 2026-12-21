@@ -220,7 +220,7 @@ files over current main or rewrite existing tags/assets.
 
 Run Release only on `main`, with `patch` or `minor` as `bump`. Leave `source_ref`
 empty or set it to `main` to use GitHub's dispatch commit, without manually
-copying a SHA. Alternatively supply a same-repository branch, tag or full
+copying a SHA; a Beta then builds main's newest checked commit instead (below). Alternatively supply a same-repository branch, tag or full
 40-character commit SHA. Qualified `refs/heads/...` and `refs/tags/...` remove
 name ambiguity. Fork URLs, pull-request refs and revision expressions are not
 release sources. The dispatch actor and rerun actor must have repository admin
@@ -264,7 +264,7 @@ gh workflow run public-repository.yml --repo hebbianai/dure --ref main
 ```
 
 A Beta doesn't wait for a run of every suite on its commit (#2866). It needs
-main's checks to have reached its source and workflow commits, as main's push
+main's checks to have reached its source, as main's push
 runs plan from them (`mainChecksReach` in `scripts/public-ci.mjs`): a successful
 push or dispatch run of main on the commit, or, above main's newest such run
 below it, the merge queue's successful check of every commit on top of its
@@ -277,7 +277,15 @@ themselves since the version the Beta follows, the files `decidesChecks` in
 Beta's commit needs the evidence a `full` version needs. That evidence also lets
 a Beta through from a commit main's checks don't reach, such as one on another
 branch. Otherwise the source job refuses with `release_beta_ci_required` and
-names where main's checks reach. Publication relies on that source job, which it
+names where main's checks reach. A Beta dispatched on `main` builds the newest of
+main's last 30 first-parent commits that passes this, so neither a head that
+isn't checked yet nor one whose check failed holds it, and no merge waits for a
+release. Main's head at dispatch, the workflow commit, runs the release tooling
+(`isReleaseTooling` in `scripts/lib/release-gate.mjs`: workflows, scripts but
+tests, Cargo's configuration, the toolchain and package pins); while none of
+those files differs from the source's, the source's check covers it, and
+otherwise it needs the same check itself (`release_beta_workflow_ci_required`).
+Publication relies on that source job, which it
 requires to have succeeded, and doesn't read main's runs again. A Beta's tag
 commit differs from its source only in the version files, which the release
 proves byte for byte, so its publication doesn't wait for the tag's own run.
@@ -625,8 +633,9 @@ The artifact never passes through a cache: any job that runs on `main` can
 write the repository's caches, and only the jobs of a release run write its
 artifacts. A release uses only an artifact of a `release.yml` dispatch on
 `main` whose workflow commit is in protected `main`'s history, and whose
-release-selection record says it built that commit itself. A release of
-another source neither uses nor keeps one. Without one, or when any of these
+release-selection record says it built that commit or one in its history, as a
+Beta of main's newest checked commit does. A release of another source neither
+uses nor keeps one. Without one, or when any of these
 steps fails, Cargo compiles every crate, as before.
 
 To start from nothing, delete every `release-dependencies-…` artifact (a

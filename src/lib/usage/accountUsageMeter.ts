@@ -108,7 +108,10 @@ export function codexAccountMeter(
 	const snapshot = accountSnapshotForCredential(snapshots, credentialId);
 	if (!logged && !snapshot) return null;
 	const usage = applyCodexSnapshot(logged ?? EMPTY_USAGE, snapshot);
-	return accountMeter(codexMeter(usage, nowSec), codexModelMeters(usage, nowSec));
+	return accountMeter(
+		codexMeter(usage, nowSec),
+		codexModelMeters(usage, nowSec),
+	);
 }
 
 /** One Dure Antigravity account's quotas (#1925). agy limits each group of
@@ -125,7 +128,9 @@ function antigravityAccountMeter(
 ): AccountUsageMeter | null {
 	const snapshot = accountSnapshotForCredential(snapshots, credentialId);
 	if (!snapshot) return null;
-	const groups = [...new Set((snapshot.buckets ?? []).map(({ group }) => group))];
+	const groups = [
+		...new Set((snapshot.buckets ?? []).map(({ group }) => group)),
+	];
 	const separate = (snapshot.buckets ?? [])
 		.filter(
 			(bucket) =>
@@ -351,11 +356,27 @@ export function providerAccountMeter(
 	nowSec: number,
 ): AccountUsageMeter | null {
 	return (
-		ACCOUNT_METER_RESOLVERS[provider]?.(
-			report,
-			credentialId,
-			dir,
-			nowSec,
-		) ?? null
+		ACCOUNT_METER_RESOLVERS[provider]?.(report, credentialId, dir, nowSec) ??
+		null
 	);
+}
+
+const WEEKLY_USAGE_READERS: Partial<Record<Provider, (
+    report: UsageRecentReport, credentialId: string | undefined, nowSec: number,
+) => number | null>> = {
+    claude: (report, credentialId, nowSec) => current(accountLoginUsage(report.claudeLogins, credentialId)?.weekly ?? null, nowSec)?.usedPercent ?? null,
+    codex: (report, credentialId, nowSec) => {
+        const usage = applyCodexSnapshot(codexAccountUsage(report.codexAccounts, credentialId)?.usage ?? EMPTY_USAGE, accountSnapshotForCredential(report.codexAccountSnapshots, credentialId));
+        return usage.weeklyResetsAt == null || usage.weeklyResetsAt > nowSec ? usage.usedPercentWeekly : null;
+    },
+};
+
+/** The selected account's current week, using the existing profile readers. */
+export function providerAccountWeeklyUse(
+    provider: Provider,
+    report: UsageRecentReport,
+    credentialId: string | undefined,
+    nowSec: number,
+): number | null {
+    return WEEKLY_USAGE_READERS[provider]?.(report, credentialId, nowSec) ?? null;
 }

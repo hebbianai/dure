@@ -70,12 +70,16 @@ mod kept_layout;
 mod live_states;
 mod local_box;
 mod mutes;
+mod new_agents;
 pub(crate) mod notices;
 pub(crate) mod personal_delivery;
 mod personal_direct;
 mod personal_files;
+pub(crate) mod personal_nudges;
 pub(crate) mod personal_ops;
 mod personal_phones;
+mod personal_receipts;
+pub(crate) mod personal_replies;
 pub(crate) mod personal_route;
 mod reads;
 mod recorded_conversations;
@@ -136,8 +140,6 @@ use std::time::{Duration, Instant};
 use team_switch::{Offers, SwitchHome, TeamSwitch, Unsaved};
 use tokio::sync::Mutex;
 pub(crate) use watch::AlertWatch;
-#[cfg(test)]
-pub(crate) use watch::managed_by_an_agent;
 
 /// The phone hub's one control-plane capability, advertised when this backend
 /// hosts the phone hub.
@@ -1149,7 +1151,6 @@ impl PhoneHubService {
                     return Err(BackendDispatchError::from(CHOICES_FROM_SCREEN));
                 }
                 hosting.alerts.follow_choices(AlertRules {
-                    managed_agent_done: request.managed_agent_done,
                     agent_messages: request.agent_messages,
                 });
                 Ok(json!({ "schemaVersion": 1 }))
@@ -1549,6 +1550,7 @@ impl PhoneHubService {
     /// What a phone reaches through this backend.
     fn services(&self, hosting: &Hosting) -> HubServices {
         let own_chats = Arc::new(chats::BackendChats::new(Weak::clone(&hosting.backend)));
+        let new_agents = Arc::new(new_agents::NewAgents::new(Arc::clone(&own_chats)));
         let local = Arc::new(local_box::BackendBox {
             hmux: self.hmux.clone(),
             records: Arc::clone(&own_chats),
@@ -1597,6 +1599,7 @@ impl PhoneHubService {
             Arc::new(LocalPastes::new(local.clone())),
             Arc::clone(&hosting.pastes),
         )
+        .serving_agent_spawn(new_agents)
         .marking_reads(reads)
         .holding_mutes(mutes)
         .serving_conversations(Arc::new(NudgedConversations {
@@ -1934,7 +1937,10 @@ struct StartOverRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AlertRulesRequest {
     schema_version: u16,
-    managed_agent_done: bool,
+    /// What an older app sends for the finished turns of managed agents.
+    /// Taken and left: a finished turn alerts nothing by itself (#3124).
+    #[serde(default, rename = "managedAgentDone")]
+    _managed_agent_done: bool,
     agent_messages: bool,
 }
 

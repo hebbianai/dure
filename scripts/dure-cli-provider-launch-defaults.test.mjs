@@ -350,7 +350,7 @@ describe("provider launch defaults CLI contract", () => {
       expect(providerLaunchDefaultsExitCode(report)).toBe(2);
       expect(formatProviderLaunchDefaults(report)).toBe(
         "Provider launch defaults unavailable on old-box: backend_capability_unsupported\n" +
-          "The selected backend can't turn on provider launch features. Update Dure on that host, then run `dure backend activate` there (its agents keep running; a Chat reply in progress can be lost).",
+          "The selected backend can't turn on provider launch features. Update Dure on that host, then run `dure backend activate` there (its agents keep running, and Chats keep their turn and the commands they started).",
       );
     });
 

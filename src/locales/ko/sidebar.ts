@@ -10,7 +10,6 @@ export const sidebar: Record<string, string> = {
 	"sidebar.fileTree.emptyFolder": "(비어 있음)",
 	"sidebar.fileTree.loadFailedRetry": "불러오지 못했습니다 — 다시 시도",
 	"sidebar.fileTree.noFiles": "파일이 없습니다",
-	"sidebar.fileTree.revealInFinder": "Finder에서 보기",
 	"sidebar.fileTree.search": "파일 검색",
 	"sidebar.fileTree.searchResults": "파일 검색 결과",
 	"sidebar.files.allFiles": "전체 파일",

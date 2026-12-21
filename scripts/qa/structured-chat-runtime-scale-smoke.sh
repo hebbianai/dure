@@ -58,7 +58,7 @@ if [ "$provider" != codex ]; then
     --package dure-control-plane \
     --bin dure-claude-process-relay
 fi
-cargo build --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
+sh scripts/build-hmux-product-runtime.sh "$target_triple" -- cargo build --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
 
 hmux_runtime="$hmux_target_root/debug/hmux-runtime"
 if [ ! -x "$hmux_runtime" ]; then

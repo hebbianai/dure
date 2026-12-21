@@ -89,8 +89,11 @@ function ConversationRow({
 	onSelect(): void;
 }) {
 	const { snapshot } = useTeamChannels();
+	const { organization } = useChannelsSelection();
 	const { conversation, unread, mentions } = listed;
 	const partner = dmPartner(snapshot, conversation);
+	// In the person's own workspace a conversation of two is with an agent.
+	const unnamed = organization?.personal ? "agent" : "someone";
 	const Glyph = conversation.visibility === "private" ? Lock : Hash;
 	return (
 		<button
@@ -106,12 +109,12 @@ function ConversationRow({
 			onClick={onSelect}
 		>
 			{conversation.kind === "dm" ? (
-				<TeamAvatar principal={partner} size={16} />
+				<TeamAvatar principal={partner} unnamed={unnamed} size={16} />
 			) : (
 				<Glyph aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 			)}
 			<span className="min-w-0 flex-1 truncate">
-				<TeamName name={conversationTitle(snapshot, conversation)} />
+				<TeamName name={conversationTitle(snapshot, conversation)} unnamed={unnamed} />
 				{unread > 0 && <span className="sr-only">, {t("team.sidebar.unread")}</span>}
 			</span>
 			{mentions > 0 && (

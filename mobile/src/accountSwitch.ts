@@ -17,8 +17,9 @@
  * never offers a switch that computer would close the connection on.
  */
 
+import { rawDurationIn } from "@/lib/ui/compactDuration";
 import type { HubSessions } from "./allSessions";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
 import type {
   SessionAccountChoice,
@@ -81,8 +82,6 @@ export function accountSummaryText(session: HubProbeSession): string | undefined
     : current;
 }
 
-const DURATION_TOKEN = /^(\d+)([dhm])$/;
-
 /**
  * The computer's compact duration (`3h 40m`) in this phone's words.
  *
@@ -90,16 +89,8 @@ const DURATION_TOKEN = /^(\d+)([dhm])$/;
  * number is still better than nothing, and nothing would read as "no reset".
  */
 export function durationText(compact: string): string {
-  const tokens = compact.trim().split(/\s+/);
-  const words = tokens.map((token) => {
-    const match = DURATION_TOKEN.exec(token);
-    if (!match) return undefined;
-    const [, count, unit] = match;
-    const key = unit === "d" ? "account.duration.days" : unit === "h" ? "account.duration.hours" : "account.duration.minutes";
-    return t(key, { count });
-  });
-  // A non-breaking space keeps "3d 1h" on one line.
-  return words.every((word) => word !== undefined) ? words.join("\u00a0") : compact.trim();
+  // Non-breaking spaces keep "3 hr 40 min" on one line.
+  return rawDurationIn(currentLanguage(), compact).replace(/ /g, "\u00a0");
 }
 
 function withReset(used: string, resetsIn: string | null | undefined): string {

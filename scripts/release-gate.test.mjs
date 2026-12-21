@@ -1,10 +1,12 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
+import { moduleImportClosure } from "./lib/module-import-closure.mjs";
 import {
   ciEvidenceGaps,
   exactCiEvidenceRuns,
   exactSuccessfulCiRuns,
+  isReleaseTooling,
   normalizeFullCommitSha,
   RELEASE_CI_EVIDENCE_JOB_PREFIXES,
   RELEASE_CI_REQUIRED_JOB,
@@ -209,5 +211,74 @@ describe("release CI job evidence", () => {
       ["frontend", "frontend-types"],
       ["scripts-grouped", "scripts-vitest"],
     ]);
+  });
+});
+
+describe("release tooling: what a Beta's workflow commit runs (#2866)", () => {
+  test("is every workflow, every script but tests, Cargo's configuration, the pins and what the launch check reads", () => {
+    for (const path of [
+      ".github/workflows/release.yml",
+      ".github/workflows/linux-desktop-build.yml",
+      "scripts/release-public.mjs",
+      "scripts/lib/release-gate.mjs",
+      "scripts/manage-hosted-signing-keychain.sh",
+      "scripts/qa/macos-release-launch-check.sh",
+      "package.json",
+      "pnpm-lock.yaml",
+      ".node-version",
+      "rust-toolchain.toml",
+      ".cargo/config.toml",
+      "Cargo.toml",
+      "src-tauri/macos-release.entitlements",
+      "src-tauri/tauri.beta.conf.json",
+      "cli/lib/older-readers.mjs",
+    ]) {
+      expect(isReleaseTooling(path), path).toBe(true);
+    }
+    for (const path of [
+      "scripts/release-public.test.mjs",
+      "scripts/lib/release-gate.test.ts",
+      "src/App.tsx",
+      "crates/dure-app/src/lib.rs",
+      "hmux/Cargo.toml",
+      "cli/lib/accounts-command.mjs",
+      "docs/release.md",
+      "src-tauri/tauri.conf.json",
+      "hmux/.cargo/config.toml",
+    ]) {
+      expect(isReleaseTooling(path), path).toBe(false);
+    }
+  });
+
+  // The scripts release.yml and the workflows it calls name, with those their
+  // shell scripts name, and everything those load: whatever lies outside
+  // scripts/ must be on the list, or a change to it would run unchecked.
+  test("names every file the release workflows' scripts load from outside scripts/", () => {
+    const named = (text) => [...text.matchAll(/scripts\/[\w./-]+\.(?:mjs|cjs|js|sh)\b/g)].map(([path]) => path);
+    const workflows = new Set();
+    const scripts = new Set();
+    const pending = [".github/workflows/release.yml"];
+    while (pending.length > 0) {
+      const file = pending.pop();
+      const text = readFileSync(file, "utf8");
+      if (file.startsWith(".github/")) {
+        workflows.add(file);
+        for (const [, called] of text.matchAll(/uses: \.\/(\.github\/workflows\/[\w.-]+\.ya?ml)/g)) {
+          if (!workflows.has(called)) pending.push(called);
+        }
+      }
+      for (const path of named(text)) {
+        if (scripts.has(path)) continue;
+        scripts.add(path);
+        // A workflow may name a shell script only when it is there.
+        if (path.endsWith(".sh") && existsSync(path)) pending.push(path);
+      }
+    }
+    const modules = [...scripts].filter((path) => !path.endsWith(".sh"));
+    const { importers, missing } = moduleImportClosure(process.cwd(), modules);
+    expect(missing).toEqual([]);
+    expect(workflows.size).toBeGreaterThan(1);
+    expect([...importers.keys()]).toContain("scripts/lib/release-gate.mjs");
+    expect([...importers.keys()].filter((path) => !isReleaseTooling(path))).toEqual([]);
   });
 });

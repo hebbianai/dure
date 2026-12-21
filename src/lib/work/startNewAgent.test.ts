@@ -1,0 +1,498 @@
+import { t } from "@/lib/i18n";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { readNewAgentAttempt } from "./newAgentAttempt";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import {
+	startNewAgent,
+	NewAgentNotStarted,
+	suggestNewAgentName,
+	type StartNewAgentRequest,
+} from "./startNewAgent";
+
+const fixture = vi.hoisted(() => ({
+	request: vi.fn(),
+	status: vi.fn(),
+	route: vi.fn(),
+	save: vi.fn(),
+	credential: vi.fn(),
+	open: vi.fn(),
+	projects: [] as { id: string; path: string }[],
+}));
+vi.mock("@/store", () => ({
+	useStore: { getState: () => ({ projects: fixture.projects, accounts: [] }) },
+}));
+vi.mock("@/lib/agents/projectBackend", () => ({
+	resolveProjectBackend: fixture.route,
+}));
+vi.mock("@/lib/ipc", () => ({ saveQuickDispatchAttachments: fixture.save }));
+vi.mock("@/lib/files/sessionFileTransfer", () => ({
+	saveSessionFiles: fixture.save,
+}));
+vi.mock("@/lib/team/direct/appDirectConversations", () => ({
+	directConversations: () => ({ openWith: fixture.open }),
+}));
+vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", () => ({
+	resolveAgentRuntimeCredentialPreparation: () => fixture.credential,
+}));
+vi.mock("@/lib/ipc/dureAgentStart", () => ({
+	createAgentStartClient: () => ({
+		status: fixture.status,
+		start: (body: unknown, authority: unknown) =>
+			fixture.request("agent_spawn.start", body, { kind: "exact", authority }),
+		suggestName: async (note: string, authority: unknown) =>
+			(
+				await fixture.request(
+					"agent_spawn.suggest_name",
+					{ schemaVersion: 1, note },
+					{ kind: "exact", authority },
+				)
+			).result.name,
+	}),
+}));
+
+const route = testDureBackendRouteAuthority("backend-1", "generation-1");
+const request = (
+	patch: Partial<StartNewAgentRequest> = {},
+): StartNewAgentRequest => ({
+	requestId: crypto.randomUUID(),
+	body: "Please review this",
+	files: [],
+	projectId: null,
+	hostId: null,
+	provider: "codex",
+	accountId: null,
+	model: null,
+	effort: null,
+	permission: "inherit",
+	name: null,
+	reportsTo: null,
+	...patch,
+});
+const response = (patch: Record<string, unknown> = {}) => ({
+	backend: route.backend,
+	routeAuthority: route,
+	result: {
+		schemaVersion: 1,
+		receipt: {
+			schemaVersion: 1,
+			operationId: "start-1",
+			state: "succeeded",
+			terminalCode: null,
+			recovery: { kind: "none", error_code: null },
+			plan: {
+				agentId: "agent-1",
+				request: { agentName: "review-3" },
+				authority: {
+					backendId: route.backend.id,
+					backendGeneration: route.backend.generation,
+				},
+			},
+			...patch,
+		},
+		place: { kind: "no_project", path: "/owned/agent-1" },
+		conversation: { conversation: "dm-1", seq: 1 },
+	},
+});
+beforeEach(() => {
+	vi.clearAllMocks();
+	localStorage.clear();
+	fixture.status.mockResolvedValue({
+		...response(),
+		result: { schemaVersion: 1, receipt: null },
+	});
+	fixture.projects = [];
+	fixture.route.mockResolvedValue(route);
+	fixture.credential.mockResolvedValue({ kind: "provider_default" });
+	fixture.save.mockResolvedValue(["/saved/note.txt"]);
+	fixture.open.mockResolvedValue({
+		conversation: "dm-1",
+		principal: "agent-1",
+	});
+	fixture.request.mockResolvedValue(response());
+});
+
+describe("New's shared start adapter", () => {
+	it("refuses a remote project on the shipped build before a backend call", async () => {
+		const sent = request({
+			provider: "antigravity",
+			accountId: "remote",
+			folderPath: "/repo",
+			cloud: { kind: "cloud", environmentId: "project_A" },
+		});
+		await expect(startNewAgent(sent)).rejects.toThrow(t("work.new.backendRequired"));
+		expect(fixture.credential).not.toHaveBeenCalled();
+		expect(fixture.request).not.toHaveBeenCalled();
+		expect(readNewAgentAttempt()).toBeNull();
+	});
+	it.each([["codex", undefined], ["codex", "ws~asenvcfg_qa"], ["claude", undefined]] as const)(
+		"sends one %s cloud start and verifies its receipt (%s)",
+		async (provider, environmentId) => {
+			const cloud = { kind: "cloud" as const, environmentId };
+			const executionProfile = {
+				kind: "credential_reference",
+				reference_id: "codex-personal",
+				credential_generation: "credential-1",
+			};
+			fixture.credential.mockResolvedValue(executionProfile);
+			fixture.request.mockResolvedValue(
+				response({
+					plan: {
+						...response().result.receipt.plan,
+						request: {
+							agentName: "review-3",
+							providerId: provider,
+							worktree: cloud,
+							executionProfile,
+						},
+						launch: { interactionProfile: "structured_protocol" },
+					},
+				}),
+			);
+			const sent = request({ cloud, provider, folderPath: "/repo", accountId: "codex-personal" });
+			const result = await startNewAgent(sent);
+			expect(result.place).toBe(
+				t("work.cloud.runsOn", { name: provider === "claude" ? "Claude Cloud" : "Codex Cloud" }),
+			);
+			expect(fixture.request).toHaveBeenCalledExactlyOnceWith(
+				"agent_spawn.start",
+				expect.objectContaining({ worktree: cloud, executionProfile }),
+				{ kind: "exact", authority: route },
+			);
+			expect(fixture.save).not.toHaveBeenCalled();
+		},
+	);
+	it("retains the scoped cloud ID after a lost answer and refuses a local receipt", async () => {
+		const cloud = { kind: "cloud" as const, environmentId: "ws~asenvcfg_qa" };
+		fixture.request.mockRejectedValueOnce(new Error("Lost"));
+		const sent = request({ cloud });
+		await expect(startNewAgent(sent)).rejects.toThrow("Lost");
+		expect(readNewAgentAttempt()?.prepared.body.worktree).toEqual(cloud);
+		await expect(startNewAgent(sent)).rejects.toThrow();
+		expect(fixture.open).not.toHaveBeenCalled();
+	});
+	it("refuses unsafe cloud inputs before retaining a request or sending any files", async () => {
+		const cloud = { kind: "cloud" as const };
+		for (const patch of [
+			{ cloud, hostId: "server" },
+			{ cloud, provider: "claude" as const },
+			{ cloud: { ...cloud, environmentId: "asenvcfg_qa" }, provider: "claude" as const, folderPath: "/repo" },
+			{
+				cloud,
+				files: [
+					{ fileName: "a", bytes: 1, mediaType: "text/plain", dataB64: "YQ==" },
+				],
+			},
+			...[
+				"https://example.org",
+				"sk-secret",
+				"asenvcfg_base",
+				"asenvcfg_",
+				"x".repeat(257),
+			].map((environmentId) => ({ cloud: { ...cloud, environmentId } })),
+		]) {
+			await expect(startNewAgent(request(patch))).rejects.toThrow();
+			expect(readNewAgentAttempt()).toBeNull();
+		}
+		expect(fixture.request).not.toHaveBeenCalled();
+		expect(fixture.save).not.toHaveBeenCalled();
+	});
+	it("uses one start operation for No project, with backend naming and workspace defaults", async () => {
+		const sent = request();
+		const result = await startNewAgent(sent);
+		expect(fixture.request).toHaveBeenCalledTimes(1);
+		expect(fixture.request).toHaveBeenCalledWith(
+			"agent_spawn.start",
+			{
+				schemaVersion: 1,
+				idempotencyKey: sent.requestId,
+				note: sent.body,
+				attachments: [],
+				place: { kind: "no_project" },
+				providerId: "codex",
+				executionProfile: { kind: "provider_default" },
+			},
+			{ kind: "exact", authority: route },
+		);
+		expect(result).toMatchObject({
+			agentId: "agent-1",
+			name: "review-3",
+			conversation: "dm-1",
+		});
+		expect(fixture.open).toHaveBeenCalledWith("local", "agent-1");
+	});
+	it("keeps the exact route, note, key and saved file references after a lost response", async () => {
+		fixture.request.mockRejectedValueOnce(new Error("Response lost"));
+		const sent = request({
+			files: [
+				{
+					fileName: "note.txt",
+					dataB64: "YQ==",
+					bytes: 1,
+					mediaType: "text/plain",
+				},
+			],
+		});
+		await expect(startNewAgent(sent)).rejects.toThrow("Response lost");
+		fixture.route.mockRejectedValue(new Error("The selected route changed"));
+		await startNewAgent(sent);
+		expect(fixture.request.mock.calls[1]).toEqual(
+			fixture.request.mock.calls[0],
+		);
+		expect(fixture.route).toHaveBeenCalledTimes(1);
+		expect(fixture.credential).toHaveBeenCalledTimes(1);
+		expect(fixture.save).toHaveBeenCalledTimes(1);
+		expect(fixture.request.mock.calls[0]?.[1].attachments).toEqual([
+			"/saved/note.txt",
+		]);
+	});
+	it("passes an exact folder and explicit parent and never derives a branch from the name", async () => {
+		fixture.projects = [{ id: "app-project", path: "/work/cedar" }];
+		await startNewAgent(
+			request({
+				projectId: "app-project",
+				name: "edited",
+				reportsTo: "lead-1",
+			}),
+		);
+		const body = fixture.request.mock.calls[0]?.[1];
+		expect(body).toMatchObject({
+			place: { kind: "folder", path: "/work/cedar" },
+			name: "edited",
+			parentClaim: { agentId: "lead-1" },
+		});
+		expect(body).not.toHaveProperty("worktree");
+	});
+	it("retains a valid non-success receipt and its stage evidence for the same retry", async () => {
+		fixture.request.mockResolvedValueOnce(
+			response({
+				state: "retry_required",
+				recovery: {
+					kind: "retry_required",
+					stage: "runtime_create",
+					error_code: "provider_missing",
+					error_detail: "Install the provider here.",
+				},
+			}),
+		);
+		const sent = request();
+		await expect(startNewAgent(sent)).rejects.toMatchObject({
+			code: "agent_run_stage_failed",
+			details: {
+				idempotencyKey: sent.requestId,
+				stage: "runtime_create",
+				errorCode: "provider_missing",
+				detail: "Install the provider here.",
+			},
+		});
+		expect(fixture.open).not.toHaveBeenCalled();
+		await startNewAgent(sent);
+		expect(fixture.request.mock.calls[1]).toEqual(
+			fixture.request.mock.calls[0],
+		);
+	});
+	it("rejects a receipt from another backend without opening a conversation", async () => {
+		fixture.request.mockResolvedValue(
+			response({
+				plan: {
+					agentId: "agent-1",
+					request: { agentName: "review" },
+					authority: {
+						backendId: "elsewhere",
+						backendGeneration: "generation-1",
+					},
+				},
+			}),
+		);
+		await expect(startNewAgent(request())).rejects.toMatchObject({
+			code: "agent_run_receipt_invalid",
+		});
+		expect(fixture.open).not.toHaveBeenCalled();
+	});
+	it("reads the suggested name on the selected backend without preparing a start", async () => {
+		fixture.request.mockResolvedValue({
+			result: { schemaVersion: 1, name: "chosen-by-backend" },
+		});
+		await expect(suggestNewAgentName("한글 note", "server-1")).resolves.toBe(
+			"chosen-by-backend",
+		);
+		expect(fixture.route).toHaveBeenCalledWith({
+			kind: "ssh",
+			sshHostId: "server-1",
+		});
+		expect(fixture.request).toHaveBeenCalledWith(
+			"agent_spawn.suggest_name",
+			{ schemaVersion: 1, note: "한글 note" },
+			{ kind: "exact", authority: route },
+		);
+		expect(fixture.credential).not.toHaveBeenCalled();
+		expect(fixture.open).not.toHaveBeenCalled();
+	});
+	it("checks the saved key after a reload without starting again", async () => {
+		fixture.request.mockRejectedValueOnce(new Error("Response lost"));
+		const sent = request({
+			files: [
+				{
+					fileName: "note.txt",
+					dataB64: "YQ==",
+					bytes: 1,
+					mediaType: "text/plain",
+				},
+			],
+		});
+		await expect(startNewAgent(sent)).rejects.toThrow();
+		const kept = readNewAgentAttempt()!;
+		expect(kept.request).toMatchObject({
+			requestId: sent.requestId,
+			body: sent.body,
+		});
+		expect(kept.request.files[0]).not.toHaveProperty("dataB64");
+		expect(kept.prepared.body.attachments).toEqual(["/saved/note.txt"]);
+		fixture.status.mockResolvedValue(response());
+		await expect(
+			startNewAgent({ ...kept.request, checkOnly: true }),
+		).resolves.toMatchObject({ agentId: "agent-1" });
+		expect(fixture.status).toHaveBeenCalledWith(sent.requestId, route);
+		expect(fixture.request).toHaveBeenCalledOnce();
+		expect(readNewAgentAttempt()).toBeNull();
+	});
+	it.each(["cloud_cli_missing", "cloud_cli_old"])(
+		"shows the required CLI version for %s and unlocks New",
+		async (code) => {
+			fixture.request.mockRejectedValueOnce(
+				new DureBackendRequestError(code, "Unavailable", {
+					kind: "operation",
+					disposition: "terminal",
+				}),
+			);
+			await expect(
+				startNewAgent(request({ cloud: { kind: "cloud" } })),
+			).rejects.toThrow("0.179.0");
+			expect(readNewAgentAttempt()).toBeNull();
+		},
+	);
+	it("unlocks only a terminal first attempt whose same-key status confirms no plan", async () => {
+		fixture.request.mockRejectedValueOnce(
+			new DureBackendRequestError(
+				"agent_spawn_request_invalid",
+				"Correct the name",
+				{ kind: "operation", disposition: "terminal" },
+			),
+		);
+		const sent = request();
+		await expect(startNewAgent(sent)).rejects.toBeInstanceOf(
+			NewAgentNotStarted,
+		);
+		expect(fixture.status).toHaveBeenCalledWith(sent.requestId, route);
+		expect(readNewAgentAttempt()).toBeNull();
+	});
+	it("checks the retained key on a successor generation of the same backend", async () => {
+		fixture.request.mockRejectedValueOnce(new Error("Response lost"));
+		const sent = request();
+		await expect(startNewAgent(sent)).rejects.toThrow();
+		const successor = testDureBackendRouteAuthority(
+			"backend-1",
+			"generation-2",
+		);
+		fixture.route.mockResolvedValue(successor);
+		fixture.status.mockRejectedValueOnce(
+			new DureBackendRequestError(
+				"backend_route_changed",
+				"Backend restarted",
+				{ kind: "authority_changed" },
+			),
+		);
+		fixture.status.mockResolvedValueOnce({
+			...response(),
+			backend: successor.backend,
+			routeAuthority: successor,
+		});
+		await expect(
+			startNewAgent({ ...sent, checkOnly: true }),
+		).resolves.toMatchObject({ agentId: "agent-1" });
+		expect(fixture.status.mock.calls).toEqual([
+			[sent.requestId, route],
+			[sent.requestId, successor],
+		]);
+		expect(fixture.request).toHaveBeenCalledOnce();
+	});
+	it("keeps earlier uncertainty even when a later refusal and status find no plan", async () => {
+		fixture.request.mockRejectedValueOnce(new Error("Response lost"));
+		const sent = request();
+		await expect(startNewAgent(sent)).rejects.toThrow();
+		fixture.request.mockRejectedValueOnce(
+			new DureBackendRequestError(
+				"agent_spawn_request_invalid",
+				"Correct the name",
+				{ kind: "operation", disposition: "terminal" },
+			),
+		);
+		await expect(startNewAgent(sent)).rejects.not.toBeInstanceOf(
+			NewAgentNotStarted,
+		);
+		expect(readNewAgentAttempt()).toMatchObject({
+			uncertain: true,
+			request: { requestId: sent.requestId },
+		});
+		await expect(startNewAgent({ ...sent, checkOnly: true })).rejects.toThrow();
+		expect(fixture.request).toHaveBeenCalledTimes(2);
+	});
+	it("does not invoke start when its recovery record cannot be written", async () => {
+		const write = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+			throw new Error("Full");
+		});
+		try {
+			await expect(startNewAgent(request())).rejects.toBeInstanceOf(
+				NewAgentNotStarted,
+			);
+			expect(fixture.request).not.toHaveBeenCalled();
+		} finally {
+			write.mockRestore();
+		}
+	});
+	it("keeps a bridge deadline and null status frozen because the start may still be running", async () => {
+		fixture.request.mockRejectedValueOnce(
+			new DureBackendRequestError("backend_request_deadline", "Check again", {
+				kind: "operation",
+				disposition: "retry_same",
+			}),
+		);
+		const sent = request();
+		await expect(startNewAgent(sent)).rejects.not.toBeInstanceOf(
+			NewAgentNotStarted,
+		);
+		await expect(
+			startNewAgent({ ...sent, checkOnly: true }),
+		).rejects.not.toBeInstanceOf(NewAgentNotStarted);
+		expect(fixture.request).toHaveBeenCalledOnce();
+		expect(readNewAgentAttempt()?.uncertain).toBe(true);
+	});
+	it("retains an admitted plan even when it follows a terminal refusal", async () => {
+		fixture.request.mockRejectedValueOnce(
+			new DureBackendRequestError(
+				"agent_spawn_request_invalid",
+				"The accepted plan needs recovery",
+				{ kind: "operation", disposition: "terminal" },
+			),
+		);
+		fixture.status.mockResolvedValueOnce(
+			response({
+				state: "retry_required",
+				recovery: {
+					kind: "retry_required",
+					stage: "runtime_create",
+					error_code: "provider_missing",
+				},
+			}),
+		);
+		const sent = request();
+		await expect(startNewAgent(sent)).rejects.not.toBeInstanceOf(
+			NewAgentNotStarted,
+		);
+		expect(readNewAgentAttempt()?.uncertain).toBe(true);
+		await expect(
+			startNewAgent({ ...sent, checkOnly: true }),
+		).rejects.not.toBeInstanceOf(NewAgentNotStarted);
+		expect(fixture.request).toHaveBeenCalledOnce();
+	});
+});

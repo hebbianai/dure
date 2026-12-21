@@ -5,9 +5,10 @@
 //!   replaced it every few minutes for good, and what waited for the Chat
 //!   never sent. After [`MAX_FAILED_STARTS`] the conversation gets none for
 //!   [`FAILED_STARTS_HOLD`], and its session reads as ended.
-//! - Attaches to a provider that runs a turn and answered with a refusal.
-//!   Stopping it for that cut the turn: it keeps running for
-//!   [`FAILED_ATTACH_KEEP`] since the first, while recovery attaches again.
+//! - Attaches to a running provider that answered with a refusal. Stopping
+//!   it for that cut its turn and ended the commands it started, which Dure
+//!   can't read (#3100): it keeps running for [`FAILED_ATTACH_KEEP`] since
+//!   the first, while recovery attaches again.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -32,7 +33,7 @@ const MAX_FAILED_STARTS: u32 = 3;
 /// end row (`STARTS_FAILED_HOLD_MS` in `lifecycleRowPresentation.ts`).
 const FAILED_STARTS_HOLD: Duration = Duration::from_secs(30 * 60);
 
-/// How long a provider that runs a turn keeps running while its attaches are
+/// How long a running provider keeps running while its attaches are
 /// refused. One that still refuses after this is replaced, as one that never
 /// answers is at once (#2512).
 const FAILED_ATTACH_KEEP: Duration = Duration::from_secs(15 * 60);

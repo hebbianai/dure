@@ -51,7 +51,7 @@ it.each(["home", "folder"])("starts from an unregistered %s through the shared o
   });
   await listen(backend.server, socketPath);
   try {
-    const result = await run(root, ["run", prompt, "--provider", "codex", "--runtime", "terminal", "--no-parent", "--idempotency-key", "start-outside", "--json"], cwd);
+    const result = await run(root, ["run", "--provider", "codex", "--runtime", "terminal", "--no-parent", "--idempotency-key", "start-outside", "--json", prompt], cwd);
     expect(result.status, result.stderr + result.stdout).toBe(0);
     const report = JSON.parse(result.stdout);
     expect(report.receipt.plan.request.agentName).toBe("write-release-notes");
@@ -73,7 +73,7 @@ it("refuses an older backend with an update instruction before sending a launch 
   const backend = localBackendServer(profile, () => { throw new Error("an older backend must not receive a start"); });
   await listen(backend.server, socketPath);
   try {
-    const result = await run(root, ["run", "Write notes", "--provider", "codex", "--runtime", "terminal", "--no-parent", "--json"]);
+    const result = await run(root, ["run", "--provider", "codex", "--runtime", "terminal", "--no-parent", "--json", "Write notes"]);
     expect(result.status).toBe(2);
     expect(JSON.parse(result.stdout).error.message).toContain("Update the backend");
     expect(backend.requests).toEqual([]);

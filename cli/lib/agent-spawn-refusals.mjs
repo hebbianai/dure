@@ -23,6 +23,10 @@ const PROVIDER_PREFLIGHT_UNNAMED =
 
 /** A backend failure's detail with the reviewed guidance for this request. */
 export function spawnFailureDetail(detail, request) {
+  if (detail.remoteCode === "cloud_cli_missing" || detail.remoteCode === "cloud_cli_old") {
+    const action = detail.remoteCode === "cloud_cli_missing" ? "Install" : "Update to";
+    detail.message = `${action} Codex CLI 0.179.0 or later on the execution host to run on Codex Cloud.`;
+  }
   if (detail.remoteCode === "agent_spawn_project_not_found") {
     // Older backends classified every string error as retry_same. A missing
     // registration requires an explicit catalog or selector change first.

@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   pushAgentNotification: vi.fn(),
   systemNotify: vi.fn(),
   workPreviewOn: vi.fn(() => true),
+  direct: { rows: [] as unknown[], organization: "org-personal" as string | undefined },
   storeState: {
     activeSpaceId: "desktop-a",
     agents: [{ id: "agent-a", name: "Codex", projectId: "project-a" }] as Array<
@@ -52,6 +53,13 @@ vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
   mountedDockviewEntries: mocks.mountedDockviewEntries,
 }));
 vi.mock("@/lib/work/workPreview", () => ({ workPreviewOn: mocks.workPreviewOn }));
+vi.mock("@/lib/team/direct/appDirectConversations", () => ({
+  directConversations: () => ({
+    getState: () => ({ rows: mocks.direct.rows }),
+    workspaceOf: (profile: string) =>
+      profile === "local" && mocks.direct.organization ? { organization: mocks.direct.organization } : undefined,
+  }),
+}));
 vi.mock("@/lib/workspace/window/alertingWindow", () => ({
   isAlertingWindow: mocks.isAlertingWindow,
 }));
@@ -96,6 +104,8 @@ beforeEach(() => {
   mocks.systemNotify.mockResolvedValue({ accepted: true });
   mocks.pushAgentNotification.mockResolvedValue(undefined);
   mocks.workPreviewOn.mockReturnValue(true);
+  mocks.direct.rows = [];
+  mocks.direct.organization = "org-personal";
 });
 
 describe("phone push delivery", () => {
@@ -551,6 +561,105 @@ describe("an agent the person muted", () => {
   });
 });
 
+describe("a request Work answers (#3113)", () => {
+  const terminalAgent = {
+    id: "agent-a",
+    name: "Codex",
+    projectId: "project-a",
+    sessionId: "session-1",
+    sessionKind: "pty",
+    started: true,
+    runtimeBinding: {
+      schemaVersion: 1,
+      runtime: "hmux_managed_v1",
+      source: "local",
+      hostId: "local",
+      sessionId: "session-1",
+      workspaceId: "workspace-1",
+      createIdempotencyKey: "create-1",
+    },
+  };
+  const waiting = (choices: string[]) => ({
+    terminalEpoch: "epoch-1",
+    revision: "1",
+    observedThroughOutputSeq: "1",
+    lifecycle: "running",
+    activity: "waiting",
+    attention: "approval_required",
+    attentionId: "attention-1",
+    source: "provider_event",
+    approvalRequest: { toolName: "Bash", summary: "cargo test", choices, dialogName: "approve Bash: cargo test" },
+  });
+  const conversation = {
+    key: "local\ncnv-agent",
+    conversation: "cnv-agent",
+    source: { profile: "local" },
+    with: [{ kind: "agent", agentId: "agent-a", name: "Codex" }],
+  };
+  const pane = { kind: "pane", desktopId: "desktop-a", panelId: "agent:agent-a", windowLabel: "main" };
+  const work = { organization: "org-personal", conversation: "cnv-agent" };
+
+  beforeEach(() => {
+    mocks.storeState.agents = [terminalAgent];
+    mocks.storeState.sessionAgentRuntimeState = { "session-1": waiting(["approve", "deny"]) };
+    mocks.direct.rows = [conversation];
+  });
+
+  it("names the agent's Work conversation beside its pane, or alone without one", async () => {
+    await notifyAgentEvent("agent-a", "approval", "Approval", { eventId: "event-1" });
+    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Approval", {
+      eventId: "event-1",
+      target: { ...pane, work },
+    });
+    mocks.mountedDockviewEntries.mockReturnValue([]);
+    mocks.getDockview.mockReturnValue(undefined);
+    await notifyAgentEvent("agent-a", "approval", "Approval", { eventId: "event-2" });
+    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Approval", {
+      eventId: "event-2",
+      target: { kind: "work", ...work, windowLabel: "main" },
+    });
+  });
+
+  it("keeps the pane for a request only the terminal answers", async () => {
+    mocks.storeState.sessionAgentRuntimeState = { "session-1": waiting([]) };
+    await notifyAgentEvent("agent-a", "approval", "Approval", { eventId: "event-3" });
+    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Approval", {
+      eventId: "event-3",
+      target: pane,
+    });
+  });
+
+  it("keeps the pane of an agent Work read no conversation with, and while Work shows the old screen", async () => {
+    mocks.direct.rows = [];
+    await notifyAgentEvent("agent-a", "approval", "Approval", { eventId: "event-4" });
+    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Approval", {
+      eventId: "event-4",
+      target: pane,
+    });
+    mocks.direct.rows = [conversation];
+    mocks.workPreviewOn.mockReturnValue(false);
+    await notifyAgentEvent("agent-a", "approval", "Approval", { eventId: "event-5" });
+    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Approval", {
+      eventId: "event-5",
+      target: pane,
+    });
+  });
+
+  it("keeps the pane of an agent's sign-in and its exit", async () => {
+    mocks.storeState.sessionAgentRuntimeState = {};
+    await notifyAgentEvent("agent-a", "signIn", "Signed out", { eventId: "event-6" });
+    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Signed out", {
+      eventId: "event-6",
+      target: pane,
+    });
+    await notifyAgentEvent("agent-a", "exited", "Session ended", { eventId: "event-7" });
+    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Session ended", {
+      eventId: "event-7",
+      target: pane,
+    });
+  });
+});
+
 describe("agent messages (dure notify)", () => {
   it("shows the message beside the agent's visible pane, with its pane target and no phone push", async () => {
     mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true, suppressWhenVisible: true });
@@ -616,7 +725,7 @@ describe("agent messages (dure notify)", () => {
   it("holds back a kept message while a window shows the newest of its conversation", async () => {
     const kept = { organization: "org-1", conversation: `cnv-${"a".repeat(32)}` };
     const elsewhere = { organization: "org-1", conversation: `cnv-${"b".repeat(32)}` };
-    windowChatViews.said("main", { ...kept, latest: true });
+    windowChatViews.said("main", [{ ...kept, latest: true }]);
     try {
       mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true, suppressWhenVisible: true });
       expect(await notifyAgentEvent("agent-a", "message", "Done", { eventId: "notify:k.1", kept })).toEqual({
@@ -631,11 +740,11 @@ describe("agent messages (dure notify)", () => {
       expect((await notifyAgentEvent("agent-a", "message", "Done", { eventId: "notify:k.3" })).desktop)
         .toEqual({ status: "shown" });
       // Scrolled up from its newest message, the person has not seen it.
-      windowChatViews.said("main", { ...kept, latest: false });
+      windowChatViews.said("main", [{ ...kept, latest: false }]);
       expect((await notifyAgentEvent("agent-a", "message", "Done", { eventId: "notify:k.4", kept })).desktop)
         .toEqual({ status: "shown" });
       // With "Suppress while focused" off it is shown in view too.
-      windowChatViews.said("main", { ...kept, latest: true });
+      windowChatViews.said("main", [{ ...kept, latest: true }]);
       mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true, suppressWhenVisible: false });
       expect((await notifyAgentEvent("agent-a", "message", "Done", { eventId: "notify:k.5", kept })).desktop)
         .toEqual({ status: "shown" });
@@ -646,7 +755,7 @@ describe("agent messages (dure notify)", () => {
         .toEqual({ status: "not_sent", reason: "muted" });
       expect(mocks.systemNotify).toHaveBeenCalledTimes(4);
     } finally {
-      windowChatViews.said("main", null);
+      windowChatViews.said("main", []);
     }
   });
 

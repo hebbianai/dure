@@ -1,52 +1,25 @@
 import { randomUUID } from "node:crypto";
+import { commandGroupHelp, commandUsage, hasCommand, unknownCommand } from "./command-help.mjs";
+import { SCHEDULE_COMMANDS } from "./schedule-commands-help.mjs";
 
-const SCHEDULE_HELP = `dure schedule — detached automation runs
+export const SCHEDULE_MESSAGE_OPTIONS = {
+  "--id": 1, "--name": 1, "--project": 1, "-p": 1, "--path": 1, "--provider": 1,
+  "--cron": 1, "--timezone": 1, "--model": 1, "--effort": 1, "--no-worktree": 0,
+  "--base-commit": 1, "--credential-reference": 1, "--credential-generation": 1,
+  "--expected-revision": 1, "--disabled": 0, "--idempotency-key": 1, "--prompt": 1,
+  "--skip-permissions": 0, "--backend": 1, "--json": 0, "--help": 0, "-h": 0,
+};
 
-Usage:
-  dure schedule create [--id ID] [--name NAME] [--project PROJECT | --path PATH]
-                       [--provider ID] --cron "M H D M W" [--timezone IANA]
-                       [--model MODEL] [--effort EFFORT]
-                       [--no-worktree | --base-commit SHA] [--credential-reference ID --credential-generation GENERATION]
-                       [--expected-revision N] [--disabled] [--idempotency-key KEY] <prompt>
-  dure schedule list
-  dure schedule show <id>
-  dure schedule set <id> --expected-revision N [--enabled | --disabled] [--cron "M H D M W"]
-                    [--timezone IANA] [--name NAME] [--prompt TEXT] [--model MODEL]
-                    [--effort EFFORT] [--idempotency-key KEY]
-  dure schedule delete <id> --expected-revision N [--idempotency-key KEY]
-  dure schedule run-once <id> --expected-revision N [--idempotency-key KEY]
-  dure schedule runs [id]
-  dure schedule inspect <run-key>
-  dure schedule prune <id> [--yes]
+const subcommandUsage = (name) => `Usage: ${commandUsage(SCHEDULE_COMMANDS, name)}`;
 
-All commands support --backend ID and --json. Runs use an isolated Git worktree by default.
-A scheduled agent hibernates after 30 minutes of confirmed idle. Once it has stopped, its
-worktree is removed only if it is clean and every commit is on the default branch.
-Runs start on the provider's chat runtime when the host has one, like a new agent in the app;
-read them with dure runs show. Otherwise they are terminal runs, which need the Dure app there.
-Hibernation and worktree removal apply on both runtimes; a chat run's idle time is its conversation's.
-A schedule saved in the app under Default agent pane: Terminal starts terminal runs.
---no-worktree runs in the registered project root, including non-Git directories.
-It requires backend capability schedule.worktree_project_root_v1; shared files are not isolated.
-The local or SSH control plane must be running; the IDE can be closed.
-Set changes only the given fields in place and keeps the schedule's revision history:
---disabled pauses future runs, --enabled resumes them. Read N from show.
-Project, provider, permissions, credentials and workspace policy are kept as recorded.
-Run-once queues a test without changing the schedule. Inspect reads the retained report.
-Prune lists the schedule's idle Runs: started, no report, and no turn running, such as a
-Run stuck at a provider prompt or limit. --yes removes each one as dure remove does, keeping its
-workspace; working, sleeping and unobserved Runs are left alone. Disable the schedule first
-if it should launch no more. Prune needs backend capability schedule.runtime_observation_v1.
-Scheduled Claude requires prior trust of the registered project folder in the selected account.
-Review that folder and complete Claude's interactive startup before scheduling; bypass approvals does not grant folder trust.
-Runs/inspect show live provider attention when supported. Started means launch accepted, not task completed.
-Unavailable runtime status does not prove exit. A retained completion report remains authoritative.`;
-
-export async function runScheduleCli(sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, removeAgent }) {
-  if ([undefined, "help", "-h", "--help"].includes(sub)) {
-    process.stdout.write(`${SCHEDULE_HELP}\n`);
+export async function runScheduleCli(_sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, removeAgent }) {
+  const help = commandGroupHelp(SCHEDULE_COMMANDS, opts.rest.slice(0, opts.literalStart));
+  if (help !== undefined) {
+    process.stdout.write(`${help}\n`);
     return;
   }
+  const sub = opts.rest[0];
+  if (!hasCommand(SCHEDULE_COMMANDS, sub)) fail(unknownCommand(SCHEDULE_COMMANDS, sub));
   if (sub === "prune") {
     await runSchedulePrune(opts, { backendProfileQueryContext, fail, removeAgent });
     return;
@@ -93,7 +66,7 @@ export async function runScheduleCli(sub, opts, { backendProfileQueryContext, ba
     (action === "occurrences" && opts.rest.length > 2) ||
     (action === "inspect" && opts.rest.length !== 2) ||
     (Boolean(opts.credentialReference) !== Boolean(opts.credentialGeneration));
-  if (invalid) fail(SCHEDULE_HELP);
+  if (invalid) fail(subcommandUsage(sub));
 
   const idempotencyKey = action === "inspect" ? opts.rest[1] : ["put", "delete", "run_once"].includes(action)
     ? opts.idempotencyKey ||
@@ -174,7 +147,7 @@ async function runScheduleSet(opts, { backendProfileQueryContext, fail }) {
     fixedFieldOption ||
     Object.keys(changes).length === 0
   ) {
-    fail(SCHEDULE_HELP);
+    fail(subcommandUsage("set"));
   }
   const idempotencyKey = opts.idempotencyKey ||
     `schedule-set-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -194,7 +167,7 @@ async function runScheduleSet(opts, { backendProfileQueryContext, fail }) {
 /** `prune` lists a schedule's idle Runs; with --yes it stops each one. */
 async function runSchedulePrune(opts, { backendProfileQueryContext, fail, removeAgent }) {
   const scheduleId = opts.rest[1];
-  if (opts.rest.length !== 2 || !scheduleId) fail(SCHEDULE_HELP);
+  if (opts.rest.length !== 2 || !scheduleId) fail(subcommandUsage("prune"));
   const { collectSchedulePrune, formatSchedulePrune, schedulePruneExitCode } = await import("./schedule-prune.mjs");
   const report = await collectSchedulePrune({
     scheduleId,

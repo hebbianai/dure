@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import {
 	type ListAgent,
-	RESTING_SHOWN,
 	findWorkConversations,
 	rowMarkState,
 	shownWorkRow,
@@ -45,6 +44,11 @@ const direct = (
 const keys = (list: ReturnType<typeof workConversationList>) => list.rows.map((row) => row.key);
 
 describe("workConversationList", () => {
+    it("opens the just-started conversation first without mixing identical ids on another backend", () => {
+        const list = workConversationList([agent("waiting", { needsPerson: true })],
+            [direct("new", 10), direct("new", 20, { profile: "server" })], "local\nnew");
+        expect(keys(list)).toEqual(["local\nnew", "local\nwaiting", "server\nnew"]);
+    });
 	it("puts what waits for the person first, then the newest words, then agents that said nothing yet", () => {
 		const list = workConversationList(
 			[agent("quiet-1"), agent("old"), agent("asks"), agent("new"), agent("quiet-2"), agent("blocked", { needsPerson: true })],
@@ -61,12 +65,29 @@ describe("workConversationList", () => {
 		expect(list.rows.map((row) => row.waits)).toEqual([true, true, false, false, false, false]);
 	});
 
+	it("keeps a pinned agent whose session ended, and moves no row for its pin", () => {
+		const list = workConversationList(
+			[
+				agent("resting"),
+				agent("ended", { pinned: 0, session: "ended" }),
+				agent("gone", { session: "ended" }),
+				agent("waiting", { needsPerson: true }),
+				agent("both", { pinned: 1, needsPerson: true }),
+			],
+			[],
+		);
+		// What waits first, as without pins: the pinned ones get their own
+		// group where the list is organized.
+		expect(keys(list)).toEqual(["local\nwaiting", "local\nboth", "local\nresting", "local\nended"]);
+		expect(list.every.map((row) => row.key)).toContain("local\ngone");
+	});
+
 	it("counts an unread word as waiting", () => {
 		const list = workConversationList([agent("a"), agent("b")], [direct("a", 300), direct("b", 100, { unread: 2 })]);
 		expect(keys(list)).toEqual(["local\nb", "local\na"]);
 	});
 
-	it("leaves out a managed or ended agent until it speaks to the person or needs them", () => {
+	it("lists every agent whose session goes on, also one another agent started that never spoke", () => {
 		const list = workConversationList(
 			[
 				agent("lead"),
@@ -83,10 +104,13 @@ describe("workConversationList", () => {
 			"local\nspeaking-worker",
 			"local\nended-spoke",
 			"local\nlead",
+			"local\nsilent-worker",
 		]);
+		// Only an ended agent with nothing for the person is left to search.
+		expect(list.every.map((row) => row.key).filter((key) => !keys(list).includes(key))).toEqual(["local\nended-silent"]);
 	});
 
-	it("lists an agent that leads others though it has a manager and said nothing yet", () => {
+	it("puts an agent that leads others before the rest that said nothing yet, and leaves out an ended lead", () => {
 		const list = workConversationList(
 			[
 				agent("top"),
@@ -96,7 +120,40 @@ describe("workConversationList", () => {
 			],
 			[],
 		);
-		expect(keys(list)).toEqual(["local\nlead-under-top", "local\ntop"]);
+		expect(keys(list)).toEqual(["local\nlead-under-top", "local\ntop", "local\nworker"]);
+	});
+
+	it("puts an agent just made at the top until others have newer words, though it has a manager and never spoke", () => {
+		const made = agent("made", { managed: true, startedAt: 200 });
+		const before = [agent("spoke"), made, agent("unrecorded", { leads: true, activityAt: 900 })];
+		expect(keys(workConversationList(before, [direct("spoke", 100)]))).toEqual([
+			"local\nmade",
+			"local\nspoke",
+			"local\nunrecorded",
+		]);
+		// Someone else's newer words go above it; its own work since doesn't move it.
+		const working = { ...made, activityAt: 950 };
+		expect(keys(workConversationList([agent("spoke"), working, agent("later")], [direct("spoke", 100), direct("later", 300)]))).toEqual([
+			"local\nlater",
+			"local\nmade",
+			"local\nspoke",
+		]);
+	});
+
+	it("stands by its words, not by when it was made, once an agent has words for the person", () => {
+		const list = workConversationList(
+			[agent("made-late", { startedAt: 500 }), agent("spoke")],
+			[direct("made-late", 100), direct("spoke", 300)],
+		);
+		expect(keys(list)).toEqual(["local\nspoke", "local\nmade-late"]);
+	});
+
+	it("keeps an agent whose making wasn't recorded after those that have words or a time of making", () => {
+		const list = workConversationList(
+			[agent("unrecorded", { activityAt: 999 }), agent("made-long-ago", { startedAt: 1 }), agent("spoke")],
+			[direct("spoke", 100)],
+		);
+		expect(keys(list)).toEqual(["local\nspoke", "local\nmade-long-ago", "local\nunrecorded"]);
 	});
 
 	it("puts sessions it can't reach below the others that said nothing yet, and keeps them listed", () => {
@@ -143,13 +200,12 @@ describe("workConversationList", () => {
 		]);
 	});
 
-	it("shows the leads before Show all when many old agents started before them", () => {
-		const old = Array.from({ length: RESTING_SHOWN * 3 }, (_, index) => agent(`old-${index}`, { activityAt: index }));
+	it("puts the leads before many old agents that started before them", () => {
+		const old = Array.from({ length: 24 }, (_, index) => agent(`old-${index}`, { activityAt: index }));
 		const leads = ["lead-a", "lead-b", "lead-c"].map((id) => agent(id, { leads: true }));
-		const list = workConversationList([...old, ...leads], []);
-		const shown = keys(list).slice(0, list.shown);
-		expect(shown.slice(0, 3)).toEqual(["local\nlead-a", "local\nlead-b", "local\nlead-c"]);
-		expect(shown[3]).toBe(`local\nold-${RESTING_SHOWN * 3 - 1}`);
+		const first = keys(workConversationList([...old, ...leads], []));
+		expect(first.slice(0, 3)).toEqual(["local\nlead-a", "local\nlead-b", "local\nlead-c"]);
+		expect(first[3]).toBe("local\nold-23");
 	});
 
 	it("tells agents with the same id on two computers apart", () => {
@@ -169,15 +225,6 @@ describe("workConversationList", () => {
 			["local\ngone", undefined, "dm-gone"],
 			["local\nhere", "here", undefined],
 		]);
-	});
-
-	it("shows everything that waits, and a few more before Show all", () => {
-		const agents = Array.from({ length: RESTING_SHOWN + 5 }, (_, index) => agent(`a${index}`));
-		const waiting = [agent("w1", { needsPerson: true }), agent("w2", { needsPerson: true })];
-		const list = workConversationList([...agents, ...waiting], []);
-		expect(list.rows).toHaveLength(RESTING_SHOWN + 7);
-		expect(list.shown).toBe(RESTING_SHOWN + 2);
-		expect(workConversationList([agent("only")], []).shown).toBe(1);
 	});
 });
 
@@ -219,8 +266,8 @@ describe("search over the Work list", () => {
 	const found = (query: string) =>
 		findWorkConversations(list.every, query, (row) => names[row.agent?.id ?? ""] ?? {}).map((row) => row.agent?.id);
 
-	it("keeps managed and ended agents out of the list and within reach of search", () => {
-		expect(keys(list)).toEqual(["local\nspoke", "local\nlead"]);
+	it("keeps an ended agent out of the list and within reach of search", () => {
+		expect(keys(list)).toEqual(["local\nspoke", "local\nlead", "local\nworker"]);
 		expect(list.every.map((row) => row.key)).toEqual(["local\nspoke", "local\nlead", "local\nworker", "local\ngone"]);
 		expect(found("qa run")).toEqual(["worker"]);
 		expect(found("old")).toEqual(["gone"]);
@@ -253,12 +300,12 @@ describe("search over the Work list", () => {
 	it("keeps showing a chosen row the list leaves out, and shows the list's first with none chosen", () => {
 		const shown = (of: typeof list, chosen: string | null) =>
 			shownWorkRow(of, { chosen, opening: null, organizationOf: () => undefined, reading: false }).row?.key;
-		expect(shown(list, "local\nworker")).toBe("local\nworker");
+		expect(shown(list, "local\ngone")).toBe("local\ngone");
 		expect(shown(list, null)).toBe("local\nspoke");
 		// Agents the list leaves out show nothing by themselves.
-		const managedOnly = workConversationList([agent("worker", { managed: true })], []);
-		expect(managedOnly.rows).toEqual([]);
-		expect(shown(managedOnly, null)).toBeUndefined();
+		const endedOnly = workConversationList([agent("gone", { session: "ended" })], []);
+		expect(endedOnly.rows).toEqual([]);
+		expect(shown(endedOnly, null)).toBeUndefined();
 	});
 });
 

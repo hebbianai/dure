@@ -481,9 +481,9 @@ describe("Dure Hmux IDE CLI", () => {
       [
         "send",
         "hebbian-frontend",
-        "status",
         "--idempotency-key",
         "retry-safe-1",
+        "status",
       ],
       isolatedEnvironment({ HOME: home }),
     );
@@ -543,9 +543,9 @@ describe("Dure Hmux IDE CLI", () => {
       [
         "send",
         "hebbian-frontend",
-        "status",
         "--idempotency-key",
         "dropped-response-1",
+        "status",
       ],
       isolatedEnvironment({ HOME: home }),
     );

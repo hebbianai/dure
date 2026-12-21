@@ -14,15 +14,14 @@ use crate::{
 };
 
 pub const MIN_SUPPORTED_STORE_SCHEMA_VERSION: u32 = 1;
-pub const CURRENT_STORE_SCHEMA_VERSION: u32 = 89;
-pub const CURRENT_STORE_READER_VERSION: u32 = 89;
-pub const CURRENT_STORE_WRITER_VERSION: u32 = 89;
+pub const CURRENT_STORE_SCHEMA_VERSION: u32 = 90;
+pub const CURRENT_STORE_READER_VERSION: u32 = 90;
+pub const CURRENT_STORE_WRITER_VERSION: u32 = 90;
 pub const AGENT_CHECKPOINT_SCHEMA_VERSION_V1: u16 = 1;
 
 const MAX_PATH_BYTES: usize = 16 * 1024;
 const MAX_LABEL_BYTES: usize = 512;
 const MAX_TOKEN_BYTES: usize = 160;
-const MAX_AGENT_CHECKPOINT_BYTES: usize = 4 * 1024;
 
 macro_rules! durable_id {
     ($name:ident) => {
@@ -253,115 +252,6 @@ impl AgentCheckpointBindingAuthorityV1 {
             validate_token(field, value)?;
         }
         validate_timestamp("updatedAtMs", self.updated_at_ms)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AgentCheckpointObservationV1 {
-    pub authority: AgentCheckpointBindingAuthorityV1,
-    pub checkpoint: Option<AgentCheckpointRecordV1>,
-}
-
-/// Exact durable-agent binding presented by a checkpoint client.
-///
-/// This is an authorization fence for logical Agent state, not a claim about
-/// runtime liveness. Hmux remains authoritative for the live session.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AgentCheckpointIdentityV1 {
-    pub agent_id: AgentIdV1,
-    pub session_id: String,
-    pub binding_generation: i64,
-}
-
-impl AgentCheckpointIdentityV1 {
-    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
-        validate_token("sessionId", &self.session_id)?;
-        if self.binding_generation < 1 {
-            return Err(DomainStoreErrorV1::InvalidRecord {
-                field: "bindingGeneration",
-                reason: "must be positive".into(),
-            });
-        }
-        Ok(())
-    }
-}
-
-/// One versioned logical Agent checkpoint shared by backend clients.
-///
-/// Pane layout, focus and terminal runtime fields are intentionally absent.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AgentCheckpointRecordV1 {
-    pub schema_version: u16,
-    pub agent_id: AgentIdV1,
-    pub checkpoint: String,
-    pub revision: i64,
-    pub updated_by_session_id: String,
-    pub updated_by_binding_generation: i64,
-    pub updated_at_ms: i64,
-}
-
-impl AgentCheckpointRecordV1 {
-    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
-        validate_agent_checkpoint_schema_version(self.schema_version)?;
-        validate_agent_checkpoint_text(&self.checkpoint)?;
-        if self.revision < 1 {
-            return Err(DomainStoreErrorV1::InvalidRecord {
-                field: "revision",
-                reason: "must be positive".into(),
-            });
-        }
-        validate_token("updatedBySessionId", &self.updated_by_session_id)?;
-        if self.updated_by_binding_generation < 1 {
-            return Err(DomainStoreErrorV1::InvalidRecord {
-                field: "updatedByBindingGeneration",
-                reason: "must be positive".into(),
-            });
-        }
-        validate_timestamp("updatedAtMs", self.updated_at_ms)
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AgentCheckpointWriteRequestV1 {
-    pub schema_version: u16,
-    pub identity: AgentCheckpointIdentityV1,
-    pub idempotency_key: String,
-    /// Zero means the logical Agent has no checkpoint yet.
-    pub expected_revision: i64,
-    pub checkpoint: String,
-}
-
-impl AgentCheckpointWriteRequestV1 {
-    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
-        validate_agent_checkpoint_schema_version(self.schema_version)?;
-        self.identity.validate()?;
-        validate_token("idempotencyKey", &self.idempotency_key)?;
-        if self.expected_revision < 0 {
-            return Err(DomainStoreErrorV1::InvalidRecord {
-                field: "expectedRevision",
-                reason: "must not be negative".into(),
-            });
-        }
-        validate_agent_checkpoint_text(&self.checkpoint)
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AgentCheckpointWriteReceiptV1 {
-    pub schema_version: u16,
-    pub idempotency_key: String,
-    pub record: AgentCheckpointRecordV1,
-}
-
-impl AgentCheckpointWriteReceiptV1 {
-    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
-        validate_agent_checkpoint_schema_version(self.schema_version)?;
-        validate_token("idempotencyKey", &self.idempotency_key)?;
-        self.record.validate()
     }
 }
 
@@ -867,21 +757,6 @@ pub trait DomainStore: Send + Sync {
         provider_conversation_id: &'a str,
     ) -> DomainStoreFuture<'a, AgentCheckpointBindingAuthorityV1>;
 
-    fn agent_checkpoint_observations<'a>(
-        &'a self,
-        agent_ids: &'a [AgentIdV1],
-    ) -> DomainStoreFuture<'a, Vec<AgentCheckpointObservationV1>>;
-
-    fn agent_checkpoint<'a>(
-        &'a self,
-        identity: &'a AgentCheckpointIdentityV1,
-    ) -> DomainStoreFuture<'a, Option<AgentCheckpointRecordV1>>;
-
-    fn write_agent_checkpoint<'a>(
-        &'a self,
-        request: &'a AgentCheckpointWriteRequestV1,
-    ) -> DomainStoreFuture<'a, AgentCheckpointWriteReceiptV1>;
-
     fn client_view_authority<'a>(
         &'a self,
         namespace: &'a ClientViewNamespaceV1,
@@ -966,31 +841,6 @@ pub(crate) fn validate_token(field: &'static str, value: &str) -> Result<(), Dom
     Ok(())
 }
 
-fn validate_agent_checkpoint_schema_version(schema_version: u16) -> Result<(), DomainStoreErrorV1> {
-    if schema_version != AGENT_CHECKPOINT_SCHEMA_VERSION_V1 {
-        return Err(DomainStoreErrorV1::InvalidRecord {
-            field: "schemaVersion",
-            reason: format!(
-                "must equal supported Agent checkpoint schema {}",
-                AGENT_CHECKPOINT_SCHEMA_VERSION_V1
-            ),
-        });
-    }
-    Ok(())
-}
-
-fn validate_agent_checkpoint_text(value: &str) -> Result<(), DomainStoreErrorV1> {
-    if value.len() > MAX_AGENT_CHECKPOINT_BYTES || value.contains('\0') {
-        return Err(DomainStoreErrorV1::InvalidRecord {
-            field: "checkpoint",
-            reason: format!(
-                "must be at most {MAX_AGENT_CHECKPOINT_BYTES} UTF-8 bytes and contain no NUL"
-            ),
-        });
-    }
-    Ok(())
-}
-
 fn validate_git_object_id(field: &'static str, value: &str) -> Result<(), DomainStoreErrorV1> {
     if !matches!(value.len(), 40 | 64) || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(DomainStoreErrorV1::InvalidRecord {
@@ -1041,53 +891,6 @@ mod tests {
     fn durable_ids_validate_during_deserialization() {
         assert!(serde_json::from_str::<ProjectIdV1>("\"project-1\"").is_ok());
         assert!(serde_json::from_str::<ProjectIdV1>("\"../project\"").is_err());
-    }
-
-    #[test]
-    fn agent_checkpoint_contract_is_bounded_and_excludes_presentation_state() {
-        let request = AgentCheckpointWriteRequestV1 {
-            schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
-            identity: AgentCheckpointIdentityV1 {
-                agent_id: AgentIdV1::new("agent-1").unwrap(),
-                session_id: "session-1".into(),
-                binding_generation: 1,
-            },
-            idempotency_key: "request-1".into(),
-            expected_revision: 0,
-            checkpoint: "audit complete".into(),
-        };
-        request.validate().unwrap();
-        assert_eq!(
-            serde_json::to_value(&request).unwrap(),
-            serde_json::json!({
-                "schemaVersion": 1,
-                "identity": {
-                    "agentId": "agent-1",
-                    "sessionId": "session-1",
-                    "bindingGeneration": 1
-                },
-                "idempotencyKey": "request-1",
-                "expectedRevision": 0,
-                "checkpoint": "audit complete"
-            })
-        );
-
-        let mut value = serde_json::to_value(&request).unwrap();
-        value
-            .as_object_mut()
-            .unwrap()
-            .insert("paneLayout".into(), serde_json::json!({ "focused": true }));
-        assert!(serde_json::from_value::<AgentCheckpointWriteRequestV1>(value).is_err());
-
-        let mut oversized = request;
-        oversized.checkpoint = "x".repeat(MAX_AGENT_CHECKPOINT_BYTES + 1);
-        assert!(matches!(
-            oversized.validate(),
-            Err(DomainStoreErrorV1::InvalidRecord {
-                field: "checkpoint",
-                ..
-            })
-        ));
     }
 
     #[test]

@@ -3,6 +3,7 @@ import {
 	createContext,
 	type KeyboardEvent,
 	type ReactNode,
+	Suspense,
 	use,
 	useCallback,
 	useEffect,
@@ -10,6 +11,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { LazyCodeEditor } from "@/components/editor/LazyCodeEditor";
 import { ImageViewerBody } from "@/components/files/ImageViewerBody";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -23,24 +25,50 @@ import { IconButton } from "@/components/ui/icon-button";
 import {
 	copyPicture,
 	type PictureOrigin,
-	revealPicture,
+	revealMessageFile,
+	saveMessageFile,
 	savePicture,
+	shareMessageFile,
 	sharePicture,
-} from "@/lib/agents/chat/pictureActions";
+} from "@/lib/agents/chat/messageFileActions";
 import { pictureViewerKey } from "@/lib/agents/chat/pictureViewer";
+import { revealLabel } from "@/lib/files/revealLabel";
+import { type ShownText, TEXT_PREVIEW_BYTES, type TextPreview } from "@/lib/files/textPreview";
 import { t } from "@/lib/i18n";
 import type { InlineImage } from "@/lib/ipc";
 import { showCopyFailure } from "@/lib/platform/clipboardWrite";
 import { showErrorToast, showToast } from "@/lib/toast";
+import { formatBytes } from "@/lib/usage/systemResources";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 /** One picture of a conversation, as the viewer opens it. */
 export interface ViewedPicture extends PictureOrigin {
+	kind?: "picture";
 	/** Names it in its conversation: the key its thumbnail has. */
 	key: string;
 	label: string;
 	read(): Promise<InlineImage>;
 }
+
+/** One text file of a conversation, as the viewer opens it. */
+export interface ViewedText {
+	kind: "text";
+	/** Names it in its conversation: the key its card has. */
+	key: string;
+	label: string;
+	preview: TextPreview;
+	/** Its file on this computer, when it is one. */
+	path?: string;
+	read(): Promise<ShownText>;
+	/** All of its bytes, base64, to save or share. */
+	bytes(): Promise<string>;
+	/** Markdown as its conversation renders a message's: no HTML. */
+	markdown(text: string): ReactNode;
+}
+
+/** What the viewer steps through: a conversation's pictures and text
+ * files, in the order they show. */
+export type ViewedFile = ViewedPicture | ViewedText;
 
 interface PictureScope {
 	has(key: string): boolean;
@@ -63,16 +91,17 @@ interface Opened {
 	open: boolean;
 }
 
-/** A conversation's pictures in its order, and the one viewer they open in
- * (#3114): a thumbnail opens it on its picture, and Left and Right step
- * through the rest of the conversation's, across its messages. The list
- * comes from the conversation's data, not from the thumbnails on screen, so
- * the count holds where the timeline renders only the rows near the view. */
+/** A conversation's pictures and text files in its order, and the one
+ * viewer they open in (#3114): a thumbnail or a card opens it on its file,
+ * and Left and Right step through the rest of the conversation's, across its
+ * messages. The list comes from the conversation's data, not from what is on
+ * screen, so the count holds where the timeline renders only the rows near
+ * the view. */
 export function MessagePictures({
 	pictures,
 	children,
 }: {
-	pictures: readonly ViewedPicture[];
+	pictures: readonly ViewedFile[];
 	children: ReactNode;
 }) {
 	const [opened, setOpened] = useState<Opened | null>(null);
@@ -103,8 +132,8 @@ export function MessagePictures({
 		<MessagePicturesContext value={scope}>
 			{children}
 			{opened && at >= 0 && (
-				<PictureViewer
-					pictures={pictures}
+				<FileViewer
+					files={pictures}
 					at={at}
 					open={opened.open}
 					imageOf={imageOf}
@@ -140,8 +169,68 @@ function StepButton({ side, onClick }: { side: "previous" | "next"; onClick(): v
 	);
 }
 
-function PictureViewer({
-	pictures,
+/** A text file's first 64 KB: Markdown as its conversation renders a
+ * message, code in the read-only editor, other text as monospace lines. */
+export function TextViewerBody({
+	file,
+	text,
+	className = "px-14 pt-12 pb-4",
+	wrap = true,
+}: {
+	file: Pick<ViewedText, "label" | "preview" | "markdown">;
+	text: ShownText;
+	className?: string;
+	/** Whether code and plain-text lines wrap (`false` scrolls horizontally). */
+	wrap?: boolean;
+}) {
+	const plain = (
+		<pre
+			className={
+				wrap
+					? "m-0 font-mono text-[0.8125rem] leading-5 break-words whitespace-pre-wrap text-foreground"
+					: "m-0 font-mono text-[0.8125rem] leading-5 whitespace-pre text-foreground [tab-size:4]"
+			}
+		>
+			{text.text}
+		</pre>
+	);
+	return (
+		<div data-slot="text-viewer" className={`flex h-full min-h-0 flex-col ${className}`}>
+			{file.preview === "code" ? (
+				<div className="min-h-0 flex-1 overflow-hidden rounded-md border border-border">
+					<Suspense fallback={<div className="h-full overflow-auto p-3">{plain}</div>}>
+						<LazyCodeEditor
+							value={text.text}
+							fileName={file.label}
+							readOnly
+							wordWrap={wrap}
+						/>
+					</Suspense>
+				</div>
+			) : (
+				<div className="min-h-0 flex-1 overflow-auto">
+					<div className={file.preview === "markdown" || wrap ? "mx-auto max-w-3xl pb-6" : "min-w-max pb-6"}>
+						{file.preview === "markdown" ? file.markdown(text.text) : plain}
+					</div>
+				</div>
+			)}
+			{!text.whole && (
+				<p data-slot="text-viewer-cut" className="m-0 shrink-0 pt-2 text-center text-xs text-muted-foreground">
+					{t("files.message.cut", { size: formatBytes(TEXT_PREVIEW_BYTES) })}
+				</p>
+			)}
+		</div>
+	);
+}
+
+interface Shown {
+	key: string;
+	image?: InlineImage;
+	text?: ShownText;
+}
+
+function FileViewer({
+	files,
 	at,
 	open,
 	imageOf,
@@ -149,7 +238,7 @@ function PictureViewer({
 	onClose,
 	onClosed,
 }: {
-	pictures: readonly ViewedPicture[];
+	files: readonly ViewedFile[];
 	at: number;
 	open: boolean;
 	imageOf(picture: ViewedPicture): Promise<InlineImage>;
@@ -157,21 +246,22 @@ function PictureViewer({
 	onClose(): void;
 	onClosed(): void;
 }) {
-	const picture = pictures[at];
-	const count = pictures.length;
-	const [shown, setShown] = useState<{ key: string; image?: InlineImage }>();
+	const file = files[at];
+	const count = files.length;
+	const [shown, setShown] = useState<Shown>();
 	useEffect(() => {
 		let live = true;
-		imageOf(picture).then(
-			(image) => live && setShown({ key: picture.key, image }),
-			() => live && setShown({ key: picture.key }),
-		);
+		const show = (content: Omit<Shown, "key">) => live && setShown({ key: file.key, ...content });
+		if (file.kind === "text") file.read().then((text) => show({ text }), () => show({}));
+		else imageOf(file).then((image) => show({ image }), () => show({}));
 		return () => {
 			live = false;
 		};
-	}, [picture, imageOf]);
-	const image = shown?.key === picture.key ? shown.image : undefined;
-	const failed = shown?.key === picture.key && !image;
+	}, [file, imageOf]);
+	const now = shown?.key === file.key ? shown : undefined;
+	const image = now?.image;
+	const text = now?.text;
+	const failed = now !== undefined && !image && !text;
 	const source = useMemo(() => image && `data:${image.mime};base64,${image.dataB64}`, [image]);
 	const mac = isMacPlatform();
 	const step = (by: -1 | 1) => {
@@ -179,18 +269,27 @@ function PictureViewer({
 		if (next >= 0 && next < count) onStep(next);
 	};
 	const save = () => {
-		imageOf(picture)
-			.then((bytes) => savePicture(picture, bytes))
+		if (file.kind === "text") {
+			file
+				.bytes()
+				.then((dataB64) => saveMessageFile(file.label, dataB64))
+				.catch(() => showErrorToast(t("files.message.saveFailed")));
+			return;
+		}
+		imageOf(file)
+			.then((bytes) => savePicture(file, bytes))
 			.catch(() => showErrorToast(t("agents.chat.image.saveFailed")));
 	};
 	const copy = () => {
-		copyPicture(imageOf(picture)).then(
+		if (file.kind === "text") return;
+		copyPicture(imageOf(file)).then(
 			() => showToast(t("common.copiedToClipboard")),
 			() => showCopyFailure(),
 		);
 	};
 	const share = () => {
-		void imageOf(picture).then((bytes) => sharePicture(picture, bytes));
+		if (file.kind === "text") void shareMessageFile({ path: file.path, fileName: file.label }, file.bytes);
+		else void imageOf(file).then((bytes) => sharePicture(file, bytes));
 	};
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
 		// The "…" menu's own keys stay its own.
@@ -203,7 +302,7 @@ function PictureViewer({
 		event.preventDefault();
 		if (action === "previous") step(-1);
 		else if (action === "next") step(1);
-		else if (!image) return;
+		else if (!image && !text) return;
 		else if (action === "save") save();
 		else copy();
 	};
@@ -223,9 +322,13 @@ function PictureViewer({
 				}}
 				className="h-[85vh] w-[90vw] max-w-none grid-rows-1 gap-0 overflow-hidden p-0 sm:max-w-none"
 			>
-				<DialogTitle className="sr-only">{picture.label}</DialogTitle>
+				<DialogTitle className={file.kind === "text" ? "absolute top-3 left-4 max-w-[50%] truncate text-sm font-medium" : "sr-only"}>
+					{file.label}
+				</DialogTitle>
 				{source ? (
-					<ImageViewerBody key={picture.key} src={source} name={picture.label} />
+					<ImageViewerBody key={file.key} src={source} name={file.label} />
+				) : file.kind === "text" && text ? (
+					<TextViewerBody key={file.key} file={file} text={text} />
 				) : failed ? (
 					<p className="m-0 flex h-full items-center justify-center gap-1.5 text-muted-foreground">
 						<ImageOff aria-hidden="true" className="size-4" />
@@ -237,36 +340,40 @@ function PictureViewer({
 				{count > 1 && (
 					<span
 						data-slot="picture-position"
-						className="absolute top-3 left-4 text-xs text-muted-foreground tabular-nums"
+						className={`absolute text-xs text-muted-foreground tabular-nums ${file.kind === "text" ? "top-3.5 left-1/2 -translate-x-1/2" : "top-3 left-4"}`}
 					>
 						{t("agents.chat.image.position", { index: at + 1, count })}
 					</span>
 				)}
 				<div className="absolute top-2.5 right-10 flex items-center gap-0.5">
-					<IconButton title={t("common.save")} disabled={!image} onClick={save}>
+					<IconButton title={t("common.save")} disabled={!image && !text} onClick={save}>
 						<Download />
 					</IconButton>
-					<DropdownMenu>
-						<DropdownMenuTrigger asChild>
-							<IconButton title={t("agents.chat.image.more")} disabled={!image}>
-								<Ellipsis />
-							</IconButton>
-						</DropdownMenuTrigger>
-						<DropdownMenuContent align="end">
-							<DropdownMenuItem onSelect={copy}>{t("agents.chat.image.copy")}</DropdownMenuItem>
-							{mac && picture.path && (
-								<DropdownMenuItem onSelect={() => void revealPicture(picture.path as string)}>
-									{t("sidebar.fileTree.revealInFinder")}
-								</DropdownMenuItem>
-							)}
-							{mac && (
-								<>
-									<DropdownMenuSeparator />
-									<DropdownMenuItem onSelect={share}>{t("common.share")}</DropdownMenuItem>
-								</>
-							)}
-						</DropdownMenuContent>
-					</DropdownMenu>
+					{(file.kind !== "text" || file.path || mac) && (
+						<DropdownMenu>
+							<DropdownMenuTrigger asChild>
+								<IconButton title={t("agents.chat.image.more")} disabled={!image && !text}>
+									<Ellipsis />
+								</IconButton>
+							</DropdownMenuTrigger>
+							<DropdownMenuContent align="end">
+								{file.kind !== "text" && (
+									<DropdownMenuItem onSelect={copy}>{t("agents.chat.image.copy")}</DropdownMenuItem>
+								)}
+								{file.path && (
+									<DropdownMenuItem onSelect={() => void revealMessageFile(file.path as string)}>
+										{revealLabel()}
+									</DropdownMenuItem>
+								)}
+								{mac && (
+									<>
+										{(file.kind !== "text" || file.path) && <DropdownMenuSeparator />}
+										<DropdownMenuItem onSelect={share}>{t("common.share")}</DropdownMenuItem>
+									</>
+								)}
+							</DropdownMenuContent>
+						</DropdownMenu>
+					)}
 				</div>
 				{at > 0 && <StepButton side="previous" onClick={() => step(-1)} />}
 				{at < count - 1 && <StepButton side="next" onClick={() => step(1)} />}

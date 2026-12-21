@@ -9,7 +9,7 @@ const agent = `agent-${part}`;
 describe("IDs as text shows them (#2924)", () => {
   it("shows the first 8 characters of a generated ID's random part, whatever its kind", () => {
     for (const id of [agent, `session-${part}`, `workspace-${part}`, `spawn-${part}`, `runtime-native-${part}`,
-      `managed_shell_${part}`, part]) {
+      `managed_shell_${part}`, `local-v1-${part}`, part]) {
       expect(shortId(id)).toBe("970661a0");
     }
   });
@@ -29,6 +29,12 @@ describe("IDs as text shows them (#2924)", () => {
     expect(show(`session-${part}`)).toBe("970661a0b");
     expect(show(`session-${near}`)).toBe("970661a0f");
     expect(show(far)).toBe("12345678");
+  });
+
+  it("shows no ID as a word typed beside them, so a refused word is never offered back", () => {
+    const show = shortIds([agent, `agent-${"12345678".repeat(4)}`], ["970661a0", "agent-1234", "worker"]);
+    expect(show(agent)).toBe("970661a0b");
+    expect(show(`agent-${"12345678".repeat(4)}`)).toBe("12345678");
   });
 
   it("tells a beginning as text shows it from a whole ID", () => {

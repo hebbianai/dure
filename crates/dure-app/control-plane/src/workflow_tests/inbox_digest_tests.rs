@@ -422,3 +422,217 @@ async fn a_wake_no_delivery_has_stands_for_nothing_here() {
         assert_eq!(refused.code, "orchestration_request_invalid", "{reference}");
     }
 }
+
+/// Moving a worker's inbox to a new Session re-queues unread Messages once
+/// (`session_rebound`) so the new Session is woken once for the backlog,
+/// while already-read Messages are not re-announced (#2429).
+#[tokio::test]
+async fn rebind_reannounces_unread_messages_once_and_skips_read_messages() {
+    let (_root, state, _launcher, deliverer) =
+        fixture_with_delivery(Vec::new(), vec![DeliveryOutcome::Succeed; 3]).await;
+    let (context, body) = prepare_exact_session_message(&state).await;
+    let source: WorkflowSessionGenerationV1 =
+        serde_json::from_value(body["session"].clone()).unwrap();
+    let opened_at = crate::now_ms().unwrap();
+
+    // Two unread Messages arrive on `source`: the first writes a wake, the
+    // second rides behind it (`earlier_wake_unread`). Neither is read.
+    send_update(&state, &body, 0, Value::Null, opened_at).await;
+    send_update(&state, &body, 1, Value::Null, opened_at + 100).await;
+    assert_eq!(deliverer.requests().len(), 1);
+    assert_eq!(deliverer.requests()[0].session, source);
+
+    // The Agent moves to a new Session (restart, account switch, or live
+    // switch at idle) without having read its inbox.
+    let target = WorkflowSessionGenerationV1 {
+        session_id: "worker-session-rebound-2429".into(),
+        runner_instance: "worker-instance-rebound-2429".into(),
+        channel_epoch: "2".into(),
+        host_instance_id: "worker-host-rebound-2429".into(),
+        terminal_epoch: "worker-terminal-rebound-2429".into(),
+        ..source.clone()
+    };
+    fs::write(
+        state
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{}.json", target.session_id)),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "session_id": target.session_id,
+            "workspace_id": target.workspace_id,
+            "session_class": "managed",
+            "lifecycle": "ready",
+            "provider_id": target.provider_id.as_str(),
+            "runner_principal": target.runner_principal,
+            "runner_instance": target.runner_instance,
+            "channel_epoch": target.channel_epoch,
+            "host_instance_id": target.host_instance_id,
+            "terminal_epoch": target.terminal_epoch,
+            "output_seq": "1",
+            "health": "healthy",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut authority = state
+        .store
+        .agent_checkpoint_binding_authority(&AgentIdV1::new("coordinator-1").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    authority.binding.session_id = target.session_id.clone();
+    authority.binding.binding_generation += 1;
+    authority.binding.provider_conversation_id = Some("coordinator-conversation".into());
+    authority.runner_instance = target.runner_instance.clone();
+    authority.channel_epoch = target.channel_epoch.clone();
+    authority.host_instance_id = target.host_instance_id.clone();
+    authority.terminal_epoch = target.terminal_epoch.clone();
+    authority.updated_at_ms = opened_at + 500;
+    state
+        .store
+        .upsert_agent_checkpoint_binding_authority(&authority)
+        .await
+        .unwrap();
+    let receipt = state
+        .store
+        .rebind_orchestration_dispatch_session(
+            &dure_app_sqlite::OrchestrationDispatchSessionRebindRequestV1 {
+                schema_version: 1,
+                operation_id: "rebind-2429-1".into(),
+                source: source.clone(),
+                target: target.clone(),
+                rebound_at_ms: opened_at + 500,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(receipt.outcome).unwrap(),
+        json!("rebound")
+    );
+
+    // Exactly one unread delivery carries `session_rebound`, and flushing
+    // `target` writes one wake for the whole backlog.
+    let rebound = state
+        .store
+        .queued_orchestration_wakes(
+            &[dure_app_sqlite::SESSION_REBOUND_WAKE_REASON],
+            i64::MAX,
+            0,
+            16,
+        )
+        .await
+        .unwrap();
+    assert_eq!(rebound.len(), 1, "{rebound:#?}");
+    assert_eq!(rebound[0].session, target);
+
+    let mut attempted = HashMap::new();
+    let flush_set =
+        std::collections::BTreeSet::from([crate::interaction_wake::SessionWatchKey::of_session(
+            &target,
+        )]);
+    crate::interaction_wake::flush_session_wakes(
+        &state,
+        opened_at + 600,
+        &flush_set,
+        &mut attempted,
+    )
+    .await;
+    assert_eq!(deliverer.requests().len(), 2);
+    assert_eq!(deliverer.requests()[1].session, target);
+
+    // Once the new Session reads its inbox (Observed), a later move to
+    // another Session does not re-announce the already-read Messages.
+    let target_context = serde_json::to_value(
+        crate::exact_orchestration_context(&state, &target)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let _ = context;
+    worker_read(
+        &state,
+        &target_context,
+        "read-rebound",
+        &json!(0),
+        128,
+        None,
+    )
+    .await;
+
+    let target2 = WorkflowSessionGenerationV1 {
+        session_id: "worker-session-rebound-2429-2".into(),
+        runner_instance: "worker-instance-rebound-2429-2".into(),
+        channel_epoch: "3".into(),
+        host_instance_id: "worker-host-rebound-2429-2".into(),
+        terminal_epoch: "worker-terminal-rebound-2429-2".into(),
+        ..target.clone()
+    };
+    state
+        .store
+        .rebind_orchestration_dispatch_session(
+            &dure_app_sqlite::OrchestrationDispatchSessionRebindRequestV1 {
+                schema_version: 1,
+                operation_id: "rebind-2429-2".into(),
+                source: target,
+                target: target2,
+                rebound_at_ms: opened_at + 1_000,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let after_read = state
+        .store
+        .queued_orchestration_wakes(
+            &[dure_app_sqlite::SESSION_REBOUND_WAKE_REASON],
+            i64::MAX,
+            0,
+            16,
+        )
+        .await
+        .unwrap();
+    assert!(after_read.is_empty(), "{after_read:#?}");
+}
+
+/// Flushing a Session's queued wakes delivers a held wake immediately when
+/// its turn ends, instead of waiting for the 30 s–5 min retry timer (#2410).
+#[tokio::test]
+async fn flush_session_wakes_bypasses_the_retry_timer_when_the_session_is_ready() {
+    let (_root, state, _launcher, deliverer) = fixture_with_delivery(
+        Vec::new(),
+        vec![
+            DeliveryOutcome::Fail("hmux_agent_prompt_runtime_changed", false),
+            DeliveryOutcome::Succeed,
+        ],
+    )
+    .await;
+    let (_context, body) = prepare_exact_session_message(&state).await;
+    let session: WorkflowSessionGenerationV1 =
+        serde_json::from_value(body["session"].clone()).unwrap();
+    let opened_at = crate::now_ms().unwrap();
+
+    send_update(&state, &body, 0, Value::Null, opened_at).await;
+    assert_eq!(deliverer.requests().len(), 1);
+
+    // One second later the 30 s fallback retry timer does not retry yet.
+    let mut attempted = HashMap::new();
+    retry_at(&state, opened_at + 1_000, &mut attempted).await;
+    assert_eq!(deliverer.requests().len(), 1);
+
+    // A session-scoped flush triggered by Host turn-end delivers at once.
+    let flush_set =
+        std::collections::BTreeSet::from([crate::interaction_wake::SessionWatchKey::of_session(
+            &session,
+        )]);
+    crate::interaction_wake::flush_session_wakes(
+        &state,
+        opened_at + 1_000,
+        &flush_set,
+        &mut attempted,
+    )
+    .await;
+    assert_eq!(deliverer.requests().len(), 2);
+}

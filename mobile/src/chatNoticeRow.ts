@@ -1,18 +1,22 @@
 /**
- * Dure's notice in a chat-owned agent's conversation (#2012, #1799), as the
- * desktop draws it (`ChatNotice`): one quiet line in the agent's turn, never
- * the person's bubble. What became of a Chat lead's child Runs opens onto
- * what the lead was told; a message from an agent on another backend says
- * who it is from and its first line, in two lines at most, and opens onto the
- * whole message when there is more. Never the frame the agent read, which
- * names the sender by ID.
+ * Dure's notice in a chat-owned agent's conversation (#2012, #1799, #2790),
+ * as the desktop draws it (`ChatNotice`): one quiet line in the agent's turn,
+ * never the person's bubble. What became of a Chat lead's child Runs, a move
+ * to another account and a kind the phone doesn't know open onto what the
+ * agent was told; a message from an agent on another backend says who it is
+ * from and its first line, in two lines at most, and opens onto the whole
+ * message when there is more. Never the frame the agent read, which names
+ * the sender by ID.
  */
 
 import { agentNoticeGroups, agentNoticeTone } from "@/lib/agents/chat/agentNotice";
+import { stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
 import { framedMessagePreview, remoteQuote } from "@/lib/interactions/framedMessage";
+import iconArrowLeftRight from "./assets/icon-arrow-left-right.svg";
 import iconBell from "./assets/icon-bell.svg";
 import iconBellRing from "./assets/icon-bell-ring.svg";
 import iconInbox from "./assets/icon-inbox.svg";
+import iconInfo from "./assets/icon-info.svg";
 import type { AgentChatItemNotice } from "./agentChatItemNotice";
 import type { CopyText } from "./chatCodeBlock";
 import { markdownBlocks } from "./chatMessageRow";
@@ -23,6 +27,7 @@ import { labelSenderName, remoteSenderName } from "./messageSender";
 
 type ChildResults = Extract<AgentChatItemNotice, { kind: "child_results" }>;
 type RemoteMessage = Extract<AgentChatItemNotice, { kind: "remote_message" }>;
+type Sentence = Extract<AgentChatItemNotice, { kind: "account_move" | "other" }>;
 
 /** The message a notice is, as the computer sent it. */
 interface Told {
@@ -46,7 +51,8 @@ export function noticeRow(
   const row = element("div", "chat__notice");
   row.dataset.notice = notice.kind;
   if (notice.kind === "remote_message") drawRemoteMessage(row, notice, told, copyText, opened, key);
-  else row.append(childResults(notice, told, copyText, opened, key));
+  else if (notice.kind === "child_results") row.append(childResults(notice, told, copyText, opened, key));
+  else row.append(sentence(notice, told, copyText, opened, key));
   return row;
 }
 
@@ -110,6 +116,31 @@ function childResults(
         attention ? "chat__summary-icon chat__notice-icon--attention" : "chat__summary-icon",
       ),
       parts: said.map((phrase) => element("span", "chat__summary-part", phrase)),
+      body: opensOnto(told.markdown, told.truncated, copyText),
+    },
+    opened,
+    key,
+  );
+}
+
+/** A notice of one sentence: a move to another account, by why its turn
+ * had stopped and never by an account's name, and a kind the phone doesn't
+ * know by the computer's own sentence. */
+function sentence(
+  notice: Sentence,
+  told: Told,
+  copyText: CopyText,
+  opened: Set<string>,
+  key: string,
+): HTMLElement {
+  const said =
+    notice.kind === "other"
+      ? notice.summary
+      : t(stoppedAtLimit(notice.stoppedBy) ? "agentChat.notice.accountMove.limit" : "agentChat.notice.accountMove.other");
+  return foldedRow(
+    {
+      icon: glyph(notice.kind === "other" ? iconInfo : iconArrowLeftRight, 14, "chat__summary-icon"),
+      parts: [element("span", "chat__summary-part", said)],
       body: opensOnto(told.markdown, told.truncated, copyText),
     },
     opened,

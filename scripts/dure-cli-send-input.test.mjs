@@ -109,7 +109,7 @@ describe("scriptable dure send input", () => {
 
   it.each(["pane:stable-slot", "launcher:previous", "agent:previous"])("accepts the actual draft pane receipt %s without guessing a pane target", async (panelId) => {
     const { run, requests } = await fixture({ structured: true, panelId });
-    const result = await run(["worker", "draft", "--no-enter", "--json"]);
+    const result = await run(["worker", "--no-enter", "--json", "draft"]);
     expect(result).toMatchObject({ code: 0, stderr: "" });
     expect(requests).toHaveLength(1);
     expect(requests[0].payload).not.toHaveProperty("targetPanelId");
@@ -119,7 +119,7 @@ describe("scriptable dure send input", () => {
   it.each([["--window-label", "main"], []])("never submits Chat through the app when the backend is missing (%s)", async (...flags) => {
     const { run, requests } = await fixture({ structured: true, refused: true,
       refusal: { code: "hmux_input_failed", message: "agent_chat_page_unavailable" } });
-    const result = await run(["worker", "hello", "--json", "--idempotency-key", "submit-1", ...flags]);
+    const result = await run(["worker", "--json", "--idempotency-key", "submit-1", ...flags, "hello"]);
     expect(result.code).not.toBe(0);
     expect(failedReport(result, "not_sent").message).toContain("Nothing was sent.");
     expect(requests).toEqual([]);
@@ -135,7 +135,7 @@ describe("scriptable dure send input", () => {
     { receipt: { kind: "structured_chat", delivery: "unknown" } },
   ])("does not accept a mismatched draft receipt or retry it: %j", async (inputPatch) => {
     const { run, requests } = await fixture({ structured: true, inputPatch });
-    const result = await run(["worker", "hello", "--no-enter", "--json", "--idempotency-key", "submit-conflict"]);
+    const result = await run(["worker", "--no-enter", "--json", "--idempotency-key", "submit-conflict", "hello"]);
     expect(result.code).not.toBe(0);
     expect(failedReport(result, "outcome_unknown").code).toBe("dure_send_receipt_invalid");
     expect(result.stderr).toContain("structured input receipt");
@@ -145,7 +145,7 @@ describe("scriptable dure send input", () => {
 
   it.each([undefined, null, "", 42])("refuses a missing or malformed draft pane receipt %s without retry", async (panelId) => {
     const { run, requests } = await fixture({ structured: true, panelId, omitPaneId: panelId === undefined });
-    const result = await run(["worker", "draft", "--no-enter", "--json"]);
+    const result = await run(["worker", "--no-enter", "--json", "draft"]);
     expect(result.code).not.toBe(0);
     expect(failedReport(result, "outcome_unknown").code).toBe("dure_send_receipt_invalid");
     expect(result.stderr).toContain("structured input receipt");
@@ -154,7 +154,7 @@ describe("scriptable dure send input", () => {
 
   it("does not retry an uncertain draft after the HTTP response is lost", async () => {
     const { run, requests } = await fixture({ structured: true, lostResponse: true });
-    const result = await run(["worker", "message", "--no-enter", "--json", "--idempotency-key", "lost-receipt"]);
+    const result = await run(["worker", "--no-enter", "--json", "--idempotency-key", "lost-receipt", "message"]);
     expect(result.code).not.toBe(0);
     failedReport(result, "outcome_unknown");
     expect(result.stderr).toContain("lost-receipt");
@@ -163,7 +163,7 @@ describe("scriptable dure send input", () => {
 
   it("reports an uncertain structured receipt without retrying or claiming success", async () => {
     const { run, requests } = await fixture({ structured: true, wrongReceipt: true });
-    const result = await run(["worker", "draft", "--no-enter", "--json"]);
+    const result = await run(["worker", "--no-enter", "--json", "draft"]);
     expect(result.code).not.toBe(0);
     expect(failedReport(result, "outcome_unknown").code).toBe("dure_send_receipt_invalid");
     expect(result.stderr).toContain("structured input receipt");
@@ -172,7 +172,7 @@ describe("scriptable dure send input", () => {
 
   it("retains a structured broker refusal without retrying", async () => {
     const { run, requests } = await fixture({ structured: true, refused: true });
-    const result = await run(["worker", "draft", "--no-enter", "--json"]);
+    const result = await run(["worker", "--no-enter", "--json", "draft"]);
     expect(result.code).not.toBe(0);
     expect(failedReport(result, "outcome_unknown").code).toBe("stale_generation");
     expect(result.stderr).toContain("stale_generation");
@@ -241,7 +241,7 @@ describe("scriptable dure send input", () => {
 
   it("preserves literal source-option names after --", async () => {
     const { run, requests } = await fixture();
-    const result = await run(["worker", "--", "--stdin", "--file", "--json"]);
+    const result = await run(["worker", "--", "--stdin --file --json"]);
     expect(result.code).toBe(0);
     expect(requests[0].payload.text).toBe(`${HEADER}--stdin --file --json`);
   });
@@ -277,7 +277,7 @@ describe("scriptable dure send input", () => {
 
   it("sends ordinary input through an app that predates the guard and warns", async () => {
     const { run, requests } = await fixture({ appCapabilities: [] });
-    const result = await run(["worker", "lane report", "--json"]);
+    const result = await run(["worker", "--json", "lane report"]);
     expect(result.code).toBe(0);
     expect(requests).toHaveLength(1);
     expect(requests[0].payload).not.toHaveProperty("draftGuardWaitMs");
@@ -289,7 +289,7 @@ describe("scriptable dure send input", () => {
 
   it("warns when a session's Host answers a guarded send with ordinary input", async () => {
     const { run, requests } = await fixture({ unguardedHost: true });
-    const result = await run(["worker", "lane report", "--json"]);
+    const result = await run(["worker", "--json", "lane report"]);
     expect(result.code).toBe(0);
     expect(requests[0].payload.draftGuardWaitMs).toBe(30_000);
     expect(result.stderr).toContain("its Hmux runtime predates draft-guarded input");
@@ -306,7 +306,7 @@ describe("scriptable dure send input", () => {
     [undefined, "input through the Dure app writes --ignore-draft as typed"],
   ])("sends --ignore-draft through the app as ordinary input with a warning (app capabilities %j)", async (appCapabilities, cause) => {
     const { run, requests } = await fixture(appCapabilities ? { appCapabilities } : {});
-    const result = await run(["worker", "lane report", "--ignore-draft", "--json"]);
+    const result = await run(["worker", "--ignore-draft", "--json", "lane report"]);
     expect(result.code).toBe(0);
     expect(requests[0].payload).not.toHaveProperty("draftGuardWaitMs");
     expect(result.stderr).toContain("dure send: warning: worker was sent as ordinary input, which an open question");
@@ -320,7 +320,7 @@ describe("scriptable dure send input", () => {
       message: "the target terminal has unsubmitted input from its user; nothing was written",
       deliveryState: "not_written",
     } });
-    const result = await run(["worker", "lane report", "--draft-wait", "3"]);
+    const result = await run(["worker", "--draft-wait", "3", "lane report"]);
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain("hmux_input_draft_pending");
     expect(result.stderr).toContain("after waiting 3s");
@@ -341,7 +341,7 @@ describe("scriptable dure send input", () => {
       message: "the target terminal has unsubmitted input from its user; nothing was written",
       deliveryState: "not_written",
     } });
-    const result = await run(["worker", "lane report", "--draft-wait", "0", "--json"]);
+    const result = await run(["worker", "--draft-wait", "0", "--json", "lane report"]);
     expect(result.code).toBe(1);
     expect(failedReport(result, "not_sent").code).toBe("hmux_input_draft_pending");
     expect(requests).toHaveLength(1);
@@ -391,7 +391,7 @@ describe("scriptable dure send input", () => {
 
   it("reports a name Agents in several projects share as JSON that says nothing was sent", async () => {
     const { run, requests } = await fixture({ otherAgents: [namesake] });
-    const result = await run(["worker", "hello", "--json"]);
+    const result = await run(["worker", "--json", "hello"]);
     expect(result.code).toBe(1);
     expect(failedReport(result, "not_sent").code).toBe("dure_send_target_ambiguous");
     expect(requests).toEqual([]);

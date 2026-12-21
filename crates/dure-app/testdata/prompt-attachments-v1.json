@@ -49,6 +49,18 @@
       "text": "봐줘",
       "paths": ["/Users/a b/.dure/chat-attachments/phone-7/0-스크린샷.png"],
       "prompt": "봐줘\n\nRead the attached image 1 before starting: /Users/a b/.dure/chat-attachments/phone-7/0-스크린샷.png"
+    },
+    {
+      "case": "a Windows drive path round-trips",
+      "text": "Check this screenshot",
+      "paths": ["C:\\Users\\a b\\.dure\\chat-attachments\\phone-8\\0-shot.png"],
+      "prompt": "Check this screenshot\n\nRead the attached image 1 before starting: C:\\Users\\a b\\.dure\\chat-attachments\\phone-8\\0-shot.png"
+    },
+    {
+      "case": "a Windows UNC path round-trips",
+      "text": "Look",
+      "paths": ["\\\\server\\share\\.dure\\chat-attachments\\phone-9\\0-shot.png"],
+      "prompt": "Look\n\nRead the attached image 1 before starting: \\\\server\\share\\.dure\\chat-attachments\\phone-9\\0-shot.png"
     }
   ],
   "splits": [
@@ -111,6 +123,36 @@
       "prompt": "Read the attached image 1 before starting: /home/a/.dure/chat-attachments/phone-1/0-image.jpg\nRead the attached image 2 before starting: /home/a/.dure/chat-attachments/phone-1/1-image.jpg",
       "body": "",
       "paths": ["/home/a/.dure/chat-attachments/phone-1/0-image.jpg", "/home/a/.dure/chat-attachments/phone-1/1-image.jpg"]
+    },
+    {
+      "case": "a Windows drive path with forward slashes",
+      "prompt": "look\n\nRead the attached image 1 before starting: c:/Users/a/.dure/chat-attachments/phone-1/0-image.png",
+      "body": "look",
+      "paths": ["c:/Users/a/.dure/chat-attachments/phone-1/0-image.png"]
+    },
+    {
+      "case": "a Windows verbatim path already recorded before stripping",
+      "prompt": "look\n\nRead the attached image 1 before starting: \\\\?\\C:\\Users\\a\\.dure\\chat-attachments\\phone-1\\0-image.png",
+      "body": "look",
+      "paths": ["\\\\?\\C:\\Users\\a\\.dure\\chat-attachments\\phone-1\\0-image.png"]
+    },
+    {
+      "case": "a Windows drive root alone is not a path",
+      "prompt": "look\n\nRead the attached image 1 before starting: C:\\",
+      "body": "look\n\nRead the attached image 1 before starting: C:\\",
+      "paths": []
+    },
+    {
+      "case": "a Windows drive-relative path is not a reference",
+      "prompt": "look\n\nRead the attached image 1 before starting: C:0-image.png",
+      "body": "look\n\nRead the attached image 1 before starting: C:0-image.png",
+      "paths": []
+    },
+    {
+      "case": "a bare double backslash is not a path",
+      "prompt": "look\n\nRead the attached image 1 before starting: \\\\",
+      "body": "look\n\nRead the attached image 1 before starting: \\\\",
+      "paths": []
     }
   ]
 }

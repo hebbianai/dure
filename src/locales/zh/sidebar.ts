@@ -10,7 +10,6 @@ export const sidebar: Record<string, string> = {
 	"sidebar.fileTree.emptyFolder": "（空）",
 	"sidebar.fileTree.loadFailedRetry": "加载失败 — 重试",
 	"sidebar.fileTree.noFiles": "没有文件",
-	"sidebar.fileTree.revealInFinder": "在 Finder 中显示",
 	"sidebar.fileTree.search": "搜索文件",
 	"sidebar.fileTree.searchResults": "文件搜索结果",
 	"sidebar.files.allFiles": "所有文件",

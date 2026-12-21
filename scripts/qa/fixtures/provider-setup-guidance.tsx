@@ -1,6 +1,8 @@
 import { createRoot } from "react-dom/client";
-import { AddAgentBody } from "@/components/agents/addAgent/AddAgentBody";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { WorkNewComposer } from "@/components/work/WorkNewComposer";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
+import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
 import { providerInstallCommand } from "@/lib/agents/providerInstallCommand";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
@@ -17,7 +19,8 @@ const project: Project = {
 const backend = createAgentRunBackendFixture({ projectId: project.id });
 const receipt = {
 	closed: 0, copied: [] as string[], commands: [] as string[],
-	previews: [] as unknown[], applies: [] as unknown[],
+	starts: [] as unknown[],
+	statusKeys: [] as unknown[],
 	reasonCode: "provider_executable_not_found",
 };
 const fixtureWindow = window as unknown as {
@@ -25,24 +28,26 @@ const fixtureWindow = window as unknown as {
 	__DURE_PROVIDER_GUIDE__: unknown;
 };
 const invoke = fixtureWindow.__TAURI_INTERNALS__.invoke.bind(fixtureWindow.__TAURI_INTERNALS__);
-let preview: unknown;
 fixtureWindow.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
 	receipt.commands.push(command);
 	if (command === "dure_backend_route_assert") return backend.invokeCommand(command, args);
 	if (command === "dure_backend_request") {
-		if (args.operation === "agent_spawn.preview") {
-			receipt.previews.push(args.body);
-			preview = await backend.invokeCommand(command, args);
-			return preview;
-		}
-		if (args.operation === "agent_spawn.status") return preview;
-		if (args.operation === "agent_spawn.apply") {
-			receipt.applies.push(args.body);
-			throw {
-				code: "agent_spawn_provider_unavailable", message: "Provider setup fixture failure.",
-				details: { reasonCode: receipt.reasonCode, disposition: "retry_same" },
-			};
-		}
+        if (args.operation === "agent_spawn.suggest_name") {
+            const envelope = await backend.invokeCommand(command, { ...args, operation: "provider_launch_defaults.get" }) as Record<string, unknown>;
+            return { ...envelope, result: { schemaVersion: 1, name: "check-provider" } };
+        }
+        if (args.operation === "agent_spawn.status") {
+            receipt.statusKeys.push((args.body as Record<string, unknown>).idempotencyKey);
+            const envelope = await backend.invokeCommand(command, { ...args, operation: "provider_launch_defaults.get" }) as Record<string, unknown>;
+            return { ...envelope, result: { schemaVersion: 1, receipt: null } };
+        }
+        if (args.operation === "agent_spawn.start") {
+            receipt.starts.push(args.body);
+            throw {
+                code: "agent_spawn_provider_unavailable", message: "Provider setup fixture failure.",
+                details: { reasonCode: receipt.reasonCode, disposition: "retry_same" },
+            };
+        }
 		throw new Error(`Unexpected backend operation: ${args.operation}`);
 	}
 	if (command === "list_dir") return [];
@@ -62,7 +67,7 @@ useStore.setState((state) => ({
 fixtureWindow.__DURE_PROVIDER_GUIDE__ = {
 	receipt,
 	labels: {
-		submit: t("agents.add.submit"), guide: t("agents.add.installationGuide"),
+		submit: t("agents.chat.send"), guide: t("agents.add.installationGuide"),
 		retry: t("common.retry"),
 		failure: t("ipc.dureRun.providerNotFound"),
 		provider: t("common.agent"),
@@ -70,16 +75,11 @@ fixtureWindow.__DURE_PROVIDER_GUIDE__ = {
 	},
 	command: providerInstallCommand("claude"),
 };
+useWorkNewStore.setState({ open: true, choices: {
+    projectId: project.id, hostId: null, provider: "claude", accountId: null,
+    model: null, effort: null, permission: "inherit", name: null, reportsTo: null,
+} });
+useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ body: "Check provider setup" }));
 createRoot(document.getElementById("root")!).render(
-	<Dialog open onOpenChange={() => { receipt.closed += 1; }}>
-		<DialogContent style={{ width: "min(94vw, 698px)", maxWidth: "698px" }}>
-			<DialogTitle>{t("agents.add.title")}</DialogTitle>
-			<AddAgentBody
-				desktopId="guide-space" initialHostId={null} initialProvider="claude"
-				onClose={() => { receipt.closed += 1; }}
-				onBrowse={() => { throw new Error("Unexpected folder dialog"); }}
-				onAddHost={() => { throw new Error("Unexpected host dialog"); }}
-			/>
-		</DialogContent>
-	</Dialog>,
+    <main className="flex h-screen flex-col"><WorkNewComposer onCancel={() => { receipt.closed += 1; }} /></main>,
 );

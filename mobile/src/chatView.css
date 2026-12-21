@@ -199,6 +199,73 @@
   white-space: normal;
 }
 
+/* A text file a message carries (#3114): its chip, then its first lines,
+   faded out where there is more, and Show more. It takes the row's width. */
+.chat__file-item:has(> .chat__text) {
+  flex-basis: 100%;
+}
+
+.chat__text {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--glass-tint-selected);
+}
+
+.chat__text .chat__text-chip {
+  border-radius: 0;
+  background: transparent;
+}
+
+/* Six monospace lines, and Markdown no taller. */
+.chat__text-lines {
+  max-height: calc(104.4 * var(--type) + 10px);
+  overflow: hidden;
+  padding: 0 12px 10px;
+  color: var(--foreground);
+  font-size: calc(14 * var(--type));
+  line-height: 1.45;
+}
+
+.chat__text-lines > * + * {
+  margin-top: 6px;
+}
+
+.chat__text-lines--cut {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
+}
+
+/* Code and logs are cut at the card's edge, never wrapped. */
+.chat__text-pre {
+  margin: 0;
+  overflow: hidden;
+  font: 400 calc(12 * var(--type))/1.45 var(--font-mono);
+  tab-size: 4;
+  white-space: pre;
+}
+
+.chat__text-more {
+  min-height: 44px;
+  align-self: flex-start;
+  border: 0;
+  padding: 0 12px 4px;
+  background: none;
+  color: var(--muted-foreground);
+  font-family: inherit;
+  font-size: calc(13 * var(--type));
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
+}
+
+.chat__text-more:active {
+  color: var(--foreground);
+}
+
 .chat__list-block {
   margin: 0;
   padding-left: 22px;
@@ -248,11 +315,111 @@
   color: var(--foreground);
 }
 
+/* A long address wraps inside the column instead of running past it. */
+.chat__link {
+  display: inline;
+  max-width: 100%;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.chat__link-failed {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: calc(13 * var(--type));
+}
+
 .chat__inline-code {
   padding: 1px 4px;
   border-radius: 4px;
   background: var(--glass-chrome);
   font: 400 calc(13 * var(--type))/1.539 var(--font-mono);
+}
+
+/* The rest of what an agent writes, as the one message parser reads it
+   (`chatMessageRow.ts`): headings at three sizes from the message's own, a
+   quote, a rule, struck words, links out to the web, and tables. */
+.chat__heading {
+  margin: 0;
+  font-size: 1em;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+h1.chat__heading {
+  font-size: 1.2em;
+}
+
+h2.chat__heading {
+  font-size: 1.1em;
+}
+
+/* A block that sets its own margins still keeps the gap between a message's
+   blocks above it; a heading keeps a wider one. */
+.chat__bubble > * + :is(.chat__list-block, .chat__quote) {
+  margin-top: 8px;
+}
+
+.chat__bubble > * + .chat__heading {
+  margin-top: 14px;
+}
+
+.chat__quote {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--glass-edge);
+  color: var(--muted-foreground);
+}
+
+.chat__quote > * + * {
+  margin-top: 8px;
+}
+
+.chat__rule {
+  height: 0;
+  margin: 12px 0 4px;
+  border: 0;
+  border-top: 1px solid var(--glass-edge);
+}
+
+/* A table scrolls sideways inside the message rather than widen it, and its
+   columns keep their natural widths: each cell's words sit in a box as wide
+   as they are, up to about 40 characters, so only a long cell wraps. */
+.chat__table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.chat__table table {
+  border-collapse: collapse;
+  font: 400 calc(14 * var(--type))/1.429 var(--font-ui);
+}
+
+.chat__table th,
+.chat__table td {
+  padding: 6px 10px;
+  border: 1px solid var(--glass-edge);
+  text-align: start;
+  vertical-align: top;
+}
+
+.chat__table th {
+  background: var(--surface-sunken);
+  font-weight: 600;
+}
+
+.chat__cell {
+  display: inline-block;
+  width: max-content;
+  max-width: 40ch;
 }
 
 /* Where the provider summarized the conversation (`chatSummaryRow.ts`), in both chats: one quiet

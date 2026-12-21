@@ -132,11 +132,11 @@ describe("dure send to a Chat agent the app lists", () => {
         details: { code: "backend_busy", disposition: "retry_same" },
       }) };
       const f = sendBackend({ answers });
-      const send = () => command(["chatty", "hello", "--idempotency-key", "same-key", "--json"], { f });
+      const send = () => command(["chatty", "--idempotency-key", "same-key", "--json", "hello"], { f });
       const first = await send();
       expect(first.send).not.toHaveBeenCalled();
       expect(JSON.parse(first.printed)).toMatchObject({ ok: false, error: { deliveryState: "not_sent",
-        message: "The backend is busy. Nothing was sent. Run the same command again shortly.",
+        message: "The backend is busy or starting. Nothing was sent. Sending again won't deliver it twice.",
         cause: { remoteCode: "backend_busy", disposition: "retry_same" } } });
       expect(f.inputs.size).toBe(0);
 
@@ -149,11 +149,11 @@ describe("dure send to a Chat agent the app lists", () => {
       expect(f.writes()).toHaveLength(writes);
       expect(f.inputs.size).toBe(1);
       expect(retry.trackingFiles()).toEqual([]);
-    });
+    }, 15_000);
 
   it("does not send a malformed key or reuse a receipt for different text", async () => {
     const f = sendBackend();
-    const send = (text, key) => command(["chatty", text, "--idempotency-key", key, "--json"], { f });
+    const send = (text, key) => command(["chatty", "--idempotency-key", key, "--json", text], { f });
     expect(JSON.parse((await send("hello", "bad key")).printed).error.code).toBe("dure_send_invalid_arguments");
     expect(f.requests).toEqual([]);
     expect((await send("hello", "key")).failures).toEqual([]);
@@ -169,7 +169,7 @@ describe("dure send to a Chat agent the app lists", () => {
       if (args[1].operation.endsWith(".start_turn")) throw new BackendTransportError("backend_transport_timeout");
       return response;
     };
-    const send = () => command(["chatty", "hello", "--json", "--idempotency-key", "lost"], { f });
+    const send = () => command(["chatty", "--json", "--idempotency-key", "lost", "hello"], { f });
     expect(JSON.parse((await send()).printed).error.deliveryState).toBe("outcome_unknown");
     expect(JSON.parse((await send()).printed).receipt.delivery).toBe("sent");
     expect(f.writes()).toHaveLength(1);

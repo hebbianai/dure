@@ -16,6 +16,7 @@ import type {
 	CodexUsageSnapshot,
 } from "@/lib/ipc";
 import type { CodexAccountUsage } from "@/lib/usage/usageAccounts";
+import { usageDurationLabel } from "@/lib/usage/usageLabels";
 import type { ProviderUsage } from "@/lib/usage/usageMeter";
 import { claudeLogin } from "@/test/claudeLoginUsageFixture";
 import type { AccountProfile } from "@/types";
@@ -431,9 +432,12 @@ describe("UsageBadge", () => {
 		expect(screen.getByText("85%")).toBeTruthy();
 		expect(meterRing(CLAUDE_METER).dataset.level).toBe("warning");
 		expect(meterRing(CODEX_METER).dataset.level).toBe("danger");
+		// The time until the reset, as the reader's language says it.
+		const reset = usageDurationLabel("2h") ?? "";
+		expect(reset).not.toBe("");
 		expect(
 			screen
-				.queryAllByText(/2h/)
+				.queryAllByText(new RegExp(reset))
 				.every((element) => element.classList.contains("sr-only")),
 		).toBe(true);
 		expect(
@@ -443,7 +447,7 @@ describe("UsageBadge", () => {
 		expect(
 			screen.getByLabelText(CLAUDE_METER).querySelector(".sr-only")
 				?.textContent,
-		).toContain("2h");
+		).toContain(reset);
 	});
 
 	it("compact ring의 빈 트랙은 패널 배경과 구분되는 테마 전경 중간톤을 쓴다", async () => {
@@ -1118,7 +1122,7 @@ describe("UsageBadge", () => {
 		expect(modelLimits[0]?.textContent).toContain("100%");
 		expect(modelLimits[0]?.textContent).toContain("1일 2시간 후 재설정");
 		expect(
-			view.getByText(t("usage.source.accountCheckCaptured", { ago: "1분" })),
+			view.getByText(t("usage.source.checkedAgo", { ago: "1분" })),
 		).toBeTruthy();
 
 		fireEvent.pointerDown(
@@ -1128,6 +1132,10 @@ describe("UsageBadge", () => {
 		const other = await screen.findByRole("menuitemradio", {
 			name: "Claude Code check-b",
 		});
+		const menuContent = other.closest('[data-slot="dropdown-menu-content"]');
+		expect(menuContent?.className).toContain("bg-glass-pane");
+		expect(menuContent?.className).toContain("backdrop-blur-none");
+		expect(menuContent?.className).not.toContain("backdrop-blur-[15px]");
 		const otherModel = other.querySelector(
 			'[data-slot="account-menu-separate-limit"]',
 		);

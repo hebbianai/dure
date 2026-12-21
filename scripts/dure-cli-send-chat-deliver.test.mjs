@@ -197,6 +197,146 @@ describe("chat input to a backend that delivers it", () => {
     expect([...f.inputs.values()].map(({ receipt }) => receipt.intent.input)).toEqual(["hello"]);
   });
 
+  it.each(["recovering", "backend_busy", "backend_request_deadline_exceeded"])(
+    "retries a %s retry_same refusal with the same message ID and delivers once", async (code) => {
+      const retrySame = new BackendTransportError("backend_transport_remote_error", {
+        details: { code, disposition: "retry_same" },
+      });
+      let remaining = 2;
+      const f = delivering();
+      const baseRequest = f.requestBackend;
+      f.requestBackend = async (profile, request, options) => {
+        if (request.operation === DELIVER && remaining > 0) {
+          remaining -= 1;
+          f.requests.push(request);
+          throw retrySame;
+        }
+        return baseRequest(profile, request, options);
+      };
+      const { send, pause } = sender(f);
+      const result = await send();
+      expect(result.receipt.delivery).toBe("sent");
+      expect(f.writes()).toHaveLength(3);
+      expect(new Set(f.writes().map(({ body }) => body.clientMessageId)).size).toBe(1);
+      expect(f.inputs.size).toBe(1);
+      expect(pause).toHaveBeenCalledTimes(2);
+    });
+
+  it("stops retrying retry_same refusals within the send's existing deadline and explains why", async () => {
+    const retrySame = new BackendTransportError("backend_transport_remote_error", {
+      details: { code: "recovering", disposition: "retry_same" },
+    });
+    const f = delivering({ answers: { [DELIVER]: retrySame } });
+    let nowMs = 1_000;
+    const seenDeadlines = [];
+    const baseRequest = f.requestBackend;
+    f.requestBackend = async (profile, request, options) => {
+      seenDeadlines.push(options?.deadlineMs);
+      nowMs += 100;
+      return baseRequest(profile, request, options);
+    };
+    const pause = vi.fn(async (ms) => {
+      nowMs += ms;
+    });
+    const backend = { ...f.backend, transportOptions: { deadlineMs: 1_500 } };
+    const error = await sendChatInput({
+      agentId: "agent-chat", text: "hello", idempotencyKey: "key-1", now: () => 7,
+      clock: () => nowMs, backend, requestBackend: f.requestBackend, pause, checking: () => {},
+    }).catch((caught) => caught);
+    expect(error).toMatchObject({
+      code: "chat_input_refused",
+      deliveryState: "not_sent",
+      message: "The backend is busy or starting. Nothing was sent. Sending again won't deliver it twice.",
+    });
+    // Never sleeps past the 1500 ms deadline (250 ms + 1000 ms fit, 3000 ms does not).
+    expect(nowMs - 1_000).toBeLessThanOrEqual(1_500);
+    expect(seenDeadlines.every((deadline) => deadline <= 1_500)).toBe(true);
+    expect(pause.mock.calls.map(([ms]) => ms)).toEqual([250]);
+  });
+
+  describe("while the backend starts, up to the send's deadline (#3099)", () => {
+    const forNow = (code) => new BackendTransportError("backend_transport_remote_error",
+      { details: { code, disposition: "retry_same" } });
+    /** `f`, refusing `operation` with each of `refusals` first, and the
+     * deadline each request of it was given. */
+    const refusing = (f, operation, refusals) => {
+      const request = f.requestBackend;
+      const deadlines = [];
+      f.requestBackend = async (profile, asked, options) => {
+        if (asked.operation !== operation) return request(profile, asked, options);
+        deadlines.push(options?.deadlineMs);
+        if (refusals.length) {
+          f.requests.push(asked);
+          throw refusals.shift();
+        }
+        return request(profile, asked, options);
+      };
+      return deadlines;
+    };
+    /** A send whose deadline is `deadlineMs`, on a clock its pauses move. */
+    const within = (f, deadlineMs) => {
+      let at = 1_000;
+      const pause = vi.fn(async (ms) => { at += ms; });
+      const send = () => sendChatInput({ agentId: "agent-chat", text: "hello", idempotencyKey: "key-1", now: () => 7,
+        clock: () => at, backend: { ...f.backend, transportOptions: { deadlineMs } },
+        requestBackend: f.requestBackend, pause, checking: () => {} });
+      return { send, pause };
+    };
+
+    it("asks again past three tries under the same ID, and delivers once", async () => {
+      const f = delivering();
+      refusing(f, DELIVER, Array.from({ length: 6 }, () => forNow("recovering")));
+      const { send, pause } = within(f, 30_000);
+      expect((await send()).receipt.delivery).toBe("sent");
+      expect(pause.mock.calls.map(([ms]) => ms)).toEqual([250, 1_000, 3_000, 3_000, 3_000, 3_000]);
+      expect(f.writes()).toHaveLength(7);
+      expect(new Set(f.writes().map(({ body }) => body.clientMessageId)).size).toBe(1);
+      expect(f.inputs.size).toBe(1);
+    });
+
+    it("asks a read again past three tries too", async () => {
+      const f = delivering();
+      refusing(f, "agent_conversation.inspect", Array.from({ length: 5 }, () => forNow("backend_request_deadline_exceeded")));
+      const { send } = within(f, 30_000);
+      expect((await send()).receipt.delivery).toBe("sent");
+      expect(f.operations().filter((operation) => operation === "agent_conversation.inspect")).toHaveLength(6);
+    });
+
+    it("stops before a pause would pass the deadline, gives each try what is left, and says why", async () => {
+      const f = delivering();
+      const deadlines = refusing(f, DELIVER, Array.from({ length: 20 }, () => forNow("recovering")));
+      const { send, pause } = within(f, 10_000);
+      await expect(send()).rejects.toMatchObject({ code: "chat_input_refused", deliveryState: "not_sent",
+        message: "The backend is busy or starting. Nothing was sent. Sending again won't deliver it twice." });
+      // 250 + 1000 + 3000 + 3000 ms; one more 3 s pause would pass the 10 s.
+      expect(pause.mock.calls.map(([ms]) => ms)).toEqual([250, 1_000, 3_000, 3_000]);
+      expect(deadlines).toEqual([10_000, 9_750, 8_750, 5_750, 2_750]);
+      expect(f.inputs.size).toBe(0);
+    });
+
+    it("does not ask again for a refusal that says what the request is, marked retry_same or not", async () => {
+      const f = delivering();
+      refusing(f, "agent_conversation.inspect", [forNow("agent_conversation_store_failed")]);
+      const { send, pause } = within(f, 30_000);
+      await expect(send()).rejects.toMatchObject({ code: "chat_conversation_unreadable", deliveryState: "not_sent",
+        message: "Could not read the conversation of agent-chat (agent_conversation_store_failed). Nothing was sent." });
+      expect(pause).not.toHaveBeenCalled();
+    });
+  });
+
+  it("explains that the backend is busy or starting when deadline_exceeded persists", async () => {
+    const deadlineExceeded = new BackendTransportError("backend_transport_remote_error", {
+      details: { code: "backend_request_deadline_exceeded", disposition: "retry_same" },
+    });
+    const f = delivering({ answers: { [DELIVER]: deadlineExceeded } });
+    const { send, pause } = sender(f);
+    const error = await send().catch((caught) => caught);
+    expect(error).toMatchObject({ code: "chat_input_uncertain", deliveryState: "outcome_unknown" });
+    expect(error.message).toContain("The backend is busy or starting (backend_request_deadline_exceeded).");
+    expect(error.message).toContain("Sending again with --idempotency-key key-1 won't deliver it twice.");
+    expect(pause).toHaveBeenCalledTimes(3);
+  });
+
   describe("with --track", () => {
     /** A tracked send, and what its tracking file then reads. */
     const track = (f, more = {}) => {

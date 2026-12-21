@@ -23,7 +23,6 @@
 import type { AttachedSession } from "./ipc";
 import type { SentCommand } from "./commandHistory";
 import type { UnifiedRow } from "./allSessions";
-import iconChevronLeft from "./assets/icon-chevron-left.svg";
 import iconGitBranch from "./assets/icon-git-branch.svg";
 import iconArrowLeftRight from "./assets/icon-arrow-left-right.svg";
 import iconArrowRight from "./assets/icon-arrow-right.svg";
@@ -35,6 +34,7 @@ import { agentDot, element, fadeWhileScrollable, glyph } from "./dom";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { keyTapFeedback } from "./haptics";
 import { t } from "./i18n";
+import { listBack } from "./listBack";
 import { KEY_CATEGORIES, TERMINAL_KEYS, type TerminalKey } from "./terminalKeys";
 import { lifecycleDisplayState } from "./sessionRows";
 import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntimeDisplayState";
@@ -46,8 +46,7 @@ import type { TerminalKeyEvent } from "@/lib/terminal/state/terminalInputIntent"
 import type { RemoteSession } from "./sessions";
 import { sessionTitle } from "./sessions";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
-import { loadHomeViewOptions } from "./homeViewPreferences";
-import { renderSessionSwitcher, type SessionSibling } from "./sessionSwitcher";
+import { renderSessionSwitcher, type SessionSibling, SWITCHER_VIEW_OPTIONS } from "./sessionSwitcher";
 import type { TerminalPasteContent } from "./terminalPaste";
 import { showTerminalPasteMenu } from "./terminalPasteMenu";
 import { hasTerminalTextSelection } from "./terminalTextSelection";
@@ -58,6 +57,8 @@ export type SessionPanel = "none" | "history" | "sessions" | "keys";
 
 export interface SessionModel {
   readonly machineLabel: string;
+  /** What waits on the Work list the back opens (`waitingElsewhere`). */
+  readonly waiting?: number;
   /**
    * Where this session sits in the laptop's sidebar — desktop, then project.
    *
@@ -175,12 +176,7 @@ function viewSwitch(current: SessionView, switchView: (view: SessionView) => voi
  */
 function header(model: SessionModel, actions: SessionActions): HTMLElement {
   const bar = element("header", "session__header");
-  const back = element("button", "icon-tap session__back");
-  back.type = "button";
-  back.setAttribute("aria-label", t("뒤로"));
-  back.append(glyph(iconChevronLeft, 20));
-  back.addEventListener("click", actions.back);
-  bar.append(back);
+  bar.append(listBack(actions.back, model.waiting, "icon-tap session__back"));
 
   const text = element("div", "session__heading");
   text.append(element("h1", "session__title", sessionTitle(model.session)));
@@ -751,7 +747,7 @@ export function renderSessionScreen(
 
   if (model.panel === "history") tray.append(historyPanel(model, actions));
   if (model.panel === "sessions") tray.append(renderSessionSwitcher(
-    model.siblings, model.viewOptions ?? loadHomeViewOptions(),
+    model.siblings, model.viewOptions ?? SWITCHER_VIEW_OPTIONS,
     model.session.session_id, model.opening, model.nowMs, actions.openSession,
   ));
   if (model.panel === "keys") tray.append(keysPanel(model, actions));

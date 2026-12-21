@@ -2,6 +2,9 @@ use super::*;
 use crate::agent_start;
 use std::sync::Weak;
 
+#[path = "team_personal_initial_reply_tests.rs"]
+mod personal_replies;
+
 struct StartedLauncher(FakeLauncher);
 impl workflow_launch::CredentialAwareWorkflowSessionLauncher for StartedLauncher {
     fn launch_with_provider_state(
@@ -338,6 +341,78 @@ async fn an_unregistered_current_directory_is_used_exactly_and_home_uses_no_proj
     assert!(!state.agent_directory_root.exists());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_home_uses_no_project_without_creating_the_folder_during_preparation() {
+    let (root, mut state, launcher, _) = backend().await;
+    let aliases = tempfile::tempdir().unwrap();
+    let home = aliases.path().join("home");
+    std::os::unix::fs::symlink(root.path(), &home).unwrap();
+    state.agent_directory_root = home.join("Dure/Agents");
+    let expected_root = root.path().canonicalize().unwrap().join("Dure/Agents");
+    let request = note(
+        "linked-home",
+        json!({"kind":"current_directory","path":home}),
+    );
+    let mut prepare = request.clone();
+    prepare["prepareOnly"] = json!(true);
+    let planned = start(&state, prepare).await.unwrap();
+    assert_eq!(planned["place"]["kind"], "no_project", "{planned}");
+    assert!(!expected_root.exists());
+    assert!(launcher.requests().is_empty());
+
+    let sent = start(&state, request).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "succeeded", "{sent}");
+    assert_eq!(sent["place"], planned["place"]);
+    let folder = PathBuf::from(sent["place"]["path"].as_str().unwrap());
+    assert_eq!(folder.parent(), Some(expected_root.as_path()));
+    assert!(folder.is_dir());
+    assert!(
+        projects_catalog(&state)
+            .await
+            .unwrap()
+            .projections()
+            .is_empty()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_current_directory_under_a_linked_agents_folder_stays_no_project() {
+    let (_root, state, launcher, _) = backend().await;
+    let target = tempfile::tempdir().unwrap();
+    fs::create_dir_all(state.agent_directory_root.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(target.path(), &state.agent_directory_root).unwrap();
+    fs::create_dir(target.path().join("previous-agent")).unwrap();
+    let request = note(
+        "linked-agents",
+        json!({"kind":"current_directory","path":state.agent_directory_root.join("previous-agent")}),
+    );
+    let mut prepare = request.clone();
+    prepare["prepareOnly"] = json!(true);
+    let planned = start(&state, prepare).await.unwrap();
+    assert_eq!(planned["place"]["kind"], "no_project", "{planned}");
+    assert_eq!(fs::read_dir(target.path()).unwrap().count(), 1);
+    assert!(launcher.requests().is_empty());
+
+    let sent = start(&state, request).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "succeeded", "{sent}");
+    assert_eq!(sent["place"], planned["place"]);
+    let folder = PathBuf::from(sent["place"]["path"].as_str().unwrap());
+    assert_eq!(
+        folder.parent(),
+        Some(target.path().canonicalize().unwrap().as_path())
+    );
+    assert!(folder.is_dir());
+    assert!(
+        projects_catalog(&state)
+            .await
+            .unwrap()
+            .projections()
+            .is_empty()
+    );
+}
+
 #[tokio::test]
 async fn work_keeps_the_original_note_and_uses_the_existing_file_uploader_once() {
     let (root, state, launcher, _) = backend().await;
@@ -453,4 +528,137 @@ async fn released_plan_reader_accepts_legacy_and_new_without_new_persisted_field
             );
         }
     }
+}
+
+#[tokio::test]
+async fn new_and_run_cannot_launch_remote_cloud_with_only_the_shipped_writers() {
+    use dure_app::AgentSpawnJournalStore;
+    let (_root, state, launcher, deliverer) = backend().await;
+    let repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let place = json!({"kind":"cloud","environmentId":"project_a"});
+    let mut wire = orchestration_backend_request(&state, "remote-cloud", "", Value::Null);
+    for (operation, key, body) in [
+        (
+            agent_start::OPERATION,
+            "remote-new",
+            json!({
+                "schemaVersion":1,"idempotencyKey":"remote-new","note":"Check this",
+                "place":{"kind":"project","projectId":"child-result-project"},
+                "providerId":"antigravity","worktree":place
+            }),
+        ),
+        (
+            "agent_spawn.preview",
+            "remote-run",
+            json!({
+                "schemaVersion":1,"idempotencyKey":"remote-run","agentName":"remote-run",
+                "projectId":"child-result-project","providerId":"antigravity","worktree":place,
+                "promptDigest":dure_app::AgentSpawnPromptDigestV1::sha256("Check this")
+            }),
+        ),
+    ] {
+        wire.operation = operation.into();
+        wire.expected.required_capabilities = vec!["agent_spawn.cloud.v1".into()];
+        wire.body = body;
+        assert_eq!(
+            dispatch(&state, &wire).await.unwrap_err().code,
+            "cloud_runtime_unsupported"
+        );
+        assert!(
+            state
+                .store
+                .agent_spawn_receipt_by_idempotency_key(key)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(launcher.requests().is_empty() && deliverer.requests().is_empty());
+    assert!(!repository.path().join(".worktrees").exists());
+}
+
+#[tokio::test]
+async fn new_cloud_reaches_work_without_a_local_agent_or_worktree() {
+    use crate::managed_structured_runtime::{
+        ManagedProviderExecutable, ManagedProviderKind, ManagedStructuredRuntimeConfiguration,
+        ManagedStructuredRuntimeManager,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    let (root, mut state, launcher, deliverer) = backend().await;
+    let repo = super::child_result_delivery_tests::register_child_project(&state).await;
+    let dir = root.path().canonicalize().unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let cli = dir.join("codex");
+    crate::fixture_executable::write_fixture_executable(
+        &cli,
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo 'codex-cli 0.179.0'; exit; fi
+test "$*" = "exec --cloud --json -"
+cat >/dev/null
+echo '{"type":"thread.started","thread_id":"889433a9-049b-4b5a-af2f-8a8be49e0a34"}'
+echo '{"type":"turn.started"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"Cloud reply"}}'
+echo '{"type":"turn.completed"}'
+"#,
+    );
+    let configuration = ManagedStructuredRuntimeConfiguration::new(
+        "generation-1",
+        ManagedProviderExecutable::new(ManagedProviderKind::Codex, &cli),
+        &cli,
+        &cli,
+        &dir,
+        &dir,
+        &dir,
+    )
+    .unwrap();
+    let service = Arc::new(crate::agent_conversation::AgentConversationService::new(
+        state.store.clone(),
+    ));
+    state.agent_conversations = Arc::new(crate::agent_conversation_api::AgentConversationApi::new(
+        service.clone(),
+        state.agent_conversation_runtimes.clone(),
+    ));
+    let manager = ManagedStructuredRuntimeManager::new(
+        configuration,
+        state.credential_profiles.clone(),
+        service.clone(),
+        state.agent_conversation_runtimes.clone(),
+        state.store.clone(),
+    );
+    let mut runtimes =
+        crate::structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            dure_app::ProviderIdV1::new("codex").unwrap(),
+            Arc::new(manager),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    let mut wire = orchestration_backend_request(&state, "start-cloud", "", Value::Null);
+    wire.operation = agent_start::OPERATION.into();
+    wire.expected.required_capabilities = vec!["agent_spawn.cloud.v1".into()];
+    wire.body = json!({"schemaVersion":1,"idempotencyKey":"cloud-new","note":"Hello",
+        "providerId":"codex","place":{"kind":"project","projectId":"child-result-project"},
+        "worktree":{"kind":"cloud"}});
+    let sent = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "succeeded", "{sent}");
+    assert!(launcher.requests().is_empty() && deliverer.requests().is_empty());
+    assert!(!repo.path().join(".worktrees").exists());
+    let id =
+        dure_app::AgentIdV1::new(sent["receipt"]["plan"]["agentId"].as_str().unwrap()).unwrap();
+    let binding = service.binding_for_agent(&id).await.unwrap().unwrap();
+    wire.operation = crate::agent_conversation_api::READ_OPERATION.into();
+    wire.expected.required_capabilities =
+        vec![crate::agent_conversation_api::READ_V9_CAPABILITY.into()];
+    wire.body = json!({"schemaVersion":1,"interactionSessionId":binding.interaction_session_id,
+        "direction":"tail","cursor":null,"limit":64});
+    let result = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(result["place"], json!({"kind":"cloud"}));
+    let _: dure_app::AgentTimelineReadV1 = serde_json::from_value(result["read"].clone()).unwrap();
+    assert_eq!(
+        binding.provider_conversation_ref.as_deref(),
+        Some("889433a9-049b-4b5a-af2f-8a8be49e0a34")
+    );
 }

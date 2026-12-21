@@ -9,7 +9,9 @@
 ### 你来掌舵。<br>智能体向你汇报。
 
 Claude Code、Codex、Gemini CLI 等智能体，连同你的所有账号，尽在一处。<br>
-想开多少就开多少。它们会主动来找你，在 Mac 上，也在 iPhone 上。
+像给人发消息一样，在聊天里把工作交给智能体。<br>
+智能体管理智能体，你只需和负责人对话。<br>
+用手机或桌面端，把工作交给这台电脑和服务器上的智能体。
 
 **[下载 macOS 版](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [官网](https://www.dureai.dev/) &nbsp;·&nbsp; [文档](https://docs.dureai.dev/cn/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
@@ -38,27 +40,15 @@ Claude Code、Codex、Gemini CLI 等在同一个列表中并排运行，全部�
 
 [编程智能体与账号 →](https://docs.dureai.dev/cn/providers) · [自动账号恢复](https://docs.dureai.dev/cn/providers#查看使用量和限额)
 
-### 同时运行多个智能体，不必盯着一堆终端
+### 像给人发消息一样交代工作
 
-智能体会主动来找你。完成了任务、发现了问题或需要你时，它会在**工作**（Work）界面给你写消息：结果、问题或文件。即使它正忙，你也可以在同一段对话里回复。等你回复的智能体排在最前面，你不必四处寻找。
+在**工作**（Work）界面选一个智能体，像对同事那样给它写消息：一项任务、一处修改或一个问题。它在自己的会话里干活，并在同一段对话里用结果、问题或文件回复你，你不必待在 AI 说个不停的会话里。它正忙时再发消息，也照样送达。它的审批请求和提问会以卡片形式出现，你可以当场回复；想看全部过程时，用**查看其工作**打开整个会话。
 
-[开始第一个任务 →](https://docs.dureai.dev/cn/quickstart) · [首先看到什么](https://docs.dureai.dev/cn/introduction#首先看到什么)
+[你如何回复 →](https://docs.dureai.dev/cn/introduction#你如何回复)
 
-### 智能体不会停下
+### 由智能体管理智能体
 
-退出 Dure、更新它或关掉窗口，智能体都会继续运行；回来时，Dure 会显示它们当前的进度。你可以在这台 Mac 上运行，通过 SSH 在自己的服务器上运行，或在运行 Dure 后端的服务器上运行；在服务器上，Mac 休眠时它们也照常工作。所有智能体都在同一个列表里。
-
-[Dure 的运行方式 →](https://docs.dureai.dev/cn/ways-to-run) · [会话与恢复](https://docs.dureai.dev/cn/session-model) · [SSH 设置](https://docs.dureai.dev/cn/remote-and-ssh)
-
-### 随时随地回复
-
-用二维码将 iPhone 与 Mac 配对。通知会写明是哪个智能体、需要什么。你可以只批准一次或始终允许，也可以在智能体的会话里回复；离开座位时，工作照样推进。
-
-[在手机上使用 Dure →](https://docs.dureai.dev/cn/settings#在手机上使用-dure) · [App Store](https://apps.apple.com/app/id6813029287)
-
-### 由智能体带领智能体
-
-给一个智能体定下目标。它把工作拆成议题，为每个议题在独立的 Git worktree 中启动一个工作智能体，合并通过检查的拉取请求，最后给出一份报告。智能体用的是和你一样的 `dure` CLI。
+给一个智能体定下目标，之后只和它对话。负责人把工作拆成议题，为每个议题在独立的 Git worktree 中启动一个工作智能体，推动它们持续前进，合并通过检查的拉取请求，最后给出一份报告。智能体用的是和你一样的 `dure` CLI。
 
 ```sh
 # 一个负责人和它的工作智能体：
@@ -70,10 +60,28 @@ dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
 
 # 智能体有事要告诉你时运行的命令：
-dure notify "The README review is done. Two links are broken." --file ./review.md
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
 [用负责人智能体带领团队 →](https://docs.dureai.dev/cn/lead-agent-team) · [CLI 运行与计划](https://docs.dureai.dev/cn/cli-and-automation) · [消息与决策](https://docs.dureai.dev/cn/orchestration)
+
+### 用手机或桌面端，无论在哪台机器上
+
+这台 Mac 上的智能体和通过 SSH 连接的服务器上的智能体都在同一个列表里，交代工作的方式也完全一样。用二维码将 iPhone 与 Mac 配对后，在手机上也能这样做：手机会列出你的智能体，打开它们的对话，给它们发送工作，并回复它们的审批请求。通知会写明是哪个智能体、需要什么。
+
+[在手机上使用 Dure →](https://docs.dureai.dev/cn/settings#在手机上使用-dure) · [App Store](https://apps.apple.com/app/id6813029287) · [SSH 设置](https://docs.dureai.dev/cn/remote-and-ssh)
+
+### 同时运行多个智能体，不必盯着一堆终端
+
+智能体会主动来找你。完成了任务、发现了问题或需要你时，它会在**工作**（Work）界面给你写消息：结果、问题或文件。等你回复的智能体排在最前面，你不必四处寻找。
+
+[开始第一个任务 →](https://docs.dureai.dev/cn/quickstart) · [首先看到什么](https://docs.dureai.dev/cn/introduction#首先看到什么)
+
+### 智能体不会停下
+
+退出 Dure、更新它或关掉窗口，智能体都会继续运行；回来时，Dure 会显示它们当前的进度。你可以在这台 Mac 上运行，通过 SSH 在自己的服务器上运行，或在运行 Dure 后端的服务器上运行；在服务器上，Mac 休眠时它们也照常工作。所有智能体都在同一个列表里。
+
+[Dure 的运行方式 →](https://docs.dureai.dev/cn/ways-to-run) · [会话与恢复](https://docs.dureai.dev/cn/session-model) · [SSH 设置](https://docs.dureai.dev/cn/remote-and-ssh)
 
 ### 开源，而且归你所有
 
@@ -99,7 +107,7 @@ Dure 免费，并以 Apache-2.0 许可开源。它运行你已经安装的编程
 
 使用已安装的编程智能体 CLI 和现有提供商账号。模型访问、订阅和使用费用仍由各提供商管理。
 
-在所安装的运行时支持时，Claude Code、Codex、OpenCode 和 Pi 提供结构化聊天集成。终端、历史记录、恢复会话和账号功能因提供商而异。 [查看提供商功能 →](https://docs.dureai.dev/cn/providers)
+在所安装的运行时支持时，Claude Code、Codex、OpenCode、Pi 和 Antigravity 提供结构化聊天集成。终端、历史记录、恢复会话和账号功能因提供商而异。 [查看提供商功能 →](https://docs.dureai.dev/cn/providers)
 
 ## 安装与平台状态
 

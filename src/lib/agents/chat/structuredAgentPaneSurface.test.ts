@@ -21,7 +21,7 @@ const presentation: StructuredAgentPanePresentationV1 = {
 	recovery: {
 		switchAccountTarget: "Work",
 		signIn: true,
-		handedOff: { fromName: "Personal", toName: "Work", resend: true },
+		answered: true,
 		continuesAtMs: 1_800_000_000_000,
 		held: { reason: "other_organization", account: "Personal" },
 		moves: [
@@ -85,7 +85,7 @@ describe("structured Agent pane presentation", () => {
 				...presentation,
 				recovery: {
 					...presentation.recovery,
-					handedOff: { toName: "Work", resend: true, run: "x" },
+					answered: "yes",
 				},
 			},
 			{
@@ -225,7 +225,6 @@ describe("structured Agent pane commands", () => {
 			{ kind: "new_conversation" },
 			{ kind: "dismiss_conversation_failure" },
 			{ kind: "recovery_switch_account" },
-			{ kind: "resend_last_message" },
 			{ kind: "sign_in" },
 			{ kind: "resume_runtime_repair" },
 		]) {

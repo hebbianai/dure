@@ -14,6 +14,14 @@ import {
   ContextMenuLabel,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
 import {
   agentDisplayName,
@@ -60,34 +68,47 @@ export function AgentContextMenu({
   children,
   presentFork,
   more,
+  footer,
+  dropdown = false,
 }: {
   agent: Agent;
   children: ReactNode;
   presentFork: AgentForkPresenter;
-  /** The entries of the place that shows the menu, as ContextMenuItems:
-   *  they stand after Rename, before the fork entries. */
+  /** A button opens a dropdown. Other surfaces use a context menu. */
+  dropdown?: boolean;
+  /** Matching menu items after Rename, before the fork entries. */
   more?: ReactNode;
+  /** Actions kept separate from the fork providers at the bottom. */
+  footer?: ReactNode;
 }) {
+  const Menu = dropdown ? DropdownMenu : ContextMenu;
+  const Trigger = dropdown ? DropdownMenuTrigger : ContextMenuTrigger;
+  const Content = dropdown ? DropdownMenuContent : ContextMenuContent;
+  const Label = dropdown ? DropdownMenuLabel : ContextMenuLabel;
+  const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
   const { fork, busy } = useAgentFork(agent, presentFork);
   const availableProviders = useAvailableProviders();
   const [renameOpen, setRenameOpen] = useState(false);
 
   return (
     <>
-      <ContextMenu>
-        <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+      <Menu>
+        <Trigger asChild>{children}</Trigger>
         {/* As wide as its longest entry: what a fork takes with it is never cut. */}
-        <ContextMenuContent className="min-w-60">
-          <ContextMenuLabel>{agentDisplayName(agent)}</ContextMenuLabel>
-          <ContextMenuItem
+        <Content className={dropdown ? "w-max min-w-60 max-w-[calc(100vw-1rem)]" : "min-w-60"}>
+          {!dropdown && <Label>{agentDisplayName(agent)}</Label>}
+          <Item
             onSelect={() => window.setTimeout(() => setRenameOpen(true), 0)}
           >
             <PencilLine /> {t("common.agentRename.menu")}
-          </ContextMenuItem>
+          </Item>
           {more}
-          <ContextMenuLabel>{t("common.sessionForkNewWorktree")}</ContextMenuLabel>
+          {dropdown && availableProviders.length > 0 && <DropdownMenuSeparator />}
+          {availableProviders.length > 0 && (
+            <Label>{t("common.sessionForkNewWorktree")}</Label>
+          )}
           {availableProviders.map((p) => (
-            <ContextMenuItem key={p} disabled={busy} onClick={() => fork(p)}>
+            <Item key={p} disabled={busy} onClick={() => fork(p)}>
               <ProviderGlyph provider={p} />
               <span className="text-xs">
                 {t("agents.fork.toLabel", { label: PROVIDERS[p].label })}
@@ -97,10 +118,11 @@ export function AgentContextMenu({
                     : ` · ${t("common.newConversation")}`}
                 </span>
               </span>
-            </ContextMenuItem>
+            </Item>
           ))}
-        </ContextMenuContent>
-      </ContextMenu>
+          {footer}
+        </Content>
+      </Menu>
       <AgentRenameDialog agent={agent} open={renameOpen} onOpenChange={setRenameOpen} />
     </>
   );

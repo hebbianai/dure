@@ -20,6 +20,7 @@ mod conversation_files;
 mod conversation_projects;
 pub mod conversation_sharing;
 pub mod login_usage;
+pub mod usage_check;
 
 /// Where a provider records the folders a person trusted at its prompt,
 /// relative to its profile folder or home, and how to read that record.

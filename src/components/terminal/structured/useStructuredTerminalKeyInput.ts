@@ -14,8 +14,6 @@ import {
 } from "@/lib/terminal/state/terminalInputIntent";
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
-const DESKTOP_PLATFORM = detectDesktopPlatform();
-
 type SendUserInput = (
 	encode: (recordId: bigint, fence: TerminalInputFence) => Uint8Array,
 ) => unknown;
@@ -54,12 +52,17 @@ export function useStructuredTerminalKeyInput({
 }: StructuredTerminalKeyInputOptions) {
 	return useCallback(
 		(event: KeyboardEvent<HTMLTextAreaElement>) => {
+			// A capture-phase shortcut listener (such as Dure-first catalog
+			// bindings) already claimed this keydown; do not also send it to
+			// the terminal session.
+			if (event.defaultPrevented) return;
+			const platform = detectDesktopPlatform();
 			if (
 				openFind &&
 				isTerminalFindShortcut(
 					event.nativeEvent,
 					shortcutOverrides,
-					DESKTOP_PLATFORM,
+					platform,
 				)
 			) {
 				event.preventDefault();

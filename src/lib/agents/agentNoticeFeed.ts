@@ -14,7 +14,7 @@
 // The notifier is told where an agent's notice is kept, and sends the desktop
 // none while a window shows that conversation's newest message (#2968).
 
-import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
+import { agentBackendProfileId, noticeProfiles } from "@/lib/agents/agentBackendProfile";
 import { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import {
@@ -25,6 +25,7 @@ import {
 import { agentOnHost } from "@/lib/hub/agentOnHost";
 import { currentHubAlertRules } from "@/lib/hub/alertRules";
 import { agentSeatKey } from "@/lib/hub/sidebarLayout";
+import { t } from "@/lib/i18n";
 import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
 import { resolveDureBackendSshHost } from "@/lib/ipc/dureBackendRoute";
@@ -46,9 +47,6 @@ import {
 import { sameSshAddress } from "@/lib/ssh/sshAddress";
 import { followWindowChatViews } from "@/lib/team/chatViews";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
-
-type StoreState = ReturnType<typeof useStore.getState>;
 
 /** How often a relay the backend rate-limited is tried in all, and the
  * longest it waits between two tries. The server's one budget lets one
@@ -57,19 +55,7 @@ type StoreState = ReturnType<typeof useStore.getState>;
 const RELAY_TRIES = 4;
 const MAX_RELAY_WAIT_MS = 60_000;
 
-/** The backend an Agent of this app runs on; this computer's own for one no
- * backend runs. */
-function backendProfileOf(agent: Agent): string {
-	return agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
-}
-
-/** The backends whose notices this window shows: this computer's own, and
- * each one an Agent of this app runs on. */
-export function noticeProfiles(state: Pick<StoreState, "agents">): Set<string> {
-	const profiles = new Set([LOCAL_BACKEND_PROFILE]);
-	for (const agent of state.agents) profiles.add(backendProfileOf(agent));
-	return profiles;
-}
+export { noticeProfiles };
 
 /** The profiles that reach the backend `profileId` does: itself and, for a
  * server registered as two Hosts, the other's. By the address each profile
@@ -107,7 +93,7 @@ export function noticeSenderAgentId(
 	if (!notice.sender) return null;
 	const agents = useStore
 		.getState()
-		.agents.filter((agent) => profileIds.has(backendProfileOf(agent)));
+		.agents.filter((agent) => profileIds.has(agentBackendProfileId(agent)));
 	const { agentId, key } = notice.sender;
 	const byId = agents.find((agent) => agent.id === agentId);
 	if (byId) return byId.id;
@@ -177,7 +163,7 @@ function relaySender(
 ): Pick<RelayedAgentNotice, "key" | "onHost"> | null {
 	const { agents, projects } = useStore.getState();
 	const agent = agents.find(
-		(each) => each.id === agentId && backendProfileOf(each) === profileId,
+		(each) => each.id === agentId && agentBackendProfileId(each) === profileId,
 	);
 	const key = agent && agentSeatKey(agent);
 	if (
@@ -300,8 +286,14 @@ export async function showBackendNotice(
 			: relayToPhones(profileId, server, agentId, notice, dependencies);
 	// The app's `message` policy sends nothing to a phone
 	// (`NOTIFICATION_POLICY.message.phone`): a backend raises the phones' part.
+	const count = notice.summaryCount;
+	const body = count === undefined
+		? notice.text
+		: count === 1
+			? t("notifications.agentMessage.summaryOne")
+			: t("notifications.agentMessage.summaryMany", { count });
 	const desktop = await dependencies
-		.notify(agentId, "message", notice.text, {
+		.notify(agentId, "message", body, {
 			eventId: `notify:${notice.id}`,
 			...(server === null ? {} : { server }),
 			...(notice.kept ? { kept: notice.kept } : {}),

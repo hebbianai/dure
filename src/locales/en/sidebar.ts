@@ -10,7 +10,6 @@ export const sidebarEnglishTranslations: Record<string, string> = {
 	"sidebar.fileTree.emptyFolder": "(empty)",
 	"sidebar.fileTree.loadFailedRetry": "Failed to load — retry",
 	"sidebar.fileTree.noFiles": "No files",
-	"sidebar.fileTree.revealInFinder": "Reveal in Finder",
 	"sidebar.fileTree.search": "Search files",
 	"sidebar.fileTree.searchResults": "File search results",
 	"sidebar.files.allFiles": "All files",

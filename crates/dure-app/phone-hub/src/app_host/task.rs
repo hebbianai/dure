@@ -1,9 +1,9 @@
 //! The one task that owns the app's phone connection.
 //!
-//! It owns the hub in the app, the attachment to the backend's hub, and the
-//! decision between them. It handles one message at a time. Two decisions at
-//! once could leave both hosting: one stops the hub in the app while the other
-//! sees no home yet and starts it again, and the first then moves the identity.
+//! It owns the attachment to the backend's hub, the move of an earlier
+//! version's identity there, and the decision between them. It handles one
+//! message at a time: a pairing in the middle of a move could give the backend
+//! a second identity.
 //!
 //! So everything that changes who hosts, or must not land in the middle of a
 //! move, goes through here: each time a main window opens, the end of a backend
@@ -41,20 +41,15 @@ pub trait AppEffects: Send + Sync + 'static {
 
     /// Resolves once the app's start-up activation of its backend has settled,
     /// also when it failed. Before that the app may still run beside the old
-    /// backend, and would host in the app only to hand over a moment later.
+    /// backend.
     fn startup_settled(&self) -> impl Future<Output = ()> + Send;
 
     fn facts(&self) -> AppFacts;
 
     fn backend(&self) -> impl Future<Output = BackendHub> + Send;
 
-    /// Start the hub in the app if the person turned it on and it does not run.
-    fn start_in_app(&self) -> impl Future<Output = ()> + Send;
-
-    /// Stop the hub in the app, and wait until its relay link is gone.
-    fn stop_in_app(&self) -> impl Future<Output = ()> + Send;
-
-    /// Give the app's identity, with its relay, to the backend.
+    /// Give the identity an earlier version hosted in the app, with its relay,
+    /// to the backend.
     fn hand_over(&self) -> impl Future<Output = Result<(), HandOverError>> + Send;
 
     /// Remember that this app's phones live in the backend.
@@ -196,9 +191,10 @@ struct Work<E: AppEffects> {
 
 impl<E: AppEffects> Work<E> {
     async fn run(mut self) {
-        // Phones that moved are the backend's from the first moment, also while
-        // it says nothing yet. The app would mint a second identity for them.
-        if self.facts().handed_over {
+        // The released app's phones are the backend's from the first moment,
+        // also while it says nothing yet, unless an identity waits to move.
+        // Another channel's wait for the backend to say whose the home is.
+        if self.facts().may_pair_first() {
             self.publish(Route::Backend, None);
         }
         self.effects.startup_settled().await;
@@ -274,13 +270,7 @@ impl<E: AppEffects> Work<E> {
 
     async fn ask(&mut self) -> (Decision, BackendHub) {
         let backend = self.effects.backend().await;
-        let decision = decide(&self.facts(), &backend);
-        // The backend may have the app's hub by now. Nobody hosts it until
-        // somebody says where it is.
-        if self.state.route == Route::Moving && backend == BackendHub::NoAnswer {
-            return (Decision::AskAgain, backend);
-        }
-        (decision, backend)
+        (decide(&self.facts(), &backend), backend)
     }
 
     async fn decide(&mut self) {
@@ -292,23 +282,34 @@ impl<E: AppEffects> Work<E> {
         }
     }
 
-    /// Do what was decided, short of a move. A hub that is not to move now stays
-    /// in the app.
+    /// Do what was decided, short of a move.
     async fn follow(&mut self, decision: Decision, backend: BackendHub) {
         if decision == Decision::AskAgain {
             self.later();
             return;
         }
         self.ask_again = None;
-        if backend == BackendHub::NoAnswer {
-            self.later();
-        }
         match (decision, backend) {
             (Decision::Attach, BackendHub::Status(status)) => self.attach(status).await,
-            (Decision::InApp | Decision::HandOver, _) => self.in_app().await,
-            (Decision::Off(notice), _) => self.without_a_hub(notice).await,
+            // A move that did not happen. The identity is whole in the app's
+            // data, and nothing serves it until it moves: no pairing may give
+            // the backend another. A refusal is the person's to try again; an
+            // answer that was lost is asked again.
+            (Decision::HandOver, _) => {
+                self.attached = None;
+                let notice = self
+                    .refused
+                    .clone()
+                    .map(|(_, reason)| Notice::HandoverFailed { reason });
+                if notice.is_none() {
+                    self.later();
+                }
+                self.publish(Route::Waiting, notice);
+            }
+            (Decision::Off(notice), _) => self.without_a_hub(notice),
             (Decision::WaitForPairing | Decision::Attach | Decision::AskAgain, _) => {
-                self.without_a_hub(None).await;
+                self.attached = None;
+                self.publish(Route::Backend, None);
             }
         }
         if self.ask_again.is_none() {
@@ -322,26 +323,22 @@ impl<E: AppEffects> Work<E> {
         self.rest = (self.rest * 2).min(LONGEST_REST);
     }
 
-    async fn in_app(&mut self) {
+    /// The app is no screen, and the person is told why. The backend's hub
+    /// is reached for the person's next pairing only where it may be first
+    /// ([`AppFacts::may_pair_first`]) and the home is not another's (no
+    /// notice): a pairing would otherwise make the home another channel's, or
+    /// a second identity.
+    fn without_a_hub(&mut self, notice: Option<Notice>) {
         self.attached = None;
-        self.effects.start_in_app().await;
-        let notice = self
-            .refused
-            .clone()
-            .map(|(_, reason)| Notice::HandoverFailed { reason });
-        self.publish(Route::InApp, notice);
-    }
-
-    /// No hub runs in the app, and it is no screen. Whatever comes next for the
-    /// phones is the backend's.
-    async fn without_a_hub(&mut self, notice: Option<Notice>) {
-        self.attached = None;
-        self.effects.stop_in_app().await;
-        self.publish(Route::Backend, notice);
+        let route = if notice.is_some() && self.facts().may_pair_first() {
+            Route::Backend
+        } else {
+            Route::Waiting
+        };
+        self.publish(route, notice);
     }
 
     async fn attach(&mut self, status: BackendStatus) {
-        self.effects.stop_in_app().await;
         self.moved = true;
         self.effects.mark_handed_over();
         self.refused = None;
@@ -392,19 +389,19 @@ impl<E: AppEffects> Work<E> {
         self.refused.is_some()
     }
 
-    /// Give the app's hub to the backend. The hub in the app is gone first:
-    /// the backend dials with the same identity.
+    /// Give the identity an earlier version hosted in the app to the backend.
+    /// Nothing serves the phones meanwhile.
     async fn hand_over(&mut self, status: &BackendStatus) {
-        self.publish(Route::Moving, None);
-        self.effects.stop_in_app().await;
+        self.publish(Route::Waiting, None);
         if let Err(HandOverError::Refused(reason)) = self.effects.hand_over().await {
             eprintln!("[hub] The backend did not take the phone hub: {reason}");
             self.refused = Some((generation(status), reason));
         }
         // Whatever the answer was, what the backend says now is what is. Also a
         // refusal: it may have the identity and have failed after that. A home
-        // that is still absent left the identity whole in the app, which hosts
-        // it again. While the backend does not say, nobody may host it.
+        // that is still absent left the identity whole in the app's data, and
+        // the phones are off until it moves. While the backend does not say,
+        // nobody serves them.
         let (decision, backend) = self.ask().await;
         self.follow(decision, backend).await;
     }

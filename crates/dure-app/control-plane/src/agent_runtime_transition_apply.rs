@@ -6,8 +6,7 @@ use dure_app::{
     AgentRuntimeTargetFailureKindV1, AgentRuntimeTargetFailureV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
     AgentRuntimeTransitionEffectAuthorizationV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionRepairRequestV1,
-    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
+    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
     AgentRuntimeTransitionSupersedeRequestV1, DomainStore, DomainStoreErrorV1, OperationIdV1,
     ProviderIdV1,
 };
@@ -48,7 +47,7 @@ mod drive;
 pub(super) use drive::drive_locked;
 use drive::drive_prepared;
 mod request_replay;
-pub(super) use request_replay::{apply, apply_locked};
+pub(super) use request_replay::{apply, apply_recovery_locked};
 pub(super) mod native;
 mod replacement;
 mod session_settings;
@@ -57,8 +56,7 @@ mod successor_prompt;
 #[cfg(test)]
 pub(crate) use successor_prompt::inbox_message_ids;
 mod workspace;
-use admission::{load_or_admit, validate_replay};
-use replacement::corrected_successor_intent;
+use admission::validate_replay;
 use source_background_work::{
     only_scheduled_prompts, refuse_busy_structured_source, refuse_pending_scheduled_prompts,
     source_busy_refusal, structured_source_busy_reason,
@@ -127,34 +125,6 @@ pub(crate) struct AgentRuntimeRepairIntentInspectBodyV1 {
     pub(crate) agent_id: AgentIdV1,
     pub(crate) operation_id: OperationIdV1,
     pub(crate) expected_journal_revision: i64,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct AgentRuntimeRepairApplyBodyV1 {
-    pub(crate) schema_version: u16,
-    pub(crate) agent_id: AgentIdV1,
-    pub(crate) operation_id: OperationIdV1,
-    pub(crate) expected_journal_revision: i64,
-    pub(crate) action: AgentRuntimeRepairActionV1,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub(crate) enum AgentRuntimeRepairActionV1 {
-    Retry,
-    Supersede {
-        target_interaction_profile: AgentInteractionProfileV1,
-        #[serde(default)]
-        target_execution_profile: Option<AgentExecutionProfileV1>,
-        #[serde(default)]
-        target_launch_selection: Option<AgentRuntimeLaunchSelectionV1>,
-    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -384,172 +354,6 @@ fn drive_outcome(
         TransitionDriveOutcome::RepairRequired => Err(repair_required_error()),
         TransitionDriveOutcome::Superseded => Err(superseded_error()),
     }
-}
-
-pub(crate) async fn repair(
-    state: &ServiceState,
-    attempt_id: &str,
-    body: AgentRuntimeRepairApplyBodyV1,
-) -> Result<AgentRuntimeTransitionApplyReceiptV1, super::BackendDispatchError> {
-    if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1
-        || body.expected_journal_revision < 1
-    {
-        return Err(super::BackendDispatchError::terminal(
-            "agent_runtime_repair_request_invalid",
-        ));
-    }
-    let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
-    let current = state
-        .store
-        .agent_runtime_transition(&body.operation_id)
-        .await
-        .map_err(repair_store_error)?
-        .ok_or_else(|| {
-            super::BackendDispatchError::terminal("agent_runtime_repair_transition_unavailable")
-        })?;
-    if current.intent.source.agent_id != body.agent_id {
-        return Err(super::BackendDispatchError::terminal(
-            "agent_runtime_repair_conflict",
-        ));
-    }
-
-    // An admitted transition has nothing to authorize: no source was stopped
-    // and no target started, so a Retry simply drives it in place. This is
-    // also the only API-reachable escape for a transition whose recovery
-    // drives fail silently (a wedged chat-to-terminal switch was unreachable
-    // by every operation for a day, 2026-08-31) - and the synchronous drive
-    // surfaces the real failure to the caller instead of a generic conflict.
-    if current.state == AgentRuntimeTransitionStateV1::Admitted
-        && matches!(body.action, AgentRuntimeRepairActionV1::Retry)
-    {
-        if current.journal_revision != body.expected_journal_revision {
-            return Err(super::BackendDispatchError::terminal(
-                "agent_runtime_repair_conflict",
-            ));
-        }
-        state.agent_runtime_recovery_wake.notify_one();
-        return drive_outcome(drive_locked(state, current).await?);
-    }
-
-    let (repair_operation_id, repair_idempotency_key) = runtime_repair_identity(
-        attempt_id,
-        &body.agent_id,
-        &body.operation_id,
-        body.expected_journal_revision,
-        &body.action,
-    )
-    .map_err(|_| super::BackendDispatchError::terminal("agent_runtime_repair_request_invalid"))?;
-
-    let authorization = match &body.action {
-        AgentRuntimeRepairActionV1::Retry => {
-            // A retry carries no agreement to share conversations either.
-            account_conversations::admit_stopped(state, &current.intent, false).await?;
-            state
-                .store
-                .authorize_agent_runtime_transition_repair(&AgentRuntimeTransitionRepairRequestV1 {
-                    schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
-                    operation_id: body.operation_id.clone(),
-                    expected_journal_revision: body.expected_journal_revision,
-                    repair_operation_id,
-                    repaired_at_ms: clock_at_least(current.updated_at_ms).map_err(|_| {
-                        super::BackendDispatchError::from("agent_runtime_repair_clock_unavailable")
-                    })?,
-                })
-                .await
-                .map_err(repair_store_error)?
-        }
-        AgentRuntimeRepairActionV1::Supersede {
-            target_interaction_profile,
-            target_execution_profile,
-            target_launch_selection,
-        } => {
-            let successor_operation_id = repair_operation_id;
-            let successor_idempotency_key = repair_idempotency_key;
-            let successor_intent = if current.state == AgentRuntimeTransitionStateV1::Superseded {
-                replayed_successor_intent(
-                    state,
-                    &current,
-                    &successor_operation_id,
-                    *target_interaction_profile,
-                    target_execution_profile.as_ref(),
-                    target_launch_selection.as_ref(),
-                )
-                .await?
-            } else {
-                let corrected = corrected_successor_intent(
-                    state,
-                    &current,
-                    successor_operation_id,
-                    successor_idempotency_key,
-                    *target_interaction_profile,
-                    target_execution_profile.clone(),
-                    target_launch_selection.clone(),
-                    None,
-                )
-                .await?;
-                // A repair carries no agreement to share conversations.
-                account_conversations::admit_stopped(state, &corrected, false).await?;
-                corrected
-            };
-            state
-                .store
-                .supersede_agent_runtime_transition(&AgentRuntimeTransitionSupersedeRequestV1 {
-                    schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
-                    operation_id: body.operation_id.clone(),
-                    expected_journal_revision: body.expected_journal_revision,
-                    superseded_at_ms: successor_intent.requested_at_ms,
-                    successor_intent,
-                })
-                .await
-                .map_err(repair_store_error)?
-        }
-    };
-
-    // A repair or a superseding switch names a new target: its predecessor's
-    // handoff must not hold the conversation against it.
-    release_unused_handoffs(state, Some(&current.intent.source.agent_id)).await;
-    match authorization {
-        AgentRuntimeTransitionEffectAuthorizationV1::Authorized(transition) => {
-            state.agent_runtime_recovery_wake.notify_one();
-            drive_outcome(drive_locked(state, transition).await?)
-        }
-        AgentRuntimeTransitionEffectAuthorizationV1::Replayed(transition) => {
-            observe_replayed_repair(state, &transition).await
-        }
-    }
-}
-
-async fn replayed_successor_intent(
-    state: &ServiceState,
-    current: &AgentRuntimeTransitionRecordV1,
-    successor_operation_id: &OperationIdV1,
-    target_interaction_profile: AgentInteractionProfileV1,
-    target_execution_profile: Option<&AgentExecutionProfileV1>,
-    target_launch_selection: Option<&AgentRuntimeLaunchSelectionV1>,
-) -> Result<AgentRuntimeTransitionIntentV1, super::BackendDispatchError> {
-    if current.superseded_by_operation_id.as_ref() != Some(successor_operation_id) {
-        return Err(super::BackendDispatchError::terminal(
-            "agent_runtime_repair_idempotency_conflict",
-        ));
-    }
-    let successor = state
-        .store
-        .agent_runtime_transition(successor_operation_id)
-        .await
-        .map_err(repair_store_error)?
-        .ok_or_else(|| super::BackendDispatchError::from("agent_runtime_repair_store_failed"))?;
-    let expected_execution = target_execution_profile
-        .cloned()
-        .unwrap_or_else(|| successor.intent.source.execution_profile.clone());
-    if successor.intent.target_interaction_profile != target_interaction_profile
-        || successor.intent.target_execution_profile != expected_execution
-        || successor.intent.target_launch_selection.as_ref() != target_launch_selection
-    {
-        return Err(super::BackendDispatchError::terminal(
-            "agent_runtime_repair_idempotency_conflict",
-        ));
-    }
-    Ok(successor.intent)
 }
 
 async fn observe_replayed_repair(
@@ -1210,35 +1014,6 @@ fn runtime_operation_identity(
     Ok((operation_id, idempotency_key))
 }
 
-fn runtime_repair_identity(
-    attempt_id: &str,
-    agent_id: &AgentIdV1,
-    transition_operation_id: &OperationIdV1,
-    expected_journal_revision: i64,
-    action: &AgentRuntimeRepairActionV1,
-) -> Result<(OperationIdV1, String), String> {
-    if expected_journal_revision < 1 {
-        return Err("agent_runtime_repair_request_invalid".into());
-    }
-    let canonical_action = serde_json::to_vec(action)
-        .map_err(|_| "agent_runtime_repair_request_invalid".to_string())?;
-    let mut digest = Sha256::new();
-    digest.update(b"dure-agent-runtime-repair-attempt/v2\0");
-    update_digest_field(&mut digest, agent_id.as_str().as_bytes());
-    update_digest_field(&mut digest, transition_operation_id.as_str().as_bytes());
-    update_digest_field(&mut digest, &expected_journal_revision.to_be_bytes());
-    update_digest_field(&mut digest, &canonical_action);
-    update_digest_field(&mut digest, attempt_id.as_bytes());
-    let digest = format!("{:x}", digest.finalize());
-    let idempotency_key = format!("runtime-repair-attempt-{digest}");
-    if !valid_token(&idempotency_key) {
-        return Err("agent_runtime_repair_request_invalid".into());
-    }
-    let operation_id = OperationIdV1::new(format!("runtime-repair-{digest}"))
-        .map_err(|_| "agent_runtime_repair_request_invalid".to_string())?;
-    Ok((operation_id, idempotency_key))
-}
-
 pub(super) fn stop_identity(operation_id: &OperationIdV1, runtime_revision: u64) -> String {
     let digest = Sha256::digest(
         format!(
@@ -1362,52 +1137,6 @@ mod tests {
         assert_eq!(first, replay);
         assert_ne!(first, fresh_attempt);
         assert!(first.1.starts_with("runtime-attempt-"));
-    }
-
-    #[test]
-    fn repair_identity_is_bound_to_the_exact_durable_handle_and_action() {
-        let transition = OperationIdV1::new("runtime-transition-1").unwrap();
-        let agent = AgentIdV1::new("agent-1").unwrap();
-        let retry = AgentRuntimeRepairActionV1::Retry;
-        let exact = runtime_repair_identity("request-1", &agent, &transition, 3, &retry).unwrap();
-
-        assert_eq!(
-            exact,
-            runtime_repair_identity("request-1", &agent, &transition, 3, &retry).unwrap()
-        );
-        assert_ne!(
-            exact,
-            runtime_repair_identity(
-                "request-1",
-                &AgentIdV1::new("agent-2").unwrap(),
-                &transition,
-                3,
-                &retry,
-            )
-            .unwrap(),
-            "the same transport request cannot authorize another Agent"
-        );
-        assert_ne!(
-            exact,
-            runtime_repair_identity("request-1", &agent, &transition, 4, &retry).unwrap(),
-            "a fresh RepairRequired revision is a distinct authorization"
-        );
-        assert_ne!(
-            exact,
-            runtime_repair_identity(
-                "request-1",
-                &agent,
-                &transition,
-                3,
-                &AgentRuntimeRepairActionV1::Supersede {
-                    target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-                    target_execution_profile: None,
-                    target_launch_selection: None,
-                },
-            )
-            .unwrap(),
-            "a retry and corrected successor cannot share effect identity"
-        );
     }
 
     #[test]

@@ -19,7 +19,9 @@ import type { ConversationId, PrincipalId } from "@/lib/team/teamModel";
 const KEEPS_WHAT_AGENTS_SAY = ["kept_notices.v1", "conversations.recent.v1"];
 /** What a backend lists once it keeps files. */
 const KEEPS_FILES = "files.v1";
-/** What a backend lists once a message there can say which one it answers. */
+/** What a backend lists once a message there can say which one it answers.
+ * Only this computer's is asked to: a window sends a server neither a
+ * question nor an answer to one (`hub_personal`), so it is not offered there. */
 const KEEPS_ANSWERS = "conversations.ask.v1";
 /** What a backend from before the request itself comes to: this computer's,
  * and a server's. */
@@ -59,7 +61,7 @@ export async function backendWorkspace(profile: string): Promise<WorkspaceStatus
 			says: "open",
 			workspace: { organization: organizationId, person },
 			files: offered.includes(KEEPS_FILES),
-			...(offered.includes(KEEPS_ANSWERS) ? { answers: true as const } : {}),
+			...(profile === LOCAL_BACKEND_PROFILE && offered.includes(KEEPS_ANSWERS) ? { answers: true as const } : {}),
 		};
 	return { says: personal?.unavailable ? "unreachable" : "empty" };
 }

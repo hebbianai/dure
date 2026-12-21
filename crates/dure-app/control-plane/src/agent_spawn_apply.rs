@@ -361,6 +361,18 @@ pub(crate) async fn authorize(
     {
         return Err("agent_spawn_apply_authority_mismatch".into());
     }
+    if let AgentSpawnWorktreePolicyV1::Cloud { environment_id } = &receipt.plan.request.worktree {
+        crate::managed_structured_runtime::cloud::validate(
+            &receipt.plan.request.provider_id,
+            environment_id.as_deref(),
+        )?;
+        if !matches!(
+            receipt.plan.launch,
+            AgentSpawnLaunchPlanV1::StructuredProtocol
+        ) {
+            return Err("cloud_runtime_unsupported".into());
+        }
+    }
     if receipt.last_sequence != body.expected_last_sequence
         && !(receipt.state == AgentSpawnJournalStateV1::Succeeded
             && body.expected_last_sequence < receipt.last_sequence)

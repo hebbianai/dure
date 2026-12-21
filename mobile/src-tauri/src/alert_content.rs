@@ -89,7 +89,7 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         .find(|row| row.session.session_id == session.as_str())?;
     if kind == PushKind::Message {
         let deadline = started + ANSWER_BUDGET;
-        let said = message_said(&context, actions.via(), |notice| {
+        let said = message_said(&context, &actions, |notice| {
             ask_notice(&entry, notice, deadline)
         });
         return message_alert(&probe, row, &context, generic, said);
@@ -131,11 +131,11 @@ fn ask_notice(
 /// names, as `ask` gets them by that exact id. None keeps the relay's sentence.
 fn message_said(
     context: &PushAlertContext,
-    via: &str,
+    actions: &AlertActions,
     ask: impl FnOnce(&str) -> Option<HubNoticeAnswer>,
 ) -> Option<(Option<String>, String)> {
     let (notice, session) = context.notice.as_ref().zip(context.session.as_ref())?;
-    shown_notice(ask(notice.as_str())?, via, session.as_str())
+    shown_notice(ask(notice.as_str())?, actions, session.as_str())
 }
 
 /// The alert of a message: its words, or the relay's sentence. One that shows
@@ -164,7 +164,7 @@ fn message_alert(
 /// show, or names a server the mirror cannot say.
 fn shown_notice(
     answer: HubNoticeAnswer,
-    via: &str,
+    actions: &AlertActions,
     session: &str,
 ) -> Option<(Option<String>, String)> {
     let NoticeStatus::Found { text, server, key } = answer.status else {
@@ -174,7 +174,9 @@ fn shown_notice(
     if key.as_deref() != Some(session) {
         return None;
     }
-    let body = notice_body(&text)?;
+    let summary = answer.summary_count.and_then(|n| actions.notice_summary(n));
+    let body = notice_body(summary.as_deref().unwrap_or(&text))?;
+    let via = actions.via();
     let subtitle = match server {
         None => None,
         // A relayed notice never reads as this computer's.
@@ -429,6 +431,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
@@ -633,13 +636,35 @@ mod tests {
         HubNoticeAnswer::found(text.into(), server.map(str::to_string), "managed_1".into())
     }
 
+    fn message_actions(via: &str) -> AlertActions {
+        serde_json::from_value(serde_json::json!({
+            "ownerCheck": false, "details": true, "approve": "Allow once", "deny": "Deny",
+            "failed": "Failed", "reply": "Reply", "send": "Send", "placeholder": "Message",
+            "replyFailed": "Failed", "via": via, "summaryOne": "작업에 새 메시지 1개",
+            "summaryMany": "작업에 새 메시지 {count}개"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_summary_uses_the_phones_language_and_checks_the_sender() {
+        let actions = message_actions("");
+        let mut answer = found("2 new messages in Work", None);
+        answer.summary_count = Some(2);
+        assert_eq!(shown_notice(answer.clone(), &actions, "other"), None);
+        assert_eq!(
+            shown_notice(answer, &actions, "managed_1"),
+            Some((None, "작업에 새 메시지 2개".into()))
+        );
+    }
+
     /// A notice the computer found says its words under the agent's name, and
     /// one relayed from a server names it only in the fixed "via" line, never
     /// in the title (the leads' decisions on #1246).
     #[test]
     fn a_notice_says_its_words_and_a_relayed_one_names_its_server_beneath() {
         let via = "via {server}";
-        let shown = |answer, via| shown_notice(answer, via, "managed_1");
+        let shown = |answer, via| shown_notice(answer, &message_actions(via), "managed_1");
         assert_eq!(
             shown(found("Tests pass.\n\nShip it?", None), via),
             Some((None, "Tests pass.\n\nShip it?".into()))
@@ -657,6 +682,7 @@ mod tests {
         // not say whose it is: the relay's sentence.
         let unnamed = HubNoticeAnswer {
             hub_notice_version: dure_hub_protocol::notice::HUB_NOTICE_VERSION,
+            summary_count: None,
             status: NoticeStatus::Found {
                 text: "Tests pass.".into(),
                 server: None,
@@ -717,18 +743,22 @@ mod tests {
             Some(found("Tests pass.", None))
         };
         assert_eq!(
-            message_said(&context(r#","notice":"n.7f3a""#), "via {server}", ask),
+            message_said(&context(r#","notice":"n.7f3a""#), &message_actions(""), ask),
             Some((None, "Tests pass.".into()))
         );
         assert_eq!(asked.borrow().as_slice(), ["n.7f3a".to_string()]);
         assert_eq!(
-            message_said(&context(""), "via {server}", |_| {
+            message_said(&context(""), &message_actions(""), |_| {
                 panic!("no notice to ask for")
             }),
             None
         );
         assert_eq!(
-            message_said(&context(r#","notice":"n.7f3a""#), "via {server}", |_| None),
+            message_said(
+                &context(r#","notice":"n.7f3a""#),
+                &message_actions(""),
+                |_| None
+            ),
             None
         );
     }
@@ -969,6 +999,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
         };
         let canary = "canary-9e1b: tests pass.";
         let (relay_endpoint, fingerprint, served) = computer_behind_a_relay(

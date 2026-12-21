@@ -40,6 +40,8 @@ const COLUMN: Readonly<Record<ChatColumnLayout, { column: string; latest: string
 
 /** How close to its last row a view still shows the end. */
 const END_THRESHOLD_PX = 70;
+/** How close to its first row a view the person scrolled up has reached it. */
+const START_THRESHOLD_PX = 200;
 
 export interface ChatTimelineContent {
 	key: string;
@@ -48,31 +50,22 @@ export interface ChatTimelineContent {
 	keepMounted?: boolean;
 }
 
-/** The first visible layout opens at the end; a later resize keeps a view
- * that follows the end there. */
+/** Opens at the end and keeps a following view there across resizes, hiding
+ * and reparenting (moving a pane to another group), reconciling as unmeasured
+ * rows report their true heights. */
 function observeChatViewport(
 	endFollow: ScrollEndFollow,
 ): typeof observeElementRect<HTMLDivElement> {
-	return (instance, callback) => {
-		let firstVisibleLayout = true;
-		return observeElementRect(instance, (rect) => {
+	return (instance, callback) =>
+		observeElementRect(instance, (rect) => {
 			// A hidden pane has no usable geometry. Retain its window so unanswered
 			// request cards keep their local form state until the pane is shown again.
 			if (rect.height === 0) return;
-			const initialize = firstVisibleLayout;
-			firstVisibleLayout = false;
 			callback(rect);
-			if (initialize) {
+			if (endFollow.following) {
 				instance.scrollToEnd();
-			} else if (endFollow.following) {
-				instance.options.scrollToFn(
-					Math.max(0, instance.getTotalSize() - rect.height),
-					{},
-					instance,
-				);
 			}
 		});
-	};
 }
 
 /** One geometry owner handles windowing, prepend anchors and tail following.
@@ -83,6 +76,7 @@ export function AgentChatVirtualTimeline({
 	layout = "centered",
 	rowsAtEnd = false,
 	onAtEndChange,
+	onStartShown,
 	showRow,
 }: {
 	items: readonly ChatTimelineContent[];
@@ -94,6 +88,12 @@ export function AgentChatVirtualTimeline({
 	/** Told whether the newest row is on screen, the same test that hides
 	 * the scroll-to-latest button, whenever that changes. */
 	onAtEndChange?: (atEnd: boolean) => void;
+	/** Told the first row's key while the person has scrolled up to it, and
+	 * nothing once they are below it: who holds rows before it can add
+	 * them. Told again when another row is first and the person is still
+	 * there. A view that follows its end has not scrolled up, however few
+	 * rows it has. */
+	onStartShown?: (first: string | undefined) => void;
 	/** Brings the row of this key on screen, once for each token, and stops
 	 * following the end for it. A key that is not among the items does
 	 * nothing. */
@@ -271,12 +271,7 @@ export function AgentChatVirtualTimeline({
 		headerAdjustment.current = null;
 		if (!adjustment) return;
 		if (endFollow.following) {
-			deviation.scrollTo(
-				Math.max(
-					0,
-					virtualizer.getTotalSize() - (virtualizer.scrollRect?.height ?? 0),
-				),
-			);
+			virtualizer.scrollToEnd();
 		} else if (adjustment.offset > 0) {
 			virtualizer.scrollToOffset(
 				Math.max(0, deviation.offset() + adjustment.delta),
@@ -311,6 +306,7 @@ export function AgentChatVirtualTimeline({
 	// frame draws from. Measuring during render lays out the whole window once
 	// more, for rows that are about to be replaced.
 	const [atEnd, setAtEnd] = useState(true);
+	const [startShown, setStartShown] = useState<string>();
 	useLayoutEffect(() => {
 		const scroller = scrollRef.current;
 		if (!scroller) return;
@@ -319,8 +315,19 @@ export function AgentChatVirtualTimeline({
 			END_THRESHOLD_PX;
 		// Setting the value it has would still render the list once more.
 		if (showsEnd !== atEnd) setAtEnd(showsEnd);
+		// Kept only for who asked: a list nobody adds rows before renders no
+		// more for it. A hidden pane reports no height and no offset: it is
+		// nowhere.
+		const showsStart =
+			onStartShown !== undefined &&
+			scroller.clientHeight > 0 &&
+			!endFollow.following &&
+			deviation.offset() <= START_THRESHOLD_PX;
+		const first = showsStart ? items[0]?.key : undefined;
+		if (first !== startShown) setStartShown(first);
 	});
 	useEffect(() => onAtEndChange?.(atEnd), [atEnd, onAtEndChange]);
+	useEffect(() => onStartShown?.(startShown), [startShown, onStartShown]);
 
 	return (
 		<div

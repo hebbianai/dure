@@ -107,7 +107,7 @@ describe("exact managed Session send without a client registry", () => {
   it("reports a process watchdog as uncertain delivery without retrying", () => {
     const f = fixture(hmuxSession(), {}, { delayMs: 16_000 });
     // A zero draft wait keeps the fifteen-second native input watchdog.
-    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "hello", "--draft-wait", "0"]);
+    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "--draft-wait", "0", "hello"]);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("hmux_command_input_process_timeout");
     expect(result.stderr).toContain("stage=process_watchdog");
@@ -117,7 +117,7 @@ describe("exact managed Session send without a client registry", () => {
   });
   it("guards an exact Session against the user's unsubmitted draft", () => {
     const f = fixture();
-    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "hello", "--draft-wait", "4", "--json"]);
+    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "--draft-wait", "4", "--json", "hello"]);
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout).receipt).toMatchObject({atomic:true,text:{recordId:"1"},submit:{recordId:"1"}});
     const writes = f.calls().filter((args) => args.includes("command-input"));
@@ -126,7 +126,7 @@ describe("exact managed Session send without a client registry", () => {
   });
   it.each([[], ["--workspace", "workspace-1"]])("looks up the live generation and sends once: %j", (...scope) => {
     const f = fixture();
-    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "hello", ...scope, "--json"]);
+    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "--json", ...scope, "hello"]);
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout).target).toEqual({ sessionId: "session-1", workspaceId: "workspace-1" });
     const writes = f.calls().filter((args) => args.includes("command-input"));
@@ -137,7 +137,7 @@ describe("exact managed Session send without a client registry", () => {
   it.each([["send", "hello"], ["send-keys", "Down"]])("%s takes a Session and workspace as dure ls shows them", (command, input) => {
     const ids = { session_id: `session-${"0123456789abcdef".repeat(2)}`, workspace_id: `workspace-${"0123456789abcdef".repeat(2)}` };
     const f = fixture(hmuxSession(1, ids));
-    const result = runSessionCli(f.root, f.hmux, [command, "01234567", input, "--workspace", "01234567", "--json"]);
+    const result = runSessionCli(f.root, f.hmux, [command, "01234567", "--workspace", "01234567", "--json", input]);
     expect(result.status, result.stderr).toBe(0);
     if (command === "send") expect(JSON.parse(result.stdout).target).toEqual({ sessionId: ids.session_id, workspaceId: ids.workspace_id });
     const writes = f.calls().filter((args) => args.includes("command-input"));
@@ -151,27 +151,27 @@ describe("exact managed Session send without a client registry", () => {
     { session_class: "standalone" }, { terminal_epoch: "" },
   ])("refuses mismatched or unavailable authority: %j", (patch) => {
     const f = fixture(hmuxSession(1, patch));
-    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "hello", "--workspace", "workspace-1"]);
+    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "--workspace", "workspace-1", "hello"]);
     expect(result.status).not.toBe(0);
     expect(f.calls().some((args) => args.includes("command-input"))).toBe(false);
   });
   it("reports an unavailable tracked target without a stack trace", () => {
     const f = fixture(hmuxSession(1, { health: "unprobed" }));
-    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "hello", "--track"]);
+    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "--track", "hello"]);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("Nothing was sent");
     expect(result.stderr).not.toMatch(/^\s+at /m);
   });
   it.each([["--backend", "remote"], ["--idempotency-key", "request-1"], ["--window-label", "peer"]])("refuses unsupported routing before input: %j", (...options) => {
     const f = fixture();
-    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "hello", ...options]);
+    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", ...options, "hello"]);
     expect(result.status).not.toBe(0);
     expect(f.calls().some((args) => args.includes("command-input"))).toBe(false);
   });
   it("retries an inconclusive Session lookup and then sends once", () => {
     const unprobed = hmuxSession(1, { health: "unprobed", effectiveLifecycle: "unprobed" });
     const f = fixture(hmuxSession(), {}, { shows: [null, unprobed] });
-    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "hello", "--json"]);
+    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "--json", "hello"]);
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout).target).toEqual({ sessionId: "session-1", workspaceId: "workspace-1" });
     expect(f.calls().filter((args) => args.includes("show"))).toHaveLength(3);
@@ -181,7 +181,7 @@ describe("exact managed Session send without a client registry", () => {
     "reports a lookup that keeps failing as inconclusive, with a retry hint and nothing written: %j",
     (scope, suggestsWorkspace) => {
       const f = fixture(hmuxSession(), {}, { shows: [null, null, null] });
-      const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "hello", ...scope]);
+      const result = runSessionCli(f.root, f.hmux, ["send", "session-1", ...scope, "hello"]);
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain("hmux_session_query_failed");
       expect(result.stderr).toContain("does not show that the Session exited");
@@ -216,7 +216,7 @@ describe("exact managed Session send without a client registry", () => {
       });
       await listen(server, socketPath);
       try {
-        const child = spawn(process.execPath, [cliPath, "send", "mac-lead", "hello", ...track, "--json"], { env: {
+        const child = spawn(process.execPath, [cliPath, "send", "mac-lead", ...track, "--json", "hello"], { env: {
           PATH: process.env.PATH, DURE_APP_CHANNEL: "stable", DURE_HOME: f.root, DURE_HMUX_BIN: f.hmux,
           DURE_AGENT_ID: "agent-here" } });
         let stdout = "";
@@ -235,7 +235,7 @@ describe("exact managed Session send without a client registry", () => {
     });
   it("names an unanswered Host probe without calling the Session exited", () => {
     const f = fixture(hmuxSession(1, { health: "unprobed", effectiveLifecycle: "unprobed" }));
-    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "hello", "--workspace", "workspace-1"]);
+    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "--workspace", "workspace-1", "hello"]);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("did not answer its probe (unprobed) after 3 attempts");
     expect(result.stderr).toContain("does not show that the Session exited");
@@ -244,7 +244,7 @@ describe("exact managed Session send without a client registry", () => {
   });
   it("does not repeat a lookup that shows the Session exited", () => {
     const f = fixture(hmuxSession(1, { health: "exited", effectiveLifecycle: "exited" }));
-    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "hello", "--workspace", "workspace-1"]);
+    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "--workspace", "workspace-1", "hello"]);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("No live managed Session");
     expect(f.calls().filter((args) => args.includes("show"))).toHaveLength(1);
@@ -271,7 +271,7 @@ describe("exact managed Session send without a client registry", () => {
     [{ receipt: { terminalEpoch: "different" } }, 0, "hmux_command_input_receipt_invalid", "outcome_unknown"],
   ])("reports as JSON what Hmux says reached the Session: %j", (input, exitCode, code, deliveryState) => {
     const f = fixture(hmuxSession(), input, { exitCode });
-    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "hello", "--json"]);
+    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "--json", "hello"]);
     expect(result.status).toBe(1);
     const report = JSON.parse(result.stdout);
     expect(report).toMatchObject({ apiVersion: "dure.send/v1", ok: false, error: { code, deliveryState } });

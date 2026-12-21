@@ -44,7 +44,7 @@ vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", async () => {
 	};
 });
 const said = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/team/chatViews", () => ({ sayChatView: said }));
+vi.mock("@/lib/team/chatViews", () => ({ chatViewTeller: () => said }));
 // jsdom draws nothing: whether the conversation shows is as `layout` says.
 const layout = vi.hoisted(() => ({ conversationShown: true }));
 vi.mock("@/components/common/useElementShown", () => ({
@@ -147,6 +147,7 @@ function actions(): TeamChannelsActions {
 		answer: vi.fn(async () => TAKEN),
 		markRead: vi.fn(async () => TAKEN),
 		readAttachment: vi.fn(async () => ({ mime: "image/png", dataB64: "" })),
+		readAttachmentHead: vi.fn(async () => ({ bytes: new Uint8Array(), whole: true })),
 		openAttachment: vi.fn(),
 		createChannel: vi.fn(async () => ({ taken: true as const, conversation: conversationKey("o", "c-new") })),
 		openDirectMessage: vi.fn(async () => ({ taken: true as const, conversation: conversationKey("o", "d") })),

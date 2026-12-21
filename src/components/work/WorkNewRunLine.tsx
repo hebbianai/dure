@@ -1,0 +1,392 @@
+import { CloudEnvironmentPicker } from "./CloudEnvironmentPicker";
+import { cloudWriter } from "@/lib/work/cloudPlace";
+import { useEffect, useRef, useState } from "react";
+import { AccountsDialog } from "@/components/agents/AccountsDialog";
+import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
+import { AgentLaunchSelectionPicker } from "@/components/agents/AgentLaunchSelectionControls";
+import { Cpu, Gauge } from "lucide-react";
+import { ProjectRepositoryNotice } from "@/components/agents/ProjectRepositoryNotice";
+import { WorktreeIsolationToggle } from "@/components/agents/WorktreeIsolationToggle";
+import { launchPermissionDescription } from "@/lib/agents/providerPermissions";
+import { ChevronDown } from "lucide-react";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuTrigger,
+	DropdownMenuSub,
+	DropdownMenuSubTrigger,
+	DropdownMenuSubContent,
+	DropdownMenuRadioGroup,
+	DropdownMenuRadioItem,
+	DropdownMenuSeparator,
+	DropdownMenuItem,
+} from "@/components/ui/dropdown-menu";
+import {
+	launchPermissionLabel,
+	providerLaunchPermissionOverrides,
+	type LaunchPermissionSelection,
+} from "@/lib/agents/providerPermissions";
+import {
+	accountChoiceLabel,
+	backendAddLoginCommand,
+} from "@/lib/agents/agentAccountChoices";
+import { t } from "@/lib/i18n";
+import { PROVIDERS, type Provider } from "@/types";
+import type { useWorkNew } from "./useWorkNew";
+
+type NewState = ReturnType<typeof useWorkNew>;
+
+/** The existing launch catalog and login choices, arranged in one menu. */
+export function WorkNewRunLine({
+	state,
+	disabled,
+	checking = false,
+	error,
+	onFolder,
+}: {
+	state: NewState;
+	disabled: boolean;
+	checking?: boolean;
+	error?: string;
+	onFolder(): void;
+}) {
+	const [accountsOpen, setAccountsOpen] = useState(false);
+	const [manageOpen, setManageOpen] = useState(false);
+	const { choices, change, hosts, accountChoices, models, efforts, providers } =
+		state;
+	const account = accountChoices.find(
+		(account) => account.id === choices.accountId,
+	);
+	const cloud = cloudWriter(choices.provider);
+	const generation = state.logins.registry?.profiles.find(
+		(profile) => profile.referenceId === choices.accountId,
+	)?.credentialGeneration;
+	const previousLogin = useRef(generation);
+	useEffect(() => {
+		// A new generation can keep its account ID. Never take the previous
+		// login's environment along when the account is signed in again.
+		if (!state.logins.registry || disabled) return;
+		if (
+			previousLogin.current &&
+			generation !== previousLogin.current &&
+			choices.cloud?.environmentId
+		) {
+			change({ cloud: { kind: "cloud" } });
+		}
+		previousLogin.current = generation;
+	}, [generation, state.logins.registry, disabled, choices.cloud, change]);
+	const host =
+		hosts.find((host) => host.id === choices.hostId)?.name ??
+		t("common.backend.thisComputer");
+	const weekly = state.weeklyPercent;
+	const accountName = account
+		? accountChoiceLabel(account)
+		: t("agents.quickDispatch.defaultAccount");
+	const model =
+		models.options.find((option) => option.value === choices.model)?.label ??
+		choices.model ??
+		t("agents.quickDispatch.autoModel");
+	const effort =
+		efforts.find((option) => option.value === choices.effort)?.label ??
+		choices.effort ??
+		t("agents.quickDispatch.autoEffort");
+	const parts = [
+		choices.cloud && cloud ? t("work.cloud.on", { name: cloud.name }) : host,
+		`${accountName} · ${PROVIDERS[choices.provider].label}${weekly != null ? ` · ${t("work.new.weekUse", { percent: weekly })}` : ` · ${t("usage.account.notCheckedYet")}`}`,
+		...(choices.cloud
+			? []
+			: [
+					model,
+					effort,
+					choices.permission === "inherit"
+						? t("work.new.providerRules")
+						: launchPermissionLabel(choices.permission),
+				]),
+	];
+	return (
+		<>
+			<DropdownMenu onOpenChange={state.catalog.onOpenChange}>
+				<DropdownMenuTrigger asChild>
+					<button
+						type="button"
+						disabled={disabled}
+						className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1 rounded-md px-1 py-1 text-meta text-muted-foreground hover:bg-glass-tint-hover"
+						aria-label={t("work.new.runSettings")}
+					>
+						{checking ? (
+							<span role="status">{t("common.checking")}</span>
+						) : error ? (
+							<span role="status" className="text-status-warn">
+								{error} ·{" "}
+								{t(
+									state.offline
+										? "work.new.reconnect"
+										: "work.new.reviewOptions",
+								)}
+							</span>
+						) : (
+							parts.map((part, index) => (
+								<span key={`${index}:${part}`} className="whitespace-nowrap">
+									{index > 0 && <span aria-hidden="true">· </span>}
+									{part}
+								</span>
+							))
+						)}
+						<ChevronDown aria-hidden="true" className="size-3" />
+					</button>
+				</DropdownMenuTrigger>
+				<DropdownMenuContent
+					align="end"
+					className="w-80 max-w-[calc(100vw-2rem)]"
+				>
+					{state.offline && (
+						<DropdownMenuItem onSelect={() => state.backend.retry()}>
+							{t("work.new.reconnect")}
+						</DropdownMenuItem>
+					)}
+					<RunChoice
+						label={t("work.new.computer")}
+						value={choices.cloud ? "place:cloud" : choices.hostId}
+						options={[
+							{ value: "", label: t("common.backend.thisComputer") },
+							...hosts.map((host) => ({ value: host.id, label: host.name })),
+							...(cloud
+								? [
+										{
+											value: "place:cloud",
+											label: t("work.cloud.on", { name: cloud.name }),
+										},
+									]
+								: []),
+						]}
+						onChange={(hostId) =>
+							hostId === "place:cloud"
+								? change({
+										cloud: { kind: "cloud" },
+										hostId: null,
+										model: null,
+										effort: null,
+										permission: "inherit",
+										useWorktree: undefined,
+									})
+								: change({
+										cloud: undefined,
+										hostId: hostId || null,
+										projectId: null,
+										folderPath: undefined,
+										accountId: null,
+										model: null,
+										effort: null,
+									})
+						}
+					/>
+					{choices.cloud && (cloud?.environments || cloud?.requiresProject) && (
+						<CloudEnvironmentPicker
+							place={choices.cloud}
+							project={state.project?.name}
+							provider={choices.provider}
+							accountId={choices.accountId}
+							key={JSON.stringify([choices.provider, choices.accountId, generation])}
+							generation={generation}
+							onChange={(cloud) => change({ cloud })}
+						/>
+					)}
+					<RunChoice
+						label={t("common.provider")}
+						value={choices.provider}
+						options={providers.map((provider) => ({
+							value: provider,
+							label: PROVIDERS[provider].label,
+						}))}
+						onChange={(provider) =>
+							change({
+								provider: provider as Provider,
+								accountId: null,
+								model: null,
+								effort: null,
+								permission: "inherit",
+							})
+						}
+					/>
+					<CredentialAccountMenu
+						submenu
+						open={accountsOpen}
+						onOpenChange={(open) => {
+							setAccountsOpen(open);
+							if (open) state.logins.retry();
+						}}
+						onManageAccounts={
+							choices.hostId ? undefined : () => setManageOpen(true)
+						}
+						addLogin={
+							choices.hostId && state.profile
+								? backendAddLoginCommand(choices.provider, state.profile)
+								: undefined
+						}
+						loadFailure={
+							state.logins.failed
+								? {
+										message: t("agents.account.hostLoginsFailed", { host }),
+										retry: state.logins.retry,
+									}
+								: undefined
+						}
+						provider={choices.provider}
+						accounts={accountChoices}
+						currentAccountId={choices.accountId}
+						disabled={disabled}
+						hostName={choices.hostId ? host : undefined}
+						loading={state.logins.loading}
+						checking={state.logins.observing}
+						onSwitch={(accountId) =>
+							change({ accountId, model: null, effort: null })
+						}
+						trigger={
+							<span className="flex w-full items-center gap-2 px-2 py-1.5 text-xs">
+								<span className="flex-1 text-left">
+									{t("work.new.account")}
+								</span>
+								<span className="text-muted-foreground">{accountName}</span>
+							</span>
+						}
+					/>
+					{!choices.cloud && (
+						<>
+							<AgentLaunchSelectionPicker
+								submenu
+								label={t("agents.chat.modelLabel")}
+								display={model}
+								status={
+									state.catalog.loading
+										? t("common.loading")
+										: state.catalog.error
+											? t("agents.catalog.loadFailed")
+											: undefined
+								}
+								onOpenChange={state.catalog.onOpenChange}
+								icon={<Cpu />}
+								reveal={0}
+								checkedValue={choices.model}
+								options={[
+									{ value: null, label: t("agents.quickDispatch.autoModel") },
+									...models.options,
+								]}
+								disabled={disabled}
+								onSelect={(model) => change({ model, effort: null })}
+							/>
+							<AgentLaunchSelectionPicker
+								submenu
+								label={t("agents.chat.effortLabel")}
+								display={effort}
+								onOpenChange={state.catalog.onOpenChange}
+								icon={<Gauge />}
+								reveal={0}
+								checkedValue={choices.effort}
+								options={[
+									{ value: null, label: t("agents.quickDispatch.autoEffort") },
+									...efforts,
+								]}
+								disabled={disabled}
+								onSelect={(effort) => change({ effort })}
+							/>
+							<RunChoice
+								label={t("agents.chat.permissionLabel")}
+								value={choices.permission}
+								options={[
+									"inherit",
+									...providerLaunchPermissionOverrides(choices.provider),
+								].map((value) => ({
+									value,
+									label: launchPermissionLabel(
+										value as LaunchPermissionSelection,
+									),
+									description: launchPermissionDescription(
+										value as LaunchPermissionSelection,
+									),
+								}))}
+								onChange={(permission) =>
+									change({
+										permission: permission as LaunchPermissionSelection,
+									})
+								}
+							/>
+							<DropdownMenuSeparator />
+							{state.project && (
+								<div className="px-2 py-1.5">
+									<ProjectRepositoryNotice {...state.repository} />
+									<WorktreeIsolationToggle
+										checked={
+											choices.useWorktree !== false && state.project.isRepo
+										}
+										disabled={
+											!state.project.isRepo ||
+											state.repository.state?.status === "checking"
+										}
+										onCheckedChange={(useWorktree) => change({ useWorktree })}
+									/>
+								</div>
+							)}
+							<DropdownMenuItem onSelect={onFolder}>
+								{t("work.new.folder")}
+							</DropdownMenuItem>
+						</>
+					)}
+					<DropdownMenuSeparator />
+					<RunChoice
+						label={t("work.new.reportsTo")}
+						value={choices.reportsTo}
+						options={[
+							{ value: "", label: t("work.new.nobody") },
+							...state.conversations.rows.flatMap((row) =>
+								row.agent &&
+								row.agent.profile === state.profile &&
+								row.agent.session === "live"
+									? [
+											{
+												value: row.agent.id,
+												label: row.agent.app.displayName || row.agent.app.name,
+											},
+										]
+									: [],
+							),
+						]}
+						onChange={(reportsTo) => change({ reportsTo: reportsTo || null })}
+					/>
+				</DropdownMenuContent>
+			</DropdownMenu>
+			{manageOpen && <AccountsDialog onClose={() => setManageOpen(false)} />}
+		</>
+	);
+}
+
+function RunChoice({
+	label,
+	value,
+	options,
+	onChange,
+}: {
+	label: string;
+	value: string | null;
+	options: readonly { value: string; label: string }[];
+	onChange(value: string): void;
+}) {
+	return (
+		<DropdownMenuSub>
+			<DropdownMenuSubTrigger>
+				<span className="flex-1">{label}</span>
+				<span className="ml-3 max-w-40 truncate text-muted-foreground">
+					{options.find((option) => option.value === (value ?? ""))?.label}
+				</span>
+			</DropdownMenuSubTrigger>
+			<DropdownMenuSubContent>
+				<DropdownMenuRadioGroup value={value ?? ""} onValueChange={onChange}>
+					{options.map((option) => (
+						<DropdownMenuRadioItem key={option.value} value={option.value}>
+							{option.label}
+						</DropdownMenuRadioItem>
+					))}
+				</DropdownMenuRadioGroup>
+			</DropdownMenuSubContent>
+		</DropdownMenuSub>
+	);
+}

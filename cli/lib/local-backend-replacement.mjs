@@ -21,6 +21,7 @@ import {
   LOCAL_EXECUTABLE_IDENTITY_KEYS,
   parseLocalExecutableIdentity,
   sameInstallation,
+  withoutMountDevices,
 } from "./local-backend-executable-identity.mjs";
 import { GENERATION_RUNNING_STATUS } from "./local-backend-service-wait.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
@@ -364,10 +365,28 @@ export function descriptorRecordsInstallation(
   );
 }
 
-function descriptorControlPlaneIdentityMatches(descriptor, identity) {
+function descriptorControlPlaneIdentityMatches(descriptor, identity, { running = true } = {}) {
+  const matches = running ? same : sameInstallation;
   return (
     descriptor.controlPlaneIdentity === undefined ||
-    same(descriptor.controlPlaneIdentity, identity)
+    matches(descriptor.controlPlaneIdentity, identity)
+  );
+}
+
+function sameSourceInstallation(left, right) {
+  return (
+    left.generation === right.generation &&
+    left.buildId === right.buildId &&
+    sameInstallation(left.hmuxIdentity, right.hmuxIdentity)
+  );
+}
+
+function sameTargetInstallation(left, right) {
+  return (
+    left.generation === right.generation &&
+    left.buildId === right.buildId &&
+    sameInstallation(left.controlPlaneIdentity, right.controlPlaneIdentity) &&
+    sameInstallation(left.hmuxIdentity, right.hmuxIdentity)
   );
 }
 
@@ -390,12 +409,19 @@ function targetEndpoint(
     controlPlaneIdentity: parseExecutableIdentity(controlPlaneIdentity),
     hmuxIdentity: parseHmuxIdentity(hmuxIdentity),
   };
+  // Omit mount-assigned device numbers from the generation digest so an
+  // interrupted staged replacement followed by a remount converges on the
+  // same target generation (#1999).
   const digest = createHash("sha256")
     .update(
       JSON.stringify({
         schemaVersion: 1,
         sourceGeneration,
-        target: targetIdentity,
+        target: {
+          buildId: targetIdentity.buildId,
+          controlPlaneIdentity: withoutMountDevices(targetIdentity.controlPlaneIdentity),
+          hmuxIdentity: withoutMountDevices(targetIdentity.hmuxIdentity),
+        },
       }),
     )
     .digest("hex");
@@ -444,11 +470,18 @@ function writeIntent(root, intent, { executable, environment }) {
       persisted = readIntent(path);
       if (persisted !== null) {
         if (same(persisted.source, intent.source) && same(persisted.target, intent.target)) return persisted;
-        // Its backend holds no lock yet in the first moments of an update.
-        const age = intent.createdAtMs - persisted.createdAtMs;
-        const runs = (age >= 0 && age < STARTING_MS) ||
-          !generationStopped({ executable, root, generation: persisted.target.generation, environment });
-        if (runs && !newerTarget(intent.target, persisted.target)) fail("recovering");
+        const stopped = generationStopped({ executable, root, generation: persisted.target.generation, environment });
+        // Same installation after a remount with a stopped target: refresh the
+        // journaled device numbers in place instead of refusing as recovering.
+        const remountedSame = stopped &&
+          sameSourceInstallation(persisted.source, intent.source) &&
+          sameTargetInstallation(persisted.target, intent.target);
+        if (!remountedSame) {
+          // Its backend holds no lock yet in the first moments of an update.
+          const age = intent.createdAtMs - persisted.createdAtMs;
+          const runs = (age >= 0 && age < STARTING_MS) || !stopped;
+          if (runs && !newerTarget(intent.target, persisted.target)) fail("recovering");
+        }
       }
       renameSync(temporary, path);
     }
@@ -536,6 +569,7 @@ export function replacementIntentForDescriptor({
   targetBuildId,
   targetControlPlaneIdentity,
   targetHmuxIdentity,
+  running = true,
 }) {
   const expectedTarget = targetEndpoint(
     sourceGeneration,
@@ -549,15 +583,18 @@ export function replacementIntentForDescriptor({
   const source = readOwnerSource(path);
   if (source === null) return null;
   const intent = parseIntent(source);
+  const matchesTarget = running ? same : sameTargetInstallation;
+  const matchesHmux = running ? same : sameInstallation;
   if (
     intent.source.generation !== sourceGeneration ||
-    !same(intent.target, expectedTarget) ||
+    !matchesTarget(intent.target, expectedTarget) ||
     targetDescriptor.buildId !== intent.target.buildId ||
     !descriptorControlPlaneIdentityMatches(
       targetDescriptor,
       intent.target.controlPlaneIdentity,
+      { running },
     ) ||
-    !same(descriptorHmuxIdentity(targetDescriptor), intent.target.hmuxIdentity)
+    !matchesHmux(descriptorHmuxIdentity(targetDescriptor), intent.target.hmuxIdentity)
   ) {
     return null;
   }

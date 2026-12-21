@@ -893,7 +893,13 @@ describe("preflight for a commit that landed through the merge queue", () => {
   });
 });
 
-describe("a Beta starts once main's checks reached its commit, not on a run of every suite (#2866)", () => {
+// Rewrites a fixture repository's package.json through `change`.
+function editManifest(repo, change) {
+  const file = path.join(repo, "package.json");
+  fs.writeFileSync(file, `${JSON.stringify(change(JSON.parse(fs.readFileSync(file, "utf8"))), null, 2)}\n`);
+}
+
+describe("a Beta builds main's newest commit its checks reached, not one with a run of every suite (#2866)", () => {
   // The successful public runs GitHub lists, as public-ci.mjs reads them.
   const listed = (event, branch) =>
     `repos/hebbianai/dure/actions/workflows/public-repository.yml/runs?event=${event}&status=success&per_page=100${branch ? `&branch=${branch}` : ""}`;
@@ -907,7 +913,8 @@ describe("a Beta starts once main's checks reached its commit, not on a run of e
   });
   // main: green (v0.2.28's source, tagged here as its tag), first, head; main's
   // runs on the last two failed, as every other run of the fixture does.
-  const beta = ({ changing } = {}) => {
+  // `changing` is a file first writes, `edit` what else it changes.
+  const beta = ({ changing, edit } = {}) => {
     const value = fixture({ remoteVersion: false });
     value.env.RELEASE_VERIFICATION = "beta";
     const commit = (message) => {
@@ -921,6 +928,10 @@ describe("a Beta starts once main's checks reached its commit, not on a run of e
       fs.writeFileSync(path.join(value.repo, changing), "// changed\n");
       value.git("add", changing);
     }
+    if (edit) {
+      edit(value.repo);
+      value.git("add", "-A");
+    }
     const first = commit("first");
     const head = commit("head");
     value.env.GITHUB_SHA = head;
@@ -928,28 +939,71 @@ describe("a Beta starts once main's checks reached its commit, not on a run of e
     return { value, green, first, head };
   };
 
+  // The commits a successful preflight chose.
+  const chosen = (value) => {
+    const result = value.run(script, "preflight");
+    success(result);
+    const { sourceSha, workflowSha, releaseOfMain } = JSON.parse(result.stdout);
+    return { sourceSha, workflowSha, releaseOfMain };
+  };
+
   test("starts once the queue checked every commit above main's newest green run", () => {
     const { value, green, first, head } = beta();
     value.change({ routes: checks({ main: [green], queue: [[first, green], [head, first]] }) });
-    success(value.run(script, "preflight"));
+    expect(chosen(value)).toEqual({ sourceSha: head, workflowSha: head, releaseOfMain: true });
     expect(value.calls().some((args) => args[0] === "run" && args[1] === "list")).toBe(false);
     expect(writes(value)).toEqual([]);
   });
 
-  test("waits for main's run on a commit put on main outside the queue, or on one above it", () => {
+  test("builds the newest checked commit below a head that isn't checked yet, or whose check failed, and hands its build on", () => {
     const { value, green, first, head } = beta();
+    // first was put on main outside the queue, so the queue's check of head
+    // says nothing of it; main's runs on both failed.
     value.change({ routes: checks({ main: [green], queue: [[head, first]] }) });
-    const result = value.run(script, "preflight");
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain(`release_beta_ci_required: ${head} (main's checks reach ${green})`);
+    expect(chosen(value)).toEqual({ sourceSha: green, workflowSha: head, releaseOfMain: true });
     expect(writes(value)).toEqual([]);
     value.change({ routes: checks({ main: [green, first], queue: [[head, first]] }) });
-    success(value.run(script, "preflight"));
+    expect(chosen(value).sourceSha).toBe(head);
+    value.change({ routes: checks({ main: [green, first] }) });
+    expect(chosen(value).sourceSha).toBe(first);
     value.change({ routes: checks({ main: [head] }) });
-    success(value.run(script, "preflight"));
-    // A commit main's checks don't reach, as on another branch, passes on a run of every suite.
+    expect(chosen(value).sourceSha).toBe(head);
+    // A run of every suite on a commit main's checks don't reach counts too.
     value.change({ routes: checks({ main: [green] }), ciConclusions: { [head]: "success" } });
-    success(value.run(script, "preflight"));
+    expect(chosen(value).sourceSha).toBe(head);
+  });
+
+  test("runs from main's head while its release tooling is its source's, and waits for the head's check when it isn't", () => {
+    const { value, green, head } = beta({ changing: "scripts/build-latest-json.mjs" });
+    value.change({ routes: checks({ main: [green] }) });
+    const result = value.run(script, "preflight");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      `release_beta_workflow_ci_required: ${head} (the release tooling differs from ${green}: scripts/build-latest-json.mjs); ` +
+        `release_beta_ci_required: ${head} (main's checks reach ${green})`,
+    );
+    expect(writes(value)).toEqual([]);
+    value.change({ ciConclusions: { [head]: "success" } });
+    expect(chosen(value)).toEqual({ sourceSha: head, workflowSha: head, releaseOfMain: true });
+  });
+
+  test.each([
+    ["a workflow", { changing: ".github/workflows/release.yml" }, false],
+    ["a script's test", { changing: "scripts/build-latest-json.test.mjs" }, true],
+    ["the app", { changing: "src/lib/changed.ts" }, true],
+    ["package.json's version alone", { edit: (repo) => editManifest(repo, (manifest) => ({ ...manifest, version: "0.2.29" })) }, true],
+    ["package.json beyond its version", { edit: (repo) => editManifest(repo, (manifest) => ({ ...manifest, private: !manifest.private })) }, false],
+  ])("a change to %s between the source and main's head %s", (_, change, accepted) => {
+    const { value, green, head } = beta(change);
+    value.change({ routes: checks({ main: [green] }) });
+    const result = value.run(script, "preflight");
+    if (accepted) {
+      success(result);
+      expect(JSON.parse(result.stdout)).toMatchObject({ sourceSha: green, workflowSha: head });
+    } else {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`release_beta_workflow_ci_required: ${head} (the release tooling differs from ${green}:`);
+    }
   });
 
   test("waits for main's run of every suite when the checks themselves changed since the version it follows", () => {
@@ -957,8 +1011,10 @@ describe("a Beta starts once main's checks reached its commit, not on a run of e
     value.change({ routes: checks({ main: [green], queue: [[first, green], [head, first]] }) });
     const result = value.run(script, "preflight");
     expect(result.status).toBe(1);
+    // It builds green, below the change, and the head that runs it needs a run of every suite.
     expect(result.stderr).toContain(
-      `release_beta_ci_required: ${head} (the checks changed since v0.2.28: scripts/public-ci.mjs); release_exact_ci_required: ${head}`,
+      `release_beta_workflow_ci_required: ${head} (the release tooling differs from ${green}: scripts/public-ci.mjs); ` +
+        `release_beta_ci_required: ${head} (the checks changed since v0.2.28: scripts/public-ci.mjs); release_exact_ci_required: ${head}`,
     );
     expect(writes(value)).toEqual([]);
     value.change({ ciConclusions: { [head]: "success" } });
@@ -972,9 +1028,9 @@ describe("a Beta starts once main's checks reached its commit, not on a run of e
   test("refuses without a green run of main within reach, and when GitHub can't be read", () => {
     const { value, first, head } = beta();
     value.change({ routes: checks({ queue: [[first, value.sourceSha], [head, first]] }) });
-    expect(value.run(script, "preflight").stderr).toContain(
-      `release_beta_ci_required: ${head} (no successful run of main within reach)`,
-    );
+    const result = value.run(script, "preflight");
+    expect(result.stderr).toContain("release_beta_source_required: none of main's newest");
+    expect(result.stderr).toContain(`release_beta_ci_required: ${head} (no successful run of main within reach)`);
     value.change({ routes: { ...checks(), [listed("merge_group")]: 502 } });
     expect(value.run(script, "preflight").status).toBe(1);
     expect(writes(value)).toEqual([]);
@@ -1017,7 +1073,7 @@ test("freezes default main without a manually copied source SHA", () => {
   const result = value.run(script, "preflight");
   success(result);
   expect(JSON.parse(result.stdout)).toMatchObject({
-    sourceSha: value.sourceSha, workflowSha: value.sourceSha, sourceRef: "main",
+    sourceSha: value.sourceSha, workflowSha: value.sourceSha, sourceRef: "main", releaseOfMain: true,
   });
   expect(value.calls().some((args) => args[1]?.includes("/commits/"))).toBe(false);
   expect(writes(value)).toEqual([]);

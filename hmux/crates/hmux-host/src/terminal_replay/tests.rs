@@ -62,7 +62,6 @@ fn output_sequence_is_strictly_monotonic() {
     assert_eq!(replay.current_output_seq(), 2);
 }
 
-#[cfg(feature = "ghostty-core")]
 #[test]
 fn command_bridge_marker_reaches_the_structured_stream_across_pty_reads() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
@@ -98,7 +97,6 @@ fn command_bridge_marker_reaches_the_structured_stream_across_pty_reads() {
     );
 }
 
-#[cfg(feature = "ghostty-core")]
 #[test]
 fn native_history_clear_advances_state_and_keeps_the_live_viewport() {
     let visible_viewport = |record: terminal_state_protocol::TerminalStateRecord| {
@@ -159,7 +157,6 @@ fn native_history_clear_advances_state_and_keeps_the_live_viewport() {
     );
 }
 
-#[cfg(feature = "ghostty-core")]
 #[test]
 fn ghostty_terminal_replies_leave_the_actor_as_one_redacted_effect() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
@@ -237,6 +234,12 @@ fn recovered_presentation_seeds_successor_without_consuming_output_sequence() {
         )
         .unwrap();
     assert_eq!(successor.current_output_seq(), 0);
+    let seeded = successor.snapshot(ScreenSnapshotProfile::Full).unwrap();
+    assert_eq!(seeded.sequence_through, 0);
+    let mut restored = vt100_parser(seeded.rows, seeded.columns, DEFAULT_SCROLLBACK_ROWS);
+    restored.process(&seeded.repaint_bytes);
+    assert!(restored.screen().contents().contains("before-reboot"));
+
     assert_eq!(
         successor
             .ingest_output(b"after-reboot\r\n")
@@ -244,15 +247,15 @@ fn recovered_presentation_seeds_successor_without_consuming_output_sequence() {
             .output_seq,
         1
     );
-
+    // The shipping core keeps the recovered rows in Host-owned history from
+    // here on (view_projection's
+    // recovered_visible_rows_survive_successor_redraw_as_normal_history).
     let combined = successor.snapshot(ScreenSnapshotProfile::Full).unwrap();
     assert_eq!(combined.recovered_presentation, Some(Box::new(recovered)));
     assert_eq!(combined.sequence_through, 1);
     let mut restored = vt100_parser(combined.rows, combined.columns, DEFAULT_SCROLLBACK_ROWS);
     restored.process(&combined.repaint_bytes);
-    let contents = restored.screen().contents();
-    assert!(contents.contains("before-reboot"));
-    assert!(contents.contains("after-reboot"));
+    assert!(restored.screen().contents().contains("after-reboot"));
 }
 
 #[test]
@@ -350,6 +353,124 @@ fn canonical_snapshot_restores_bounded_scrollback_before_the_visible_screen() {
     assert_eq!(restored.screen().contents(), visible_screen);
     assert!(snapshot.repaint_bytes.len() <= TerminalReplayLimits::default().max_snapshot_bytes);
     assert!(!snapshot.truncated);
+}
+
+#[test]
+fn canonical_snapshot_keeps_blank_history_rows_above_the_screen() {
+    // Blank rows at the end of the history, a history of only blank rows, and
+    // a row that holds only a background colour.
+    for (transcript, oldest) in [
+        ("A\r\nB\r\n\r\n\r\nC\r\nD\r\nE\r\n", "A\nB"),
+        ("\r\n\r\n\r\n\r\nC\r\nD\r\nE\r\n", ""),
+        (
+            "A\r\nB\r\n\x1b[44m\x1b[K\x1b[0m\r\n\r\nC\r\nD\r\nE\r\n",
+            "A\nB",
+        ),
+    ] {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay.ingest_output(transcript.as_bytes()).unwrap();
+
+        let snapshot = replay.snapshot(ScreenSnapshotProfile::Full).unwrap();
+        let mut restored = vt100_parser(snapshot.rows, snapshot.columns, 100);
+        restored.process(&snapshot.repaint_bytes);
+
+        assert_eq!(restored.screen().contents(), "C\nD\nE", "{transcript:?}");
+        assert_eq!(
+            restored.screen().cursor_position(),
+            (3, 0),
+            "{transcript:?}"
+        );
+        restored.screen_mut().set_scrollback(usize::MAX);
+        assert_eq!(restored.screen().scrollback(), 4, "{transcript:?}");
+        // A row of only background colour may come back as spaces or empty.
+        assert_eq!(
+            restored.screen().contents().trim_end(),
+            oldest,
+            "{transcript:?}"
+        );
+    }
+}
+
+#[test]
+fn canonical_snapshot_keeps_every_row_in_place() {
+    // Each transcript leaves a soft wrap that can't be joined back exactly.
+    let wide_at_history_end = "0123456789012345678가X\r\nC\r\nD\r\n";
+    let cleared_continuation = "01234567890123456789AB\r\x1b[K\nNEXT";
+    let cleared_continuation_in_history = "01234567890123456789AB\r\x1b[K\nN\r\nC\r\nD\r\nE\r\nF";
+    let autowrap_off = "01234567890123456789AB\r\nC\x1b[?7l";
+    // A line inserted above a continuation clears the wrap it continued.
+    let continuation_without_its_wrap = "ab\r\n01234567890123456789XY\x1b[1;2r\x1bM";
+    // A blank inserted before the wide character that wrapped leaves the
+    // spacer head above it.
+    let spacer_head_without_its_wide = "0123456789012345678가X\x1b[2;1H\x1b[@";
+    let cases = [
+        (
+            wide_at_history_end,
+            ["가X", "C", "D", ""],
+            &["0123456789012345678"][..],
+            (3, 0),
+        ),
+        (
+            cleared_continuation,
+            ["01234567890123456789", "", "NEXT", ""],
+            &[][..],
+            (2, 4),
+        ),
+        (
+            cleared_continuation_in_history,
+            ["C", "D", "E", "F"],
+            &["01234567890123456789", "", "N"][..],
+            (3, 1),
+        ),
+        (
+            autowrap_off,
+            ["01234567890123456789", "AB", "C", ""],
+            &[][..],
+            (2, 1),
+        ),
+        (
+            continuation_without_its_wrap,
+            ["", "ab", "XY", ""],
+            &[][..],
+            (0, 0),
+        ),
+        (
+            spacer_head_without_its_wide,
+            ["0123456789012345678", " 가X", "", ""],
+            &[][..],
+            (1, 0),
+        ),
+    ];
+    for (transcript, screen, history, cursor) in cases {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay.ingest_output(transcript.as_bytes()).unwrap();
+
+        let snapshot = replay.snapshot(ScreenSnapshotProfile::Full).unwrap();
+        let mut restored = vt100_parser(snapshot.rows, snapshot.columns, 100);
+        restored.process(&snapshot.repaint_bytes);
+        // Where a row sits matters here, not spaces at its end.
+        let rows = |restored: &vt100::Parser| {
+            restored
+                .screen()
+                .rows(0, snapshot.columns)
+                .map(|row| row.trim_end().to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(rows(&restored), screen, "{transcript:?}");
+        assert_eq!(
+            restored.screen().cursor_position(),
+            cursor,
+            "{transcript:?}"
+        );
+        restored.screen_mut().set_scrollback(usize::MAX);
+        assert_eq!(
+            restored.screen().scrollback(),
+            history.len(),
+            "{transcript:?}"
+        );
+        assert_eq!(rows(&restored)[..history.len()], *history, "{transcript:?}");
+    }
 }
 
 #[test]
@@ -645,49 +766,6 @@ fn active_alternate_checkpoint_restores_the_inactive_normal_screen() {
     );
 }
 
-#[cfg(feature = "ghostty-core")]
-#[test]
-fn native_terminal_checkpoint_rehosts_both_normal_and_alternate_buffers() {
-    let mut predecessor =
-        TerminalReplay::new(fence(), 12, 80, TerminalReplayLimits::default()).unwrap();
-    predecessor
-        .ingest_output(b"NORMAL_HISTORY_MARKER\r\n")
-        .unwrap();
-    predecessor
-        .ingest_output(b"\x1b[?1049h\x1b[HCODEX_ALT_MARKER")
-        .unwrap();
-    let checkpoint = predecessor.checkpoint().unwrap();
-    assert!(checkpoint.alternate_screen);
-
-    let recovered = RecoveredPresentation {
-        source_fence: checkpoint.fence.clone(),
-        sequence_through: checkpoint.sequence_through,
-        captured_unix_ms: 10,
-        truncated: false,
-    };
-    let mut successor_fence = fence();
-    successor_fence.runner_instance = "runner-2".into();
-    successor_fence.host_instance_id = "host-2".into();
-    successor_fence.terminal_epoch = "terminal-2".into();
-    let mut successor = TerminalReplay::new(
-        successor_fence,
-        checkpoint.rows,
-        checkpoint.columns,
-        TerminalReplayLimits::default(),
-    )
-    .unwrap();
-    successor.restore_checkpoint(recovered, checkpoint).unwrap();
-
-    assert!(successor.screen_contents().contains("CODEX_ALT_MARKER"));
-    successor.ingest_output(b"\x1b[?1049l").unwrap();
-    assert!(
-        successor
-            .screen_contents()
-            .contains("NORMAL_HISTORY_MARKER"),
-        "native checkpoint must preserve the inactive normal buffer"
-    );
-}
-
 #[test]
 fn bounded_history_and_output_free_resize_have_exact_canonical_observations() {
     let mut replay = TerminalReplay::new(fence(), 4, 40, TerminalReplayLimits::default()).unwrap();
@@ -702,13 +780,10 @@ fn bounded_history_and_output_free_resize_have_exact_canonical_observations() {
 
     let before_resize_seq = replay.current_output_seq();
     let before_resize_revision = replay.current_terminal_state_revision();
-    #[cfg(feature = "ghostty-core")]
-    {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !replay.reconcile_terminal_history().unwrap() {
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !replay.reconcile_terminal_history().unwrap() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     replay.resize(7, 60).unwrap();
     let snapshot = replay.snapshot(ScreenSnapshotProfile::Full).unwrap();
@@ -740,7 +815,6 @@ fn bounded_history_and_output_free_resize_have_exact_canonical_observations() {
 }
 
 #[test]
-#[cfg(feature = "ghostty-core")]
 fn history_capacity_failure_does_not_block_terminal_liveness() {
     assert_eq!(
         TerminalReplayLimits::default().max_history_logical_lines,
@@ -833,7 +907,6 @@ fn prepared_resize_reserves_revision_before_canonical_mutation() {
     assert_eq!(replay.current_terminal_state_revision(), u64::MAX);
 }
 
-#[cfg(feature = "ghostty-core")]
 #[test]
 fn resize_does_not_require_a_checkpointable_parser_continuation() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());

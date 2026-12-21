@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use dure_app::AgentIdV1;
+use dure_session_runtime::canonical_namespace_path;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -64,10 +65,16 @@ pub(super) async fn resolve(
             let path = std::fs::canonicalize(path)
                 .map_err(|_| BackendDispatchError::terminal("backend_project_root_unavailable"))?;
             if matches!(place, Place::CurrentDirectory { .. }) {
-                let home = state.agent_directory_root.parent().and_then(Path::parent);
+                let home = state
+                    .agent_directory_root
+                    .parent()
+                    .and_then(Path::parent)
+                    .map(|home| home.canonicalize().unwrap_or_else(|_| home.to_path_buf()));
+                let agents = canonical_namespace_path(&state.agent_directory_root)
+                    .unwrap_or_else(|_| state.agent_directory_root.clone());
                 if path.parent().is_none()
-                    || home == Some(path.as_path())
-                    || path.starts_with(&state.agent_directory_root)
+                    || home.as_deref() == Some(path.as_path())
+                    || path.starts_with(&agents)
                 {
                     return owned(state, agent, name);
                 }
@@ -111,6 +118,8 @@ pub(super) fn owned(
     let root: PathBuf = state
         .agent_directory_root
         .join(format!("{name}-{}", &suffix[..8]));
+    let root = canonical_namespace_path(&root)
+        .map_err(|_| BackendDispatchError::terminal("backend_project_root_unavailable"))?;
     Ok(Resolved {
         project: ProjectAuthority::for_agent_folder(agent.as_str().into(), name.into(), root),
         owned: true,

@@ -46,7 +46,6 @@ import {
   worktreeIntentFromReceipt,
 } from "@/lib/sessions/launch/spawnWorktreeAuthority";
 
-export { artifactDispositionFromReceipt } from "@/lib/sessions/launch/spawnWorktreeAuthority";
 
 /** Spawn saga 오케스트레이터 (UC-03) — `POST /spawn/v2`가 journal에 saga를 만든 뒤
  *  `cli:request(action: "spawn.v2")`로 위임한 실행 본체. 원자성은 트랜잭션이 아니라
