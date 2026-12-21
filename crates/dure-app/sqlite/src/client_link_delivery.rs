@@ -13,7 +13,7 @@ use sqlx::SqliteConnection;
 use std::collections::BTreeMap;
 
 use crate::SqliteDomainStore;
-use crate::agent_queue::NOT_UNCONFIRMED_FALLBACK;
+use crate::agent_queue::not_unconfirmed_fallback_sql;
 use crate::error::map_sqlx;
 use crate::records::agent_from_row;
 use crate::remote_servers::{agent_ids_json, agent_pairs, forget_ended_servers};
@@ -30,13 +30,14 @@ fn after_all(prefix: &str) -> String {
 }
 
 fn count_queued_inputs_sql() -> String {
+    let eligible = not_unconfirmed_fallback_sql(5);
     format!(
         "SELECT COUNT(*) FROM agent_queued_turns AS queued \
     INDEXED BY agent_queued_turns_client_message_id \
     WHERE client_message_id >= ?1 AND client_message_id < ?2 \
       AND (substr(client_message_id, -length(?3)) = ?3 \
         OR substr(client_message_id, -length(?4)) = ?4) \
-      AND state = 'queued' AND {NOT_UNCONFIRMED_FALLBACK}"
+      AND state = 'queued' AND {eligible}"
     )
 }
 

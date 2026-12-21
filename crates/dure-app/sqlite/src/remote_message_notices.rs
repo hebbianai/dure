@@ -21,7 +21,7 @@ use sqlx::{Row, SqliteConnection};
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
 
 pub(crate) fn unconfirmed_fallback_sql() -> String {
-    let confirmed = crate::agent_queue::NOT_UNCONFIRMED_FALLBACK;
+    let confirmed = crate::agent_queue::not_unconfirmed_fallback_sql(3);
     format!(
         "SELECT EXISTS(SELECT 1 FROM agent_queued_turns AS queued \
         WHERE queued.interaction_session_id = ?1 AND queued.client_message_id = ?2 \
