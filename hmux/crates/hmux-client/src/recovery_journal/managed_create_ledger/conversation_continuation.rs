@@ -122,13 +122,13 @@ fn claim_observed(
         (Some(claimed), _) if claimed == observed => {
             return Ok(ConversationContinuationClaim::Held);
         }
-        // A session claims one observed conversation, the first; a create
-        // that named its conversation claims only what its provider reports
-        // continuing from it.
-        (Some(_), observation) if writer.observed || observation == Observation::First => {
+        // A create that named its conversation claims only what its provider
+        // reports continuing from it; a session claims one observed
+        // conversation, the first.
+        (Some(claimed), Observation::Continued) if !writer.observed => Some(claimed.clone()),
+        (Some(_), _) => {
             return Ok(ConversationContinuationClaim::ClaimsAnother);
         }
-        (Some(claimed), Observation::Continued) => Some(claimed.clone()),
         // A continuation of a conversation the record does not keep (its
         // observation was never recorded, or an older runtime rewrote the
         // record without it) is not a first observation.
