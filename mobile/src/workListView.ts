@@ -396,7 +396,12 @@ export function renderSearchResults(
 
 export interface WorkFootModel {
 	/** The paired computers, and how many of them answer now. */
-	readonly computers: { readonly paired: number; readonly connected: number };
+	readonly computers: {
+		readonly paired: number;
+		readonly connected: number;
+		/** Paired computers that closed cleanly without answering this phone (`HubClientError::Silent`). */
+		readonly silent?: readonly string[];
+	};
 }
 
 export interface WorkFootActions {
@@ -407,11 +412,34 @@ export interface WorkFootActions {
 	readonly startNew: () => void;
 }
 
-/** What the foot says of the computers: how many answer of those paired. */
-function computersText({ paired, connected }: WorkFootModel["computers"]): string {
-	if (connected === 0) return t("work.foot.noComputer");
-	if (connected < paired) return t("work.foot.someComputers", { n: connected, of: paired });
-	return connected === 1 ? t("work.foot.computers.one") : t("work.foot.computers.other", { n: connected });
+/**
+ * What the foot says of the computers: which paired computers closed without
+ * answering this phone, or how many answer of those paired. For a single named
+ * computer, its name stays intact so narrow screens wrap the sentence around it
+ * without cutting it.
+ */
+function computersWords(computers: WorkFootModel["computers"]): (string | Node)[] {
+	const silent = computers.silent ?? [];
+	if (silent.length === 1) {
+		const computer = silent[0];
+		const marker = "\u0000";
+		const [before, after] = t("work.foot.notAnswering.one", { computer: marker }).split(marker);
+		const parts: (string | Node)[] = [];
+		if (before) parts.push(before);
+		parts.push(element("span", "work-foot__computer", computer));
+		if (after) parts.push(after);
+		return parts;
+	}
+	if (silent.length > 1) return [t("work.foot.notAnswering.other", { n: silent.length })];
+	if (computers.connected === 0) return [t("work.foot.noComputer")];
+	if (computers.connected < computers.paired) {
+		return [t("work.foot.someComputers", { n: computers.connected, of: computers.paired })];
+	}
+	return [
+		computers.connected === 1
+			? t("work.foot.computers.one")
+			: t("work.foot.computers.other", { n: computers.connected }),
+	];
 }
 
 /** The foot under the thumb: Settings, the connected computers, and +. Each
@@ -425,11 +453,20 @@ export function renderWorkFoot(model: WorkFootModel, actions: WorkFootActions): 
 	settings.addEventListener("click", actions.settings);
 	const computers = element("button", "work-foot__computers");
 	computers.type = "button";
-	const all = model.computers.connected > 0 && model.computers.connected === model.computers.paired;
-	computers.append(
-		element("span", all ? "work-foot__dot work-foot__dot--on" : "work-foot__dot"),
-		element("span", "work-foot__count", computersText(model.computers)),
-	);
+	const silentCount = model.computers.silent?.length ?? 0;
+	const all =
+		model.computers.connected > 0 &&
+		model.computers.connected === model.computers.paired &&
+		silentCount === 0;
+	const partial = model.computers.connected > 0 && !all;
+	const dotClass = all
+		? "work-foot__dot work-foot__dot--on"
+		: partial
+			? "work-foot__dot work-foot__dot--warn"
+			: "work-foot__dot";
+	const count = element("span", "work-foot__count");
+	count.append(...computersWords(model.computers));
+	computers.append(element("span", dotClass), count);
 	computers.addEventListener("click", actions.computers);
 	const add = element("button", "work-foot__add");
 	add.type = "button";

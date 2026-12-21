@@ -5664,9 +5664,9 @@ describe("페어링한 컴퓨터", () => {
   });
 
   /**
-   * #3343: Silent keeps the pairing, shows the computer as not answering this
-   * phone on Home and in the Computers sheet, and keeps retrying until it
-   * answers again.
+   * #3343: Silent keeps the pairing, shows the computer in the Work foot chip
+   * (with no notice above Home) and in the Computers sheet, and keeps retrying
+   * until it answers again.
    */
   it("keeps the pairing and shows a silent hub as not answering this phone while retrying", async () => {
     hubRows = [hubRow()];
@@ -5675,8 +5675,9 @@ describe("페어링한 컴퓨터", () => {
     const root = await launch();
 
     expect(hubRows).toHaveLength(1);
-    expect(root.querySelector(".not-answering-computer")?.textContent).toBe(
-      t("home.notAnswering.one", { computer: "맥북" }),
+    expect(root.querySelector(".silent-computer")).toBeNull();
+    expect(root.querySelector(".work-foot__computers")?.textContent).toBe(
+      t("work.foot.notAnswering.one", { computer: "맥북" }),
     );
     expect(root.querySelector(".toast")?.textContent ?? "").not.toContain(
       t("이 기기가 컴퓨터에서 삭제되어 연결을 정리했습니다"),
@@ -5691,17 +5692,19 @@ describe("페어링한 컴퓨터", () => {
     root.querySelector<HTMLElement>(".sheet--computers")?.click();
     await settle();
 
-    // Once the computer answers again, the notice clears and the computer is connected.
+    // Once the computer answers again, the foot chip clears and the computer is connected.
     hubUnreachable = false;
     pick(root, ".home__refresh").click();
     await settle();
-    expect(root.querySelector(".not-answering-computer")).toBeNull();
+    expect(root.querySelector(".work-foot__computers")?.textContent).not.toBe(
+      t("work.foot.notAnswering.one", { computer: "맥북" }),
+    );
     expect(root.querySelectorAll(".work-row__open").length).toBeGreaterThan(0);
   });
 
   /**
    * #3343: ConnectionLost / unreachable keeps the pairing and shows waiting /
-   * disconnected without dropping the computer or showing a silent notice.
+   * disconnected without dropping the computer or showing a silent state.
    */
   it("keeps the pairing and shows unreachable or connection-lost hubs as waiting and disconnected", async () => {
     for (const code of ["hub_unreachable", "hub_connection_lost"]) {
@@ -5711,7 +5714,9 @@ describe("페어링한 컴퓨터", () => {
       const root = await launch();
 
       expect(hubRows).toHaveLength(1);
-      expect(root.querySelector(".not-answering-computer")).toBeNull();
+      expect(root.querySelector(".work-foot__computers")?.textContent).not.toBe(
+        t("work.foot.notAnswering.one", { computer: "맥북" }),
+      );
       expect(root.querySelector(".home__empty-title")?.textContent).toBe(
         t("home.awaiting.one", { computer: "맥북" }),
       );
@@ -5739,7 +5744,6 @@ describe("페어링한 컴퓨터", () => {
     const root = await launch();
 
     expect(hubRows).toEqual([]);
-    expect(root.querySelector(".not-answering-computer")).toBeNull();
     expect(root.querySelector(".toast")?.textContent).toContain(
       t("이 기기가 컴퓨터에서 삭제되어 연결을 정리했습니다"),
     );

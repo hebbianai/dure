@@ -15,7 +15,7 @@ import iconDureMark from "./assets/icon-dure-mark.svg";
 import { element, fadeWhileScrollable, glyph, loader } from "./dom";
 import { t } from "./i18n";
 import { silentComputers } from "./homeProjection";
-import { renderNotAnsweringNotice, renderSilentComputerNotice } from "./homeSessionRow";
+import { renderSilentComputerNotice } from "./homeSessionRow";
 import { type PhoneUpdateActions, renderPhoneUpdateLine } from "./phoneUpdateView";
 import type { KeyAskCard } from "./homeKeyAsk";
 import type { HomeKeyAskAnswers } from "./homeKeyAskAnswer";
@@ -205,10 +205,6 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   // A computer that sends no agent's state is said once, above the rows,
   // and its rows keep their mark.
   for (const computer of silentComputers(projected.rows)) body.append(renderSilentComputerNotice(computer));
-  // Paired computers that closed cleanly without answering this phone (#3343):
-  // their pairing stays and Home keeps retrying.
-  const notAnsweringNotice = renderNotAnsweringNotice(model.unread?.silent ?? []);
-  if (notAnsweringNotice) body.append(notAnsweringNotice);
   // Then the paired computers that have features this version can't show:
   // it is about this phone, not about these rows.
   const update = renderPhoneUpdateLine(model.hubs, model.unread?.outdated ?? [], actions);
@@ -255,10 +251,12 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   }
   screen.append(body);
   if (!search) {
-    const computers = model.computers ?? {
+    const silent = model.unread?.silent?.map((hub) => hub.hubLabel) ?? [];
+    const base = model.computers ?? {
       paired: model.hubs.length,
       connected: model.hubs.filter((hub) => hub.reachable).length,
     };
+    const computers = silent.length > 0 ? { ...base, silent } : base;
     screen.append(
       renderWorkFoot(
         { computers },

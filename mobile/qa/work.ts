@@ -51,6 +51,12 @@ let model: CensusModel = {
 			}
 		: {}),
 	...(scene === "computers" || scene === "some" ? { computers: { paired: 3, connected: 2 } } : {}),
+	...(scene === "silent" || scene === "computers-silent"
+		? {
+				computers: { paired: 2, connected: 1 },
+				unread: { awaiting: [], outdated: [], silent: [{ hubId: "laptop", hubLabel: "MacBook Pro" }] },
+			}
+		: {}),
 };
 
 /** login-fix's conversation, which the list stands over. */
@@ -166,6 +172,14 @@ function draw(): void {
 		const computers = [
 			{ id: "laptop", label: "MacBook Pro", connected: true },
 			{ id: "studio", label: "Studio", connected: true },
+			{ id: "build", label: "build-server", connected: false },
+		];
+		view.append(renderComputersSheet(computers, { dismiss: () => {}, pair: () => {}, addHost: () => {} }));
+	}
+	if (scene === "computers-silent") {
+		const computers = [
+			{ id: "studio", label: "Studio", connected: true },
+			{ id: "laptop", label: "MacBook Pro", connected: false, silent: true },
 			{ id: "build", label: "build-server", connected: false },
 		];
 		view.append(renderComputersSheet(computers, { dismiss: () => {}, pair: () => {}, addHost: () => {} }));

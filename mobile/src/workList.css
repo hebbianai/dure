@@ -514,9 +514,18 @@
   background: var(--status-run);
 }
 
+.work-foot__dot--warn {
+  background: var(--status-warn);
+}
+
 .work-foot__count {
+  min-width: 0;
   font: 500 calc(13 * var(--type-chrome))/1.25 var(--font-ui);
   text-align: start;
+}
+
+.work-foot__computer {
+  white-space: nowrap;
 }
 
 .work-foot__add {

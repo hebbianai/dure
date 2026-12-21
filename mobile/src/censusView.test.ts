@@ -1233,65 +1233,58 @@ describe("phone update line", () => {
   });
 });
 
-describe("not-answering computer notice", () => {
-  it("says when one, two, or more paired computers closed without answering this phone", () => {
-    const noticeText = (silent: { hubId: string; hubLabel: string }[]) =>
-      renderHomeScreen(
-        model({ census: [], hubs: [], unread: { awaiting: [], outdated: [], silent } }),
-        noActions,
-      ).querySelector(".not-answering-computer")?.textContent;
+describe("not-answering computer in the foot", () => {
+  it("shows no notice above Home and names silent computers in the foot chip with amber when some answer and grey when none do", () => {
+    const draw = (overrides: Partial<CensusModel>) => renderHomeScreen(model(overrides), noActions);
 
-    expect(noticeText([])).toBeUndefined();
-    expect(noticeText([{ hubId: "h1", hubLabel: "Studio" }])).toBe(
-      t("home.notAnswering.one", { computer: "Studio" }),
+    const partial = draw({
+      hubs: [
+        { hubId: "h1", hubLabel: "MacBook Pro", reachable: true, sessions: [] },
+        { hubId: "h2", hubLabel: "Studio", reachable: false, sessions: [] },
+      ],
+      computers: { paired: 2, connected: 1 },
+      unread: { awaiting: [], outdated: [], silent: [{ hubId: "h2", hubLabel: "Studio" }] },
+    });
+    expect(partial.querySelector(".silent-computer")).toBeNull();
+    expect(partial.querySelector(".work-foot__computers")?.textContent).toBe(
+      t("work.foot.notAnswering.one", { computer: "Studio" }),
     );
-    expect(
-      noticeText([
-        { hubId: "h1", hubLabel: "Studio" },
-        { hubId: "h2", hubLabel: "Laptop" },
-      ]),
-    ).toBe(t("home.notAnswering.two", { first: "Studio", second: "Laptop" }));
-    expect(
-      noticeText([
-        { hubId: "h1", hubLabel: "Studio" },
-        { hubId: "h2", hubLabel: "Laptop" },
-        { hubId: "h3", hubLabel: "Mini" },
-      ]),
-    ).toBe(t("home.notAnswering.many", { computer: "Studio", others: 2 }));
-  });
+    expect(partial.querySelector(".work-foot__computer")?.textContent).toBe("Studio");
+    expect(partial.querySelector(".work-foot__dot")?.classList.contains("work-foot__dot--warn")).toBe(true);
+    expect(partial.querySelector(".work-foot__dot")?.classList.contains("work-foot__dot--on")).toBe(false);
 
-  it("does not claim there are no sessions running while the only paired computer is silent", () => {
-    const screen = renderHomeScreen(
-      model({
-        census: [],
-        hubs: [],
-        unread: { awaiting: [], outdated: [], silent: [{ hubId: "h1", hubLabel: "Studio" }] },
-      }),
-      noActions,
+    const several = draw({
+      computers: { paired: 3, connected: 1 },
+      unread: {
+        awaiting: [],
+        outdated: [],
+        silent: [
+          { hubId: "h2", hubLabel: "Studio" },
+          { hubId: "h3", hubLabel: "Mini" },
+        ],
+      },
+    });
+    expect(several.querySelector(".work-foot__computers")?.textContent).toBe(
+      t("work.foot.notAnswering.other", { n: 2 }),
     );
+    expect(several.querySelector(".work-foot__dot")?.classList.contains("work-foot__dot--warn")).toBe(true);
 
-    expect(screen.querySelector(".not-answering-computer")?.textContent).toBe(
-      t("home.notAnswering.one", { computer: "Studio" }),
+    const noneAnswering = draw({
+      census: [],
+      hubs: [],
+      computers: { paired: 1, connected: 0 },
+      unread: { awaiting: [], outdated: [], silent: [{ hubId: "h1", hubLabel: "Studio" }] },
+    });
+    expect(noneAnswering.querySelector(".silent-computer")).toBeNull();
+    expect(noneAnswering.querySelector(".work-foot__computers")?.textContent).toBe(
+      t("work.foot.notAnswering.one", { computer: "Studio" }),
     );
-    expect(screen.querySelector(".home__empty-title")?.textContent).toBe(t("표시할 세션 없음"));
-    expect(screen.querySelector(".home__empty-body")?.textContent).toBe(t("home.awaiting.body"));
-    expect(screen.querySelector(".home__empty")?.textContent).not.toContain(
+    expect(noneAnswering.querySelector(".work-foot__dot")?.classList.contains("work-foot__dot--warn")).toBe(false);
+    expect(noneAnswering.querySelector(".work-foot__dot")?.classList.contains("work-foot__dot--on")).toBe(false);
+    expect(noneAnswering.querySelector(".home__empty-title")?.textContent).toBe(t("표시할 세션 없음"));
+    expect(noneAnswering.querySelector(".home__empty-body")?.textContent).toBe(t("home.awaiting.body"));
+    expect(noneAnswering.querySelector(".home__empty")?.textContent).not.toContain(
       t("+를 눌러 에이전트를 시작하세요."),
     );
-  });
-
-  it("keeps the notice visible above remembered sessions from a silent computer", () => {
-    const screen = renderHomeScreen(
-      model({
-        hubs: [{ hubId: "h1", hubLabel: "Studio", reachable: false, sessions: [hubSession("s-1")] }],
-        unread: { awaiting: [], outdated: [], silent: [{ hubId: "h1", hubLabel: "Studio" }] },
-      }),
-      noActions,
-    );
-
-    expect(screen.querySelector(".not-answering-computer")?.textContent).toBe(
-      t("home.notAnswering.one", { computer: "Studio" }),
-    );
-    expect(screen.querySelectorAll(".work-row")).toHaveLength(1);
   });
 });

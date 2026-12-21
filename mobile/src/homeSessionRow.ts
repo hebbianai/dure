@@ -103,25 +103,3 @@ export function renderSilentComputerNotice(computer: HubComputer): HTMLElement {
 	);
 	return notice;
 }
-
-/**
- * Paired computers that closed cleanly without answering this phone
- * (`HubClientError::Silent`, #3343), said once above the rows in the same
- * quiet style as `renderSilentComputerNotice`.
- */
-export function renderNotAnsweringNotice(
-	computers: readonly { readonly hubId: string; readonly hubLabel: string }[],
-): HTMLElement | undefined {
-	const [first, second] = computers;
-	if (!first) return undefined;
-	const text = !second
-		? t("home.notAnswering.one", { computer: first.hubLabel })
-		: computers.length === 2
-			? t("home.notAnswering.two", { first: first.hubLabel, second: second.hubLabel })
-			: t("home.notAnswering.many", { computer: first.hubLabel, others: computers.length - 1 });
-	const notice = element("p", "silent-computer not-answering-computer");
-	const mark = element("span", "silent-computer__mark");
-	mark.append(agentDot("unknown", { decorative: true }));
-	notice.append(mark, element("span", undefined, text));
-	return notice;
-}
