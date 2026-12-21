@@ -22,17 +22,20 @@ export interface RecentSource {
 }
 
 export interface RecentListRow {
-	/** Names the conversation among all computers. */
+	/** [`recentKey`]. */
 	key: string;
 	source: RecentSource;
 	row: TeamRecentConversation;
 }
 
+/** Names a conversation among all computers. */
+export const recentKey = (source: string, conversation: string) => JSON.stringify([source, conversation]);
+
 /** Every computer's rows as one list. */
 export function recentList(sources: readonly RecentSource[]): readonly RecentListRow[] {
 	return sources
 		.flatMap((source) =>
-			source.rows.map((row) => ({ key: JSON.stringify([source.id, row.conversation]), source, row })),
+			source.rows.map((row) => ({ key: recentKey(source.id, row.conversation), source, row })),
 		)
 		.sort(
 			(a, b) =>

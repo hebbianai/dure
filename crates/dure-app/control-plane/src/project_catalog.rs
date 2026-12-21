@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::owner_write_access::{AccountDirectory, SystemAccounts, writable_only_by_owner};
+use crate::reread::{self, ReadFailure};
 
 const CATALOG_SCHEMA_VERSION: u16 = 2;
 const LEGACY_CATALOG_SCHEMA_VERSION: u16 = 1;
@@ -184,54 +185,56 @@ fn owner_file_metadata(metadata: &fs::Metadata, owner_only: bool) -> bool {
         }
 }
 
+/// One bounded read of an owner file. Only this read tells a file that changed
+/// while it looked ([`ReadFailure::Changed`]) apart from its other refusals.
 fn read_bounded_file_snapshot_with_hook(
     path: &Path,
     maximum_bytes: u64,
     owner_only: bool,
     before_final_check: impl FnOnce(),
-) -> Result<(Vec<u8>, FileSnapshot), &'static str> {
+) -> Result<(Vec<u8>, FileSnapshot), ReadFailure> {
+    const CHANGED: ReadFailure = ReadFailure::Changed("backend_projects_catalog_changed");
+    const UNAVAILABLE: ReadFailure = ReadFailure::Refused("backend_projects_catalog_unavailable");
+    const UNSAFE: ReadFailure = ReadFailure::Refused("backend_projects_catalog_unsafe");
+    const TOO_LARGE: ReadFailure = ReadFailure::Refused("backend_projects_catalog_too_large");
     let before = fs::symlink_metadata(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
-            "backend_projects_catalog_missing"
+            ReadFailure::Refused("backend_projects_catalog_missing")
         } else {
-            "backend_projects_catalog_unavailable"
+            UNAVAILABLE
         }
     })?;
     if !owner_file_metadata(&before, owner_only) {
-        return Err("backend_projects_catalog_unsafe");
+        return Err(UNSAFE);
     }
     if before.len() > maximum_bytes {
-        return Err("backend_projects_catalog_too_large");
+        return Err(TOO_LARGE);
     }
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
         .open(path)
-        .map_err(|_| "backend_projects_catalog_unsafe")?;
-    let opened = file
-        .metadata()
-        .map_err(|_| "backend_projects_catalog_unavailable")?;
+        .map_err(|_| UNSAFE)?;
+    let opened = file.metadata().map_err(|_| UNAVAILABLE)?;
     if !owner_file_metadata(&opened, owner_only)
         || FileSnapshot::from(&before) != FileSnapshot::from(&opened)
     {
-        return Err("backend_projects_catalog_changed");
+        return Err(CHANGED);
     }
     let mut source = Vec::with_capacity(opened.len() as usize);
     Read::by_ref(&mut file)
         .take(maximum_bytes + 1)
         .read_to_end(&mut source)
-        .map_err(|_| "backend_projects_catalog_unavailable")?;
+        .map_err(|_| UNAVAILABLE)?;
     if source.len() as u64 != opened.len() || source.len() as u64 > maximum_bytes {
-        return Err("backend_projects_catalog_too_large");
+        return Err(TOO_LARGE);
     }
     before_final_check();
-    let after = file
-        .metadata()
-        .map_err(|_| "backend_projects_catalog_unavailable")?;
-    let final_path = fs::symlink_metadata(path).map_err(|_| "backend_projects_catalog_changed")?;
+    let after = file.metadata().map_err(|_| UNAVAILABLE)?;
+    let final_path = fs::symlink_metadata(path).map_err(|_| CHANGED)?;
     let snapshot = FileSnapshot::from(&after);
     if FileSnapshot::from(&opened) != snapshot || snapshot != FileSnapshot::from(&final_path) {
-        return Err("backend_projects_catalog_changed");
+        return Err(CHANGED);
     }
     Ok((source, snapshot))
 }
@@ -244,6 +247,7 @@ fn read_bounded_file_with_hook(
 ) -> Result<Vec<u8>, &'static str> {
     read_bounded_file_snapshot_with_hook(path, maximum_bytes, owner_only, before_final_check)
         .map(|(source, _)| source)
+        .map_err(ReadFailure::code)
 }
 
 fn read_bounded_file(
@@ -574,17 +578,26 @@ fn parse_project_catalog(source: &[u8]) -> Result<ProjectCatalog, &'static str> 
     parse_project_catalog_with_schema(source).map(|(catalog, _)| catalog)
 }
 
+#[cfg(test)]
+pub(crate) fn load_project_catalog(path: &Path) -> Result<ProjectCatalog, &'static str> {
+    read_project_catalog(path).map_err(ReadFailure::code)
+}
+
 /// A home that has never registered a project has no catalog file yet. That is
 /// the empty catalog, not a fault: readers answer "no projects" so a spawn
 /// reaches `agent_spawn_project_not_found` and the on-demand registration
-/// path, exactly as registration itself already treats a missing file.
-pub(crate) fn load_project_catalog(path: &Path) -> Result<ProjectCatalog, &'static str> {
-    match read_bounded_file(path, MAX_CATALOG_BYTES, true) {
-        Ok(source) => parse_project_catalog(&source),
-        Err("backend_projects_catalog_missing") => Ok(ProjectCatalog {
+/// path, exactly as registration itself already treats a missing file. A
+/// catalog replaced while it was read is [`ReadFailure::Changed`].
+pub(crate) fn read_project_catalog(path: &Path) -> Result<ProjectCatalog, ReadFailure> {
+    let subject = path.to_str().unwrap_or_default();
+    match read_bounded_file_snapshot_with_hook(path, MAX_CATALOG_BYTES, true, || {
+        reread::seam::between_looks_blocking(subject)
+    }) {
+        Ok((source, _)) => parse_project_catalog(&source).map_err(ReadFailure::Refused),
+        Err(ReadFailure::Refused("backend_projects_catalog_missing")) => Ok(ProjectCatalog {
             projects: Vec::new(),
         }),
-        Err(code) => Err(code),
+        Err(failure) => Err(failure),
     }
 }
 
@@ -628,14 +641,14 @@ fn load_project_catalog_for_registration(
                 schema_version == LEGACY_CATALOG_SCHEMA_VERSION,
             ))
         }
-        Err("backend_projects_catalog_missing") => Ok((
+        Err(ReadFailure::Refused("backend_projects_catalog_missing")) => Ok((
             ProjectCatalog {
                 projects: Vec::new(),
             },
             CatalogSnapshot::Missing,
             false,
         )),
-        Err(code) => Err(code),
+        Err(failure) => Err(failure.code()),
     }
 }
 
