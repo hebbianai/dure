@@ -41,7 +41,6 @@ import { asRecord } from "@/lib/payloadGuards";
 import { t } from "@/lib/i18n";
 import type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 export type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
-import { listUnlistedAgent } from "@/lib/agents/unlistedAgentListing";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { useStore } from "@/store";
 
@@ -388,9 +387,8 @@ async function completeStart(
 	);
 	if ("refused" in opened || opened.conversation !== conversation.conversation)
 		throw new Error(t("work.conversation.reading"));
-	if (start.route.profileId === "local" && !request.cloud) {
-		await listUnlistedAgent(plan.agentId).catch(() => false);
-	}
+	// The main window joins this receipt and the conversation feed. Never
+	// hold a successful start open for a second read of the running agent.
 	await forgetNewAgentAttempt(request.requestId);
 	savedFiles.delete(request.requestId);
 	return {

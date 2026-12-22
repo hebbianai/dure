@@ -1,7 +1,5 @@
-// Which Agents this computer's backend binds to a live native session, and the
-// Run that started one. The app asks when Hmux names a session that its own
-// Agent list does not have (#2385). Identity only: the Host stays the authority
-// on whether the session lives.
+// Resolve a live native session on this computer (#2385), or look up a Run
+// on the backend that reported its Agent. The Host owns session liveness.
 import { isDureDomainIdV1 } from "../../../cli/lib/contracts/protocol-identity.mjs";
 import {
 	createDureBackendRequester,
@@ -9,10 +7,11 @@ import {
 } from "@/lib/ipc/dureBackend";
 import { t } from "@/lib/i18n";
 import { asRecord } from "@/lib/payloadGuards";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
-const requester = () =>
+const requester = (profileId = "local") =>
 	createDureBackendRequester({
-		profileId: "local",
+		profileId,
 		invalidResponseCode: "session_agents_response_invalid",
 		invalidResponseMessage: "ipc.dureRun.invalidResponse",
 		backendChangedCode: "session_agents_backend_changed",
@@ -51,14 +50,16 @@ export async function readSessionAgentId(
 	return answer.complete === true && ids.length === 1 ? ids[0] : undefined;
 }
 
-/** The Run that started an Agent. An Agent the app launched has none. */
+/** Only a Run recorded on the same backend generation can supply launch facts. */
 export async function readAgentRun(
 	agentId: string,
+	authority: DureBackendRouteAuthorityV1,
 ): Promise<{ operationId: string } | undefined> {
-	const { result } = await requester()("agent_spawn.list", {
-		schemaVersion: 1,
-		selector: agentId,
-	});
+	const { result } = await requester(authority.profileId)(
+		"agent_spawn.list",
+		{ schemaVersion: 1, selector: agentId },
+		{ kind: "exact", authority },
+	);
 	const runs = asRecord(result)?.runs;
 	if (!Array.isArray(runs)) throw invalidResponse();
 	const run = runs.map(asRecord).find((entry) => entry?.agentId === agentId);
