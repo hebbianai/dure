@@ -309,13 +309,31 @@ impl CodexTimelineProjection {
     }
 
     /// Records a turn lifecycle row, newest last, with the provider turn it
-    /// names ([`provider_turn_identity`]).
+    /// names ([`provider_turn_identity`]). Closing a turn also drops any
+    /// uncompleted live text fragments belonging to that turn so the in-memory
+    /// projection stays aligned with the timeline store.
     pub(super) fn observe_turn_lifecycle(
         &mut self,
         turn_id: &AgentTurnIdV1,
         state: AgentTimelineLifecycleStateV1,
         provider_turn: Option<&AgentProviderMessageIdV1>,
     ) {
+        if matches!(
+            state,
+            AgentTimelineLifecycleStateV1::TurnCompleted
+                | AgentTimelineLifecycleStateV1::TurnFailed
+                | AgentTimelineLifecycleStateV1::TurnCanceled
+        ) && let Some(providers) = self.text_provider_ids_by_turn.get(turn_id.as_str())
+        {
+            for provider_message_id in providers {
+                if matches!(
+                    self.text.get(provider_message_id.as_str()),
+                    Some(ProjectedText::Live(_))
+                ) {
+                    self.text.remove(provider_message_id.as_str());
+                }
+            }
+        }
         self.turn_lifecycle.insert(turn_id.as_str().into(), state);
         self.newest_provider_turn = provider_turn.cloned();
     }
@@ -1063,5 +1081,42 @@ mod turn_failure_reason_tests {
             });
             assert_eq!(turn_failure_reason(&turn), None, "{status}");
         }
+    }
+
+    #[test]
+    fn terminal_turn_lifecycle_drops_abandoned_live_text_but_keeps_completed_entries() {
+        let mut projection = CodexTimelineProjection::default();
+        let turn_id = AgentTurnIdV1::new("turn-1").unwrap();
+        let live_provider = AgentProviderMessageIdV1::new("codex-message-live").unwrap();
+        let completed_provider = AgentProviderMessageIdV1::new("codex-message-done").unwrap();
+        projection.absorb_live_text(&AgentTimelineLiveTextV1 {
+            stream_id: AgentTimelineStreamIdV1::new("stream-live").unwrap(),
+            item_id: AgentTimelineItemIdV1::new("item-live").unwrap(),
+            kind: AgentTimelineTextKindV1::Assistant,
+            text: "partial draft".into(),
+            turn_id: Some(turn_id.clone()),
+            client_message_id: None,
+            provider_message_id: live_provider.clone(),
+            updated_at_ms: 100,
+        });
+        projection.remember_text_provider(Some(&turn_id), &completed_provider);
+        projection.text.insert(
+            completed_provider.as_str().into(),
+            ProjectedText::Completed {
+                kind: AgentTimelineTextKindV1::Assistant,
+                text: "final answer".into(),
+            },
+        );
+
+        projection.observe_turn_lifecycle(
+            &turn_id,
+            AgentTimelineLifecycleStateV1::TurnCompleted,
+            None,
+        );
+        assert!(!projection.text.contains_key(live_provider.as_str()));
+        assert!(matches!(
+            projection.text.get(completed_provider.as_str()),
+            Some(ProjectedText::Completed { .. })
+        ));
     }
 }
