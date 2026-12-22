@@ -93,6 +93,8 @@ export interface DureAgentRuntimeSourceSnapshotV1 {
 	readonly selectionRevision: number;
 	readonly interactionProfile: AgentRuntimeInteractionProfileV1;
 	readonly launchSelection: DureAgentRuntimeLaunchSelectionV1;
+	/** The account it ran on; omitted by rolling legacy backends (#2733). */
+	readonly executionProfile?: AgentExecutionProfileV1;
 }
 
 interface DureAgentRuntimeRepairRequiredV1
@@ -143,6 +145,11 @@ export type DureAgentRuntimeInspectResultV1 =
 			agentId: string;
 			operationId: string;
 			stage: "admitted" | "stopped";
+			/** Whether an explicit successor may restart this source in place.
+			 * Omitted by rolling legacy backends. */
+			closedBy?: "runtime_stop" | "agent_removal";
+			/** The conversation the stopped source retained, if it started one. */
+			providerConversationRef?: string;
 			/** Present on current backends. Their absence identifies a rolling
 			 * legacy backend whose closed source cannot yet be restarted safely. */
 			source?: DureAgentRuntimeSourceSnapshotV1;
