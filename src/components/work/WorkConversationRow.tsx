@@ -1,0 +1,300 @@
+import { Paperclip, Pin, Play, TriangleAlert } from "lucide-react";
+import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
+import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
+import { useAppAgentNow, useWorkedFor } from "@/components/team/useAgentNow";
+import { Button } from "@/components/ui/button";
+import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
+import { type WorkRow, useRowName } from "@/components/work/useWorkConversations";
+import { useWorkResume } from "@/components/work/useWorkResume";
+import { WorkRowHoverCard } from "@/components/work/WorkRowHoverCard";
+import { WorkRowMenu } from "@/components/work/WorkRowMenu";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
+import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
+import { t } from "@/lib/i18n";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { saidUnreachable } from "@/lib/platform/backendStatus";
+import { newestIsReaders, waitsForPerson } from "@/lib/team/recentConversations";
+import { dayLabel } from "@/lib/team/teamTime";
+import { clockTime, daysBefore } from "@/lib/ui/moment";
+import { cn } from "@/lib/utils";
+import { rowMarkState } from "@/lib/work/conversationList";
+import { rowAgentNow } from "@/lib/work/rowAgentNow";
+import type { WorkListChoices } from "@/lib/work/workSections";
+
+/** The newest words are the person's own. */
+function newestIsMine(row: WorkRow): boolean {
+	return row.direct !== undefined && newestIsReaders(row.direct);
+}
+
+/** The newest words, "You: …" when they are the person's own. */
+function rowWords(row: WorkRow): string | undefined {
+	const newest = row.direct?.newest;
+	if (!newest) return undefined;
+	return newestIsMine(row)
+		? t("work.conversations.yours", { text: newest.text })
+		: newest.text;
+}
+
+/** What an ended or unreachable agent's row says, by whether the person's
+ * message waits. */
+const AWAY_WORDS = {
+	notRunning: [
+		"work.conversations.notRunning",
+		"work.conversations.notRunningMessageWaits",
+	],
+	exitedUnexpectedly: [
+		"agents.row.unexpectedExit",
+		"work.conversations.unexpectedExitMessageWaits",
+	],
+	unreached: [
+		"work.conversations.unreachable",
+		"work.conversations.unreachableMessageWaits",
+	],
+} as const;
+
+/** What the row says of its agent, from what the line under its conversation
+ * says of it (`useAppAgentNow`) as `rowAgentNow` picks it, with whether
+ * Settings → Backends says its backend reaches nothing and whether its
+ * provider exited on its own (`useNeedsPerson`): `words` in place of
+ * the newest words (a working one's time in whole minutes), or `state` for
+ * the row's accessible name alone. */
+function useAgentWords(
+	row: WorkRow,
+	markedUnread: boolean,
+): { words?: string; state?: string; ended?: true } {
+	const mine = newestIsMine(row);
+	const wordsWait =
+		markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
+	const unreachable = useBackendCompatibilityStore(
+		saidUnreachable(row.agent?.profile),
+	);
+	const needs = useNeedsPerson();
+	const now = rowAgentNow(
+		useAppAgentNow(
+			row.agent?.id,
+			mine ? row.direct?.newest.atMs : undefined,
+		),
+		{
+			words: row.direct !== undefined,
+			mine,
+			wordsWait,
+			unreachable,
+			exitedAlone:
+				row.agent !== undefined && exitedOnItsOwn(needs.get(row.agent.id)),
+		},
+	);
+	const time = useWorkedFor(
+		now?.kind === "responding" ? now.sinceMs : undefined,
+	);
+	if (!now) return {};
+	if (now.kind !== "responding") {
+		const said = t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0]);
+		const ended = now.kind === "unreached" ? {} : { ended: true as const };
+		return { ...(now.inPlace ? { words: said } : { state: said }), ...ended };
+	}
+	const word = t(
+		now.unconfirmed
+			? "agents.progress.unconfirmed"
+			: AGENT_STATUS_MARK[now.display].labelKey,
+	);
+	return { words: time ? `${word} · ${time}` : word };
+}
+
+/** Today's time, else the day. */
+function rowTime(atMs: number, nowMs: number): string {
+	return daysBefore(atMs, nowMs) === 0 ? clockTime(atMs) : dayLabel(atMs, nowMs);
+}
+
+/** Single conversation row in the Work sidebar list. Supports both full preview
+ * rows and compact single-line density while preserving hover cards, menus,
+ * drag-to-open-beside, and Resume actions. */
+export function WorkConversationRow({
+	row,
+	menu,
+	under,
+	indented = false,
+	compact = false,
+	pinMark,
+	markedUnread,
+	selected,
+	onSelect,
+}: {
+	readonly row: WorkRow;
+	readonly menu: {
+		names: readonly string[];
+		choices: WorkListChoices;
+		shortId(id: string): string;
+	};
+	/** It stands under its lead, the row before it. */
+	readonly under: boolean;
+	/** Indented beneath a folder, connection, or section heading. */
+	readonly indented?: boolean;
+	/** Single-line compact row without the message preview line. */
+	readonly compact?: boolean;
+	/** A pinned one shows its pin: not under the heading that says so. */
+	readonly pinMark: boolean;
+	readonly markedUnread: boolean;
+	readonly selected: boolean;
+	onSelect(): void;
+}) {
+	const name = useRowName(row);
+	const opens = useOpenBesideRow(row, onSelect);
+	const session = useAgentAttention((state) =>
+		row.agent ? state.displayStates[row.agent.id] : undefined,
+	);
+	const said = useAgentWords(row, markedUnread);
+	const words = said.words ?? rowWords(row);
+	// Resume, in the time's place while the row is pointed at or in focus,
+	// and first in its menu.
+	const app = said.ended ? row.agent?.app : undefined;
+	const { resume, resuming } = useWorkResume(app);
+	const files = row.direct?.newest.files ?? 0;
+	const unread = Math.max(row.direct?.unread ?? 0, markedUnread ? 1 : 0);
+	const waits = row.waits || markedUnread;
+	const paddingLeft = indented
+		? under
+			? "pl-8"
+			: "pl-5"
+		: under
+			? "pl-6"
+			: "pl-2";
+
+	return (
+		<WorkRowMenu row={row} {...menu} {...(resume ? { onResume: resume } : {})}>
+			<WorkRowHoverCard row={row} name={name}>
+				<div className="group/work-row relative">
+					<button
+						type="button"
+						aria-current={selected || undefined}
+						data-under={under || undefined}
+						data-compact={compact || undefined}
+						className={cn(
+							"flex w-full min-w-0 gap-2 rounded-md pr-2 text-left transition-colors duration-150 outline-none focus-visible:ring-1 focus-visible:ring-ring",
+							compact ? "items-center py-1" : "items-start py-1.5",
+							paddingLeft,
+							selected
+								? "bg-glass-tint-selected text-foreground"
+								: "group-hover/work-row:bg-glass-tint-hover",
+						)}
+						{...opens}
+					>
+						{/* An agent this app doesn't list has no provider to show, and
+						    the same dot while it waits. */}
+						<AgentActivityGlyph
+							agent
+							size={14}
+							provider={row.agent?.app.provider}
+							activity={rowMarkState(waits, session)}
+							className="h-4 items-center"
+						/>
+						<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+							<span className="flex min-w-0 items-center gap-1.5">
+								<span
+									className={cn(
+										"min-w-0 flex-1 truncate text-xs",
+										waits || selected
+											? "font-medium text-foreground"
+											: "text-foreground/90",
+									)}
+								>
+									{name}
+								</span>
+								{said.state && <span className="sr-only">, {said.state}</span>}
+								{pinMark && row.agent?.pinned !== undefined && (
+									<Pin
+										aria-label={t("spaces.pane.pinned")}
+										className="size-3 shrink-0 text-muted-foreground"
+									/>
+								)}
+								{row.direct?.notSent && (
+									<TriangleAlert
+										aria-label={t("work.conversations.notSent")}
+										className="size-3 shrink-0 text-status-error"
+									/>
+								)}
+								{files > 0 && (
+									<Paperclip
+										aria-label={t("work.conversations.files", { count: files })}
+										className="size-3 shrink-0 text-muted-foreground"
+									/>
+								)}
+								{compact && unread > 0 && <UnreadMark count={unread} />}
+								{row.atMs !== undefined && (
+									<time
+										className={cn(
+											"shrink-0 text-meta text-muted-foreground tabular-nums",
+											resume &&
+												"group-focus-within/work-row:opacity-0 group-hover/work-row:opacity-0",
+										)}
+									>
+										{rowTime(row.atMs, Date.now())}
+									</time>
+								)}
+								{/* Room for Resume where no time stands. */}
+								{resume && row.atMs === undefined && (
+									<span aria-hidden="true" className="w-3.5 shrink-0" />
+								)}
+							</span>
+							{!compact && (words || unread > 0) && (
+								<span className="flex min-w-0 items-start gap-2">
+									<span
+										className={cn(
+											"min-w-0 flex-1 text-meta [overflow-wrap:anywhere]",
+											waits
+												? "line-clamp-2 text-foreground/90"
+												: "truncate text-muted-foreground",
+										)}
+									>
+										{words}
+									</span>
+									{unread > 0 && <UnreadMark count={unread} />}
+								</span>
+							)}
+						</span>
+					</button>
+					{resume && (
+						<Button
+							type="button"
+							variant="ghost"
+							size="icon-xs"
+							title={t("common.resumeContinue")}
+							aria-busy={resuming || undefined}
+							className={cn(
+								"invisible absolute right-1 text-muted-foreground group-focus-within/work-row:visible group-hover/work-row:visible",
+								compact ? "top-0" : "top-0.5",
+							)}
+							onClick={resume}
+						>
+							<Play className="fill-current" />
+						</Button>
+					)}
+				</div>
+			</WorkRowHoverCard>
+		</WorkRowMenu>
+	);
+}
+
+/** How many words the person has not read yet, under the row's time in the
+ * accent of the timeline's "New" line, from two up (#2970). One unread has no
+ * second sign: the dot on the row's mark says it already. A screen reader
+ * hears the number with "unread" either way. */
+function UnreadMark({ count }: { count: number }) {
+	const said = (
+		<span className="sr-only">
+			, {t("work.conversations.unread", { count })}
+		</span>
+	);
+	if (count < 2) return said;
+	return (
+		<span className="flex h-4 shrink-0 items-center">
+			<span
+				aria-hidden="true"
+				className="min-w-4 rounded-full bg-status-warn px-1 text-center text-[10px] leading-4 font-medium text-background tabular-nums"
+			>
+				{count > 99 ? "99+" : count}
+			</span>
+			{said}
+		</span>
+	);
+}
