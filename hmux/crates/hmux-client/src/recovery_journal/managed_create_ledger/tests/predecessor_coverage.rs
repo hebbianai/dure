@@ -24,6 +24,8 @@ fn write_precoverage_v3_root_generation(
             conversation_identity: None,
             conversation_writer_released: false,
             observed_conversation_identity: None,
+            observed_conversation_order: None,
+            prior_observed_conversations: Vec::new(),
             canonical_rehost_recipe: None,
             created_unix_ms: unix_time_ms(),
             authority: Some(ManagedCreateLedgerAuthorityV3 {
@@ -67,6 +69,8 @@ fn write_precoverage_v3_predecessor_generation(
             conversation_identity: None,
             conversation_writer_released: false,
             observed_conversation_identity: None,
+            observed_conversation_order: None,
+            prior_observed_conversations: Vec::new(),
             canonical_rehost_recipe: None,
             created_unix_ms: unix_time_ms(),
             authority: Some(ManagedCreateLedgerAuthorityV3 {
@@ -92,6 +96,8 @@ fn write_precoverage_v3_predecessor_generation(
             conversation_identity: None,
             conversation_writer_released: false,
             observed_conversation_identity: None,
+            observed_conversation_order: None,
+            prior_observed_conversations: Vec::new(),
             canonical_rehost_recipe: None,
             created_unix_ms: unix_time_ms(),
             authority: Some(ManagedCreateLedgerAuthorityV3 {

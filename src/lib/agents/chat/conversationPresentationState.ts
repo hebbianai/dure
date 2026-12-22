@@ -10,6 +10,8 @@ interface ConversationPresentation {
 	activityAt?: number;
 	/** What the agent was last told, on one line. */
 	prompt?: string;
+	/** Observed execution place when a structured chat session runs in the cloud. */
+	place?: "cloud";
 }
 
 const presentations = new Map<string, ConversationPresentation>();
@@ -36,6 +38,23 @@ export function conversationTitle(
 	return agentId ? presentations.get(agentId)?.title : undefined;
 }
 
+export function publishConversationPlace(
+	agentId: string,
+	place: "cloud" | undefined,
+): void {
+	const previous = presentations.get(agentId);
+	if (previous?.place === place) return;
+	presentations.set(agentId, { ...previous, place });
+	revision += 1;
+	for (const listener of listeners) listener();
+}
+
+export function conversationPlace(
+	agentId: string | undefined,
+): "cloud" | undefined {
+	return agentId ? presentations.get(agentId)?.place : undefined;
+}
+
 /** Complete native snapshots replace file-derived presentation. Exact identity
  * prevents a switched pane from borrowing the previous conversation's activity. */
 export function publishConversationMetadata(
@@ -60,6 +79,7 @@ export function publishConversationMetadata(
 		activityAt:
 			Number.isFinite(parsedAt) && parsedAt >= 0 ? parsedAt : undefined,
 		prompt: metadata.prompt,
+		...(previous?.place ? { place: previous.place } : {}),
 	};
 	if (
 		previous?.conversationId === next.conversationId &&

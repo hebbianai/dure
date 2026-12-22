@@ -516,16 +516,28 @@ async fn a_value_given_after_an_update_reaches_the_agent_without_a_terminal_rest
     assert_eq!(served.unwrap()["value"], MARKER);
 }
 
-/// Until Dure's Work screen draws the card (#2843 PR 2b), this build
-/// advertises no `team.personal_secret` and serves none over its socket.
+/// Dure's Work screen draws the card (#2843 PR 2b), so this build
+/// advertises `team.personal_secret` and serves it over its socket: to a
+/// caller that is no agent's own command, it still hands nothing and asks
+/// nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_build_that_draws_no_card_serves_no_secret() {
+async fn this_build_serves_secrets_and_to_an_agents_own_command_alone() {
+    // The app sends it on a connection of its own, as this socket serves it.
+    assert!(dure_backend_client::served_alone(OPERATION));
     let (_root, state) = setup().await;
     let request = test_request(&state, OPERATION, &[], lead_run());
     let answer = exchange_over_test_connection(Arc::clone(&state), &request).await;
     let answer: Value = serde_json::from_slice(&answer).unwrap();
+    let listed = answer["backend"]["capabilities"].as_array().unwrap();
+    assert!(
+        listed
+            .iter()
+            .any(|capability| capability == personal_secret::CAPABILITY),
+        "{answer}"
+    );
+    assert_eq!(answer["error"]["code"], "team_refused", "{answer}");
     assert_eq!(
-        answer["error"]["code"], "backend_operation_unsupported",
+        answer["error"]["details"]["reasonCode"], "not_the_agent",
         "{answer}"
     );
     assert_eq!(recent_dms(&state).await, json!([]), "nothing was asked");

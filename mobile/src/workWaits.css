@@ -9,6 +9,8 @@
   background: var(--warn-surface);
   color: var(--warn-ink);
   font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+  /* A tool's name or a refusal's words may be one long word: it wraps whole. */
+  overflow-wrap: anywhere;
 }
 
 .needs-you__ask {
@@ -81,5 +83,36 @@
 }
 
 .needs-you__action:disabled {
+  opacity: 0.5;
+}
+
+.needs-you__header {
+  margin: 0;
+  color: var(--muted-foreground);
+  font: 500 calc(11.5 * var(--type))/1.35 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.needs-you__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.needs-you__option {
+  min-height: 36px;
+  max-width: 100%;
+  padding: 6px 12px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 18px;
+  background: var(--glass-chip);
+  color: var(--foreground);
+  font: 500 calc(13 * var(--type))/1.385 var(--font-ui);
+  overflow-wrap: anywhere;
+  text-align: start;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.needs-you__option:disabled {
   opacity: 0.5;
 }

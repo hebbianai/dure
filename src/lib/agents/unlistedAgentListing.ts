@@ -2,9 +2,11 @@
 // Agent a Run started is listed as `dure run` presents it, from the Run's
 // receipt (its name, workspace, branch and parent), with the runtime it has
 // now, so a later `dure runs open` finds the same Agent. Nothing starts: a
-// terminal Agent is listed only while its Hmux session lives (presentation
-// inspects it), a Chat Agent only by its Run. Managers and continuations stay
-// local. A Work conversation names its own backend and requires a Run.
+// non-Work terminal Agent is listed only while its Hmux session lives, a Chat
+// Agent only by its Run, and a Work conversation may also list a stopped Run
+// (never one removed by `agent_removal`) or a Run whose Hmux session has
+// already exited. Managers and continuations stay local. A Work conversation
+// names its own backend and requires a Run.
 import {
 	type AgentRunParentRefV1,
 	parseAgentRunParentAgentV1,
@@ -24,6 +26,7 @@ import {
 import { type BackendPresentationTarget, presentationSshHostId } from "@/lib/cli/backendPresentationTarget";
 import {
 	backgroundManagedRunPresentationDependencies,
+	presentEndedManagedRunProjectionInBackground,
 	presentManagedRunProjectionInBackground,
 } from "@/lib/cli/managedRunBackgroundPresentation";
 import {
@@ -44,6 +47,17 @@ type ListedAgentRuntime = Extract<
 	{ state: "stable" }
 >;
 
+type ClosedAgentRuntime = Extract<
+	DureAgentRuntimeProjectionInspectResultV1,
+	{ state: "closed" }
+>;
+
+type StoppedWorkAgentRuntime = ClosedAgentRuntime & {
+	stage: "stopped";
+	source: NonNullable<ClosedAgentRuntime["source"]>;
+	projectionContext: NonNullable<ClosedAgentRuntime["projectionContext"]>;
+};
+
 export interface UnlistedAgentScope {
 	readonly work?: {
 		profile: string;
@@ -56,6 +70,38 @@ export interface UnlistedAgentScope {
 	/** An Agent that worked in the same folder before. The folder is in its
 	 * project, and an Agent without a Run has its branch there. */
 	readonly before?: Pick<Agent, "projectId" | "worktreePath" | "branch">;
+}
+
+function isStoppedWorkRuntime(
+	runtime: DureAgentRuntimeProjectionInspectResultV1,
+	work: UnlistedAgentScope["work"],
+): runtime is StoppedWorkAgentRuntime {
+	return (
+		work !== undefined &&
+		runtime.state === "closed" &&
+		runtime.stage === "stopped" &&
+		runtime.closedBy !== "agent_removal" &&
+		runtime.source !== undefined &&
+		runtime.projectionContext !== undefined
+	);
+}
+
+/** True only when exact session inspection proves the Hmux session exited or
+ * is absent, never on unreachable/unprobed/mismatched observations. */
+function isExitedOrMissingSession(error: unknown): boolean {
+	if (error && typeof error === "object" && "code" in error) {
+		if (
+			error.code === "managed_session_not_found" ||
+			error.code === "managed_session_exited"
+		) {
+			return true;
+		}
+	}
+	return (
+		error instanceof Error &&
+		(error.message === "remote_hmux_session_not_found" ||
+			error.message === "remote_hmux_session_exited")
+	);
 }
 
 function listingDependencies(work?: UnlistedAgentScope["work"]) {
@@ -71,6 +117,12 @@ function listingDependencies(work?: UnlistedAgentScope["work"]) {
 		ensureProject: ensureRunProject,
 		presentTerminal: (request: ManagedRunProjectionInput, project: Project) =>
 			presentManagedRunProjectionInBackground(request, {
+				...backgroundManagedRunPresentationDependencies,
+				setState,
+				ensureProject: async () => project,
+			}),
+		presentEndedTerminal: (request: ManagedRunProjectionInput, project: Project) =>
+			presentEndedManagedRunProjectionInBackground(request, {
 				...backgroundManagedRunPresentationDependencies,
 				setState,
 				ensureProject: async () => project,
@@ -96,6 +148,28 @@ function listingDependencies(work?: UnlistedAgentScope["work"]) {
 					ensureProject: async () => project,
 				},
 			),
+		presentEndedChat: (
+			run: DureStructuredAgentRunResultV1,
+			project: Project,
+			parent: AgentRunParentRefV1 | undefined,
+			startedAtMs: number | undefined,
+			executionTarget: BackendPresentationTarget,
+		) =>
+			presentStructuredRunInBackground(
+				run,
+				{
+					projectPath: project.path,
+					executionTarget,
+					ended: true,
+					...(parent ? { parent } : {}),
+					...(startedAtMs === undefined ? {} : { startedAtMs }),
+				},
+				{
+					...structuredRunPresentationDependencies,
+					setState,
+					ensureProject: async () => project,
+				},
+			),
 	};
 }
 
@@ -110,8 +184,9 @@ function receiptFolder(worktree: AgentRunReceiptWorktree, projectPath: string) {
 	);
 }
 
-/** Lists `agentId` from the selected backend when its runtime is steady
- * and `scope` accepts it. Returns whether it was listed. */
+/** Lists `agentId` from the selected backend when its runtime is steady (or a
+ * stopped Work Run kept after runtime stop) and `scope` accepts it. Returns
+ * whether it was listed. */
 export async function listUnlistedAgent(
 	agentId: string,
 	scope: UnlistedAgentScope = {},
@@ -121,10 +196,13 @@ export async function listUnlistedAgent(
 	const deps = { ...listingDependencies(work), ...dependencies };
 	const backendProfileId = work?.profile ?? "local";
 	const runtime = await deps.inspect({ agentId, backendProfileId });
-	if (runtime.state !== "stable" || scope.accepts?.(runtime) === false) {
+	const stopped = isStoppedWorkRuntime(runtime, work) ? runtime : undefined;
+	const stable = runtime.state === "stable" ? runtime : undefined;
+	if (!stopped && (!stable || scope.accepts?.(stable) === false)) {
 		return false;
 	}
-	const { projectionContext: context, routeAuthority } = runtime;
+	const active = stable ?? stopped!;
+	const { projectionContext: context, routeAuthority } = active;
 	if (routeAuthority.profileId !== backendProfileId || context.agent.agentId !== agentId || work?.current() === false)
 		return false;
 	const { target } = routeAuthority;
@@ -154,7 +232,17 @@ export async function listUnlistedAgent(
 	if (work && (!run || !work.current())) return false;
 	const projectPath = project?.path ?? context.project.rootPath;
 	const atRoot = rootPath === normalizedPath(projectPath);
-	const terminal = {
+	const interactionProfile = stable
+		? stable.interactionProfile
+		: stopped!.source.interactionProfile;
+	const providerId = stable ? stable.providerId : context.agent.providerId;
+	const permissionMode = stable
+		? stable.launchSelection.permissionMode
+		: stopped!.source.launchSelection.permissionMode;
+	const providerConversationRef = stable
+		? stable.providerConversationRef
+		: (stopped!.providerConversationRef ?? null);
+	const terminalBase = {
 		schemaVersion: 1,
 		runtime: "hmux_managed_v1",
 		...target,
@@ -162,14 +250,13 @@ export async function listUnlistedAgent(
 		agentId,
 		projectId: context.project.projectId,
 		projectPath,
-		providerId: runtime.providerId,
-		executionProfile: runtime.executionProfile,
-		providerConversationRef: runtime.providerConversationRef,
-		permissionMode: runtime.launchSelection.permissionMode,
+		providerId,
+		providerConversationRef,
+		permissionMode,
 	};
 	if (!run) {
-		// Without a Run, only a terminal Agent is listed, by its runtime alone.
-		if (!project || runtime.interactionProfile !== "native_cli") return false;
+		// Without a Run, only a live terminal Agent is listed, by its runtime alone.
+		if (!project || !stable || stable.interactionProfile !== "native_cli") return false;
 		const worktree: AgentRunPresentationWorktree = atRoot
 			? { kind: "project_root" }
 			: {
@@ -178,23 +265,24 @@ export async function listUnlistedAgent(
 					rootPath,
 				};
 		const request = parseAgentRuntimeProjectionInput({
-			...terminal,
+			...terminalBase,
+			executionProfile: stable.executionProfile,
 			identity: "agent_runtime",
 			// The backend keeps no display name of an Agent without a Run.
 			agentName: agentId,
-			sessionId: runtime.sessionId,
-			workspaceId: runtime.workspaceId,
-			generation: runtime.stopFence,
+			sessionId: stable.sessionId,
+			workspaceId: stable.workspaceId,
+			generation: stable.stopFence,
 			workspaceRootPath: rootPath,
-			...(runtime.launchIdempotencyKey
-				? { launchIdempotencyKey: runtime.launchIdempotencyKey }
+			...(stable.launchIdempotencyKey
+				? { launchIdempotencyKey: stable.launchIdempotencyKey }
 				: {}),
 		});
 		await deps.presentTerminal({ ...request, worktree }, project);
 		return true;
 	}
 	const launch = await deps.readRunLaunch(
-		runtime.routeAuthority,
+		routeAuthority,
 		agentId,
 		run.operationId,
 	);
@@ -202,8 +290,24 @@ export async function listUnlistedAgent(
 	// be the one its Run started it in.
 	if (
 		work?.current() === false ||
-		launch.interactionProfile !== runtime.interactionProfile ||
+		launch.interactionProfile !== interactionProfile ||
 		(!atRoot && receiptFolder(launch.worktree, projectPath) !== rootPath)
+	) {
+		return false;
+	}
+	const executionProfile = stable
+		? stable.executionProfile
+		: (stopped!.source.executionProfile ?? launch.executionProfile);
+	const interactionSessionId = stable
+		? stable.interactionProfile === "structured_protocol"
+			? stable.interactionSessionId
+			: undefined
+		: launch.interactionProfile === "structured_protocol"
+			? launch.interactionSessionId
+			: undefined;
+	if (
+		launch.interactionProfile === "structured_protocol" &&
+		(!interactionSessionId || !executionProfile)
 	) {
 		return false;
 	}
@@ -218,64 +322,85 @@ export async function listUnlistedAgent(
 	const parent =
 		parseAgentRunParentAgentV1(launch.parent) ??
 		parseAgentRunParentSessionV1(launch.parent);
-	if (
-		launch.interactionProfile === "structured_protocol" &&
-		runtime.interactionProfile === "structured_protocol"
-	) {
-		await deps.presentChat(
-			{
-				schemaVersion: 1,
-				backend: runtime.backend,
-				operationId: run.operationId,
-				agentId,
-				agentName: launch.agentName,
-				projectId: context.project.projectId,
-				providerId: runtime.providerId,
-				executionProfile: runtime.executionProfile,
-				workspaceId: context.workspace.workspaceId,
-				// As `dure run` presents a Chat: its conversation is the backend's.
-				providerConversationRef: null,
-				worktree,
-				permissionMode: runtime.launchSelection.permissionMode,
-				interactionProfile: "structured_protocol",
-				backendProfileId,
-				interactionSessionId: runtime.interactionSessionId,
-			},
-			project,
-			parent,
-			typeof launch.startedAtMs === "number" ? launch.startedAtMs : undefined,
-			target,
-		);
+	const startedAtMs =
+		typeof launch.startedAtMs === "number" ? launch.startedAtMs : undefined;
+	if (launch.interactionProfile === "structured_protocol") {
+		const chatRun: DureStructuredAgentRunResultV1 = {
+			schemaVersion: 1,
+			backend: active.backend,
+			operationId: run.operationId,
+			agentId,
+			agentName: launch.agentName,
+			projectId: context.project.projectId,
+			providerId,
+			executionProfile: executionProfile!,
+			workspaceId: context.workspace.workspaceId,
+			// As `dure run` presents a live Chat: its conversation is the backend's.
+			providerConversationRef: stable ? null : providerConversationRef,
+			worktree,
+			permissionMode,
+			interactionProfile: "structured_protocol",
+			backendProfileId,
+			interactionSessionId: interactionSessionId!,
+		};
+		if (stopped) {
+			await deps.presentEndedChat(chatRun, project, parent, startedAtMs, target);
+		} else {
+			await deps.presentChat(chatRun, project, parent, startedAtMs, target);
+		}
 		return true;
 	}
-	if (
-		launch.interactionProfile !== "native_cli" ||
-		runtime.interactionProfile !== "native_cli"
-	) {
+	if (stopped) {
+		const request = parseManagedRunProjectionInput({
+			...terminalBase,
+			...(executionProfile ? { executionProfile } : {}),
+			operationId: run.operationId,
+			agentName: launch.agentName,
+			preparedSessionId: launch.preparedSessionId,
+			sessionId: launch.sessionId,
+			workspaceId: context.workspace.workspaceId,
+			generation: launch.generation,
+			launchIdempotencyKey: launch.launchIdempotencyKey,
+			worktree,
+			...(parent ? { parent } : {}),
+			...(startedAtMs === undefined ? {} : { startedAtMs }),
+		});
+		await deps.presentEndedTerminal(request, project);
+		return true;
+	}
+	if (stable?.interactionProfile !== "native_cli") {
 		return false;
 	}
 	// Its runtime now, which a rehost or an account switch moved to another
 	// Session, with the key that Session was created by.
 	const launchIdempotencyKey =
-		runtime.launchIdempotencyKey ??
-		(runtime.sessionId === launch.sessionId
+		stable.launchIdempotencyKey ??
+		(stable.sessionId === launch.sessionId
 			? launch.launchIdempotencyKey
 			: undefined);
 	const request = parseManagedRunProjectionInput({
-		...terminal,
+		...terminalBase,
+		executionProfile: stable.executionProfile,
 		operationId: run.operationId,
 		agentName: launch.agentName,
 		preparedSessionId: launch.preparedSessionId,
-		sessionId: runtime.sessionId,
-		workspaceId: runtime.workspaceId,
-		generation: runtime.stopFence,
+		sessionId: stable.sessionId,
+		workspaceId: stable.workspaceId,
+		generation: stable.stopFence,
 		...(launchIdempotencyKey ? { launchIdempotencyKey } : {}),
 		worktree,
 		...(parent ? { parent } : {}),
-		...(typeof launch.startedAtMs === "number"
-			? { startedAtMs: launch.startedAtMs }
-			: {}),
+		...(startedAtMs === undefined ? {} : { startedAtMs }),
 	});
-	await deps.presentTerminal(request, project);
-	return true;
+	try {
+		await deps.presentTerminal(request, project);
+		return true;
+	} catch (error) {
+		if (work && isExitedOrMissingSession(error)) {
+			if (!work.current()) return false;
+			await deps.presentEndedTerminal(request, project);
+			return true;
+		}
+		throw error;
+	}
 }

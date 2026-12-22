@@ -12,7 +12,11 @@ import {
 	sameProjectOperationalIdentity,
 	sameSshHostOperationalIdentity,
 } from "@/lib/agents/resourceOperationalIdentity";
-import { parseHmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
+import { isDecimalU64 } from "@/lib/decimalString";
+import {
+	exactGenerationConversationIdentity,
+	parseHmuxManagedGenerationV1,
+} from "@/lib/hmux/identity/hmuxManagedGeneration";
 import {
 	convergeDurableCas,
 	convergeDurableIdEntities,
@@ -20,6 +24,7 @@ import {
 	type DurableFieldValue,
 } from "@/lib/persistence/durableWriteCoordinator";
 import type { PersistedAppState } from "@/lib/persistence/persistedAppState";
+import { applyProjectedConversationIdentity } from "@/lib/sessions/managed/managedConversationIdentity";
 import {
 	isTerminalPaneBindingV1,
 	normalizeTerminalPaneBindingV1,
@@ -234,6 +239,60 @@ function withConvergedAgentPresentation(
 	return merged as unknown as Agent;
 }
 
+/** A Host-owned conversation identity projection is monotonic within one exact
+ * managed generation. Preserve the newest identity belonging to `selected`'s
+ * generation so a concurrent write or frozen rehost ancestor never clears or
+ * regresses it. */
+function withConvergedConversationIdentity(
+	selected: Agent,
+	...candidates: readonly (Agent | undefined)[]
+): Agent {
+	const binding = selected.runtimeBinding;
+	if (binding?.runtime !== "hmux_managed_v1" || !binding.stopFence) {
+		return selected;
+	}
+	const generation = {
+		sessionId: binding.sessionId,
+		workspaceId: binding.workspaceId,
+		providerId: selected.provider,
+		...binding.stopFence,
+	};
+	let current = selected;
+	for (const candidate of candidates) {
+		const candidateBinding = candidate?.runtimeBinding;
+		if (candidateBinding?.runtime !== "hmux_managed_v1") continue;
+		const identity = exactGenerationConversationIdentity(
+			candidateBinding.conversationIdentity,
+			generation,
+		);
+		if (!identity || !isDecimalU64(identity.revision, { nonZero: true })) {
+			continue;
+		}
+		const currentBinding = current.runtimeBinding;
+		const currentIdentity =
+			currentBinding?.runtime === "hmux_managed_v1"
+				? exactGenerationConversationIdentity(
+						currentBinding.conversationIdentity,
+						generation,
+					)
+				: undefined;
+		if (
+			currentIdentity &&
+			isDecimalU64(currentIdentity.revision, { nonZero: true }) &&
+			BigInt(identity.revision) <= BigInt(currentIdentity.revision)
+		) {
+			continue;
+		}
+		const [next] = applyProjectedConversationIdentity(
+			[current],
+			identity,
+			binding.stopFence.terminalEpoch,
+		);
+		if (next) current = next;
+	}
+	return current;
+}
+
 interface PersistedAgentConvergence {
 	readonly agents: Agent[];
 	readonly localSemanticIds: ReadonlySet<string>;
@@ -297,12 +356,24 @@ export function convergePersistedAgents(
 				if (selected === DURABLE_FIELD_MISSING) continue;
 				mergedById.set(
 					id,
-					withConvergedAgentPresentation(base, local, remote, selected),
+					withConvergedConversationIdentity(
+						withConvergedAgentPresentation(base, local, remote, selected),
+						local,
+						remote,
+					),
 				);
 				if (selected === local ? localIsSuccessor : remoteIsSuccessor) {
 					const semanticIds =
 						selected === local ? localSemanticIds : remoteSemanticIds;
 					semanticIds.add(id);
+				}
+			} else {
+				const merged = mergedById.get(id);
+				if (merged) {
+					mergedById.set(
+						id,
+						withConvergedConversationIdentity(merged, local, remote),
+					);
 				}
 			}
 			continue;
@@ -329,9 +400,13 @@ export function convergePersistedAgents(
 			const sameRegistration = sameAgentOperationalIdentity(local, remote);
 			mergedById.set(
 				id,
-				sameRegistration
-					? withConvergedAgentPresentation(undefined, local, remote, remote)
-					: remote,
+				withConvergedConversationIdentity(
+					sameRegistration
+						? withConvergedAgentPresentation(undefined, local, remote, remote)
+						: remote,
+					local,
+					remote,
+				),
 			);
 			remoteSemanticIds.add(id);
 			if (sameRegistration) {

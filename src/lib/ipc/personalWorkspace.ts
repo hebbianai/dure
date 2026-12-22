@@ -7,11 +7,12 @@ import { listen } from "@tauri-apps/api/event";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { readTeamError } from "@/lib/team/client/contract";
 import type { PersonalCalls, PersonalWorkspaceFacts } from "@/lib/team/client/personalTeamClient";
+import type { SecretCalls } from "@/lib/team/client/secretActions";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
 import { settleWithin } from "@/lib/scheduling/settleWithin";
 import type { TeamOutcome } from "@/lib/team/teamModel";
 
-type Operation = "status" | "switch" | "query" | "command" | "watch" | "agents" | "open" | "upload" | "file";
+type Operation = "status" | "switch" | "query" | "command" | "watch" | "agents" | "open" | "upload" | "file" | "secret";
 
 /** A backend, by its profile, with who the person is on a server's once
  * known. Each request names one, this computer's as well: the command refuses
@@ -62,6 +63,16 @@ export const personalCalls = {
 	...workspaceCalls(HERE),
 	agents: ({ agents, principals }) => askWorkspace(HERE, "agents", { agents, principals }),
 } satisfies PersonalCalls & FileCalls;
+
+/** The person's part in a value an agent's command asks for (#2843):
+ * this computer's backend alone takes it, and holds it in memory. */
+export const secretCalls = {
+	give: (conversation: string, seq: number, value: string) =>
+		askWorkspace(HERE, "secret", { schemaVersion: 1, give: { conversation, seq, value } }),
+	takeBack: (conversation: string, seq: number) =>
+		askWorkspace(HERE, "secret", { schemaVersion: 1, takeBack: { conversation, seq } }),
+	held: (conversation: string) => askWorkspace(HERE, "secret", { schemaVersion: 1, held: { conversation } }),
+} satisfies SecretCalls;
 
 /** The status in a `team.status` answer, when it reads as one. */
 export function readPersonalStatus(value: unknown): PersonalSpaceStatus | undefined {

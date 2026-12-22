@@ -387,7 +387,13 @@ export const useStore = create<AppState>()(
 
 /** Reconcile this realm's dirty projection before replacing it from storage. */
 export async function rehydrateAppStoreFromDurableStorage(): Promise<void> {
-	await durableAppStorage.reconcile(DURABLE_APP_STORE_NAME);
+	let previousPendingId: number | null = null;
+	for (;;) {
+		await durableAppStorage.reconcile(DURABLE_APP_STORE_NAME);
+		const pendingId = durableAppStorage.pendingProjectionId?.() ?? null;
+		if (pendingId === null || pendingId === previousPendingId) break;
+		previousPendingId = pendingId;
+	}
 	const persistence = useStore as unknown as {
 		persist: { rehydrate: () => Promise<void> | void };
 	};

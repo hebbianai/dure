@@ -233,7 +233,10 @@ export function applyProjectedConversationIdentity(
 						},
 					};
 				}
-			} else if (currentTerminalEpoch === undefined) {
+			} else if (
+				currentTerminalEpoch === undefined &&
+				!sameHmuxManagedGeneration(binding.stopFence, projectedStopFence)
+			) {
 				return agent;
 			}
 		}

@@ -3,7 +3,7 @@ import { collectAgentRemoval, formatAgentRemovalReport, parseAgentEndOptions } f
 import { describeAgentStake, readAgentStake } from "./agent-stake.mjs";
 import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { agentDisplayName, agentPlacement, matchingAgents, placedOnHostOnly } from "./client-registry.mjs";
+import { agentDisplayName, agentNamedBackend, agentPlacement, matchingAgents, placedOnHostOnly } from "./client-registry.mjs";
 import { exactKeys } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { inspectAgentRuntime, resolveRunAgent, wholeAgentId } from "./run-agent-selection.mjs";
@@ -48,9 +48,6 @@ const NOTICE = { code: "agent_stop_will_keep_agent", month: STOP_KEEPS_AGENT_FRO
 
 const refusal = (code, message, details) => Object.assign(new Error(message), { code, ...details });
 
-/** The backend to name in a command for a listed Agent, if its entry names one. */
-const namedBackend = (agent) => (placedOnHostOnly(agent) ? undefined : agentPlacement(agent) ?? LOCAL_BACKEND);
-
 /** The one Agent in the app's list that a selector means, undefined when the
  * list names none, and the backend to ask: the one the list places it on, or
  * this computer's for an Agent it places nowhere, unless --backend names one.
@@ -80,7 +77,7 @@ function agentsInPane(registry, targetPanelId) {
 }
 
 function onOtherBackend(agent, backendId) {
-  const placed = namedBackend(agent);
+  const placed = agentNamedBackend(agent);
   return refusal("agent_on_other_backend", `${agentDisplayName(agent) ?? agent.id} doesn't run on backend ${backendId}. ` +
     `Repeat the command ${placed ? `with --backend ${placed}` : "without --backend"}.`);
 }
@@ -90,7 +87,7 @@ const ambiguous = (selector, listed, retry) =>
     candidates: listed.map((agent) => ({ agentId: agent.id, name: agentDisplayName(agent) ?? null,
       project: typeof agent.project === "string" ? agent.project : null,
       providerId: typeof agent.provider === "string" ? agent.provider : null, state: "not_inspected",
-      retry: retry(agent.id, namedBackend(agent)) })) });
+      retry: retry(agent.id, agentNamedBackend(agent)) })) });
 
 /** The Agent a selector names, on the backend that runs it, by its exact ID
  * from here on: a name could mean another Agent to the next reader. `agent` is

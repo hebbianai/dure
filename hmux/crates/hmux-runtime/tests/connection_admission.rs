@@ -10,6 +10,7 @@ use hmux_host::local_protocol::{ErrorCode, FrameBody, FrameCodec, FrameLimits, R
 use serde_json::Value;
 use std::fs;
 use std::io::{Read, Write};
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,7 +22,17 @@ use std::time::{Duration, Instant};
 const MAX_PENDING_CONNECTIONS: usize = 16;
 const MAX_HOST_QUEUED_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_BURST_WORKERS: usize = 32;
-const MAX_BURST_HOST_CPU_MILLIS: u64 = 1_000;
+/// What reading the Host's CPU time once before a burst and once after it can
+/// add: Linux counts user and system time in ticks of 10 ms, each truncated,
+/// and the Host does a little background work of its own meanwhile.
+const HOST_CPU_RESOLUTION: Duration = Duration::from_millis(30);
+/// The Host CPU that admitting connections must add up to before their
+/// average is taken, so that Linux's ticks of 10 ms move it by a tenth at most.
+const ADMISSION_CPU_SAMPLE: Duration = Duration::from_millis(200);
+/// How many connections the test admits between two readings of the Host's CPU.
+const ADMISSION_CHUNK: u32 = 100;
+/// The most connections the test admits to reach `ADMISSION_CPU_SAMPLE`.
+const MAX_ADMISSIONS: u32 = 20_000;
 const RESOURCE_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 /// The fixture provider answers this line with more output than a socket holds.
 const FLOOD_REQUEST: &[u8] = b"flood\n";
@@ -110,7 +121,7 @@ impl Drop for RuntimeFixture {
 struct ProcessMetrics {
     threads: usize,
     rss_kib: u64,
-    cpu_millis: u64,
+    cpu: Duration,
 }
 
 #[derive(Debug)]
@@ -118,7 +129,7 @@ struct BurstMeasurement {
     elapsed: Duration,
     p95: Duration,
     peak_metrics: ProcessMetrics,
-    host_cpu_millis: u64,
+    host_cpu: Duration,
 }
 
 #[test]
@@ -134,15 +145,20 @@ fn stalled_handshakes_bound_reconnect_bursts_without_harming_live_sessions() {
             && snapshot["connectionWorkers"].as_u64() == Some(1)
     });
     let baseline_workers = baseline_resources["connectionWorkers"].as_u64().unwrap();
+    let admission_before = host_cpu_per_admission(&address, host_pid);
+    eprintln!(
+        "Hmux connection admission: Host CPU per admission before the bursts={admission_before:?}"
+    );
+    wait_for_admissions_to_end(&primary, baseline_workers);
+    let before_idle = process_metrics(host_pid).expect("Host process metrics must be observable");
     thread::sleep(Duration::from_millis(250));
     let idle = process_metrics(host_pid).expect("idle Host process metrics must be observable");
     eprintln!(
-        "Hmux idle accept: interval=250ms Host CPU delta={}ms threads={} RSS={}KiB",
-        idle.cpu_millis.saturating_sub(baseline.cpu_millis),
+        "Hmux idle accept: interval=250ms Host CPU delta={:?} threads={} RSS={}KiB",
+        idle.cpu.saturating_sub(before_idle.cpu),
         idle.threads,
         idle.rss_kib,
     );
-    let mut cumulative_rejections = 0_u64;
     let stalled = fill_pending_capacity(&primary, &address);
     let expected_saturated_workers = baseline_workers + MAX_PENDING_CONNECTIONS as u64;
     let saturated_resources = wait_for_resource_snapshot(&primary, |snapshot| {
@@ -152,6 +168,8 @@ fn stalled_handshakes_bound_reconnect_bursts_without_harming_live_sessions() {
     let saturated_peak_workers = saturated_resources["peakConnectionWorkers"]
         .as_u64()
         .unwrap();
+    let mut cumulative_rejections = 0_u64;
+    let mut refusal_cpu = Vec::new();
 
     for attempts in [1, 10, 100, 1_000] {
         let measurement = measure_rejection_burst(&address, host_pid, baseline, attempts);
@@ -164,10 +182,10 @@ fn stalled_handshakes_bound_reconnect_bursts_without_harming_live_sessions() {
         });
 
         eprintln!(
-            "Hmux connection admission {attempts}x: elapsed={:?} p95={:?} Host CPU={}ms processThreads={}/{} connectionWorkers={}/{} RSS={}KiB/{}KiB queued={} peakQueued={}",
+            "Hmux connection admission {attempts}x: elapsed={:?} p95={:?} Host CPU={:?} processThreads={}/{} connectionWorkers={}/{} RSS={}KiB/{}KiB queued={} peakQueued={}",
             measurement.elapsed,
             measurement.p95,
-            measurement.host_cpu_millis,
+            measurement.host_cpu,
             measurement.peak_metrics.threads,
             baseline.threads,
             resources["connectionWorkers"],
@@ -178,7 +196,7 @@ fn stalled_handshakes_bound_reconnect_bursts_without_harming_live_sessions() {
             resources["peakQueuedBytes"],
         );
         assert!(measurement.p95 < Duration::from_secs(2));
-        assert!(measurement.host_cpu_millis <= MAX_BURST_HOST_CPU_MILLIS);
+        refusal_cpu.push((attempts, measurement.host_cpu));
         assert_eq!(
             resources["connectionWorkers"].as_u64(),
             Some(expected_saturated_workers)
@@ -203,6 +221,23 @@ fn stalled_handshakes_bound_reconnect_bursts_without_harming_live_sessions() {
         .read_screen(None)
         .expect("a saturated Host must not block a sibling session Host");
     drop(stalled);
+
+    // Measured again once the Host has room, so that a machine slowing down
+    // or speeding up during the bursts does not decide the comparison.
+    wait_for_admissions_to_end(&primary, baseline_workers);
+    let admission_after = host_cpu_per_admission(&address, host_pid);
+    let admission_cpu = admission_before.max(admission_after);
+    eprintln!(
+        "Hmux connection admission: Host CPU per admission after the bursts={admission_after:?}"
+    );
+    for (attempts, host_cpu) in refusal_cpu {
+        let allowed_host_cpu =
+            admission_cpu * u32::try_from(attempts).unwrap() + HOST_CPU_RESOLUTION;
+        assert!(
+            host_cpu <= allowed_host_cpu,
+            "refusing {attempts} connections cost the Host {host_cpu:?} of CPU, more than admitting as many that close at once ({admission_cpu:?} each, {allowed_host_cpu:?} with the clock's resolution)",
+        );
+    }
 }
 
 #[test]
@@ -362,7 +397,8 @@ fn measure_rejection_burst(
     baseline: ProcessMetrics,
     attempts: usize,
 ) -> BurstMeasurement {
-    let started_metrics = process_metrics(host_pid).unwrap_or(baseline);
+    let started_metrics =
+        process_metrics(host_pid).expect("Host process metrics must be observable");
     let next = Arc::new(AtomicUsize::new(0));
     let latencies = Arc::new(Mutex::new(Vec::with_capacity(attempts)));
     let sampling = Arc::new(AtomicBool::new(true));
@@ -375,7 +411,7 @@ fn measure_rejection_burst(
                 let mut observed = sample_peak.lock().unwrap();
                 observed.threads = observed.threads.max(current.threads);
                 observed.rss_kib = observed.rss_kib.max(current.rss_kib);
-                observed.cpu_millis = observed.cpu_millis.max(current.cpu_millis);
+                observed.cpu = observed.cpu.max(current.cpu);
             }
             thread::sleep(Duration::from_millis(10));
         }
@@ -408,7 +444,7 @@ fn measure_rejection_burst(
         let mut observed = peak.lock().unwrap();
         observed.threads = observed.threads.max(current.threads);
         observed.rss_kib = observed.rss_kib.max(current.rss_kib);
-        observed.cpu_millis = observed.cpu_millis.max(current.cpu_millis);
+        observed.cpu = observed.cpu.max(current.cpu);
     }
     sampling.store(false, Ordering::Release);
     sampler.join().unwrap();
@@ -422,10 +458,47 @@ fn measure_rejection_burst(
         elapsed,
         p95,
         peak_metrics,
-        host_cpu_millis: peak_metrics
-            .cpu_millis
-            .saturating_sub(started_metrics.cpu_millis),
+        host_cpu: peak_metrics.cpu.saturating_sub(started_metrics.cpu),
     }
+}
+
+/// What admitting a connection that closes before its hello costs the Host in
+/// CPU, measured while the Host has room. Both admitting and refusing one
+/// accept it, check its peer and append a diagnostic record. Admitting one
+/// also starts a worker thread, waits for the connection to be readable,
+/// reads it and appends a second record, while refusing one only writes one
+/// short error frame, so a refusal costs the Host a fraction of an admission.
+fn host_cpu_per_admission(address: &str, host_pid: u32) -> Duration {
+    let before = process_metrics(host_pid).expect("Host process metrics must be observable");
+    let mut admitted = 0;
+    loop {
+        for _ in 0..ADMISSION_CHUNK {
+            let mut stream = UnixStream::connect(address).unwrap();
+            stream.shutdown(Shutdown::Write).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            // The Host closes the connection once it reads that it has ended.
+            stream.read_to_end(&mut Vec::new()).unwrap();
+        }
+        admitted += ADMISSION_CHUNK;
+        let after = process_metrics(host_pid).expect("Host process metrics must be observable");
+        let spent = after.cpu.saturating_sub(before.cpu);
+        if spent >= ADMISSION_CPU_SAMPLE {
+            return spent / admitted;
+        }
+        assert!(
+            admitted < MAX_ADMISSIONS,
+            "admitting {admitted} connections cost the Host only {spent:?} of CPU, too little to measure",
+        );
+    }
+}
+
+fn wait_for_admissions_to_end(fixture: &RuntimeFixture, workers: u64) {
+    wait_for_resource_snapshot(fixture, |snapshot| {
+        snapshot["pendingConnections"].as_u64() == Some(0)
+            && snapshot["connectionWorkers"].as_u64() == Some(workers)
+    });
 }
 
 fn assert_typed_resource_limit(address: &str) {
@@ -524,64 +597,20 @@ fn latest_resource_snapshot(fixture: &RuntimeFixture) -> Option<Value> {
 
 fn process_metrics(process_id: u32) -> Option<ProcessMetrics> {
     let metrics = Command::new("ps")
-        .args(["-o", "rss=", "-o", "time=", "-p", &process_id.to_string()])
+        .args(["-o", "rss=", "-p", &process_id.to_string()])
         .output()
         .ok()?;
-    let output = String::from_utf8(metrics.stdout).ok()?;
-    let mut fields = output.split_whitespace();
-    let rss_kib = fields.next()?.parse::<u64>().ok()?;
-    let cpu_millis = parse_cpu_time_millis(fields.next()?)?;
-    let threads = process_thread_count(process_id)?;
+    let rss_kib = String::from_utf8(metrics.stdout)
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
     Some(ProcessMetrics {
-        threads,
+        threads: process_thread_count(process_id)?,
         rss_kib,
-        cpu_millis,
+        // Not `ps`, which counts CPU time in whole seconds on Linux.
+        cpu: hebbian_process_sampler::process_cpu_time(process_id)?,
     })
-}
-
-fn parse_cpu_time_millis(value: &str) -> Option<u64> {
-    let (days, clock) = match value.split_once('-') {
-        Some((days, clock)) => (days.parse::<u64>().ok()?, clock),
-        None => (0, value),
-    };
-    let fields = clock.split(':').collect::<Vec<_>>();
-    let (hours, minutes, seconds) = match fields.as_slice() {
-        [minutes, seconds] => (0, minutes.parse::<u64>().ok()?, *seconds),
-        [hours, minutes, seconds] => (
-            hours.parse::<u64>().ok()?,
-            minutes.parse::<u64>().ok()?,
-            *seconds,
-        ),
-        _ => return None,
-    };
-    let (whole_seconds, fractional) = seconds.split_once('.').unwrap_or((seconds, ""));
-    let whole_seconds = whole_seconds.parse::<u64>().ok()?;
-    let mut millis = fractional.chars().take(3).collect::<String>();
-    while millis.len() < 3 {
-        millis.push('0');
-    }
-    let millis = if millis.is_empty() {
-        0
-    } else {
-        millis.parse::<u64>().ok()?
-    };
-    Some(
-        days.saturating_mul(24)
-            .saturating_add(hours)
-            .saturating_mul(60)
-            .saturating_add(minutes)
-            .saturating_mul(60)
-            .saturating_add(whole_seconds)
-            .saturating_mul(1_000)
-            .saturating_add(millis),
-    )
-}
-
-#[test]
-fn parses_cross_platform_process_cpu_times() {
-    assert_eq!(parse_cpu_time_millis("0:00.03"), Some(30));
-    assert_eq!(parse_cpu_time_millis("01:02:03"), Some(3_723_000));
-    assert_eq!(parse_cpu_time_millis("2-01:02:03.004"), Some(176_523_004));
 }
 
 #[cfg(target_os = "macos")]

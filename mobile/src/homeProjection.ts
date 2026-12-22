@@ -25,6 +25,8 @@ import {
 	hubSessionKey,
 	type UnifiedRow,
 } from "./allSessions";
+import { type HomeChatRequest, homeChatRequestFor } from "./agentChatPending";
+import type { AgentChatPending } from "./agentChatPendingWire";
 import type { NeedsPersonStatus } from "./agentRowText";
 import type { CensusModel } from "./censusView";
 import { homeRelations } from "./homeRelations";
@@ -109,6 +111,12 @@ export interface NeedsYouCard {
 	 * card opens the agent, where the person answers.
 	 */
 	readonly approval?: PendingApproval;
+	/**
+	 * The request a chat-owned agent waits on, read from its timeline
+	 * (`homeChatRequests.ts`), when this card answers it in place (#2471):
+	 * a permission request, or a single-choice question.
+	 */
+	readonly chatRequest?: HomeChatRequest;
 	/**
 	 * The server the agent runs on, as the shared row facets name its machine:
 	 * where the person acts on it. Absent for an agent on the computer and for
@@ -206,7 +214,10 @@ function answerableApproval(view: HomeRow): PendingApproval | undefined {
  * too, except an unexpected exit: the exit is why it cannot be opened, and its
  * card leads to the session's details instead.
  */
-export function needsYou(rows: readonly HomeRow[]): NeedsYouCard[] {
+export function needsYou(
+	rows: readonly HomeRow[],
+	chatPending?: Readonly<Record<string, readonly AgentChatPending[]>>,
+): NeedsYouCard[] {
 	const cards: NeedsYouCard[] = [];
 	for (const view of rows) {
 		const need = view.need;
@@ -221,9 +232,19 @@ export function needsYou(rows: readonly HomeRow[]): NeedsYouCard[] {
 		if (need.reason !== "unexpected_exit" && !view.row.source.session.ready)
 			continue;
 		const approval = need.reason === "approval" ? answerableApproval(view) : undefined;
+		const chatRequest =
+			view.row.source.kind === "hub" && view.row.source.session.agent_chat === true
+				? homeChatRequestFor(status.kind, chatPending?.[view.row.key])
+				: undefined;
 		const { environment, machine } = spacesRowFacets(view);
 		const server = environment === "ssh" ? machine.label : undefined;
-		cards.push({ view, status, ...(approval ? { approval } : {}), ...(server ? { server } : {}) });
+		cards.push({
+			view,
+			status,
+			...(approval ? { approval } : {}),
+			...(chatRequest ? { chatRequest } : {}),
+			...(server ? { server } : {}),
+		});
 	}
 	return cards.sort(newestFirst((card) => card.view.need?.sinceMs));
 }

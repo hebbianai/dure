@@ -1,9 +1,14 @@
 // The main window's half of the quick message box (#3098). The box is a small
 // floating window that reaches no backend; this window holds the one draft
 // and the one Send, Work's own (useComposerDrafts, sendComposerDraft,
-// sendWriteFirstDraft), and tells the box what to show. The window that shows
-// the app's alerts keeps it, beside the menu bar item
-// (alertingWindowServices.ts).
+// sendWriteFirstDraft), and tells the box what to show. An agent whose box
+// in Work is its own composer keeps its draft there (the app's chat drafts)
+// and is sent to by that composer, which this window runs for the box
+// (quickMessagePrompt.ts). The window that shows the app's alerts keeps it,
+// beside the menu bar item (alertingWindowServices.ts).
+import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
+import type { NativeAgentPromptSent } from "@/lib/agents/chat/nativeAgentDraft";
+import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import { isTauri } from "@/lib/ipc/core";
 import { onQuickMessageIntent, quickMessageHide, quickMessagePublish } from "@/lib/ipc/quickMessage";
 import { openQuickConversations, type QuickConversations } from "@/lib/quickMessage/quickMessageConversation";
@@ -14,8 +19,21 @@ import {
 	quickQuote,
 	quickFilesToAdd,
 } from "@/lib/quickMessage/quickMessageModel";
-import type { QuickFileAdded, QuickMessageIntent, QuickMessageState } from "@/lib/quickMessage/quickMessageProtocol";
-import { openNewAgent, readQuickTargets } from "@/lib/quickMessage/quickMessageWork";
+import {
+	type QuickPromptAgent,
+	quickPromptDraft,
+	quickPromptDraftAt,
+	quickPromptFilesToAdd,
+	quickPromptSilent,
+	useQuickPrompt,
+} from "@/lib/quickMessage/quickMessagePrompt";
+import type {
+	QuickFileAdded,
+	QuickMessageIntent,
+	QuickMessageState,
+	QuickOpening,
+} from "@/lib/quickMessage/quickMessageProtocol";
+import { followQuickTargets, openNewAgent, readQuickTargets } from "@/lib/quickMessage/quickMessageWork";
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { type DraftPlace, draftAt, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { sendComposerDraft } from "@/lib/team/composerSend";
@@ -25,7 +43,7 @@ import { nameInWords } from "@/lib/team/principalLine";
 import { conversationKey, type TeamDraftFile, type TeamNotice, type TeamOutcome } from "@/lib/team/teamModel";
 import { openWorkRow } from "@/lib/work/openWorkRow";
 import { sendWriteFirstDraft } from "@/lib/work/sendWriteFirst";
-import { followWorkListedRows } from "@/lib/work/workListedRows";
+import { useStore } from "@/store";
 
 /** What a post the device keeps says in the box, which lists no kept posts:
  * its words went from the box and go again once the host answers. */
@@ -39,8 +57,10 @@ interface QuickMessageHostDeps {
 	onIntent?: (heard: (intent: QuickMessageIntent) => void) => Promise<() => void>;
 	/** Hides the box. */
 	hide?: () => Promise<void>;
-	/** Work's rows as the box's recipients, as the app holds them now. */
-	read?: () => readonly QuickTarget[];
+	/** Work's rows as the box's recipients, as the app holds them now.
+	 * `chosen` is the one the box writes to: an agent whose own composer it
+	 * was offered stays so while its Host only says nothing of it. */
+	read?: (chosen?: string) => readonly QuickTarget[];
 	/** Calls `changed` whenever what `read` reads may have changed, until the
 	 * returned function is called. */
 	follow?: (changed: () => void) => () => void;
@@ -70,7 +90,7 @@ export function installQuickMessageHost({
 	onIntent = onQuickMessageIntent,
 	hide = quickMessageHide,
 	read = readQuickTargets,
-	follow = followWorkListedRows,
+	follow = followQuickTargets,
 	conversations: openConversations = openQuickConversations,
 	clientOf = (profile) => directConversations().workspaceOf(profile)?.client,
 	sendFirst = sendWriteFirstDraft,
@@ -84,8 +104,19 @@ export function installQuickMessageHost({
 	let open = false;
 	/** The recipient last picked or sent to: in memory, for this run. */
 	let last: string | undefined;
-	let applied = { from: "", seq: 0 };
+	let applied: QuickMessageState["applied"] = { from: "", seq: 0 };
+	/** The box's last words had nobody to be kept for: the one they were for
+	 * is no longer the one chosen. Only the box has them. Over at the next
+	 * words it writes, or once the box takes another's. */
+	let behind = false;
 	let rev = 0;
+	/** The last state sent before the box was shown this time. What the box
+	 * does on that state or an older one, it does to what the last showing
+	 * left it, which the draft may no longer be. */
+	let since = 0;
+	/** The showing the box last said it opened for: each state names it, so
+	 * the box knows the answer to its showing from a state sent before it. */
+	let showing: QuickOpening | undefined;
 	let sent: string | undefined;
 	let pending = false;
 	/** A state is on its way to the box; `again` sends one more after it. */
@@ -94,11 +125,24 @@ export function installQuickMessageHost({
 	let following: (() => void) | undefined;
 	/** The workspace written into while one of its conversations is chosen. */
 	let held: { profile: string; conversations: QuickConversations; read?: string; stop: () => void } | undefined;
+	/** The `prompt` recipient whose composer was asked to send and has not
+	 * answered: its draft is on its way, as the box shows it. */
+	let going: string | undefined;
+	/** The `prompt` recipient whose composer has said, since the box had it
+	 * chosen, whether it takes a prompt. Silent after that, it is one the
+	 * box lost, and Send is off in the composer's words (`quickPromptDraft`). */
+	let stood: string | undefined;
+	/** The `prompt` recipient the box asked to send to before their composer
+	 * had said whether it takes a prompt, as when the box just came up: the
+	 * draft is on its way, and goes once the composer says it does (`send`). */
+	let wanted: string | undefined;
+	/** The showing that Send was pressed in (`sendPrompt`). */
+	let wantedIn: QuickOpening | undefined;
 	/** What the box says of a post the device keeps, by recipient. */
 	const kept = new Map<string, TeamNotice>();
-	const ids = new WeakMap<TeamDraftFile, string>();
+	const ids = new WeakMap<TeamDraftFile | DroppedFilePayload, string>();
 	let files = 0;
-	const fileId = (file: TeamDraftFile) => {
+	const fileId = (file: TeamDraftFile | DroppedFilePayload) => {
 		let id = ids.get(file);
 		if (id === undefined) {
 			files += 1;
@@ -109,10 +153,11 @@ export function installQuickMessageHost({
 	};
 
 	const current = () => {
-		const targets = read();
+		const targets = read(last);
 		const target = chosenTarget(targets, last);
 		// One gone, or only Work writes to now, is not chosen when it comes
-		// back: the person picks again.
+		// back: the person picks again. An agent whose Host only says nothing
+		// of it for a moment is neither: the list keeps it (`read`).
 		if (!target) last = undefined;
 		return { targets, target };
 	};
@@ -139,7 +184,30 @@ export function installQuickMessageHost({
 		}
 	};
 
+	/** The composer the main window runs for a `prompt` recipient, once it
+	 * does. */
+	const portOf = (target: QuickTarget) => {
+		const { port } = useQuickPrompt.getState();
+		return port?.row === target.recipient.id ? port : undefined;
+	};
+	const promptDraft = (prompt: QuickPromptAgent) => quickPromptDraftAt(useStore.getState().chatDrafts, prompt.draft);
+	/** The agent's draft is on its way between this window and another: its
+	 * composer takes no edit of it, and so neither does the box. */
+	const promptMoving = (prompt: QuickPromptAgent) => useStore.getState().chatDraftMoves[prompt.agentId] !== undefined;
+
 	const view = (target: QuickTarget) => {
+		if (target.prompt) {
+			const port = portOf(target);
+			const silent = quickPromptSilent(port);
+			if (!silent) stood = target.recipient.id;
+			const lost = silent && stood === target.recipient.id;
+			const draft = quickPromptDraft(promptDraft(target.prompt), { fileId, port, lost });
+			return {
+				...draft,
+				...(going === target.recipient.id || wanted === target.recipient.id ? { sending: true } : {}),
+				...(promptMoving(target.prompt) ? { readOnly: true as const } : {}),
+			};
+		}
 		if (!target.place) return null;
 		const draft = draftAt(useComposerDrafts.getState(), target.place);
 		const there = held?.profile === target.profile ? held.conversations : undefined;
@@ -165,9 +233,24 @@ export function installQuickMessageHost({
 		}
 		const { targets, target } = current();
 		hold(target);
+		// The chosen agent's own composer runs while the box shows it.
+		useQuickPrompt.getState().want(target?.prompt ? { ...target.prompt, row: target.recipient.id } : undefined);
+		// A Send that waited for that composer goes once it says it takes one;
+		// not where it says it takes none, or the one written to now is
+		// another, or has no composer of their own any more.
+		if (wanted !== undefined) {
+			const waits = target?.prompt && target.recipient.id === wanted ? target : undefined;
+			const port = waits && portOf(waits);
+			if (!waits) wanted = undefined;
+			else if (!quickPromptSilent(port)) {
+				wanted = undefined;
+				if (port?.held === undefined) void sendPrompt(waits, wantedIn);
+			}
+		}
 		const state: QuickMessageState = {
 			host,
 			rev: 0,
+			...(showing ? { opening: showing } : {}),
 			recipients: targets.map((each) => each.recipient),
 			chosen: target?.recipient.id ?? null,
 			draft: target ? view(target) : null,
@@ -205,7 +288,22 @@ export function installQuickMessageHost({
 	const opens = () => {
 		if (open) return;
 		open = true;
-		const stops = [follow(sync), useComposerDrafts.subscribe(sync)];
+		since = rev;
+		const stops = [
+			follow(sync),
+			useComposerDrafts.subscribe(sync),
+			// The draft of an agent's own composer, whether it takes an edit, and
+			// what that composer says.
+			useStore.subscribe((state, previous) => {
+				if (state.chatDrafts !== previous.chatDrafts || state.chatDraftMoves !== previous.chatDraftMoves) sync();
+			}),
+			// What a composer says turns Send on in the box, or sends what waited
+			// for it: told now, as the opening's answer is, and by no timer.
+			useQuickPrompt.subscribe((state, previous) => {
+				if (state.port !== previous.port) void send();
+				else if (state.none !== previous.none) sync();
+			}),
+		];
 		following = () => {
 			for (const stop of stops) stop();
 		};
@@ -215,6 +313,9 @@ export function installQuickMessageHost({
 		following?.();
 		following = undefined;
 		release();
+		useQuickPrompt.getState().want(undefined);
+		stood = undefined;
+		wanted = undefined;
 	};
 	const hideBox = async () => {
 		close();
@@ -235,8 +336,16 @@ export function installQuickMessageHost({
 		await hideBox();
 	};
 
-	/** Sends the chosen recipient's draft as Work's box does. */
-	const sendDraft = async (target: QuickTarget) => {
+	/** Whether the box is still as it was when Send was pressed in its showing
+	 * `from`, on `recipient`: only then does the end of that Send hide it. One
+	 * picked while it went is the newer choice, and a box hidden while it went
+	 * and shown again is a new showing, where the person may be writing the
+	 * next: either stays, and is told the draft as it stands. */
+	const sentFrom = (recipient: string, from: QuickOpening | undefined) => open && last === recipient && showing === from;
+
+	/** Sends the chosen recipient's draft as Work's box does; `from` is the
+	 * showing Send was pressed in. */
+	const sendDraft = async (target: QuickTarget, from: QuickOpening | undefined) => {
 		const { recipient, place, conversation } = target;
 		if (!place) return;
 		kept.delete(recipient.id);
@@ -255,9 +364,7 @@ export function installQuickMessageHost({
 		}
 		if (!outcome) return;
 		if (outcome.taken) {
-			// One picked while it went is the newer choice: it stays, and so
-			// does the box, with what is being written to them.
-			if (open && last === recipient.id) await hideBox();
+			if (sentFrom(recipient.id, from)) await hideBox();
 			else sync();
 			return;
 		}
@@ -266,8 +373,30 @@ export function installQuickMessageHost({
 		sync();
 	};
 
+	/** Sends the chosen agent's draft by its own composer's Send; `from` is
+	 * the showing Send was pressed in. */
+	const sendPrompt = async (target: QuickTarget, from: QuickOpening | undefined) => {
+		const port = portOf(target);
+		// Its composer takes no prompt now, or does not run yet: the draft stays.
+		if (!port || port.held !== undefined || going !== undefined) return;
+		let sent: NativeAgentPromptSent | undefined;
+		going = target.recipient.id;
+		try {
+			sent = await port.submit();
+		} catch (error) {
+			console.warn("[quick-message] the agent's composer could not send", error);
+		} finally {
+			going = undefined;
+		}
+		if (sent === "sent" && sentFrom(target.recipient.id, from)) await hideBox();
+		else sync();
+	};
+
+	/** Answers the box's edit: the state that carries the answer shows the
+	 * draft as it stands after it, which the box follows. Words that had
+	 * nobody to be kept for are answered as unwritten (`behind`). */
 	const edit = (intent: { from: string; seq: number }) => {
-		applied = { from: intent.from, seq: intent.seq };
+		applied = { from: intent.from, seq: intent.seq, ...(behind ? { unwritten: true as const } : {}) };
 	};
 	/** The chosen recipient, when the box still shows it. */
 	const shown = (to: string) => {
@@ -279,6 +408,38 @@ export function installQuickMessageHost({
 	const idle = (to: string) => {
 		const here = shown(to);
 		return here && !draftAt(useComposerDrafts.getState(), here.place).sending ? here : undefined;
+	};
+	/** The chosen `prompt` recipient, when the box still shows it. */
+	const shownPrompt = (to: string) => {
+		const { target } = current();
+		return target?.recipient.id === to && target.prompt ? { target, prompt: target.prompt } : undefined;
+	};
+	/** Changes the agent's draft where its composer keeps it, as that
+	 * composer may: not while a send of it is on its way (what goes is what
+	 * the box showed at Send), nor while it moves between windows. The box
+	 * is read-only then (`view`), and follows the draft as it stands: words
+	 * typed before it saw that are dropped, never written later over what the
+	 * draft became meanwhile. Says whether the draft took the change. */
+	const changePrompt = (
+		here: { target: QuickTarget; prompt: QuickPromptAgent },
+		change: (draft: AgentChatDraft) => AgentChatDraft,
+	): boolean => {
+		const port = portOf(here.target);
+		if (port?.sending || going === here.target.recipient.id || promptMoving(here.prompt)) return false;
+		useStore.getState().updateChatDraft(here.prompt.draft, change);
+		port?.edited();
+		return true;
+	};
+	/** Adds the box's files to the agent's draft by the box's own ids. */
+	const attachPrompt = (here: { target: QuickTarget; prompt: QuickPromptAgent }, added: readonly QuickFileAdded[]) => {
+		try {
+			const { files, named } = quickPromptFilesToAdd(promptDraft(here.prompt).attachments, added, fileId);
+			for (const [file, id] of named) ids.set(file, id);
+			changePrompt(here, (draft) => ({ ...draft, attachments: [...draft.attachments, ...files] }));
+		} catch (error) {
+			// The box checked the same limits against the files it showed.
+			console.warn("[quick-message] files the draft can't take", error);
+		}
 	};
 	/** Adds the box's files to the draft by the box's own ids for them. */
 	const attach = (place: DraftPlace, added: readonly QuickFileAdded[]) => {
@@ -299,32 +460,85 @@ export function installQuickMessageHost({
 		// A box that says anything but that it closed is shown, even when this
 		// window started after it opened, or took it over from another.
 		if (intent.kind !== "closed") opens();
+		switch (intent.kind) {
+			case "write":
+			case "send":
+			case "attach":
+			case "detach":
+			case "unquote":
+			case "dismiss":
+				// Done on a state from before this showing, or on another main
+				// window's: it changes no draft and sends nothing. An edit is
+				// still answered, and the box takes the draft as it stands.
+				if (intent.on.host === host && intent.on.rev > since) break;
+				if ("seq" in intent) {
+					behind = false;
+					edit(intent);
+				}
+				sync();
+				return;
+		}
 		const { change } = useComposerDrafts.getState();
 		switch (intent.kind) {
 			case "closed":
 				close();
 				return;
 			case "opened":
-				opens();
-				// A box that opens again is told at once, changed or not.
+				// A showing the box has not named before: what it does on a state
+				// from before it changes no draft.
+				if (showing?.from !== intent.from || showing.count !== intent.opening) {
+					showing = { from: intent.from, count: intent.opening };
+					since = rev;
+				}
+				// A box that opens, or asks again, is told now, changed or not, and
+				// by no timer: its person may be typing already, and a window in
+				// the background runs its timers late.
 				sent = undefined;
-				sync();
+				void send();
 				return;
 			case "choose": {
+				// The box shows the words of the one it chose, not its own.
+				behind = false;
 				edit(intent);
-				const target = read().find((each) => each.recipient.id === intent.id);
-				if (target?.place) last = intent.id;
+				const target = read(last).find((each) => each.recipient.id === intent.id);
+				if (target?.place || target?.prompt) last = intent.id;
+				// Its composer starts again for the box, whoever it was.
+				stood = undefined;
+				wanted = undefined;
 				sync();
 				return;
 			}
 			case "write":
 			case "send": {
-				edit(intent);
+				const prompt = shownPrompt(intent.to);
+				if (prompt) {
+					behind = false;
+					const written =
+						promptDraft(prompt.prompt).text === intent.body ||
+						changePrompt(prompt, (draft) => ({ ...draft, text: intent.body }));
+					edit(intent);
+					// What goes is what the draft holds: nothing of the box's, where
+					// the draft could not take its words. Where the composer has not
+					// said yet whether it takes a prompt, the Send waits for it.
+					if (intent.kind === "send" && written) {
+						const { id } = prompt.target.recipient;
+						if (quickPromptSilent(portOf(prompt.target)) && stood !== id) {
+							wanted = id;
+							wantedIn = showing;
+						} else void sendPrompt(prompt.target, showing);
+					}
+					sync();
+					return;
+				}
 				const here = shown(intent.to);
 				if (here && !draftAt(useComposerDrafts.getState(), here.place).sending) {
 					change(here.place, () => ({ body: intent.body }));
 				}
-				if (here && intent.kind === "send") void sendDraft(here.target);
+				// Words for one the box no longer writes to have nobody to be kept
+				// for. A draft on its way stays as it is, and the box follows it.
+				behind = !here;
+				edit(intent);
+				if (here && intent.kind === "send") void sendDraft(here.target, showing);
 				sync();
 				return;
 			}
@@ -332,12 +546,22 @@ export function installQuickMessageHost({
 				// Answered either way: the box stops showing what it added once
 				// the draft has it, or did not take it.
 				edit(intent);
+				const prompt = shownPrompt(intent.to);
+				if (prompt?.target.recipient.files) attachPrompt(prompt, intent.files);
 				const here = shown(intent.to);
 				if (here?.target.recipient.files) attach(here.place, intent.files);
 				sync();
 				return;
 			}
 			case "detach": {
+				const prompt = shownPrompt(intent.to);
+				if (prompt) {
+					changePrompt(prompt, (draft) => ({
+						...draft,
+						attachments: draft.attachments.filter((file) => fileId(file) !== intent.id),
+					}));
+					return;
+				}
 				const here = idle(intent.to);
 				if (here) change(here.place, (draft) => ({ files: draft.files.filter((file) => fileId(file) !== intent.id) }));
 				return;
@@ -355,7 +579,7 @@ export function installQuickMessageHost({
 				return;
 			}
 			case "openInDure": {
-				const target = read().find((each) => each.recipient.id === intent.id);
+				const target = read(last).find((each) => each.recipient.id === intent.id);
 				if (!target) return;
 				void handOver(
 					() =>

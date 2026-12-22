@@ -89,7 +89,9 @@ const deps = (patch: Record<string, unknown> = {}) => ({
 	readRunLaunch: vi.fn().mockResolvedValue(terminalLaunch),
 	readProjects: () => [project],
 	presentTerminal: vi.fn().mockResolvedValue(undefined),
+	presentEndedTerminal: vi.fn().mockResolvedValue(undefined),
 	presentChat: vi.fn().mockResolvedValue(undefined),
+	presentEndedChat: vi.fn().mockResolvedValue(undefined),
 	...patch,
 });
 const chatDeps = (patch: Record<string, unknown> = {}) =>
@@ -297,5 +299,165 @@ describe("listUnlistedAgent", () => {
 		expect(accepts).toHaveBeenCalledWith(terminal);
 		expect(using.readAgentRun).not.toHaveBeenCalled();
 		expect(using.presentTerminal).not.toHaveBeenCalled();
+	});
+
+	it("lists a stopped Work terminal Run without resurrecting removed or admitted-close agents", async () => {
+		const stoppedTerminal = {
+			state: "closed",
+			agentId: "agent-area",
+			operationId: "runtime-close-1",
+			stage: "stopped",
+			closedBy: "runtime_stop",
+			providerConversationRef: "conversation-stopped-1",
+			source: {
+				selectionRevision: 4,
+				interactionProfile: "native_cli",
+				launchSelection: { model: null, effort: null, permissionMode: "auto_edit" },
+				executionProfile,
+			},
+			backend: { id: "dure-local", generation: "local-v1" },
+			backendProfileId: "local",
+			routeAuthority,
+			projectionContext: context,
+		} as unknown as DureAgentRuntimeProjectionInspectResultV1;
+		const work = { profile: "local", current: () => true };
+
+		// Stopped Work terminal Run is listed via presentEndedTerminal.
+		const using = deps({ inspect: vi.fn().mockResolvedValue(stoppedTerminal) });
+		expect(await listUnlistedAgent("agent-area", { work }, using as never)).toBe(true);
+		expect(using.presentTerminal).not.toHaveBeenCalled();
+		expect(using.presentEndedTerminal).toHaveBeenCalledWith(
+			expect.objectContaining({
+				agentId: "agent-area",
+				agentName: "lead-agents",
+				operationId: "spawn-area",
+				executionProfile,
+				permissionMode: "auto_edit",
+				providerConversationRef: "conversation-stopped-1",
+				preparedSessionId: "session-area",
+				sessionId: "session-area",
+				launchIdempotencyKey: "spawn-runtime:spawn-area",
+				generation,
+				projectPath: "/repo",
+				worktree: receiptWorktree,
+				parent: { agentId: "agent-lead" },
+				startedAtMs: 1_797_000_000_000,
+			}),
+			project,
+		);
+
+		// Removed agents (closedBy: "agent_removal"), in-progress closes
+		// (stage: "admitted"), and non-Work callers never list a closed runtime.
+		for (const [scope, inspectResult] of [
+			[{ work }, { ...stoppedTerminal, closedBy: "agent_removal" }],
+			[{ work }, { ...stoppedTerminal, stage: "admitted" }],
+			[{}, stoppedTerminal],
+		] as const) {
+			const refused = deps({ inspect: vi.fn().mockResolvedValue(inspectResult) });
+			expect(await listUnlistedAgent("agent-area", scope, refused as never)).toBe(false);
+			expect(refused.presentEndedTerminal).not.toHaveBeenCalled();
+			expect(refused.presentTerminal).not.toHaveBeenCalled();
+		}
+	});
+
+	it("lists a stopped Work Chat Run via presentEndedChat when its launch supplies interactionSessionId", async () => {
+		const stoppedChat = {
+			state: "closed",
+			agentId: "agent-area",
+			operationId: "runtime-close-2",
+			stage: "stopped",
+			closedBy: "runtime_stop",
+			providerConversationRef: "conversation-chat-stopped",
+			source: {
+				selectionRevision: 2,
+				interactionProfile: "structured_protocol",
+				launchSelection: { model: null, effort: null, permissionMode: "skip_permissions" },
+				executionProfile,
+			},
+			backend: { id: "dure-local", generation: "local-v1" },
+			backendProfileId: "local",
+			routeAuthority,
+			projectionContext: context,
+		} as unknown as DureAgentRuntimeProjectionInspectResultV1;
+		const work = { profile: "local", current: () => true };
+		const using = chatDeps({
+			inspect: vi.fn().mockResolvedValue(stoppedChat),
+			readRunLaunch: vi.fn().mockResolvedValue({
+				...chatLaunch,
+				interactionSessionId: "interaction-area",
+			}),
+		});
+		expect(await listUnlistedAgent("agent-area", { work }, using as never)).toBe(true);
+		expect(using.presentChat).not.toHaveBeenCalled();
+		expect(using.presentEndedChat).toHaveBeenCalledWith(
+			expect.objectContaining({
+				agentId: "agent-area",
+				agentName: "lead-agents",
+				providerId: "claude",
+				executionProfile,
+				providerConversationRef: "conversation-chat-stopped",
+				interactionSessionId: "interaction-area",
+				permissionMode: "skip_permissions",
+			}),
+			project,
+			{ agentId: "agent-lead" },
+			receipt.startedAtMs,
+			routeAuthority.target,
+		);
+
+		// Without interactionSessionId in the launch receipt, list nothing and do not add a project.
+		const ensureProject = vi.fn().mockResolvedValue(project);
+		const missingSession = chatDeps({
+			inspect: vi.fn().mockResolvedValue(stoppedChat),
+			readProjects: () => [],
+			ensureProject,
+		});
+		expect(
+			await listUnlistedAgent(
+				"agent-area",
+				{ work: { ...work, startedHere: () => true } },
+				missingSession as never,
+			),
+		).toBe(false);
+		expect(ensureProject).not.toHaveBeenCalled();
+		expect(missingSession.presentEndedChat).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["local session absent", Object.assign(new Error("not found"), { code: "managed_session_not_found" })],
+		["local session exited", Object.assign(new Error("exited"), { code: "managed_session_exited" })],
+		["remote session absent", new Error("remote_hmux_session_not_found")],
+		["remote session exited", new Error("remote_hmux_session_exited")],
+	])("falls back to ended presentation in Work when a live terminal Run's Hmux session is gone (%s)", async (_label, error) => {
+		const work = { profile: "local", current: () => true };
+		const using = deps({ presentTerminal: vi.fn().mockRejectedValue(error) });
+		expect(await listUnlistedAgent("agent-area", { work }, using as never)).toBe(true);
+		expect(using.presentTerminal).toHaveBeenCalledOnce();
+		expect(using.presentEndedTerminal).toHaveBeenCalledWith(
+			expect.objectContaining({
+				agentId: "agent-area",
+				sessionId: "session-switched",
+				providerConversationRef: "conversation-1",
+			}),
+			project,
+		);
+	});
+
+	it.each([
+		["generation mismatch", Object.assign(new Error("mismatch"), { code: "managed_session_generation_mismatch" })],
+		["lookup failed", new Error("hmux_exact_inspection_lookup_failed:EIO")],
+		["unprobed", new Error("hmux_exact_inspection_unprobed")],
+	])("does not treat non-exit Hmux errors as exited in Work (%s)", async (_label, error) => {
+		const work = { profile: "local", current: () => true };
+		const using = deps({ presentTerminal: vi.fn().mockRejectedValue(error) });
+		await expect(listUnlistedAgent("agent-area", { work }, using as never)).rejects.toBe(error);
+		expect(using.presentEndedTerminal).not.toHaveBeenCalled();
+	});
+
+	it("keeps non-Work callers strict when a terminal session is absent", async () => {
+		const error = Object.assign(new Error("not found"), { code: "managed_session_not_found" });
+		const using = deps({ presentTerminal: vi.fn().mockRejectedValue(error) });
+		await expect(listUnlistedAgent("agent-area", {}, using as never)).rejects.toBe(error);
+		expect(using.presentEndedTerminal).not.toHaveBeenCalled();
 	});
 });

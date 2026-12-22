@@ -12,6 +12,8 @@
 
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RecentListRow } from "@/lib/team/recentConversations";
+import type { ChatRequestAnswer } from "./agentChatPending";
+import type { AgentChatAnswer } from "./agentChatPendingWire";
 import type { UnifiedSource } from "./allSessions";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element } from "./dom";
@@ -22,6 +24,7 @@ import { projectWork, type WorkList, workItems } from "./workList";
 import {
 	needsYouKey,
 	renderApprovalRow,
+	renderChatQuestionRow,
 	type WaitActions,
 	waitParts,
 	waitShown,
@@ -41,10 +44,14 @@ export interface TalkAskApp {
 	readonly listing: () => WorkListing;
 	/** This phone's answers to approvals, by `needsYouKey`. */
 	readonly answers: () => Readonly<Record<string, ApprovalAnswer>>;
+	/** This phone's answers to chat-owned agent requests, by `needsYouKey`. */
+	readonly chatAnswers?: () => Readonly<Record<string, ChatRequestAnswer>>;
 	/** Opens the agent, or its terminal. */
 	readonly open: (source: UnifiedSource, intent?: "terminal") => void;
 	/** Answers the card, past the approval sheet. */
 	readonly answer: (card: NeedsYouCard, choice: AgentApprovalChoice) => Promise<void>;
+	/** Answers a chat-owned agent's pending request in place (#2471). */
+	readonly answerChat?: (card: NeedsYouCard, requestId: string, answer: AgentChatAnswer) => Promise<boolean>;
 }
 
 /** Whether the agent asks the person something its conversation shows: an
@@ -82,16 +89,23 @@ export function renderTalkAsk(
 	card: NeedsYouCard,
 	answers: Readonly<Record<string, ApprovalAnswer>>,
 	actions: WaitActions,
+	chatAnswers: Readonly<Record<string, ChatRequestAnswer>> = {},
 ): HTMLElement | undefined {
 	const { source } = card.view.row;
 	const terminal = opensChatOnly(source.session) ? undefined : actions.openTerminal;
 	const opens: WaitActions = terminal ? { ...actions, open: terminal, openLabel: t("chat.openTerminal") } : actions;
 	if (waitsOnApproval(card)) {
-		if (!waitShown(card, answers)) return undefined;
+		if (!waitShown(card, answers, chatAnswers)) return undefined;
 		// The conversation's header names the agent already.
 		const head = element("div", "work-approval__head");
 		head.append(element("span", "work-approval__tag", t("agents.status.approvalRequired")));
-		return renderApprovalRow(card, answers, opens, head);
+		return renderApprovalRow(card, answers, opens, head, chatAnswers);
+	}
+	if (card.chatRequest?.kind === "question") {
+		if (!waitShown(card, answers, chatAnswers)) return undefined;
+		const head = element("div", "work-approval__head");
+		head.append(element("span", "work-approval__tag", t("agents.status.awaitingInput")));
+		return renderChatQuestionRow(card, chatAnswers, opens, head);
 	}
 	const item = element("li", "needs-you__card talk-ask");
 	item.dataset.request = needsYouKey(card);
@@ -115,10 +129,18 @@ export function talkAskCard(app: TalkAskApp, talk: RecentListRow): HTMLElement |
 	const card = talkAsk(workNow(app.listing()), talk.key);
 	return (
 		card &&
-		renderTalkAsk(card, app.answers(), {
-			open: (source) => app.open(source),
-			openTerminal: (source) => app.open(source, "terminal"),
-			answerApproval: (asked, choice) => void app.answer(asked, choice),
-		})
+		renderTalkAsk(
+			card,
+			app.answers(),
+			{
+				open: (source) => app.open(source),
+				openTerminal: (source) => app.open(source, "terminal"),
+				answerApproval: (asked, choice) => void app.answer(asked, choice),
+				...(app.answerChat
+					? { answerChat: (asked, requestId, answer) => void app.answerChat?.(asked, requestId, answer) }
+					: {}),
+			},
+			app.chatAnswers?.() ?? {},
+		)
 	);
 }

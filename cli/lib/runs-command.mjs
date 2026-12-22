@@ -235,10 +235,14 @@ Each side is named as dure run --parent names it, through the app's last Agent
 list, or by exact Agent ID. The backend that runs the agents records the choice, so
 it works while the app is closed. The Work view shows it once the app lists both
 sides; text names each side the app's last Agent list does not hold, with the command
-that opens it in a Space, and --json marks it listed: false. The backend refuses a
-manager on another backend, one of the agents, or one below them; a manager in
-another project is refused when the app's Agent list names both. Each Run keeps the
-parent it was started with, which dure wait --children and child results follow.`;
+that opens it in a Space, and --json marks it listed: false. A server's agents also
+go under an agent of this computer that the app's Agent list holds:
+  dure runs parent fix-12 --parent lead --backend SERVER
+Only this computer records that, and it only changes where they are listed. Any other
+manager on another backend is refused, as is one of the agents or one below them; on
+one backend, so is a manager in another project when the app's Agent list names both.
+Each Run keeps the parent it was started with, which dure wait --children and child
+results follow.`;
 
 export function parseRunsOptions(args) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true,

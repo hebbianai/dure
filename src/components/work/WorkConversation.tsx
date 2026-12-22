@@ -43,6 +43,7 @@ import {
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
+import { workPromptRecord, workPromptShown } from "@/lib/work/workRowBox";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
 
@@ -377,9 +378,11 @@ function WorkNativeTranscript({
 	});
 	const { fontSize, lineHeight } = useChatContentTypography();
 	// Keep following the provider while the terminal is showing. A readable
-	// first page replaces it without reopening the side view.
-	if (!page || (!page.rows.length && !page.liveText.length && !page.hasMore)) {
-		const pending = page === undefined && !readFailure;
+	// first page replaces it without reopening the side view. The quick
+	// message box offers the agent's composer by the same two rules.
+	const shown = workPromptShown(page, !!readFailure);
+	if (!page || shown !== true) {
+		const pending = shown === "reading";
 		if (live) {
 			return (
 				<>
@@ -404,24 +407,26 @@ function WorkNativeTranscript({
 			</>
 		);
 	}
+	const composer = workPromptRecord(record, state);
 	const prompt = live ? (
 		<>
 			<WorkContinuedNote agent={agent} />
-			{held ?? (
-				<NativeAgentChatComposer
-					agent={agent}
-					runtime={live.runtime}
-					state={state}
-					chat={chat}
-					paneId={paneId}
-					launchSelection={launchSelection}
-					onOpenLaunchPane={() => revealAgent(agent.id)}
-					onContinueInTerminal={onShowTerminal ?? onOpenLargeWindow}
-					placeholder={composerPlaceholder}
-					ariaLabel={composerLabel}
-					hideRequestCards={hideRequestCards}
-				/>
-			)}
+			{held ??
+				(composer && (
+					<NativeAgentChatComposer
+						agent={agent}
+						runtime={composer.runtime}
+						state={state}
+						chat={chat}
+						paneId={paneId}
+						launchSelection={launchSelection}
+						onOpenLaunchPane={() => revealAgent(agent.id)}
+						onContinueInTerminal={onShowTerminal ?? onOpenLargeWindow}
+						placeholder={composerPlaceholder}
+						ariaLabel={composerLabel}
+						hideRequestCards={hideRequestCards}
+					/>
+				))}
 		</>
 	) : (
 		<WorkEndedSession agent={agent} paneId={paneId} />
