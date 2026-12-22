@@ -129,7 +129,6 @@ export const work: Record<string, string> = {
 	"work.side.work.composerLabel": "이 세션에 직접 보내기",
 	"work.side.tab.team": "팀",
 	"work.side.tab.files": "파일",
-	"work.side.tab.review": "변경 내용",
 	"work.review.open": "변경 내용 검토",
 	"work.review.files": "{base} 대비 변경 파일 {n}개 검토",
 	"work.review.pickLine": "인용할 줄을 선택하세요",
