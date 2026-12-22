@@ -31,9 +31,11 @@ pub(crate) fn workspace_trusted(settings: &Path, workspace: &Path) -> Result<boo
 
 /// Whether agy's settings list exactly this text.
 fn lists(settings: &Path, folder: &str) -> Result<bool, String> {
-    read(settings)?.map_or(Ok(false), |document| {
-        Ok(trusted_folders(&document)?.contains(&folder))
-    })
+    match read(settings)? {
+        Some(document) => Ok(trusted_folders(&document)?.contains(&folder)),
+        None if settings.is_symlink() => Err("agy settings are a link to nothing".into()),
+        None => Ok(false),
+    }
 }
 
 fn read(settings: &Path) -> Result<Option<Value>, String> {
@@ -549,6 +551,32 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_that_became_another_repositorys_loses_the_entry() {
+        let home = Home::trusting_the_repository();
+        let worktree = home.outside("beside");
+        assert_eq!(home.carry_to(&worktree), Ok(true));
+        let other = home.repository.with_file_name("other");
+        std::fs::create_dir(&other).unwrap();
+        git(&other, &["init", "--quiet"]);
+        git(&other, &["commit", "--quiet", "--allow-empty", "-m", "one"]);
+        let theirs = home.repository.with_file_name("theirs");
+        add_worktree(&other, &theirs);
+        // The same directory, now linked to the other repository both ways.
+        std::fs::copy(theirs.join(".git"), worktree.join(".git")).unwrap();
+        std::fs::write(
+            other.join(".git/worktrees/theirs/gitdir"),
+            format!("{}\n", worktree.join(".git").display()),
+        )
+        .unwrap();
+        assert_eq!(
+            dure_git_checkout::linked_worktree_repository(&worktree),
+            Some(other)
+        );
+        home.prune().unwrap();
+        assert_eq!(home.carried(), Vec::<PathBuf>::new());
+    }
+
+    #[test]
     fn a_folder_the_repository_does_not_name_gets_no_entry() {
         let home = Home::trusting_the_repository();
         let before = home.text();
@@ -648,7 +676,12 @@ mod tests {
             "{refused}"
         );
         assert_eq!(home.carried(), std::slice::from_ref(&worktree));
-        std::fs::rename(&target, &home.settings).unwrap();
+        // The link's target is away for now.
+        let away = target.with_file_name("away");
+        std::fs::rename(&target, &away).unwrap();
+        assert!(home.prune().is_err());
+        assert_eq!(home.claims(), 1);
+        std::fs::rename(&away, &home.settings).unwrap();
         home.prune().unwrap();
         assert_eq!(home.carried(), Vec::<PathBuf>::new());
     }

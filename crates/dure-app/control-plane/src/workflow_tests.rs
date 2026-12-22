@@ -141,6 +141,7 @@ mod team_personal_route_tests;
 mod team_personal_tests;
 mod terminal_inbox_tests;
 mod work_claim_tests;
+mod worktree_trust;
 
 #[derive(Clone)]
 enum LaunchOutcome {

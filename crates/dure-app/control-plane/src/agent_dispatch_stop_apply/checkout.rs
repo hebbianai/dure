@@ -213,7 +213,8 @@ pub(super) async fn drive(
             },
         }
     })
-    .await?;
+    .await;
+    // Also after a failure: Git may have removed the folder before it.
     state.credential_profiles.prune_worktree_trust().await;
-    Ok(settled)
+    settled
 }
