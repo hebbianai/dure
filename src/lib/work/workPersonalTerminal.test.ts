@@ -214,6 +214,16 @@ describe("workPersonalTerminal target resolution and validation", () => {
 				sshHosts: [sshHost],
 			}),
 		).toBeUndefined();
+
+		// Mismatched row backendProfileId vs agent's binding profile is rejected.
+		expect(
+			resolveWorkPersonalTerminalTarget({
+				agent: remoteAgent,
+				project: remoteProject,
+				sshHosts: [sshHost],
+				backendProfileId: "local",
+			}),
+		).toBeUndefined();
 	});
 
 	it("rejects damaged or cross-computer persisted bindings", () => {
@@ -405,14 +415,21 @@ describe("createWorkPersonalTerminalStore", () => {
 			computerName: "This computer",
 			cwd: localAgent.worktreePath,
 		});
-		await store.getState().end(rowKey, {
+		const pendingStop = createDeferred<void>();
+		endShell.mockImplementationOnce(() => pendingStop.promise);
+		const endingPromise = store.getState().end(rowKey, {
 			guardAgentSessionId: localAgent.sessionId,
 		});
+		// Record detaches immediately so TerminalView unmounts before stop settles.
+		expect(store.getState().records.has(rowKey)).toBe(false);
+		expect(store.getState().ending.has(rowKey)).toBe(true);
+		pendingStop.resolve();
+		await endingPromise;
 		expect(endShell).toHaveBeenCalledTimes(1);
 		expect(endShell.mock.calls[0]?.[0].sessionId).toBe(created?.sessionId);
 		expect(endShell.mock.calls[0]?.[0].sessionId).not.toBe(
 			localAgent.sessionId,
 		);
-		expect(store.getState().records.has(rowKey)).toBe(false);
+		expect(store.getState().ending.has(rowKey)).toBe(false);
 	});
 });

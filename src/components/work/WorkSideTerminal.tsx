@@ -50,6 +50,7 @@ export function WorkSideTerminal({
 	const {
 		record,
 		creating,
+		ending,
 		error,
 		computerName,
 		source,
@@ -162,7 +163,7 @@ export function WorkSideTerminal({
 								: t("work.side.terminal.noCheckout")}
 					</p>
 					{canOpen && (
-						<Button size="sm" variant="outline" onClick={onOpen}>
+						<Button size="sm" variant="outline" disabled={ending} onClick={onOpen}>
 							<SquareTerminal aria-hidden="true" className="size-3.5" />
 							{t("work.side.terminal.open")}
 						</Button>

@@ -127,9 +127,17 @@ export function resolveWorkPersonalTerminalTarget({
 	if (!root || !agent || !project || project.id !== agent.projectId) {
 		return undefined;
 	}
+	const agentProfile = agentManagerBackendProfileId(agent);
+	if (
+		backendProfileId !== undefined &&
+		agentProfile !== undefined &&
+		backendProfileId !== agentProfile
+	) {
+		return undefined;
+	}
 	const profile =
 		backendProfileId ??
-		agentManagerBackendProfileId(agent) ??
+		agentProfile ??
 		(project.kind === "local" ? "local" : undefined);
 	if (direct) {
 		if (direct.kind !== "dm" || direct.with.length !== 1) return undefined;

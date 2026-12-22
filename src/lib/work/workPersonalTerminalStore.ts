@@ -273,9 +273,14 @@ export function createWorkPersonalTerminalStore(options?: {
 				const errors = new Map(state.errors);
 				errors.delete(rowKey);
 				if (!record) return { creating, errors };
+				// Detach the record before stopping so TerminalView unmounts
+				// immediately (avoiding an exit-recovery flash and releasing any
+				// live remote transport before remote graceful departure).
+				const records = new Map(state.records);
+				records.delete(rowKey);
 				const ending = new Set(state.ending);
 				ending.add(rowKey);
-				return { creating, errors, ending };
+				return { records, creating, errors, ending };
 			});
 			if (!record) return;
 			try {
@@ -293,13 +298,9 @@ export function createWorkPersonalTerminalStore(options?: {
 				);
 			} finally {
 				set((state) => {
-					const records = new Map(state.records);
-					if (records.get(rowKey)?.sessionId === record.sessionId) {
-						records.delete(rowKey);
-					}
 					const ending = new Set(state.ending);
 					ending.delete(rowKey);
-					return { records, ending };
+					return { ending };
 				});
 			}
 		},
