@@ -343,6 +343,11 @@ pub struct ServeOptions {
     pub expected_generation: Option<String>,
     pub activation_source_generation: Option<String>,
     pub staged: bool,
+    /// The person's home, whose own Claude login the backend's usage check
+    /// reads beside the registered accounts (#3202). `None` reads the
+    /// registered accounts alone, as a test does, so that no test reads the
+    /// login of the person running it.
+    pub person_home: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]

@@ -126,11 +126,12 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     .unwrap_or_else(|_| panic!("{what} never happened"));
 }
 
-/// No build says it checks its accounts until the app registers every
-/// account it lists, which makes the registry the one list (#3202).
+/// A Linux build checks its Claude accounts, now that the app registers
+/// every account it lists and the registry is the one list (#3202). A build
+/// for another platform leaves them to the app beside it.
 #[test]
-fn no_build_checks_its_accounts_yet() {
-    assert!(!checks());
+fn a_linux_build_checks_its_accounts_and_no_other_does() {
+    assert_eq!(checks(), cfg!(target_os = "linux"));
 }
 
 /// The catalog is the registered accounts, a folder once under its first

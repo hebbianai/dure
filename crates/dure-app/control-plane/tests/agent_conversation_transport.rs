@@ -255,6 +255,7 @@ fn persistent_transport_fences_actions_and_streams_durable_invalidations() {
                 expected_generation: None,
                 activation_source_generation: None,
                 staged: false,
+                person_home: None,
             },
             registry,
         )) {

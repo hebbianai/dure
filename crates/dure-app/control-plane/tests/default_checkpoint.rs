@@ -1033,7 +1033,10 @@ fn owned_service_command(
     staged: bool,
 ) -> Command {
     let mut command = Command::new(executable);
+    // The backend checks the Claude login in its `HOME` (#3202): a test's is
+    // its own root, never the person's running it.
     command
+        .env("HOME", root)
         .args(["serve", "--home"])
         .arg(root)
         .args(["--launch-executable", executable.to_str().unwrap()])
@@ -1126,6 +1129,7 @@ fn prepared_descriptor_source_fixture_process() {
                 expected_generation: Some(generation),
                 activation_source_generation: None,
                 staged: false,
+                person_home: None,
             },
             Arc::new(AgentConversationRuntimeRegistry::default()),
         )

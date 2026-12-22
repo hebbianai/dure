@@ -115,31 +115,35 @@ fn catalog_of<R: AccountUsageReader>(
     catalog
 }
 
-/// The registry's Claude accounts, or `None` when it can't be read: a
-/// catalog read as empty would drop every reading.
-async fn claude_catalog(state: Arc<ServiceState>) -> Option<Catalog> {
+/// The registry's Claude accounts and the login in `person_home`, or `None`
+/// when the registry can't be read: a catalog read as empty would drop every
+/// reading.
+async fn claude_catalog(state: Arc<ServiceState>, person_home: Option<&Path>) -> Option<Catalog> {
     let provider = ProviderIdV1::new("claude").ok()?;
     let registered = state
         .credential_profiles
         .registered_folders(&provider)
         .await
         .ok()?;
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    Some(catalog_of::<ClaudeUsage>(registered, home.as_deref()))
+    Some(catalog_of::<ClaudeUsage>(registered, person_home))
 }
 
-/// Checks the Claude accounts while this backend is the authority, until
-/// `closing` says to stop. Not among the tasks that are cut off: it is told to
-/// close and ends once a login renewal under way has, so a renewal it began
-/// is never cut.
-pub(crate) async fn check_when_active(state: Arc<ServiceState>, closing: watch::Receiver<bool>) {
+/// Checks the Claude accounts, the login in `person_home` among them, while
+/// this backend is the authority, until `closing` says to stop. Not among the
+/// tasks that are cut off: it is told to close and ends once a login renewal
+/// under way has, so a renewal it began is never cut.
+pub(crate) async fn check_when_active(
+    state: Arc<ServiceState>,
+    person_home: Option<PathBuf>,
+    closing: watch::Receiver<bool>,
+) {
     if !checks() {
         return;
     }
     let accounts = ProviderAccounts::<ClaudeUsage>::new(Arc::new(BackendHome(state.home.clone())));
     follow(
         &accounts,
-        || claude_catalog(Arc::clone(&state)),
+        || claude_catalog(Arc::clone(&state), person_home.as_deref()),
         || state.is_mutation_authority(),
         closing,
         PACES,

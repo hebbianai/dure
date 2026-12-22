@@ -263,6 +263,7 @@ async fn serve_fixture(
             expected_generation,
             activation_source_generation: None,
             staged: false,
+            person_home: None,
         },
         Arc::new(AgentConversationRuntimeRegistry::default()),
     )
@@ -416,6 +417,7 @@ async fn real_cli_uses_backend_host_and_durable_operation_journal() {
             expected_generation: Some(endpoint.generation.clone()),
             activation_source_generation: None,
             staged: false,
+            person_home: None,
         },
         Arc::new(AgentConversationRuntimeRegistry::default()),
     )
