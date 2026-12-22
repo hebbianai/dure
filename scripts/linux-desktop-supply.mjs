@@ -321,14 +321,18 @@ export async function takeRunSupply({
   if (!/^[\w.-]+\/[\w.-]+$/u.test(repository ?? "") || !/^\d+$/u.test(runId ?? "")) {
     throw new Error("taking the Linux supply needs this run's GITHUB_REPOSITORY and GITHUB_RUN_ID");
   }
-  let failed = 0;
+  const jobsRoute = "jobs?filter=latest&per_page=100";
+  const artifactsRoute = `artifacts?name=${encodeURIComponent(name)}`;
+  // Each question counts its own failures, so one that keeps failing surfaces.
+  const failures = new Map();
   const ask = (route) => {
     try {
       const answer = api(`repos/${repository}/actions/runs/${runId}/${route}`);
-      failed = 0;
+      failures.delete(route);
       return answer;
     } catch (error) {
-      failed += 1;
+      const failed = (failures.get(route) ?? 0) + 1;
+      failures.set(route, failed);
       if (failed >= FAILED_ASKS) throw new Error(`GitHub did not answer about ${name} ${failed} times in a row: ${error.message}`);
       log(`GitHub did not answer about ${name}; asking again: ${error.message}`);
       return null;
@@ -337,19 +341,20 @@ export async function takeRunSupply({
   const started = now();
   let passed = null;
   for (;;) {
-    const jobs = ask("jobs?filter=latest&per_page=100");
+    if (passed && now() - passed.at > listedWithinMs) throw new Error(`${passed.job} passed but this run keeps no ${name}`);
+    const jobs = ask(jobsRoute);
     const job = jobs?.jobs?.find((entry) => SUPPLY_JOB.test(entry.name));
     if (job?.status === "completed" && job.conclusion !== "success") {
       throw new Error(`${job.name} ended ${job.conclusion} without keeping ${name}`);
     }
     if (jobs && (!job || job.status === "completed")) {
-      const listed = ask(`artifacts?name=${encodeURIComponent(name)}`)?.artifacts?.filter((artifact) => artifact.name === name);
+      const answer = ask(artifactsRoute);
+      const listed = answer?.artifacts?.filter((artifact) => artifact.name === name);
       if (listed?.some((artifact) => !artifact.expired)) break;
-      if (listed?.length) throw new Error(`${name} has expired; re-run ${job?.name ?? "Hmux for Linux"} with this release's failed jobs`);
-      if (job) {
-        passed ??= now();
-        if (now() - passed > listedWithinMs) throw new Error(`${job.name} passed but this run keeps no ${name}`);
+      if (listed?.length) {
+        throw new Error(`${name} has expired; re-run ${job?.name ?? "Hmux for Linux"}, then Re-run failed jobs`);
       }
+      if (job && answer) passed ??= { at: now(), job: job.name };
     }
     if (!passed && now() - started > timeoutMs) {
       throw new Error(`${name} did not appear in this run within ${Math.round(timeoutMs / 60_000)} min`);
