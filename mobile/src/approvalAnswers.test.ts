@@ -28,8 +28,10 @@ import { sendAttachedApprovalAnswer } from "./approvalAnswers";
 import { createApprovalGate } from "./approvalGate";
 import type { BiometricCheck } from "./biometricLock";
 import { t } from "./i18n";
+import { personalCommands } from "./personalCommands";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
+import { watchCommands } from "./watchCommands";
 
 /** Every source under `root` but tests and the demo, whose answers reach no
  * agent, by its path from there. */
@@ -67,8 +69,9 @@ describe("the ways an approval's answer leaves the phone", () => {
 		[/\bsendAttachedApprovalAnswer\(/, ["app.ts"]],
 		// Home's, Work's, a conversation's and an alert's, past home's gate.
 		[/\bsendApprovalAnswer\(/, ["homeApprovalAnswer.ts"]],
-		// A chat-owned agent's card, past home's gate.
-		[/\bsendChatAction\(/, ["chatOnlyScreen.ts"]],
+		// A chat-owned agent's own card, and its card on home, Work and above a
+		// conversation's box, all past home's gate.
+		[/\bsendChatAction\(/, ["chatOnlyScreen.ts", "homeChatRequests.ts"]],
 		// A key's card: home's gate, or for an accept the owner every time.
 		[/\bsendKeyAnswer\(/, ["homeKeyAskAnswer.ts"]],
 	])("knows every caller of %s", (sender, callers) => {
@@ -201,8 +204,8 @@ describe("a chat-owned agent's own card", () => {
 	}
 	let root: HTMLElement;
 	let dispose: (() => void) | undefined;
-	const press = async (label: string) => {
-		const found = [...root.querySelectorAll<HTMLButtonElement>(".agent-chat__card button")].find(
+	const press = async (label: string, card = ".agent-chat__card") => {
+		const found = [...root.querySelectorAll<HTMLButtonElement>(`${card} button`)].find(
 			(button) => button.textContent === label,
 		);
 		if (!found) throw new Error(`Missing ${label}: ${root.textContent}`);
@@ -288,6 +291,71 @@ describe("a chat-owned agent's own card", () => {
 		expect(root.querySelector(".toast--destructive")?.textContent).toBe(t("approval.biometricCancelled"));
 		await press(t("agentChat.permission.allow"));
 		expect(answers()).toHaveLength(1);
+	});
+
+	/** On `card`: a cancelled sheet sends nothing and leaves the card, and an
+	 * answer past the sheet goes out once. */
+	const passesTheSheet = async (card: string) => {
+		biometric.authenticate.mockRejectedValueOnce("userCancel");
+		await press(t("agentChat.permission.allow"), card);
+		expect(biometric.authenticate).toHaveBeenCalledTimes(1);
+		expect(native.hubAgentChatAction).not.toHaveBeenCalled();
+		expect(root.querySelector(card)).not.toBeNull();
+		await press(t("agentChat.permission.allow"), card);
+		expect(biometric.authenticate).toHaveBeenCalledTimes(2);
+		expect(answers()).toEqual([["request-1", { kind: "permission", allow: true, shown: { scope: "once" } }]]);
+		expect(root.querySelector(card)).toBeNull();
+	};
+
+	it("passes the same sheet from its card on home and Work", async () => {
+		asks(permission("request-1"));
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: true });
+		dispose = startApp(root);
+		await settle();
+		await passesTheSheet('[data-needs-you="chat"]');
+	});
+
+	it("passes the same sheet from its card above a conversation's box", async () => {
+		asks(permission("request-1"));
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: true });
+		const listed = await native.hubOpen();
+		const as = (displayState: string) =>
+			native.hubOpen.mockResolvedValue({
+				...listed,
+				personal: true,
+				sessions: [{ ...chat, presentation: { displayState, kind: "agent", agentId: "agent-chat", provider: "claude", projectName: "Dure" } }],
+			});
+		as("working");
+		const items = [{
+			conversation: "cnv-chat", kind: "dm", with: [{ principal: "prn-chat", kind: "agent", agentId: "agent-chat", name: "chat" }],
+			newest: { seq: 1, atMs: Date.now(), author: "prn-chat", text: "On it.", files: 0 }, unread: 0, lastReadSeq: 1,
+		}];
+		const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_hub, asked) => ({
+			result: { answer: asked.read === "recent"
+				? { answer: "recent", with: { organizationId: "org-1", items } }
+				: { answer: "messages", with: { messages: [], more: false } } },
+		}));
+		const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (_hub, onNotice) => {
+			(onNotice as (notice: "changed") => void)("changed");
+			return () => {};
+		});
+		// The list stands beside the conversation, as in a wide window, and is read on.
+		const beside = vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
+		try {
+			dispose = startApp(root);
+			await settle();
+			root.querySelector<HTMLButtonElement>('.work-row__open[data-session-id="chat"]')!.click();
+			await settle();
+			expect(root.querySelector(".talk__asks")).not.toBeNull();
+			as("blocked");
+			await vi.advanceTimersByTimeAsync(60_000);
+			await settle();
+			await passesTheSheet(".talk__asks .work-approval");
+		} finally {
+			dispose?.();
+			dispose = undefined;
+			for (const mock of [query, watch, beside]) mock.mockRestore();
+		}
 	});
 
 	it("asks for nobody with the setting off, nor for a question", async () => {
