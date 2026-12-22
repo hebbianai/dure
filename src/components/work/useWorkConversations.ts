@@ -3,7 +3,7 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
-import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
+import { useWorkNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
@@ -45,7 +45,9 @@ export function useWorkConversations() {
 	const pins = useStore((state) => state.pinnedPanes);
 	const agents = useStore((state) => state.agents);
 	const relations = useAgentRelations();
-	const needsPerson = useNeedsPerson();
+	// What Work's rows wait on: an exit only while the person's message waits
+	// for the agent (#3407), as the counts that lead here read it.
+	const needsPerson = useWorkNeedsPerson();
 	const displayStates = useAgentAttention((state) => state.displayStates);
 	const activityTimes = useAgentsActivityAt(agents);
 	const startedKey = useWorkNewStore(startedRowKey);

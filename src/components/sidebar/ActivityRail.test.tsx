@@ -16,6 +16,7 @@ import { isIssueTrackerPermissionEnabled } from "@/lib/plugins/issueTrackerClaim
 import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
 import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { t } from "@/lib/i18n";
@@ -53,6 +54,24 @@ vi.mock("@/components/team/TeamSpaceRoot", () => ({
 vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/workspace/window/windows")>()),
 	isMainWindow: windows.isMainWindow,
+}));
+
+// The person's conversations with their agents, as the direct list last read
+// them: Work counts an exit while the person's message waits for its agent.
+const direct = vi.hoisted(() => ({ rows: [] as DirectConversation[] }));
+vi.mock("@/lib/team/direct/appDirectConversations", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/team/direct/appDirectConversations")>()),
+	directConversations: () => ({
+		getState: () => ({
+			rows: direct.rows,
+			unread: 0,
+			asking: 0,
+			sources: [{ profile: "local", state: "ready" }],
+			more: false,
+		}),
+		subscribe: () => () => undefined,
+		workspaceOf: () => undefined,
+	}),
 }));
 
 vi.mock("@/lib/plugins/usePluginPermissionWorkspace", () => ({
@@ -179,7 +198,7 @@ describe("ActivityRail", () => {
 		expect(screen.queryByRole("button", { name: t("work.title") })).toBeNull();
 	});
 
-	it("badges the Work item with the agents the needs-person map holds", () => {
+	it("badges the Work item with what Work's rows wait on, and Spaces with every agent the needs-person map holds", () => {
 		const previous = useStore.getState();
 		useStore.setState({
 			agents: [
@@ -216,21 +235,44 @@ describe("ActivityRail", () => {
 		});
 		try {
 			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			// a4's provider exited on its own with no message of the person's
+			// waiting for it: Work's row stays plain, so Work doesn't count it
+			// (#3407).
 			const workItem = screen.getByRole("button", {
-				name: /작업 · 주의 필요 3개/,
+				name: /작업 · 주의 필요 2개/,
 			});
-			expect(workItem.textContent).toContain("3");
+			expect(workItem.textContent).toContain("2");
 			expect(screen.getByRole("button", { name: "스페이스" }).textContent).toBe("");
 			// a1 waits with its words unread: it adds 1, not 2 (#2970).
 			act(() => useTeamUnread.setState({ agents: 1, unreadFrom: ["a1"] }));
 			expect(
 				screen.getByRole("button", {
-					name: `${t("work.title")} · ${t("spaces.rail.needsAttention", { n: 2 })}, ${t("team.rail.unread", { count: 1 })}`,
+					name: `${t("work.title")} · ${t("spaces.rail.needsAttention", { n: 1 })}, ${t("team.rail.unread", { count: 1 })}`,
 				}).textContent,
-			).toBe("3");
+			).toBe("2");
 			act(() => useTeamUnread.setState({ agents: 0, unreadFrom: [] }));
 			cleanup();
-			// A window without Work keeps the count on Spaces.
+			// The person's message to a4 is its newest: the exit cut it off, and
+			// Work counts it.
+			direct.rows = [
+				{
+					conversation: "dm-a4",
+					kind: "dm",
+					with: [{ principal: "p-a4", kind: "agent", agentId: "a4" }],
+					newest: { seq: 2, atMs: 1_000, author: "p-person", text: "", files: 0 },
+					unread: 0,
+					lastReadSeq: 2,
+					key: "local dm-a4",
+					source: { profile: "local" },
+					notSent: false,
+				},
+			];
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			expect(screen.getByRole("button", { name: /작업 · 주의 필요 3개/ }).textContent).toContain("3");
+			cleanup();
+			direct.rows = [];
+			// A window without Work keeps the count on Spaces, whose rows keep
+			// the exit's notice.
 			windows.isMainWindow.mockReturnValue(false);
 			render(<ActivityRail onOpenSettings={vi.fn()} />);
 			expect(

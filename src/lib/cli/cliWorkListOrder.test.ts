@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/team/direct/appDirectConversations", () => ({
-	directConversations: () => ({ getState: () => ({ rows: [] }), workspaceOf: () => undefined }),
+	directConversations: () => ({ getState: () => ({ rows: [], sources: [] }), workspaceOf: () => undefined }),
 }));
 
 import { workListCommand } from "@/lib/cli/cliWorkList";

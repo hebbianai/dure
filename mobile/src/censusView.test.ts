@@ -7,7 +7,7 @@
  * absences are the point of several of these tests.
  */
 
-import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
+import { AGENT_STATUS_MARK, agentStatusMarkData } from "@/lib/agents/agentStatusMark";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { RecentSource } from "@/lib/team/recentConversations";
@@ -848,7 +848,7 @@ describe("an approval in its row", () => {
 });
 
 describe("an agent that exited unexpectedly", () => {
-  it("waits for the person on top, as the desktop's row does, and leads to its session's details instead of attaching", () => {
+  it("stands in Search alone, waiting on no one, and leads to its session's details instead of attaching", () => {
     const info = vi.fn();
     const open = vi.fn();
     const gone = agent("gone", "exited", 3, {
@@ -856,12 +856,15 @@ describe("an agent that exited unexpectedly", () => {
       terminal_epoch: "epoch-gone",
       failure: { code: "provider_exited", terminal_epoch: "epoch-gone", occurred_unix_ms: String(NOW) },
     });
-    // Its exit, the Host's record of the process now, waits until it is
-    // resumed or removed (#3407).
-    const screen = renderHomeScreen(model(onLaptop([gone])), { ...noActions, info, open });
+    // Its session ended: the list leaves it out, as the desktop's does.
+    expect(rowOf(renderHomeScreen(model(onLaptop([gone])), noActions), "gone")).toBeUndefined();
+    const screen = renderHomeScreen(
+      model({ ...onLaptop([gone]), search: { query: "" } }),
+      { ...noActions, info, open },
+    );
     const row = rowOf(screen, "gone")!;
-    expect(row.classList.contains("work-row--waits")).toBe(true);
-    expect(row.querySelector(".work-row__unread")?.getAttribute("aria-label")).toBe(t("work.waiting"));
+    expect(row.classList.contains("work-row--waits")).toBe(false);
+    expect(row.querySelector(".work-row__unread")).toBeNull();
     expect(row.querySelector(".work-row__words")?.textContent).toBe(t("home.needsYou.unexpectedExit"));
     row.querySelector<HTMLButtonElement>(".work-row__open")?.click();
     expect(info).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "gone" }));
@@ -926,14 +929,19 @@ describe("a row whose agent isn't running (#3407)", () => {
     expect(spoken(rowOf(screen, "works"))).toBeUndefined();
     // The Host's record of the exit wins over the state it last read.
     expect(words(screen, "midturn")).toBe(t("work.row.unexpectedExitMessageWaits"));
-    // It waits, so its mark wears no state, the working one least of all.
-    expect(rowOf(screen, "midturn")?.querySelector(".agent-status-dot")).toBeNull();
-    // A stop leaves the person's message waiting for the agent, not the agent
-    // for the person. An exit its Host recorded waits for the person, as the
-    // desktop's needs-person authority counts it (#3407).
-    expect(rowOf(screen, "stopped")?.classList.contains("work-row--waits")).toBe(false);
-    for (const id of ["crashed", "signin", "done", "midturn"])
+    // An exit cut off the person's message: it waits for them, as the
+    // desktop's row does (#3407), so its mark wears no state, the working one
+    // least of all.
+    for (const id of ["crashed", "signin", "midturn"])
       expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(true);
+    expect(rowOf(screen, "midturn")?.querySelector(".agent-status-dot")).toBeNull();
+    // Where its own words came last, nothing the person asked was lost: the
+    // plain ended look. A stop leaves the person's message waiting for the
+    // agent, not the agent for the person.
+    const mark = rowOf(screen, "done")?.querySelector(".agent-status-dot");
+    for (const [name, value] of Object.entries(agentStatusMarkData("exited"))) expect(mark?.getAttribute(name)).toBe(value);
+    for (const id of ["stopped", "done"])
+      expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(false);
   });
 
   it("says it can't reach its computer, unless the agent's words wait for the person", () => {

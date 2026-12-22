@@ -1,6 +1,5 @@
 import type { DockviewApi } from "dockview-react";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import {
 	deriveNextUp,
 	type NextUp,
@@ -9,6 +8,7 @@ import {
 } from "@/lib/agents/nextUp";
 import { workOpensAgent } from "@/lib/work/agentInWork";
 import { openAgentInWork } from "@/lib/work/openWorkConversation";
+import { readWorkNeedsPerson } from "@/lib/work/workRows";
 import { openAgentPanelOnDesktop } from "@/lib/workspace/dock";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview, mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
@@ -130,7 +130,8 @@ export function readNextUp(): NextUp {
 	const attention = useAgentAttention.getState();
 	return deriveNextUp({
 		agentIds: useStore.getState().agents.map((agent) => agent.id),
-		needsPerson: readNeedsPerson(),
+		// It leads to Work's rows, and the Dock counts it: what they wait on.
+		needsPerson: readWorkNeedsPerson(),
 		displayStates: attention.displayStates,
 		turns: attention.turns,
 		readMarks: attention.readMarks,
