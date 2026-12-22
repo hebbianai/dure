@@ -41,11 +41,15 @@ describe("closeWebViewMenu", () => {
 	it("keeps it closed on an input or an editor nobody can type in", () => {
 		expect(menuOpens("<input type='checkbox'>", "input")).toBe(false);
 		expect(menuOpens("<div contenteditable='false'><p>Read only</p></div>", "p")).toBe(false);
+		// Folded code: a mark nobody types in, inside an editor.
+		expect(menuOpens("<div contenteditable='true'><span contenteditable='false'>…</span></div>", "span")).toBe(false);
 	});
 
 	it("leaves a link its Copy Link and a picture its Copy Image", () => {
 		expect(menuOpens("<a href='https://example.com/'><b>Link</b></a>", "b")).toBe(true);
-		expect(menuOpens("<img alt=''>", "img")).toBe(true);
+		expect(menuOpens("<img alt='' src='data:,'>", "img")).toBe(true);
+		// Still loading: there is no picture to copy yet.
+		expect(menuOpens("<img alt='Chart'>", "img")).toBe(false);
 	});
 
 	it("leaves selected words their Copy, and only those words", () => {

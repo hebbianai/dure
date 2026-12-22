@@ -5,16 +5,16 @@
 // prevents the default as it opens, so this leaves it alone.
 
 import { selectionAtPress } from "@/lib/ui/pressedSelection";
+import { takesText } from "@/lib/ui/textEntry";
 
-/** What the web view has a menu of its own for. An input without text, such
- * as a checkbox, gets the page's, with Reload. */
-const HAS_ITS_OWN = [
-	"textarea",
-	"input:not([type='button'],[type='checkbox'],[type='color'],[type='file'],[type='image'],[type='radio'],[type='range'],[type='reset'],[type='submit'])",
-	"[contenteditable]:not([contenteditable='false'])",
-	"a[href]",
-	"img",
-].join(",");
+/** Whether a right-click on `element` opens a menu about what is there: a
+ * text field, a link or a loaded picture. A checkbox, or a part of an editor
+ * nobody can type in, gets the page's menu instead, with Reload. */
+function hasItsOwnMenu(element: Element): boolean {
+	if (element.closest("a[href], img[src]")) return true;
+	const entry = element.closest("input, textarea, [contenteditable]");
+	return entry !== null && takesText(entry);
+}
 
 /** Closes the web view's menu where it would offer Reload. A surface that
  * stops the event on its way up calls this itself. */
@@ -22,7 +22,7 @@ export function closeWebViewMenu(event: MouseEvent): void {
 	const target = event.target;
 	if (event.defaultPrevented || !(target instanceof Node)) return;
 	const element = target instanceof Element ? target : target.parentElement;
-	if (element?.closest(HAS_ITS_OWN)) return;
+	if (element && hasItsOwnMenu(element)) return;
 	const selection = target.ownerDocument?.getSelection() ?? null;
 	if (selectionAtPress(selection, event.clientX, event.clientY).onWords) return;
 	event.preventDefault();
