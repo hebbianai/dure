@@ -293,16 +293,20 @@ pub(crate) async fn opened(
     state: &ServiceState,
     given: Option<&Arc<PersonalWorkspace>>,
 ) -> Result<(Opened, HomeId), BackendDispatchError> {
-    // The backend's own data scope names it as the home of its agents: it
-    // is the one id this backend's data has wherever it runs.
-    let home = HomeId::new(state.scope_id.as_str())
-        .map_err(|_| BackendDispatchError::from("team_storage_failed: no home id"))?;
+    let home = home_of(state)?;
     let workspace = match given {
         Some(workspace) => Arc::clone(workspace),
         None => state.phone_hub.personal().await?.0,
     };
     let opened = workspace.opened().await.map_err(personal_error)?;
     Ok((opened, home))
+}
+
+/// The home of this backend's agents: its own data scope names it, the one
+/// id this backend's data has wherever it runs.
+pub(crate) fn home_of(state: &ServiceState) -> Result<HomeId, BackendDispatchError> {
+    HomeId::new(state.scope_id.as_str())
+        .map_err(|_| BackendDispatchError::from("team_storage_failed: no home id"))
 }
 
 /// Reads an existing workspace without founding it for a status request.
@@ -448,6 +452,76 @@ pub(super) async fn removed(
     }
     let observed = read_from(&state.store, agent).await.map_err(failed)?;
     Ok(observed.is_removed())
+}
+
+/// What an agent this backend removed leaves its person (#2843): its open
+/// questions are withdrawn at once, as it never reads an answer, so nobody
+/// gives a value that no command of it can fetch; and what was held for it
+/// is taken back. One that can run again keeps them. A backend that never
+/// kept a workspace has no question of it.
+pub(crate) async fn withdraw_removed(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<(), BackendDispatchError> {
+    let Ok(agent) = AgentRef::new(agent_id.as_str()) else {
+        return Ok(());
+    };
+    if !removed(state, agent_id).await? {
+        return Ok(());
+    }
+    // The questions first: a give that holds its value meanwhile is
+    // refused at its card, or taken back below.
+    let withdrawn = withdraw_questions_of(state, &agent).await;
+    super::personal_secret::take_back_all(state, &agent);
+    withdrawn
+}
+
+async fn withdraw_questions_of(
+    state: &ServiceState,
+    agent: &AgentRef,
+) -> Result<(), BackendDispatchError> {
+    let Some(opened) = existing(state).await? else {
+        return Ok(());
+    };
+    opened
+        .withdraw_questions(&home_of(state)?, agent.clone())
+        .await
+        .map_err(personal_error)
+}
+
+/// What agents removed while this backend did not host still ask in the
+/// person's recent direct conversations, withdrawn as hosting begins
+/// (#2843): their removal could not reach the workspace then.
+pub(crate) async fn withdraw_left_open(
+    state: &ServiceState,
+    opened: &Opened,
+    home: &HomeId,
+) -> Result<(), BackendDispatchError> {
+    let recent = super::personal_replies::recent_agents(opened, home)
+        .await
+        .map_err(personal_error)?;
+    for agent in recent {
+        let Ok(agent_id) = AgentIdV1::new(agent.as_str()) else {
+            continue;
+        };
+        // One that can't be read or withdrawn now is passed over, not the rest.
+        let withdrawn = match removed(state, &agent_id).await {
+            Ok(true) => opened
+                .withdraw_questions(home, agent)
+                .await
+                .map_err(personal_error),
+            Ok(false) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = withdrawn {
+            eprintln!(
+                "[team-personal] Could not withdraw what agent {} asks: {}",
+                agent_id.as_str(),
+                error.code
+            );
+        }
+    }
+    Ok(())
 }
 
 /// What a request came to. A refusal is an answer, not a failure.

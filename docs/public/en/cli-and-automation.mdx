@@ -114,7 +114,7 @@ dure secret run NPM_TOKEN="npm token" -- npm publish
 
 The command runs as written, without a shell, so it is a program that reads the variable itself, such as `psql` reading `PGPASSWORD`, or a script that does. The first run asks and ends at once. Your conversation with the agent shows a card with the label, the exact command and its folder. When you press **Give once**, the agent is told, and it runs the same command in the same folder again. The command then gets the value, and what it prints comes back with `[NPM_TOKEN]` in its place. Until the value is used, **Take it back** drops it. You can decline instead.
 
-The value goes when the command succeeds, when you take it back, an hour after you gave it, or when Dure's backend stops. A command that fails can run again with it within that hour. Another agent, name, command or folder asks you again. The value is one line of 4 to 4,096 bytes. A value of several lines, such as a key file, isn't taken yet.
+The value goes when the command succeeds, when you take it back, an hour after you gave it, when you remove the agent, or when Dure's backend stops. Removing the agent also withdraws its open cards and questions. A command that fails can run again with it within that hour. Another agent, name, command or folder asks you again. The value is one line of 4 to 4,096 bytes. A value of several lines, such as a key file, isn't taken yet.
 
 What Dure does:
 
