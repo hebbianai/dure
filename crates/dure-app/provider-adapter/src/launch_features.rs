@@ -7,9 +7,12 @@
 //! A terminal launch composes the environment into the one settings document
 //! the provider reads (`env` in Claude's `--settings`), since Hmux carries no
 //! provider environment; a feature of a provider without one needs its
-//! carrier first. Chat launches set none: Claude Code 2.1.346 runs its
-//! stream-json conversations with the ordinary tools whatever the variable
-//! says, so the features stay terminal-only until a Chat path exists (#2159).
+//! carrier first. A Claude Chat launch sends the same settings document over
+//! stdin in the Agent SDK's `initialize` request (`settingsDelivery:
+//! "initialize"`): Claude Code 2.1.346 ignores
+//! `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` in the process environment of a
+//! stream-json session and enables Code Mode (`REPL`) only when it is in the
+//! session settings `env` (#2159).
 
 use std::collections::BTreeMap;
 
