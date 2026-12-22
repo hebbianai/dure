@@ -33,8 +33,7 @@ import {
 } from "@/lib/cli/managedRunPresentationModel";
 import type { DureStructuredAgentRunResultV1 } from "@/lib/ipc/dureAgentRun";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
-import { readRunLaunch } from "@/lib/ipc/dureRunLaunch";
-import { readAgentRun } from "@/lib/ipc/dureSessionAgents";
+import { readAgentRun, readRunLaunch } from "@/lib/ipc/dureRunLaunch";
 import { projectAtPath } from "@/lib/spaces/projectAdd";
 import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";

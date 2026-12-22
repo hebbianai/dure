@@ -1,5 +1,4 @@
-// Resolve a live native session on this computer (#2385), or look up a Run
-// on the backend that reported its Agent. The Host owns session liveness.
+// Resolve a live native session on this computer (#2385). The Host owns session liveness.
 import { isDureDomainIdV1 } from "../../../cli/lib/contracts/protocol-identity.mjs";
 import {
 	createDureBackendRequester,
@@ -7,11 +6,10 @@ import {
 } from "@/lib/ipc/dureBackend";
 import { t } from "@/lib/i18n";
 import { asRecord } from "@/lib/payloadGuards";
-import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
-const requester = (profileId = "local") =>
+const requester = () =>
 	createDureBackendRequester({
-		profileId,
+		profileId: "local",
 		invalidResponseCode: "session_agents_response_invalid",
 		invalidResponseMessage: "ipc.dureRun.invalidResponse",
 		backendChangedCode: "session_agents_backend_changed",
@@ -48,23 +46,4 @@ export async function readSessionAgentId(
 	const ids = answer.agents.map((agent) => asRecord(agent)?.agentId);
 	if (!ids.every(isDureDomainIdV1)) throw invalidResponse();
 	return answer.complete === true && ids.length === 1 ? ids[0] : undefined;
-}
-
-/** Only a Run recorded on the same backend generation can supply launch facts. */
-export async function readAgentRun(
-	agentId: string,
-	authority: DureBackendRouteAuthorityV1,
-): Promise<{ operationId: string } | undefined> {
-	const { result } = await requester(authority.profileId)(
-		"agent_spawn.list",
-		{ schemaVersion: 1, selector: agentId },
-		{ kind: "exact", authority },
-	);
-	const runs = asRecord(result)?.runs;
-	if (!Array.isArray(runs)) throw invalidResponse();
-	const run = runs.map(asRecord).find((entry) => entry?.agentId === agentId);
-	if (!run) return undefined;
-	const { operationId } = run;
-	if (!isDureDomainIdV1(operationId)) throw invalidResponse();
-	return { operationId };
 }
