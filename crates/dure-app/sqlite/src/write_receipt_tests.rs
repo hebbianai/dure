@@ -216,18 +216,21 @@ async fn a_batch_that_fails_leaves_its_receipts_to_the_next_try() {
     let store = provision(&root.path().join("failed.sqlite")).await;
     commit(&store, 1, 1..=3).await;
     replace_runtime(&store).await;
-    commit(&store, 2, 1..=KEPT_SOURCE_RECEIPTS + 1).await;
-    // Both runtimes go in one batch: the first is removed, the second fails.
-    sqlx::query(
-        "CREATE TRIGGER fail_trim BEFORE DELETE ON agent_timeline_source_receipts \
-         WHEN OLD.runtime_generation = 'runtime-2' \
-         BEGIN SELECT RAISE(ABORT, 'fault-injected'); END",
-    )
-    .execute(&store.pool)
-    .await
-    .unwrap();
+    // The receipts are removed, then the commit fails on a deferred reference.
+    for statement in [
+        "CREATE TABLE fault (agent_id TEXT REFERENCES agents(agent_id) \
+         DEFERRABLE INITIALLY DEFERRED)",
+        "CREATE TRIGGER fail_trim AFTER DELETE ON agent_timeline_source_receipts \
+         BEGIN INSERT INTO fault VALUES ('nobody'); END",
+    ] {
+        sqlx::query(statement).execute(&store.pool).await.unwrap();
+    }
     let mut trim = WriteReceiptTrim::default();
-    while store.trim_write_receipts(&mut trim, 0).await.is_ok() {}
+    let mut step = store.trim_write_receipts(&mut trim, 0).await;
+    while step == Ok(WriteReceiptTrimStep::More) {
+        step = store.trim_write_receipts(&mut trim, 0).await;
+    }
+    assert!(step.is_err(), "{step:?}");
     assert_eq!(receipts(&store, runtime(1)).await, [1, 2, 3]);
     sqlx::query("DROP TRIGGER fail_trim")
         .execute(&store.pool)
@@ -238,11 +241,10 @@ async fn a_batch_that_fails_leaves_its_receipts_to_the_next_try() {
     while store.trim_write_receipts(&mut trim, 0).await.unwrap() == WriteReceiptTrimStep::More {}
 
     assert_eq!(receipts(&store, runtime(1)).await, Vec::<i64>::new());
-    assert_eq!(receipts(&store, runtime(2)).await[0], 2);
 }
 
 #[tokio::test]
-async fn the_trims_statements_read_every_table_by_an_index() {
+async fn the_source_receipt_statements_read_every_table_by_an_index() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("plan.sqlite")).await;
     for statement in [

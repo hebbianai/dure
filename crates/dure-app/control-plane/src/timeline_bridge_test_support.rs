@@ -283,4 +283,16 @@ pub(crate) async fn trim_receipts(path: &std::path::Path) {
         == dure_app_sqlite::WriteReceiptTrimStep::More
     {}
     store.close().await;
+
+    use sqlx::Connection;
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path);
+    let mut connection = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    let oldest: i64 =
+        sqlx::query_scalar("SELECT MIN(provider_sequence) FROM agent_timeline_source_receipts")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert!(oldest > 1, "the first event's receipt is still there");
 }
