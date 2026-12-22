@@ -195,7 +195,7 @@ fn page(active: bool) -> Value {
             "rows": [
                 row(4, json!({"type": "message", "role": "user", "markdown": "Fix the build"})),
                 row(5, json!({"type": "reasoning", "text": "private thoughts"})),
-                row(6, json!({"type": "tool", "tool_call_id": "call-1", "name": "Bash", "state": "running", "input": {"command": SECRET}, "output": null})),
+                row(6, json!({"type": "tool", "tool_call_id": "call-1", "name": "Bash", "state": "running", "input": null, "output": null})),
                 row(7, json!({"type": "tool_input", "json_text": SECRET})),
                 row(8, json!({"type": "tool", "tool_call_id": "call-1", "name": "Bash", "state": "completed", "input": {"command": SECRET}, "output": "secret output"})),
                 row(9, json!({"type": "message", "role": "assistant", "markdown": "Done."})),

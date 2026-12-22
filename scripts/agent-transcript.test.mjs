@@ -804,12 +804,13 @@ describe("agent transcript policy", () => {
       providerId: "codex",
       interactionSessionId: "interaction-1",
       entryLimit: null,
-      readPage: async () =>
-        page([
-          row(1, call("running", null, null)),
-          row(2, call("completed", { command: "ls" }, "README.md")),
-        ]),
+      // The page ends between the two rows.
+      readPage: vi
+        .fn()
+        .mockResolvedValueOnce(page([row(2, call("completed", { command: "ls" }, "README.md"))], { hasMore: true }))
+        .mockResolvedValueOnce(page([row(1, call("running", null, null))], { finalSequence: 2 })),
     });
+    expect(transcript.entries).toHaveLength(2);
 
     const text = formatAgentTranscript(transcript);
     expect(text.match(/### Input/g)).toHaveLength(1);

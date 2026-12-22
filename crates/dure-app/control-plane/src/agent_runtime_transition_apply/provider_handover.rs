@@ -231,26 +231,25 @@ fn last_turn(rows: &[AgentTimelineRowV1]) -> LastTurn {
                 ..
             } => {
                 if let Some((status, summary)) = step_summary(body) {
-                    let summary = cut(&summary, STEP_CHARS, CutAt::End);
+                    let mut summary = cut(&summary, STEP_CHARS, CutAt::End);
                     // A call has a row for its start and one for its end, and
-                    // either may be the one with its input.
-                    match turn
+                    // either may be the one with its input. The step stands
+                    // where its newest row does, so the last one is the step
+                    // that `last_result` is of.
+                    let started = turn
                         .steps
-                        .iter_mut()
-                        .find(|step| step.call == *tool_call_id)
+                        .iter()
+                        .position(|step| step.call == *tool_call_id);
+                    if let Some(started) = started.map(|index| turn.steps.remove(index))
+                        && input.is_none()
                     {
-                        Some(step) => {
-                            step.status = status;
-                            if input.is_some() {
-                                step.summary = summary;
-                            }
-                        }
-                        None => turn.steps.push(Step {
-                            call: tool_call_id.clone(),
-                            status,
-                            summary,
-                        }),
+                        summary = started.summary;
                     }
+                    turn.steps.push(Step {
+                        call: tool_call_id.clone(),
+                        status,
+                        summary,
+                    });
                 }
                 turn.last_result = output
                     .as_ref()
@@ -528,6 +527,26 @@ mod tests {
                 Some(("done", "Bash: cargo test".to_owned()))
             );
         }
+    }
+
+    /// The result told is the last listed step's, also when calls overlap.
+    #[test]
+    fn a_call_that_ends_after_a_later_one_started_is_the_last_step() {
+        let rows = rows(vec![
+            lifecycle(AgentTimelineLifecycleStateV1::TurnStarted),
+            tool("cargo test", AgentTimelineToolStateV1::Running, None),
+            tool("git push", AgentTimelineToolStateV1::Running, None),
+            tool(
+                "cargo test",
+                AgentTimelineToolStateV1::Completed,
+                Some("OK"),
+            ),
+        ]);
+        let told = text("claude", "codex", "agent-1", Some(&rows));
+        assert!(told.contains(
+            "\n- [no result] Bash: git push\n- [done] Bash: cargo test\nThe end of its last step's \
+             result:\n```\nOK\n```"
+        ));
     }
 
     #[test]

@@ -3455,6 +3455,65 @@ mod tests {
         }
     }
 
+    /// A backend that attaches while an edit waits for approval reads the edit
+    /// from the timeline, next to one that ended and let go of its first copy.
+    #[tokio::test]
+    async fn an_approval_after_a_reattach_reads_the_edit_that_still_runs() {
+        let (_temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let input =
+            |path: &str| json!({ "changes": [{ "path": path, "kind": { "type": "add" } }] });
+        let row = |id: &str, state: AgentTimelineToolStateV1| AgentTimelineMutationV1::Append {
+            item: AgentTimelineItemDraftV1 {
+                item_id: timeline_item_id(id, &format!("{state:?}")).unwrap(),
+                turn_id: None,
+                client_message_id: None,
+                provider_message_id: Some(provider_message_id(id).unwrap()),
+                body: AgentTimelineItemBodyV1::Tool {
+                    tool_call_id: id.into(),
+                    name: "fileChange".into(),
+                    state,
+                    input: Some(input(id)),
+                    output: None,
+                },
+                created_at_ms: 1,
+            },
+        };
+        service
+            .commit_provider_event(&AgentProviderEventCommitV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                event: AgentProviderEventIdentityV1 {
+                    runtime: binding.runtime.clone(),
+                    sequence: 1,
+                },
+                source_fingerprint: "edits".into(),
+                mutations: vec![
+                    row("ended", AgentTimelineToolStateV1::Running),
+                    row("waiting", AgentTimelineToolStateV1::Running),
+                    row("ended", AgentTimelineToolStateV1::Completed),
+                ],
+                recorded_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        let mut projection = CodexTimelineProjection::default();
+        for row in &newest_page(&service, &binding).await.rows {
+            projection.absorb_row(row);
+        }
+
+        let asked = |id: &str| {
+            projection
+                .file_approval_input(
+                    "root",
+                    "item/fileChange/requestApproval",
+                    &json!({ "threadId": "root", "itemId": id }),
+                )
+                .cloned()
+        };
+        assert_eq!(asked("waiting"), Some(input("waiting")));
+        assert_eq!(asked("ended"), None);
+    }
+
     #[test]
     fn exposes_mcp_arguments_without_duplicating_or_changing_the_answer_route() {
         for arguments in [

@@ -1,4 +1,5 @@
 use super::*;
+use crate::tool_call_input::{ROWS_SEARCHED, RUNNING_ROW};
 use dure_app::AgentTimelineToolStateV1 as State;
 
 /// Row `id`: a state of call "call-1", run with `command`.
@@ -119,6 +120,44 @@ async fn both_rows_keep_their_input_unless_they_have_the_same_one_in_the_same_tu
         assert_eq!(
             commands(&store).await,
             [some("ls"), command.map(str::to_owned)]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_start_is_looked_for_in_the_rows_just_before_its_end_by_index() {
+    for (between, kept) in [(ROWS_SEARCHED - 1, None), (ROWS_SEARCHED, some("ls"))] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("near.sqlite")).await;
+        let mut events = vec![running("ls")];
+        events.extend((0..between).map(|index| {
+            session_lifecycle(
+                &format!("between-{index}"),
+                AgentTimelineLifecycleStateV1::SessionReady,
+                100,
+            )
+        }));
+        events.push(call("ended", State::Completed, Some("ls")));
+        apply(&store, 1, events).await;
+        assert_eq!(commands(&store).await, [kept, some("ls")]);
+
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {RUNNING_ROW}"
+        )))
+        .bind("interaction-1")
+        .bind("timeline-epoch-1")
+        .bind(ROWS_SEARCHED)
+        .bind("call-1")
+        .bind(ROWS_SEARCHED)
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        assert!(
+            !plan
+                .iter()
+                .any(|step| step.3.contains("SCAN agent_timeline_rows")
+                    || step.3.contains("TEMP B-TREE")),
+            "{plan:#?}"
         );
     }
 }

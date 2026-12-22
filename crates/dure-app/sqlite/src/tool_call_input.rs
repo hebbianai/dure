@@ -16,12 +16,12 @@ use crate::error::{corrupt_row, map_sqlx, serialization};
 
 /// How many rows before its end a call's start is looked for. Nearly every
 /// call starts within them; one that started earlier keeps both copies.
-const ROWS_SEARCHED: i64 = 64;
+pub(crate) const ROWS_SEARCHED: i64 = 64;
 
 /// The call's running row, when it is near and in the same turn. A reader
 /// folds the rows of a call within its turn, so the row of an earlier turn
 /// needs its own copy.
-const RUNNING_ROW: &str = r#"
+pub(crate) const RUNNING_ROW: &str = r#"
 SELECT sequence, body_json FROM (
     SELECT sequence, body_json, body_type, lifecycle_state FROM agent_timeline_rows
     WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence < ?3
@@ -32,7 +32,7 @@ WHERE body_type = 'tool'
   AND lifecycle_state = 'running'
   AND json_extract(body_json, '$.tool_call_id') = ?4
   AND sequence > COALESCE((
-      SELECT sequence FROM agent_timeline_rows
+      SELECT sequence FROM agent_timeline_rows INDEXED BY agent_timeline_rows_lifecycle_sequence
       WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence < ?3
         AND body_type = 'lifecycle'
         AND lifecycle_state IN ('turn_started', 'turn_completed', 'turn_failed', 'turn_canceled')
