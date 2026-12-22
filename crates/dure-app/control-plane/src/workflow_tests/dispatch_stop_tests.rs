@@ -2140,6 +2140,56 @@ async fn preserve_stops_a_dure_owned_agent_without_observing_or_removing_git() {
     assert!(unavailable_git_metadata.is_dir());
 }
 
+/// A Run its dispatch stop removes has its open questions to the person
+/// withdrawn at once, as an agent removed from the app does (#2843): the
+/// stop owns its runtime close without a removal plan of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dispatch_stop_withdraws_the_runs_open_questions() {
+    use crate::phone_hub::notices::{self, Notices};
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    let seed = seed_dispatch_stop(&state, &root, SpawnWorkspaceOwnership::DureOwned).await;
+    install_runtime(&mut state, seed.provider_id.clone(), None);
+    state.phone_hub.notices = Notices::new(root.path(), true);
+    state.request_slots = Arc::new(tokio::sync::Semaphore::new(crate::MAX_ACTIVE_REQUESTS));
+    state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
+    let state = Arc::new(state);
+    let ask = json!({
+        "schemaVersion": 1, "text": "Which day?",
+        "sender": { "agentId": seed.agent_id.as_str() },
+        "ask": { "response": { "kind": "fields", "fields": [{ "id": "1", "label": "Day" }] } },
+    });
+    let notify = notices::NOTIFY;
+    let answer =
+        request_over_test_connection(Arc::clone(&state), notify, "phone_hub.v1", ask).await;
+    let question = answer["result"]["kept"].clone();
+    assert!(question["seq"].is_u64(), "{answer}");
+    let ask_state = || async {
+        let messages = super::kept_notice_tests::timeline(&state, &question["conversation"]).await;
+        let message = messages.iter().find(|it| it["seq"] == question["seq"]);
+        message.unwrap()["ask"]["state"].clone()
+    };
+    assert_eq!(ask_state().await, "open");
+
+    let preview = preview_stop_with_workspace_disposition(
+        &state,
+        "dispatch-withdraw",
+        &seed.spawn_operation_id,
+        "preserve",
+    )
+    .await
+    .unwrap();
+    let applied = call_dispatch_stop(
+        &state,
+        "dispatch-withdraw-apply",
+        "dispatch.stop.apply",
+        apply_body(&preview),
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied["receipt"]["state"]["status"], "workspace_preserved");
+    assert_eq!(ask_state().await, "withdrawn");
+}
+
 #[tokio::test]
 async fn preserve_stops_an_adopted_project_root_without_observing_or_removing_git() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;

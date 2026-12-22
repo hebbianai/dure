@@ -636,15 +636,20 @@ async fn a_give_to_a_removed_agents_card_left_open_withdraws_it() {
     .await
     .unwrap()["asked"]
         .clone();
-    // Removed as the store keeps it, without the step that withdraws.
+    // Stopped, it can run again: what it asked stays.
     let close = chat.stop(&state).await;
-    let intent = state
+    let stopped = state
         .store
         .agent_runtime_close(&close)
         .await
         .unwrap()
-        .unwrap()
-        .intent;
+        .unwrap();
+    crate::agent_runtime_close_apply::drive_locked(&state, &stopped)
+        .await
+        .unwrap();
+    assert_eq!(ask_state(&state, &card).await, "open");
+    // Removed as the store keeps it, without the step that withdraws.
+    let intent = stopped.intent;
     let plan = dure_app::AgentRuntimeRemovalPlanV1 {
         checkout: None,
         managed_roots: Vec::new(),

@@ -457,15 +457,18 @@ pub(super) async fn removed(
 /// What an agent this backend removed leaves its person (#2843): its open
 /// questions are withdrawn at once, as it never reads an answer, so nobody
 /// gives a value that no command of it can fetch; and what was held for it
-/// is taken back. A backend that never kept a workspace has no question of
-/// it.
+/// is taken back. One that can run again keeps them. A backend that never
+/// kept a workspace has no question of it.
 pub(crate) async fn withdraw_removed(
     state: &ServiceState,
-    agent: &AgentIdV1,
+    agent_id: &AgentIdV1,
 ) -> Result<(), BackendDispatchError> {
-    let Ok(agent) = AgentRef::new(agent.as_str()) else {
+    let Ok(agent) = AgentRef::new(agent_id.as_str()) else {
         return Ok(());
     };
+    if !removed(state, agent_id).await? {
+        return Ok(());
+    }
     // The questions first: a give that holds its value meanwhile is
     // refused at its card, or taken back below.
     let withdrawn = match existing(state).await {
