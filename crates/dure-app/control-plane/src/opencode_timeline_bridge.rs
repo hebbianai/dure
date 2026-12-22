@@ -254,7 +254,7 @@ impl<S: AgentTimelineStore + 'static> OpenCodeTimelineBridge<S> {
                 if let Err(error) = bridge.handle_event(&event).await {
                     // A single timed-out HTTP read while the SSE stream remains
                     // live does not prove OpenCode died; keep watching (#2976).
-                    if error.code == OPENCODE_REQUEST_TIMEOUT_CODE {
+                    if error.code == REQUEST_TIMEOUT_CODE {
                         continue;
                     }
                     break;
@@ -533,7 +533,7 @@ mod tests;
 fn user_message_id(client: &AgentClientMessageIdV1) -> String {
     format!("msg_dure_{}", digest(client.as_str()))
 }
-const OPENCODE_REQUEST_TIMEOUT_CODE: &str = "opencode_request_timeout";
+const REQUEST_TIMEOUT_CODE: &str = "request_timeout";
 
 fn protocol_error(detail: &str) -> CommandError {
     CommandError::new("opencode_protocol_invalid", detail)
@@ -541,7 +541,7 @@ fn protocol_error(detail: &str) -> CommandError {
 fn provider_error(error: crate::opencode_session_client::Error) -> CommandError {
     match error {
         crate::opencode_session_client::Error::Timeout => {
-            CommandError::new(OPENCODE_REQUEST_TIMEOUT_CODE, "OpenCode request timed out")
+            CommandError::new(REQUEST_TIMEOUT_CODE, "OpenCode request timed out")
         }
         other => CommandError::new("opencode_session_unavailable", format!("{other:?}")),
     }
