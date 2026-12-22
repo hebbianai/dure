@@ -52,6 +52,7 @@ mod agent_runtime_transition;
 mod agent_spawn;
 mod agent_stake;
 mod agent_timeline;
+mod agent_timeline_search;
 mod app_selected_accounts;
 mod browser_profiles;
 mod checkpoint_bindings;
@@ -217,6 +218,15 @@ impl SqliteDomainStore {
         limit: u32,
     ) -> Result<Vec<AgentTimelineMark>, DomainStoreErrorV1> {
         agent_timeline::tail_marks(&self.pool, interaction_session_id, timeline_epoch, limit).await
+    }
+
+    /// Searches retained user prompts and assistant replies across the caller's
+    /// authorized Chat conversations on this backend, strictly read-only.
+    pub async fn search_agent_timelines(
+        &self,
+        request: &dure_app::AgentTimelineSearchRequestV1,
+    ) -> Result<dure_app::AgentTimelineSearchResultV1, DomainStoreErrorV1> {
+        agent_timeline_search::search(&self.pool, request).await
     }
 
     /// Current native binding authorities that name one runtime Session,
