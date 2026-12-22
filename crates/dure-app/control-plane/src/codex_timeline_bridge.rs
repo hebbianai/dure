@@ -2313,6 +2313,62 @@ mod tests {
         server.abort();
     }
 
+    /// A command's input is kept once, on its ended row. Codex reporting the
+    /// command again to a backend that attached since changes nothing.
+    #[tokio::test]
+    async fn an_ended_command_reported_again_after_a_reattach_keeps_its_input_once() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let running = answering_turn("inProgress", None);
+        let command = |status: &str| {
+            json!({ "item": {
+                "type": "commandExecution", "id": "command-1", "status": status, "command": "ls",
+            }})
+        };
+        for name in ["earlier.sock", "later.sock"] {
+            let socket_path = temporary.path().join(name);
+            let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
+            let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
+            bridge
+                .reconcile_history(
+                    json!({ "thread": { "id": "thread-history", "turns": [&running] } }),
+                    0,
+                )
+                .await
+                .unwrap();
+            bridge.hydrate_active_turn(Some(&running)).await.unwrap();
+            for (method, status) in [
+                ("item/started", "inProgress"),
+                ("item/completed", "completed"),
+            ] {
+                bridge
+                    .handle_incoming(answer_event(method, command(status)))
+                    .await
+                    .unwrap();
+            }
+            let commands: Vec<_> = newest_page(&service, &binding)
+                .await
+                .rows
+                .into_iter()
+                .filter_map(|row| match row.item.body {
+                    AgentTimelineItemBodyV1::Tool { state, input, .. } => {
+                        Some((state, input.map(|input| input["command"].clone())))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                commands,
+                [
+                    (AgentTimelineToolStateV1::Running, None),
+                    (AgentTimelineToolStateV1::Completed, Some(json!("ls"))),
+                ],
+                "{name}"
+            );
+            drop((bridge, incoming));
+            server.abort();
+        }
+    }
+
     /// A reattach to a conversation holding such an answer still opens
     /// (#2467): while the turn runs the answer stays as it was shown, and
     /// once Codex's snapshot holds the finished turn it finishes so.
@@ -3397,6 +3453,65 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    /// A backend that attaches while an edit waits for approval reads the edit
+    /// from the timeline, next to one that ended and let go of its first copy.
+    #[tokio::test]
+    async fn an_approval_after_a_reattach_reads_the_edit_that_still_runs() {
+        let (_temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let input =
+            |path: &str| json!({ "changes": [{ "path": path, "kind": { "type": "add" } }] });
+        let row = |id: &str, state: AgentTimelineToolStateV1| AgentTimelineMutationV1::Append {
+            item: AgentTimelineItemDraftV1 {
+                item_id: timeline_item_id(id, &format!("{state:?}")).unwrap(),
+                turn_id: None,
+                client_message_id: None,
+                provider_message_id: Some(provider_message_id(id).unwrap()),
+                body: AgentTimelineItemBodyV1::Tool {
+                    tool_call_id: id.into(),
+                    name: "fileChange".into(),
+                    state,
+                    input: Some(input(id)),
+                    output: None,
+                },
+                created_at_ms: 1,
+            },
+        };
+        service
+            .commit_provider_event(&AgentProviderEventCommitV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                event: AgentProviderEventIdentityV1 {
+                    runtime: binding.runtime.clone(),
+                    sequence: 1,
+                },
+                source_fingerprint: "edits".into(),
+                mutations: vec![
+                    row("ended", AgentTimelineToolStateV1::Running),
+                    row("waiting", AgentTimelineToolStateV1::Running),
+                    row("ended", AgentTimelineToolStateV1::Completed),
+                ],
+                recorded_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        let mut projection = CodexTimelineProjection::default();
+        for row in &newest_page(&service, &binding).await.rows {
+            projection.absorb_row(row);
+        }
+
+        let asked = |id: &str| {
+            projection
+                .file_approval_input(
+                    "root",
+                    "item/fileChange/requestApproval",
+                    &json!({ "threadId": "root", "itemId": id }),
+                )
+                .cloned()
+        };
+        assert_eq!(asked("waiting"), Some(input("waiting")));
+        assert_eq!(asked("ended"), None);
     }
 
     #[test]

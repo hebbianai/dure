@@ -2576,7 +2576,7 @@ pub fn run() {
             agent_naming::agent_name_suggestion,
             session_credentials::credential_session_bindings,
             claude_collector::claude_collector_status,
-            codex_trust::codex_trust_workspace,
+            codex_trust::trust_project_folder,
             design_mode::design_mode_open_browser,
             design_mode::design_mode_screenshot,
             design_mode::design_mode_close_browser,

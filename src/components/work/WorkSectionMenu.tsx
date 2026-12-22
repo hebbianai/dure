@@ -51,7 +51,15 @@ export function WorkSectionMenu({
 }
 
 /** Mounted outside the menu so closing the submenu can give the field focus. */
-export function WorkSectionDialog({ move, close }: { move(name: string): void; close(): void }) {
+export function WorkSectionDialog({
+	move,
+	close,
+	confirmLabel,
+}: {
+	move(name: string): void;
+	close(): void;
+	confirmLabel?: string;
+}) {
 	const [draft, setDraft] = useState("");
 	const name = sectionName(draft);
 	const submit = () => {
@@ -78,7 +86,7 @@ export function WorkSectionDialog({ move, close }: { move(name: string): void; c
 				</FormField>
 				<DialogActionFooter
 					onCancel={close}
-					confirmLabel={t("work.row.move")}
+					confirmLabel={confirmLabel ?? t("work.row.move")}
 					disabled={!name}
 					onConfirm={submit}
 				/>

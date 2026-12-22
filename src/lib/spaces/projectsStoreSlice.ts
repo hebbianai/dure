@@ -19,20 +19,18 @@ export interface ProjectsStoreSlice {
 	projects: Project[];
 	pinnedProjects: string[];
 
-	/** Add a folder a person chose, and prepare it for Codex, listed already or
-	 * not. Resolves only after the shared registration writer commits the
-	 * project. */
+	/** Add a folder a person chose as a location, and trust it with each
+	 * provider, listed already or not. Resolves only after the shared
+	 * registration writer commits the project. */
 	addLocalProject: (path: string) => Promise<Project>;
-	/** Register a folder a Run or a CLI names, without preparing it. */
+	/** Register a folder without trusting it. */
 	registerLocalProject: (path: string) => Promise<Project>;
 	observeProjectRepository: (project: Project, isRepo: boolean) => Promise<void>;
 	addRemoteProject: (hostId: string, path: string) => Promise<Project>;
-	/** The project for a folder a person works in: the listed one as it is, so
-	 * starting an agent by folder never makes a duplicate, or else added. */
+	/** The project for a folder an agent or a Run works in: the listed one as it
+	 * is, so starting an agent by folder never makes a duplicate, or else
+	 * registered. It is never trusted: only adding a location is that choice. */
 	ensureProjectForPath: (path: string, hostId?: string) => Promise<Project>;
-	/** The project for a folder no person picked in the app, such as the one a
-	 * Run works in: registered when the list lacks it, and never prepared. */
-	ensureProjectForRun: (path: string, hostId?: string) => Promise<Project>;
 	toggleProjectPin: (id: string) => void;
 	moveProject: (dragId: string, targetId: string) => void;
 }
@@ -64,13 +62,6 @@ export function createProjectsStoreSlice(
 		if (!known.has(registered.id)) track("project_added", { kind });
 		return registered;
 	};
-	const ensureProject = async (
-		path: string,
-		hostId: string | undefined,
-		addLocal: (path: string) => Promise<Project>,
-	): Promise<Project> =>
-		projectAtPath(get().projects, path, hostId) ??
-		(hostId ? get().addRemoteProject(hostId, path) : addLocal(path));
 	return {
 		projects: [],
 		pinnedProjects: [],
@@ -103,11 +94,11 @@ export function createProjectsStoreSlice(
 			return registerNew(p, "ssh");
 		},
 
-		ensureProjectForPath: (path, hostId) =>
-			ensureProject(path, hostId, get().addLocalProject),
-
-		ensureProjectForRun: (path, hostId) =>
-			ensureProject(path, hostId, get().registerLocalProject),
+		ensureProjectForPath: async (path, hostId) =>
+			projectAtPath(get().projects, path, hostId) ??
+			(hostId
+				? get().addRemoteProject(hostId, path)
+				: get().registerLocalProject(path)),
 
 		toggleProjectPin: (id) =>
 			set((s) => ({

@@ -26,6 +26,7 @@ use sqlx::{Row, SqliteConnection, SqlitePool};
 use crate::agent_runtime_close::{ensure_open_on, ensure_runtime_binding_write_on};
 use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, serialization, storage};
 use crate::records::agent_from_row;
+use crate::tool_call_input::{clear_running_copy_on, is_same_item};
 use crate::write_receipts::outlived_its_receipt;
 
 /// Indexed lifecycle metadata stays derived from the authoritative timeline payload.
@@ -2189,7 +2190,7 @@ pub(crate) async fn append_item_on(
     .map_err(|error| map_sqlx("read_agent_timeline_item", error))?
     {
         let existing = timeline_row_from_row(row)?;
-        if existing.item == *item && existing.cursor.epoch == binding.timeline_epoch {
+        if is_same_item(&existing.item, item) && existing.cursor.epoch == binding.timeline_epoch {
             return Ok(false);
         }
         return Err(identity_conflict(
@@ -2230,6 +2231,7 @@ pub(crate) async fn append_item_on(
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("append_agent_timeline_item", error))?;
+    clear_running_copy_on(connection, binding, &item.body, sequence).await?;
     Ok(true)
 }
 
@@ -3739,11 +3741,17 @@ pub(crate) async fn latest_failure_on(
         return Ok(None);
     };
     // A turn its runtime's replacement closed failed for that replacement
-    // alone. Once the replacement's session is ready the conversation is no
-    // longer in error; the failed turn's row stays where it is. A replacement
-    // that never comes up keeps it.
+    // alone. Once the replacement's session is ready — or exited cleanly
+    // (code 0, no signal) in older builds that did not record `session_ready`
+    // — the conversation is no longer in error; the failed turn's row stays
+    // where it is. A replacement that never comes up keeps it.
     if reason == dure_app::AgentTurnFailureReasonV1::RuntimeReplaced
-        && session_ready_after_on(connection, binding, failure.cursor.sequence).await?
+        && session_recovered_or_exited_cleanly_after_on(
+            connection,
+            binding,
+            failure.cursor.sequence,
+        )
+        .await?
     {
         return Ok(None);
     }
@@ -3777,9 +3785,9 @@ pub(crate) async fn latest_failure_on(
     }))
 }
 
-/// Whether a provider session became ready in the conversation after the row
-/// at `sequence`.
-async fn session_ready_after_on(
+/// Whether a provider session became ready, or exited cleanly (exit code 0,
+/// no signal), in the conversation after the row at `sequence`.
+async fn session_recovered_or_exited_cleanly_after_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     sequence: i64,
@@ -3788,7 +3796,12 @@ async fn session_ready_after_on(
         "SELECT EXISTS (SELECT 1 FROM agent_timeline_rows \
          WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence > ?3 \
          AND json_extract(body_json, '$.type') = 'lifecycle' \
-         AND json_extract(body_json, '$.state') = 'session_ready')",
+         AND (json_extract(body_json, '$.state') = 'session_ready' \
+              OR (json_extract(body_json, '$.state') = 'session_exited' \
+                  AND CASE WHEN json_valid(json_extract(body_json, '$.detail')) \
+                      THEN json_extract(json_extract(body_json, '$.detail'), '$.code') = 0 \
+                       AND json_extract(json_extract(body_json, '$.detail'), '$.signal') IS NULL \
+                      ELSE 0 END)))",
     )
     .bind(binding.interaction_session_id.as_str())
     .bind(binding.timeline_epoch.as_str())

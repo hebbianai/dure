@@ -336,6 +336,11 @@ async fn what_an_older_backend_held_of_the_persons_goes_once_this_one_starts() {
         "{body}"
     );
     assert!(body.ends_with("> @coordinator can you look?\n"), "{body}");
+    // What a view shows of it (#3559).
+    assert_eq!(
+        dure_app::work_message_preview(body).as_deref(),
+        Some("@coordinator can you look?")
+    );
     let sender = &message["common"]["sender"];
     assert_eq!(sender["label"], "a channel mention", "{sender}");
     assert_eq!(sender["origin"]["kind"], "channel", "{sender}");
@@ -1100,6 +1105,11 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
     );
     assert!(body.contains("a kept answer is never sent again"), "{body}");
     assert!(!body.contains("--reply-to"), "{body}");
+    // A view shows the person's words alone (#3559).
+    assert_eq!(
+        dure_app::work_message_preview(body).as_deref(),
+        Some("Which one?")
+    );
     let wakes = mentioned.wakes.requests();
     assert_eq!(wakes.len(), 1);
     let handoff = &wakes[0].handoff;
@@ -1207,6 +1217,10 @@ async fn a_reply_tells_its_agent_which_message_it_answers() {
     let line = "In reply to your \"The release can go out **tomorrow at 9:00 AM** or wait until \
                 Monday.\":\n> Yes.\n";
     assert!(read.contains(line), "{read}");
+    assert_eq!(
+        dure_app::work_message_preview(&read).as_deref(),
+        Some("Yes.")
+    );
     assert!(read.contains(" It approves nothing."), "{read}");
     assert!(!read.contains("answers no question"), "{read}");
 
@@ -1370,6 +1384,10 @@ async fn a_file_the_person_sends_reaches_its_agent_as_a_path() {
             path.display()
         )),
         "{body}"
+    );
+    assert_eq!(
+        dure_app::work_message_preview(body).as_deref(),
+        Some("The plan")
     );
     assert_eq!(std::fs::read(&path).unwrap(), PLAN);
     let wakes = mentioned.wakes.requests();

@@ -758,7 +758,7 @@ function messageAuthor(entry) {
 function formatMessageText(entry) {
   if (entry.role !== "user") return entry.text;
   const { body, attachments } = splitPromptAttachments(entry.text);
-  if (attachments.length === 0) return entry.text;
+  if (attachments.length === 0) return body;
   const files = attachments.map(({ fileName }) => `    ${fileName}`).join("\n");
   return [body, `### Attached files\n\n${files}`].filter(Boolean).join("\n\n");
 }

@@ -378,3 +378,114 @@ async fn a_turn_its_runtime_replacement_closed_clears_once_the_replacement_is_re
         assert_eq!(tail(&store).await.rows.len(), resumed.rows.len());
     }
 }
+
+#[tokio::test]
+async fn clean_session_exit_clears_runtime_replaced_but_preserves_provider_errors() {
+    // Legacy replacement sessions exited cleanly with code 0 without emitting
+    // `session_ready`; `runtime_replaced` must not stay stuck in error forever.
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("clean-exit-replaced.sqlite")).await;
+    store
+        .apply_agent_provider_event(&provider_event(1, vec![start_session("ready-1", 100)]))
+        .await
+        .unwrap();
+    let intent = start_turn();
+    store.record_agent_turn_intent(&intent, None).await.unwrap();
+    store
+        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: interaction_binding().interaction_session_id,
+            expected_binding_revision: 1,
+            source: runtime(1),
+            source_execution_profile: interaction_binding().execution_profile,
+            target: runtime(2),
+            target_execution_profile: interaction_binding().execution_profile,
+            provider_conversation_ref: Some("conversation-1".into()),
+            replaced_at_ms: 120,
+            target_provider_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        tail(&store).await.latest_failure.unwrap().reason,
+        AgentTurnFailureReasonV1::RuntimeReplaced
+    );
+
+    let exit_row = |id: &str, detail: &str, at_ms: i64| AgentTimelineMutationV1::Append {
+        item: AgentTimelineItemDraftV1 {
+            item_id: AgentTimelineItemIdV1::new(id).unwrap(),
+            turn_id: None,
+            client_message_id: None,
+            provider_message_id: None,
+            body: AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::SessionExited,
+                detail: Some(detail.to_string()),
+            },
+            created_at_ms: at_ms,
+        },
+    };
+    let on = |generation, sequence, mutations| {
+        let mut event = provider_event(sequence, mutations);
+        event.event.runtime = runtime(generation);
+        event
+    };
+
+    // Non-zero exit keeps the replacement failure visible.
+    store
+        .apply_agent_provider_event(&on(
+            2,
+            1,
+            vec![exit_row("exit-crash", r#"{"code":1,"signal":null}"#, 130)],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        tail(&store).await.latest_failure.unwrap().reason,
+        AgentTurnFailureReasonV1::RuntimeReplaced
+    );
+
+    // Clean exit (code 0, no signal) clears `runtime_replaced`.
+    store
+        .apply_agent_provider_event(&on(
+            2,
+            2,
+            vec![exit_row("exit-clean", r#"{"code":0,"signal":null}"#, 140)],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(tail(&store).await.latest_failure, None);
+
+    // A genuine provider_error is NOT cleared by a subsequent clean exit.
+    let mut second = start_turn();
+    second.client_message_id = AgentClientMessageIdV1::new("client-2").unwrap();
+    second.turn_id = AgentTurnIdV1::new("turn-2").unwrap();
+    second.runtime = runtime(2);
+    store.record_agent_turn_intent(&second, None).await.unwrap();
+    store
+        .apply_agent_provider_event(&on(
+            2,
+            3,
+            vec![
+                AgentTimelineMutationV1::Append {
+                    item: AgentTimelineItemDraftV1 {
+                        item_id: AgentTimelineItemIdV1::new("fail-2").unwrap(),
+                        turn_id: Some(second.turn_id.clone()),
+                        client_message_id: Some(second.client_message_id.clone()),
+                        provider_message_id: None,
+                        body: AgentTimelineItemBodyV1::Lifecycle {
+                            state: AgentTimelineLifecycleStateV1::TurnFailed,
+                            detail: Some("provider_error".to_string()),
+                        },
+                        created_at_ms: 160,
+                    },
+                },
+                exit_row("exit-clean-2", r#"{"code":0,"signal":null}"#, 170),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        tail(&store).await.latest_failure.unwrap().reason,
+        AgentTurnFailureReasonV1::ProviderError
+    );
+}

@@ -9,7 +9,10 @@ import { normalizeAgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
 
 import { DEFAULT_SPACE, migrateLegacyDesktopName } from "@/lib/workspace/desktop/desktopNames";
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
-import { normalizePersistedActiveAccounts } from "@/lib/persistence/persistedAccounts";
+import {
+  normalizePersistedAccountsToForget,
+  normalizePersistedActiveAccounts,
+} from "@/lib/persistence/persistedAccounts";
 import { normalizePersistedAgents } from "@/lib/persistence/persistedAgents";
 import type { KeyChord, ShortcutOverride } from "@/lib/settings/shortcutBindings";
 import { systemShortcutFrom } from "@/lib/quickMessage/systemShortcut";
@@ -87,6 +90,8 @@ export type PersistedAppState = {
   savedPortForwards?: SavedPortForwards;
   accounts: AccountProfile[];
   activeAccounts: Partial<Record<Provider, string>>;
+  /** Removed accounts whose ID the backend is still to forget (#3202). */
+  accountsToForget: Pick<AccountProfile, "id" | "provider">[];
   customThemes: ThemeDefinition[];
   /** Legacy migration input only. Backend projections are never persisted. */
   skipPermissions?: Partial<Record<Provider, boolean>>;
@@ -122,6 +127,7 @@ export function persistedSlice(
       : {}),
     accounts: state.accounts,
     activeAccounts: state.activeAccounts,
+    accountsToForget: state.accountsToForget,
     customThemes: state.customThemes,
     ...(state.legacySkipPermissions
       ? { skipPermissions: state.legacySkipPermissions }
@@ -340,6 +346,7 @@ function normalizeCanonicalPersistedState(
     savedPortForwards: normalizeSavedPortForwards(raw.savedPortForwards, sshHosts),
     accounts,
     activeAccounts,
+    accountsToForget: normalizePersistedAccountsToForget(raw.accountsToForget),
     customThemes,
     skipPermissions: legacySkipPermissions ?? {},
     ...(legacySkipPermissions ? { legacySkipPermissions } : {}),
