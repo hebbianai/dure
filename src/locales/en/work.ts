@@ -96,6 +96,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.cloud.environment": "Environment",
 	"work.cloud.paste": "Paste ID…",
 	"work.cloud.custom": "Pasted ID",
+	"work.cloud.shared": "Shared",
+	"work.cloud.claudeSetup": "Set up environments in Claude Code on the web",
 	"work.cloud.setup": "Set up environments",
 	"work.cloud.invalidId": "Paste the full ID of a published environment.",
 	"work.cloud.textOnly": "Cloud accepts text only. Remove the attachments to continue.",

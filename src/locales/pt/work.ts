@@ -95,6 +95,8 @@ export const work: Record<string, string> = {
 	"work.cloud.environment": "Ambiente",
 	"work.cloud.paste": "Colar ID…",
 	"work.cloud.custom": "ID colado",
+	"work.cloud.shared": "Compartilhado",
+	"work.cloud.claudeSetup": "Configurar ambientes no Claude Code na web",
 	"work.cloud.setup": "Configurar ambientes",
 	"work.cloud.invalidId": "Cole o ID completo de um ambiente publicado.",
 	"work.cloud.textOnly": "A nuvem só aceita texto. Remova os anexos para continuar.",

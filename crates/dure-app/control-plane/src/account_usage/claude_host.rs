@@ -89,7 +89,7 @@ impl ClaudeUsageHost for BackendClaude {
 pub(crate) struct BackendHttp(ureq::Agent);
 
 impl BackendHttp {
-    fn with_timeout(timeout: Duration) -> Self {
+    pub(crate) fn with_timeout(timeout: Duration) -> Self {
         Self(
             ureq::Agent::config_builder()
                 .tls_config(dure_phone_hub::push::tls_config(

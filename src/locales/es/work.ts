@@ -95,6 +95,8 @@ export const work: Record<string, string> = {
 	"work.cloud.environment": "Entorno",
 	"work.cloud.paste": "Pegar ID…",
 	"work.cloud.custom": "ID pegado",
+	"work.cloud.shared": "Compartido",
+	"work.cloud.claudeSetup": "Configurar entornos en Claude Code en la web",
 	"work.cloud.setup": "Configurar entornos",
 	"work.cloud.invalidId": "Pega el ID completo de un entorno publicado.",
 	"work.cloud.textOnly": "La nube solo admite texto. Quita los archivos adjuntos para continuar.",

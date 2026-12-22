@@ -23,6 +23,11 @@ describe("New agent draft", () => {
 		expect(changeNewAgentChoices(current, { name: "review" }).cloud).toEqual(
 			current.cloud,
 		);
+		for (const patch of [{ projectId: "two" }, { folderPath: "/other" }]) {
+			expect(changeNewAgentChoices(current, patch).cloud).toEqual({
+				kind: "cloud",
+			});
+		}
 		expect(changeNewAgentChoices(current, { accountId: "two" }).cloud).toEqual({
 			kind: "cloud",
 		});

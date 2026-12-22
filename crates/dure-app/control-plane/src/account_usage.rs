@@ -21,6 +21,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::ServiceState;
+pub(crate) use claude_host::BackendHttp;
 use claude_host::ClaudeUsage;
 
 /// What a backend that checks its Claude accounts says.

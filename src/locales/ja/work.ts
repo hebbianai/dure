@@ -95,6 +95,8 @@ export const work: Record<string, string> = {
 	"work.cloud.environment": "環境",
 	"work.cloud.paste": "ID を貼り付け…",
 	"work.cloud.custom": "貼り付けた ID",
+	"work.cloud.shared": "共有",
+	"work.cloud.claudeSetup": "Web 版 Claude Code で環境を設定",
 	"work.cloud.setup": "環境を設定",
 	"work.cloud.invalidId": "公開済み環境の完全な ID を貼り付けてください。",
 	"work.cloud.textOnly": "クラウドに送れるのはテキストのみです。添付ファイルを削除してください。",
