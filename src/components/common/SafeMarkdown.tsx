@@ -1,4 +1,4 @@
-import { ExternalLink, type LucideIcon } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import {
 	type CSSProperties,
 	memo,
@@ -13,6 +13,7 @@ import Markdown, {
 	type UrlTransform,
 } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { LinkMenu } from "@/components/common/LinkMenu";
 import { MarkdownCodeBlock } from "@/components/common/MarkdownCodeBlock";
 import { MarkdownList } from "@/components/common/MarkdownList";
 import { MarkdownTableCell } from "@/components/common/MarkdownTableCell";
@@ -50,18 +51,19 @@ const SELECTING = 3;
  * (a web link's icon; nothing for a file), named by the words, lets the
  * keyboard open the link too. */
 export function MarkdownLink({
-	icon: Icon,
+	url,
 	onOpen,
 	children,
 }: {
-	/** Marks a link that leaves the app; a file link is its words alone. */
-	icon?: LucideIcon;
+	/** The address of a link that leaves the app, which marks it with an icon
+	 * and gives it the link menu; a file link is its words alone. */
+	url?: string;
 	onOpen: () => void;
 	children: ReactNode;
 }) {
 	const words = useId();
 	const press = useRef({ x: 0, y: 0 });
-	return (
+	const link = (
 		// The button's own click, also from the keyboard, arrives here as well.
 		<span
 			className="cursor-pointer rounded-sm font-medium text-primary underline-offset-4 box-decoration-clone [overflow-wrap:anywhere] hover:underline has-focus-visible:ring-2 has-focus-visible:ring-ring/50"
@@ -82,12 +84,19 @@ export function MarkdownLink({
 				<button
 					type="button"
 					aria-labelledby={words}
-					className={Icon ? "ml-1 inline outline-none" : "outline-none"}
+					className={url ? "ml-1 inline outline-none" : "outline-none"}
 				>
-					{Icon && <Icon className="inline size-3 align-[-0.2em]" />}
+					{url && <ExternalLink className="inline size-3 align-[-0.2em]" />}
 				</button>
 			</span>
 		</span>
+	);
+	return url ? (
+		<LinkMenu url={url} onOpen={onOpen}>
+			{link}
+		</LinkMenu>
+	) : (
+		link
 	);
 }
 
@@ -125,7 +134,7 @@ export const SafeMarkdown = memo(function SafeMarkdown({
 				if (/^https?:\/\//i.test(href)) {
 					return onOpenExternal ? (
 						<MarkdownLink
-							icon={ExternalLink}
+							url={href}
 							onOpen={() => onOpenExternal(href)}
 						>
 							{children}

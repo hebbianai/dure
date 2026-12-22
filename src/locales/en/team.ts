@@ -275,7 +275,6 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.flows.link.title": "Invite link",
 	"team.flows.link.description": "Send it to one person, privately. Whoever has it can ask to join until it's used, or until {time}.",
 	"team.flows.link.label": "Invite link",
-	"team.flows.link.copy": "Copy link",
 	"team.flows.link.copied": "Copied",
 	"team.flows.link.copyFailed": "Couldn't copy. Select the link and copy it.",
 	"team.flows.link.once": "Dure doesn't keep this link. Copy it now: once you close this, it can't be shown again.",

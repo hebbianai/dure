@@ -2,7 +2,7 @@ import { type CSSProperties, Fragment, memo, type ReactNode, useMemo } from "rea
 import { CopyableCodeBlock } from "@/components/common/MarkdownCodeBlock";
 import { MarkdownTableCell } from "@/components/common/MarkdownTableCell";
 import { type FileLinkOpener, MarkdownLink } from "@/components/common/SafeMarkdown";
-import { TeamExternalLink } from "@/components/team/TeamExternalLink";
+import { ExternalTextLink } from "@/components/common/ExternalTextLink";
 import { filePathOfCode, filePathsInWords } from "@/lib/files/markdownFilePaths";
 import {
 	type ContentBlock,
@@ -77,7 +77,7 @@ const INLINE: Renderers<ContentInline> = {
 	strike: (node, context) => <del>{inlines(node.children, context)}</del>,
 	// A link's own words stay as written: one press opens one thing.
 	link: (node, context) => (
-		<TeamExternalLink href={node.href}>{inlines(node.children, { ...context, files: undefined })}</TeamExternalLink>
+		<ExternalTextLink href={node.href}>{inlines(node.children, { ...context, files: undefined })}</ExternalTextLink>
 	),
 	// A link to a file opens it as the agent's Chat does (#2908). Where its
 	// author's files cannot be read, it is the text it was written as.
