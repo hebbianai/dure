@@ -11,6 +11,20 @@ const mocks = vi.hoisted(() => ({
 	store: undefined as unknown as StoreApi<AppFacts>,
 }));
 
+// The person's conversations with their agents: the count follows them,
+// since an exit counts while the person's message waits for its agent.
+const direct = vi.hoisted(() => ({ listeners: new Set<() => void>() }));
+vi.mock("@/lib/team/direct/appDirectConversations", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/team/direct/appDirectConversations")>()),
+	directConversations: () => ({
+		getState: () => ({ rows: [], unread: 0, asking: 0, sources: [], more: false }),
+		subscribe: (listener: () => void) => {
+			direct.listeners.add(listener);
+			return () => direct.listeners.delete(listener);
+		},
+	}),
+}));
+
 vi.mock("@/store", async () => {
 	const { create: createStore } = await import("zustand");
 	mocks.store = createStore<AppFacts>(() => ({ agents: [], notifyPrefs: {} }));
@@ -51,11 +65,13 @@ describe("followWaitingCount", () => {
 		useAgentAttention.setState({ displayStates: { a: "blocked" } });
 		useTeamUnread.setState({ channels: 1 });
 		mocks.store.setState({ agents: [{ id: "a" }] });
-		expect(changed).toHaveBeenCalledTimes(3);
+		for (const listener of direct.listeners) listener();
+		expect(changed).toHaveBeenCalledTimes(4);
 		mocks.store.setState({ notifyPrefs: { ...DEFAULT_NOTIFY_PREFS, appIconBadge: false } });
-		expect(changed).toHaveBeenCalledTimes(3);
+		expect(changed).toHaveBeenCalledTimes(4);
 		stop();
 		useTeamUnread.setState({ channels: 2 });
-		expect(changed).toHaveBeenCalledTimes(3);
+		expect(changed).toHaveBeenCalledTimes(4);
+		expect(direct.listeners.size).toBe(0);
 	});
 });

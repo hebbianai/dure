@@ -206,6 +206,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   let again: { force: boolean } | undefined;
   let visible = false;
   let disposed = false;
+  let whileWorkingWithdrawn = false;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   /**
    * The retry floor came due after a "not now". It stays due until a delivery
@@ -299,7 +300,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const readiness = () => agentReadiness(runtime);
   const admission = () =>
     promptAdmission(runtime, {
-      whileWorking: options.promptWhileWorking === true,
+      whileWorking: options.promptWhileWorking === true && !whileWorkingWithdrawn,
       unseen: sent !== undefined,
     });
 
@@ -707,6 +708,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
   /** Settle a delivery this controller owns, into its state and storage. */
   function settle(flight: Flight, result: DeliveryResult): void {
     delivering = false;
+    const withdrawn = result.kind === "answer" && result.answer.prompt_while_working_negotiated === false;
+    if (withdrawn) whileWorkingWithdrawn = true;
     const delivery = settleDelivery(flight.prompt, result);
     // A send made meanwhile added to the prompt in flight; this splits it again.
     const after = afterDelivery(flight.prompt, queued, delivery);
@@ -728,7 +731,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
       persist();
     }
     if (disposed) return;
-    if (delivery.kind === "kept" && retryTimer === undefined) {
+    if (delivery.kind === "kept" && retryTimer === undefined && !(withdrawn && admission() === "later")) {
       // "Not now" waits for the next idle report; this is the floor under it,
       // for a refusal that raced a report already seen.
       retryTimer = setTimeout(() => {

@@ -12,8 +12,8 @@ import { ActivityDot } from "@/components/agents/StatusBits";
 import { useAgentRowFacts } from "@/components/agents/useAgentRowFacts";
 import {
 	useAgentRevealSpaceNames,
-	useNextUp,
 	useNextUpShortcut,
+	useWorkNextUp,
 } from "@/components/agents/useNextUp";
 import { Kbd } from "@/components/ui/kbd";
 import { Titled } from "@/components/ui/tooltip";
@@ -47,7 +47,7 @@ export function NextUpChip() {
 /** Draws nothing while nothing is waiting; the attention tone is spent only
  * while a human is blocking work, and results stay quiet. */
 function MainWindowNextUp() {
-	const nextUp = useNextUp();
+	const nextUp = useWorkNextUp();
 	useNextUpShortcut();
 	const keys = useShortcutKeys("go-to-next-up");
 	const [open, setOpen] = useState(false);

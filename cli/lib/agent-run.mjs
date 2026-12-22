@@ -7,7 +7,7 @@ import {
 } from "./agent-spawn-query.mjs";
 import { formatRunReceipt } from "./spawn-receipt-text.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
-import { resolveAppSelectedAccount } from "./app-selected-account.mjs";
+import { resolveAppSelectedAccount, selectedAccountNotOnBackend } from "./app-selected-account.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
@@ -178,7 +178,9 @@ export async function resolveAgentRunAccount({ descriptor, providerId, backendPr
       // An app that answers decides, except that the backend may have an
       // explicit account the app does not list.
       const unlisted = account !== undefined && error?.code === "agent_launch_account_unavailable";
-      if (!unlisted && !launchQueryUnavailable(error)) throw error;
+      if (!unlisted && !launchQueryUnavailable(error)) {
+        throw selectedAccountNotOnBackend(error, { providerId, backendId: backendProfileId }) ?? error;
+      }
       appError = error;
     }
   }

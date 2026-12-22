@@ -69,6 +69,8 @@ interface TalkOptions {
 	readonly files?: number;
 	/** The agent the conversation is with, when not `agent-${id}`. */
 	readonly with?: string;
+	/** The newest words are the person's own. */
+	readonly mine?: boolean;
 }
 
 /** What agent `id` last said to the person, `minutes` ago. */
@@ -78,7 +80,13 @@ function talk(id: string, minutes: number, text: string, options: TalkOptions = 
 		conversation: `cnv-${id}`,
 		kind: "dm",
 		with: [{ principal: `prn-${id}`, kind: "agent", agentId: options.with ?? `agent-${id}`, name: `Talk ${id}` }],
-		newest: { seq: 4, atMs: now - minutes * MINUTE, author: `prn-${id}`, text, files: options.files ?? 0 },
+		newest: {
+			seq: 4,
+			atMs: now - minutes * MINUTE,
+			author: options.mine ? "prn-reader" : `prn-${id}`,
+			text,
+			files: options.files ?? 0,
+		},
 		unread,
 		lastReadSeq: 4 - unread,
 		...(options.asking === undefined ? {} : { asking: options.asking }),
@@ -518,6 +526,37 @@ describe("an ended agent on the Work list", () => {
 		expect(waitingElsewhere(list, undefined)).toBe(1);
 		expect(names(searchWork(list, { query: "", scope: { kind: "waiting" } }))).toEqual(["Agent asks"]);
 		expect(names(searchWork(list, { query: "crashed" }))).toEqual(["Agent crashed"]);
+	});
+
+	it("waits on one whose provider exited on its own while the person's message is its newest, as the desktop does (#3407)", () => {
+		const list = listOf(
+			model(
+				[
+					hub("alpha", "Alpha Mac", [
+						agent("asked", "exited", { minutes: 2, patch: ended("asked") }),
+						agent("answered", "exited", { minutes: 3, patch: ended("answered") }),
+						agent("stopped", "exited", { minutes: 4, patch: { ready: false, lifecycle: "exited" } }),
+					]),
+				],
+				[
+					said("alpha", "Alpha Mac", [
+						talk("asked", 5, "Can you rerun the build?", { mine: true }),
+						talk("answered", 6, "The build passed."),
+						talk("stopped", 7, "Rebase it, please.", { mine: true }),
+					]),
+				],
+			),
+		);
+		// The exit cut off what the person asked: it waits for them, on top.
+		expect(names(list.top)).toEqual(["Agent asked"]);
+		expect(list.top[0].waits).toBe(true);
+		expect(list.top[0].card?.status.kind).toBe("unexpected_exit");
+		// Its own words came last, or the person stopped it: plain, by time.
+		expect(grouped(list)).toEqual([["Atlas", "Agent answered", "Agent stopped"]]);
+		expect(inGroups(list).filter((item) => item.waits)).toEqual([]);
+		expect(list.waiting).toBe(1);
+		expect(workScopes(list).waiting).toBe(1);
+		expect(waitingElsewhere(list, undefined)).toBe(1);
 	});
 
 	it("keeps one the person pinned or talked with, waiting on no one, and an agent that asks on top", () => {

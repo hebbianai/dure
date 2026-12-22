@@ -315,19 +315,9 @@ async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_run
         // After each write tungstenite moves what it has left to send to the
         // front of its buffer, and a Unix socket on macOS takes 8 KiB a
         // write: the three messages here moved some 768 GiB, past the
-        // request's 30 s on a hosted Mac (#2862). The fixture's Codex writes
-        // 4 MiB at a time instead.
-        let send_buffer: libc::c_int = 4 * 1024 * 1024;
-        let set = unsafe {
-            libc::setsockopt(
-                std::os::fd::AsRawFd::as_raw_fd(&stream),
-                libc::SOL_SOCKET,
-                libc::SO_SNDBUF,
-                (&send_buffer as *const libc::c_int).cast(),
-                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-            )
-        };
-        assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+        // request's 30 s on a hosted Mac (#2862). Share the driver's larger
+        // send buffer so large fixture messages write in MiB chunks (#3442).
+        enlarge_send_buffer(&stream);
         let mut socket = accept_async_with_config(stream, Some(websocket_configuration()))
             .await
             .unwrap();
@@ -431,6 +421,92 @@ async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_run
         ],
     );
     client.request("fixture/next", json!({})).await.unwrap();
+    assert!(!driver.is_finished());
+    drop((client, incoming, input));
+    driver.abort();
+    server.abort();
+}
+
+/// A large reply under the 64 MiB limit passes through the driver intact and
+/// promptly on macOS without hitting tungstenite's O(N^2) 8 KiB send-buffer
+/// drain stall (#3442).
+#[tokio::test]
+async fn a_large_message_under_the_limit_passes_through_the_driver_intact() {
+    use crate::json_rpc_socket_client::JsonRpcSocketClient;
+
+    const LARGE_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
+    let directory = tempfile::tempdir().unwrap();
+    let upstream_path = directory.path().join("upstream.sock");
+    let endpoint = directory.path().join("app.sock");
+    let listener = bind_endpoint(&upstream_path).unwrap();
+    let expected = "a".repeat(LARGE_PAYLOAD_BYTES);
+    let server_payload = expected.clone();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        enlarge_send_buffer(&stream);
+        let mut socket = accept_async_with_config(stream, Some(websocket_configuration()))
+            .await
+            .unwrap();
+        while let Some(Ok(message)) = socket.next().await {
+            if message.is_close() {
+                break;
+            }
+            let message = message_json(message).unwrap();
+            let Some(id) = message.get("id") else {
+                continue;
+            };
+            let reply = match message["method"].as_str() {
+                Some("fixture/large-under-limit") => {
+                    json!({"id": id, "result": {"text": server_payload}})
+                }
+                Some("fixture/next") => json!({"id": id, "result": {"ok": true}}),
+                _ => json!({"id": id, "result": {"userAgent": "structured-driver-fixture"}}),
+            };
+            socket
+                .send(Message::Text(reply.to_string().into()))
+                .await
+                .unwrap();
+        }
+    });
+    let mut child = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let input = child.stdin.take().unwrap();
+    let options = DriverOptions {
+        endpoint: endpoint.clone(),
+        upstream: upstream_path,
+        executable: PathBuf::from("/bin/cat"),
+        arguments: Vec::new(),
+    };
+    let driver = tokio::spawn(async move { run_driver(&options, &mut child).await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !endpoint.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (client, incoming) = JsonRpcSocketClient::connect(&endpoint, Default::default())
+        .await
+        .unwrap();
+    client.request("initialize", json!({})).await.unwrap();
+    client.notify("initialized", json!({})).await.unwrap();
+
+    let reply = tokio::time::timeout(
+        Duration::from_secs(10),
+        client.request("fixture/large-under-limit", json!({})),
+    )
+    .await
+    .expect("large reply under the limit should pass through without stalling")
+    .unwrap();
+    assert_eq!(reply["text"].as_str().unwrap().len(), LARGE_PAYLOAD_BYTES);
+    assert_eq!(reply["text"].as_str().unwrap(), expected);
+
+    let next = client.request("fixture/next", json!({})).await.unwrap();
+    assert_eq!(next["ok"], true);
     assert!(!driver.is_finished());
     drop((client, incoming, input));
     driver.abort();

@@ -66,6 +66,8 @@ the ones to move out.
 NAME is the directory name, not a path, and it is also the account ID, so
 running the command again keeps the same ID. Without --backend either command
 uses the default backend, normally local.
+register --json prints {complete: true, backend, providerId, accountId, profile}
+once the login is registered, or {complete: false, error} when it is not.
 
 remove removes a ${wordList(REMOVABLE_PROVIDERS, "or")} account, whose sign-in Dure keeps in
 the account's own folder: the backend has the provider sign it out there,
@@ -112,7 +114,8 @@ async function registerAccount({ providerId, directory, json }, { backend, reque
       message: "The backend returned an invalid account registration." });
   }
   const backendId = backend.profile.id;
-  output(json ? JSON.stringify(result) : [
+  output(json ? JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.register", complete: true,
+    backend: backendId, providerId, accountId: directory, profile: result.profile }) : [
     `Registered ${providerId} account ${directory} on backend ${backendId}.`,
     `Switch a Run to it: dure runs switch-account RUN --account ${directory} --backend ${backendId} --confirm-restart`,
   ].join("\n"));

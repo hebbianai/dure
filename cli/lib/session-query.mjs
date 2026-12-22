@@ -45,14 +45,12 @@ const BOUNDED_HMUX_SESSION_CATALOG_CAPABILITY =
 // own Hmux capability and flag: receipt readers refuse keys they did not
 // request, so a Hmux without the capability is never asked for them.
 const PROBE_RECEIPT_PROJECTIONS = Object.freeze([
-  { capability: "exact_session_probe_runtime_state_v1", flag: "--include-runtime-state",
-    keys: ["outputSequence", "agentRuntimeState"] },
-  { capability: "exact_session_probe_working_directory_v1", flag: "--include-working-directory",
-    keys: ["outputSequence", "workingDirectory"] },
-  { capability: "exact_session_probe_semantic_idle_v1", flag: "--include-semantic-idle",
-    keys: ["semanticIdleMs"] },
-  { capability: "exact_session_probe_process_load_v1", flag: "--include-process-load",
-    keys: ["processLoad"] },
+  { capability: "exact_session_probe_runtime_state_v1", flag: "--include-runtime-state", keys: ["outputSequence", "agentRuntimeState"] },
+  { capability: "exact_session_probe_working_directory_v1", flag: "--include-working-directory", keys: ["outputSequence", "workingDirectory"] },
+  { capability: "exact_session_probe_semantic_idle_v1", flag: "--include-semantic-idle", keys: ["semanticIdleMs"] },
+  { capability: "exact_session_probe_process_load_v1", flag: "--include-process-load", keys: ["processLoad"] },
+  { capability: "exact_session_probe_provider_conversation_identity_v1", flag: "--include-provider-conversation-identity",
+    keys: ["providerConversationIdentity"] },
 ]);
 // What each optional receipt key must hold. All of them describe a healthy
 // exact generation; runtime facts are fenced by its output sequence.
@@ -62,6 +60,7 @@ const PROBE_RECEIPT_KEY_VALID = Object.freeze({
   workingDirectory: (receipt) => decimal(receipt.outputSequence),
   semanticIdleMs: (receipt) => decimal(receipt.semanticIdleMs),
   processLoad: (receipt) => record(receipt.processLoad),
+  providerConversationIdentity: (receipt) => record(receipt.providerConversationIdentity),
 });
 const HMUX_CAPABILITY_OUTPUT_BYTES = 64 * 1024;
 const LOCAL_HMUX_PROBE_PROCESS_GRACE_MS = 100;
@@ -444,6 +443,7 @@ function applyProbeReceipt(session, receipt) {
     agentRuntimeState: health === "healthy" ? receipt.agentRuntimeState ?? null : null,
     semanticIdleMs: health === "healthy" ? receipt.semanticIdleMs ?? null : null,
     processLoad: health === "healthy" ? receipt.processLoad ?? null : null,
+    providerConversationIdentity: health === "healthy" ? receipt.providerConversationIdentity ?? null : null,
     ...(health === "healthy" && receipt.workingDirectory !== undefined
       ? { workingDirectory: receipt.workingDirectory }
       : {}),

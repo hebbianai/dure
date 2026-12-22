@@ -72,6 +72,8 @@ interface ComputerListItem {
 	readonly endpoint?: string;
 	/** Korean source sentence from `hubReach`; the view translates. */
 	readonly reach: string;
+	/** Translated quiet-hub line taking the place of the reach line (#2537). */
+	readonly quiet?: string;
 }
 
 export interface ComputerListModel {
@@ -155,8 +157,10 @@ export function renderComputerListScreen(
 				title,
 				element(
 					"span",
-					"host-settings__endpoint",
-					placeLine(computer.endpoint, t(computer.reach)),
+					computer.quiet
+						? "host-settings__endpoint host-settings__endpoint--quiet"
+						: "host-settings__endpoint",
+					computer.quiet ?? placeLine(computer.endpoint, t(computer.reach)),
 				),
 			);
 			const forget = element("button", "host-settings__forget");
