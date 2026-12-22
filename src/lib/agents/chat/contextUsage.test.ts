@@ -241,6 +241,23 @@ describe("observedContextUsage", () => {
 				capacityTokens: 200_000,
 				usedPercent: 12,
 			});
+
+		// Unnormalized conversation_summary provider_evidence also marks older readings stale.
+		const unnormalizedSummary = [
+			usageRow(1, { usedTokens: 176_000, capacityTokens: 200_000 }),
+			row(2, {
+				type: "provider_evidence",
+				namespace: "provider.claude",
+				kind: "conversation_summary",
+				value: { markdown: "Summary" },
+			}),
+		];
+		expect(
+			observedContextUsage({
+				page: { binding: b, rows: unnormalizedSummary },
+				draftIdentity: identity,
+			}),
+		).toEqual({ status: "stale", reason: "summarized" });
 	});
 
 	it("marks the reading stale after a model change and keeps Codex turn-end confirmations fresh", () => {

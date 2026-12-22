@@ -14,7 +14,8 @@ where
         if event.id.is_some() {
             return self.handle_server_request(event).await;
         }
-        self.handle_notification(&event.method, &event.params).await
+        self.handle_notification(event.sequence, &event.method, &event.params)
+            .await
     }
 
     async fn handle_server_request(
@@ -196,6 +197,7 @@ where
 
     async fn handle_notification(
         &self,
+        sequence: u64,
         method: &str,
         params: &Value,
     ) -> Result<(), AgentProviderCommandErrorV1> {
@@ -269,7 +271,10 @@ where
                 {
                     mutations.push(AgentTimelineMutationV1::Append {
                         item: self.item(
-                            &format!("context-usage:{used_tokens}:{capacity_tokens}"),
+                            &format!(
+                                "context-usage:{}:{sequence}:{used_tokens}:{capacity_tokens}",
+                                self.binding.runtime.provider_epoch
+                            ),
                             AgentTimelineItemBodyV1::ProviderEvidence {
                                 namespace: "provider.codex".into(),
                                 kind: "context_usage".into(),

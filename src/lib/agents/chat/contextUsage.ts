@@ -177,7 +177,11 @@ export function observedContextUsage({
 			readingIndex = index;
 			break;
 		}
-		if (row.item.body.type === "conversation_summary") {
+		if (
+			row.item.body.type === "conversation_summary" ||
+			(row.item.body.type === "provider_evidence" &&
+				row.item.body.kind === "conversation_summary")
+		) {
 			summarizedAfter = true;
 			continue;
 		}
