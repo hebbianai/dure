@@ -17,6 +17,8 @@ import { t } from "@/lib/i18n";
  * hands it to the composer: what to show, and how each way on runs there. */
 export interface ChatRuntimeRepairView
 	extends AgentRuntimeRepairPresentationV1 {
+	/** Names the login `sign_in` signs in; for a surface that offers it. */
+	readonly signInLabel?: string;
 	run(step: AgentRuntimeRepairStep): void;
 }
 
@@ -54,6 +56,7 @@ export function ChatRuntimeRepairNotice({
 		resumeFailed,
 		resumeReason,
 		details,
+		signInLabel,
 		run,
 	} = view;
 	const restores =
@@ -71,7 +74,7 @@ export function ChatRuntimeRepairNotice({
 		resume: t(
 			resuming ? "agents.chat.resumingSession" : "agents.chat.resumeSession",
 		),
-		sign_in: t("agents.chat.recovery.signIn"),
+		sign_in: signInLabel ?? t("agents.chat.recovery.signIn"),
 		choose_account: t("agents.chat.runtimeRepair.chooseAccount"),
 	};
 	return (
@@ -88,6 +91,8 @@ export function ChatRuntimeRepairNotice({
 								type="button"
 								size="xs"
 								variant={index === 0 ? "attention" : "outline"}
+								wrap
+								className="min-h-6"
 								disabled={disabled || resuming}
 								onClick={() => run(step)}
 							>

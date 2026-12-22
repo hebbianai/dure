@@ -270,6 +270,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.chooseAccount": "アカウントを切り替え",
 	"agents.chat.recovery.manageAccounts": "アカウントを管理…",
 	"agents.chat.recovery.signIn": "再度サインイン…",
+	"agents.chat.recovery.signInTo": "{account} に再度サインイン…",
+	"agents.chat.recovery.signInToOn": "{host} で {account} に再度サインイン…",
 	"agents.chat.recovery.chooseModel": "別のモデルを選択…",
 	"agents.chat.recovery.continuesAt": "上限がリセットされたら {time} に続行します。",
 	"agents.chat.recovery.heldOtherOrganization": "{account} で待機しています（他のアカウントは別の組織に属しています）。",

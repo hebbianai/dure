@@ -269,6 +269,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.chooseAccount": "계정 변경",
 	"agents.chat.recovery.manageAccounts": "계정 관리…",
 	"agents.chat.recovery.signIn": "다시 로그인…",
+	"agents.chat.recovery.signInTo": "{account} 다시 로그인…",
+	"agents.chat.recovery.signInToOn": "{host}에서 {account} 다시 로그인…",
 	"agents.chat.recovery.chooseModel": "다른 모델 선택…",
 	"agents.chat.recovery.continuesAt": "한도가 초기화되면 {time}에 이어서 진행합니다.",
 	"agents.chat.recovery.heldOtherOrganization": "{account}에서 기다립니다 (다른 계정은 다른 조직 소속입니다).",

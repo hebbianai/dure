@@ -29,6 +29,7 @@ import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelect
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { resumeChoosesAccountAgain } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import { chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import type {
 	StructuredAgentPaneCommand,
 	StructuredAgentPaneSurface,
@@ -166,6 +167,11 @@ function StructuredAgentViewContent({
 		project?.kind === "ssh"
 			? sshHosts.find((host) => host.id === project.sshHostId)
 			: undefined;
+	const signInLabel = chatSignInLabel(
+		agent.provider,
+		currentAccount,
+		remoteHost?.name ?? backend?.profileId,
+	);
 	const accountFailure =
 		presentation.accountFailure ??
 		(localFailure?.scope === "account" ? localFailure.message : undefined);
@@ -187,6 +193,7 @@ function StructuredAgentViewContent({
 		presentation.runtimeRepair
 			? {
 					...presentation.runtimeRepair,
+					signInLabel,
 					run: (step) => {
 						if (step === "choose_account") setAccountMenuOpen(true);
 						else
@@ -228,10 +235,13 @@ function StructuredAgentViewContent({
 							),
 						}
 					: {}),
-				// Remote panes sign in on the host through the account switcher
-				// instead of a local terminal.
 				...(presentation.recovery.signIn
-					? { signIn: () => send({ kind: "sign_in" }, "conversation") }
+					? {
+							signIn: {
+								label: signInLabel,
+								run: () => send({ kind: "sign_in" }, "conversation"),
+							},
+						}
 					: {}),
 			}
 		: undefined;

@@ -64,6 +64,7 @@ const mocks = vi.hoisted(() => ({
 	openAgentSessionWindow: vi.fn(async () => {}),
 	followApprovedPlan: vi.fn(),
 	resumeRuntimeRepair: vi.fn(async () => {}),
+	openCommand: vi.fn(),
 	/** The surface the pane publishes for its large window. */
 	published: undefined as
 		| undefined
@@ -149,6 +150,9 @@ vi.mock("@/lib/ipc/dureAccountRecovery", async (importOriginal) => {
 		}),
 	};
 });
+vi.mock("@/lib/workspace/dock/openCommandTerminal", () => ({
+	openCommandTerminalOn: mocks.openCommand,
+}));
 vi.mock("@/components/workspace/WorkspaceRuntimeContext", () => ({
 	useWorkspaceRuntimeDesktopId: () => "desktop-1",
 }));
@@ -1271,6 +1275,67 @@ describe("StructuredAgentPanel mount", () => {
 			await run({ kind: "switch_account", accountId: null });
 		});
 		expect(switchCredential).toHaveBeenCalledExactlyOnceWith("agent-1", null);
+	});
+
+	it("signs a remote login in again by name, on its own computer (#1230)", async () => {
+		// The agent runs on the app's ID; a second ID of the login names its folder.
+		registry.get.mockResolvedValue({
+			profiles: ["app-id", "codex-work"].map((referenceId) => ({
+				schemaVersion: 1,
+				providerId: "codex",
+				referenceId,
+				credentialGeneration: "generation-work",
+			})),
+			policy: null,
+			logins: null,
+			names: new Map([["generation-work", "Work"]]),
+		});
+		mocks.project = {
+			id: "project-1",
+			name: "Remote Project",
+			path: "/srv/repo",
+			kind: "ssh",
+			sshHostId: "host-1",
+			isRepo: true,
+		};
+		const remoteProfile = { ...profile, backendProfileId: "build-box" };
+		render(
+			<StructuredAgentPanel
+				agent={{
+					...agent,
+					interactionProfile: remoteProfile,
+					executionProfile: {
+						kind: "credential_reference",
+						reference_id: "app-id",
+						credential_generation: "generation-work",
+					},
+				}}
+				profile={remoteProfile}
+				panelProps={panelProps}
+				launchSelection={launchSelection}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={vi.fn()}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+		const label = t("agents.chat.recovery.signInToOn", {
+			account: "Work",
+			host: "build-box",
+		});
+		await vi.waitFor(() =>
+			expect(mocks.chatProps?.recovery).toMatchObject({ signIn: { label } }),
+		);
+		await act(async () => {
+			await mocks.published!.surface.run({ kind: "sign_in" });
+		});
+		expect(mocks.openCommand).toHaveBeenCalledExactlyOnceWith(
+			panelProps.containerApi,
+			{
+				title: label,
+				command: "dure accounts add codex --name 'work' --backend 'build-box'",
+				closeOnSuccess: true,
+			},
+		);
 	});
 
 	it("keeps account and terminal switches available while chat reconnects", () => {

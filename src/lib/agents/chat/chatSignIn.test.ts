@@ -1,0 +1,112 @@
+import { expect, it } from "vitest";
+import { chatSignIn, chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
+import { providerLoginCmd } from "@/lib/agents/providers";
+import { t } from "@/lib/i18n";
+import type { AccountProfile, SshHostConfig } from "@/types";
+
+const account: AccountProfile = {
+	id: "account-a",
+	provider: "claude",
+	name: "Work",
+	dir: "/home/user/.dure/accounts/claude-work",
+};
+const host = {
+	id: "host-1",
+	name: "build-box",
+	host: "build-box",
+	port: 22,
+} as SshHostConfig;
+const remote = {
+	host,
+	backendProfileId: "backend-1",
+	loginDirectory: "claude-work",
+};
+
+it("signs in on this computer as before for an agent that runs here", () => {
+	expect(
+		chatSignIn({
+			provider: "claude",
+			referenceId: account.id,
+			localAccount: account,
+		}),
+	).toEqual({ kind: "command", command: providerLoginCmd("claude", account) });
+	expect(
+		chatSignIn({
+			provider: "claude",
+			referenceId: undefined,
+			localAccount: undefined,
+		}),
+	).toEqual({ kind: "command", command: "claude auth login" });
+});
+
+it("signs a remote login in again in its own folder, through its backend", () => {
+	expect(
+		chatSignIn({
+			provider: "claude",
+			referenceId: "claude-work",
+			localAccount: undefined,
+			remote,
+		}),
+	).toEqual({
+		kind: "command",
+		command: "dure accounts add claude --name 'work' --backend 'backend-1'",
+	});
+});
+
+it("signs a host's default login in on that host, with a code where a browser can't open", () => {
+	const signIn = (provider: "claude" | "codex") =>
+		chatSignIn({
+			provider,
+			referenceId: undefined,
+			localAccount: undefined,
+			remote: { ...remote, loginDirectory: undefined },
+		});
+	expect(signIn("claude")).toEqual({
+		kind: "host_terminal",
+		host,
+		commandLine: "claude auth login",
+	});
+	expect(signIn("codex")).toEqual({
+		kind: "host_terminal",
+		host,
+		commandLine: "codex login --device-auth",
+	});
+});
+
+it.each([
+	["no ID names its folder", { ...remote, loginDirectory: undefined }],
+	["the CLI can't take its name", { ...remote, loginDirectory: "claude-Work" }],
+	["its backend is unknown", { ...remote, backendProfileId: undefined }],
+])("offers no sign-in rather than another login's when %s", (_, where) => {
+	expect(
+		chatSignIn({
+			provider: "claude",
+			referenceId: "5f0c",
+			localAccount: undefined,
+			remote: where,
+		}),
+	).toBeUndefined();
+});
+
+it("offers no default sign-in on a host this app doesn't know", () => {
+	expect(
+		chatSignIn({
+			provider: "claude",
+			referenceId: undefined,
+			localAccount: undefined,
+			remote: { ...remote, host: undefined },
+		}),
+	).toBeUndefined();
+});
+
+it("names the account, its provider for the default login, and another computer", () => {
+	expect(chatSignInLabel("claude", account, undefined)).toBe(
+		t("agents.chat.recovery.signInTo", { account: "Work" }),
+	);
+	expect(chatSignInLabel("claude", undefined, "build-box")).toBe(
+		t("agents.chat.recovery.signInToOn", {
+			account: "Claude",
+			host: "build-box",
+		}),
+	);
+});

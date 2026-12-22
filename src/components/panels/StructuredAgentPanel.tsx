@@ -65,10 +65,10 @@ import {
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
+import { chatSignIn, chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import {
-	providerLoginCmd,
 	supportsAccounts,
 	supportsStructuredChat,
 } from "@/lib/agents/providers";
@@ -85,6 +85,7 @@ import {
 	managedConversationLaunchFailureMessage,
 } from "@/lib/sessions/managed/managedConversationLaunch";
 import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
+import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
 import { resolveAgentPaneTitle } from "@/lib/workspace/pane/paneTitle";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
@@ -474,9 +475,24 @@ export function StructuredAgentPanel({
 	);
 
 	const newConversationOffered = newConversationAvailable && !accountMovesLocked;
-	const signInOffered = project?.kind !== "ssh";
+	const signIn = chatSignIn({
+		provider: agent.provider,
+		referenceId: credentialReferenceId,
+		localAccount: accountChoices.localAccount(credentialReferenceId),
+		...(project?.kind === "ssh"
+			? {
+					remote: {
+						host: remoteHost,
+						backendProfileId: accountChoices.backend?.profileId,
+						loginDirectory: accountChoices.backend?.loginDirectory(
+							credentialReferenceId,
+						),
+					},
+				}
+			: {}),
+	});
 	const runtimeRepair = useAgentRuntimeRepair(agent.id, {
-		canSignIn: supportsAccounts(agent.provider) && signInOffered,
+		canSignIn: signIn !== undefined,
 		canChooseAccount: supportsAccounts(agent.provider),
 	});
 	// The pane's own state and actions as one surface: rendered here, and
@@ -499,7 +515,7 @@ export function StructuredAgentPanel({
 							handoffDecision?.kind === "handoff"
 								? handoffDecision.targetName
 								: null,
-						signIn: signInOffered,
+						signIn: signIn !== undefined,
 						answered: handoffView.kind === "handled" && handoffView.answered,
 						continuesAtMs:
 							handoffView.kind === "continues" ? handoffView.atMs : null,
@@ -555,19 +571,31 @@ export function StructuredAgentPanel({
 						throw new StructuredAgentPaneRefusal();
 					runtimeRepair.resume();
 					return;
-				case "sign_in":
-					if (!supportsAccounts(agent.provider) || !signInOffered)
-						throw new StructuredAgentPaneRefusal();
-					openCommandTerminalOn(panelProps.containerApi, {
-						title: t("agents.chat.recovery.signIn"),
-						command: providerLoginCmd(
-							agent.provider,
-							accountChoices.localAccount(credentialReferenceId),
-						),
-						closeOnSuccess: true,
-					});
+				case "sign_in": {
+					if (!signIn) throw new StructuredAgentPaneRefusal();
+					const title = chatSignInLabel(
+						agent.provider,
+						currentAccount,
+						remoteHost?.name ?? accountChoices.backend?.profileId,
+					);
+					if (signIn.kind === "command") {
+						openCommandTerminalOn(panelProps.containerApi, {
+							title,
+							command: signIn.command,
+							closeOnSuccess: true,
+						});
+					} else {
+						await openTerminal(panelProps.containerApi, {
+							kind: "ssh",
+							hostId: signIn.host.id,
+							hostName: signIn.host.name,
+							commandLine: signIn.commandLine,
+							title,
+						});
+					}
 					runtimeRepair?.noteSignIn();
 					return;
+				}
 			}
 		},
 	};

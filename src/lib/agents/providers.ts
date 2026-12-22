@@ -408,8 +408,13 @@ export function accountThroughDureFolderName(
 export function remoteLoginCmd(account: AccountProfile): string {
 	return (
 		remoteAccountPrefix(account.provider, account) +
-		(spec(account.provider).remoteLoginCmd ?? loginBase(account.provider))
+		providerDefaultRemoteLoginCmd(account.provider)
 	);
+}
+
+/** The sign-in of the provider's default login, to run on a remote host. */
+export function providerDefaultRemoteLoginCmd(provider: Provider): string {
+	return spec(provider).remoteLoginCmd ?? loginBase(provider);
 }
 
 function loginBase(provider: Provider): string {

@@ -269,6 +269,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.chooseAccount": "Changer de compte",
 	"agents.chat.recovery.manageAccounts": "Gérer les comptes…",
 	"agents.chat.recovery.signIn": "Se reconnecter…",
+	"agents.chat.recovery.signInTo": "Se reconnecter à {account}…",
+	"agents.chat.recovery.signInToOn": "Se reconnecter à {account} sur {host}…",
 	"agents.chat.recovery.chooseModel": "Choisir un autre modèle…",
 	"agents.chat.recovery.continuesAt": "Reprend à {time}, après la réinitialisation de la limite.",
 	"agents.chat.recovery.heldOtherOrganization": "En attente sur {account} (les autres comptes appartiennent à une autre organisation).",

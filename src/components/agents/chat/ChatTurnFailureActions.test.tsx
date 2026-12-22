@@ -129,7 +129,7 @@ function recoveryHandlers(withTarget = true): ChatTurnFailureRecovery {
 			? { switchAccount: { targetName: "work", run: vi.fn() } }
 			: {}),
 		manageAccounts: vi.fn(),
-		signIn: vi.fn(),
+		signIn: { label: "Sign in to work on build-box again…", run: vi.fn() },
 	};
 }
 
@@ -179,7 +179,7 @@ describe("a failed turn's actions", () => {
 		fireEvent.click(switchTo!);
 		expect(recovery.switchAccount?.run).toHaveBeenCalledOnce();
 		// A usage limit is not a sign-in problem.
-		expect(button(t("agents.chat.recovery.signIn"))).toBeNull();
+		expect(button(recovery.signIn!.label)).toBeNull();
 	});
 
 	it("are offered by the latest failure only, and not while a turn runs", () => {
@@ -316,8 +316,8 @@ describe("a failed turn's actions", () => {
 				recovery={recovery}
 			/>,
 		);
-		fireEvent.click(button(t("agents.chat.recovery.signIn"))!);
-		expect(recovery.signIn).toHaveBeenCalledOnce();
+		fireEvent.click(button(recovery.signIn!.label)!);
+		expect(recovery.signIn!.run).toHaveBeenCalledOnce();
 		cleanup();
 
 		render(
