@@ -4078,6 +4078,8 @@ fn timeline_row_from_row(
     let body_source: String = row
         .try_get("body_json")
         .map_err(|error| corrupt_row("agent_timeline_rows", error))?;
+    let mut body: AgentTimelineItemBodyV1 = decode("agent_timeline_item", &body_source)?;
+    body.normalize_legacy_tool_name();
     let record = AgentTimelineRowV1 {
         cursor: AgentTimelineCursorV1 {
             epoch: parse_id(
@@ -4115,7 +4117,7 @@ fn timeline_row_from_row(
                     .map_err(|error| corrupt_row("agent_timeline_rows", error))?,
                 AgentProviderMessageIdV1::new,
             )?,
-            body: decode("agent_timeline_item", &body_source)?,
+            body,
             created_at_ms: row
                 .try_get("created_at_ms")
                 .map_err(|error| corrupt_row("agent_timeline_rows", error))?,
