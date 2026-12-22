@@ -378,8 +378,10 @@ pub(super) fn provider_sessions_on(
 #[cfg(test)]
 mod tests {
     use std::fs::{self, File};
+    use std::io::{BufRead as _, BufReader};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
+    use std::process::{Child, Command, Stdio};
 
     use dure_app_sqlite::SqliteDomainStore;
 
@@ -469,6 +471,25 @@ mod tests {
         }
     }
 
+    /// A provider that runs on the account `folder`, until it is killed. It has
+    /// said that it runs: macOS's `sh` first replaces itself with another shell,
+    /// and meanwhile the kernel gives no arguments of it to find it by.
+    fn provider_running_on(folder: &Path) -> Child {
+        let mut provider = Command::new("sh")
+            .args(["-c", "echo running; read -r _", "agy", "--gemini_dir"])
+            .arg(folder.join(".gemini"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        BufReader::new(provider.stdout.take().unwrap())
+            .read_line(&mut said)
+            .unwrap();
+        assert_eq!(said, "running\n");
+        provider
+    }
+
     /// The stopped agent's provider may be slow to let go. The switch waits,
     /// and starts nothing while the conversation stays open.
     #[tokio::test]
@@ -523,11 +544,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(provider_sessions_on(&fixture.agy, &folder).unwrap(), 0);
-        let mut provider = std::process::Command::new("sh")
-            .args(["-c", "sleep 60; :", "agy", "--gemini_dir"])
-            .arg(folder.join(".gemini"))
-            .spawn()
-            .unwrap();
+        let mut provider = provider_running_on(&folder);
         let running = provider_sessions_on(&fixture.agy, &folder);
         let refused = fixture
             .accounts
@@ -757,11 +774,7 @@ mod tests {
     async fn a_switch_that_waited_sees_an_account_shared_meanwhile() {
         let fixture = fixture().await;
         let folder = fixture.state().join("../..").canonicalize().unwrap();
-        let mut provider = std::process::Command::new("sh")
-            .args(["-c", "sleep 60; :", "agy", "--gemini_dir"])
-            .arg(folder.join(".gemini"))
-            .spawn()
-            .unwrap();
+        let mut provider = provider_running_on(&folder);
         let meanwhile = async {
             sleep(RELEASE_INTERVAL * 3).await;
             conversation_sharing::share_conversations("antigravity", fixture.root.path(), &folder)
