@@ -43,6 +43,8 @@ use crate::team::{
 };
 use crate::{BackendDispatchError, ServiceState};
 
+use super::personal_replies::HOW_TO_ANSWER;
+
 /// How many waiting deliveries, and agents whose turn it follows, one pass
 /// takes up besides those it reads at every pass: the next pass goes on
 /// past them, so none waits behind others that can't move.
@@ -770,12 +772,10 @@ fn message(
         ),
         // The person waits on the answer and sees nothing until it comes
         // (#2967): a long one first says what it checks.
-        (None, Author::Person) => "The person is waiting for your answer. Your final response \
-             returns to this conversation automatically unless you already wrote to the person \
-             during this turn. You can write directly with `dure notify -- <text>`. If you do, \
-             send your final answer with it too. If the answer takes longer than about a \
-             minute, first say in one line what you are going to check."
-            .to_owned(),
+        (None, Author::Person) => format!(
+            "The person is waiting for your answer. {HOW_TO_ANSWER} If the answer takes longer \
+             than about a minute, first say in one line what you are going to check."
+        ),
         (None, _) => format!("To answer, run `dure channel post {conversation} -- <text>`."),
     };
     // One that says which message it answers may answer a question of the
