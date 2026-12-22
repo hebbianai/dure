@@ -16,6 +16,7 @@ import { type ConversationKey, conversationOf, type TeamNotice } from "@/lib/tea
 import { settle } from "@/lib/team/teamNotices";
 import { dayLabel } from "@/lib/team/teamTime";
 import { MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
+import { closeWebViewMenu } from "@/lib/ui/webViewMenu";
 import { cn } from "@/lib/utils";
 
 const TeamDecisionsContext = createContext<ProjectDecisions | undefined>(undefined);
@@ -181,7 +182,10 @@ function TeamDecided({
 					// It is drawn elsewhere, but its events still go up through
 					// the message it opened from: a right click or a press here
 					// is never one on that message.
-					onContextMenu={(event) => event.stopPropagation()}
+					onContextMenu={(event) => {
+						event.stopPropagation();
+						closeWebViewMenu(event.nativeEvent);
+					}}
 					onPointerDown={(event) => event.stopPropagation()}
 					side="bottom"
 					align="start"
