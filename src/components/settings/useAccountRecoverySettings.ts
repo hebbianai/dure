@@ -1,12 +1,22 @@
 import { useEffect, useMemo, useState } from "react";
+import {
+	backendProfileDisplayName,
+	liveAgentsByLogin,
+	observeRecoveryChoices,
+	type RecoveryChoiceObservation,
+	recoveryProviders,
+} from "@/lib/agents/accountRecoveryOverview";
 import type { RecoveryAccount } from "@/lib/agents/accountRecoveryContract";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
 import { accountChoices } from "@/lib/agents/registeredLoginAccounts";
+import { t } from "@/lib/i18n";
 import {
 	createAccountRecoveryClient,
 	type RecoverySettingsSnapshot,
 } from "@/lib/ipc/dureAccountRecovery";
 import {
+	type DureBackendProfileChoice,
 	type DureBackendProfileSummary,
 	listDureBackendProfiles,
 } from "@/lib/ipc/dureBackendProfiles";
@@ -14,11 +24,30 @@ import { registerDureProviderCredentialProfile } from "@/lib/ipc/dureProviderCre
 import { useStore } from "@/store";
 import type { Provider } from "@/types";
 
-export function useAccountRecoverySettings() {
+export interface AccountRecoveryInitialTarget {
+	readonly backendId?: string;
+	readonly provider?: Provider;
+}
+
+export function useAccountRecoverySettings(
+	initial?: AccountRecoveryInitialTarget,
+) {
 	const accounts = useStore((state) => state.accounts);
+	const agents = useStore((state) => state.agents) ?? [];
+	const agentActivity = useStore((state) => state.agentActivity) ?? {};
+	const sshHosts = useStore((state) => state.sshHosts) ?? [];
+	const displayStates = useAgentAttention((state) => state.displayStates);
+	const supportedProviders = useMemo(() => recoveryProviders(), []);
+	const initialProvider =
+		initial?.provider && supportedProviders.includes(initial.provider)
+			? initial.provider
+			: "codex";
+
 	const [profiles, setProfiles] = useState<DureBackendProfileSummary[]>([]);
-	const [backendId, setBackendId] = useState<string>();
-	const [provider, setProvider] = useState<Provider>("codex");
+	const [backendId, setBackendId] = useState<string | undefined>(
+		initial?.backendId,
+	);
+	const [provider, setProvider] = useState<Provider>(initialProvider);
 	const [observed, setSnapshot] = useState<RecoverySettingsSnapshot>();
 	const [enabled, setEnabled] = useState(false);
 	const [continueAfterReset, setContinueAfterReset] = useState(false);
@@ -27,6 +56,17 @@ export function useAccountRecoverySettings() {
 	const [loading, setLoading] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [revision, setRevision] = useState(0);
+
+	useEffect(() => {
+		if (initial?.backendId) setBackendId(initial.backendId);
+	}, [initial?.backendId]);
+
+	useEffect(() => {
+		if (initial?.provider && supportedProviders.includes(initial.provider)) {
+			setProvider(initial.provider);
+		}
+	}, [initial?.provider, supportedProviders]);
+
 	const snapshot =
 		observed?.providerId === provider &&
 		observed.routeAuthority.profileId === backendId
@@ -42,7 +82,10 @@ export function useAccountRecoverySettings() {
 			.then((next) => {
 				if (!current) return;
 				setProfiles(next);
-				setBackendId((id) => id ?? next.find((profile) => profile.default)?.id);
+				setBackendId((id) => {
+					if (id && next.some((profile) => profile.id === id)) return id;
+					return next.find((profile) => profile.default)?.id ?? next[0]?.id;
+				});
 			})
 			.catch((reason: unknown) => {
 				if (current) setError(String(reason));
@@ -61,6 +104,7 @@ export function useAccountRecoverySettings() {
 			profiles: next?.profiles ?? [],
 			policy: next?.policy ?? null,
 			accounts: local ? accounts : [],
+			readings: next?.logins,
 			names: next?.names,
 		});
 	useEffect(() => {
@@ -70,7 +114,7 @@ export function useAccountRecoverySettings() {
 		setLoading(true);
 		setError(undefined);
 		void client
-			.get(provider)
+			.get(provider, undefined, { observeLogins: true })
 			.then((next) => {
 				if (!current) return;
 				setSnapshot(next);
@@ -96,8 +140,57 @@ export function useAccountRecoverySettings() {
 			current = false;
 		};
 	}, [client, provider, revision]);
-	const { choices } = choicesOf(snapshot);
+	const { choices, choiceOf } = choicesOf(snapshot);
 	const options = new Map(choices.map(({ id, name }) => [id, name]));
+	const nowSec = Date.now() / 1000;
+	const running = useMemo(
+		() =>
+			backendId
+				? liveAgentsByLogin({
+						agents,
+						displayStates,
+						agentActivity,
+						backendProfileId: backendId,
+						provider,
+						choiceOf,
+					})
+				: {
+						byLogin: new Map(),
+						defaultLoginAgents: [],
+						totalLive: 0,
+					},
+		[agents, displayStates, agentActivity, backendId, provider, choiceOf],
+	);
+	const observations: readonly RecoveryChoiceObservation[] = useMemo(
+		() =>
+			observeRecoveryChoices({
+				choices,
+				runningByLogin: running.byLogin,
+				nowSec,
+			}),
+		[choices, running.byLogin, nowSec],
+	);
+
+	function profileLabel(profile: DureBackendProfileChoice): string {
+		const full =
+			profiles.find((candidate) => candidate.id === profile.id) ?? profile;
+		return backendProfileDisplayName(
+			full,
+			sshHosts,
+			t("common.backend.thisComputer"),
+		);
+	}
+
+	function allowAll() {
+		setSelected((current) => {
+			const next = [...current];
+			for (const choice of choices) {
+				if (!next.includes(choice.id)) next.push(choice.id);
+			}
+			return next;
+		});
+	}
+
 	async function save() {
 		if (!client || !snapshot) return;
 		setSaving(true);
@@ -177,17 +270,22 @@ export function useAccountRecoverySettings() {
 	}
 	return {
 		profiles,
+		profileLabel,
 		backendId,
 		setBackendId,
 		provider,
 		setProvider,
+		supportedProviders,
 		enabled,
 		setEnabled,
 		continueAfterReset,
 		setContinueAfterReset,
 		selected,
 		setSelected,
+		allowAll,
 		options: choices,
+		observations,
+		defaultLoginAgents: running.defaultLoginAgents,
 		error,
 		loading,
 		saving,

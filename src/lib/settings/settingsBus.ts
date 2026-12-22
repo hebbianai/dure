@@ -2,17 +2,31 @@
 // settingsOpen 상태는 Sidebar 로컬이라 다른 컴포넌트(예: DesktopBar 사용량
 // 배지)에서 직접 열 수 없다 — 가벼운 CustomEvent로 요청만 보낸다.
 
+import type { Provider } from "@/types";
+
 const OPEN_SETTINGS_EVENT = "dure:open-settings";
 const CLOSE_SETTINGS_EVENT = "dure:close-settings";
 
+export interface OpenSettingsTarget {
+  readonly server?: string;
+  readonly provider?: Provider;
+}
+
 /** 설정을 특정 페이지로 열도록 요청한다(page 미지정 시 기본 페이지). */
-export function openSettingsPage(page?: string): void {
-  window.dispatchEvent(new CustomEvent(OPEN_SETTINGS_EVENT, { detail: { page } }));
+export function openSettingsPage(page?: string, target?: OpenSettingsTarget): void {
+  window.dispatchEvent(
+    new CustomEvent(OPEN_SETTINGS_EVENT, { detail: { page, target } }),
+  );
 }
 
 /** 설정 열기 요청 구독. 반환값은 해제 함수. */
-export function onOpenSettings(cb: (page: string | undefined) => void): () => void {
-  const handler = (e: Event) => cb((e as CustomEvent<{ page?: string }>).detail?.page);
+export function onOpenSettings(
+  cb: (page: string | undefined, target?: OpenSettingsTarget) => void,
+): () => void {
+  const handler = (e: Event) => {
+    const detail = (e as CustomEvent<{ page?: string; target?: OpenSettingsTarget }>).detail;
+    cb(detail?.page, detail?.target);
+  };
   window.addEventListener(OPEN_SETTINGS_EVENT, handler);
   return () => window.removeEventListener(OPEN_SETTINGS_EVENT, handler);
 }

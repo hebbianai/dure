@@ -169,4 +169,9 @@ export const work: Record<string, string> = {
 	"work.side.terminal.noCheckout": "此智能体没有可用的工作目录。",
 	"work.side.terminal.computerLabel": "电脑",
 	"work.side.terminal.folderLabel": "文件夹",
+	"work.recoveryRisk.message": "{server} · {provider}（{login}）{window}上限已用 {pct}% — 有 {count} 个运行中（{names}），尚未启用自动恢复。",
+	"work.recoveryRisk.messageWithReset": "{server} · {provider}（{login}）{window}上限已用 {pct}%（{reset}）— 有 {count} 个运行中（{names}），尚未启用自动恢复。",
+	"work.recoveryRisk.quickEnable": "允许 {account} 并开启",
+	"work.recoveryRisk.configure": "配置…",
+	"work.recoveryRisk.more": "另有 {count} 项",
 };

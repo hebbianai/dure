@@ -7,6 +7,8 @@ import { AgentSettings, InterfaceSettings } from "./GeneralPage";
 import { EnvironmentsPage } from "./EnvironmentsPage";
 import { BackendsPage } from "@/components/settings/BackendsPage";
 import { AccountsPage } from "@/components/settings/AccountsPage";
+import { AccountRecoverySettings } from "@/components/settings/AccountRecoverySettings";
+import { SettingsSection } from "@/components/settings/SettingsSection";
 import { AgentToolingPage } from "@/components/settings/AgentToolingPage";
 import { PrivacyPage } from "@/components/settings/PrivacyPage";
 import { MacosPermsPage } from "@/components/settings/MacosPermsPage";
@@ -44,13 +46,27 @@ import { personalSpace } from "@/lib/team/personalSpace";
 import { teamSpace } from "@/lib/team/teamSpace";
 import { PersonalSpaceSwitch, TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
 
+import type { Provider } from "@/types";
+
 export type { PageId };
 
-type Destination = { route: PageId; label?: string; server?: string };
+type Destination = {
+  route: PageId;
+  label?: string;
+  server?: string;
+  provider?: Provider;
+};
 
-export function SettingsDialog({ onClose, initialPage = "appearance" }: {
+export function SettingsDialog({
+  onClose,
+  initialPage = "appearance",
+  initialServer,
+  initialProvider,
+}: {
   onClose: () => void;
   initialPage?: PageId;
+  initialServer?: string;
+  initialProvider?: Provider;
 }) {
   const mac = isMacPlatform();
   const flows = useOptionalTeamFlows();
@@ -65,16 +81,26 @@ export function SettingsDialog({ onClose, initialPage = "appearance" }: {
 
   const [query, setQuery] = useState("");
   const [narrowNavOpen, setNarrowNavOpen] = useState(false);
-  const [destination, show] = useState<Destination>({ route: initialPage });
-  const { route, label, server } = destination;
-  const previous = useRef(initialPage);
+  const [destination, show] = useState<Destination>({
+    route: initialPage,
+    server: initialServer,
+    provider: initialProvider,
+  });
+  const { route, label, server, provider } = destination;
+  const previous = useRef({ initialPage, initialServer, initialProvider });
   useEffect(() => {
-    if (previous.current === initialPage) return;
-    previous.current = initialPage;
-    show({ route: initialPage });
+    if (
+      previous.current.initialPage === initialPage &&
+      previous.current.initialServer === initialServer &&
+      previous.current.initialProvider === initialProvider
+    ) {
+      return;
+    }
+    previous.current = { initialPage, initialServer, initialProvider };
+    show({ route: initialPage, server: initialServer, provider: initialProvider });
     setQuery("");
     setNarrowNavOpen(false);
-  }, [initialPage]);
+  }, [initialPage, initialServer, initialProvider]);
   const providers = useAvailableProviders();
   const { accounts } = useAccountsPageState();
   const mode = useInterfaceMode();
@@ -292,7 +318,17 @@ export function SettingsDialog({ onClose, initialPage = "appearance" }: {
                 <>
                   <PageTitle title={t("common.agent")} />
                   {([
-                    ["accounts", t("settings.accounts.title"), () => <AccountsPage embedded onClose={onClose} />],
+                    ["accounts", t("settings.accounts.title"), () => (
+                      <>
+                        <AccountsPage embedded onClose={onClose} />
+                        <SettingsSection>
+                          <AccountRecoverySettings
+                            initialBackendId={server}
+                            initialProvider={provider}
+                          />
+                        </SettingsSection>
+                      </>
+                    )],
                     ["providers", t("settings.providers.title"), () => <ProvidersPage onClose={onClose} />],
                     ["agentTooling", t("settings.agentTooling.title"), () => <AgentToolingPage />],
                     ["usage", t("settings.stats.title"), () => <><UsageIndicators /><StatsPage /></>],
@@ -336,7 +372,22 @@ export function SettingsDialog({ onClose, initialPage = "appearance" }: {
               {page === "workspaces" && <TeamWorkspacesSettings onClose={onClose} />}
               {page === "servers" && (
                 <>
-                  {backends ? <BackendsPage onClose={onClose} shown={server} /> : <PageTitle title={t("settings.nav.servers")} />}
+                  {backends ? (
+                    <BackendsPage
+                      onClose={onClose}
+                      shown={server}
+                      onOpenAccounts={(backendId, targetProvider) => {
+                        setQuery("");
+                        show({
+                          route: "accounts",
+                          server: backendId,
+                          provider: targetProvider,
+                        });
+                      }}
+                    />
+                  ) : (
+                    <PageTitle title={t("settings.nav.servers")} />
+                  )}
                   <div data-section="environments" className="flex flex-col gap-6"><EnvironmentsPage onClose={onClose} /></div>
                 </>
               )}

@@ -33,8 +33,6 @@ export function betaSetting(label: string) {
     ...titles("appearance", "splitter resourceMonitor"),
     t("settings.appearance.section.statusBar"),
     t("settings.terminal.finalResponseOnly.title"),
-    t("settings.recovery.title"),
-    t("settings.recovery.continueAfterReset"),
   ].includes(label);
 }
 
@@ -45,11 +43,11 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
       page("agents", Bot, t("common.agent"), {
         agents: [...titles("general", "defaultAgentPane defaultProvider"), t("settings.general.defaultProvider.auto"),
           t("settings.general.defaultAgentPane.chat"), t("settings.providers.capability.skipPermissions"),
-          t("settings.recovery.title"), t("settings.recovery.continueAfterReset"), ...features,
+          ...features,
           ...providers.filter(p => PROVIDERS[p].skipPermFlag)
             .map(p => t("settings.general.providerSkipPermissions", { label: PROVIDERS[p].label }))],
         accounts: [t("settings.accounts.title"), t("settings.accounts.add"), t("settings.accounts.removeAccount"), t("common.systemDefault"),
-          t("common.login"), t("settings.accounts.rename"), ...providers.map(p => PROVIDERS[p].label)],
+          t("common.login"), t("settings.accounts.rename"), t("settings.recovery.title"), t("settings.recovery.continueAfterReset"), ...providers.map(p => PROVIDERS[p].label)],
         providers: [...labels("providers"), t("settings.nav.keyword.wiring"), t("settings.nav.keyword.version"),
           t("common.provider"), t("common.install"), t("common.update"), "notify", "CLI", "provider"],
         agentTooling: [...labels("agentTooling"), t("common.install"), t("settings.nav.keyword.hooks"), t("settings.nav.keyword.checkpoint"),

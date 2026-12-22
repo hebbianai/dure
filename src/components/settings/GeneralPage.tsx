@@ -1,4 +1,3 @@
-import { AccountRecoverySettings } from "@/components/settings/AccountRecoverySettings";
 import { AgentLaunchPreferences } from "@/components/settings/AgentLaunchPreferences";
 import { ProviderLaunchFeatures } from "@/components/settings/ProviderLaunchFeatures";
 import { LanguageSelectOptions } from "@/components/settings/LanguageSelectOptions";
@@ -218,7 +217,6 @@ export function AgentSettings() {
           ]}
         />
       </SettingRow>
-      <AccountRecoverySettings />
 
       <AgentLaunchPreferences />
       <ProviderLaunchFeatures />

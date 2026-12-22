@@ -170,4 +170,9 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.side.terminal.noCheckout": "No checkout folder is available for this agent.",
 	"work.side.terminal.computerLabel": "Computer",
 	"work.side.terminal.folderLabel": "Folder",
+	"work.recoveryRisk.message": "{server} · {provider} ({login}) {window} limit at {pct}% — {count} running ({names}) without automatic recovery.",
+	"work.recoveryRisk.messageWithReset": "{server} · {provider} ({login}) {window} limit at {pct}% ({reset}) — {count} running ({names}) without automatic recovery.",
+	"work.recoveryRisk.quickEnable": "Allow {account} & turn on",
+	"work.recoveryRisk.configure": "Configure…",
+	"work.recoveryRisk.more": "+{count} more",
 };
