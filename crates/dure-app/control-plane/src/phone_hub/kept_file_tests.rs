@@ -370,12 +370,17 @@ fn closing_does_what_no_writer_did() {
 /// Run `run` while neither the file nor its folder can be written, so the file
 /// can't be deleted and not even emptied.
 fn held<T>(home: &Home, run: impl FnOnce() -> T) -> T {
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
     let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
     mode(&home.file(), 0o400).unwrap();
     mode(&home.directory(), 0o500).unwrap();
-    let done = run();
-    mode(&home.directory(), 0o700).unwrap();
-    done
+    let _restore = Restore(home.directory());
+    run()
 }
 
 /// A file that had to go and could not be deleted is never read, also once a
@@ -392,8 +397,10 @@ fn a_file_that_had_to_go_is_never_read_again() {
         assert!(boxes.value().is_empty(), "it was read");
         assert!(boxes.follow(Switch::On).is_err());
         assert!(boxes.value().is_empty(), "it was read the next time");
+        // Check while the directory is still held read-only, before restoring
+        // write permissions lets a waking writer thread delete the stale file.
+        assert!(home.text().contains("gate.example"), "it stayed until now");
     });
-    assert!(home.text().contains("gate.example"), "it stayed until now");
     boxes.follow(Switch::On).unwrap();
     assert!(boxes.value().is_empty());
     assert!(!home.file().exists());
@@ -416,10 +423,14 @@ fn a_file_that_cannot_be_deleted_is_emptied() {
     };
     mode(0o500);
     let off = boxes.follow(Switch::Off);
+    // Hold the writer's disk lock across restoring directory permissions so a
+    // waking writer thread cannot delete the emptied file before we inspect it.
+    let disk = boxes.record.disk.lock().unwrap();
     mode(0o700);
     assert!(off.is_err(), "it says what stayed");
     assert_eq!(home.text(), "");
     assert!(home.on().value().is_empty());
+    drop(disk);
 }
 
 /// A server a later version reaches in a way this one can't read leaves the

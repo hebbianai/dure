@@ -5,6 +5,7 @@ import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
 import { collectManagedRehostPreview, recoveryGuidance } from "./managed-rehost-preview.mjs";
 import { SHARE_CONVERSATIONS_FLAG, sharingLines } from "./account-conversation-sharing.mjs";
 import { SHARING_NOT_AGREED } from "./contracts/conversation-sharing-refusal.mjs";
+import { CONVERSATION_WRITER_REASONS } from "./contracts/conversation-writer-reasons.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "./run-account-switch.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
@@ -183,8 +184,11 @@ export function formatConversationAgentResume(report) {
     `${report.providerId} conversation ${report.conversationId}: ${report.state}`,
     report.claimed
       ? `Agent: ${reference.name}. Nothing recorded which conversation it ran: this goes by your word that it was this one.`
-      // Hmux refused its restart: another session wrote the conversation after its own.
-      : recovery?.writer ? `Agent: ${reference.name}` : `Agent: ${reference.name} has this conversation and keeps it`,
+      // Hmux refused its restart: another session wrote or holds the conversation now.
+      : recovery?.writer || (recovery?.state === "refused" &&
+          CONVERSATION_WRITER_REASONS.includes(/\((\w+)\)$/.exec(recovery.error?.targetFailure ?? "")?.[1]))
+        ? `Agent: ${reference.name}`
+        : `Agent: ${reference.name} has this conversation and keeps it`,
     ...(report.state === "preview" ? [
       sourceLine(report),
       `Apply gives the same Agent a new session on ${report.moves ? `account ${report.account}` : "its own account"}. ` +
