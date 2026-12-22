@@ -414,9 +414,11 @@ the prompt.
 With `--json` the receipt's `summary.startupGate` names the gate, and
 `summary.error.message` gives the commands that show a person the waiting
 terminal and says what becomes of the brief once they answer.
-A Codex Chat Run has no sign-in screen: when its login is missing or expired the
-receipt ends `retry_required` with `codex_app_server_credential_unavailable`, and
-the output says how to start on another account or keep the Run.
+A Codex Chat Run has no sign-in screen: when Codex says its login is signed out,
+the command is refused with `codex_app_server_credential_unavailable` and no Run
+is made. A login that fails only at the launch ends the receipt `retry_required`
+with the same code, and the output says how to start on another account or keep
+the Run.
 
 Generated worktrees inside a checkout are excluded through Git's local
 `info/exclude`, shared by interactive and scheduled Runs. This preserves tracked

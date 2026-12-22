@@ -514,6 +514,7 @@ where
         &self,
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
+        within: std::time::Duration,
     ) -> Result<(), Error> {
         if self.configuration.provider.kind != ManagedProviderKind::Codex {
             return Ok(());
@@ -528,6 +529,7 @@ where
             &executable,
             &prepared.environment,
             prepared.expected_home.as_deref(),
+            within,
         )
         .await
     }
@@ -1120,6 +1122,7 @@ where
             self.confirm_login(
                 &binding.provider_id,
                 &transition.intent.target_execution_profile,
+                crate::codex_structured_connection::SWITCH_LOGIN_PROBE,
             )
             .await
             .map_err(Error::retaining_source)?;

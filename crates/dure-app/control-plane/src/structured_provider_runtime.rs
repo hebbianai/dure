@@ -264,11 +264,13 @@ pub(crate) fn replacement_target_conversation_matches(
 pub(crate) trait StructuredProviderRuntime: Send + Sync {
     /// Refuses a login that the provider itself says a new conversation
     /// can't use, without starting one. A provider that can't be asked, or
-    /// gives no answer, refuses nothing: the launch checks again.
+    /// doesn't answer `within` the time given, refuses nothing: the launch
+    /// checks again.
     fn confirm_login<'a>(
         &'a self,
         _provider_id: &'a ProviderIdV1,
         _execution_profile: &'a AgentExecutionProfileV1,
+        _within: std::time::Duration,
     ) -> StructuredProviderRuntimeFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }

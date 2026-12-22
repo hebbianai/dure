@@ -334,7 +334,8 @@ pub(crate) fn signed_out() -> Error {
     )
 }
 
-const TARGET_LOGIN_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a switch waits for Codex's answer about its target login.
+pub(crate) const SWITCH_LOGIN_PROBE: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_TARGET_LOGIN_PROBE_BYTES: u64 = 1024 * 1024;
 
 /// Runs Codex App Server's own `account/read` login check against the
@@ -347,6 +348,7 @@ pub(crate) async fn confirm_target_login(
     executable: &Path,
     environment: &hmux_client::ProviderStateEnvironment,
     expected_home: Option<&Path>,
+    within: std::time::Duration,
 ) -> Result<(), Error> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
@@ -446,9 +448,7 @@ pub(crate) async fn confirm_target_login(
         }
     };
 
-    let result = tokio::time::timeout(TARGET_LOGIN_PROBE_TIMEOUT, probe)
-        .await
-        .unwrap_or(Ok(()));
+    let result = tokio::time::timeout(within, probe).await.unwrap_or(Ok(()));
     drop(stdin);
     let _ = child.kill().await;
     let _ = child.wait().await;
@@ -1355,9 +1355,14 @@ mod tests {
             &format!(r#"{{"codexHome":"{}"}}"#, target_home.display()),
             r#"{"account":null,"requiresOpenaiAuth":true}"#,
         );
-        let err = confirm_target_login(&signed_out_exe, &env, Some(&target_home))
-            .await
-            .unwrap_err();
+        let err = confirm_target_login(
+            &signed_out_exe,
+            &env,
+            Some(&target_home),
+            SWITCH_LOGIN_PROBE,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.kind, ErrorKind::CredentialUnavailable);
         assert_eq!(err.code, "codex_app_server_credential_unavailable");
         assert!(err.retains_source());
@@ -1367,9 +1372,14 @@ mod tests {
             r#"{"codexHome":"/other/home"}"#,
             r#"{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}"#,
         );
-        let err = confirm_target_login(&wrong_home_exe, &env, Some(&target_home))
-            .await
-            .unwrap_err();
+        let err = confirm_target_login(
+            &wrong_home_exe,
+            &env,
+            Some(&target_home),
+            SWITCH_LOGIN_PROBE,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.kind, ErrorKind::CredentialStale);
         assert_eq!(err.code, "codex_app_server_credential_stale");
         assert!(err.retains_source());
@@ -1379,7 +1389,18 @@ mod tests {
             &format!(r#"{{"codexHome":"{}"}}"#, target_home.display()),
             r#"{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}"#,
         );
-        confirm_target_login(&signed_in_exe, &env, Some(&target_home))
+        confirm_target_login(&signed_in_exe, &env, Some(&target_home), SWITCH_LOGIN_PROBE)
+            .await
+            .unwrap();
+
+        // A Codex that doesn't answer in time refuses nothing (#3532).
+        let silent_exe = temp.path().join("codex-silent");
+        crate::fixture_executable::write_fixture_executable(
+            &silent_exe,
+            "#!/bin/sh\nexec sleep 60\n",
+        );
+        let budget = std::time::Duration::from_millis(50);
+        confirm_target_login(&silent_exe, &env, Some(&target_home), budget)
             .await
             .unwrap();
     }

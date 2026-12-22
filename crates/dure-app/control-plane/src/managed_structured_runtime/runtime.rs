@@ -6,8 +6,9 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         &'a self,
         provider_id: &'a ProviderIdV1,
         execution_profile: &'a AgentExecutionProfileV1,
+        within: std::time::Duration,
     ) -> StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(self.confirm_login(provider_id, execution_profile))
+        Box::pin(self.confirm_login(provider_id, execution_profile, within))
     }
 
     fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {

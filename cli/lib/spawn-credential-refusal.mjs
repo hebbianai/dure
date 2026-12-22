@@ -37,7 +37,7 @@ const ACCOUNT_REFUSALS = {
   // Codex was asked before the Run was recorded (#3532).
   [CODEX_LOGIN_UNAVAILABLE]: "Codex says nobody is signed in to the account this Run would use, so nothing was " +
     "started. Sign in to it (see dure accounts help) or choose another one with --account ACCOUNT, then run the " +
-    "command again. dure accounts list codex shows the accounts.",
+    "command again. dure accounts list codex shows the accounts; give it the same --backend as the Run.",
   codex_app_server_credential_stale: "Codex runs on another folder than the account's, so nothing was started. " +
     "Choose another account with --account ACCOUNT, or sign in to this one again (see dure accounts help), then run " +
     "the command again.",

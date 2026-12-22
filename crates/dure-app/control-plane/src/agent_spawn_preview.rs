@@ -312,6 +312,12 @@ pub(crate) async fn preview_agent_spawn_at(
     Ok(response)
 }
 
+/// How long a start waits for the provider's answer about its login. Clients
+/// give a preview 2.5 seconds, and Codex answers in about a tenth of one; the
+/// tests' stand-in may run on a busy machine.
+const LOGIN_PROBE: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 30_000 } else { 1_500 });
+
 /// Refuses a start whose account can't serve it while nothing is recorded: no
 /// Run, worktree, conversation or first message is left behind (#3532). The
 /// account can still change afterwards, so apply and launch check it again.
@@ -333,7 +339,11 @@ async fn refuse_unusable_account(
         return Ok(());
     };
     runtime
-        .confirm_login(&request.provider_id, &request.execution_profile)
+        .confirm_login(
+            &request.provider_id,
+            &request.execution_profile,
+            LOGIN_PROBE,
+        )
         .await
         .map_err(|error| match error.detail {
             Some(detail) => format!("{}: {detail}", error.code),
