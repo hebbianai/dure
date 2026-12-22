@@ -24,6 +24,7 @@ import {
 	quickPromptDraft,
 	quickPromptDraftAt,
 	quickPromptFilesToAdd,
+	quickPromptMoving,
 	quickPromptSilent,
 	useQuickPrompt,
 } from "@/lib/quickMessage/quickMessagePrompt";
@@ -260,7 +261,12 @@ export function installQuickMessageHost({
 			return {
 				...draft,
 				...(going === target.recipient.id || wanted === target.recipient.id ? { sending: true } : {}),
-				...(promptMoving(target.prompt) ? { readOnly: true as const } : {}),
+				// Whichever composer the agent has, its draft is on its way to
+				// another window: the box says so in that composer's words, once
+				// the move has lasted (ChatComposerReason).
+				...(promptMoving(target.prompt)
+					? { readOnly: true as const, held: quickPromptMoving(target.recipient.name) }
+					: {}),
 			};
 		}
 		if (!target.place) return null;

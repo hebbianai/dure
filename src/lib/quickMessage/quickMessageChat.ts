@@ -46,9 +46,10 @@ export interface QuickChatComposer {
  * with its words; `inDure`, the line of what only Dure can do; `sending`. */
 type QuickChatSays = Pick<QuickPromptPort, "held" | "unread" | "inDure" | "inDurePane" | "sending">;
 
-/** Send is off for now, and the composer has no words for it here. One
- * place gives such a state its line: a draft on its way between windows has
- * none yet, and the box's field is read-only then (the host says so). */
+/** Send is off for now, and the composer has no words for it here. A draft
+ * on its way between windows is such a state: the host says that, in the
+ * same words for every kind of composer, with the box's field read-only
+ * (quickMessageHost.ts, `view`). */
 const HELD: QuickChatSays = { held: "", sending: false };
 
 /** Send is off until Dure has acted: `words` say what, beside the button

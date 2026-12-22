@@ -416,21 +416,32 @@ describe("the quick message box (#3098)", () => {
 
 	it("is read-only, with Send and its files as they are, while the agent's composer takes no edit of its draft, and still offers another", async () => {
 		const codex: QuickRecipient = { id: "local\ncodex", name: "codex", waits: false, kind: "prompt", files: true };
+		const moving = t("agents.chat.draftMovePending", { name: codex.name });
 		const shown = (readOnly?: true) =>
 			state({
 				recipients: [lead, codex],
 				chosen: codex.id,
-				draft: draft({ body: "Ship it", files: [file("file-1", "a.txt")], ...(readOnly ? { readOnly } : {}) }),
+				draft: draft({
+					body: "Ship it",
+					files: [file("file-1", "a.txt")],
+					...(readOnly ? { readOnly, held: moving } : {}),
+				}),
 			});
 		// Its draft is on its way between windows.
+		vi.useFakeTimers();
 		await show(shown(true));
 		const send = () => screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
 		expect(field("codex")).toHaveProperty("readOnly", true);
 		expect(send().disabled).toBe(true);
-		// As in the composer, with no words for it.
+		// A move that is over at once says nothing; one that lasts says so, in
+		// the composer's words.
+		act(() => void vi.advanceTimersByTime(CHAT_COMPOSER_REASON_SHOW_MS - 1));
 		expect(screen.queryByRole("status")).toBeNull();
+		act(() => void vi.advanceTimersByTime(1));
+		expect(screen.getByRole("status").textContent).toBe(moving);
 		fireEvent.change(field("codex"), { target: { value: "Ship it now" } });
 		fireEvent.keyDown(field("codex"), { key: "Enter" });
+		act(() => void vi.advanceTimersByTime(150));
 		await settleQuickWindow();
 		expect(quickAsks()).toEqual([]);
 		expect(screen.queryByRole("button", { name: t("agents.chat.attachmentRemove") })).toBeNull();
@@ -440,10 +451,12 @@ describe("the quick message box (#3098)", () => {
 		fireEvent.click(toButton());
 		expect(screen.getByRole("listbox")).toBeTruthy();
 		fireEvent.keyDown(search(), { key: "Escape" });
-		// The move over, the field and Send are back by themselves.
+		// The move over, the field and Send are back by themselves, and the
+		// line is gone.
 		await answerQuickWindow(shown());
 		expect(field("codex")).toHaveProperty("readOnly", false);
 		expect(send().disabled).toBe(false);
+		expect(screen.queryByRole("status")).toBeNull();
 		expect(screen.getByRole("button", { name: t("agents.chat.attachmentRemove") })).toBeTruthy();
 	});
 

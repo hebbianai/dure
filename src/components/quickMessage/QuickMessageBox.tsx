@@ -305,8 +305,10 @@ export function QuickMessageBox({
 							</IconButton>
 						)}
 						{line && (
-							// Only a send on its way moves, as in the composer.
-							<ChatComposerReason id={reasonId} active={locked}>
+							// What is on its way moves, and is said only once it has
+							// lasted: a send, as in the composer, and a draft that goes
+							// to another window with its pane.
+							<ChatComposerReason id={reasonId} active={fixed}>
 								{line}
 							</ChatComposerReason>
 						)}

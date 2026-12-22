@@ -23,6 +23,7 @@ import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agen
 import type { NativeAgentPromptSent } from "@/lib/agents/chat/nativeAgentDraft";
 import type { LiveNativeConversationRecordV1 } from "@/lib/agents/nativeConversationView";
 import { type DroppedFilePayload, draftFileBytes, draftFilesToAdd } from "@/lib/files/externalFileDrop";
+import { t } from "@/lib/i18n";
 import type { QuickDraft, QuickFailure, QuickFileAdded } from "@/lib/quickMessage/quickMessageProtocol";
 import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
 import type { Agent } from "@/types";
@@ -178,6 +179,12 @@ export function quickPromptDraftAt(
 export function quickPromptUnavailable(): string {
 	const composer = nativeAgentChatComposerState({ runtime: undefined, state: "unknown", sending: false, pending: [] });
 	return nativeAgentChatComposerReason(composer)?.text ?? "";
+}
+
+/** The composer's own words for a draft on its way to another window with
+ * its pane (ChatDraftMoveNotice): no composer takes an edit of it then. */
+export function quickPromptMoving(name: string): string {
+	return t("agents.chat.draftMovePending", { name });
 }
 
 /** Whether nothing says yet that the agent takes a prompt: its composer

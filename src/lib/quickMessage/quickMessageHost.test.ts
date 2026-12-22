@@ -1008,7 +1008,12 @@ describe("installQuickMessageHost", () => {
 		// the composer is read-only meanwhile, and so is the box.
 		useStore.setState({ chatDraftMoves: { [CODEX_DRAFT.agentId]: { role: "source", transfer: {} as never } } });
 		await host.flush();
-		expect(host.last().draft).toMatchObject({ body: "Ship", sending: false, readOnly: true });
+		expect(host.last().draft).toMatchObject({
+			body: "Ship",
+			sending: false,
+			readOnly: true,
+			held: t("agents.chat.draftMovePending", { name: codex.recipient.name }),
+		});
 		// Words that left the box before it knew: the draft takes none of them
 		// and stands as it was, which is what the box is told, and follows.
 		await host.tell({ kind: "write", seq: 4, to: codex.recipient.id, body: "Ship it" });
@@ -1026,6 +1031,7 @@ describe("installQuickMessageHost", () => {
 		useStore.setState({ chatDraftMoves: {} });
 		await host.flush();
 		expect(host.last().draft?.readOnly).toBeUndefined();
+		expect(host.last().draft?.held).toBeUndefined();
 		await host.tell({ kind: "write", seq: 7, to: codex.recipient.id, body: "Ship it" });
 		expect(codexDraft().text).toBe("Ship it");
 		expect(host.last().applied).toEqual({ from: "box-1", seq: 7 });
