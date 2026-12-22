@@ -64,6 +64,7 @@ mod client_outbox;
 mod client_views;
 mod conversation_account;
 mod error;
+mod held_agent_starts;
 mod operations;
 mod orchestration;
 mod personal_nudges;

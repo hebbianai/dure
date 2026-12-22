@@ -82,6 +82,7 @@ mod codex_timeline_bridge;
 mod dispatch_deadlines;
 #[cfg(test)]
 mod fixture_executable;
+mod folder_questions;
 mod generation_lock;
 mod hmux_build_info;
 mod hmux_session_inspection;
@@ -847,6 +848,8 @@ struct ServiceState {
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
     agent_read_changes: agent_change_feed::AgentChangeTopic,
     agent_mutes: Arc<agent_mute::AgentMutes>,
+    /// Starts that wait for the person to trust their folder.
+    folder_questions: folder_questions::FolderQuestions,
     /// The client outbox's wake signal, read slots and waiting reads.
     client_outbox: client_outbox::OutboxRuntime,
     agent_runtime_recovery_wake: Notify,
@@ -2631,6 +2634,10 @@ async fn apply_agent_spawn(
             project_root: project.root().to_path_buf(),
             project_display_name: project.projection().display_name.clone(),
             workspace_acquirer: state.workspace_acquirer.as_ref(),
+            hold_untrusted_folder: state
+                .folder_questions
+                .hold(state, &receipt.operation_id)
+                .await?,
             launch,
         })
     } else {
@@ -2650,6 +2657,7 @@ async fn apply_agent_spawn(
         }
     }
     let applied = agent_spawn_apply::apply(&state.store, receipt, &body, execution).await?;
+    folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
         // Only New's deterministic identities have a first-note claim.
         if agent_start::is_start(&applied) {
@@ -4520,6 +4528,12 @@ async fn dispatch_authorized(
             })
             .await
             .map_err(Into::into)
+        }
+        folder_questions::LIST => boxed_operation(|| folder_questions::list(state, &request.body))
+            .await
+            .map_err(Into::into),
+        folder_questions::SETTLE => {
+            boxed_operation(|| folder_questions::settle(state, &authority, &request.body)).await
         }
         agent_spawn_host_check::OPERATION => {
             boxed_operation(|| agent_spawn_host_check::read(state, &request.body)).await

@@ -59,6 +59,9 @@ pub(crate) struct AgentSpawnExecution<'a> {
     pub(crate) project_root: PathBuf,
     pub(crate) project_display_name: String,
     pub(crate) workspace_acquirer: &'a dyn WorkspaceAcquirer,
+    /// Whether a start in a folder its provider doesn't trust waits for the
+    /// person's answer in Dure instead of stopping at the provider's dialog.
+    pub(crate) hold_untrusted_folder: bool,
     pub(crate) launch: AgentSpawnLaunchExecution<'a>,
 }
 
@@ -804,6 +807,34 @@ async fn execute_prepared_stage(
                         kind,
                         launch_prompt_carried,
                     });
+            let untrusted = startup_gate
+                .as_ref()
+                .is_some_and(|gate| gate.kind == AgentSpawnStartupGateKindV1::WorkspaceTrust);
+            if untrusted && execution.hold_untrusted_folder {
+                if let Some(folder) = crate::folder_questions::whole_path(workspace_root) {
+                    store
+                        .hold_agent_start(&dure_app::HeldAgentStartV1 {
+                            operation_id: receipt.operation_id.clone(),
+                            folder: folder.clone(),
+                            prompt: body.prompt.clone(),
+                            held_at_ms: clock_ms()?,
+                        })
+                        .await
+                        .map_err(store_error)?;
+                    return append(
+                        store,
+                        &receipt,
+                        AgentSpawnJournalEventBodyV1::StageFailed {
+                            stage: AgentSpawnStageV1::RuntimeLaunch,
+                            attempt,
+                            error_code: crate::folder_questions::WAITING.into(),
+                            error_detail: crate::folder_questions::waiting_detail(&folder),
+                            may_have_written: None,
+                        },
+                    )
+                    .await;
+                }
+            }
             match launcher
                 .launch_with_provider_state(launch.clone(), provider_state_environment, None)
                 .await
@@ -1768,7 +1799,7 @@ fn delivery_evidence_id(evidence: &dure_app::WorkflowPromptDeliveryEvidenceV1) -
     format!("delivery-{}", &digest[..32])
 }
 
-async fn append(
+pub(crate) async fn append(
     store: &SqliteDomainStore,
     receipt: &AgentSpawnJournalReceiptV1,
     body: AgentSpawnJournalEventBodyV1,

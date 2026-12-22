@@ -2,6 +2,8 @@ use super::*;
 use crate::agent_start;
 use std::sync::Weak;
 
+#[path = "folder_question_tests.rs"]
+mod folder_questions;
 #[path = "team_personal_initial_reply_tests.rs"]
 mod personal_replies;
 

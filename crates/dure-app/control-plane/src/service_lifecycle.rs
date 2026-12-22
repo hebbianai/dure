@@ -898,6 +898,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             config: profile_dialing,
         }),
         agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
+        folder_questions: Default::default(),
         store,
         credential_profiles,
         structured_runtimes,

@@ -76,6 +76,7 @@
       "agent_spawn.cloud_reader.v1",
       "agent_spawn.conversation_observation.v1",
       "agent_spawn.existing_checkout_path.v1",
+      "agent_spawn.folder_questions.v1",
       "agent_spawn.host_check.v1",
       "agent_spawn.list",
       "agent_spawn.parent_agent.v1",
