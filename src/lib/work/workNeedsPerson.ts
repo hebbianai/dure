@@ -30,15 +30,17 @@ export function messageWaitsOn(conversations: readonly TeamRecentConversation[])
 
 /** The needs-person map as Work holds it (`needsPersonOnWork`), over the
  * person's conversations with their agents: the same map when it leaves
- * nothing out. */
+ * nothing out. The agents in `unread` are on a backend whose conversations
+ * aren't read yet, which can't say whose words came last: their exits stay. */
 export function workNeedsPerson(
 	needs: NeedsPersonMap,
 	conversations: readonly TeamRecentConversation[],
+	unread: ReadonlySet<string> = new Set(),
 ): NeedsPersonMap {
 	let waits: ReadonlySet<string> | undefined;
 	let kept: Map<string, NeedsPerson> | undefined;
 	for (const [agentId, need] of needs) {
-		if (need.reason !== "unexpected_exit") continue;
+		if (need.reason !== "unexpected_exit" || unread.has(agentId)) continue;
 		waits ??= messageWaitsOn(conversations);
 		if (needsPersonOnWork(need, waits.has(agentId))) continue;
 		kept ??= new Map(needs);
