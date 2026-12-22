@@ -1,6 +1,7 @@
 import { ChevronRight, Paperclip, Pin, Play, TriangleAlert } from "lucide-react";
 import { useMemo, useState } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
+import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { Button } from "@/components/ui/button";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
@@ -16,10 +17,11 @@ import { useWorkFound } from "@/components/work/useWorkFound";
 import { useWorkStarts } from "@/components/work/useWorkStarts";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
+import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { saidUnreachable } from "@/lib/platform/backendStatus";
-import { waitsForPerson } from "@/lib/team/recentConversations";
+import { newestIsReaders, waitsForPerson } from "@/lib/team/recentConversations";
 import { dayLabel } from "@/lib/team/teamTime";
 import { showErrorToast } from "@/lib/toast";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
@@ -136,8 +138,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 
 /** The newest words are the person's own. */
 function newestIsMine(row: WorkRow): boolean {
-	const newest = row.direct?.newest;
-	return newest !== undefined && row.direct?.with.some((each) => each.kind === "person" && each.principal === newest.author) === true;
+	return row.direct !== undefined && newestIsReaders(row.direct);
 }
 
 /** The newest words, "You: …" when they are the person's own. */
@@ -151,29 +152,33 @@ function rowWords(row: WorkRow): string | undefined {
  * message waits. */
 const AWAY_WORDS = {
 	notRunning: ["work.conversations.notRunning", "work.conversations.notRunningMessageWaits"],
+	exitedUnexpectedly: ["agents.row.unexpectedExit", "work.conversations.unexpectedExitMessageWaits"],
 	unreached: ["work.conversations.unreachable", "work.conversations.unreachableMessageWaits"],
 } as const;
 
 /** What the row says of its agent, from what the line under its conversation
  * says of it (`useAppAgentNow`) as `rowAgentNow` picks it, with whether
- * Settings → Backends says its backend reaches nothing: `words` in place of
+ * Settings → Backends says its backend reaches nothing and whether its
+ * provider exited on its own (`useNeedsPerson`): `words` in place of
  * the newest words (a working one's time in whole minutes), or `state` for
  * the row's accessible name alone. */
 function useAgentWords(row: WorkRow, markedUnread: boolean): { words?: string; state?: string; ended?: true } {
 	const mine = newestIsMine(row);
 	const wordsWait = markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
 	const unreachable = useBackendCompatibilityStore(saidUnreachable(row.agent?.profile));
+	const needs = useNeedsPerson();
 	const now = rowAgentNow(useAppAgentNow(row.agent?.id, mine ? row.direct?.newest.atMs : undefined), {
 		words: row.direct !== undefined,
 		mine,
 		wordsWait,
 		unreachable,
+		exitedAlone: row.agent !== undefined && exitedOnItsOwn(needs.get(row.agent.id)),
 	});
 	const time = useWorkedFor(now?.kind === "responding" ? now.sinceMs : undefined);
 	if (!now) return {};
 	if (now.kind !== "responding") {
 		const said = t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0]);
-		const ended = now.kind === "notRunning" ? { ended: true as const } : {};
+		const ended = now.kind === "unreached" ? {} : { ended: true as const };
 		return { ...(now.inPlace ? { words: said } : { state: said }), ...ended };
 	}
 	const word = t(now.unconfirmed ? "agents.progress.unconfirmed" : AGENT_STATUS_MARK[now.display].labelKey);
