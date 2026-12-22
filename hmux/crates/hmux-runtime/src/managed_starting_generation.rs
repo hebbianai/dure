@@ -20,6 +20,18 @@ pub(crate) enum AbandonedStartingRetirement {
     RehostReplacement,
 }
 
+/// How a checkpointed generation that no create completed came to its end.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StartingRetirement {
+    /// Live, Ready or locked by its owner, or without a record of its end:
+    /// recovery stays pending.
+    NotRetired,
+    /// Its Host was lost before it published an exit.
+    HostLost,
+    /// Its provider ran and exited, and its Host published that exit.
+    ProviderExited,
+}
+
 #[derive(Debug)]
 pub(crate) enum AbandonedStartingRetirementError {
     Conflict(String),
@@ -138,16 +150,16 @@ pub(crate) fn retire_provider_unreleased_if_abandoned(
     Ok(true)
 }
 
-/// Retires one exact pre-Ready discovery generation only after every process
-/// authority proves it absent. `false` means the generation is live, Ready, or
-/// currently locked by its owner; callers must keep recovery pending.
+/// Retires one exact discovery generation that no create completed, only after
+/// every process authority proves it absent. For a managed create that includes
+/// one whose provider exited before its launch saw it Ready.
 pub(crate) fn retire_if_abandoned(
     discovery_root: &Path,
     identity: &ManagedCreateReconcileRequest,
     generation: &ManagedStartingGeneration,
     expected_provider_id: Option<&str>,
     retirement: AbandonedStartingRetirement,
-) -> Result<bool, AbandonedStartingRetirementError> {
+) -> Result<StartingRetirement, AbandonedStartingRetirementError> {
     identity
         .validate()
         .map_err(|error| {
@@ -179,7 +191,7 @@ pub(crate) fn retire_if_abandoned(
     })?;
     let discovery = match root.open_session(key) {
         Ok(discovery) => discovery,
-        Err(DiscoveryError::SessionNotFound) => return Ok(false),
+        Err(DiscoveryError::SessionNotFound) => return Ok(StartingRetirement::NotRetired),
         Err(error) => {
             return Err(AbandonedStartingRetirementError::Unavailable(format!(
                 "managed Starting discovery is unavailable: {error}"
@@ -188,7 +200,7 @@ pub(crate) fn retire_if_abandoned(
     };
     let lifetime_lock = match discovery.acquire_lifetime_lock() {
         Ok(lock) => lock,
-        Err(DiscoveryError::AlreadyLocked { .. }) => return Ok(false),
+        Err(DiscoveryError::AlreadyLocked { .. }) => return Ok(StartingRetirement::NotRetired),
         Err(error) => {
             return Err(AbandonedStartingRetirementError::Unavailable(format!(
                 "managed Starting lifetime authority is unavailable: {error}"
@@ -203,7 +215,7 @@ pub(crate) fn retire_if_abandoned(
             ))
         })?
     else {
-        return exact_retirement_is_archived(
+        return archived_retirement(
             &discovery,
             identity,
             generation,
@@ -218,7 +230,7 @@ pub(crate) fn retire_if_abandoned(
         ));
     }
     if matches!(current, DiscoveryManifest::Ready(_)) {
-        return Ok(false);
+        return Ok(StartingRetirement::NotRetired);
     }
     inject_retirement_error("process_observation_unavailable", || {
         AbandonedStartingRetirementError::Unavailable(
@@ -226,9 +238,9 @@ pub(crate) fn retire_if_abandoned(
         )
     })?;
     if !exact_processes_are_absent(generation)? {
-        return Ok(false);
+        return Ok(StartingRetirement::NotRetired);
     }
-    let exited = match current {
+    let (exited, retired) = match current {
         DiscoveryManifest::Starting(starting) => {
             let now = super::unix_time_ms();
             let exited = ExitedManifest {
@@ -274,14 +286,15 @@ pub(crate) fn retire_if_abandoned(
                     "publish abandoned Starting exit result is fault-injected unknown".to_string(),
                 )
             })?;
-            exited
+            (exited, StartingRetirement::HostLost)
         }
-        DiscoveryManifest::Exited(exited)
-            if abandoned_retirement_matches_checkpoint(&exited, generation, retirement) => exited,
-        DiscoveryManifest::Exited(_) => {
-            return Err(AbandonedStartingRetirementError::Conflict(
-                "managed Starting exited tombstone changed".to_string(),
-            ));
+        DiscoveryManifest::Exited(exited) => {
+            let retired = exited_retirement(&exited, generation, retirement).ok_or_else(|| {
+                AbandonedStartingRetirementError::Conflict(
+                    "managed Starting exited tombstone changed".to_string(),
+                )
+            })?;
+            (exited, retired)
         }
         DiscoveryManifest::Ready(_) => unreachable!("Ready returned before absence cleanup"),
     };
@@ -300,16 +313,16 @@ pub(crate) fn retire_if_abandoned(
             "retire abandoned Starting discovery result is fault-injected unknown".to_string(),
         )
     })?;
-    Ok(true)
+    Ok(retired)
 }
 
-fn exact_retirement_is_archived(
+fn archived_retirement(
     discovery: &SessionDiscovery,
     identity: &ManagedCreateReconcileRequest,
     generation: &ManagedStartingGeneration,
     expected_provider_id: Option<&str>,
     retirement: AbandonedStartingRetirement,
-) -> Result<bool, AbandonedStartingRetirementError> {
+) -> Result<StartingRetirement, AbandonedStartingRetirementError> {
     let fence = generation.generation_fence();
     let expected = ManifestGeneration {
         host_instance_id: fence.host_instance_id().to_string(),
@@ -327,16 +340,38 @@ fn exact_retirement_is_archived(
             ))
         })?
     else {
-        return Ok(false);
+        return Ok(StartingRetirement::NotRetired);
     };
-    if !common_matches_checkpoint(&exited.common, identity, generation, expected_provider_id)
-        || !abandoned_retirement_matches_checkpoint(&exited, generation, retirement)
-    {
-        return Err(AbandonedStartingRetirementError::Conflict(
-            "managed Starting retired generation identity changed".to_string(),
-        ));
+    common_matches_checkpoint(&exited.common, identity, generation, expected_provider_id)
+        .then(|| exited_retirement(&exited, generation, retirement))
+        .flatten()
+        .ok_or_else(|| {
+            AbandonedStartingRetirementError::Conflict(
+                "managed Starting retired generation identity changed".to_string(),
+            )
+        })
+}
+
+/// What the exit published for this exact generation says about its end.
+/// `None` when the exit is not this generation's, or not one that
+/// `retirement` may settle: a rehost keeps a replacement whose provider exited
+/// as a conflict, since it would launch the same identity again.
+fn exited_retirement(
+    exited: &ExitedManifest,
+    generation: &ManagedStartingGeneration,
+    retirement: AbandonedStartingRetirement,
+) -> Option<StartingRetirement> {
+    if abandoned_retirement_matches_checkpoint(exited, generation, retirement) {
+        return Some(StartingRetirement::HostLost);
     }
-    Ok(true)
+    match retirement {
+        AbandonedStartingRetirement::ManagedCreate => {
+            exited_matches_checkpoint(exited, generation)
+                .then_some(StartingRetirement::ProviderExited)
+        }
+        #[cfg(unix)]
+        AbandonedStartingRetirement::RehostReplacement => None,
+    }
 }
 
 fn common_matches_checkpoint(

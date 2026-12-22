@@ -265,7 +265,21 @@ fn source_retirement(
                 reason: StaleDiscoveryReason::MissingManifest,
                 ..
             },
-        ) => return Ok(None),
+        ) => {
+            // A Refresh cut after it archived the exit of an unfinished launch
+            // left the create ledger to settle. Until then that source keeps
+            // the writer claim of its conversation.
+            let unfinished = managed_create_ledger::starting_generation(
+                catalog.discovery_root(),
+                source_request.workspace_id(),
+                source_request.session_id(),
+            )?;
+            if unfinished.is_some() {
+                let identity = reconcile_identity(source_request)?;
+                let _ = managed_create_reconcile::reconcile(catalog.discovery_root(), &identity);
+            }
+            return Ok(None);
+        }
         // A source not Ready yet still names its generation. Its create
         // reconciliation retires it once its Host and provider are gone, and
         // asks for a retry only while it still starts.
