@@ -1,4 +1,5 @@
-use std::ffi::OsStr;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -14,6 +15,21 @@ enum Unavailable {
     NotExecutable,
     LookupFailed,
     PathMissing,
+}
+
+/// Whether finding a provider's program failed because it is missing or
+/// cannot run, as opposed to a lookup that could not tell.
+pub(crate) fn provider_executable_missing(error: &BackendDispatchError) -> bool {
+    error
+        .details
+        .as_ref()
+        .and_then(|details| details["reasonCode"].as_str())
+        .is_some_and(|reason| {
+            matches!(
+                reason,
+                "provider_executable_not_found" | "provider_executable_not_executable"
+            )
+        })
 }
 
 impl Unavailable {
@@ -111,6 +127,30 @@ fn resolve_on_path(
     Err(reason.error())
 }
 
+/// Whether this backend keeps a variable of its own environment from the
+/// providers it runs: its session's and Hmux's.
+fn withheld_from_providers(name: &str) -> bool {
+    name == "HMUX"
+        || name.starts_with("HMUX_")
+        || name.starts_with("DURE_")
+        || crate::claude_structured_runtime::outer_claude_session_environment(name)
+}
+
+/// This backend's environment as a provider it runs gets it, before any
+/// login's own variables. A variable that is not text is left out.
+pub(crate) fn provider_environment() -> BTreeMap<String, String> {
+    provider_environment_of(std::env::vars_os())
+}
+
+fn provider_environment_of(
+    variables: impl Iterator<Item = (OsString, OsString)>,
+) -> BTreeMap<String, String> {
+    variables
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .filter(|(name, _)| !withheld_from_providers(name))
+        .collect()
+}
+
 /// Gives a provider process this backend's environment without its own
 /// session and Hmux variables, and the selected login's `environment` on top.
 pub(crate) fn apply_provider_environment(
@@ -118,12 +158,7 @@ pub(crate) fn apply_provider_environment(
     environment: &hmux_client::ProviderStateEnvironment,
 ) {
     for (key, _) in std::env::vars_os() {
-        let name = key.to_string_lossy();
-        if name == "HMUX"
-            || name.starts_with("HMUX_")
-            || name.starts_with("DURE_")
-            || crate::claude_structured_runtime::outer_claude_session_environment(&name)
-        {
+        if withheld_from_providers(&key.to_string_lossy()) {
             command.env_remove(key);
         }
     }
@@ -187,6 +222,32 @@ fn version_in_range(output: &[u8], minimum: [u64; 3], maximum_exclusive: [u64; 3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A provider gets this backend's environment without the backend's own
+    /// session and Hmux variables, and the usage check's renewal the same.
+    #[test]
+    fn a_provider_gets_the_environment_without_the_backends_own_variables() {
+        let variables = [
+            ("PATH", "/usr/bin"),
+            ("ANTHROPIC_BASE_URL", "https://example.test"),
+            ("HMUX", "1"),
+            ("HMUX_SESSION", "s"),
+            ("DURE_HOME", "/home/person/.dure"),
+            ("CLAUDE_PID", "42"),
+            ("DISABLE_AUTOUPDATER", "1"),
+        ]
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        assert_eq!(
+            provider_environment_of(variables.into_iter()),
+            BTreeMap::from([
+                (
+                    "ANTHROPIC_BASE_URL".to_owned(),
+                    "https://example.test".to_owned()
+                ),
+                ("PATH".to_owned(), "/usr/bin".to_owned()),
+            ])
+        );
+    }
 
     #[test]
     fn project_move_version_requires_known_supported_cross_project_resume() {

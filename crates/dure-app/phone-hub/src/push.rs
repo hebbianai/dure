@@ -16,6 +16,7 @@ pub mod test_grant;
 mod test_service;
 
 pub use address::{OVERRIDE_FILE, ServiceInUse};
+pub use https::tls_config;
 pub(crate) use record::expires_at as grant_expires_at;
 pub use record::{AlertRoute, AlertState, PushApi};
 use registration::ask_v1;
