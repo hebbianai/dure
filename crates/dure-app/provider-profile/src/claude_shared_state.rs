@@ -11,11 +11,9 @@ use super::{
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-
-use crate::claude_settings::ProjectRoots;
 
 const SCHEMA_VERSION: u64 = 1;
 const STATE_FILE: &str = ".claude.json";
@@ -33,10 +31,22 @@ const LOCK_NAME: &str = "claude-shared-state-v1";
 /// Claude Code 2.1.354 accepts an answer for the folder or one above it, up to
 /// the top of its checkout, and one for the repository's main folder, which
 /// also covers every linked worktree. A folder above a repository covers only
-/// folders outside any repository. An entry of `false` never made it ask.
+/// folders outside any repository. An entry of `false` never made it ask. A
+/// folder whose `.git` names a repository that does not name it back gets none
+/// of that repository's trust.
 pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool, String> {
     let source = read_source("unattended-launch".into(), config.to_path_buf())?;
-    let roots = ProjectRoots::locate(workspace)?;
+    let workspace = workspace.canonicalize().map_err(|_| {
+        error(
+            "credential_shared_state_source_invalid",
+            "workspace is unavailable",
+        )
+    })?;
+    // Whatever `.git` is there, the folders above it are not its checkout's.
+    let checkout = workspace.ancestors().find(|folder| {
+        std::fs::symlink_metadata(folder.join(".git"))
+            .map_or_else(|error| error.kind() != ErrorKind::NotFound, |_| true)
+    });
     let accepted = |folder: &Path| {
         folder.to_str().is_some_and(|folder| {
             source.state.get(&SharedKey::ProjectField(
@@ -45,12 +55,13 @@ pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool,
             )) == Some(&Value::Bool(true))
         })
     };
-    Ok(accepted(&roots.canonical_root)
-        || roots
-            .directory
-            .ancestors()
-            .take_while(|folder| !roots.is_repository() || folder.starts_with(&roots.toplevel))
-            .any(accepted))
+    Ok(workspace
+        .ancestors()
+        .take_while(|folder| checkout.is_none_or(|checkout| folder.starts_with(checkout)))
+        .any(accepted)
+        || checkout
+            .and_then(dure_git_checkout::linked_worktree_repository)
+            .is_some_and(|repository| accepted(&repository)))
 }
 const PROJECT_FIELDS: &[&str] = &[
     "disabledMcpjsonServers",
