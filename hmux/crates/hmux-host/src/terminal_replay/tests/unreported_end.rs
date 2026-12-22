@@ -161,12 +161,12 @@ fn a_step_reported_after_the_turn_was_cancelled_ends_too() {
     // The end of the next turn, which its hook reports, settles that.
     begins_turn(&mut replay);
     replay.ingest_output(DONE).unwrap();
-    let ended = state_report(
+    let completed = state_report(
         AgentRuntimeActivity::Waiting,
         AgentRuntimeAttention::None,
-        false,
+        true,
     );
-    replay.apply_agent_state_report(ended).unwrap();
+    replay.apply_agent_state_report(completed).unwrap();
     assert!(idle(&replay, Instant::now()));
 }
 
