@@ -122,6 +122,28 @@ export function planFeedUpdate({ channel = "beta", tag, bytes, signature, previo
   };
 }
 
+/** The contents API can return the old blob briefly after a PUT commits,
+ * even when the PUT response was lost. Retry only the read. */
+export function writeFeed({ channel, tag, bytes, signature }, { read, write, interval, wait, sleep }) {
+  const plan = () => planFeedUpdate({ channel, tag, bytes, signature, previous: read() });
+  const update = plan();
+  let writeError;
+  if (update) {
+    try {
+      write(update);
+    } catch (error) {
+      writeError = error;
+    }
+  }
+  const deadline = performance.now() + wait;
+  while (plan() !== null) {
+    const remaining = deadline - performance.now();
+    if (!update || remaining <= 0)
+      throw writeError ?? new Error(`${channel}_metadata_readback_mismatch`);
+    sleep(Math.min(interval, remaining));
+  }
+}
+
 /** Poll the anonymous URL a written feed is served at until it serves
  * `bytes`: raw.githubusercontent.com caches a feed for up to five minutes,
  * and disagreement after `polls` checks stays red. */

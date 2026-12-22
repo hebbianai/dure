@@ -30,7 +30,7 @@ use target_wait::{TargetFacts, TargetStep};
 use dure_app::{
     AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
     AgentInteractionProfileV1, AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1,
-    AgentNativeTurnFailureV1, AgentQueuedTurnStore, AgentRecoveryAttemptV1,
+    AgentNativeTurnFailureV1, AgentQueuedTurnStore, AgentRecoveryAttemptV1, AgentRecoveryRecordV1,
     AgentRecoverySetAsideV1, AgentRecoveryStopV1, AgentRecoveryStore,
     AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
     AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
@@ -427,8 +427,8 @@ enum MayStartV1 {
     /// The failure is no longer current, or the policy no longer covers the
     /// attempt: a person, a new turn or another failure took over.
     Superseded,
-    /// The failure's own terminal runs a turn, whose end decides, or shows a
-    /// dialog, whose answer does.
+    /// The failure's own terminal or Chat runs a turn, whose end decides, or
+    /// its terminal shows a dialog, whose answer does.
     Undecided,
 }
 
@@ -495,18 +495,50 @@ async fn may_start(
         })
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
-    let current = matches!(&read, AgentTimelineReadV1::Page { page }
+    let same_conversation = matches!(&read, AgentTimelineReadV1::Page { page }
         if page.binding.interaction_session_id == record.source.interaction_session_id
             && page.binding.agent_id == record.source.agent_id
             && page.binding.provider_id == record.source.provider_id
             && page.binding.execution_profile == record.source.execution_profile
             && page.binding.timeline_epoch == record.source.timeline_epoch
             && page.binding.provider_conversation_ref == record.source.provider_conversation_ref
-            && page.latest_failure.as_ref() == Some(&record.failure)
-            && page.active_turn.is_none() && page.pending_requests.is_empty()
             && page.goal.as_ref().map(|goal| goal.revision) == record.goal_revision);
-    if !current {
+    let AgentTimelineReadV1::Page { page } = &read else {
         return Ok(MayStartV1::Superseded);
+    };
+    if !same_conversation {
+        return Ok(MayStartV1::Superseded);
+    }
+    let resting = page.active_turn.is_none() && page.pending_requests.is_empty();
+    if !resting || page.latest_failure.as_ref() != Some(&record.failure) {
+        // A turn Claude began by itself ends the wait only once it has ended
+        // and its records don't say that the conversation scheduled it.
+        if !state
+            .store
+            .agent_recovery_wait_unwritten(&record.attempt_id)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?
+        {
+            return Ok(MayStartV1::Superseded);
+        }
+        // Without its provider that turn never ends, and an attempt that held
+        // it would keep the conversation from being relaunched.
+        if !resting
+            && state
+                .agent_conversation_runtimes
+                .resolve(&page.binding)
+                .is_ok()
+        {
+            return Ok(MayStartV1::Undecided);
+        }
+        if !resting
+            || crate::agent_conversation_outcome::ConversationOutcome::from_page(page)
+                .provider_exit
+                .is_some()
+            || !chat_ran_only_scheduled_turns(state, record).await?
+        {
+            return Ok(MayStartV1::Superseded);
+        }
     }
     // A saved failed turn is not queued work. In particular, the old
     // conversation may outlive the process its owner replaced elsewhere.
@@ -519,20 +551,18 @@ async fn may_start(
             .await
             .map_err(|_| "agent_recovery_store_failed")?
     {
-        if let AgentTimelineReadV1::Page { page } = &read {
-            if crate::agent_conversation_outcome::ConversationOutcome::from_page(page)
-                .provider_exit
-                .is_some()
-            {
-                return Ok(MayStartV1::OnNextStart);
-            }
-            if state
-                .agent_conversation_runtimes
-                .resolve(&page.binding)
-                .is_err()
-            {
-                return Err("agent_recovery_host_unavailable");
-            }
+        if crate::agent_conversation_outcome::ConversationOutcome::from_page(page)
+            .provider_exit
+            .is_some()
+        {
+            return Ok(MayStartV1::OnNextStart);
+        }
+        if state
+            .agent_conversation_runtimes
+            .resolve(&page.binding)
+            .is_err()
+        {
+            return Err("agent_recovery_host_unavailable");
         }
     }
     Ok(MayStartV1::Yes)
@@ -592,7 +622,32 @@ async fn rests_after_scheduled_turns(
     ) else {
         return false;
     };
-    only_scheduled_turns_since(state, selection, &conversation, since).await
+    only_scheduled_turns_since(state, selection, &conversation, since, true).await
+}
+
+/// `rests_after_scheduled_turns` for a Chat, whose timeline shows a turn that
+/// Claude began by itself without what began it: a prompt the conversation
+/// scheduled, or a background task that reported back. After a report Claude
+/// may have gone on with the failed turn, which a Chat would send again whole.
+async fn chat_ran_only_scheduled_turns(
+    state: &ServiceState,
+    record: &AgentRecoveryRecordV1,
+) -> Result<bool, &'static str> {
+    let (Some(conversation), Ok(since)) = (
+        record.source.provider_conversation_ref.as_deref(),
+        u64::try_from(record.failure.created_at_ms),
+    ) else {
+        return Ok(false);
+    };
+    let Some(selection) = state
+        .store
+        .agent_runtime_selection(&record.source.agent_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?
+    else {
+        return Ok(false);
+    };
+    Ok(only_scheduled_turns_since(state, &selection, conversation, since, false).await)
 }
 
 /// The reset a same-account continuation waits for, while it is still ahead.

@@ -1332,7 +1332,7 @@ fn prompt(session: &mut Session, at: u64, origin: Option<&str>, more: serde_json
 
 fn only_scheduled(session: &Session, limits: &Limits) -> bool {
     session.write();
-    only_scheduled_claude_turns_since_at(&session.file, T0, limits)
+    only_scheduled_claude_turns_since_at(&session.file, T0, true, limits)
 }
 
 #[test]
@@ -1355,6 +1355,18 @@ fn only_prompts_the_conversation_scheduled_leave_its_turns_scheduled() {
     prompt(&mut s, T0 + 6_000, Some("task_notification"), json!({}));
     s.push(json!({"type":"attachment","timestamp":iso(T0 + 7_000),"attachment":{"type":"queued_command","commandMode":"task-notification","prompt":"done"}}));
     assert!(only_scheduled(&s, &limits));
+    let without_reports =
+        |s: &Session| only_scheduled_claude_turns_since_at(&s.file, T0, false, &limits);
+    assert!(!without_reports(&s), "a task reported back");
+    let mut scheduled_alone = Session::new();
+    prompt(
+        &mut scheduled_alone,
+        T0 + 1_000,
+        Some("scheduled"),
+        json!({"isMeta": true}),
+    );
+    scheduled_alone.write();
+    assert!(without_reports(&scheduled_alone));
 
     let queued = json!({"type":"attachment","timestamp":iso(T0 + 8_000),"attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":"Stop"}});
     let interrupted = json!({"type":"user","timestamp":iso(T0 + 8_000),"interruptedMessageId":"msg-1","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}});

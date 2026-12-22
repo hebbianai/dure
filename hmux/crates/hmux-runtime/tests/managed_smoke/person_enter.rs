@@ -34,13 +34,13 @@ fn send_while_a_panel_is_open(label: &str, over_draft: bool) {
 
     enters(&fixture, "2", ">");
     assert_eq!(
-        send_finished.recv_timeout(Duration::from_secs(15)),
+        send_finished.recv_timeout(STATE_WAIT),
         Ok(Ok(true)),
         "the send goes once the prompt is back, though no report follows"
     );
     sender.join().unwrap();
     let received = || fs::read_to_string(&fixture.received_prompt).unwrap_or_default();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     while received().lines().count() < 2 && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }

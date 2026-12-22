@@ -177,14 +177,16 @@ pub(crate) async fn dropped_wakeup(
     .await
 }
 
-/// Whether only prompts this Claude conversation scheduled for itself started
-/// turns in it since `since_unix_ms`, by the records of the account it runs
-/// on; false when they can't say.
+/// Whether only prompts this Claude conversation scheduled for itself, and with
+/// `or_task_reports` tasks it left in the background, started turns in it since
+/// `since_unix_ms`, by the records of the account it runs on; false when they
+/// can't say.
 pub(crate) async fn only_scheduled_turns_since(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     conversation: &str,
     since_unix_ms: u64,
+    or_task_reports: bool,
 ) -> bool {
     let conversation = conversation.to_owned();
     read_records(state, source, move |projects| {
@@ -192,7 +194,11 @@ pub(crate) async fn only_scheduled_turns_since(
             return None;
         }
         let (_, file) = find_claude_conversation(projects, &conversation)?;
-        Some(only_scheduled_claude_turns_since(&file, since_unix_ms))
+        Some(only_scheduled_claude_turns_since(
+            &file,
+            since_unix_ms,
+            or_task_reports,
+        ))
     })
     .await
     .unwrap_or(false)
