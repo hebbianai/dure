@@ -134,6 +134,27 @@ impl TerminalReplay {
             }))
     }
 
+    /// Whether an idle report whose activity cannot supersede ordered turn
+    /// state (`causal_report_matches`) still carries an in-order conversation
+    /// identity announcement (such as Claude's `SessionStart` for an in-place
+    /// `/resume` or `/branch`).
+    pub(super) fn causal_identity_matches(&self, report: &AgentStateReportObservation) -> bool {
+        let Some(incoming) = &report.causality else {
+            return false;
+        };
+        !report.turn_completed
+            && report.projected_activity() != AgentRuntimeActivity::Working
+            && report.attention == AgentRuntimeAttention::None
+            && report.resolved_startup_gate.is_none()
+            && self
+                .report_causality
+                .as_ref()
+                .is_none_or(|current| incoming.sequence > current.sequence)
+            && self
+                .conversation_identity_sequence
+                .is_none_or(|sequence| incoming.sequence > sequence)
+    }
+
     /// A submit starts a new work boundary even if its provider begin report
     /// is lost. It takes the reported turn's identity, so an older
     /// completion cannot acknowledge it, while the turn's own end can still
