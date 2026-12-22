@@ -17,21 +17,21 @@ describe("answerHubAgentRemove", () => {
 		useStore.setState({ agents: [] });
 	});
 
-	it("returns agent_unknown when the desktop does not present the agent", async () => {
+	it("closes nothing for an agent this desktop does not show", async () => {
 		const report = vi.fn(async () => true);
 		await answerHubAgentRemove(
-			{ request_id: "agent-remove-1", agent_id: "missing-agent", action_id: "act-1" },
+			{ request_id: "agent-remove-1", agent_id: "missing-agent" },
 			report,
 		);
 		expect(removeAgentWithResourcesMock).not.toHaveBeenCalled();
 		expect(report).toHaveBeenCalledWith("agent-remove-1", {
 			removed: false,
 			code: "agent_unknown",
-			detail: "This computer has no such agent",
+			detail: "This desktop shows no such agent",
 		});
 	});
 
-	it("removes a presented agent through removeAgentWithResources", async () => {
+	it("closes a shown agent through the desktop's own Remove", async () => {
 		useStore.setState({
 			agents: [{ id: "agent-1" } as never],
 		});
@@ -39,30 +39,30 @@ describe("answerHubAgentRemove", () => {
 		const report = vi.fn(async () => true);
 
 		await answerHubAgentRemove(
-			{ request_id: "agent-remove-2", agent_id: "agent-1", action_id: "act-2" },
+			{ request_id: "agent-remove-2", agent_id: "agent-1" },
 			report,
 		);
 		expect(removeAgentWithResourcesMock).toHaveBeenCalledWith("agent-1");
 		expect(report).toHaveBeenCalledWith("agent-remove-2", { removed: true });
 	});
 
-	it("classifies source_retained errors distinctly from generic failures", async () => {
+	it("reports a row it could not close", async () => {
 		useStore.setState({
 			agents: [{ id: "agent-1" } as never],
 		});
 		removeAgentWithResourcesMock.mockRejectedValue(
-			new Error("agent_runtime_source_retained"),
+			new Error("backend_unreachable"),
 		);
 		const report = vi.fn(async () => true);
 
 		await answerHubAgentRemove(
-			{ request_id: "agent-remove-3", agent_id: "agent-1", action_id: "act-3" },
+			{ request_id: "agent-remove-3", agent_id: "agent-1" },
 			report,
 		);
 		expect(report).toHaveBeenCalledWith("agent-remove-3", {
 			removed: false,
-			code: "source_retained",
-			detail: "agent_runtime_source_retained",
+			code: "remove_failed",
+			detail: "backend_unreachable",
 		});
 	});
 });

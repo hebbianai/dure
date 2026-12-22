@@ -7,7 +7,7 @@ use super::*;
 use crate::agent_chat::{AgentChatSink, BackendFailure, ChatAction, ChatChanges};
 use crate::agent_mute::AgentMutes;
 use crate::agent_read::{AgentReads, Marks};
-use crate::agent_remove::AgentRemovals;
+use crate::agent_remove::{AgentRemoval, AgentRemovals};
 use crate::conversation::{
     ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
     TranscriptRequest,
@@ -23,7 +23,7 @@ use dure_hub_protocol::agent_chat::{
     AgentChatAnswer, AgentChatRefusal, HubAgentChatActionResult, HubAgentChatTimelineResult,
 };
 use dure_hub_protocol::agent_read::HubAgentReadResult;
-use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
+use dure_hub_protocol::agent_remove::{AgentRemoveRefusal, HubAgentRemoveResult};
 use dure_hub_protocol::agent_setting::{AgentSetting, HubAgentSettingResult};
 use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
 use dure_hub_protocol::conversation::{
@@ -43,6 +43,7 @@ use dure_hub_protocol::start_agent::HubStartAgentResult;
 use dure_hub_protocol::watch::Changes;
 use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::io::{Read as _, Write as _};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -299,17 +300,19 @@ impl AgentMutes for Sides {
 }
 
 impl AgentRemovals for Sides {
+    fn removable(&self, _: &[&str], _: Duration) -> HashSet<String> {
+        HashSet::new()
+    }
+
+    /// Refused, so the screen after it hears nothing and one write is one press.
     fn remove(
         &self,
-        agent_id: &str,
-        _: &str,
+        removal: AgentRemoval<'_>,
         _: Duration,
         permission: &PhonePermission,
-    ) -> Option<HubAgentRemoveResult> {
-        (agent_id == OWN).then(|| {
-            self.write(agent_id, permission);
-            HubAgentRemoveResult::removed()
-        })
+    ) -> HubAgentRemoveResult {
+        self.write(removal.agent_id, permission);
+        HubAgentRemoveResult::refused("no", AgentRemoveRefusal::NotRemovable)
     }
 }
 

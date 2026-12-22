@@ -3,22 +3,19 @@
  *
  * Offered only for rows where a reachable computer advertised
  * `presentation.removable === true`, so older computers are never asked.
- * Workspaces, worktrees and conversation history are always preserved.
+ * The confirmation comes first, then the owner check every approval passes
+ * (`approvalAnswers.ts`). The workspace, files and history stay.
  */
 
 import type { HubAgentRemoveRefusal } from "@/lib/hub/agentRemoveWire";
 import type { HubSessions } from "./allSessions";
+import type { AgentRemoveOutcome } from "./agentRemoveWire";
+import { sendAgentRemoval } from "./approvalAnswers";
+import type { ApprovalGate } from "./approvalGate";
 import iconTrash from "./assets/icon-trash.svg";
 import { renderConfirmDialog } from "./confirmDialog";
 import { t } from "./i18n";
-import { invoke } from "./invokeCommand";
 import type { RowMenuItem } from "./sessionRowMenu";
-
-export interface AgentRemoveOutcome {
-  removed: boolean;
-  detail: string | null;
-  code: HubAgentRemoveRefusal | null;
-}
 
 export interface RemovableAgent {
   readonly hubId: string;
@@ -28,18 +25,6 @@ export interface RemovableAgent {
 }
 
 export type RemoveConfirmState = RemovableAgent & { readonly busy?: boolean };
-
-/** Ask the paired computer to stop and remove one agent while preserving files and history. */
-function hubRemoveAgent(
-  hubId: string,
-  agentId: string,
-  actionId: string,
-): Promise<AgentRemoveOutcome> {
-  return invoke<AgentRemoveOutcome>("hub_remove_agent", {
-    id: hubId,
-    input: { agentId, actionId },
-  });
-}
 
 /**
  * The agent removal target for one session row, from the first reachable
@@ -96,39 +81,62 @@ export function renderRemoveAgentConfirm(
   );
 }
 
-/** Run the removal RPC, toast/banner handling, and fresh catalog read. */
-export async function executeAgentRemove(
-  target: RemovableAgent,
-  actionId: string,
-  callbacks: {
-    readonly describeError: (error: unknown) => string;
-    readonly report: (message: string) => void;
-    readonly finish: (removed: boolean) => void;
-    readonly refresh: () => Promise<void>;
-    readonly onRefusal: (message: string) => void;
-  },
-): Promise<void> {
-  let removed = false;
-  let refusal: string | undefined;
-  try {
-    const answer = await hubRemoveAgent(target.hubId, target.agentId, actionId);
-    removed = answer.removed;
-    if (removed) callbacks.report(t("agentRemove.done"));
-    else refusal = agentRemoveRefusalText(answer.code);
-  } catch (error) {
-    refusal = callbacks.describeError(error);
-  }
-  callbacks.finish(removed);
-  try {
-    await callbacks.refresh();
-  } finally {
-    if (refusal !== undefined) callbacks.onRefusal(refusal);
-  }
+/** Removes agents, one press at a time. */
+export interface AgentRemover {
+  /** After the confirmation: checks the owner, asks the computer, says how it
+   * went and reads the lists again. */
+  readonly remove: (target: RemovableAgent) => Promise<void>;
+}
+
+export function createAgentRemover(port: {
+  readonly gate: () => ApprovalGate;
+  readonly newActionId: () => string;
+  readonly describeError: (error: unknown) => string;
+  readonly report: (message: string) => void;
+  /** The owner check or the computer's answer is in. */
+  readonly finish: (removed: boolean) => void;
+  readonly refresh: () => Promise<void>;
+  readonly onRefusal: (message: string) => void;
+}): AgentRemover {
+  /** The last press whose outcome is unknown, so pressing Remove on that agent
+   * again is the same press and never a second removal. */
+  let open: { readonly agent: string; readonly actionId: string } | undefined;
+
+  return {
+    async remove({ hubId, agentId }) {
+      const agent = JSON.stringify([hubId, agentId]);
+      const actionId = open?.agent === agent ? open.actionId : port.newActionId();
+      open = { agent, actionId };
+      let answer: AgentRemoveOutcome | undefined;
+      let refusal: string | undefined;
+      try {
+        answer = await sendAgentRemoval(port.gate(), hubId, agentId, actionId);
+        // The owner check did not pass, which its own notice says. Nothing was sent.
+        if (answer === undefined) {
+          open = undefined;
+          return port.finish(false);
+        }
+        if (answer.code !== "screen_silent") open = undefined;
+        if (answer.removed) port.report(t("agentRemove.done"));
+        else refusal = agentRemoveRefusalText(answer.code);
+      } catch (error) {
+        refusal = port.describeError(error);
+      }
+      port.finish(answer?.removed === true);
+      try {
+        await port.refresh();
+      } finally {
+        // A read clears the banner, so the refusal is shown after it.
+        if (refusal !== undefined) port.onRefusal(refusal);
+      }
+    },
+  };
 }
 
 const REFUSALS: { readonly [Code in HubAgentRemoveRefusal]: string } = {
   invalid_request: "agentRemove.refused.unknown",
   agent_unknown: "agentRemove.refused.agentUnknown",
+  not_removable: "agentRemove.refused.notRemovable",
   screen_unreachable: "hub.refused.screenUnreachable",
   screen_silent: "agentRemove.refused.screenSilent",
   source_retained: "agentRemove.refused.sourceRetained",

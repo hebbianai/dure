@@ -124,7 +124,7 @@ pub(super) struct ServedHub<'a> {
     pub agent_mutes: Option<&'a dyn super::agent_mute::AgentMutes>,
     /// The side that stops and removes this box's own agents on the backend.
     pub agent_removals: Option<&'a dyn super::agent_remove::AgentRemovals>,
-    /// The desktop screen side of agent removal.
+    /// The screen that closes the row and panes of an agent it removed.
     pub agent_remove_sink: Option<&'a super::agent_remove::AgentRemoveSink>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub conversations: Option<&'a dyn conversation::ConversationSink>,
@@ -498,8 +498,8 @@ impl HubServices {
         self
     }
 
-    /// Ask the desktop screen to stop and remove an Agent before falling back
-    /// to the local backend (`RemoveAgentV1`).
+    /// Tell the desktop screen which agent the backend removed for a phone, so
+    /// its row and panes close (`RemoveAgentV1`).
     #[must_use]
     pub fn removing_agents_on_screen(
         mut self,

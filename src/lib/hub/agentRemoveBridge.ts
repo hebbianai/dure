@@ -1,9 +1,10 @@
 /**
- * Applying an agent removal request from a paired phone on this desktop.
+ * Closing on this desktop what a paired phone removed.
  *
- * Uses `removeAgentWithResources` — the same owner the desktop's own menus
- * call — so open panes and sidebar registrations are torn down cleanly while
- * preserving workspaces, worktrees and conversation history.
+ * The backend already removed the agent when it asks. This runs the desktop's
+ * own Remove (`removeAgentWithResources`), which finds the recorded removal
+ * and closes the row and the panes. An agent this desktop does not show has
+ * nothing to close.
  */
 
 import { removeAgentWithResources } from "@/lib/agents/resourceLifecycle";
@@ -14,33 +15,32 @@ import type {
 import { errorMessage } from "@/lib/payloadGuards";
 import { useStore } from "@/store";
 
-async function removed({
+async function closed({
 	agent_id: agentId,
 }: HubAgentRemoveDispatch): Promise<HubAgentRemoveReply> {
-	const agent = useStore.getState().agents.find(({ id }) => id === agentId);
-	if (!agent) {
+	if (!useStore.getState().agents.some(({ id }) => id === agentId)) {
 		return {
 			removed: false,
 			code: "agent_unknown",
-			detail: "This computer has no such agent",
+			detail: "This desktop shows no such agent",
 		};
 	}
 	try {
-		await removeAgentWithResources(agent.id);
+		await removeAgentWithResources(agentId);
 	} catch (error) {
-		const message = errorMessage(error);
-		const code = message.includes("source_retained")
-			? "source_retained"
-			: "remove_failed";
-		return { removed: false, code, detail: message };
+		return {
+			removed: false,
+			code: "remove_failed",
+			detail: errorMessage(error),
+		};
 	}
 	return { removed: true };
 }
 
-/** One phone request: remove the agent through the desktop's owner, then report. */
+/** One removal the backend made for a phone: close it here, then report. */
 export async function answerHubAgentRemove(
 	dispatch: HubAgentRemoveDispatch,
 	report: (requestId: string, reply: HubAgentRemoveReply) => Promise<unknown>,
 ): Promise<void> {
-	await report(dispatch.request_id, await removed(dispatch));
+	await report(dispatch.request_id, await closed(dispatch));
 }

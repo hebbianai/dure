@@ -7007,7 +7007,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(await menuLabels()).toContain(t("agentSetting.notifications.unmute"));
   });
 
-  it("deletes a removable agent from the row menu after confirmation", async () => {
+  it("removes an agent from the row menu after the confirmation", async () => {
     pairedLaptop();
     hubCatalogSessions = [{
       ...remoteSession(),

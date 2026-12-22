@@ -1,6 +1,7 @@
 /**
  * The one way an answer to what an agent or a server key asks leaves this
- * phone: Allow, Deny, and a key's accept or decline. Each goes through an
+ * phone: Allow, Deny, and a key's accept or decline. Removing an agent, which
+ * can't be taken back, leaves the same way. Each goes through an
  * `ApprovalGate`, which asks for the owner by the person's setting, or for a
  * key's accept every time. `undefined`: the sheet did not pass, so nothing was
  * sent.
@@ -10,6 +11,7 @@
  * terminal pass the same gate as its `guardInput`.
  */
 
+import { type AgentRemoveOutcome, agentRemoveCommands } from "./agentRemoveWire";
 import type { ApprovalGate } from "./approvalGate";
 import { type AgentChatAction, type AgentChatActionAnswer, type AgentChatTarget, ipc } from "./ipc";
 import { type HubKeyAnswerResult, keyAskCommands } from "./keyAskWire";
@@ -70,4 +72,13 @@ export function sendKeyAnswer(
 	...answer: Parameters<typeof keyAskCommands.hubSshKeyAnswer>
 ): Promise<HubKeyAnswerResult | undefined> {
 	return past(gate, key, () => keyAskCommands.hubSshKeyAnswer(...answer));
+}
+
+/** Removes an agent on its computer. A retry of the press the owner already
+ * passed for keeps its `actionId`, so it asks for nobody again. */
+export function sendAgentRemoval(
+	gate: ApprovalGate,
+	...removal: Parameters<typeof agentRemoveCommands.hubRemoveAgent>
+): Promise<AgentRemoveOutcome | undefined> {
+	return past(gate, JSON.stringify(["remove", ...removal]), () => agentRemoveCommands.hubRemoveAgent(...removal));
 }

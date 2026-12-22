@@ -12,7 +12,7 @@
  */
 
 import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
-import type { AgentRemoveOutcome } from "../agentRemove";
+import type { AgentRemoveOutcome } from "../agentRemoveWire";
 import type { BackgroundWorkAnswer } from "../backgroundWork";
 import type { ServerReport } from "../census";
 import type {

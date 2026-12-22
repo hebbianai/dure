@@ -9,7 +9,6 @@
 export interface HubAgentRemoveDispatch {
 	readonly request_id: string;
 	readonly agent_id: string;
-	readonly action_id: string;
 }
 
 /**
@@ -19,6 +18,7 @@ export interface HubAgentRemoveDispatch {
 export type HubAgentRemoveRefusal =
 	| "invalid_request"
 	| "agent_unknown"
+	| "not_removable"
 	| "screen_unreachable"
 	| "screen_silent"
 	| "source_retained"

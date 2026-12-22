@@ -89,12 +89,9 @@ pub(super) fn serve(
                     hub.box_route(box_id) == conversation::BoxRoute::Local
                 });
             }
-            agent_remove::present(
-                &mut catalog,
-                hub.agent_removals.is_some(),
-                hub.agent_remove_sink.is_some(),
-                |box_id| hub.box_route(box_id) == conversation::BoxRoute::Local,
-            );
+            agent_remove::present(&mut catalog, hub.agent_removals, |box_id| {
+                hub.box_route(box_id) == conversation::BoxRoute::Local
+            });
             catalog.personal = hub.has_messages().then_some(HubPersonal::SERVED);
             catalog.agent_spawn = hub
                 .agent_spawn
@@ -339,8 +336,12 @@ pub(super) fn serve(
             dure_hub_protocol::agent_remove::encode(&agent_remove::answer(
                 hub.agent_removals,
                 hub.agent_remove_sink,
-                agent_id,
-                action_id,
+                agent_remove::AgentRemoval {
+                    agent_id: &agent_id,
+                    action_id: &action_id,
+                    device_id: &device.device_id,
+                    device_label: &device.label,
+                },
                 &hub.permission,
             )),
             "the agent removal answer",

@@ -60,6 +60,7 @@ describe("the ways an approval's answer leaves the phone", () => {
 		[/\bhubAgentApprovalAnswer\b/, "agentPromptCommands.ts"],
 		[/\bhubAgentChatAction\b/, "ipc.ts"],
 		[/\bhubSshKeyAnswer\b/, "keyAskWire.ts"],
+		[/\bhubRemoveAgent\b/, "agentRemoveWire.ts"],
 	])("calls %s only from the module that takes a gate", (command, wire) => {
 		expect(naming(screen, command)).toEqual([wire, "approvalAnswers.ts"].sort());
 	});
@@ -74,6 +75,8 @@ describe("the ways an approval's answer leaves the phone", () => {
 		[/\bsendChatAction\(/, ["chatOnlyScreen.ts", "homeChatRequests.ts"]],
 		// A key's card: home's gate, or for an accept the owner every time.
 		[/\bsendKeyAnswer\(/, ["homeKeyAskAnswer.ts"]],
+		// Remove from a row's menu or a failed turn, once confirmed: home's gate.
+		[/\bsendAgentRemoval\(/, ["agentRemove.ts"]],
 	])("knows every caller of %s", (sender, callers) => {
 		expect(naming(screen, sender).filter((name) => name !== "approvalAnswers.ts")).toEqual(callers);
 	});
@@ -90,6 +93,15 @@ describe("the ways an approval's answer leaves the phone", () => {
 			"hub_ssh_key_answer",
 			"plugin:notification|is_permission_granted",
 		]);
+	});
+
+	/** Nothing outside the app's own screen removes one: no alert action, widget or link (#3587). */
+	it("removes an agent only from the screen", () => {
+		expect(naming(shell, /\bRemoveAgentV1 \{/)).toEqual(["lib.rs"]);
+		expect(naming(shell, /\bsend_agent_remove\(/)).toEqual(["hub_client.rs", "lib.rs"]);
+		expect(naming(screen, /\bcreateAgentRemover\(/)).toEqual(["agentRemove.ts", "app.ts"]);
+		const removes = [...screen].filter(([, text]) => /"hub_remove_agent"/.test(text)).map(([name]) => name);
+		expect(removes).toEqual(["agentRemoveWire.ts"]);
 	});
 
 	it("types into a terminal only past its attachment's gate", () => {

@@ -62,7 +62,7 @@ import {
 } from "./accountSwitch";
 import { type AccountSheetStage, renderAccountSheet } from "./accountSwitchView";
 import { type AgentSettingAction, agentSettingActions, agentSettingMenuItem, executeAgentSetting } from "./agentSettings";
-import { type RemovableAgent, type RemoveConfirmState, executeAgentRemove, removeAgentMenuItem, renderRemoveAgentConfirm } from "./agentRemove";
+import { type RemovableAgent, type RemoveConfirmState, createAgentRemover, removeAgentMenuItem, renderRemoveAgentConfirm } from "./agentRemove";
 import { describePairingError, pairedNotice } from "./pairingCopy";
 import { forgetEverything } from "./phoneForget";
 import {
@@ -1507,7 +1507,7 @@ export function startApp(root: HTMLElement): () => void {
     if (state.removeConfirm) {
       const target = state.removeConfirm;
       const cancel = nativeBack.bind(() => { if (!state.removeConfirm?.busy) setState({ removeConfirm: undefined }); });
-      view.append(renderRemoveAgentConfirm(target, { cancel, confirm: () => void removeAgent(target) }));
+      view.append(renderRemoveAgentConfirm(target, { cancel, confirm: () => removeAgent(target) }));
     }
     if (state.workSearch && (state.screen.kind === "home" || state.screen.kind === "sessions"))
       nativeBack.bind(() => setState({ workSearch: undefined }));
@@ -2282,13 +2282,18 @@ export function startApp(root: HTMLElement): () => void {
     hubs: () => Object.values(state.hubSessions), onRefusal: (banner) => setState({ banner }),
   });
 
+  const remover = createAgentRemover({
+    gate: homeGate, newActionId, describeError, report, refresh: () => readHubs({ fresh: true }), onRefusal: (banner) => setState({ banner }),
+    finish: (removed) => {
+      const { removeConfirm: target, screen } = state;
+      const shown = (screen.kind === "agent-chat" || screen.kind === "terminal") && screen.session.session_id === target?.sessionId;
+      setState({ removeConfirm: undefined, ...(removed && shown ? { screen: { kind: "home" } } : {}) });
+    },
+  });
   const removeAgent = (target: RemovableAgent) => {
-    if (state.removeConfirm?.busy) return Promise.resolve();
+    if (state.removeConfirm?.busy) return;
     setState({ removeConfirm: { ...target, busy: true } });
-    return executeAgentRemove(target, newActionId(), {
-      describeError, report, refresh: () => readHubs({ fresh: true }), onRefusal: (banner) => setState({ banner }),
-      finish: (removed) => setState({ removeConfirm: undefined, ...(removed && (state.screen.kind === "agent-chat" || state.screen.kind === "terminal") && state.screen.session.session_id === target.sessionId ? { screen: { kind: "home" } } : {}) }),
-    });
+    void remover.remove(target);
   };
 
   /** Remember why this session's attach was refused, for its info sheet. */

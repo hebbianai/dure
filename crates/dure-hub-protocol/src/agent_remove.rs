@@ -22,6 +22,9 @@ pub enum AgentRemoveRefusal {
     InvalidRequest,
     /// This computer has no such agent.
     AgentUnknown,
+    /// It has the agent, but does not remove it for a phone now: another
+    /// removal already owns it.
+    NotRemovable,
     /// The desktop screen is not attached and no local backend owns the agent.
     ScreenUnreachable,
     /// The desktop client did not answer in time. It may still remove it.
@@ -100,6 +103,7 @@ mod tests {
         for sent in [
             HubAgentRemoveResult::removed(),
             HubAgentRemoveResult::refused("No such agent", AgentRemoveRefusal::AgentUnknown),
+            HubAgentRemoveResult::refused("Already removed", AgentRemoveRefusal::NotRemovable),
             HubAgentRemoveResult::refused(
                 "The backend retained the runtime",
                 AgentRemoveRefusal::SourceRetained,

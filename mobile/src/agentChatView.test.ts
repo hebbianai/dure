@@ -1317,7 +1317,7 @@ describe("the chat of a chat-owned agent", () => {
     expect(container.querySelector(".agent-chat__failure-actions")).toBeNull();
   });
 
-  it("offers a Delete agent button on a failed turn when onRemove is provided", async () => {
+  it("offers Remove agent on a failed turn when onRemove is provided", async () => {
     const onRemove = vi.fn();
     const { container } = open({
       fetch: vi.fn(async () => answer(overloaded())),

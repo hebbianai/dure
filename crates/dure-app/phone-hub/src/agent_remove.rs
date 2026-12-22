@@ -1,56 +1,85 @@
-//! Stopping and removing an Agent from a paired phone.
+//! Removing one of this box's agents from a paired phone (#3587).
 //!
-//! # Who answers
+//! # Who removes it
 //!
-//! When the desktop screen is attached, the hub asks it first so open panes
-//! and sidebar registrations are torn down cleanly through the desktop's own
-//! removal flow. If the desktop screen is closed, predates this round trip, or
-//! does not present the agent (for example an unplaced headless backend agent),
-//! this box's own backend handles removal directly (`AgentRemovals`), always
-//! preserving workspaces and conversation history.
+//! This box's own backend ([`AgentRemovals`]), with the operation the
+//! desktop's Remove runs there (`agent_runtime.remove`). It decides whether
+//! the agent can be removed, both for the list ([`present`]) and again when
+//! the request comes, and its record names the phone that asked. An agent
+//! another backend runs is not offered: that computer's own hub offers it.
+//!
+//! # What the screen does
+//!
+//! Once the backend removed the agent, an attached desktop is told, so its
+//! row and panes go as well. It runs its own Remove, which finds the removal
+//! the backend recorded and only closes what it still shows. It is told
+//! nothing before, and its answer never changes the phone's.
+//!
+//! The workspace, the worktree and the conversation history stay.
 
-use super::roundtrip::{Deliver, deliver_or};
+use super::roundtrip::{Deliver, ROUND_TRIP_DEADLINE, RoundTrip};
 use crate::permission::PhonePermission;
 use dure_hub_protocol::agent_remove::{AgentRemoveRefusal, HubAgentRemoveResult};
 use dure_hub_protocol::catalog::HubCatalog;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::time::Duration;
 
-/// How long a backend-direct removal waits for the store and runtime stop.
-pub const REMOVE_BUDGET: Duration = Duration::from_secs(20);
+/// How long the backend has to stop and remove the agent, so that it and the
+/// screen after it both answer before the phone stops waiting. A removal that
+/// takes longer goes on; the phone asks again with the same `action_id`.
+pub const REMOVE_BUDGET: Duration =
+    ROUND_TRIP_DEADLINE.saturating_sub(<HubAgentRemoveResult as RoundTrip>::DEADLINE);
 
-/// What the screen is asked.
+/// How long a list waits to learn which of its agents can be removed.
+pub const REMOVABLE_BUDGET: Duration = Duration::from_secs(2);
+
+/// What the screen is told.
 #[derive(Clone, Debug, Serialize)]
 pub struct AgentRemoveRequest {
     /// The catalog row's `presentation.agent_id`.
     pub agent_id: String,
-    /// Per-press idempotency key.
-    pub action_id: String,
 }
 
-/// The desktop screen side of agent removal.
+/// The desktop screen, which closes the row and panes of a removed agent.
 pub type AgentRemoveSink = dyn Deliver<AgentRemoveRequest, HubAgentRemoveResult>;
 
 /// Round trips still waiting for the screen.
 pub type PendingAgentRemove = super::roundtrip::PendingRoundTrips<HubAgentRemoveResult>;
 
-/// The local backend side of agent removal, used when no desktop screen owns
-/// the agent or when the desktop is closed.
+/// One press of Remove, and the paired phone it came from.
+#[derive(Clone, Copy, Debug)]
+pub struct AgentRemoval<'a> {
+    pub agent_id: &'a str,
+    /// The phone's name for the press. A retry of it repeats the name.
+    pub action_id: &'a str,
+    pub device_id: &'a str,
+    pub device_label: &'a str,
+}
+
+/// The side that removes this box's own agents: its backend.
 pub trait AgentRemovals: Send + Sync {
-    /// Stops and removes `agent_id` while preserving its workspace and history.
-    /// Returns `None` when this backend does not own `agent_id`.
+    /// Those of `agent_ids` it can remove now, within `within`. None when it
+    /// did not answer in time.
+    fn removable(&self, agent_ids: &[&str], within: Duration) -> HashSet<String>;
+
+    /// Stops and removes the agent, after checking again that it can. The same
+    /// press of the same phone removes once and gets the same answer.
     fn remove(
         &self,
-        agent_id: &str,
-        action_id: &str,
+        removal: AgentRemoval<'_>,
         within: Duration,
         permission: &PhonePermission,
-    ) -> Option<HubAgentRemoveResult>;
+    ) -> HubAgentRemoveResult;
 }
 
 impl super::roundtrip::RoundTrip for HubAgentRemoveResult {
     const PREFIX: &'static str = "agent-remove";
     const EVENT: &'static str = "hub://agent-remove";
+
+    // The agent is already removed when the screen is asked, so the phone's
+    // answer does not wait long for the row to close.
+    const DEADLINE: Duration = Duration::from_secs(5);
 
     fn undeliverable() -> Self {
         Self::refused(
@@ -77,215 +106,240 @@ impl super::screen_link::ScreenKind for HubAgentRemoveResult {
     }
 }
 
-/// Marks rows that this hub can remove for the phone (`presentation.removable`).
+/// Says on each row whether a phone may ask to remove its agent. Only this
+/// box's backend says so, so what a row said before is dropped. `local` says
+/// which boxes are this host's.
 pub fn present(
     catalog: &mut HubCatalog,
-    has_backend: bool,
-    has_screen: bool,
+    removals: Option<&dyn AgentRemovals>,
     local: impl Fn(&str) -> bool,
 ) {
-    if !has_backend && !has_screen {
-        return;
-    }
+    let mut rows = Vec::new();
     for session in &mut catalog.sessions {
-        let is_local = local(&session.box_id);
-        let can_remove = (is_local && has_backend) || has_screen;
-        if can_remove
-            && let Some(presentation) = session.presentation.as_mut()
-            && presentation.agent_id.is_some()
-        {
-            presentation.removable = true;
+        if let Some(presentation) = session.presentation.as_mut() {
+            presentation.removable = false;
+            if local(&session.box_id)
+                && let Some(agent_id) = presentation.agent_id.clone()
+            {
+                rows.push((agent_id, presentation));
+            }
         }
     }
     for chat in &mut catalog.chat_sessions {
-        let is_local = chat.mark_read && local(&chat.box_id);
-        let can_remove = (is_local && has_backend) || has_screen;
-        if can_remove {
+        if let Some(presentation) = chat.presentation.as_mut() {
+            presentation.removable = false;
+        }
+        // `mark_read` names the chat agents this box's own backend runs.
+        if chat.mark_read && local(&chat.box_id) {
             let presentation = chat.presentation.get_or_insert_default();
-            if presentation.agent_id.is_none() {
-                presentation.agent_id = Some(chat.agent_id.clone());
-            }
+            rows.push((chat.agent_id.clone(), presentation));
+        }
+    }
+    let Some(removals) = removals.filter(|_| !rows.is_empty()) else {
+        return;
+    };
+    let asked: Vec<&str> = rows.iter().map(|(agent_id, _)| agent_id.as_str()).collect();
+    let removable = removals.removable(&asked, REMOVABLE_BUDGET);
+    for (agent_id, presentation) in rows {
+        if removable.contains(&agent_id) {
+            presentation.agent_id.get_or_insert(agent_id);
             presentation.removable = true;
         }
     }
 }
 
-/// Remove the named agent. Asks the desktop screen first when attached so open
-/// panes are cleaned up, falling back to this box's backend when the screen is
-/// unavailable or does not present the agent.
+/// Remove the agent, then tell the screen.
 pub fn answer(
     removals: Option<&dyn AgentRemovals>,
     sink: Option<&AgentRemoveSink>,
-    agent_id: String,
-    action_id: String,
+    removal: AgentRemoval<'_>,
     permission: &PhonePermission,
 ) -> HubAgentRemoveResult {
-    if agent_id.trim().is_empty() || action_id.trim().is_empty() {
+    if removal.agent_id.trim().is_empty() || removal.action_id.trim().is_empty() {
         return HubAgentRemoveResult::refused(
-            "The request names no agent",
+            "The request names no agent or press",
             AgentRemoveRefusal::InvalidRequest,
         );
     }
-    if let Some(sink) = sink {
-        let screen_result = deliver_or(
-            Some(sink),
-            AgentRemoveRequest {
-                agent_id: agent_id.clone(),
-                action_id: action_id.clone(),
-            },
-            permission,
-            |_| {
-                HubAgentRemoveResult::refused(
-                    "This desktop cannot remove agents",
-                    AgentRemoveRefusal::ScreenUnreachable,
-                )
-            },
+    let Some(removals) = removals else {
+        return HubAgentRemoveResult::refused(
+            "This computer removes no agent for a phone",
+            AgentRemoveRefusal::NotRemovable,
         );
-        if screen_result.removed {
-            return screen_result;
-        }
-        let falls_back_to_backend = matches!(
-            screen_result.code,
-            Some(AgentRemoveRefusal::AgentUnknown | AgentRemoveRefusal::ScreenUnreachable)
-        );
-        if !falls_back_to_backend {
-            return screen_result;
-        }
-        if let Some(removals) = removals
-            && let Some(backend_result) =
-                removals.remove(&agent_id, &action_id, REMOVE_BUDGET, permission)
-        {
-            return backend_result;
-        }
-        return screen_result;
+    };
+    let result = removals.remove(removal, REMOVE_BUDGET, permission);
+    if result.removed
+        && let Some(sink) = sink
+    {
+        let request = AgentRemoveRequest {
+            agent_id: removal.agent_id.to_owned(),
+        };
+        // The agent is gone either way. A screen that is closed, older or
+        // silent keeps an ended row until the person removes it there.
+        let _ = sink.deliver(request, permission);
     }
-    if let Some(removals) = removals {
-        return removals
-            .remove(&agent_id, &action_id, REMOVE_BUDGET, permission)
-            .unwrap_or_else(|| {
-                HubAgentRemoveResult::refused(
-                    "This computer has no such agent",
-                    AgentRemoveRefusal::AgentUnknown,
-                )
-            });
-    }
-    HubAgentRemoveResult::refused(
-        "This desktop cannot remove agents",
-        AgentRemoveRefusal::ScreenUnreachable,
-    )
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dure_hub_protocol::catalog::SessionPresentation;
     use std::sync::Mutex;
 
-    struct StaticSink(HubAgentRemoveResult, Mutex<Vec<AgentRemoveRequest>>);
+    /// A backend that removes `own` once and remembers who asked, and a screen.
+    #[derive(Default)]
+    struct Side {
+        calls: Mutex<Vec<String>>,
+        silent_screen: bool,
+    }
 
-    impl StaticSink {
-        fn new(result: HubAgentRemoveResult) -> Self {
-            Self(result, Mutex::default())
+    impl AgentRemovals for Side {
+        fn removable(&self, agent_ids: &[&str], _: Duration) -> HashSet<String> {
+            let own = agent_ids.iter().filter(|id| id.starts_with("own"));
+            own.map(|id| (*id).to_owned()).collect()
+        }
+
+        fn remove(
+            &self,
+            removal: AgentRemoval<'_>,
+            _: Duration,
+            _: &PhonePermission,
+        ) -> HubAgentRemoveResult {
+            self.calls.lock().unwrap().push(format!(
+                "backend {} {} {}",
+                removal.agent_id, removal.action_id, removal.device_label
+            ));
+            if removal.agent_id.starts_with("own") {
+                HubAgentRemoveResult::removed()
+            } else {
+                HubAgentRemoveResult::refused("no", AgentRemoveRefusal::NotRemovable)
+            }
         }
     }
 
-    impl Deliver<AgentRemoveRequest, HubAgentRemoveResult> for StaticSink {
+    impl Deliver<AgentRemoveRequest, HubAgentRemoveResult> for Side {
         fn deliver(
             &self,
             request: AgentRemoveRequest,
             _: &PhonePermission,
         ) -> HubAgentRemoveResult {
-            self.1.lock().unwrap().push(request);
-            self.0.clone()
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(format!("screen {}", request.agent_id));
+            if self.silent_screen {
+                HubAgentRemoveResult::timed_out()
+            } else {
+                HubAgentRemoveResult::removed()
+            }
         }
     }
 
-    struct BackendStub {
-        known: &'static str,
-        result: HubAgentRemoveResult,
-        calls: Mutex<Vec<(String, String)>>,
+    fn press<'a>(agent_id: &'a str, action_id: &'a str) -> AgentRemoval<'a> {
+        AgentRemoval {
+            agent_id,
+            action_id,
+            device_id: "device-1",
+            device_label: "Test phone",
+        }
     }
 
-    impl AgentRemovals for BackendStub {
-        fn remove(
-            &self,
-            agent_id: &str,
-            action_id: &str,
-            _: Duration,
-            permission: &PhonePermission,
-        ) -> Option<HubAgentRemoveResult> {
-            if permission.to_write().is_err() {
-                return Some(HubAgentRemoveResult::refused(
-                    "Phone permission ended",
-                    AgentRemoveRefusal::RemoveFailed,
-                ));
-            }
-            if agent_id != self.known {
-                return None;
-            }
-            self.calls
-                .lock()
-                .unwrap()
-                .push((agent_id.to_owned(), action_id.to_owned()));
-            Some(self.result.clone())
-        }
+    fn ask(side: &Side, removal: AgentRemoval<'_>) -> (HubAgentRemoveResult, Vec<String>) {
+        let result = answer(Some(side), Some(side), removal, &PhonePermission::always());
+        (result, std::mem::take(&mut *side.calls.lock().unwrap()))
     }
 
     #[test]
-    fn screen_removal_wins_when_the_desktop_owns_the_agent() {
-        let screen = StaticSink::new(HubAgentRemoveResult::removed());
-        let backend = BackendStub {
-            known: "agent-1",
-            result: HubAgentRemoveResult::removed(),
-            calls: Mutex::default(),
-        };
-        let result = answer(
-            Some(&backend),
-            Some(&screen),
-            "agent-1".into(),
-            "act-1".into(),
-            &PhonePermission::always(),
-        );
+    fn the_backend_removes_it_before_the_screen_is_told() {
+        let (result, calls) = ask(&Side::default(), press("own", "press-1"));
         assert!(result.removed);
-        assert_eq!(screen.1.lock().unwrap().len(), 1);
-        assert!(backend.calls.lock().unwrap().is_empty());
+        assert_eq!(calls, ["backend own press-1 Test phone", "screen own"]);
     }
 
     #[test]
-    fn falls_back_to_backend_when_screen_is_unreachable_or_does_not_know_agent() {
-        for refusal in [
-            AgentRemoveRefusal::ScreenUnreachable,
-            AgentRemoveRefusal::AgentUnknown,
-        ] {
-            let screen = StaticSink::new(HubAgentRemoveResult::refused("not here", refusal));
-            let backend = BackendStub {
-                known: "agent-headless",
-                result: HubAgentRemoveResult::removed(),
-                calls: Mutex::default(),
-            };
-            let result = answer(
-                Some(&backend),
-                Some(&screen),
-                "agent-headless".into(),
-                "act-2".into(),
-                &PhonePermission::always(),
-            );
-            assert!(result.removed, "refusal={refusal:?}");
-            assert_eq!(backend.calls.lock().unwrap().len(), 1);
+    fn a_screen_that_does_not_answer_leaves_the_agent_removed() {
+        let side = Side {
+            silent_screen: true,
+            ..Side::default()
+        };
+        assert_eq!(
+            ask(&side, press("own", "press-1")).0,
+            HubAgentRemoveResult::removed()
+        );
+    }
+
+    #[test]
+    fn what_the_backend_refuses_never_reaches_the_screen() {
+        let (result, calls) = ask(&Side::default(), press("other", "press-1"));
+        assert_eq!(result.code, Some(AgentRemoveRefusal::NotRemovable));
+        assert_eq!(calls, ["backend other press-1 Test phone"]);
+    }
+
+    #[test]
+    fn a_request_that_names_no_agent_or_press_reaches_nobody() {
+        for removal in [press(" ", "press-1"), press("own", "")] {
+            let (result, calls) = ask(&Side::default(), removal);
+            assert_eq!(result.code, Some(AgentRemoveRefusal::InvalidRequest));
+            assert_eq!(calls, Vec::<String>::new());
         }
     }
 
     #[test]
-    fn empty_agent_or_action_is_refused_before_touching_screen_or_backend() {
-        let screen = StaticSink::new(HubAgentRemoveResult::removed());
-        let result = answer(
-            None,
-            Some(&screen),
-            " ".into(),
-            "act-1".into(),
-            &PhonePermission::always(),
-        );
-        assert!(!result.removed);
-        assert_eq!(result.code, Some(AgentRemoveRefusal::InvalidRequest));
-        assert!(screen.1.lock().unwrap().is_empty());
+    fn a_hub_without_a_backend_removes_nothing() {
+        let side = Side::default();
+        let removal = press("own", "press-1");
+        let result = answer(None, Some(&side), removal, &PhonePermission::always());
+        assert_eq!(result.code, Some(AgentRemoveRefusal::NotRemovable));
+        assert!(side.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn both_waits_end_before_the_phone_stops_waiting() {
+        let screen = <HubAgentRemoveResult as RoundTrip>::DEADLINE;
+        assert!(REMOVE_BUDGET + screen <= ROUND_TRIP_DEADLINE);
+        assert!(!REMOVE_BUDGET.is_zero());
+    }
+
+    /// Only the backend's word counts: not the screen's, nor for another box.
+    #[test]
+    fn a_row_is_removable_only_where_this_backend_says_so() {
+        let row = |box_id: &str, agent_id: &str, removable: bool| {
+            let descriptor = crate::test_hub::descriptor();
+            let mut row = crate::catalog::entry_from(&descriptor, box_id, "Box", None);
+            row.presentation = Some(SessionPresentation {
+                agent_id: Some(agent_id.into()),
+                removable,
+                ..Default::default()
+            });
+            row
+        };
+        let sessions = || {
+            vec![
+                row("here", "own", false),
+                row("here", "other", true),
+                row("elsewhere", "own-there", true),
+            ]
+        };
+        let said = |removals: Option<&dyn AgentRemovals>| {
+            let mut catalog = HubCatalog {
+                boxes: Vec::new(),
+                held_hosts: false,
+                chat_sessions: Vec::new(),
+                hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
+                layout: None,
+                push_registration: None,
+                sessions: sessions(),
+                unreachable: Vec::new(),
+                ssh_key_asks: Vec::new(),
+                ssh_key_answer: false,
+                personal: None,
+                agent_spawn: None,
+            };
+            present(&mut catalog, removals, |box_id| box_id == "here");
+            let rows = catalog.sessions.into_iter();
+            rows.map(|row| row.presentation.unwrap().removable)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(said(Some(&Side::default())), [true, false, false]);
+        assert_eq!(said(None), [false, false, false]);
     }
 }

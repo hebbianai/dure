@@ -1,11 +1,11 @@
 /**
- * Answering a phone that asked to stop and remove one of this desktop's
- * agents. The decision is [`answerHubAgentRemove`]'s; this hook only listens.
+ * Closing the row and panes of an agent the backend removed for a phone. What
+ * to close is [`answerHubAgentRemove`]'s; this hook only listens.
  *
  * # Only the main window
  *
  * Every window hears the event, and a removal *writes*. Answering only in the
- * main window keeps one removal per press.
+ * main window keeps one per removal.
  */
 
 import { listen } from "@tauri-apps/api/event";
