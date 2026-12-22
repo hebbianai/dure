@@ -158,3 +158,33 @@ const REFUSALS: { readonly [Code in HubAgentSettingRefusal]: string } = {
 export function agentSettingRefusalText(code: HubAgentSettingRefusal | null): string {
   return t(REFUSALS[code ?? "unknown"]);
 }
+
+/** Apply one agent setting and refresh the catalog until the new value appears. */
+export async function executeAgentSetting(
+  action: AgentSettingAction,
+  callbacks: {
+    readonly apply: (hubId: string, agentId: string, setting: HubAgentSetting) => Promise<{ applied: boolean; code: HubAgentSettingRefusal | null }>;
+    readonly describeError: (error: unknown) => string;
+    readonly report: (message: string) => void;
+    readonly refresh: () => Promise<void>;
+    readonly hubs: () => readonly HubSessions[];
+    readonly onRefusal: (message: string) => void;
+  },
+): Promise<void> {
+  let applied = false;
+  let refusal: string | undefined;
+  try {
+    const answer = await callbacks.apply(action.hubId, action.agentId, action.setting);
+    applied = answer.applied;
+    if (applied) callbacks.report(action.done);
+    else refusal = agentSettingRefusalText(answer.code);
+  } catch (error) {
+    refusal = callbacks.describeError(error);
+  }
+  try {
+    await callbacks.refresh();
+    if (applied && !agentSettingShown(callbacks.hubs(), action)) await callbacks.refresh();
+  } finally {
+    if (refusal !== undefined) callbacks.onRefusal(refusal);
+  }
+}

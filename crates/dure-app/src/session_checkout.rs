@@ -199,6 +199,21 @@ pub struct AgentRuntimeRemovalV1 {
     pub plan: AgentRuntimeRemovalPlanV1,
     /// Runtime Stopped does not imply that resource finalization committed.
     pub completed_at_ms: Option<i64>,
+    /// The paired phone that asked. Absent when this computer's own app or
+    /// CLI did, and in records from before phones could.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<AgentRuntimeRemovalRequesterV1>,
+}
+
+/// The paired phone a removal came from, and the press that asked for it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentRuntimeRemovalRequesterV1 {
+    pub device_id: String,
+    /// The phone's name when it asked, for the person who reads the record.
+    pub device_label: String,
+    /// The phone's name for one press. A retry of that press repeats it.
+    pub action_id: String,
 }
 
 #[cfg(test)]

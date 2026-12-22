@@ -540,6 +540,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         terminal_dialog: _,
         held_prompts: _,
         read: _,
+        removable: _,
     } = presentation.clone();
     SessionPresentation {
         pinned,

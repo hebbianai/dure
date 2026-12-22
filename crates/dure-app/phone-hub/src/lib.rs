@@ -22,6 +22,7 @@ mod agent_chat_files;
 mod agent_chat_request;
 pub mod agent_mute;
 pub mod agent_read;
+pub mod agent_remove;
 pub mod agent_setting;
 pub mod alerts;
 mod allow;

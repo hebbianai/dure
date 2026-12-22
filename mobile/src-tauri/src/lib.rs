@@ -1921,6 +1921,67 @@ async fn hub_set_agent_setting(
     })
 }
 
+/// The computer's answer to an agent removal request. A refusal is a result,
+/// not an exception: `code` is what the phone branches on.
+#[derive(Debug, Serialize)]
+pub struct AgentRemoveOutcome {
+    pub removed: bool,
+    pub detail: Option<String>,
+    pub code: Option<dure_hub_protocol::agent_remove::AgentRemoveRefusal>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoveAgentInput {
+    agent_id: String,
+    action_id: String,
+}
+
+/// Stop and remove an agent on the paired computer while preserving its
+/// workspace and history, where its row's `presentation.removable` is true.
+#[tauri::command]
+async fn hub_remove_agent(
+    app: AppHandle,
+    id: String,
+    input: RemoveAgentInput,
+) -> Result<AgentRemoveOutcome, CommandError> {
+    let RemoveAgentInput {
+        agent_id,
+        action_id,
+    } = input;
+    let entry = hub_target(&app, &id)?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let relay = match (&entry.relay_endpoint, &entry.server_id) {
+            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
+            _ => None,
+        };
+        hub_client::send_agent_remove(
+            &entry.endpoint,
+            relay,
+            &entry.fingerprint,
+            &entry.token,
+            dure_hub_protocol::hello::HubRequest::RemoveAgentV1 {
+                agent_id,
+                action_id,
+            },
+        )
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "hub_join".to_string(),
+        message: error.to_string(),
+    })?
+    .map_err(|error| CommandError {
+        code: error.code().to_string(),
+        message: error.to_string(),
+    })?;
+    Ok(AgentRemoveOutcome {
+        removed: result.removed,
+        detail: result.detail,
+        code: result.code,
+    })
+}
+
 /// 세션 하나가 무엇을 바꿔 놓았는지 그 상자에 직접 묻는다.
 ///
 /// [`hub_git_status`] 와 같은 질문에 대한 두 번째 답이다. 짝지은 노트북이 그
@@ -3497,6 +3558,7 @@ pub fn run() {
             hub_session_accounts,
             hub_switch_session_account,
             hub_set_agent_setting,
+            hub_remove_agent,
             hub_mark_agent_read,
             hub_create_pull_request,
             ssh_git_status,

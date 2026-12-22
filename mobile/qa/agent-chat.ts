@@ -32,6 +32,7 @@
  *   paragraph.
  * `&limit=<minutes>` with any: the agent's usage limit resets in that many
  * minutes (#2170).
+ * `&remove` with any: the computer lets this phone remove the agent (#3587).
  * - `markdown`: an answer with a heading, a list, a command, a table and a
  *   link (#3014).
  */
@@ -317,6 +318,7 @@ const chat = createAgentChatView({
   act: async () => ({ state: "done", delivery: "started" }),
   copyText: async () => true,
   openLink: () => {},
+  ...(query.has("remove") ? { onRemove: () => {} } : {}),
 });
 document.querySelector("#root")?.replaceChildren(
   renderAgentChatScreen(
