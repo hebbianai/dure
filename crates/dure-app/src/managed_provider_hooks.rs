@@ -400,7 +400,11 @@ pub fn managed_hook_integration_v1(
                 "#!/bin/sh\nset -eu\nprovider=$1\nshift\nexec \"$provider\" --extension {} \"$@\"\n",
                 quote(&path(extension.name)),
             );
-            (vec![extension], "managed-pi-launch.sh", script)
+            (
+                vec![extension, file(REPORT)],
+                "managed-pi-launch.sh",
+                script,
+            )
         }
         ("openclaude", None) => {
             let settings = path(OPENCLAUDE_SETTINGS_FILE);
@@ -875,6 +879,18 @@ mod tests {
                 !hook.contains("__DURE_HMUX_RUNTIME_EXECUTABLE__"),
                 "{provider}"
             );
+            // A script whose sibling is missing does not load at all.
+            for file in &integration.files {
+                let script = std::str::from_utf8(&file.contents).unwrap();
+                for import in script.split("from \"./").skip(1) {
+                    let sibling = import.split('"').next().unwrap();
+                    assert!(
+                        integration.files.iter().any(|file| file.name == sibling),
+                        "{provider}: {} imports {sibling}",
+                        file.name
+                    );
+                }
+            }
         }
     }
 

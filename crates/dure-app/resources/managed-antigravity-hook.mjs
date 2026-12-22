@@ -1,4 +1,4 @@
-import { reportManagedHook, sendManagedReport } from "./managed-hook-report.mjs";
+import { managedFence, managedStateReport, reportManagedHook, sendManagedReport } from "./managed-hook-report.mjs";
 import { enrollManagedLaunch } from "./managed-orchestration-launch.mjs";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -7,8 +7,6 @@ import { basename, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";
-const fenceKeys = ["workspace_id", "session_id", "runner_principal", "runner_instance",
-  "channel_epoch", "host_instance_id", "terminal_epoch"];
 const conversationIdPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/iu;
 /** Every Stop `terminationReason` Antigravity documents (antigravity.google/docs/hooks). */
 const knownTerminations = new Set(["NO_TOOL_CALL", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS",
@@ -120,17 +118,6 @@ function endOfTurn(input, note) {
   };
 }
 
-/** The Host's session this process runs in, or undefined outside one. */
-function sessionFence(environment) {
-  const fence = Object.fromEntries(fenceKeys.map((key) => [key, environment[`HMUX_${key.toUpperCase()}`]]));
-  return fenceKeys.every((key) => typeof fence[key] === "string" && fence[key]) ? fence : undefined;
-}
-
-const stateReport = (fence, report) => ({
-  schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
-  report: { request_id: randomUUID(), identity_only: false, ...report },
-});
-
 /** What an agy hook event says about the agent's turn. agy (1.5.30) sends
  * every event `conversationId` and, for a subagent, the `rootConversationId`
  * of the conversation that started it. `Stop` ends the execution loop with a
@@ -141,12 +128,12 @@ const stateReport = (fence, report) => ({
  * can read a quota stop from agy itself. A turn that asks for an artifact's
  * approval waits for it, until the agent's next turn. */
 export function normalizeAntigravityReport(input, environment, note = (line) => process.stderr.write(`${line}\n`)) {
-  const fence = sessionFence(environment);
+  const fence = managedFence(environment);
   if (!fence) return;
   if (!input || typeof input.conversationId !== "string" || !conversationIdPattern.test(input.conversationId)) return;
   // A subagent runs in the same terminal; only the root conversation is the agent's.
   if (input.rootConversationId !== undefined && input.rootConversationId !== input.conversationId) return;
-  let outcome = { activity: "working", attention: "none", turn_completed: false, working_ttl_ms: "86400000" };
+  let outcome = { activity: "working", attention: "none", turn_completed: false };
   switch (input.hookEventName) {
     case "PreInvocation":
     case "PostToolUse":
@@ -161,8 +148,9 @@ export function normalizeAntigravityReport(input, environment, note = (line) => 
     default:
       return;
   }
-  return stateReport(fence, {
-    ...outcome, conversation_identity: { provider_id: "antigravity", conversation_id: input.conversationId },
+  return managedStateReport(fence, {
+    request_id: randomUUID(), ...outcome,
+    conversation_identity: { provider_id: "antigravity", conversation_id: input.conversationId },
   });
 }
 
@@ -175,13 +163,14 @@ export function normalizeAntigravityReport(input, environment, note = (line) => 
  * says so: nobody waiting for one wakes. `folder` is the one the launcher has
  * agy use, or empty for its own. */
 export function resumedTurnReport(conversationId, folder, environment) {
-  const fence = sessionFence(environment);
+  const fence = managedFence(environment);
   if (!fence || !conversationIdPattern.test(conversationId ?? "")) return;
   const home = folder || join(environment.HOME || os.homedir(), ".gemini");
   const artifactDirectoryPath = join(home, "antigravity-cli", "brain", conversationId);
   const transcriptPath = join(artifactDirectoryPath, ".system_generated", "logs", "transcript_full.jsonl");
   if (askedOfArtifacts({ transcriptPath, artifactDirectoryPath }) !== "nothing") return;
-  return stateReport(fence, { activity: "waiting", attention: "none", turn_completed: false, turn_completion_id: randomUUID() });
+  return managedStateReport(fence, { request_id: randomUUID(), activity: "waiting", attention: "none",
+    turn_completed: false, turn_completion_id: randomUUID() });
 }
 
 /** When a resuming launch reports: as agy starts, and once more when a long
