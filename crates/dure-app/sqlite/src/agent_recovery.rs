@@ -724,6 +724,26 @@ async fn prepare_conversation_on(
     Ok(record.into_conversation())
 }
 
+/// See `AgentRecoveryStore::agent_recovery_wait_unwritten`.
+async fn wait_unwritten_on(
+    connection: &mut SqliteConnection,
+    record: &AgentRecoveryRecordV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    if record.stopped.is_some()
+        || record.continuation.is_some()
+        || record.target.is_some()
+        || record.resume_at_ms.is_none()
+    {
+        return Ok(false);
+    }
+    crate::agent_timeline::only_unwritten_turns_after_on(
+        connection,
+        &record.source,
+        &record.failure.item_id,
+    )
+    .await
+}
+
 async fn prepare_turn_on(
     connection: &mut SqliteConnection,
     attempt_id: &str,
@@ -806,10 +826,14 @@ async fn prepare_turn_on(
             || goal
                 .as_ref()
                 .is_some_and(|goal| goal.status == dure_app::AgentGoalStatusV1::Active));
-    if still_authorized
-        && let Some(binding) = binding
-        && latest_failure_on(connection, &binding).await?.as_ref() == Some(&record.failure)
-    {
+    let stands = match &binding {
+        Some(binding) if still_authorized => {
+            latest_failure_on(connection, binding).await?.as_ref() == Some(&record.failure)
+                || wait_unwritten_on(connection, &record).await?
+        }
+        _ => false,
+    };
+    if stands && let Some(binding) = binding {
         let request = AgentContinueTurnRequestV1 {
             expected_cursor: timeline_cursor_on(connection, &binding).await?,
             intent: AgentStartTurnIntentV1 {
@@ -1368,6 +1392,30 @@ impl AgentRecoveryStore for SqliteDomainStore {
                     AgentIdV1::new(id).map_err(|error| corrupt_identifier("recovery agent", error))
                 })
                 .collect()
+        })
+    }
+
+    fn agent_recovery_wait_unwritten<'a>(
+        &'a self,
+        attempt_id: &'a str,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(async move {
+            let mut transaction = self
+                .pool
+                .begin()
+                .await
+                .map_err(|error| map_sqlx("read_agent_recovery_wait", error))?;
+            let unwritten = match read_on(&mut transaction, attempt_id).await? {
+                Some(AgentRecoveryAttemptV1::Conversation(record)) => {
+                    wait_unwritten_on(&mut transaction, &record).await?
+                }
+                _ => false,
+            };
+            transaction
+                .commit()
+                .await
+                .map_err(|error| map_sqlx("read_agent_recovery_wait", error))?;
+            Ok(unwritten)
         })
     }
 
