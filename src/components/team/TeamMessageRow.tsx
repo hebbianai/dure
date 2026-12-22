@@ -38,7 +38,6 @@ import { dropPressSelection, type PressedSelection, selectionAtPress } from "@/l
 import type { ThreadSummary } from "@/lib/team/timelineRows";
 import { workspaceLabel } from "@/lib/team/workspaceLabel";
 import { ITALIC_CLASS } from "@/lib/ui/uprightItalic";
-import { closeWebViewMenu } from "@/lib/ui/webViewMenu";
 import { cn } from "@/lib/utils";
 
 /** Where focus goes when an edit or a delete is finished: back to the
@@ -254,10 +253,8 @@ export function TeamMessageRow({
 				const before = pressed.current;
 				pressed.current = undefined;
 				// Words the person selected keep the system's menu (#2965).
-				if (before?.onWords) {
-					event.stopPropagation();
-					closeWebViewMenu(event.nativeEvent);
-				} else dropPressSelection(document.getSelection(), before);
+				if (before?.onWords) event.stopPropagation();
+				else dropPressSelection(document.getSelection(), before);
 			}}
 		>
 			{!grouped && (
