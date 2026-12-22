@@ -1,7 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { formatBackgroundWork } from "./background-work-summary.mjs";
 import { isSourceBusyRefusal as isBusyRefusal } from "./contracts/agent-busy-reasons.mjs";
-import { clearsBySwitchingAgain, ownLoginFailure, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
+import {
+  clearsBySwitchingAgain, OWN_LOGIN_WORDS, ownLoginFailure, resumeLoginFailure,
+} from "./contracts/agent-login-failures.mjs";
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { runCommandLine } from "./run-reference.mjs";
@@ -90,15 +92,7 @@ const SOURCE_KEPT = "The session could not be stopped safely, so it was kept as 
  * that login kept the session: a switch to another login stops it without
  * the login, unless the account's folder is gone, which holds the
  * conversation's history (#2662). */
-const LOGIN_FAILURES = {
-  managed_provider_credential_unavailable: "The session's account can't be used on this backend: its folder is " +
-    "missing from the accounts in this backend's Dure home, or the account isn't registered here.",
-  managed_provider_credential_stale: "The session's account was registered again since the session started, " +
-    "so the session no longer runs on the login it names.",
-  codex_app_server_credential_unavailable: "The session's provider says nobody is signed in to its account.",
-  codex_app_server_credential_stale: "The session's provider runs on another account folder than the one " +
-    "the session names.",
-};
+const LOGIN_FAILURES = OWN_LOGIN_WORDS;
 const LOGIN_KEPT = "The session was kept as it was, still running on that login. Nothing was stopped or changed. " +
   `Once that account can be used again, make the change again ${AS_NEW_REQUEST}`;
 

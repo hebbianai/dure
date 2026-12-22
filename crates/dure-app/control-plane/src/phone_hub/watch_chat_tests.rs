@@ -489,6 +489,7 @@ async fn an_old_failure_of_an_agent_seen_starting_is_not_announced() {
         timeline_epoch: chat.binding.timeline_epoch.clone(),
         turn_completed_sequence: "0".to_owned(),
         background_work: None,
+        reason_code: None,
     };
     let starting = shows(ActivityLifecycle::Starting, None);
     let old = shows(ActivityLifecycle::Running, Some("h-1"));

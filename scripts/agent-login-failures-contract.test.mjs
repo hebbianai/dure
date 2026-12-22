@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
 import { AGENT_BUSY_REASONS } from "../cli/lib/contracts/agent-busy-reasons.mjs";
 import {
-  AGENT_LOGIN_FAILURES, OWN_LOGIN_REFUSALS, RESUME_LOGIN_REFUSALS, clearsBySwitchingAgain, ownLoginFailure,
-  resumeLoginFailure,
+  AGENT_LOGIN_FAILURES, OWN_LOGIN_REFUSALS, OWN_LOGIN_WORDS, RESUME_LOGIN_REFUSALS, clearsBySwitchingAgain,
+  ownLoginFailure, resumeLoginFailure,
 } from "../cli/lib/contracts/agent-login-failures.mjs";
 import { withOwnLoginGuidance, withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
 
@@ -26,6 +26,11 @@ test("the CLI words each login failure its own way", () => {
     expect(message, AGENT_LOGIN_FAILURES[index]).not.toBe(kept("agent_unknown_reason"));
   }
   expect(new Set(words).size).toBe(AGENT_LOGIN_FAILURES.length);
+});
+
+test("each login failure has the words the CLI says and the backend tells a parent Agent", () => {
+  expect(Object.keys(OWN_LOGIN_WORDS)).toEqual([...AGENT_LOGIN_FAILURES]);
+  for (const failure of AGENT_LOGIN_FAILURES) expect(kept(failure), failure).toContain(OWN_LOGIN_WORDS[failure]);
 });
 
 test("a refusal of the session's own login before anything stops names one of those failures", () => {
