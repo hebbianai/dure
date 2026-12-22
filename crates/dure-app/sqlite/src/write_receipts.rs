@@ -10,8 +10,9 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use dure_app::DomainStoreErrorV1;
-use sqlx::{Row, SqliteConnection, SqlitePool};
+use sqlx::{AssertSqlSafe, Row, SqliteConnection, SqlitePool};
 
+use crate::agent_runtime_transition::ACTIVE_TRANSITION;
 use crate::error::map_sqlx;
 use crate::schema::is_settled_at_current_schema;
 
@@ -66,75 +67,85 @@ pub enum WriteReceiptTrimStep {
 /// it is of a runtime that a replacement retired, or of the current one below
 /// its newest ?4. While a transition or a close of the Agent is not settled,
 /// either of its runtimes may still be the one that goes on, so none of its
-/// receipts qualify.
-macro_rules! spent_source_receipt {
-    () => {
-        r#"
-        r.provider_sequence <= CASE
-            WHEN i.runtime_generation = s.runtime_generation
-                AND i.provider_epoch = s.provider_epoch
-                THEN s.committed_through_sequence - ?4
-            WHEN s.retired_at_ms IS NOT NULL THEN 9223372036854775807
-            ELSE 0
-        END
-        AND NOT EXISTS (
-            SELECT 1 FROM agent_runtime_transitions AS t
-            WHERE t.agent_id = i.agent_id
-              AND t.state NOT IN ('committed', 'source_retained', 'superseded')
-        )
-        AND NOT EXISTS (
-            SELECT 1 FROM agent_runtime_closes AS c
-            WHERE c.agent_id = i.agent_id AND c.state = 'admitted'
-        )
-        "#
-    };
+/// receipts qualify. The close's first condition is its index's own.
+fn spent_source_receipt() -> String {
+    format!(
+        "r.provider_sequence <= CASE \
+             WHEN i.runtime_generation = s.runtime_generation \
+                 AND i.provider_epoch = s.provider_epoch \
+                 THEN s.committed_through_sequence - ?4 \
+             WHEN s.retired_at_ms IS NOT NULL THEN {max} \
+             ELSE 0 \
+         END \
+         AND NOT EXISTS ( \
+             SELECT 1 FROM agent_runtime_transitions AS t \
+             WHERE t.agent_id = i.agent_id AND t.{ACTIVE_TRANSITION} \
+         ) \
+         AND NOT EXISTS ( \
+             SELECT 1 FROM agent_runtime_closes AS c \
+             WHERE c.agent_id = i.agent_id \
+               AND c.state != 'source_retained' AND c.state = 'admitted' \
+         )",
+        max = i64::MAX,
+    )
 }
 
 /// The next streams after the key in ?1 to ?3, each with whether it has a
 /// receipt to remove.
-const NEXT_STREAMS: &str = concat!(
-    r#"
-    SELECT s.interaction_session_id, s.runtime_generation, s.provider_epoch, EXISTS (
-        SELECT 1 FROM agent_timeline_source_receipts AS r
-        WHERE r.interaction_session_id = s.interaction_session_id
-          AND r.runtime_generation = s.runtime_generation
-          AND r.provider_epoch = s.provider_epoch
-          AND "#,
-    spent_source_receipt!(),
-    r#"
-    ) AS spent
-    FROM agent_provider_streams AS s
-    JOIN agent_interaction_sessions AS i USING (interaction_session_id)
-    WHERE (s.interaction_session_id, s.runtime_generation, s.provider_epoch) > (?1, ?2, ?3)
-    ORDER BY s.interaction_session_id, s.runtime_generation, s.provider_epoch
-    LIMIT ?5
-    "#
-);
+pub(crate) fn next_streams() -> String {
+    format!(
+        "SELECT s.interaction_session_id, s.runtime_generation, s.provider_epoch, EXISTS ( \
+             SELECT 1 FROM agent_timeline_source_receipts AS r \
+             WHERE r.interaction_session_id = s.interaction_session_id \
+               AND r.runtime_generation = s.runtime_generation \
+               AND r.provider_epoch = s.provider_epoch \
+               AND {spent} \
+         ) AS spent \
+         FROM agent_provider_streams AS s \
+         JOIN agent_interaction_sessions AS i USING (interaction_session_id) \
+         WHERE (s.interaction_session_id, s.runtime_generation, s.provider_epoch) > (?1, ?2, ?3) \
+         ORDER BY s.interaction_session_id, s.runtime_generation, s.provider_epoch \
+         LIMIT ?5",
+        spent = spent_source_receipt(),
+    )
+}
 
 /// Removes the oldest receipts of the stream in ?1 to ?3, judged again here:
 /// a transition may have been admitted since the stream was read.
-const DELETE_SOURCE_RECEIPTS: &str = concat!(
-    r#"
-    DELETE FROM agent_timeline_source_receipts WHERE rowid IN (
-        SELECT r.rowid FROM agent_timeline_source_receipts AS r
-        JOIN agent_provider_streams AS s
-            USING (interaction_session_id, runtime_generation, provider_epoch)
-        JOIN agent_interaction_sessions AS i USING (interaction_session_id)
-        WHERE r.interaction_session_id = ?1
-          AND r.runtime_generation = ?2
-          AND r.provider_epoch = ?3
-          AND "#,
-    spent_source_receipt!(),
-    r#"
-        ORDER BY r.provider_sequence
-        LIMIT ?5
+pub(crate) fn delete_source_receipts_statement() -> String {
+    format!(
+        "DELETE FROM agent_timeline_source_receipts WHERE rowid IN ( \
+             SELECT r.rowid FROM agent_timeline_source_receipts AS r \
+             JOIN agent_provider_streams AS s \
+                 USING (interaction_session_id, runtime_generation, provider_epoch) \
+             JOIN agent_interaction_sessions AS i USING (interaction_session_id) \
+             WHERE r.interaction_session_id = ?1 \
+               AND r.runtime_generation = ?2 \
+               AND r.provider_epoch = ?3 \
+               AND {spent} \
+             ORDER BY r.provider_sequence \
+             LIMIT ?5 \
+         )",
+        spent = spent_source_receipt(),
     )
-    "#
-);
+}
 
 /// Removes receipts for about [`BATCH_TIME`] in one transaction. With nothing
-/// at hand to remove, reads what comes next instead, without the write lock.
+/// at hand to remove, reads what comes next instead, without the write lock. A
+/// batch that fails takes nothing with it, so the trim starts over.
 pub(crate) async fn trim_batch(
+    pool: &SqlitePool,
+    trim: &mut WriteReceiptTrim,
+    now_ms: i64,
+) -> Result<WriteReceiptTrimStep, DomainStoreErrorV1> {
+    let step = next_batch(pool, trim, now_ms).await;
+    if step.is_err() {
+        *trim = WriteReceiptTrim::default();
+    }
+    step
+}
+
+async fn next_batch(
     pool: &SqlitePool,
     trim: &mut WriteReceiptTrim,
     now_ms: i64,
@@ -152,6 +163,10 @@ pub(crate) async fn trim_batch(
         } else {
             WriteReceiptTrimStep::More
         });
+    }
+
+    if !is_checkpointed(pool).await? {
+        return Ok(WriteReceiptTrimStep::More);
     }
 
     let mut transaction = pool
@@ -188,12 +203,25 @@ pub(crate) async fn trim_batch(
     Ok(WriteReceiptTrimStep::More)
 }
 
+/// Copies the write-ahead log into the store as far as it can without holding
+/// up a reader or writer, and says whether that was all of it. Removing rows
+/// scattered over the store writes far more pages than rows. Without this wait
+/// the log outgrows the store itself, and whoever commits next has to copy it.
+async fn is_checkpointed(pool: &SqlitePool) -> Result<bool, DomainStoreErrorV1> {
+    let (busy, logged, copied): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(PASSIVE)")
+        .fetch_one(pool)
+        .await
+        .map_err(|error| map_sqlx("checkpoint_write_receipt_trim", error))?;
+    // Busy: another connection is copying it, and the counts are not given.
+    Ok(busy == 0 && copied >= logged)
+}
+
 async fn read_streams(
     pool: &SqlitePool,
     trim: &mut WriteReceiptTrim,
 ) -> Result<(), DomainStoreErrorV1> {
     let read = |error| map_sqlx("read_spent_source_receipts", error);
-    let rows = sqlx::query(NEXT_STREAMS)
+    let rows = sqlx::query(AssertSqlSafe(next_streams()))
         .bind(&trim.after.interaction_session_id)
         .bind(&trim.after.runtime_generation)
         .bind(&trim.after.provider_epoch)
@@ -236,7 +264,7 @@ async fn delete_source_receipts(
     connection: &mut SqliteConnection,
     stream: &StreamKey,
 ) -> Result<u64, DomainStoreErrorV1> {
-    sqlx::query(DELETE_SOURCE_RECEIPTS)
+    sqlx::query(AssertSqlSafe(delete_source_receipts_statement()))
         .bind(&stream.interaction_session_id)
         .bind(&stream.runtime_generation)
         .bind(&stream.provider_epoch)

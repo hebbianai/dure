@@ -209,3 +209,89 @@ async fn a_view_write_can_be_repeated_for_seven_days() {
             .unwrap();
     assert_eq!(kept, ["week-old"]);
 }
+
+#[tokio::test]
+async fn a_batch_that_fails_leaves_its_receipts_to_the_next_try() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("failed.sqlite")).await;
+    commit(&store, 1, 1..=3).await;
+    replace_runtime(&store).await;
+    commit(&store, 2, 1..=KEPT_SOURCE_RECEIPTS + 1).await;
+    // Both runtimes go in one batch: the first is removed, the second fails.
+    sqlx::query(
+        "CREATE TRIGGER fail_trim BEFORE DELETE ON agent_timeline_source_receipts \
+         WHEN OLD.runtime_generation = 'runtime-2' \
+         BEGIN SELECT RAISE(ABORT, 'fault-injected'); END",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    let mut trim = WriteReceiptTrim::default();
+    while store.trim_write_receipts(&mut trim, 0).await.is_ok() {}
+    assert_eq!(receipts(&store, runtime(1)).await, [1, 2, 3]);
+    sqlx::query("DROP TRIGGER fail_trim")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+    // The same trim goes on, from the start.
+    while store.trim_write_receipts(&mut trim, 0).await.unwrap() == WriteReceiptTrimStep::More {}
+
+    assert_eq!(receipts(&store, runtime(1)).await, Vec::<i64>::new());
+    assert_eq!(receipts(&store, runtime(2)).await[0], 2);
+}
+
+#[tokio::test]
+async fn the_trims_statements_read_every_table_by_an_index() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("plan.sqlite")).await;
+    for statement in [
+        crate::write_receipts::next_streams(),
+        crate::write_receipts::delete_source_receipts_statement(),
+    ] {
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {statement}"
+        )))
+        .bind("")
+        .bind("")
+        .bind("")
+        .bind(1)
+        .bind(1)
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        let steps: Vec<_> = plan.into_iter().map(|step| step.3).collect();
+        assert!(
+            !steps.iter().any(|step| step.contains("SCAN")),
+            "{steps:#?}"
+        );
+    }
+}
+
+/// A reader keeps the write-ahead log from being copied back, so the trim
+/// waits for it instead of making the log longer.
+#[tokio::test]
+async fn a_batch_waits_until_the_write_ahead_log_is_copied_back() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("log.sqlite");
+    let store = provision(&path).await;
+    commit(&store, 1, 1..=3).await;
+    let mut reader = SqliteConnection::connect_with(&writable_connect_options(&path))
+        .await
+        .unwrap();
+    for statement in ["BEGIN", "SELECT COUNT(*) FROM agents"] {
+        sqlx::query(statement).fetch_all(&mut reader).await.unwrap();
+    }
+    replace_runtime(&store).await;
+
+    let mut trim = WriteReceiptTrim::default();
+    for _ in 0..20 {
+        let step = store.trim_write_receipts(&mut trim, 0).await.unwrap();
+        assert_eq!(step, WriteReceiptTrimStep::More);
+    }
+    assert_eq!(receipts(&store, runtime(1)).await, [1, 2, 3]);
+
+    sqlx::query("COMMIT").execute(&mut reader).await.unwrap();
+    while store.trim_write_receipts(&mut trim, 0).await.unwrap() == WriteReceiptTrimStep::More {}
+    assert_eq!(receipts(&store, runtime(1)).await, Vec::<i64>::new());
+}
