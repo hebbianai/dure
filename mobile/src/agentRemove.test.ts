@@ -107,7 +107,7 @@ describe("createAgentRemover", () => {
     expect(port.onRefusal.mock.calls).toEqual([["Lost the connection"], [t("agentRemove.refused.screenSilent")]]);
     // The outcome is known, so the next one is a new press.
     await remover.remove(target);
-    expect(presses().at(-1)).toBe("press-2");
+    expect(presses()).toEqual(["press-1", "press-1", "press-1", "press-2"]);
     expect(confirm).toHaveBeenCalledTimes(2);
   });
 

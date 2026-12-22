@@ -7007,7 +7007,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(await menuLabels()).toContain(t("agentSetting.notifications.unmute"));
   });
 
-  it("removes an agent from the row menu after the confirmation", async () => {
+  const removableRow = () => {
     pairedLaptop();
     hubCatalogSessions = [{
       ...remoteSession(),
@@ -7020,34 +7020,69 @@ describe("세션 화면의 데스크탑 묶음", () => {
       box_label: "맥북",
       presentation: { kind: "agent", agentId: "agent-dead-1", removable: true },
     }];
+  };
+  /** The list with that row, and its Remove up to the confirmation. */
+  const openRemovable = async () => {
     const root = await openAllSessions();
     const row = () =>
       [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) =>
         node.textContent?.includes("broken-worker"),
       );
+    const pressRemove = async () => {
+      await holdRow(row());
+      await settle();
+      const item = [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")]
+        .find((entry) => entry.textContent === t("agentRemove.action"));
+      expect(item).toBeDefined();
+      item?.click();
+      await settle();
+      expect(root.querySelector('[role="alertdialog"]')).not.toBeNull();
+    };
+    const press = async (button: string) => {
+      pick(root, button).click();
+      await settle();
+      expect(root.querySelector('[role="alertdialog"]')).toBeNull();
+    };
+    const removals = () => invocations.filter((entry) => entry.command === "hub_remove_agent");
+    return { root, row, pressRemove, press, removals };
+  };
+  const CONFIRM = ".confirm-dialog__button--confirm";
 
-    await holdRow(row());
-    await settle();
-    const removeItem = [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")]
-      .find((item) => item.textContent === t("agentRemove.action"));
-    expect(removeItem).toBeDefined();
-    removeItem?.click();
-    await settle();
+  it("removes an agent from the row menu after the confirmation", async () => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });
+    removableRow();
+    const { root, row, pressRemove, press, removals: all } = await openRemovable();
+    const before = all().length;
+    const removals = () => all().slice(before);
 
-    // Confirmation dialog opens before any hub request is sent.
-    expect(root.querySelector('[role="alertdialog"]')).not.toBeNull();
-    expect(invocations.some((entry) => entry.command === "hub_remove_agent")).toBe(false);
+    await pressRemove();
+    await press(`.confirm-dialog__button:not(${CONFIRM})`);
+    expect(removals()).toEqual([]);
 
-    pick(root, ".confirm-dialog__button--confirm").click();
-    await settle();
+    // The computer's refusal is said, and the row stays.
+    refuseNextAgentRemove = "source_retained";
+    await pressRemove();
+    await press(CONFIRM);
+    expect(root.textContent).toContain(t("agentRemove.refused.sourceRetained"));
+    expect(row()).toBeDefined();
 
-    const removeCall = invocations.find((entry) => entry.command === "hub_remove_agent");
-    expect(removeCall?.args).toMatchObject({
-      id: HUB_ID,
-      input: { agentId: "agent-dead-1" },
-    });
+    await pressRemove();
+    await press(CONFIRM);
+    expect(removals()).toHaveLength(2);
+    expect(removals()[1]?.args).toMatchObject({ id: HUB_ID, input: { agentId: "agent-dead-1" } });
     expect(root.querySelector(".toast--neutral")?.textContent).toBe(t("agentRemove.done"));
     expect(row()).toBeUndefined();
+  });
+
+  it("removes nothing when the owner check after the confirmation does not pass", async () => {
+    // This phone has no way to check its owner, and the check is on by default.
+    removableRow();
+    const { row, pressRemove, press, removals } = await openRemovable();
+    const before = removals().length;
+    await pressRemove();
+    await press(CONFIRM);
+    expect(removals()).toHaveLength(before);
+    expect(row()).toBeDefined();
   });
 
   it("shows why the last attach was refused until a controlling attach succeeds", async () => {
