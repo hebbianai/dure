@@ -26,7 +26,7 @@ import {
 	type AgentChatRuntimeInvalidationListener,
 	AgentChatRuntimeInvalidationRelay,
 } from "@/lib/agents/chat/agentChatRuntimeInvalidationRelay";
-import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
+import { resendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import {
 	type AgentChatSessionSnapshot,
 	settledAgentChatSnapshot,
@@ -169,6 +169,7 @@ export class AgentChatSessionController {
 			update: (patch) => this.update(patch),
 			authority: () => this.requireConversationAuthority(),
 			reobserve: () => this.connect(false),
+			send: (input, restore) => this.submissions.send(input, restore),
 		};
 	}
 
@@ -360,20 +361,8 @@ export class AgentChatSessionController {
 		await this.submissions.send(input, restore);
 	}
 
-	/** The session holds the once-per-failure fence, since every surface of
-	 * the window that shows the failure shares it. */
-	async resendFailedTurn(): Promise<void> {
-		const failure = this.snapshot.page?.latestFailure;
-		if (!failure?.userInput || !canResendFailedTurn(this.snapshot))
-			throw new Error("agent_chat_failed_turn_resend_unavailable");
-		this.update({ resentFailureItemId: failure.itemId });
-		await this.submissions.send(failure.userInput, (_input, error) => {
-			// Nothing was sent or retained: the failure offers it again.
-			this.update({
-				resentFailureItemId: undefined,
-				actionError: agentChatErrorMessage(error),
-			});
-		});
+	resendFailedTurn(): Promise<void> {
+		return resendFailedTurn(this.port);
 	}
 
 	deliverFromSender(input: string): Promise<AgentInputDelivery> {

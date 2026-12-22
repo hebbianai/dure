@@ -4112,17 +4112,13 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		vi.mocked(fixture.transport.deliverInput).mockResolvedValue("started");
 		const controller = await started(fixture);
 		// Two surfaces press it at once; reads still name the same failure.
-		const [first, second] = await Promise.allSettled([
+		await Promise.all([
 			controller.resendFailedTurn(),
 			controller.resendFailedTurn(),
 		]);
-		expect(first.status).toBe("fulfilled");
-		expect(second.status).toBe("rejected");
 		await vi.waitFor(() => expect(fixture.transport.read).toHaveBeenCalled());
 		await settle();
-		await expect(controller.resendFailedTurn()).rejects.toThrow(
-			"agent_chat_failed_turn_resend_unavailable",
-		);
+		await controller.resendFailedTurn();
 		expect(asked(fixture)).toMatchObject([
 			{ input: "finish the report", origin: "person" },
 		]);
@@ -4142,7 +4138,7 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		await controller.retryTurn();
 		const [first, again] = asked(fixture);
 		expect(again).toEqual(first);
-		await expect(controller.resendFailedTurn()).rejects.toThrow();
+		await controller.resendFailedTurn();
 		expect(deliver).toHaveBeenCalledTimes(2);
 		controller.stop();
 	});

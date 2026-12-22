@@ -1,4 +1,8 @@
-import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
+import { agentChatErrorMessage } from "@/lib/agents/chat/agentChatConnectionError";
+import {
+	type AgentChatSessionPort,
+	currentProviderExit,
+} from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSettledSnapshot } from "@/lib/agents/chat/agentChatSessionView";
 import { chatComposerGate } from "@/lib/agents/chat/chatComposerGate";
 
@@ -29,4 +33,23 @@ export function canResendFailedTurn(
 			hasContent: Boolean(failure.userInput?.trim()),
 		}).send.kind === "ready"
 	);
+}
+
+/** Sends the latest failed turn's message again as the composer's send does.
+ * The session records it before it sends, for every surface of the window
+ * that shows the failure, so a second press sends nothing. */
+export async function resendFailedTurn(
+	session: AgentChatSessionPort,
+): Promise<void> {
+	const snapshot = session.snapshot();
+	const failure = snapshot.page?.latestFailure;
+	if (!failure?.userInput || !canResendFailedTurn(snapshot)) return;
+	session.update({ resentFailureItemId: failure.itemId });
+	await session.send(failure.userInput, (_input, error) => {
+		// Nothing was sent or retained: the failure offers it again.
+		session.update({
+			resentFailureItemId: undefined,
+			actionError: agentChatErrorMessage(error),
+		});
+	});
 }
