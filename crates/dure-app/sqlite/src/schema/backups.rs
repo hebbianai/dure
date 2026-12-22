@@ -44,6 +44,7 @@ impl<'a> UpgradeBackup<'a> {
                 .filter(|backup| {
                     backup.name.from_version < schema_version
                         && schema_version < backup.name.to_version
+                        && is_recoverable_backup(&backup.path)
                 })
                 .max()
                 .map(|backup| backup.path),

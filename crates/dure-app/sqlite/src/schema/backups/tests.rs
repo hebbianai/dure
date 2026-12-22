@@ -268,6 +268,23 @@ async fn an_upgrade_stopped_between_two_steps_goes_on_with_the_copy_it_took() {
 }
 
 #[test]
+fn an_upgrade_goes_on_only_with_a_copy_of_its_own_that_can_be_recovered() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let path = root.join(STORE);
+    let own = seed(root, &format!("{STORE}.schema-50-to-60.2000.7.0.0.bak"));
+    seed(root, &format!("{STORE}.schema-55-to-60.3000.7.0.0.bak"));
+    seed(root, &format!("{STORE}.schema-50-to-55.4000.7.0.0.bak"));
+    let empty = format!("{STORE}.schema-54-to-60.5000.7.0.0.bak");
+    std::fs::write(root.join(empty), b"").unwrap();
+
+    assert_eq!(
+        super::UpgradeBackup::new(&path, 55).copy,
+        Some(root.join(own))
+    );
+}
+
+#[test]
 fn backup_names_round_trip_and_nothing_else_reads_as_a_backup() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join(STORE);
