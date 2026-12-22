@@ -46,6 +46,19 @@ describe("the line of a start that failed (#3532)", () => {
 		expect(screen.getByText("agent line")).toBeTruthy();
 	});
 
+	it("shows nothing of it once the agent is listed", () => {
+		render(<WorkFailedStart row={{ ...row, agent: {} } as WorkRow} name="review" line={<p>agent line</p>} />);
+		expect(screen.getByText("agent line")).toBeTruthy();
+	});
+
+	it("offers only Remove for one that nothing can go on with", () => {
+		useFailedStarts.setState({ starts: new Map([["row", { ...start, step: undefined, onlyRemove: true }]]) });
+		shows();
+		expect(screen.getByText(t("work.conversations.notStarted"))).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
+		expect(screen.getByRole("button", { name: t("common.remove") })).toBeTruthy();
+	});
+
 	it("tries again on the row's backend, once", async () => {
 		calls.retry.mockReturnValue(new Promise(() => {}));
 		shows();

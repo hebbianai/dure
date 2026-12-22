@@ -76,9 +76,28 @@ describe("a start that failed (#3532)", () => {
 		["its first message didn't reach the running agent", { recovery: { ...failed, stage: "prompt_delivery" } }],
 		["it was cut off after its launch", { state: "applying", recovery: { kind: "continue" }, completed: [{ stage: "runtime_launch" }] }],
 		["it succeeded", { state: "succeeded", recovery: { kind: "none" } }],
-		["it was removed", { state: "failed", recovery: { kind: "none" }, terminalCode: "agent_spawn_discarded" }],
+		["its Run ended another way", { state: "failed", recovery: { kind: "none" }, terminalCode: "launch_refused" }],
 	])("is no failed start when %s", async (_why, patch) => {
 		expect(await reading(patch)).toEqual({ is: "other" });
+	});
+
+	it("leaves only Remove once its Run was ended, so a removal cut short can finish", async () => {
+		const ended = { state: "failed", recovery: { kind: "none" }, terminalCode: "agent_spawn_discarded" };
+		expect(await reading(ended)).toEqual({ is: "failed", start: { ...start, onlyRemove: true } });
+	});
+
+	it("leaves only Remove when its first words are kept nowhere", async () => {
+		const plan = { ...receipt().plan, request: { ...receipt().plan.request, promptDigest: `sha256:${"c".repeat(64)}` } };
+		const read = (conversation?: unknown) =>
+			readStart("local", "agent-a", {
+				nowMs: NOW,
+				request: answering({
+					"agent_spawn.list": { runs: [{ agentId: "agent-a", operationId: "start-a" }] },
+					"agent_spawn.status": { schemaVersion: 1, receipt: receipt({ plan }), conversation },
+				}),
+			});
+		expect(await read()).toMatchObject({ is: "failed", start: { onlyRemove: true } });
+		expect(await read({ conversation: "dm-a", seq: 1 })).not.toMatchObject({ start: { onlyRemove: true } });
 	});
 
 	it("goes on with the same Run and its first message", async () => {

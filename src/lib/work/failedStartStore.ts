@@ -22,6 +22,12 @@ interface FailedStartState {
 	remove(key: string): Promise<boolean>;
 }
 
+/** The failed start a row shows. One whose agent is listed after all has none,
+ * before the listing reads it again. */
+export function useFailedStart(row: { readonly key: string; readonly agent?: unknown }): FailedStart | undefined {
+	return useFailedStarts((state) => (row.agent ? undefined : state.starts.get(row.key)));
+}
+
 export const useFailedStarts = create<FailedStartState>()((set, get) => {
 	const run = async (key: string, act: (start: FailedStart) => Promise<void>): Promise<boolean> => {
 		const start = get().starts.get(key);

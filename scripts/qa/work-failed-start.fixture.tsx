@@ -3,7 +3,8 @@
 // with the two ways out. `?scene=` picks what shows: `failed` (the default)
 // is a chat program that didn't start; `cut` a start that was cut off;
 // `retrying` another try under way; `remove` the question before it goes;
-// `menu` the row's menu; `narrow` the failed one in a narrow column.
+// `menu` the row's menu; `ended` one that can only be removed; `narrow` the
+// failed one in a narrow column.
 import { createRoot } from "react-dom/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
@@ -82,7 +83,8 @@ const start = {
 	agentId: `agent-${TALKS[0].name}`,
 	name: TALKS[0].name,
 	operationId: "start-qa",
-	...(scene === "cut"
+	...(scene === "ended" ? { onlyRemove: true } : {}),
+	...(scene === "cut" || scene === "ended"
 		? {}
 		: { step: { stage: "structured_launch", errorCode: "claude_conversation_host_attach_failed", detail: "host_exited_before_ready", providerId: "claude" } }),
 } as FailedStart;

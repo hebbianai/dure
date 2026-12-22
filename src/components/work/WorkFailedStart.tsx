@@ -8,13 +8,13 @@ import type { WorkRow } from "@/components/work/useWorkConversations";
 import { startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
-import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { useFailedStart, useFailedStarts } from "@/lib/work/failedStartStore";
 import { changeWorkRow } from "@/lib/work/workListActions";
 
 /** Over the box of a conversation whose agent never started (#3532): why, and
  * the two ways out. `line`, what the agent does now, stands there otherwise. */
 export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: string; line: ReactNode }) {
-	const start = useFailedStarts((state) => state.starts.get(row.key));
+	const start = useFailedStart(row);
 	const busy = useFailedStarts((state) => state.busy.has(row.key));
 	const confirming = useFailedStarts((state) => state.confirming === row.key);
 	const { ask, retry, remove } = useFailedStarts.getState();
@@ -49,13 +49,15 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 								details={startStepDetails(step)}
 							/>
 						) : (
-							<span className="text-status-warn">{t("work.failedStart.cutOff")}</span>
+							<span className="text-status-warn">{t(start.onlyRemove ? "work.conversations.notStarted" : "work.failedStart.cutOff")}</span>
 						)}
 					</span>
 					<span className="flex shrink-0 items-center gap-2">
-						<Button size="xs" variant="outline" disabled={busy} aria-busy={busy || undefined} onClick={() => void retry(row.key, profile)}>
-							{t("common.retry")}
-						</Button>
+						{!start.onlyRemove && (
+							<Button size="xs" variant="outline" disabled={busy} aria-busy={busy || undefined} onClick={() => void retry(row.key, profile)}>
+								{t("common.retry")}
+							</Button>
+						)}
 						<Button size="xs" variant="ghost" disabled={busy} onClick={() => ask(row.key)}>
 							{t("common.remove")}
 						</Button>

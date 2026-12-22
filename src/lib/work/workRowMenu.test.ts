@@ -39,8 +39,10 @@ describe("a Work row's menu (#2965)", () => {
 	});
 
 	it("offers a failed start its two ways out, and no agent's entries (#3532)", () => {
-		expect(actions({ appAgent: false, failedStart: true, unread: false }))
+		expect(actions({ appAgent: false, failedStart: "retry", unread: false }))
 			.toEqual(["retryStart", "unread", "openBeside", "copy", "hide", "removeStart"]);
+		expect(actions({ appAgent: false, failedStart: "remove", unread: false }))
+			.toEqual(["unread", "openBeside", "copy", "hide", "removeStart"]);
 	});
 
 	it("keeps a waiting request visible and opens only a bound window", () => {

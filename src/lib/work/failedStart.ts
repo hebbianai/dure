@@ -9,11 +9,16 @@ import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { cloudProvider } from "@/lib/work/cloudPlace";
+import type { Provider } from "@/types";
 
 export interface FailedStart {
 	readonly agentId: string;
 	readonly name: string;
 	readonly operationId: string;
+	/** Nothing can go on with it: its Run was ended, or its first words are kept
+	 * nowhere. */
+	readonly onlyRemove?: true;
 	/** The step that failed. A start that was cut off names none. */
 	readonly step?: StartStepFailure;
 	readonly authority: DureBackendRouteAuthorityV1;
@@ -33,9 +38,35 @@ type StartReading =
  * a provider can download that provider's program, which takes minutes. */
 const CUT_OFF_MS = 10 * 60_000;
 
+/** How a Run ends that was removed. Removing it again finishes what an
+ * interrupted removal left. */
+const DISCARDED = "agent_spawn_discarded";
+
 /** The steps before the agent's runtime is recorded. A later one failed with
  * the agent running. */
 const BEFORE_RUNTIME: ReadonlySet<string> = new Set(["worktree", "runtime_launch", "structured_launch"]);
+
+/** The step a start stopped at, from its Run's record. */
+export function failedStep(
+	{ stage, errorCode, detail }: { stage: string; errorCode: string; detail?: string | null },
+	planned: Record<string, unknown>,
+): StartStepFailure {
+	const worktree = asRecord(planned.worktree);
+	const providerId = typeof planned.providerId === "string" ? planned.providerId : undefined;
+	const cloud = worktree?.kind === "cloud";
+	const sentence = cloud && providerId ? cloudProvider(providerId as Provider)?.failure(errorCode) : undefined;
+	return {
+		stage,
+		errorCode,
+		...(detail ? { detail } : {}),
+		...(providerId ? { providerId } : {}),
+		...(worktree?.kind === "dedicated" && typeof worktree.branch === "string" ? { branch: worktree.branch } : {}),
+		...(cloud ? { cloud } : {}),
+		// The Run holds its request, and its account with it.
+		sameAccount: true,
+		...(sentence ? { sentence } : {}),
+	};
+}
 
 const position = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 1;
 
@@ -62,38 +93,30 @@ function readingOf(
 		throw invalidRunReceipt();
 	let step: StartStepFailure | undefined;
 	if (lifecycle.state === "retry_required") {
-		const { stage, errorCode, detail } = lifecycle.recovery;
-		if (!BEFORE_RUNTIME.has(stage)) return { is: "other" };
-		const worktree = asRecord(request.worktree);
-		step = {
-			stage,
-			errorCode,
-			...(detail ? { detail } : {}),
-			...(typeof request.providerId === "string" ? { providerId: request.providerId } : {}),
-			...(worktree?.kind === "dedicated" && typeof worktree.branch === "string" ? { branch: worktree.branch } : {}),
-			...(worktree?.kind === "cloud" ? { cloud: true } : {}),
-			sameAccount: true,
-		};
+		if (!BEFORE_RUNTIME.has(lifecycle.recovery.stage)) return { is: "other" };
+		step = failedStep(lifecycle.recovery, request);
 	} else if (lifecycle.state === "applying" || lifecycle.state === "inspect_before_retry") {
 		if (nowMs - Number(receipt.updatedAtMs) < CUT_OFF_MS) return { is: "starting" };
 		const completed = Array.isArray(receipt.completed) ? receipt.completed : [];
 		// Past its launch, its agent has a runtime.
 		if (completed.some((each) => /^(runtime|structured)_launch$/.test(String(asRecord(each)?.stage)))) return { is: "other" };
-	} else return { is: "other" };
-	const note = asRecord(result.conversation);
+	} else if (lifecycle.state !== "failed" || lifecycle.terminalCode !== DISCARDED) return { is: "other" };
+	const kept = asRecord(result.conversation);
+	const note =
+		typeof kept?.conversation === "string" && position(kept.seq) ? { conversation: kept.conversation, seq: kept.seq } : undefined;
+	const wordsLost = typeof request.promptDigest === "string" && !note;
 	return {
 		is: "failed",
 		start: {
 			agentId,
 			name: request.agentName,
 			operationId: receipt.operationId,
+			...(lifecycle.state === "failed" || wordsLost ? { onlyRemove: true } : {}),
 			...(step ? { step } : {}),
 			authority,
 			planToken: plan.planToken,
 			lastSequence: receipt.lastSequence,
-			...(typeof note?.conversation === "string" && position(note.seq)
-				? { note: { conversation: note.conversation, seq: note.seq } }
-				: {}),
+			...(note ? { note } : {}),
 		},
 	};
 }

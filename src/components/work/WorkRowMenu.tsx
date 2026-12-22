@@ -19,7 +19,7 @@ import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { showErrorToast } from "@/lib/toast";
 import { openContextMenuFromKey } from "@/lib/ui/keyboardContextMenu";
-import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { useFailedStart, useFailedStarts } from "@/lib/work/failedStartStore";
 import { hasRoomBeside } from "@/lib/work/openConversations";
 import { openWorkRowBeside } from "@/lib/work/openWorkRowBeside";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -114,7 +114,7 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 	const notifications = useAgentNotificationsMute(agent?.id);
 	const select = useWorkConversationStore((state) => state.select);
 	const roomBeside = useWorkConversationStore((state) => hasRoomBeside(state, row.key, state.room));
-	const failedStart = useFailedStarts((state) => !dropdown && state.starts.has(row.key));
+	const failedStart = useFailedStart(row);
 	const run: Readonly<Record<WorkRowMenuAction, () => void>> = {
 		resume: () => {
 			if (!dropdown) place.onResume?.();
@@ -152,7 +152,7 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 	const drawn = workRowMenuEntries({
 		appAgent: agent !== undefined,
 		resumable: !dropdown && place.onResume !== undefined,
-		failedStart,
+		failedStart: failedStart && !dropdown ? (failedStart.onlyRemove ? "remove" : "retry") : undefined,
 		inHeader: dropdown,
 		hasSessionId: Boolean(sessionId),
 		pinned: row.agent?.pinned !== undefined,

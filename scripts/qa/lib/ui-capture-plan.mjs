@@ -124,7 +124,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-failed-start": {
     page: "scripts/qa/work-failed-start.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["failed", "cut", "retrying", "remove", "menu", "narrow"],
+    scenes: ["failed", "cut", "retrying", "remove", "menu", "ended", "narrow"],
     about: "An agent whose start failed: its row in the Work list, and why over its conversation's box with Try again and Remove",
   },
   "work-secret": {

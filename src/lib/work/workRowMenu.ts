@@ -20,8 +20,9 @@ export interface WorkRowMenuContext {
 	/** Its agent isn't running, and Resume brings it back (#3407). The list
 	 * draws it first of all, before the agent's own entries. */
 	readonly resumable?: boolean;
-	/** Its agent never started, and these are the two ways out (#3532). */
-	readonly failedStart?: boolean;
+	/** Its agent never started (#3532): it can be tried again or removed, or
+	 * only removed. */
+	readonly failedStart?: "retry" | "remove";
 	/** The title offers the session ID. The list offers the conversation ID. */
 	readonly inHeader?: boolean;
 	readonly hasSessionId?: boolean;
@@ -43,7 +44,7 @@ export interface WorkRowMenuContext {
 export function workRowMenuEntries(context: WorkRowMenuContext): readonly WorkRowMenuEntry[] {
 	const entries: WorkRowMenuEntry[] = [];
 	if (context.appAgent && context.resumable) entries.push({ action: "resume", label: t("common.resumeContinue") });
-	if (context.failedStart) entries.push({ action: "retryStart", label: t("common.retry") });
+	if (context.failedStart === "retry") entries.push({ action: "retryStart", label: t("common.retry") });
 	if (context.appAgent) {
 		entries.push(context.pinned
 			? { action: "unpin", label: t("workspace.pane.unpin") }
