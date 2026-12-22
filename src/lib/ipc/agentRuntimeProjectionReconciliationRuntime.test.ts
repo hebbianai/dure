@@ -775,6 +775,43 @@ it("records an unchanged answer as handled only after its bounded rereads", asyn
 	runtime.stop();
 });
 
+it("projects a Chat account change only on the computer that announced it", async () => {
+	vi.useFakeTimers();
+	const chat = agentFixture({
+		interactionProfile: {
+			schemaVersion: 1,
+			kind: "structured_protocol",
+			backendProfileId: "local",
+			interactionSessionId: "interaction-1",
+		},
+		credentialId: "previous",
+	});
+	const other = agentFixture({
+		id: chat.id,
+		runtimeBinding: managedBindingFixture({ backendProfileId: "other" }),
+	});
+	setAgents([other, chat]);
+	const { inspect, projectRuntime, runtime } = harness();
+	projectRuntime.mockImplementation(projectAgentRuntimeTransition);
+	inspect.mockResolvedValue(stableStructured(chat));
+	runtime.request({
+		agentId: chat.id,
+		backendProfileId: "local",
+		evidence: "changed-account",
+		origin: "backend",
+	});
+	await vi.runAllTimersAsync();
+	expect(inspect).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({ agentId: chat.id, backendProfileId: "local" }),
+	);
+	const [unchanged, updated] = useStore.getState().agents;
+	expect(unchanged).toBe(other);
+	expect(updated?.executionProfile).toEqual({ kind: "provider_default" });
+	expect(updated?.credentialId).toBeUndefined();
+	expect(updated?.interactionProfile).toEqual(chat.interactionProfile);
+	runtime.stop();
+});
+
 it("settles a backend announcement with one read", async () => {
 	vi.useFakeTimers();
 	const agent = nativeAgent();

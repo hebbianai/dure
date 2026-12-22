@@ -1,4 +1,4 @@
-import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, SquareArrowOutUpRight, Trash2 } from "lucide-react";
+import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, SquareArrowOutUpRight, SquareTerminal, Trash2 } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { AgentContextMenu } from "@/components/agents/AgentContextMenu";
 import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
@@ -50,15 +50,22 @@ export function WorkConversationTitle({
 	row,
 	name,
 	onOpenAbout,
+	onOpenTerminal,
 }: {
 	row: WorkRow;
 	name: string;
 	onOpenAbout?: () => void;
+	onOpenTerminal?: () => void;
 }) {
 	return (
 		<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">
 			{row.agent ? (
-				<WorkRowMenu row={row} title={name} onOpenAbout={onOpenAbout}>
+				<WorkRowMenu
+					row={row}
+					title={name}
+					onOpenAbout={onOpenAbout}
+					onOpenTerminal={onOpenTerminal}
+				>
 					<button
 						type="button"
 						className="flex h-7 max-w-full items-center gap-1 rounded-full px-2 hover:bg-glass-tint-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring data-[state=open]:bg-glass-tint-selected"
@@ -73,7 +80,7 @@ export function WorkConversationTitle({
 }
 
 type WorkRowMenuProps = { row: WorkRow; children: ReactNode } & (
-	| { title: string; onOpenAbout?: () => void }
+	| { title: string; onOpenAbout?: () => void; onOpenTerminal?: () => void }
 	| {
 			choices: WorkListChoices;
 			names: readonly string[];
@@ -157,11 +164,18 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 	const more = (
 		<>
 			{dropdown ? (
-				place.onOpenAbout && (
-					<DropdownMenuItem onSelect={place.onOpenAbout}>
-						<Info /> {t("work.side.tab.about")}
-					</DropdownMenuItem>
-				)
+				<>
+					{place.onOpenAbout && (
+						<DropdownMenuItem onSelect={place.onOpenAbout}>
+							<Info /> {t("work.side.tab.about")}
+						</DropdownMenuItem>
+					)}
+					{place.onOpenTerminal && (
+						<DropdownMenuItem onSelect={place.onOpenTerminal}>
+							<SquareTerminal /> {t("work.conversation.openTerminal")}
+						</DropdownMenuItem>
+					)}
+				</>
 			) : (
 				<>
 					<WorkSectionMenu names={place.names} current={section} move={move} create={() => setCreating(true)} />

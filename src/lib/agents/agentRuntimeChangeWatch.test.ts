@@ -148,7 +148,12 @@ it("rereads a backend's Agents after its feed reopens from a failure", async () 
 	expect(hinted(hints)).toEqual(["agent-1", "agent-2"]);
 });
 
-it("watches only the backends of Agents the reconciler reads", async () => {
+it("watches a Chat with no terminal and ignores agents with no backend route", async () => {
+	useStore.setState({ agents: [agentFixture()] });
+	const { subscribe, feeds, hints } = install();
+	await flush();
+	expect(subscribe).not.toHaveBeenCalled();
+
 	useStore.setState({
 		agents: [
 			agentFixture({
@@ -162,13 +167,14 @@ it("watches only the backends of Agents the reconciler reads", async () => {
 			}),
 		],
 	});
-	const { subscribe } = install();
-	await flush();
-	expect(subscribe).not.toHaveBeenCalled();
-
-	useStore.setState({ agents: [nativeAgent("agent-1")] });
 	await flush();
 	expect(subscribe).toHaveBeenCalledWith("local", expect.any(Function));
+	expect(hints).toMatchObject([
+		{ agentId: "agent-chat", backendProfileId: "local", origin: "backend" },
+	]);
+	feeds.get("local")?.emit({ kind: "changed", agentIds: ["agent-chat"] });
+	expect(hinted(hints)).toEqual(["agent-chat", "agent-chat"]);
+	expect(hints[0]?.evidence).not.toBe(hints[1]?.evidence);
 });
 
 /** What the backend committed for an Agent another client rehosted: the

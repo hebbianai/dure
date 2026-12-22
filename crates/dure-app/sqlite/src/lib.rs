@@ -926,6 +926,18 @@ impl ProviderCredentialProfileStore for SqliteDomainStore {
             profile_directory_name,
         ))
     }
+
+    fn forget_provider_credential_profile_reference<'a>(
+        &'a self,
+        provider_id: &'a dure_app::ProviderIdV1,
+        reference_id: &'a str,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(provider_credential_profiles::forget_reference(
+            &self.pool,
+            provider_id,
+            reference_id,
+        ))
+    }
 }
 
 impl DomainStore for SqliteDomainStore {

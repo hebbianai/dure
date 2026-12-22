@@ -1,3 +1,4 @@
+import { supportsBackendRuntime } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import { credentialMigrationIdentityBlock } from "@/lib/sessions/managed/conversationIdentityReadiness";
@@ -50,16 +51,16 @@ export function freshCredentialSwitchEligibility(
 	return { eligible: true };
 }
 
-/** Whether the app itself restarts this agent for a switch: one on an SSH
- * host whose session no Dure backend runs. */
-export function switchesWithoutBackend(agent: Agent): boolean {
+/** The backend can own a Chat without any terminal binding. Only an SSH
+ * terminal with no backend still needs a host-side switch for these providers. */
+export function usesBackendCredentialSwitch(agent: Agent): boolean {
 	const binding = agent.runtimeBinding;
-	return (
+	const directSsh =
 		agent.interactionProfile === undefined &&
 		binding?.runtime === "hmux_managed_v1" &&
 		binding.source === "ssh" &&
-		binding.backendProfileId === undefined
-	);
+		binding.backendProfileId === undefined;
+	return supportsBackendRuntime(agent.provider) && !directSsh;
 }
 
 /** What stops a switch the app carries out itself, without a backend.

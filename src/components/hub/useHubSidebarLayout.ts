@@ -125,6 +125,8 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	// Each Agent's backend wait to continue it after its usage limit resets:
 	// the phone's needs-person authority reads it beside the display state.
 	const recoveryWaits = useAgentAttention((state) => state.recoveryWaits);
+	// Each Agent's reached model-group usage limit while recovery is off.
+	const recoveryLimits = useAgentAttention((state) => state.recoveryLimits);
 	// The agents recovery is moving to another account, read as connecting:
 	// the phone's rows say so, as the desktop's do.
 	const switchingAccount = useAgentAttention((state) => state.switchingAccount);
@@ -182,12 +184,13 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	const recoveryOf = useMemo(
 		() => (agent: Agent) => ({
 			continuesAtMs: recoveryWaits[agent.id],
+			limitResetsAtMs: recoveryLimits[agent.id],
 			switchingAccount: switchingAccount[agent.id],
 			heldReason: recoveryHeld[agent.id],
 			heldAccount: agentAccountName(agent, accounts),
 			recoveryPinned: recoveryKept[agent.id],
 		}),
-		[recoveryWaits, switchingAccount, recoveryHeld, recoveryKept, accounts],
+		[recoveryWaits, recoveryLimits, switchingAccount, recoveryHeld, recoveryKept, accounts],
 	);
 
 	/** How far the person has read the agent's turns, once its backend's

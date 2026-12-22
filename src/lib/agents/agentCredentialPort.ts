@@ -25,25 +25,18 @@ function agentSourcePanelId(agent: Agent): string {
 		: resolveLegacyAgentPaneTarget(agent).panelId;
 }
 
-function agentById(agentId: string): Agent {
-	const agent = useStore
-		.getState()
-		.agents.find((candidate) => candidate.id === agentId);
-	if (!agent) throw new Error("client_agent_runtime_transition_unavailable");
-	return agent;
-}
-
 /** Switch, apply or cancel an Agent's account from outside its pane. */
-export function agentCredentialPort(agentId: string) {
+export function agentCredentialPort(agentId: string, backendProfileId?: string) {
 	return {
 		switch: async (
 			targetCredentialId: string | null,
-			options?: { shareConversations?: true },
+			options?: { shareConversations?: true; stopAtRevision?: number },
 		) =>
 			requestAgentCredentialTransition({
 				agentId,
+				backendProfileId,
 				targetCredentialId,
-				sourcePanelId: agentSourcePanelId(agentById(agentId)),
+				sourcePanelId: agentSourcePanelId,
 				...options,
 			}),
 		applyPending: () => applyDeferredCredentialSwitchNow(agentId),

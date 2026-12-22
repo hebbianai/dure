@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { collectAgentRun } from "../cli/lib/agent-run.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import {
-  CHILD_RESULT_POLICY_CAPABILITY, FINAL_RESPONSE_CAPABILITY, formatFinalResponse,
+  CHILD_RESULT_POLICY_CAPABILITY, FINAL_RESPONSE_CAPABILITY, formatFinalResponse, runNotifyPolicy,
 } from "../cli/lib/run-child-results.mjs";
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 import { canonicalNativeReceipt, request, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
@@ -49,6 +49,17 @@ describe("dure run --notify", () => {
     });
   });
 
+  it("records it too when the parent is an agent of this computer and the Run is on another backend (#3523)", async () => {
+    const parent = { clientId: "computer-0123456789", agentId: "agent-lead" };
+    const requestBackend = spawnBackend();
+    const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, parent, notify: "attention",
+      backend: capable([CHILD_RESULT_POLICY_CAPABILITY]), requestBackend,
+      recordRun: async () => parent, introduce: async () => parent });
+    expect(report.receipt.state).toBe("succeeded");
+    expect(requestBackend.mock.calls.map(([, envelope]) => envelope.operation))
+      .toEqual(["agent_spawn.preview", "agent_spawn.child_result_policy.put", "agent_spawn.apply"]);
+  });
+
   it("sends no policy when --notify is not given", async () => {
     const requestBackend = spawnBackend();
     const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, backend: capable([]), requestBackend });
@@ -65,6 +76,25 @@ describe("dure run --notify", () => {
     expect(report.error).toMatchObject({ code: "backend_capability_unsupported",
       details: { capability: CHILD_RESULT_POLICY_CAPABILITY } });
     expect(requestBackend).not.toHaveBeenCalled();
+  });
+
+  // The parent as resolveRunParentAcrossBackends names it: an agent on the
+  // Run's backend, or one of this computer for a Run on another (#1799).
+  it.each([
+    ["on the Run's backend", { session: { sessionId: "session-lead", workspaceId: "workspace-lead" } }],
+    ["on this computer, for a Run on another backend", { clientId: "computer-0123456789", agentId: "agent-lead" }],
+  ])("records every mode for a parent %s (#3523)", (_label, parent) => {
+    for (const mode of ["all", "attention", "none"]) expect(runNotifyPolicy(mode, parent)).toBe(mode);
+    expect(runNotifyPolicy(undefined, parent)).toBeUndefined();
+  });
+
+  it("has nothing to record for none without a parent, and refuses the modes that need one (#3523)", () => {
+    expect(runNotifyPolicy("none", undefined)).toBeUndefined();
+    expect(runNotifyPolicy(undefined, undefined)).toBeUndefined();
+    for (const mode of ["all", "attention"]) {
+      expect(() => runNotifyPolicy(mode, undefined)).toThrow(expect.objectContaining({
+        code: "run_notify_parent_missing", message: expect.stringContaining(`--notify ${mode} needs a parent`) }));
+    }
   });
 
   it("does not start a planned Run whose policy was refused", async () => {

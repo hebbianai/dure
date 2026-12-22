@@ -189,6 +189,24 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
         {
             return Err(conflict());
         }
+        // Each cloud turn keeps the account of an Agent whose start committed,
+        // even once the person forgot it (#3202); a start that never committed
+        // takes only a registered account, as a new Agent does.
+        if self
+            .store
+            .agent_runtime_selection(&binding.agent_id)
+            .await
+            .map_err(|_| unavailable())?
+            .is_none()
+        {
+            self.credential_profiles
+                .check_launch_links(&binding.provider_id, &binding.execution_profile)
+                .await
+                .map_err(|failure| {
+                    claude_error(super::map_credential_error(failure.error))
+                        .with_detail(failure.detail)
+                })?;
+        }
         let slot = self
             .slots
             .lock()
@@ -275,9 +293,10 @@ struct ClaudeCloud {
 
 impl ClaudeCloud {
     async fn command(&self, binding: &AgentInteractionBindingV1) -> Result<Command, CommandError> {
+        // A turn is the Agent's own, so a forgotten account keeps serving it.
         let login = self
             .profiles
-            .resolve(&binding.provider_id, &binding.execution_profile)
+            .resolve_bound(&binding.provider_id, &binding.execution_profile)
             .await
             .and_then(|profile| {
                 native_provider_state_environment(&binding.provider_id, profile.as_ref())

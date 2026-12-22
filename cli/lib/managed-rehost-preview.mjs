@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand, restartsAfterStop, runtimeWakeArgs } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { withAgentId } from "./run-reference.mjs";
@@ -22,6 +23,34 @@ import {
 
 const RUNTIME_TARGETS = { native_cli: "terminal", structured_protocol: "chat" };
 const REPAIR_INTENT_INSPECT = "agent_runtime.repair_intent.inspect.v1";
+const ACCOUNT_LIST_CAPABILITY = "account_recovery.v1";
+
+/** Why a terminal Agent can't restart on its account: its backend no longer
+ * lists it, as after the person forgot it (#3202). Hmux would restart the
+ * provider, and the backend would then refuse to publish it. Undefined when
+ * the account is listed, or the backend can't say. */
+async function unregisteredAccount({ observation, backend, requestBackend = performBackendProfileRequest }) {
+  const login = observation.receipt?.executionProfile;
+  const providerId = observation.receipt?.providerId;
+  if (login?.kind !== "credential_reference" || typeof providerId !== "string" ||
+      !backend.profile.expected?.capabilities?.includes(ACCOUNT_LIST_CAPABILITY)) return undefined;
+  let profiles;
+  try {
+    const { result } = await requestBackend(backend.profile, {
+      operation: "provider_recovery.get", requiredCapabilities: [ACCOUNT_LIST_CAPABILITY],
+      body: { schemaVersion: 1, providerId },
+    }, backend.transportOptions);
+    profiles = result?.profiles;
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(profiles) || profiles.some((profile) => profile?.referenceId === login.reference_id)) {
+    return undefined;
+  }
+  return { code: "provider_credential_profile_forgotten",
+    message: `${providerId} account ${login.reference_id} is not registered on this backend, so this Agent ` +
+      "can't restart on it. Nothing was restarted. Add the account again, or resume the Agent on another account." };
+}
 
 /** Replace one exact failed runtime change with its source. Naming no account
  * keeps the source's account, launch settings and folder; the backend resumes
@@ -316,6 +345,9 @@ export async function collectManagedRehostPreview({
       },
     };
   }
+  // Before Hmux restarts anything: a held operation already restarted it.
+  const unregistered = held ? undefined : await unregisteredAccount({ observation, backend, requestBackend });
+  if (unregistered) return failure(unregistered, { agentId, observation });
   const hostAbsent = sourceHost?.state === "absent" ? sourceHost : undefined;
   if (hostAbsent && !hostAbsent.conversationId) {
     return failure({ code: "rehost_conversation_unknown",

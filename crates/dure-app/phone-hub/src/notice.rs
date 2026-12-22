@@ -138,6 +138,14 @@ impl Budget {
         self.tokens = self.tokens.saturating_sub(1);
         self.spent.push_back(now);
     }
+
+    /// Takes back what [`Self::take`] spent at `at`, once.
+    fn give_back(&mut self, pace: Pace, at: Instant) {
+        if let Some(index) = self.spent.iter().rposition(|&spent| spent == at) {
+            self.spent.remove(index);
+            self.tokens = self.tokens.saturating_add(1).min(pace.burst);
+        }
+    }
 }
 
 /// Every sender's budget, at one pace.
@@ -176,6 +184,14 @@ impl SenderBudgets {
             .or_insert_with(|| Budget::new(pace, now))
             .take(now);
         Ok(())
+    }
+
+    /// Gives back what `sender` spent at `at`, for something that came to
+    /// nothing after all.
+    pub fn refund(&mut self, sender: &str, at: Instant) {
+        if let Some(budget) = self.senders.get_mut(sender) {
+            budget.give_back(self.pace, at);
+        }
     }
 
     /// How long until `sender` may send one notice at `now`, spending

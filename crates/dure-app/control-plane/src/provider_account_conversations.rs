@@ -186,8 +186,9 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         Ok(!self.unshared(provider_id, profiles).await?.is_empty())
     }
 
-    /// The folder of the account a switch leaves. One that was removed since
-    /// has none, and the agent's conversation is then the person's.
+    /// The folder of the account a switch leaves: the source's own, also
+    /// after the person forgot that account. One that was removed since has
+    /// none, and the agent's conversation is then the person's.
     async fn source_folder(
         &self,
         provider_id: &ProviderIdV1,
@@ -195,7 +196,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
     ) -> Result<Option<PathBuf>, ProviderCredentialLaunchFailureV1> {
         match self.profile_folder(provider_id, source).await {
             Err(failure) if failure.error == ProviderCredentialProfileErrorV1::Unavailable => {
-                Ok(None)
+                self.forgotten_folder(provider_id, source).await
             }
             folder => folder,
         }

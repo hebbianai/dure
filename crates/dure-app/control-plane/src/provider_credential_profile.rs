@@ -19,6 +19,9 @@ use serde::Deserialize;
 #[path = "provider_account_conversations.rs"]
 mod account_conversations;
 pub(crate) use account_conversations::SharingRefusalV1;
+#[path = "provider_credential_profile_forget.rs"]
+mod forget;
+pub(crate) use forget::{AccountLookup, FORGET_OPERATION, ForgetProviderCredentialProfileBodyV1};
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
 #[path = "provider_credential_profile_servers.rs"]
@@ -88,6 +91,9 @@ struct ObservedRegistration {
     registration: ProviderCredentialProfileRegistrationV1,
     directory: marker::ProfileDirectoryObservation,
     marker_generation: Option<String>,
+    /// Whether the account is a forgotten one an Agent is bound to, found by
+    /// its folder's marker ([`AccountLookup::Bound`]) with no registration.
+    forgotten: bool,
 }
 
 #[derive(Clone)]
@@ -806,6 +812,13 @@ pub enum ProviderCredentialProfileErrorV1 {
     StoreFailed,
 }
 
+/// What one look at a launch's account found.
+enum Seen {
+    Resolved(Option<ResolvedProviderCredentialProfileV1>),
+    /// The account was registered at the first look and gone at the last.
+    ForgottenMeanwhile,
+}
+
 /// A refused launch preparation and what the backend looked for. The detail
 /// names the public account reference and the failed check so the account can
 /// be fixed; the profile directory locator stays private to this backend.
@@ -853,6 +866,8 @@ impl ProviderCredentialLaunchFailureV1 {
             "provider_account_login_",
             "credential_overlay_unwritable: ",
             "credential_overlay_home_unreadable: ",
+            // An Agent on a forgotten account whose folder isn't known.
+            forget::FORGOTTEN,
         ];
         let detail = self.detail.as_deref()?;
         CHECKS
@@ -1326,7 +1341,7 @@ where
         execution_profile: &AgentExecutionProfileV1,
     ) -> Result<(), ProviderCredentialLaunchFailureV1> {
         if let Some(profile) = self
-            .inspect_registration(provider_id, execution_profile)
+            .inspect_registration(provider_id, execution_profile, AccountLookup::Registered)
             .await?
         {
             self.launch_preparer
@@ -1342,7 +1357,19 @@ where
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
     ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialProfileErrorV1> {
-        self.resolve_with_detail(provider_id, execution_profile)
+        self.resolve_with_detail(provider_id, execution_profile, AccountLookup::Registered)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    /// `resolve` for an Agent already bound to `execution_profile`, which
+    /// keeps its account after the person forgot it ([`AccountLookup::Bound`]).
+    pub(crate) async fn resolve_bound(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+    ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialProfileErrorV1> {
+        self.resolve_with_detail(provider_id, execution_profile, AccountLookup::Bound)
             .await
             .map_err(|failure| failure.error)
     }
@@ -1351,6 +1378,7 @@ where
         &self,
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
+        lookup: AccountLookup,
     ) -> Result<Option<ObservedRegistration>, ProviderCredentialLaunchFailureV1> {
         let AgentExecutionProfileV1::CredentialReference {
             reference_id,
@@ -1364,18 +1392,27 @@ where
                 }
             };
         };
-        let registration = self
+        let registration = match self
             .store
             .provider_credential_profile(provider_id, reference_id)
             .await
             .map_err(map_store_error)?
-            .ok_or_else(|| {
-                ProviderCredentialLaunchFailureV1::unavailable(format!(
+        {
+            Some(registration) => registration,
+            None if lookup == AccountLookup::Bound => {
+                return self
+                    .inspect_forgotten(provider_id, reference_id, expected_generation)
+                    .await
+                    .map(Some);
+            }
+            None => {
+                return Err(ProviderCredentialLaunchFailureV1::unavailable(format!(
                     "{provider} account {reference_id} is not registered on this backend; \
                      dure recovery get {provider} lists the registered account IDs",
                     provider = provider_id.as_str()
-                ))
-            })?;
+                )));
+            }
+        };
         if registration.profile.credential_generation != *expected_generation {
             return Err(ProviderCredentialProfileErrorV1::StaleGeneration.into());
         }
@@ -1410,6 +1447,7 @@ where
             registration,
             directory: observation,
             marker_generation,
+            forgotten: false,
         }))
     }
 
@@ -1418,17 +1456,50 @@ where
         &self,
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
+        lookup: AccountLookup,
     ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialLaunchFailureV1>
     {
+        match self
+            .resolve_seen(provider_id, execution_profile, lookup)
+            .await?
+        {
+            Seen::Resolved(resolved) => Ok(resolved),
+            // Forgotten while this looked: an Agent bound to the account
+            // finds its folder as a forgotten account's, once.
+            Seen::ForgottenMeanwhile if lookup == AccountLookup::Bound => {
+                match self
+                    .resolve_seen(provider_id, execution_profile, lookup)
+                    .await?
+                {
+                    Seen::Resolved(resolved) => Ok(resolved),
+                    Seen::ForgottenMeanwhile => {
+                        Err(ProviderCredentialProfileErrorV1::StaleGeneration.into())
+                    }
+                }
+            }
+            Seen::ForgottenMeanwhile => {
+                Err(ProviderCredentialProfileErrorV1::StaleGeneration.into())
+            }
+        }
+    }
+
+    /// One look of `resolve_with_detail`.
+    async fn resolve_seen(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+        lookup: AccountLookup,
+    ) -> Result<Seen, ProviderCredentialLaunchFailureV1> {
         let Some(ObservedRegistration {
             registration,
             directory: observation,
             marker_generation,
+            forgotten,
         }) = self
-            .inspect_registration(provider_id, execution_profile)
+            .inspect_registration(provider_id, execution_profile, lookup)
             .await?
         else {
-            return Ok(None);
+            return Ok(Seen::Resolved(None));
         };
         let reference_id = &registration.profile.reference_id;
         if marker_generation.is_none() {
@@ -1457,24 +1528,30 @@ where
         {
             return Err(ProviderCredentialProfileErrorV1::StaleGeneration.into());
         }
-        let final_registration = self
+        // A forgotten account stays forgotten, or comes back as it was.
+        let unchanged = match self
             .store
             .provider_credential_profile(provider_id, reference_id)
             .await
             .map_err(map_store_error)?
-            .ok_or(ProviderCredentialProfileErrorV1::StaleGeneration)?;
-        if final_registration.profile_directory_name != registration.profile_directory_name
-            || final_registration.profile.credential_generation
-                != registration.profile.credential_generation
         {
+            Some(final_registration) => {
+                final_registration.profile_directory_name == registration.profile_directory_name
+                    && final_registration.profile.credential_generation
+                        == registration.profile.credential_generation
+            }
+            None if !forgotten => return Ok(Seen::ForgottenMeanwhile),
+            None => true,
+        };
+        if !unchanged {
             return Err(ProviderCredentialProfileErrorV1::StaleGeneration.into());
         }
-        Ok(Some(ResolvedProviderCredentialProfileV1 {
-            profile: final_registration.profile,
+        Ok(Seen::Resolved(Some(ResolvedProviderCredentialProfileV1 {
+            profile: registration.profile,
             directory: final_observation.canonical_path,
             directory_device: final_observation.device,
             directory_inode: final_observation.inode,
-        }))
+        })))
     }
 
     /// The generation of the login an Agent's process was started on, when its
@@ -1572,7 +1649,7 @@ where
         }
         // Git's own link, not the path a caller named as the project: trust in
         // a subfolder or in another worktree is not trust in the repository.
-        let Some(repository) = crate::project_catalog::repository_folder(worktree) else {
+        let Some(repository) = dure_git_checkout::linked_worktree_repository(worktree) else {
             return Ok(false);
         };
         let prepared = self
@@ -1629,11 +1706,9 @@ where
         policy: &ProviderRecoveryPolicyV1,
         observed_at_ms: i64,
     ) -> RecoveryPoolObservationV1 {
-        let registered = self
-            .store
-            .provider_credential_profiles(provider_id)
-            .await
-            .unwrap_or_default();
+        let registered = self.store.provider_credential_profiles(provider_id).await;
+        let read_registered = registered.is_ok();
+        let registered = registered.unwrap_or_default();
         // A source that names its account ID alone may run another login than
         // the one registered for it now: nothing known of that one decides.
         let source_login = match source.unclaimed_reference_id() {
@@ -1645,6 +1720,16 @@ where
         };
         let mut pool = RecoveryPoolObservationV1::default();
         for account in &policy.accounts {
+            // A forgotten account takes no Agent, though the policy may still
+            // list it: only one already on it keeps it.
+            if read_registered
+                && !registered
+                    .iter()
+                    .any(|profile| profile.reference_id == account.profile.reference_id)
+            {
+                pool.set_aside.unusable.push(account.profile.clone());
+                continue;
+            }
             let target = account.execution_profile();
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
@@ -1967,8 +2052,20 @@ where
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
     ) -> Result<PreparedProviderCredentialLaunchV1, ProviderCredentialLaunchFailureV1> {
+        self.prepare_for_launch_found(provider_id, execution_profile, AccountLookup::Registered)
+            .await
+    }
+
+    /// `prepare_for_launch_with_detail` with the account `lookup` finds: an
+    /// Agent's launch on its own binding takes a forgotten account too.
+    pub(crate) async fn prepare_for_launch_found(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+        lookup: AccountLookup,
+    ) -> Result<PreparedProviderCredentialLaunchV1, ProviderCredentialLaunchFailureV1> {
         let resolved = self
-            .resolve_with_detail(provider_id, execution_profile)
+            .resolve_with_detail(provider_id, execution_profile, lookup)
             .await?;
         let prepared_launch = match resolved.as_ref() {
             Some(profile) => Some(
@@ -1981,7 +2078,7 @@ where
             None => None,
         };
         let prepared = self
-            .resolve_with_detail(provider_id, execution_profile)
+            .resolve_with_detail(provider_id, execution_profile, lookup)
             .await?;
         if resolved.as_ref().map(|profile| profile.profile())
             != prepared.as_ref().map(|profile| profile.profile())
@@ -2163,12 +2260,14 @@ where
         }
     }
 
-    /// The folder registered for the account `execution_profile` names,
-    /// while it is in place under accounts/, whatever its sign-in or
-    /// generation: its provider keeps that account's conversations there.
-    /// `None` for the provider's own login, an account not registered here
-    /// or a folder that is gone. It only looks: nothing is prepared.
-    pub(crate) async fn registered_folder(
+    /// The folder of the account an Agent bound to `execution_profile` runs
+    /// on, while it is in place under accounts/: the one registered for it,
+    /// whatever its sign-in or generation, or the one of a forgotten account
+    /// that carries the generation the binding names. Its provider keeps
+    /// that account's conversations there. `None` for the provider's own
+    /// login, an account not known here or a folder that is gone. It only
+    /// looks: nothing is prepared.
+    pub(crate) async fn bound_folder(
         &self,
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
@@ -2177,12 +2276,19 @@ where
         else {
             return None;
         };
-        self.reference_folder(provider_id, reference_id).await
+        let Ok(registered) = self.registered_reference(provider_id, reference_id).await else {
+            return self
+                .forgotten_folder(provider_id, execution_profile)
+                .await
+                .ok()
+                .flatten();
+        };
+        self.folder_of(&registered)
     }
 
     /// Each account registered for `provider_id`, with its folder as
-    /// [`Self::registered_folder`] finds it: `None` for one that is gone. It
-    /// only looks: nothing is prepared.
+    /// [`Self::bound_folder`] finds a registered account's: `None` for one
+    /// that is gone. It only looks: nothing is prepared.
     pub(crate) async fn registered_folders(
         &self,
         provider_id: &ProviderIdV1,
@@ -2211,6 +2317,11 @@ where
             .registered_reference(provider_id, reference_id)
             .await
             .ok()?;
+        self.folder_of(&registered)
+    }
+
+    /// The folder `registered` names, while it is in place under accounts/.
+    fn folder_of(&self, registered: &RegisteredProviderCredentialProfileV1) -> Option<PathBuf> {
         observe_profile_directory(
             &self.home,
             &registered.profile_directory_name,
@@ -4100,7 +4211,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn directory_named_account_id_is_stable_and_never_takes_over_a_client_account() {
+    async fn directory_named_account_id_is_stable_and_shares_a_folder_a_client_registered() {
         let temporary = tempfile::tempdir().unwrap();
         let home = temporary.path();
         owner_directory_at(&home.join("accounts"));
@@ -4139,14 +4250,34 @@ mod tests {
             .unwrap();
         assert_eq!(adopted.credential_generation, first.credential_generation);
 
-        // A directory a client already registered keeps that client's ID.
-        registry
+        // The folder-named ID of a folder a client registered first becomes
+        // the folder's own ID, as after a forget: the store keeps no record of
+        // which ID held the folder before. The client's ID stays an alias of
+        // the same folder and generation.
+        let client = registry
             .register(request("codex-app", "acc-app-client"))
             .await
             .unwrap();
+        let folder_named = registry
+            .register(request("codex-app", "codex-app"))
+            .await
+            .unwrap();
+        assert_eq!(folder_named.reference_id, "codex-app");
+        assert_eq!(
+            folder_named.credential_generation,
+            client.credential_generation
+        );
         assert_eq!(
             registry
-                .register(request("codex-app", "codex-app"))
+                .register(request("codex-app", "acc-app-client"))
+                .await
+                .unwrap(),
+            client
+        );
+        // A folder-named ID never takes over another folder.
+        assert_eq!(
+            registry
+                .register(request("codex-work", "codex-app"))
                 .await
                 .unwrap_err(),
             ProviderCredentialProfileErrorV1::Conflict

@@ -222,6 +222,43 @@ async fn a_parent_hears_only_the_outcomes_its_childs_policy_names() {
     assert_eq!(prompt_deliverer.requests().len(), 2);
 }
 
+/// `dure run --notify` records the same policy for a Run whose parent is an
+/// agent of another computer (#3523).
+#[tokio::test]
+async fn an_agent_of_another_computer_hears_only_the_outcomes_the_policy_names() {
+    use super::client_outbox_tests::{COMPUTER, outbox_request, read_body_accepting};
+    let (_root, state, _launcher, _prompts) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentClient": { "clientId": COMPUTER, "agentId": "agent-on-the-computer" } }),
+    )
+    .await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let left = || async {
+        let body = read_body_accepting(0, &["child_result"]);
+        let page = outbox_request(&state, "client_outbox.read", body)
+            .await
+            .unwrap();
+        page["entries"].as_array().unwrap().clone()
+    };
+    // The read links the computer.
+    assert!(left().await.is_empty());
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    for (notify, outcomes) in [("none", 0), ("attention", 0), ("all", 1)] {
+        set_policy(&state, &child, notify).await;
+        tick(&state, &mut deliveries).await;
+        assert_eq!(left().await.len(), outcomes, "{notify}");
+    }
+    assert_eq!(left().await[0]["content"]["outcome"], "turn_completed");
+}
+
 #[tokio::test]
 async fn a_chat_childs_whole_answer_is_read_from_its_conversation_even_once_stopped() {
     let (_root, state, _launcher, _prompt_deliverer) =

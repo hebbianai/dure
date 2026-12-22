@@ -17,7 +17,6 @@ import type { ServerReport } from "../census";
 import type {
   AgentChatActionAnswer,
   AgentChatTimelineAnswer,
-  AgentPromptAnswer,
   AgentSettingOutcome,
   AttachedSession,
   CommandError,
@@ -40,6 +39,7 @@ import type {
   SourceControlReview,
   SshHostAdded,
 } from "../ipc";
+import type { AgentPromptAnswer } from "../agentPromptCommands";
 import type { HubAgentSettingKind } from "@/lib/hub/agentSettingWire";
 import type { RemoteSession } from "../sessions";
 import type { NewAnswer } from "../newAgent";

@@ -18,6 +18,7 @@ import iconSettings from "./assets/icon-settings.svg";
 import iconX from "./assets/icon-x.svg";
 import type { ApprovalAnswer } from "./chat";
 import { agentDot, element, glyph, groupHeading, loader, withMessageLang } from "./dom";
+import type { NeedsYouCard } from "./homeProjection";
 import { rowStateWords } from "./homeSessionRow";
 import { t } from "./i18n";
 import { bindPressHold } from "./pressHold";
@@ -164,6 +165,13 @@ type Said =
 	  }
 	| readonly (string | Node)[];
 
+/** The row's state already says which error it is: the usage limit that
+ * stopped the agent, and when that resets (`rowStateWords`, #2170). */
+function limitSaid(item: WorkItem, card: NeedsYouCard, now: number): boolean {
+	const resets = item.view?.agent?.limitResetsAtMs;
+	return card.status.kind === "error" && resets !== undefined && resets > now;
+}
+
 /** What the row says: that its conversation's agent works now, in its
  * mark's word, while nothing waits for the person; else the conversation's
  * newest words, or how many files they brought with none, else what it
@@ -173,14 +181,14 @@ type Said =
  * the row without words. In place of the newest words, as the desktop's row
  * says it (#3407): that its agent isn't running, exited unexpectedly or
  * can't be reached, where that changes what the person should expect. */
-function said(item: WorkItem, away: WorkItemAway | undefined): Said | undefined {
+function said(item: WorkItem, away: WorkItemAway | undefined, now: number): Said | undefined {
 	if (away?.inPlace) return { text: awayWords(away), namesState: true };
 	if (item.talk && workItemWorks(item)) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
 	const newest = workItemWords(item);
 	if (newest !== undefined) return { text: newest, message: true };
 	const files = item.talk?.row.newest.files ?? 0;
 	if (files > 0) return { text: t(files === 1 ? "home.talks.files.one" : "home.talks.files.other", { n: files }) };
-	if (item.card) return drawParts(waitParts(item.card));
+	if (item.card) return limitSaid(item, item.card, now) ? undefined : drawParts(waitParts(item.card));
 	if (item.view && workRowState(item.view) === "exited")
 		return { text: t(AGENT_STATUS_MARK.exited.labelKey), namesState: true };
 	const detail = item.view?.detail;
@@ -193,7 +201,7 @@ function words(what: Said | undefined, state: readonly HTMLElement[]): HTMLEleme
 	if (!what && state.length === 0) return undefined;
 	const node = element("span", "work-row__words");
 	if (state.length) {
-		const lead = element("span", "work-row__state");
+		const lead = element("span", what ? "work-row__state work-row__state--leads" : "work-row__state");
 		lead.append(...state);
 		node.append(lead);
 	}
@@ -257,7 +265,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	// Two rows of one name on two computers each say which, unless the time
 	// already names the server.
 	const where = model.shared?.has(name(item)) && !server(item) ? workItemComputer(item) : undefined;
-	const what = said(item, away);
+	const what = said(item, away, model.now);
 	const line = words(what, [
 		...(where ? [element("span", "session-row__field", t("agents.row.runsOn", { location: where }))] : []),
 		...state.fields,

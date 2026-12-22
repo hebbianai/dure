@@ -77,6 +77,19 @@ pub(super) async fn dispatch(
         provider_account_name::CLEAR_NAME_OPERATION => {
             provider_account_name::clear_name(state, &request.body).await
         }
+        // A backend that serves it declares `provider_credential_profile.forget.v1`.
+        provider_credential_profile::FORGET_OPERATION => {
+            let body: provider_credential_profile::ForgetProviderCredentialProfileBodyV1 =
+                serde_json::from_value(request.body.clone()).map_err(|_| {
+                    BackendDispatchError::from("provider_credential_profile_request_invalid")
+                })?;
+            let forgotten = state
+                .credential_profiles
+                .forget(body)
+                .await
+                .map_err(provider_credential_profile_error)?;
+            Ok(json!({ "schemaVersion": 1, "forgotten": forgotten }))
+        }
         // Served with the sign-in, which a backend advertises as
         // `provider_credential_profile.sign_in.v1`.
         provider_sign_in::REMOVE_OPERATION => {

@@ -7,6 +7,7 @@ import { APP_BACKEND_ID } from "./app-control-location.mjs";
 import { observedLogins, readRegisteredAccounts } from "./recovery-accounts.mjs";
 
 const SIGNED_OUT = "is signed out";
+const NO_DIRECTORY = "has no usable profile directory";
 
 const recordsSelections = (result) => Array.isArray(result?.selectedAccounts);
 
@@ -25,7 +26,19 @@ function unusable(read, accountId) {
   if (login.signedIn === false) return SIGNED_OUT;
   // An observed login is left out when its profile directory cannot be opened.
   return observedLogins(read.result)?.has(login.credentialGeneration) === false
-    ? "has no usable profile directory" : undefined;
+    ? NO_DIRECTORY : undefined;
+}
+
+const chooseAnother = (providerId, backendId) => `Choose an account with --account ` +
+  `(dure accounts list ${providerId} --backend ${backendId} shows them), or use the provider's own login with --account default.`;
+
+/** The refusal for an answering app that could not register its selected
+ * account on the Run's backend, which has no folder for it. That backend
+ * says so with its code alone, and the app passes the code on. */
+export function selectedAccountNotOnBackend(error, { providerId, backendId }) {
+  if (error?.code !== "agent_launch_account_unavailable" || error.message !== "provider_credential_profile_unavailable") return undefined;
+  return new AppControlClientError(error.code, `The ${providerId} account selected in the app ${NO_DIRECTORY} ` +
+    `on backend ${backendId}. Nothing was started. ${chooseAnother(providerId, backendId)}`, { cause: error });
 }
 
 /** The execution profile of the account the app on `appChannel` last selected,
@@ -61,8 +74,7 @@ export async function resolveAppSelectedAccount({ providerId, appChannel, backen
       `The ${providerId} account the app last selected, ${name ?? profileName ?? accountId}, ` +
       `${reason} on backend ${backendId}. Nothing was started. ` +
       (reason === SIGNED_OUT ? `If it is signed in again, start on it with --account ${accountId}. ` : "") +
-      `Choose an account with --account ` +
-      `(dure accounts list ${providerId} --backend ${backendId} shows them), or use the provider's own login with --account default.`);
+      chooseAnother(providerId, backendId));
   }
   return { kind: "credential_reference", reference_id: accountId,
     credential_generation: loginOf(target, accountId).credentialGeneration };

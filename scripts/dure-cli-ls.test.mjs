@@ -624,6 +624,47 @@ describe("dure ls canonical session projection", () => {
     expect(row.split("\t")[columns.indexOf("PROCS")]).toBe("-");
   });
 
+  const CONVERSATION_CAPABILITIES = [
+    "bounded_session_catalog_query_v1",
+    "exact_session_probe_runtime_state_v1",
+    "exact_session_probe_provider_conversation_identity_v1",
+  ];
+
+  it("shows a local session's conversation when Hmux supports the conversation identity probe", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, [hmuxSession(1)], {
+      capabilities: CONVERSATION_CAPABILITIES,
+    });
+
+    const json = runSessionCli(root, hmux, ["ls", "--json"]);
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+    const [session] = JSON.parse(json.stdout).sessions;
+    expect(session.conversationId).toBe("conversation-1");
+    expect(session.fieldSources.conversationId).toBe("hmux_host");
+    expect(session.runtime.conversationIdentity).toMatchObject({
+      sessionId: "session-1",
+      workspaceId: "workspace-1",
+      providerId: "codex",
+      conversationId: "conversation-1",
+      source: "provider_event",
+    });
+  });
+
+  it("leaves the conversation unavailable when Hmux predates the conversation identity probe", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, [hmuxSession(1)], {
+      capabilities: ["bounded_session_catalog_query_v1", "exact_session_probe_runtime_state_v1"],
+    });
+
+    const json = runSessionCli(root, hmux, ["ls", "--json"]);
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+    const [session] = JSON.parse(json.stdout).sessions;
+    expect(session.liveness.state).toBe("alive");
+    expect(session.conversationId).toBeNull();
+    expect(session.runtime.conversationIdentity).toBeNull();
+    expect(session.fieldSources.conversationId).toBe("unavailable");
+  });
+
   it("filters sessions with --alive to show only live sessions", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, [

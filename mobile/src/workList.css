@@ -667,7 +667,8 @@
   white-space: nowrap;
 }
 
-.work-row__state:not(:last-child)::after {
+/* Parts it from the words after it, which are often plain text. */
+.work-row__state--leads::after {
   content: "·";
   margin: 0 4px;
 }

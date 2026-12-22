@@ -80,6 +80,11 @@ export function recoveryText(
 	nowMs: number,
 ): string | undefined {
 	if (note.switchingAccount) return t("home.row.switchingAccount");
+	if (note.limitResetsAtMs !== undefined && note.limitResetsAtMs > nowMs) {
+		return t("home.row.limitReached", {
+			time: clockTimeLabel(note.limitResetsAtMs, currentLanguage(), nowMs),
+		});
+	}
 	if (note.continuesAtMs === undefined) return undefined;
 	const time = clockTimeLabel(
 		note.continuesAtMs,

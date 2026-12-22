@@ -5,8 +5,9 @@
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { AgentRowPlacement } from "@/components/agents/useAgentRowFacts";
-import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
+import { useNeedsPerson, useWorkNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import type { NeedsPersonMap } from "@/lib/agents/needsPerson";
 import {
 	deriveNextUp,
 	type NextUp,
@@ -20,12 +21,23 @@ import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useStore } from "@/store";
 
 /** `resultsSinceMs`: a surface whose result window is a moment (the Work
- * view's local day) rather than Next up's "not looked at yet". */
+ * view's local day) rather than Next up's "not looked at yet". A manager's
+ * team line reads it, in the agent's own conversation: every agent the
+ * needs-person authority holds. */
 export function useNextUp(resultsSinceMs?: number): NextUp {
+	return useNextUpOf(useNeedsPerson(), resultsSinceMs);
+}
+
+/** Next up as the chip lists it. It leads to Work's rows, and the Dock
+ * counts it, so it waits on what they wait on (`useWorkNeedsPerson`). */
+export function useWorkNextUp(): NextUp {
+	return useNextUpOf(useWorkNeedsPerson());
+}
+
+function useNextUpOf(needsPerson: NeedsPersonMap, resultsSinceMs?: number): NextUp {
 	const agentIds = useStore(
 		useShallow((state) => state.agents.map((agent) => agent.id)),
 	);
-	const needsPerson = useNeedsPerson();
 	const facts = useAgentAttention(
 		useShallow((state) => ({
 			displayStates: state.displayStates,

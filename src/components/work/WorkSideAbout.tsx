@@ -26,7 +26,10 @@ import {
 	useWorkSideRunsOn,
 	useWorkSideStop,
 } from "@/components/work/useWorkSideAbout";
-import { AmbiguousAgentRuntimeTargetError } from "@/lib/agents/agentBackendProfile";
+import {
+	agentManagerBackendProfileId,
+	AmbiguousAgentRuntimeTargetError,
+} from "@/lib/agents/agentBackendProfile";
 import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { openAgentUpdate } from "@/lib/agents/agentUpdateRun";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
@@ -485,14 +488,12 @@ function useWorksFor(agentId: string): string | undefined {
 	return useAgentRowTitles(keys)[0];
 }
 
-/** The account the agent runs on, with the control that moves it to another
- * where the provider has accounts. An SSH agent signs in on its host from a
- * terminal in its pane's dock, which this side has none of: its account is
- * plain words here, and its pane's toolbar offers the switch. */
+/** Only a host without a backend needs its pane's sign-in terminal. */
 function Account({ agent }: { agent: Agent }) {
 	const signsInOnItsHost =
 		isHmuxPaneBinding(agent.runtimeBinding) &&
-		agent.runtimeBinding.source === "ssh";
+		agent.runtimeBinding.source === "ssh" &&
+		!agentManagerBackendProfileId(agent);
 	return signsInOnItsHost ? (
 		<AccountName agent={agent} />
 	) : (
@@ -505,14 +506,15 @@ function AccountName({ agent }: { agent: Agent }) {
 }
 
 function AccountSwitch({ agent }: { agent: Agent }) {
+	const profile = agentManagerBackendProfileId(agent);
 	const [transitioning, setTransitioning] = useState(false);
 	const [menuOpen, setMenuOpen] = useState(false);
 	const port = useMemo(
 		() => ({
-			...agentCredentialPort(agent.id),
+			...agentCredentialPort(agent.id, profile),
 			menu: { open: menuOpen, onOpenChange: setMenuOpen },
 		}),
-		[agent.id, menuOpen],
+		[agent.id, profile, menuOpen],
 	);
 	const account = useAgentAccountSwitch({
 		agent,
@@ -526,7 +528,9 @@ function AccountSwitch({ agent }: { agent: Agent }) {
 	if (!account.switcher) return <AccountName agent={agent} />;
 	return (
 		<>
-			<AgentCredentialSwitcher {...account.switcher} variant="value" />
+			{account.confirmation ?? (
+				<AgentCredentialSwitcher {...account.switcher} variant="value" />
+			)}
 			{account.dialog}
 		</>
 	);

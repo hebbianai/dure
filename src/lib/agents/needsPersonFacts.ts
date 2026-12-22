@@ -1,7 +1,8 @@
 // The window's needs-person map, read from the stores. Every reader — the
 // rail badge, Next up, the Dock badge and the Spaces rows — goes through the
 // same single-entry caches here, so a window derives the map once per change
-// and every surface holds the same object.
+// and every surface holds the same object. Work's rows and the counts that
+// lead to them read it as `readWorkNeedsPerson` narrows it.
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {

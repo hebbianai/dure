@@ -55,7 +55,7 @@ function onServer(box: string, label: string, agent: string, minutes: number, wo
 	};
 	return { id: placeId("laptop", box), label, reachable: true, readAtMs: now, rows: [row] };
 }
-const fixture = workFixture(ko, now);
+const fixture = workFixture(ko, now, scene === "limited");
 const servers = [
 	onServer("build", "build-01", "eval-run", 2, ko ? "평가가 끝났어요. 보류 세트에서 92.4%예요." : "The eval finished: 92.4% on the held-out set."),
 	onServer("gpu", "gpu-runner-eu-west-1.corp.example", "index-rebuild", 5, ko ? "검색 인덱스를 다시 만들었어요." : "Rebuilt the search index."),

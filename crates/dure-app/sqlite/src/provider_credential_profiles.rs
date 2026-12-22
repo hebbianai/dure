@@ -57,6 +57,11 @@ async fn register_on(
     expected_credential_generation: Option<&str>,
     registration: &ProviderCredentialProfileRegistrationV1,
 ) -> Result<ProviderCredentialProfileRegistrationV1, DomainStoreErrorV1> {
+    if expected_credential_generation.is_none()
+        && let Some(reclaimed) = reclaim_folder_named_id_on(connection, registration).await?
+    {
+        return Ok(reclaimed);
+    }
     reject_cross_namespace_launch_reference(connection, registration).await?;
     let existing = profile_on(
         connection,
@@ -151,6 +156,106 @@ async fn register_on(
     .await
     .map_err(|error| map_sqlx("register_provider_credential_profile", error))?;
     Ok(registration.clone())
+}
+
+/// The ID named for its folder, registered again for that folder after it was
+/// forgotten and the folder passed to another of its IDs: it becomes the
+/// folder's own ID again, and that one an alias, with the folder's
+/// generation, device, inode and name kept. A folder-named ID is only ever
+/// its folder's own. None when the registration is not that.
+async fn reclaim_folder_named_id_on(
+    connection: &mut SqliteConnection,
+    registration: &ProviderCredentialProfileRegistrationV1,
+) -> Result<Option<ProviderCredentialProfileRegistrationV1>, DomainStoreErrorV1> {
+    const OPERATION: &str = "register_provider_credential_profile";
+    let provider_id = &registration.profile.provider_id;
+    let reference_id = &registration.profile.reference_id;
+    if reference_id != registration.profile_directory_name.as_str()
+        || profile_on(connection, provider_id, reference_id)
+            .await?
+            .is_some()
+    {
+        return Ok(None);
+    }
+    let Some(owner) = sqlx::query(
+        "SELECT * FROM provider_credential_profiles WHERE provider_id = ?1 AND profile_directory_name = ?2",
+    )
+    .bind(provider_id.as_str())
+    .bind(registration.profile_directory_name.as_str())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx(OPERATION, error))?
+    .map(decode)
+    .transpose()?
+    else {
+        return Ok(None);
+    };
+    if owner.profile.credential_generation != registration.profile.credential_generation {
+        return Ok(None);
+    }
+    let mut aliases = sqlx::query_scalar::<_, String>(
+        "SELECT reference_id FROM provider_credential_profile_aliases WHERE provider_id = ?1 AND canonical_reference_id = ?2 ORDER BY reference_id",
+    )
+    .bind(provider_id.as_str())
+    .bind(&owner.profile.reference_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx(OPERATION, error))?;
+    aliases.push(owner.profile.reference_id.clone());
+    rename_folder_id_on(
+        connection,
+        OPERATION,
+        provider_id,
+        &owner.profile.reference_id,
+        reference_id,
+        &aliases,
+    )
+    .await?;
+    update_registration_on(connection, reference_id, &owner, registration)
+        .await
+        .map(Some)
+}
+
+/// Gives the folder whose own ID is `from` the own ID `to`, with `aliases`
+/// as its other IDs. An alias names its folder's own ID, so the aliases go
+/// before that ID changes and come back naming `to`.
+async fn rename_folder_id_on(
+    connection: &mut SqliteConnection,
+    operation: &'static str,
+    provider_id: &ProviderIdV1,
+    from: &str,
+    to: &str,
+    aliases: &[String],
+) -> Result<(), DomainStoreErrorV1> {
+    sqlx::query(
+        "DELETE FROM provider_credential_profile_aliases WHERE provider_id = ?1 AND canonical_reference_id = ?2",
+    )
+    .bind(provider_id.as_str())
+    .bind(from)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx(operation, error))?;
+    sqlx::query(
+        "UPDATE provider_credential_profiles SET reference_id = ?3 WHERE provider_id = ?1 AND reference_id = ?2",
+    )
+    .bind(provider_id.as_str())
+    .bind(from)
+    .bind(to)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx(operation, error))?;
+    for alias in aliases {
+        sqlx::query(
+            "INSERT INTO provider_credential_profile_aliases (provider_id, reference_id, canonical_reference_id) VALUES (?1, ?2, ?3)",
+        )
+        .bind(provider_id.as_str())
+        .bind(alias)
+        .bind(to)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx(operation, error))?;
+    }
+    Ok(())
 }
 
 async fn update_registration_on(
@@ -263,29 +368,146 @@ pub(crate) async fn unregister_directory(
         .await
         .map_err(|error| map_sqlx(OPERATION, error))?;
     begin_immediate(&mut connection, OPERATION).await?;
-    let result = async {
-        let aliases = sqlx::query(
-            "DELETE FROM provider_credential_profile_aliases WHERE provider_id = ?1 AND canonical_reference_id IN (SELECT reference_id FROM provider_credential_profiles WHERE provider_id = ?1 AND profile_directory_name = ?2)",
-        )
-        .bind(provider_id.as_str())
-        .bind(profile_directory_name.as_str())
-        .execute(&mut *connection)
-        .await
-        .map_err(|error| map_sqlx(OPERATION, error))?
-        .rows_affected();
-        let profiles = sqlx::query(
-            "DELETE FROM provider_credential_profiles WHERE provider_id = ?1 AND profile_directory_name = ?2",
-        )
-        .bind(provider_id.as_str())
-        .bind(profile_directory_name.as_str())
-        .execute(&mut *connection)
-        .await
-        .map_err(|error| map_sqlx(OPERATION, error))?
-        .rows_affected();
-        Ok(aliases + profiles)
-    }
+    let result = forget_directory_on(
+        &mut connection,
+        OPERATION,
+        provider_id,
+        profile_directory_name.as_str(),
+    )
     .await;
     finish_transaction(&mut connection, OPERATION, result).await
+}
+
+/// Forgets one account ID and leaves the folder's other IDs registered. An
+/// alias goes alone. The folder's own ID hands the folder, with its
+/// generation, device, inode and name, to the lowest of its other IDs; the
+/// last ID takes the folder's registration and its name along. False when no
+/// login has the ID; a folder name is not an ID here.
+pub(crate) async fn forget_reference(
+    pool: &SqlitePool,
+    provider_id: &ProviderIdV1,
+    reference_id: &str,
+) -> Result<bool, DomainStoreErrorV1> {
+    const OPERATION: &str = "forget_provider_credential_profile_reference";
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| map_sqlx(OPERATION, error))?;
+    begin_immediate(&mut connection, OPERATION).await?;
+    let result = forget_reference_on(&mut connection, OPERATION, provider_id, reference_id).await;
+    finish_transaction(&mut connection, OPERATION, result).await
+}
+
+async fn forget_reference_on(
+    connection: &mut SqliteConnection,
+    operation: &'static str,
+    provider_id: &ProviderIdV1,
+    reference_id: &str,
+) -> Result<bool, DomainStoreErrorV1> {
+    let owner = sqlx::query_scalar::<_, String>(
+        "DELETE FROM provider_credential_profile_aliases WHERE provider_id = ?1 AND reference_id = ?2 RETURNING canonical_reference_id",
+    )
+    .bind(provider_id.as_str())
+    .bind(reference_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx(operation, error))?;
+    if let Some(owner) = owner {
+        re_point_forgotten_id_on(connection, operation, provider_id, reference_id, &owner).await?;
+        return Ok(true);
+    }
+    let Some(directory) = sqlx::query_scalar::<_, String>(
+        "SELECT profile_directory_name FROM provider_credential_profiles WHERE provider_id = ?1 AND reference_id = ?2",
+    )
+    .bind(provider_id.as_str())
+    .bind(reference_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx(operation, error))?
+    else {
+        return Ok(false);
+    };
+    let others = sqlx::query_scalar::<_, String>(
+        "SELECT reference_id FROM provider_credential_profile_aliases WHERE provider_id = ?1 AND canonical_reference_id = ?2 ORDER BY reference_id",
+    )
+    .bind(provider_id.as_str())
+    .bind(reference_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx(operation, error))?;
+    let Some((heir, others)) = others.split_first() else {
+        forget_directory_on(connection, operation, provider_id, &directory).await?;
+        return Ok(true);
+    };
+    // Registration keeps every alias ID apart from every folder's name, so
+    // the heir keeps the two launch-reference namespaces apart as the
+    // folder's own ID did.
+    rename_folder_id_on(
+        connection,
+        operation,
+        provider_id,
+        reference_id,
+        heir,
+        others,
+    )
+    .await?;
+    re_point_forgotten_id_on(connection, operation, provider_id, reference_id, heir).await?;
+    Ok(true)
+}
+
+/// Re-points what the store keeps under the forgotten account ID `from` to
+/// `to`, an ID its folder keeps, in the forget's transaction (#3202): the
+/// account each app selected and the recovery policy's accounts and groups.
+/// Everything else the store keeps of a login reads the same through every
+/// ID it has left: its name is kept by folder, its usage readings and
+/// exclusions are read by its generation, and an Agent's binding keeps the
+/// ID it launched with and finds its folder by that generation.
+async fn re_point_forgotten_id_on(
+    connection: &mut SqliteConnection,
+    operation: &'static str,
+    provider_id: &ProviderIdV1,
+    from: &str,
+    to: &str,
+) -> Result<(), DomainStoreErrorV1> {
+    sqlx::query(
+        "UPDATE app_selected_accounts SET reference_id = ?3 WHERE provider_id = ?1 AND reference_id = ?2",
+    )
+    .bind(provider_id.as_str())
+    .bind(from)
+    .bind(to)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx(operation, error))?;
+    crate::provider_recovery::re_point_account_on(connection, provider_id, from, to).await
+}
+
+/// Deletes one folder's registration with every ID of it, and its name with
+/// it, and says how many IDs that forgot.
+async fn forget_directory_on(
+    connection: &mut SqliteConnection,
+    operation: &'static str,
+    provider_id: &ProviderIdV1,
+    profile_directory_name: &str,
+) -> Result<u64, DomainStoreErrorV1> {
+    let aliases = sqlx::query(
+        "DELETE FROM provider_credential_profile_aliases WHERE provider_id = ?1 AND canonical_reference_id IN (SELECT reference_id FROM provider_credential_profiles WHERE provider_id = ?1 AND profile_directory_name = ?2)",
+    )
+    .bind(provider_id.as_str())
+    .bind(profile_directory_name)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx(operation, error))?
+    .rows_affected();
+    let profiles = sqlx::query(
+        "DELETE FROM provider_credential_profiles WHERE provider_id = ?1 AND profile_directory_name = ?2",
+    )
+    .bind(provider_id.as_str())
+    .bind(profile_directory_name)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx(operation, error))?
+    .rows_affected();
+    Ok(aliases + profiles)
 }
 
 pub(crate) async fn profiles(

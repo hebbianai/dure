@@ -31,5 +31,5 @@ export interface AgentChatTimeline {
   /** What the agent is writing in the running turn. */
   live_text?: string | null;
   pending: AgentChatPending[];
-  queued: { preview: string }[];
+  queued: { preview: string; notice?: unknown }[];
 }

@@ -141,6 +141,7 @@ export type ConversationRefusal =
   | "attention_changed"
   | "probe_timeout"
   | "unavailable"
+  | "rate_limited"
   | "unknown";
 
 /** Rust `HubConversationImageResult`. */
@@ -185,16 +186,6 @@ export interface ConversationTranscriptAnswer extends ConversationToolsWire {
   cursor?: ConversationCursor | null;
   code?: ConversationRefusal | null;
   detail?: string | null;
-}
-
-/** Rust `HubAgentPromptResult` (plus phone-local `ssh_agent_prompt` fields). */
-export interface AgentPromptAnswer {
-  state: "written_to_pty" | "refused" | "unknown"; // unknown: the answer was lost after writing may have started
-  record_id?: string | null;
-  terminal_epoch?: string | null;
-  code?: ConversationRefusal | null;
-  detail?: string | null;
-  prompt_while_working_negotiated?: boolean | null;
 }
 
 /** Rust `AgentChatRefusal`: why the computer did not answer a chat-owned agent's request. */

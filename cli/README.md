@@ -238,7 +238,8 @@ and resume it with `--enabled`. The same command can change `--cron`, `--timezon
 its ID and its revision history, and the backend refuses a stale revision.
 
 Scheduled Claude runs require an existing trust decision for the registered
-project folder (or its parent) in the selected Claude account. Review the folder
+project folder in the selected Claude account: for that folder, for its
+repository's main folder or, outside any repository, for a parent. Review the folder
 and complete Claude's interactive startup in that account first. An untrusted
 folder fails visibly with `schedule_claude_project_trust_required`; Dure does not
 accept trust dialogs or turn bypass approvals into folder trust. After resolving

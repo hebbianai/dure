@@ -50,7 +50,12 @@ export function installAgentRuntimeChangeWatch(
 		const wanted = agentIds ? new Set(agentIds) : undefined;
 		for (const agentId of shown) {
 			if (wanted && !wanted.has(agentId)) continue;
-			refresh({ agentId, evidence, origin: "backend" });
+			refresh({
+				agentId,
+				backendProfileId: profileId,
+				evidence,
+				origin: "backend",
+			});
 		}
 	};
 	return installBackendProfileFeedWatch({
@@ -62,7 +67,13 @@ export function installAgentRuntimeChangeWatch(
 				event.kind === "changed" ? event.agentIds : undefined,
 			),
 		opened: (profileId) => {
-			if (gaps.delete(profileId)) readAgain(profileId);
+			if (gaps.delete(profileId)) return readAgain(profileId);
+			// A Chat has no Hmux census to correct a switch missed while
+			// this window was closed. Read it once after subscribing.
+			const chats = useStore.getState().agents
+				.filter((agent) => agent.interactionProfile?.backendProfileId === profileId)
+				.map((agent) => agent.id);
+			if (chats.length) readAgain(profileId, chats);
 		},
 		withdraw: (profileId) => gaps.add(profileId),
 	});

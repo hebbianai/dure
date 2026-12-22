@@ -664,6 +664,52 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
 }
 
 #[test]
+fn a_queued_remote_message_crosses_with_its_notice() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let mut read = page(false);
+    read["page"]["rows"] = json!([]);
+    read["page"]["liveText"] = json!([]);
+    read["page"]["queuedInputs"]["inputs"] = json!([
+        {
+            "clientMessageId": "person-1",
+            "sequence": 1,
+            "preview": "run the tests"
+        },
+        {
+            "clientMessageId": "remote-1",
+            "sequence": 2,
+            "preview": "The build is green.",
+            "notice": {
+                "kind": "remote_message",
+                "parts": [],
+                "revision": "remote-message",
+                "sender": {
+                    "label": "claude-3 on build-box",
+                    "remote": {
+                        "profileId": "build-box",
+                        "agentId": "agent-3",
+                        "name": "claude-3"
+                    }
+                }
+            }
+        }
+    ]);
+    let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+        panic!("a page")
+    };
+    let timeline = project(&chat_binding, *page, &BTreeSet::new());
+    assert_eq!(timeline.queued.len(), 2);
+    assert_eq!(timeline.queued[0].preview, "run the tests");
+    assert_eq!(timeline.queued[0].notice, None);
+    assert_eq!(timeline.queued[1].preview, "The build is green.");
+    assert!(matches!(
+        &timeline.queued[1].notice,
+        Some(AgentChatItemNotice::RemoteMessage { sender })
+            if sender.remote.as_ref().is_some_and(|r| r.profile_id == "build-box" && r.name.as_deref() == Some("claude-3"))
+    ));
+}
+
+#[test]
 fn a_steered_notice_projects_like_a_queued_notice_and_its_refusal_shows_once() {
     for kind in ["remote_message", "child_results", "account_move"] {
         let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
@@ -805,7 +851,8 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
     assert_eq!(
         timeline.queued,
         vec![AgentChatQueued {
-            preview: "then run lint".to_string()
+            preview: "then run lint".to_string(),
+            notice: None,
         }]
     );
     let read = backend.body_of("agent_conversation.read");

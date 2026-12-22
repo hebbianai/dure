@@ -39,7 +39,7 @@ interface Told {
 /**
  * The row for `notice`, the message `told` is. `opened` holds the keys of the
  * rows the person opened, so one stays open when the log draws it again;
- * `key` names this one.
+ * `key` names this one; `messageIcon` is a remote message's icon.
  */
 export function noticeRow(
   notice: AgentChatItemNotice,
@@ -47,12 +47,35 @@ export function noticeRow(
   copyText: CopyText,
   opened: Set<string>,
   key: string,
+  messageIcon = iconInbox,
 ): HTMLElement {
   const row = element("div", "chat__notice");
   row.dataset.notice = notice.kind;
-  if (notice.kind === "remote_message") drawRemoteMessage(row, notice, told, copyText, opened, key);
+  if (notice.kind === "remote_message") drawRemoteMessage(row, notice, told, copyText, opened, key, messageIcon);
   else if (notice.kind === "child_results") row.append(childResults(notice, told, copyText, opened, key));
   else row.append(sentence(notice, told, copyText, opened, key));
+  return row;
+}
+
+/** How much of a queued input the computer sends: `PREVIEW_CHARS` in its
+ * store. One that long was cut there. */
+const QUEUED_PREVIEW_CHARS = 512;
+
+/**
+ * The row for a notice that waits for the running turn to end (#2340): the
+ * same quiet row, with the desktop's bell for a message no agent has read
+ * yet. It is not the person's own message, so nothing in it edits it.
+ */
+export function queuedNoticeRow(
+  notice: AgentChatItemNotice,
+  preview: string,
+  copyText: CopyText,
+  opened: Set<string>,
+  key: string,
+): HTMLElement {
+  const told: Told = { markdown: preview, truncated: [...preview].length >= QUEUED_PREVIEW_CHARS };
+  const row = noticeRow(notice, told, copyText, opened, key, iconBell);
+  row.dataset.queuedNotice = notice.kind;
   return row;
 }
 
@@ -66,10 +89,18 @@ function drawRemoteMessage(
   copyText: CopyText,
   opened: Set<string>,
   key: string,
+  icon: string,
 ): void {
   let cut = false;
-  const draw = () => row.replaceChildren(remoteMessage(notice, told, cut, copyText, opened, key));
-  draw();
+  const drawn = () => remoteMessage(notice, told, cut, copyText, opened, key, icon);
+  let message = drawn();
+  row.append(message);
+  // In its place: a line under it, such as what it waits for, stays.
+  const draw = () => {
+    const next = drawn();
+    message.replaceWith(next);
+    message = next;
+  };
   if (typeof ResizeObserver === "undefined") return;
   new ResizeObserver(() => {
     const line = row.querySelector<HTMLElement>(".chat__notice-quote");
@@ -158,13 +189,14 @@ function remoteMessage(
   copyText: CopyText,
   opened: Set<string>,
   key: string,
+  icon: string,
 ): HTMLElement {
   const { remote, label } = notice.sender;
   const from = remote ? remoteSenderName(remote) : labelSenderName(label);
   const { title, text } = framedMessagePreview(told.markdown);
   return foldedRow(
     {
-      icon: glyph(iconInbox, 14, "chat__summary-icon"),
+      icon: glyph(icon, 14, "chat__summary-icon"),
       parts: [element("span", "chat__summary-part", t("agentChat.notice.remoteMessage", { sender: from }))],
       under: title ? withMessageLang(element("span", "chat__notice-quote", title), title) : undefined,
       body: cut || text ? opensOnto(remoteQuote(told.markdown)?.text ?? "", told.truncated, copyText) : [],

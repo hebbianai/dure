@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { recoveryText } from "./agentRowText";
 import type { CensusModel } from "./censusView";
+import { homeRows, sessionLimitResetMs } from "./homeProjection";
 import type { HubProbeSession } from "./ipc";
-import { homeRows } from "./homeProjection";
+import { renderSessionScreen } from "./sessionScreen";
 
 const now = 1_700_000_000_000;
 function session(
@@ -125,4 +127,64 @@ it("keeps a row no Space seats, after the seated ones", () => {
 	expect([...ids].sort()).toEqual(["four", "one", "three", "two"]);
 	const unplaced = { ...model, layout: { placements: {}, desktop_order: [] } };
 	expect(homeRows(unplaced).rows).toHaveLength(4);
+});
+
+it("reads a reached usage limit for an agent in error and shows it in the session header while in the future (#2170)", () => {
+	const future = now + 600_000;
+	const limited: HubProbeSession = {
+		...session("one", now, "claude"),
+		presentation: { displayState: "error", limitResetsAtMs: future },
+	};
+	const idle: HubProbeSession = {
+		...session("two", now, "claude"),
+		presentation: { displayState: "waiting", limitResetsAtMs: future },
+	};
+	expect(sessionLimitResetMs({ h1: { reachable: true, sessions: [limited, idle] } }, "one")).toBe(future);
+	expect(sessionLimitResetMs({ h1: { reachable: true, sessions: [limited, idle] } }, "two")).toBeUndefined();
+	expect(sessionLimitResetMs({ h1: { reachable: false, sessions: [limited] } }, "one")).toBeUndefined();
+
+	const actions = {
+		back: vi.fn(),
+		transcript: vi.fn(),
+		enableInput: vi.fn(),
+		press: vi.fn(),
+		type: vi.fn(),
+		paste: vi.fn(),
+		nativeKey: vi.fn(),
+		draft: () => "",
+		submit: vi.fn(),
+		runCommand: vi.fn(),
+		togglePanel: vi.fn(),
+		openKeyStrip: vi.fn(),
+		openSourceControl: vi.fn(),
+	};
+	const base = {
+		machineLabel: "MacBook",
+		trail: ["Work", "Dure"],
+		session: limited,
+		attached: {
+			session_id: "one",
+			attestation: "pinned",
+			granted_capabilities: [],
+			withheld_over_relay: [],
+			role: "controller",
+			terminal: {
+				attachment_id: "a-1",
+				terminal_epoch: "e1",
+				through_output_seq: "0",
+				state_revision: "0",
+				initial_delivery_record_count: 0,
+			},
+		},
+		panel: "none" as const,
+		tray: [],
+		history: [],
+		haptics: false,
+	};
+	const withFuture = renderSessionScreen({ ...base, limitResetsAtMs: future, now }, actions);
+	expect(withFuture.querySelector(".session__detail")?.textContent).toBe(
+		`${recoveryText({ limitResetsAtMs: future }, now)} · Work · Dure`,
+	);
+	const withPast = renderSessionScreen({ ...base, limitResetsAtMs: now - 1_000, now }, actions);
+	expect(withPast.querySelector(".session__detail")?.textContent).toBe("Work · Dure");
 });
