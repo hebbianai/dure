@@ -190,6 +190,7 @@ async fn finish_unsupported_native(
             posted: false,
             waiting: has_inbox_record,
             unanswered: false,
+            untaken: false,
         });
     };
     let Decided::Done(_) = opened
@@ -210,6 +211,7 @@ async fn finish_unsupported_native(
         posted: false,
         waiting: !nudged,
         unanswered: !nudged,
+        untaken: false,
     })
 }
 
