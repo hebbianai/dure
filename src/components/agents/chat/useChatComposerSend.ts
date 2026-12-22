@@ -381,18 +381,22 @@ export function useChatComposerSend({
 		}
 	};
 
-	const restoreRetryableTurn = () => {
+	const returnRetryableTurn = (forExit?: string) => {
 		if (!mayEditDraft()) return;
 		void session
 			.editRetryableTurn((restored) => {
 				setDraft((current) => (current ? `${restored}\n${current}` : restored));
-			})
+			}, forExit)
 			.catch(() => {});
 	};
+	const restoreRetryableTurn = () => returnRetryableTurn();
 	// A send still unconfirmed when the provider is known to have exited goes
 	// back to the draft, once per exit, by the same path as "Edit original
 	// message": nothing is running that could take it, so it is never left
-	// as an unconfirmed retry.
+	// as an unconfirmed retry. Several composers can run over one session (the
+	// pane's, Work's, the quick message box's sender, #3098), each opening
+	// when it will: the session keeps the once, so the words are not written
+	// into the one draft again by the next that opens.
 	useEffect(() => {
 		if (
 			!providerExit ||
@@ -404,7 +408,7 @@ export function useChatComposerSend({
 		)
 			return;
 		setReturnedExitedSendFor(providerExit.itemId);
-		restoreRetryableTurn();
+		returnRetryableTurn(providerExit.itemId);
 	}, [providerExit, exitedSendPending, session.sending, disabled, draftMoving]);
 
 	return {

@@ -159,7 +159,13 @@ interface AgentChatSessionActions {
 	): Promise<string>;
 	loadMoreQueued(): Promise<void>;
 	retryTurn(): Promise<void>;
-	editRetryableTurn(restore: (input: string) => void): Promise<void>;
+	/** Returns the send kept unconfirmed to its draft. `forExit` names the
+	 * provider's exit a composer returns it for with nobody asking: the
+	 * session does that once per exit, whichever of its composers asks. */
+	editRetryableTurn(
+		restore: (input: string) => void,
+		forExit?: string,
+	): Promise<void>;
 	answerPending(requestId: string, answer: unknown): Promise<void>;
 	interrupt(): Promise<void>;
 	/** Restarts the exited provider on the same conversation. */

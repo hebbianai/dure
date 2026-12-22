@@ -96,6 +96,9 @@ export class AgentChatSubmissionController {
 	/** Senders waiting for this session's send in flight to settle. This
 	 * controller is the only writer of `sending`. */
 	private readonly sendWaiters: (() => void)[] = [];
+	/** The kept send last returned to the draft for a provider's exit with
+	 * nobody asking, and that exit (`editRetryableTurn`). */
+	private returnedUnasked?: string;
 	constructor(private readonly options: SubmissionControllerOptions) {}
 	private get agentId() {
 		return this.options.agentId;
@@ -511,10 +514,25 @@ export class AgentChatSubmissionController {
 		void this.refresh();
 	}
 
-	async editRetryableTurn(restore: (input: string) => void): Promise<void> {
+	/** Returns the send kept unconfirmed to its draft through `restore`.
+	 * `forExit` names the provider's exit a composer returns it for with
+	 * nobody asking. The session does that once for that send and that exit,
+	 * however many composers run over it and whenever each of them opens: a
+	 * return whose record could not be retired has put the words in the draft
+	 * already, and the next composer must not write them there again. The
+	 * person's own Edit names no exit and always returns it. */
+	async editRetryableTurn(
+		restore: (input: string) => void,
+		forExit?: string,
+	): Promise<void> {
 		if (this.snapshot.sending) return;
 		const turn = this.retryableTurn;
 		if (!turn) return;
+		if (forExit !== undefined) {
+			const unasked = JSON.stringify([forExit, agentChatSubmissionKey(turn)]);
+			if (this.returnedUnasked === unasked) return;
+			this.returnedUnasked = unasked;
+		}
 		this.update({ sending: true });
 		try {
 			// Transfer the text synchronously before retiring its recovery record.
