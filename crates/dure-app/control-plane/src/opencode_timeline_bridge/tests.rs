@@ -1786,3 +1786,129 @@ async fn a_comment_from_opencodes_app_stays_the_persons() {
         ]
     );
 }
+
+/// A single timed-out HTTP read while handling an OpenCode SSE event must not
+/// end the live event bridge or stop OpenCode (#2976).
+#[tokio::test]
+async fn a_timed_out_event_read_leaves_the_opencode_bridge_connected() {
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (sse_tx, mut sse_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let messages = Arc::new(StdMutex::new(serialized(turn_answered(
+        0,
+        "Recovered answer".into(),
+    ))));
+    let slow_asked = Arc::new(tokio::sync::Notify::new());
+    let server = tokio::spawn({
+        let messages = Arc::clone(&messages);
+        let slow_asked = Arc::clone(&slow_asked);
+        async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let mut buffer = [0; 1024];
+                    let size = socket.read(&mut buffer).await.unwrap();
+                    if size == 0 {
+                        break;
+                    }
+                    head.extend_from_slice(&buffer[..size]);
+                }
+                let head = String::from_utf8(head).unwrap();
+                let target = head.split(' ').nth(1).unwrap_or_default().to_owned();
+                if target == "/event" {
+                    let mut sse_rx = std::mem::replace(
+                        &mut sse_rx,
+                        tokio::sync::mpsc::unbounded_channel().1,
+                    );
+                    tokio::spawn(async move {
+                        socket
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+                            .await
+                            .unwrap();
+                        while let Some(event) = sse_rx.recv().await {
+                            let frame = format!("data: {event}\n\n");
+                            let chunk = format!("{:x}\r\n{frame}\r\n", frame.len());
+                            if socket.write_all(chunk.as_bytes()).await.is_err() {
+                                break;
+                            }
+                            let _ = socket.flush().await;
+                        }
+                    });
+                    continue;
+                }
+                if target == format!("/session/{SESSION}/message/msg_slow") {
+                    slow_asked.notify_one();
+                    tokio::spawn(async move {
+                        // Hold socket open until the client drops after timing out.
+                        let mut drain = [0; 64];
+                        let _ = socket.read(&mut drain).await;
+                    });
+                    continue;
+                }
+                let (code, headers, body) = answer(&target, &messages.lock().unwrap(), 100);
+                let _ = socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        }
+    });
+
+    let client = OpenCodeSessionClient::new(port, "fixture".into(), Path::new("/fixture")).unwrap();
+    let events = client.events().await.unwrap();
+    let bridge = Arc::new(OpenCodeTimelineBridge {
+        binding: binding.clone(),
+        session: SessionId::parse(SESSION).unwrap(),
+        client,
+        settings: ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
+        service: service.clone(),
+        journal: ProviderTimelineJournal::new(service.clone(), &binding)
+            .await
+            .unwrap(),
+        projection: Mutex::new(Projection::default()),
+        places: std::sync::Mutex::default(),
+        connected: AtomicBool::new(true),
+        accepting: AtomicBool::new(true),
+    });
+    let handler = bridge.spawn(events);
+
+    // First event triggers a message GET that times out after 30 s.
+    sse_tx.send(changed("msg_slow").to_string()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), slow_asked.notified())
+        .await
+        .expect("event asked for msg_slow");
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
+    tokio::time::resume();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        bridge.is_connected(),
+        "a timed-out event read must not end the OpenCode bridge"
+    );
+
+    // Subsequent events on the same SSE stream still project cleanly.
+    sse_tx.send(changed("msg_user0000").to_string()).unwrap();
+    sse_tx.send(changed("msg_answer0000").to_string()).unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let texts = conversation(&service, &binding).await;
+        if texts.iter().any(|text| text == "Recovered answer") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "bridge did not project post-timeout OpenCode event: {texts:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(bridge.is_connected());
+    handler.abort();
+    server.abort();
+}

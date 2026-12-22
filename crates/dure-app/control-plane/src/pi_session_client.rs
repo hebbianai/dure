@@ -9,9 +9,20 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agent_conversation::AgentProviderCommandErrorV1 as Error;
-use crate::json_rpc_socket_client::{JsonRpcSocketClient, JsonRpcSocketIncoming};
+use crate::json_rpc_socket_client::{
+    JsonRpcSocketClient, JsonRpcSocketClientError, JsonRpcSocketIncoming,
+};
 use crate::managed_provider_connection::{REQUEST_TIMEOUT, RequestPatience};
 use crate::provider_timeline_journal::{digest, protocol_error, store_error};
+
+pub(crate) const PI_REQUEST_TIMEOUT_CODE: &str = "pi_request_timeout";
+
+pub(crate) fn rpc_error(error: JsonRpcSocketClientError) -> Error {
+    if error.code == "request_timeout" {
+        return Error::new(PI_REQUEST_TIMEOUT_CODE, error.to_string());
+    }
+    store_error(error)
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SessionId(String);
@@ -150,7 +161,7 @@ impl PiSessionClient {
             self.rpc
                 .request("get_state", json!({}))
                 .await
-                .map_err(store_error)?,
+                .map_err(rpc_error)?,
         )
         .map_err(store_error)?;
         if state.session_id != self.session.as_str() || !state.session_file.is_absolute() {
@@ -193,7 +204,7 @@ impl PiSessionClient {
             self.rpc
                 .request("get_entries", params)
                 .await
-                .map_err(store_error)?,
+                .map_err(rpc_error)?,
         )
         .map_err(store_error)?;
         if answer.entries.len() > HistoryWindowBounds::ATTACH.entries {
