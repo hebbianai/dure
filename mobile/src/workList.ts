@@ -13,11 +13,15 @@
  * them waits. This file decides and draws nothing on screen.
  */
 
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import {
+	newestIsReaders,
 	type RecentListRow,
 	type RecentSource,
 	recentAgent,
 	recentList,
+	waitsForPerson,
 } from "@/lib/team/recentConversations";
 import {
 	agentKey,
@@ -26,6 +30,7 @@ import {
 	type WorkConversationRow,
 	workConversationList,
 } from "@/lib/work/conversationList";
+import { type RowAgentNow, rowAgentNow } from "@/lib/work/rowAgentNow";
 import { noChoices, organizeWorkRows, type WorkRowProject } from "@/lib/work/workSections";
 import type { UnifiedSource } from "./allSessions";
 import { opensChatOnly } from "./chat";
@@ -100,8 +105,8 @@ interface WorkAgent extends ListAgent {
  * whose computer lists it ended is, and so is one whose provider the Host
  * recorded exiting on its own: that terminal has no agent left in it. */
 function sessionOf(view: HomeRow): ListAgent["session"] {
-	const state = homeRowDisplayState(view);
-	if (state === "exited" || view.need?.reason === "unexpected_exit") return "ended";
+	const state = workRowState(view);
+	if (state === "exited") return "ended";
 	return !view.row.source.reachable || state === "unknown" ? "unreached" : "live";
 }
 
@@ -250,6 +255,42 @@ export function workItemWords(item: WorkItem): string | undefined {
 	return text || undefined;
 }
 
+/** The state a row's mark shows: one whose provider its Host recorded
+ * exiting on its own ended, whatever its last state read, as `needsPersonOf`
+ * lets that record win. */
+export function workRowState(view: HomeRow): AgentDisplayState {
+	return view.need?.reason === "unexpected_exit" ? "exited" : homeRowDisplayState(view);
+}
+
+/** What a row with a conversation says of its agent, by the desktop row's
+ * rule (`rowAgentNow`): that it isn't running, exited unexpectedly or can't
+ * be reached, where that changes what the person should expect. Its agent's
+ * computer is the one that can't be reached, else, for a conversation whose
+ * agent no listing names, as an unreachable computer's names none, the
+ * computer that keeps it. A row with no conversation says what ended it as
+ * before. */
+export function workItemAway(item: WorkItem): WorkItemAway | undefined {
+	const talk = item.talk;
+	if (!talk) return undefined;
+	const view = item.view;
+	const session = view ? sessionOf(view) : "unreached";
+	if (session === "live") return undefined;
+	const now = rowAgentNow(
+		{ kind: "away", display: session === "ended" ? "exited" : "unknown" },
+		{
+			words: true,
+			mine: newestIsReaders(talk.row),
+			wordsWait: waitsForPerson(talk.row),
+			unreachable: !(view ? view.row.source.reachable : talk.source.reachable),
+			exitedAlone: exitedOnItsOwn(view?.need),
+		},
+	);
+	return now?.kind === "responding" ? undefined : now;
+}
+
+/** An agent that isn't running or can't be reached, as its row says it. */
+export type WorkItemAway = Exclude<RowAgentNow, { kind: "responding" }>;
+
 /** The paired computer whose list or conversations hold the row. */
 export function workItemComputer(item: WorkItem): string | undefined {
 	const view = item.view;
@@ -304,8 +345,7 @@ export function namesOnSeveralComputers(list: WorkList): ReadonlySet<string> {
 	return new Set([...computers].filter(([, seen]) => seen.size > 1).map(([name]) => name));
 }
 
-const working = (item: WorkItem): boolean =>
-	item.view !== undefined && homeRowDisplayState(item.view) === "working";
+const working = (item: WorkItem): boolean => item.view !== undefined && workRowState(item.view) === "working";
 
 /** Whether the row's agent works now and nothing waits for the person: its
  * conversation's row then says so, in place of its newest words. */
