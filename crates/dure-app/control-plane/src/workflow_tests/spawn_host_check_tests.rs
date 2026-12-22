@@ -74,14 +74,13 @@ async fn the_host_check_answers_for_a_planned_run_over_the_backend_wire() {
 }
 
 /// On Linux with a real Codex on PATH: set `DURE_LIVE_CODEX_SANDBOX` to
-/// `available` or `unavailable`, as `codex sandbox -- true` says there.
+/// `available`, or to the cause `codex sandbox -- true` shows there.
 #[tokio::test]
 #[ignore = "requires Linux with Codex installed"]
 async fn live_codex_sandbox() {
     let expected = match std::env::var("DURE_LIVE_CODEX_SANDBOX").unwrap().as_str() {
         "available" => json!([]),
-        "unavailable" => json!(["codex_sandbox_unavailable"]),
-        other => panic!("unknown expectation {other}"),
+        cause => json!([{ "code": "codex_sandbox_unavailable", "cause": cause }]),
     };
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (_, answer) = checked(&state, "require_approvals").await;

@@ -19,5 +19,5 @@ without the option uses the backend's default for the provider (dure provider-de
 can change the mode later in the app, which restarts the agent on the same conversation.
 A Codex agent that asks even before ls runs where Codex can't start its sandbox, as on Ubuntu 24.04
 until its AppArmor allows it: codex sandbox -- true then fails on that host too. dure run checks this
-before the Run starts and warns on stderr, and in hostWarnings with --json. Set the host up as
-https://learn.chatgpt.com/docs/sandboxing says; auto_edit alone doesn't help there.`;
+before the Run starts and says why on stderr, and in hostWarnings with --json. Fixing the host needs
+the user; auto_edit alone doesn't help there.`;

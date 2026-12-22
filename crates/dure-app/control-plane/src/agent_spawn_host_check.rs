@@ -11,7 +11,7 @@ use dure_app::{
 };
 use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
 use hmux_client::ProviderStateEnvironment;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::agent_spawn_support::store_error;
@@ -49,10 +49,11 @@ pub(crate) async fn read(
         .await
         .map_err(store_error)?
         .ok_or_else(invalid)?;
-    let mut warnings = Vec::new();
-    if codex_sandbox_unavailable(state, &receipt).await == Some(true) {
-        warnings.push(CODEX_SANDBOX_UNAVAILABLE);
-    }
+    let warnings: Vec<_> = codex_without_sandbox(state, &receipt)
+        .await
+        .map(|cause| json!({ "code": CODEX_SANDBOX_UNAVAILABLE, "cause": cause }))
+        .into_iter()
+        .collect();
     Ok(json!({
         "schemaVersion": 1,
         "operationId": receipt.operation_id,
@@ -60,19 +61,19 @@ pub(crate) async fn read(
     }))
 }
 
-/// Whether the Run in `receipt` has Codex use a sandbox this host can't start.
-/// `None` when that can't be told.
-async fn codex_sandbox_unavailable(
+/// Why this host can't start the sandbox the Run in `receipt` has Codex use.
+/// `None` when it can, when the Run uses none, and when that can't be told.
+async fn codex_without_sandbox(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
-) -> Option<bool> {
+) -> Option<Cause> {
     let request = &receipt.plan.request;
     // Codex uses a program of the host, bubblewrap, for its sandbox on Linux only.
     if !cfg!(target_os = "linux")
         || request.provider_id.as_str() != "codex"
         || matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. })
     {
-        return Some(false);
+        return None;
     }
     let profile = state
         .credential_profiles
@@ -93,7 +94,7 @@ async fn codex_sandbox_unavailable(
         }
     };
     if !sandboxed {
-        return Some(false);
+        return None;
     }
     let environment =
         native_provider_state_environment(&request.provider_id, profile.as_ref()).ok()?;
@@ -104,7 +105,7 @@ async fn codex_sandbox_unavailable(
 }
 
 /// Has Codex run `true` in its sandbox, as a launch on the same login would.
-async fn probe(executable: &Path, environment: &ProviderStateEnvironment) -> Option<bool> {
+async fn probe(executable: &Path, environment: &ProviderStateEnvironment) -> Option<Cause> {
     let workspace = tempfile::tempdir().ok()?;
     let mut variables = provider_environment();
     for name in environment.removals() {
@@ -138,37 +139,43 @@ async fn probe(executable: &Path, environment: &ProviderStateEnvironment) -> Opt
             output.status.code(),
             &String::from_utf8_lossy(&output.stderr),
         ) {
-            Answer::Sandboxed => return Some(false),
-            Answer::NoSandbox => return Some(true),
+            Answer::NoSandbox(cause) => return Some(cause),
             Answer::OtherSyntax => {}
-            Answer::Unknown => return None,
+            Answer::NothingFound => return None,
         }
     }
     None
 }
 
+/// Why Codex's sandbox can't start, as clients read it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Cause {
+    /// Neither the host nor Codex's own files have bubblewrap.
+    BubblewrapMissing,
+    /// Bubblewrap ran, and the host didn't let it make a sandbox.
+    BubblewrapRefused,
+}
+
 #[derive(Debug, Eq, PartialEq)]
 enum Answer {
-    Sandboxed,
-    NoSandbox,
+    NoSandbox(Cause),
     /// The arguments are another version's.
     OtherSyntax,
-    /// Codex failed for another reason, such as settings it can't read.
-    Unknown,
+    /// The sandbox works, or Codex failed for another reason, such as
+    /// settings it can't read.
+    NothingFound,
 }
 
 impl Answer {
     fn of(code: Option<i32>, stderr: &str) -> Self {
+        let says = |start: &str| stderr.lines().any(|line| line.starts_with(start));
         match code {
-            Some(0) => Self::Sandboxed,
+            Some(0) => Self::NothingFound,
             Some(2) => Self::OtherSyntax,
-            _ if stderr.lines().any(|line| {
-                line.starts_with("bwrap: ") || line.starts_with("bubblewrap is unavailable")
-            }) =>
-            {
-                Self::NoSandbox
-            }
-            _ => Self::Unknown,
+            _ if says("bubblewrap is unavailable") => Self::NoSandbox(Cause::BubblewrapMissing),
+            _ if says("bwrap: ") => Self::NoSandbox(Cause::BubblewrapRefused),
+            _ => Self::NothingFound,
         }
     }
 }
@@ -179,9 +186,9 @@ mod tests {
 
     /// What Codex 0.128, 0.178 and 0.179 print.
     #[test]
-    fn only_codexs_own_sandbox_failure_is_a_missing_sandbox() {
+    fn only_codexs_own_sandbox_failure_is_a_finding() {
         for (code, stderr, answer) in [
-            (0, "WARNING: proceeding, even though", Answer::Sandboxed),
+            (0, "WARNING: proceeding, even though", Answer::NothingFound),
             (
                 2,
                 "error: unrecognized subcommand 'true'",
@@ -190,28 +197,28 @@ mod tests {
             (
                 1,
                 "WARNING: proceeding\nbwrap: No permissions to create a new namespace",
-                Answer::NoSandbox,
+                Answer::NoSandbox(Cause::BubblewrapRefused),
             ),
             (
                 1,
                 "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted",
-                Answer::NoSandbox,
+                Answer::NoSandbox(Cause::BubblewrapRefused),
             ),
             (
                 101,
                 "thread 'main' panicked at linux-sandbox/src/launcher.rs:70:13:\n\
                  bubblewrap is unavailable: no system bwrap was found on PATH",
-                Answer::NoSandbox,
+                Answer::NoSandbox(Cause::BubblewrapMissing),
             ),
             (
                 1,
                 "Error: unknown variant `bogus`\nin `sandbox_mode`",
-                Answer::Unknown,
+                Answer::NothingFound,
             ),
         ] {
             assert_eq!(Answer::of(Some(code), stderr), answer, "{stderr}");
         }
-        assert_eq!(Answer::of(None, ""), Answer::Unknown);
+        assert_eq!(Answer::of(None, ""), Answer::NothingFound);
     }
 
     /// The stub is Codex 0.128 on a host without a sandbox: it takes only the
@@ -227,7 +234,10 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(probe(&stub, &login("/login")).await, Some(true));
+        assert_eq!(
+            probe(&stub, &login("/login")).await,
+            Some(Cause::BubblewrapRefused)
+        );
         assert_eq!(probe(&stub, &login("/other")).await, None);
     }
 }

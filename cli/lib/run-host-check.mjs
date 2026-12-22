@@ -5,18 +5,29 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 export const HOST_CHECK_CAPABILITY = "agent_spawn.host_check.v1";
 const HOST_CHECK_DEADLINE_MS = 5_000;
 
-/** What each warning means, and whose Runs can have it. */
+const SANDBOX_CAUSES = Object.freeze({
+  bubblewrap_missing: "bubblewrap (bwrap), which it needs for that, isn't installed there",
+  bubblewrap_refused: "the host doesn't let bubblewrap (bwrap) create one",
+});
+
+/** What each warning means, and whose Runs can have it. A cause only a newer
+ * CLI can explain is left out. */
 const HOST_WARNINGS = Object.freeze({
   codex_sandbox_unavailable: {
     providerId: "codex",
-    message: "Codex can't start its sandbox on the execution host, so the commands this Run tries there, " +
-      "even ones that only read, fail or wait until a person approves them. " +
-      "To set the host up, see https://learn.chatgpt.com/docs/sandboxing.",
+    message: ({ host, cause }) => `Codex can't start its sandbox on ${host}` +
+      `${Object.hasOwn(SANDBOX_CAUSES, cause) ? `: ${SANDBOX_CAUSES[cause]}` : ""}. ` +
+      "Until that's fixed, every command this Run tries there, even one that only reads, " +
+      "fails or waits for a person to approve it.",
   },
 });
 
+function hostName({ id, transport }) {
+  return transport.kind === "local" ? "this computer" : transport.host ?? id;
+}
+
 /**
- * What the planned Run's host keeps it from doing, as `{ code, message }`.
+ * What the planned Run's host keeps it from doing, as `{ code, cause, message }`.
  * Advice only: a backend that can't check, or doesn't answer in time, gives
  * none, and a warning only a newer CLI can explain is left out.
  */
@@ -32,8 +43,9 @@ export async function readHostWarnings({ backend, requestBackend = performBacken
       body: { schemaVersion: 1, operationId: receipt.operationId },
     }, { ...backend.transportOptions, deadlineMs: Math.min(deadlineMs ?? HOST_CHECK_DEADLINE_MS, HOST_CHECK_DEADLINE_MS) });
     if (result?.schemaVersion !== 1 || result.operationId !== receipt.operationId || !Array.isArray(result.warnings)) return [];
-    return result.warnings.filter((code) => Object.hasOwn(HOST_WARNINGS, code))
-      .map((code) => ({ code, message: HOST_WARNINGS[code].message }));
+    const host = hostName(backend.profile);
+    return result.warnings.filter((warning) => Object.hasOwn(HOST_WARNINGS, warning?.code))
+      .map(({ code, cause }) => ({ code, cause, message: HOST_WARNINGS[code].message({ host, cause }) }));
   } catch {
     return [];
   }
