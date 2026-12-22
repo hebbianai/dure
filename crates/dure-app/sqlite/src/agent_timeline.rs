@@ -3723,6 +3723,36 @@ pub(crate) async fn latest_turn_boundary_on(
     row.map(timeline_row_from_row).transpose()
 }
 
+/// Whether turns followed the failure `item_id` names, each begun by the
+/// provider itself: no message anyone sent, and no turn that failed or was
+/// stopped. A notice of Dure's is not a message here.
+pub(crate) async fn only_unwritten_turns_after_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    item_id: &AgentTimelineItemIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    sqlx::query_scalar::<_, Option<bool>>(
+        "SELECT MIN(COALESCE(json_extract(body_json, '$.state') \
+             IN ('turn_started', 'turn_completed'), 0)) \
+         FROM agent_timeline_rows \
+         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
+         AND sequence > (SELECT sequence FROM agent_timeline_rows \
+             WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND item_id = ?3) \
+         AND ((json_extract(body_json, '$.type') = 'message' \
+               AND json_extract(body_json, '$.role') = 'user') \
+           OR (json_extract(body_json, '$.type') = 'lifecycle' \
+               AND json_extract(body_json, '$.state') IN \
+                 ('turn_started', 'turn_completed', 'turn_failed', 'turn_canceled')))",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .bind(item_id.as_str())
+    .fetch_one(&mut *connection)
+    .await
+    .map(|only| only.unwrap_or(false))
+    .map_err(|error| map_sqlx("read_agent_unwritten_turns", error))
+}
+
 pub(crate) async fn latest_failure_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,

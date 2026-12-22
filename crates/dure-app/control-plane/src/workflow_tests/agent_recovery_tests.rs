@@ -2578,6 +2578,291 @@ async fn a_turn_claude_ran_on_its_own_that_the_limit_refused_is_continued_after_
     assert!(runtime.commands.inputs.lock().unwrap().is_empty());
 }
 
+/// What else happens around the turn Claude begins by itself.
+#[derive(Clone, Copy, PartialEq)]
+enum Meanwhile {
+    Nothing,
+    /// A person writes into the running turn.
+    PersonWrites,
+    /// The provider is lost in the middle of the turn, with no end recorded.
+    ProviderLost,
+    /// The provider exits after the turn ended.
+    ProviderExits,
+}
+
+/// A Claude Chat stopped at a limit that resets `resets_in_ms` from now, in
+/// which Claude then begins a turn by itself, after prompts its own records
+/// mark as `origins`. Returns what recovery holds while the turn runs and
+/// after it ended, the attempt, and what was sent.
+async fn a_turn_claude_began_after_the_limit(
+    origins: &[&str],
+    resets_in_ms: i64,
+    meanwhile: Meanwhile,
+) -> (
+    [crate::agent_recovery::AgentRecoveryHoldV1; 2],
+    AgentRecoveryRecordV1,
+    Vec<AgentStartTurnIntentV1>,
+) {
+    use super::agent_conversation_recovery_tests::iso_ms;
+
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    state.agent_providers = Arc::new(provider_extension::test_structured_agent_provider_registry(
+        "claude",
+    ));
+    let accounts = root.path().join("accounts");
+    let account = accounts.join("claude-test");
+    fs::create_dir_all(&account).unwrap();
+    for directory in [&accounts, &account] {
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let profile = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "claude".into(),
+                reference_id: "account".into(),
+                profile_directory_name: "claude-test".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let agent_id = AgentIdV1::new("scheduled-chat").unwrap();
+    let provider_id = ProviderIdV1::new("claude").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent_id.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: provider_id.clone(),
+            display_name: "Scheduled chat".into(),
+            created_at_ms: 2,
+            updated_at_ms: 2,
+        })
+        .await
+        .unwrap();
+    let (_, binding) = initialize_structured_source_on_account(
+        &state,
+        agent_id.clone(),
+        provider_id.clone(),
+        Some("conversation-scheduled"),
+        None,
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id: "account".into(),
+            credential_generation: Some(profile.credential_generation),
+        },
+    )
+    .await;
+    let now = now_ms().unwrap();
+    let failed_at_ms = now - 10 * 60 * 1000;
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id,
+                expected_revision: 0,
+                idempotency_key: "continue-after-reset".into(),
+                enabled: false,
+                accounts: Vec::new(),
+                continue_after_reset: true,
+                groups: Vec::new(),
+            },
+            failed_at_ms - 1,
+        )
+        .await
+        .unwrap();
+    let service = Arc::new(AgentConversationService::new(Arc::clone(&state.store)));
+    let registry = Arc::new(AgentConversationRuntimeRegistry::default());
+    let commands = Arc::new(RecoveryCommands::default());
+    registry
+        .register(binding.clone(), commands.clone())
+        .unwrap();
+    state.agent_conversation_runtimes = Arc::clone(&registry);
+    state.agent_conversations = Arc::new(AgentConversationApi::new(service.clone(), registry));
+    let intent = |turn: &str, id: &str, input: &str| AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: dure_app::AgentTurnIdV1::new(turn).unwrap(),
+        client_message_id: dure_app::AgentClientMessageIdV1::new(id).unwrap(),
+        input: input.into(),
+        requested_at_ms: now,
+    };
+    let limited = intent("limited-turn", "limited-input", "Fix the parser");
+    state
+        .store
+        .record_agent_turn_intent(&limited, None)
+        .await
+        .unwrap();
+    refuse_at_limit(&state, &limited, 1, failed_at_ms, now + resets_in_ms).await;
+    // Recovery begins its wait while the failed turn is the last one.
+    let attempt = state
+        .store
+        .prepare_agent_recovery(&agent_id, failed_at_ms, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(attempt.resume_at_ms().is_some(), "{attempt:?}");
+
+    let project = account.join("projects").join("-work-project");
+    fs::create_dir_all(&project).unwrap();
+    let prompts: String = origins
+        .iter()
+        .map(|origin| {
+            let prompt = json!({"type": "user",
+                "timestamp": iso_ms(u64::try_from(now - 1_000).unwrap()), "turnOrigin": origin,
+                "message": {"role": "user", "content": "Check the inbox"}});
+            format!("{prompt}\n")
+        })
+        .collect();
+    fs::write(project.join("conversation-scheduled.jsonl"), prompts).unwrap();
+    let own_turn = async |sequence: i64, lifecycle: dure_app::AgentTimelineLifecycleStateV1| {
+        let item = dure_app::AgentTimelineItemDraftV1 {
+            item_id: dure_app::AgentTimelineItemIdV1::new(format!("own-turn-{sequence}")).unwrap(),
+            turn_id: Some(dure_app::AgentTurnIdV1::new("provider-turn-1").unwrap()),
+            client_message_id: Some(
+                dure_app::AgentClientMessageIdV1::new("provider-turn-1").unwrap(),
+            ),
+            provider_message_id: None,
+            body: dure_app::AgentTimelineItemBodyV1::Lifecycle {
+                state: lifecycle.clone(),
+                detail: None,
+            },
+            created_at_ms: now,
+        };
+        service
+            .commit_provider_event(&dure_app::AgentProviderEventCommitV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                event: dure_app::AgentProviderEventIdentityV1 {
+                    runtime: binding.runtime.clone(),
+                    sequence,
+                },
+                source_fingerprint: format!("own-turn-{sequence}"),
+                recorded_at_ms: now,
+                mutations: vec![match lifecycle {
+                    dure_app::AgentTimelineLifecycleStateV1::TurnStarted => {
+                        dure_app::AgentTimelineMutationV1::StartTurn { item }
+                    }
+                    _ => dure_app::AgentTimelineMutationV1::Append { item },
+                }],
+            })
+            .await
+            .unwrap();
+    };
+    own_turn(2, dure_app::AgentTimelineLifecycleStateV1::TurnStarted).await;
+    if meanwhile == Meanwhile::ProviderLost {
+        state
+            .agent_conversation_runtimes
+            .retire(&binding.interaction_session_id, &binding.runtime)
+            .unwrap();
+    }
+    if meanwhile == Meanwhile::PersonWrites {
+        state
+            .store
+            .record_agent_steer_intent(&intent("provider-turn-1", "steer", "Stop that"), None)
+            .await
+            .unwrap();
+    }
+    let running = crate::agent_recovery::advance(&state, &agent_id)
+        .await
+        .unwrap();
+    assert!(commands.inputs.lock().unwrap().is_empty());
+    if meanwhile != Meanwhile::ProviderLost {
+        own_turn(3, dure_app::AgentTimelineLifecycleStateV1::TurnCompleted).await;
+    }
+    if meanwhile == Meanwhile::ProviderExits {
+        own_turn(4, dure_app::AgentTimelineLifecycleStateV1::SessionExited).await;
+    }
+    let ended = crate::agent_recovery::advance(&state, &agent_id)
+        .await
+        .unwrap();
+    // Another step never sends it again.
+    crate::agent_recovery::advance(&state, &agent_id)
+        .await
+        .unwrap();
+    let record = state
+        .store
+        .agent_recovery(attempt.attempt_id())
+        .await
+        .unwrap()
+        .and_then(AgentRecoveryAttemptV1::into_conversation)
+        .unwrap();
+    let sent = commands.inputs.lock().unwrap().clone();
+    ([running, ended], record, sent)
+}
+
+/// A cron job that fires in a Chat between the reset and the continuation runs
+/// a turn that neither resumes the interrupted task nor says that a person
+/// took over (#2487).
+#[tokio::test]
+async fn a_turn_a_chat_scheduled_keeps_its_wait_for_the_reset() {
+    use crate::agent_recovery::AgentRecoveryHoldV1::{Owned, Released, WaitsUntil};
+    const MINUTE_MS: i64 = 60 * 1000;
+
+    let (holds, record, sent) =
+        a_turn_claude_began_after_the_limit(&["scheduled"], -5 * MINUTE_MS, Meanwhile::Nothing)
+            .await;
+    assert_eq!(holds, [Owned, Owned], "{record:?}");
+    assert_eq!(record.stopped, None);
+    let [sent] = sent.as_slice() else {
+        panic!("expected one continuation: {sent:?}");
+    };
+    assert_eq!(sent.input, "Fix the parser");
+
+    let (holds, record, sent) =
+        a_turn_claude_began_after_the_limit(&["scheduled"], 60 * MINUTE_MS, Meanwhile::Nothing)
+            .await;
+    let resume_at_ms = record.resume_at_ms.unwrap();
+    assert_eq!(
+        holds,
+        [WaitsUntil(resume_at_ms), WaitsUntil(resume_at_ms)],
+        "{record:?}"
+    );
+    assert_eq!((record.stopped, sent.len()), (None, 0));
+
+    for (origins, meanwhile, expected) in [
+        // A background task that reported back may have gone on with the task.
+        (
+            &["task_notification"][..],
+            Meanwhile::Nothing,
+            [Owned, Released],
+        ),
+        (
+            &["scheduled", "task_notification"][..],
+            Meanwhile::Nothing,
+            [Owned, Released],
+        ),
+        // A person who writes into the scheduled turn takes over at once.
+        (
+            &["scheduled"][..],
+            Meanwhile::PersonWrites,
+            [Released, Released],
+        ),
+        // Nothing holds a conversation that has to be relaunched.
+        (
+            &["scheduled"][..],
+            Meanwhile::ProviderLost,
+            [Released, Released],
+        ),
+        (
+            &["scheduled"][..],
+            Meanwhile::ProviderExits,
+            [Owned, Released],
+        ),
+    ] {
+        let (holds, record, sent) =
+            a_turn_claude_began_after_the_limit(origins, -5 * MINUTE_MS, meanwhile).await;
+        assert_eq!(holds, expected, "{record:?}");
+        assert_eq!(
+            (record.stopped, sent.len()),
+            (Some(AgentRecoveryStopV1::Superseded), 0)
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     let reset_at_ms = now_ms().unwrap() + 60 * 60 * 1000;
