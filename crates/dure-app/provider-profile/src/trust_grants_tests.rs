@@ -101,7 +101,7 @@ fn an_answer_trusts_one_folder_for_one_provider_and_account_and_is_recorded() {
         json!({"keepMe": 1, "trustedWorkspaces": ["/theirs", homes.folder]})
     );
     assert_eq!(all(&homes), others);
-    assert_eq!(homes.grants(), [answer.clone()]);
+    assert_eq!(homes.grants(), std::slice::from_ref(&answer));
     // Answered already: nothing more to record.
     assert_eq!(homes.grant(&answer), Ok(false));
     assert_eq!(homes.grants().len(), 1);
