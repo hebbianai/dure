@@ -1513,15 +1513,8 @@ fn takes_a_phones_place(
     if !connection.prove_phone(&device.device_id) {
         return false;
     }
-    match registry.snapshot() {
-        Ok(list) => identity::authenticate(&device.token, &list.devices).is_some(),
-        Err(error) => {
-            eprintln!(
-                "[hub] Rejecting the connection because the device list could not be read: {error}"
-            );
-            false
-        }
-    }
+    let list = registry.snapshot();
+    list.is_ok_and(|list| identity::authenticate(&device.token, &list.devices).is_some())
 }
 
 /// Serve one phone, on a connection the relay paired with this hub.
@@ -1578,16 +1571,9 @@ pub(super) fn serve_one(
 
     // 연결마다 목록을 다시 읽는다. 켤 때 찍은 스냅샷을 들고 있으면 취소가 앱을
     // 다시 켤 때까지 반영되지 않는다 — `devices` 모듈 주석 참조.
-    let devices = match registry.snapshot() {
-        Ok(devices) => devices,
-        Err(error) => {
-            // 목록을 읽지 못하면 아무도 통과하지 못한다. 조용히 실패하면
-            // "폰이 안 붙는다" 만 남고 이유가 어디에도 없다.
-            eprintln!(
-                "[hub] Rejecting the connection because the device list could not be read: {error}"
-            );
-            return;
-        }
+    // While it can't be read nobody gets in, and the registry reports why.
+    let Ok(devices) = registry.snapshot() else {
+        return;
     };
 
     // A phone drops this computer only when its session list is refused. Its other
@@ -1625,9 +1611,7 @@ pub(super) fn serve_one(
     {
         // Once per pairing. A failure keeps no phone out: its next connection
         // records it.
-        if let Err(error) = registry.record_connection(&hello.device.device_id) {
-            eprintln!("[hub] Could not record a phone's first connection: {error}");
-        }
+        let _ = registry.record_connection(&hello.device.device_id);
     }
     if listener::write_ack(&mut tls, hello.device).is_err() {
         return;

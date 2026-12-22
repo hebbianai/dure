@@ -20,17 +20,20 @@
 //! build's SSH has none, so a box known only by an RSA key, or signed in to with
 //! one, is too. Each is told by its own [`Unreached`].
 
+use crate::attach::other_host_not_opened;
 use crate::box_access::{BoxAccess, BoxAddress, BoxLogin};
 use crate::catalog::remote_entry_from;
 use crate::host::{ListedBox, RemoteBoxes, RemoteGateway};
 use crate::layout::RemoteHost;
 use crate::permission::PhonePermission;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
+use crate::trouble::{HubTrouble, report};
 use hmux_client::transport::TransportInterrupt;
 use hmux_ssh_transport::{
     AcceptedKeys, GatewayLogin, HostKeyPolicy, NotLocated, OpenSsh, SavedAlias, SavedHost,
-    SshAuthentication, SshEndpoint, SshExecConfig, SshExecDialer, SshRoute, StillWanted, Untrusted,
-    end_connections, host_key_algorithms_for, list_sessions_with_facts_over_ssh,
+    SshAuthentication, SshEndpoint, SshExecConfig, SshExecDialer, SshRoute, SshTransportHalves,
+    StillWanted, Untrusted, end_connections, host_key_algorithms_for,
+    list_sessions_with_facts_over_ssh,
 };
 use std::collections::HashMap;
 use std::fmt;
@@ -101,6 +104,27 @@ impl Unreached {
                 Self::Unreachable
             }
             code => Self::Failed(code),
+        }
+    }
+
+    /// Its code in a log.
+    fn code(self) -> &'static str {
+        match self {
+            Self::NotTold => "not_told",
+            Self::Password => "password",
+            Self::RsaHostKey => "rsa_host_key",
+            Self::RsaLogin => "rsa_login",
+            Self::NoKeyFile => "no_key_file",
+            Self::KeyLocked => "key_locked",
+            Self::KeyUnusable => "key_unusable",
+            Self::Untrusted => "untrusted",
+            Self::Revoked => "revoked",
+            Self::Route => "route",
+            Self::OtherHostKey => "other_host_key",
+            // Not a refusal: login_refused
+            Self::LoginRefused => "login_refused",
+            Self::Unreachable => "unreachable",
+            Self::Failed(code) => code,
         }
     }
 }
@@ -227,7 +251,7 @@ impl PersonsSsh {
         // Where it can't be taken out, the person's own key still is the only
         // one that counts for this connection.
         if let Err(error) = self.accepted.retire_superseded(&located.known_host) {
-            eprintln!("[phone-hub] A host key Dure kept was not taken out: {error}");
+            report(HubTrouble::KeptHostKey, error.raw_os_error(), &error);
         }
         let keys = located.trusted_keys()?;
         if keys
@@ -350,6 +374,20 @@ impl OwnBoxes {
             config
         })
     }
+
+    fn open(
+        &self,
+        host: &RemoteHost,
+        writable: bool,
+        asked: &PhonePermission,
+    ) -> Result<SshTransportHalves, Unreached> {
+        // No longer than the phone waits for it.
+        let until = Instant::now() + ROUND_TRIP_DEADLINE;
+        let config = self.gateway_config(host, writable, asked)?;
+        let accepted = config.host_key.accepted().clone();
+        SshExecDialer::open_halves_before(config, until)
+            .map_err(|error| Unreached::failed(error.code(), accepted.fingerprint().is_some()))
+    }
 }
 
 impl RemoteBoxes for OwnBoxes {
@@ -375,14 +413,9 @@ impl RemoteBoxes for OwnBoxes {
         writable: bool,
         asked: &PhonePermission,
     ) -> Result<RemoteGateway, String> {
-        // No longer than the phone waits for it.
-        let until = Instant::now() + ROUND_TRIP_DEADLINE;
-        let config = self
-            .gateway_config(host, writable, asked)
-            .map_err(|why| why.to_string())?;
-        let accepted = config.host_key.accepted().clone();
-        let ssh = SshExecDialer::open_halves_before(config, until).map_err(|error| {
-            Unreached::failed(error.code(), accepted.fingerprint().is_some()).to_string()
+        let ssh = self.open(host, writable, asked).map_err(|why| {
+            other_host_not_opened(asked, Some(why.code()), &why);
+            why.to_string()
         })?;
         Ok(RemoteGateway {
             reader: Box::new(ssh.reader),

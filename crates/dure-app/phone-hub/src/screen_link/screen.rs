@@ -14,6 +14,7 @@ use crate::layout::SidebarLayout;
 use crate::permission::PhonePermission;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::terminal_width::Snapshot;
+use crate::trouble::{HubTrouble, report};
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::ssh_key_ask::HubSshKeyAsk;
@@ -330,7 +331,7 @@ impl Published {
                 Ok(framed) if stream.write_all(&framed).is_ok() => {}
                 Ok(_) => break,
                 // A layout past the limit is left out; the hub keeps the last.
-                Err(error) => eprintln!("[hub] Could not tell the hub what changed: {error}"),
+                Err(error) => report(HubTrouble::FrameNotSent("change"), None, &error),
             }
         }
     }

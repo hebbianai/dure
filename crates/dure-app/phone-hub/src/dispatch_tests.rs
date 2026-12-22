@@ -5,6 +5,8 @@ use crate::git_status::{GitStatusIntent, GitStatusRequest};
 use crate::roundtrip::Deliver;
 use crate::start_agent::LaunchOfferState;
 use crate::test_hub::TestHub;
+use crate::trouble::{HubTrouble, take_reported};
+use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::{GitStatusWant, HubRequest, SourceControlAction};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::start_agent::HubStartAgentResult;
@@ -12,6 +14,16 @@ use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
 use serde::Serialize;
 use std::io::Read as _;
 use std::sync::{Arc, Mutex};
+
+#[test]
+fn an_answer_too_large_for_a_frame_is_reported_by_its_code() {
+    let _ = take_reported();
+    let mut out = Vec::new();
+    super::write_frame(&mut out, frame::encode(&"too long", 4), "session_list");
+    assert!(out.is_empty());
+    let trouble = HubTrouble::FrameNotSent("session_list");
+    assert_eq!(take_reported(), [(trouble, None)]);
+}
 
 /// A screen that answers every question with `reply` and keeps each one as
 /// the screen's listener receives it.
