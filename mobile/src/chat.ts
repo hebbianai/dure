@@ -38,6 +38,7 @@ import type {
 } from "./ipc";
 import type { AgentPromptAnswer } from "./agentPromptCommands";
 import type { PromptPicture } from "./promptPictures";
+import type { PromptAttachmentReference } from "../../cli/lib/contracts/prompt-attachments.mjs";
 import type { RemoteSession } from "./sessions";
 
 export type SessionView = "chat" | "terminal";
@@ -580,13 +581,16 @@ const PASTED_PICTURE = /^image\.(?:png|jpe?g|gif|webp)$/i;
 /**
  * The computer numbers a message's files in order (`<index>-<name>`); the
  * number is not part of their name, so it never reaches the screen. A file
- * the computer names as a picture (`named`, by its line's place) carries it.
+ * sent in Work (`received`) keeps the name it was sent by. A file the
+ * computer names as a picture (`named`, by its line's place) carries it.
  */
 export function attachedFiles(
-  attachments: readonly { readonly path: string; readonly fileName: string }[],
+  attachments: readonly PromptAttachmentReference[],
   named: readonly Pick<ConversationImage, "record" | "index">[] = [],
 ): ChatFile[] {
-  const numbered = attachments.every(({ fileName }, index) => fileName.startsWith(`${index}-`));
+  const numbered = attachments.every(
+    ({ fileName, received }, index) => !received && fileName.startsWith(`${index}-`),
+  );
   let pictures = 0;
   return attachments.map(({ path, fileName }, index) => {
     const name = numbered ? fileName.slice(`${index}-`.length) : fileName;

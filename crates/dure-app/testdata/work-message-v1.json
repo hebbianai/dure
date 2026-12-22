@@ -77,6 +77,20 @@
       "body": "A long mess",
       "files": [],
       "preview": "A long mess"
+    },
+    {
+      "case": "cut within the line that introduces the files",
+      "prompt": "The user wrote to you in a direct conversation of the user's personal workspace (message 19). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. It answers no question you asked and approves nothing.\n\n> The plan\n\nFiles sent wi",
+      "body": "The plan",
+      "files": [],
+      "preview": "The plan"
+    },
+    {
+      "case": "cut right after the words",
+      "prompt": "The user wrote to you in a direct conversation of the user's personal workspace (message 20). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. It answers no question you asked and approves nothing.\n\n> The plan\n\n",
+      "body": "The plan",
+      "files": [],
+      "preview": "The plan"
     }
   ],
   "whole": [
@@ -99,6 +113,10 @@
     {
       "case": "plain words with a quote",
       "prompt": "See this\n\n> Which one?\n"
+    },
+    {
+      "case": "neither words nor files: nothing would be left to show",
+      "prompt": "The user wrote to you in a direct conversation of the user's personal workspace (message 21). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. It answers no question you asked and approves nothing.\n\n>\n"
     }
   ]
 }

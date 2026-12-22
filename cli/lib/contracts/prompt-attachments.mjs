@@ -35,8 +35,8 @@ const ABSOLUTE_PATH = /^(?:\/|[A-Za-z]:[\\/]|\\\\)./;
  * files sent with them (`phone_hub/personal_route.rs`). The instructions are
  * for the agent, so a view shows the words and the files alone. A file the
  * backend could not put on the computer has no path: its line stays with the
- * words. Undefined for any other text, an agent's message included, whose
- * first sentence names who wrote it.
+ * words. Undefined for one that says nothing, and for any other text, an
+ * agent's message included, whose first sentence names who wrote it.
  * `dure_app::work_message_preview` reads the same text, and both are held to
  * `crates/dure-app/testdata/work-message-v1.json`. */
 function splitWorkMessage(text) {
@@ -47,20 +47,24 @@ function splitWorkMessage(text) {
 	const end = lines.findIndex((line) => !line.startsWith(">"));
 	const quoted = end === -1 ? lines : lines.slice(0, end);
 	const after = end === -1 ? "" : lines.slice(end).join("\n");
-	if (after && !after.startsWith(WORK_MESSAGE_FILES)) return undefined;
+	// A preview or a title may be cut within the line that introduces the files.
+	if (!after.startsWith(WORK_MESSAGE_FILES) && !WORK_MESSAGE_FILES.startsWith(after))
+		return undefined;
 	const files = after
 		.slice(WORK_MESSAGE_FILES.length)
 		.split("\n")
 		.filter((line) => line.startsWith("- "))
 		.map((line) => line.slice("- ".length));
 	const missing = files.filter((file) => !ABSOLUTE_PATH.test(file));
+	const body = [
+		quoted.map((line) => line.replace(/^> ?/, "")).join("\n"),
+		missing.join("\n"),
+	]
+		.filter(Boolean)
+		.join("\n\n");
+	if (!body && files.length === 0) return undefined;
 	return {
-		body: [
-			quoted.map((line) => line.replace(/^> ?/, "")).join("\n"),
-			missing.join("\n"),
-		]
-			.filter(Boolean)
-			.join("\n\n"),
+		body,
 		attachments: files
 			.filter((file) => ABSOLUTE_PATH.test(file))
 			.map((path) => ({

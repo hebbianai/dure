@@ -16,7 +16,8 @@ const FILES: &str = "\nFiles sent with it, on this computer:\n\n";
 
 /// What `text` says to a person, when it is a message the person wrote in
 /// Work: their words, or the names of the files when they sent only files.
-/// It may be cut within the words. `None` for any other text.
+/// It may be cut anywhere after the instructions. `None` for one that says
+/// nothing, and for any other text.
 #[must_use]
 pub fn work_message_preview(text: &str) -> Option<String> {
     let (first, rest) = text.split_once("\n\n")?;
@@ -45,7 +46,7 @@ pub fn work_message_preview(text: &str) -> Option<String> {
         words.push(line.strip_prefix(' ').unwrap_or(line));
         after = rest;
     }
-    if words.is_empty() || !(after.is_empty() || after.starts_with(FILES)) {
+    if words.is_empty() || !(after.starts_with(FILES) || FILES.starts_with(after)) {
         return None;
     }
     let words = words.join("\n");
@@ -57,7 +58,7 @@ pub fn work_message_preview(text: &str) -> Option<String> {
         .filter_map(|line| line.strip_prefix("- "))
         .map(|file| file.rsplit(['/', '\\']).next().unwrap_or(file))
         .collect();
-    Some(files.join(", "))
+    (!files.is_empty()).then(|| files.join(", "))
 }
 
 #[cfg(test)]
