@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import {
 	buildAgentPresentations,
+	chatMessageAgentKey,
 	chatMessageSearchAccountScopeKey,
 	highlightExcerptSegments,
 	planChatMessageSearch,
@@ -114,13 +115,102 @@ describe("chatMessageSearch", () => {
 			"This computer",
 		);
 
-		const p1 = presentations.get(first.id);
-		const p2 = presentations.get(second.id);
-		const p3 = presentations.get(third.id);
+		const p1 = presentations.get(chatMessageAgentKey("local", first.id));
+		const p2 = presentations.get(chatMessageAgentKey("local", second.id));
+		const p3 = presentations.get(chatMessageAgentKey("local", third.id));
 		expect(p1?.disambiguator).toBeTruthy();
 		expect(p2?.disambiguator).toBeTruthy();
 		expect(p1?.disambiguator).not.toBe(p2?.disambiguator);
 		expect(p3?.disambiguator).toContain("fix/auth");
+	});
+
+	it("keeps same-ID agents on different computers distinct without overwriting presentations", async () => {
+		const sharedId = "agent-shared-id";
+		const localAgent = chatAgent(sharedId, {
+			displayName: "Investigator",
+			projectId: "proj-1",
+			branch: "fix/local",
+			backendProfileId: "local",
+			interactionSessionId: "session-local",
+		});
+		const remoteAgent = chatAgent(sharedId, {
+			displayName: "Investigator",
+			projectId: "proj-remote",
+			branch: "fix/remote",
+			backendProfileId: "backend-build",
+			interactionSessionId: "session-remote",
+		});
+
+		const plan = planChatMessageSearch({
+			agents: [localAgent, remoteAgent],
+			projects: [LOCAL_PROJECT, REMOTE_PROJECT],
+			sshHosts: [BUILD_HOST],
+			backendProfiles: [REMOTE_PROFILE],
+			accounts: [],
+			agentTitles: new Map([
+				[chatMessageAgentKey("local", sharedId), "Investigator"],
+				[chatMessageAgentKey("backend-build", sharedId), "Investigator"],
+			]),
+			localComputerLabel: "This computer",
+		});
+
+		expect(
+			plan.presentations.get(chatMessageAgentKey("local", sharedId)),
+		).toMatchObject({
+			agentName: "Investigator",
+			projectName: "dure",
+			computerName: "This computer",
+			disambiguator: "fix/local",
+		});
+		expect(
+			plan.presentations.get(chatMessageAgentKey("backend-build", sharedId)),
+		).toMatchObject({
+			agentName: "Investigator",
+			projectName: "api-server",
+			computerName: "Build box",
+			disambiguator: "fix/remote",
+		});
+
+		const output = await searchChatMessages(plan, "ECONNREFUSED", {
+			search: async (profileId) => ({
+				kind: "ok",
+				result: {
+					hits: [
+						{
+							interactionSessionId:
+								profileId === "local" ? "session-local" : "session-remote",
+							agentId: sharedId,
+							providerId: "claude",
+							timelineEpoch: "timeline-1",
+							sequence: profileId === "local" ? 2 : 5,
+							itemId: `msg-${profileId}`,
+							role: "assistant",
+							excerpt: `Hit ECONNREFUSED on ${profileId}`,
+							exactPhrase: true,
+							createdAtMs:
+								profileId === "local" ? 1_700_000_100_000 : 1_700_000_200_000,
+						},
+					],
+					truncated: false,
+					incompleteSessionIds: [],
+					unsearchedSessionIds: [],
+				},
+			}),
+		});
+
+		expect(output.items).toHaveLength(2);
+		expect(output.items[0]?.messageMeta).toMatchObject({
+			agentName: "Investigator",
+			projectName: "api-server",
+			computerName: "Build box",
+			disambiguator: "fix/remote",
+		});
+		expect(output.items[1]?.messageMeta).toMatchObject({
+			agentName: "Investigator",
+			projectName: "dure",
+			computerName: "This computer",
+			disambiguator: "fix/local",
+		});
 	});
 
 	it("finds an older reply across computers, enforces access scope, and reports unsearched computers and histories", async () => {

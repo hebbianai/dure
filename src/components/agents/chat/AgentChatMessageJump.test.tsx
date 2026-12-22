@@ -6,11 +6,13 @@ import {
 	cleanup,
 	fireEvent,
 	render,
+	renderHook,
 	screen,
 	waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
+import { useChatMessageJump } from "@/components/agents/chat/useChatMessageJump";
 import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type {
@@ -231,5 +233,80 @@ describe("AgentChatTranscript message jump", () => {
 		} finally {
 			unsubscribe();
 		}
+	});
+
+	it("keeps jumpTarget stable with its monotonic token after landing and clears it on session switch", async () => {
+		const page = buildPage(
+			[
+				messageRow(1, "user", "First prompt"),
+				messageRow(2, "assistant", "Matched reply"),
+			],
+			false,
+		);
+		const loadOlder = vi.fn(async () => {});
+
+		const requested = useChatMessageJumpStore.getState().requestJump({
+			backendProfileId: "local",
+			agentId: "agent-ended",
+			interactionSessionId: "session-ended",
+			timelineEpoch: "timeline-1",
+			sequence: 2,
+			itemId: "msg-2",
+			query: "Matched",
+			accountScopeKey: "scope-1",
+		});
+
+		const { result, rerender } = renderHook(
+			({
+				backendProfileId,
+				interactionSessionId,
+			}: {
+				backendProfileId: string;
+				interactionSessionId: string;
+			}) =>
+				useChatMessageJump({
+					backendProfileId,
+					interactionSessionId,
+					page,
+					loadOlder,
+				}),
+			{
+				initialProps: {
+					backendProfileId: "local",
+					interactionSessionId: "session-ended",
+				},
+			},
+		);
+
+		await waitFor(() => {
+			expect(result.current.jumping).toBe(false);
+			expect(result.current.jumpTarget).toEqual({
+				timelineEpoch: "timeline-1",
+				sequence: 2,
+				itemId: "msg-2",
+				token: requested.id,
+			});
+		});
+
+		// Subsequent re-renders keep jumpTarget defined so the virtualizer never loses showRow.
+		rerender({
+			backendProfileId: "local",
+			interactionSessionId: "session-ended",
+		});
+		expect(result.current.jumpTarget).toEqual({
+			timelineEpoch: "timeline-1",
+			sequence: 2,
+			itemId: "msg-2",
+			token: requested.id,
+		});
+
+		// Switching to another conversation clears the landed jump target.
+		rerender({
+			backendProfileId: "local",
+			interactionSessionId: "session-other",
+		});
+		await waitFor(() => {
+			expect(result.current.jumpTarget).toBeUndefined();
+		});
 	});
 });

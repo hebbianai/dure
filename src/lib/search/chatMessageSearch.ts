@@ -72,6 +72,15 @@ export interface ChatMessageAgentPresentation {
 	readonly backendProfileId: string;
 }
 
+/** Composite map key for an agent on a specific backend profile so two
+ * computers with the same `agentId` never overwrite each other. */
+export function chatMessageAgentKey(
+	backendProfileId: string,
+	agentId: string,
+): string {
+	return `${backendProfileId}\0${agentId}`;
+}
+
 interface PlannedBackendSearch {
 	readonly profileId: string;
 	readonly computerName: string;
@@ -137,8 +146,9 @@ function isAgentAccessibleInAccountScope(
 	);
 }
 
-/** Produces per-agent display metadata and guarantees two agents with the same
- * name remain distinguishable via branch, provider, and/or short ID. */
+/** Produces per-agent display metadata keyed by `(backendProfileId, agentId)`
+ * and guarantees two agents with the same name remain distinguishable via
+ * branch, provider, and/or short ID. */
 export function buildAgentPresentations(
 	agents: readonly Agent[],
 	projects: readonly Project[],
@@ -154,8 +164,11 @@ export function buildAgentPresentations(
 			agent.interactionProfile?.kind === "structured_protocol"
 				? agent.interactionProfile.backendProfileId
 				: "local";
+		const key = chatMessageAgentKey(profileId, agent.id);
 		const agentName =
-			agentTitles.get(agent.id)?.trim() || agentDisplayName(agent);
+			agentTitles.get(key)?.trim() ||
+			agentTitles.get(agent.id)?.trim() ||
+			agentDisplayName(agent);
 		const projectName =
 			project?.name || pathBasename(agent.worktreePath) || agent.projectId;
 		const computerName = resolveComputerName(
@@ -166,6 +179,7 @@ export function buildAgentPresentations(
 			localComputerLabel,
 		);
 		return {
+			key,
 			agent,
 			agentName,
 			projectName,
@@ -186,7 +200,7 @@ export function buildAgentPresentations(
 	for (const group of byNormalizedName.values()) {
 		if (group.length === 1) {
 			const only = group[0];
-			presentations.set(only.agent.id, {
+			presentations.set(only.key, {
 				agentId: only.agent.id,
 				agentName: only.agentName,
 				projectName: only.projectName,
@@ -207,7 +221,7 @@ export function buildAgentPresentations(
 			const signature = `${entry.projectName}\0${entry.computerName}\0${parts.join("\0")}`;
 			const collides = group.some(
 				(other) =>
-					other.agent.id !== entry.agent.id &&
+					other.key !== entry.key &&
 					`${other.projectName}\0${other.computerName}\0${[
 						...(other.agent.branch ? [other.agent.branch] : []),
 						...(providersDiffer ? [PROVIDERS[other.agent.provider].label] : []),
@@ -216,7 +230,7 @@ export function buildAgentPresentations(
 			if (collides || parts.length === 0) {
 				parts.push(`#${shortId(entry.agent.id)}`);
 			}
-			presentations.set(entry.agent.id, {
+			presentations.set(entry.key, {
 				agentId: entry.agent.id,
 				agentName: entry.agentName,
 				disambiguator: parts.join(" · "),
@@ -261,7 +275,9 @@ export function planChatMessageSearch(
 		const interaction = agent.interactionProfile;
 		if (interaction?.kind === "structured_protocol") {
 			const profileId = interaction.backendProfileId;
-			const presentation = presentations.get(agent.id);
+			const presentation = presentations.get(
+				chatMessageAgentKey(profileId, agent.id),
+			);
 			const computerName =
 				presentation?.computerName ??
 				resolveComputerName(
@@ -501,7 +517,9 @@ export async function searchChatMessages(
 
 	const items: NativeSearchItem[] = scopedHits.map(
 		({ profileId, hit }, index) => {
-			const presentation = plan.presentations.get(hit.agentId);
+			const presentation = plan.presentations.get(
+				chatMessageAgentKey(profileId, hit.agentId),
+			);
 			const agentName = presentation?.agentName ?? hit.agentId;
 			const disambiguator = presentation?.disambiguator;
 			const projectName = presentation?.projectName ?? "";
