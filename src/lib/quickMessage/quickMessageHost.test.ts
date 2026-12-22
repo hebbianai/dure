@@ -385,6 +385,29 @@ describe("installQuickMessageHost", () => {
 		expect(draftAt(useComposerDrafts.getState(), RAY_PLACE).body).toBe("Hello");
 	});
 
+	it("leaves a box that was hidden while its Send went, and is shown again, as it is when that Send is taken: it is told the draft, cleared, and what it sends next hides it", async () => {
+		const host = rig();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: lead.recipient.id });
+		await host.tell({ kind: "send", seq: 2, to: lead.recipient.id, body: "Ship it" });
+		await vi.waitFor(() => expect(host.post).toHaveBeenCalledOnce());
+		// Hidden with a Send on its way it does not say it closed. Shown again,
+		// it numbers a new showing, and is shown the draft still going.
+		await host.tell({ kind: "opened", opening: 2 });
+		expect(host.last()).toMatchObject({ opening: { from: "box-1", count: 2 }, draft: { body: "Ship it", sending: true } });
+		host.answer({ taken: true });
+		await vi.waitFor(() => expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).sending).toBe(false));
+		await host.flush();
+		expect(host.deps.hide).not.toHaveBeenCalled();
+		expect(host.last()).toMatchObject({ chosen: lead.recipient.id, draft: { body: "", sending: false } });
+		// What the person sends from this showing hides it, as ever.
+		await host.tell({ kind: "send", seq: 3, to: lead.recipient.id, body: "And tag it" });
+		await vi.waitFor(() => expect(host.post).toHaveBeenCalledTimes(2));
+		host.answer({ taken: true });
+		await vi.waitFor(() => expect(host.deps.hide).toHaveBeenCalledOnce());
+		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE)).toMatchObject({ body: "", sending: false });
+	});
+
 	it("takes a box that speaks for shown, though it never heard it open", async () => {
 		const host = rig();
 		// This window started after the box opened, or took it over.
@@ -635,6 +658,43 @@ describe("installQuickMessageHost", () => {
 		await vi.waitFor(() => expect(host.deps.hide).toHaveBeenCalledOnce());
 		await host.tell({ kind: "opened" });
 		expect(host.last().chosen).toBe(codex.recipient.id);
+	});
+
+	it("leaves a box that was hidden while an agent's composer sent, and is shown again, as it is once that Send went, also a Send that waited for the composer", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		/** The composer's Send went: it cleared its draft, as it does. */
+		const went = async () => {
+			useStore.getState().updateChatDraft(CODEX_DRAFT, () => ({ text: "", attachments: [] }));
+			codexComposer.answer("sent");
+			await host.flush();
+		};
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		// Its composer has not said yet whether it takes a prompt: the Send waits.
+		await host.tell({ kind: "send", seq: 2, to: codex.recipient.id, body: "Ship it" });
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		await host.tell({ kind: "opened", opening: 2 });
+		expect(host.last()).toMatchObject({ opening: { from: "box-1", count: 2 }, draft: { body: "Ship it", sending: true } });
+		codexComposer.say();
+		await host.flush();
+		expect(codexComposer.submit).toHaveBeenCalledOnce();
+		await went();
+		expect(host.deps.hide).not.toHaveBeenCalled();
+		expect(host.last()).toMatchObject({ chosen: codex.recipient.id, draft: { body: "", sending: false } });
+		// A Send its composer takes at once, the box hidden and shown meanwhile.
+		await host.tell({ kind: "send", seq: 3, to: codex.recipient.id, body: "And tag it" });
+		expect(codexComposer.submit).toHaveBeenCalledTimes(2);
+		await host.tell({ kind: "opened", opening: 3 });
+		await went();
+		expect(host.deps.hide).not.toHaveBeenCalled();
+		expect(host.last()).toMatchObject({ chosen: codex.recipient.id, draft: { body: "", sending: false } });
+		// What the person sends from this showing hides it, as ever.
+		await host.tell({ kind: "send", seq: 4, to: codex.recipient.id, body: "Done" });
+		expect(codexComposer.submit).toHaveBeenCalledTimes(3);
+		await went();
+		expect(host.deps.hide).toHaveBeenCalledOnce();
 	});
 
 	it("keeps the draft and says why, with no Send, while the agent's composer takes no prompt, until it does", async () => {

@@ -136,6 +136,8 @@ export function installQuickMessageHost({
 	 * had said whether it takes a prompt, as when the box just came up: the
 	 * draft is on its way, and goes once the composer says it does (`send`). */
 	let wanted: string | undefined;
+	/** The showing that Send was pressed in (`sendPrompt`). */
+	let wantedIn: QuickOpening | undefined;
 	/** What the box says of a post the device keeps, by recipient. */
 	const kept = new Map<string, TeamNotice>();
 	const ids = new WeakMap<TeamDraftFile | DroppedFilePayload, string>();
@@ -242,7 +244,7 @@ export function installQuickMessageHost({
 			if (!waits) wanted = undefined;
 			else if (!quickPromptSilent(port)) {
 				wanted = undefined;
-				if (port?.held === undefined) void sendPrompt(waits);
+				if (port?.held === undefined) void sendPrompt(waits, wantedIn);
 			}
 		}
 		const state: QuickMessageState = {
@@ -334,8 +336,16 @@ export function installQuickMessageHost({
 		await hideBox();
 	};
 
-	/** Sends the chosen recipient's draft as Work's box does. */
-	const sendDraft = async (target: QuickTarget) => {
+	/** Whether the box is still as it was when Send was pressed in its showing
+	 * `from`, on `recipient`: only then does the end of that Send hide it. One
+	 * picked while it went is the newer choice, and a box hidden while it went
+	 * and shown again is a new showing, where the person may be writing the
+	 * next: either stays, and is told the draft as it stands. */
+	const sentFrom = (recipient: string, from: QuickOpening | undefined) => open && last === recipient && showing === from;
+
+	/** Sends the chosen recipient's draft as Work's box does; `from` is the
+	 * showing Send was pressed in. */
+	const sendDraft = async (target: QuickTarget, from: QuickOpening | undefined) => {
 		const { recipient, place, conversation } = target;
 		if (!place) return;
 		kept.delete(recipient.id);
@@ -354,9 +364,7 @@ export function installQuickMessageHost({
 		}
 		if (!outcome) return;
 		if (outcome.taken) {
-			// One picked while it went is the newer choice: it stays, and so
-			// does the box, with what is being written to them.
-			if (open && last === recipient.id) await hideBox();
+			if (sentFrom(recipient.id, from)) await hideBox();
 			else sync();
 			return;
 		}
@@ -365,8 +373,9 @@ export function installQuickMessageHost({
 		sync();
 	};
 
-	/** Sends the chosen agent's draft by its own composer's Send. */
-	const sendPrompt = async (target: QuickTarget) => {
+	/** Sends the chosen agent's draft by its own composer's Send; `from` is
+	 * the showing Send was pressed in. */
+	const sendPrompt = async (target: QuickTarget, from: QuickOpening | undefined) => {
 		const port = portOf(target);
 		// Its composer takes no prompt now, or does not run yet: the draft stays.
 		if (!port || port.held !== undefined || going !== undefined) return;
@@ -379,8 +388,7 @@ export function installQuickMessageHost({
 		} finally {
 			going = undefined;
 		}
-		// One picked while it went is the newer choice: it stays, as above.
-		if (sent === "sent" && open && last === target.recipient.id) await hideBox();
+		if (sent === "sent" && sentFrom(target.recipient.id, from)) await hideBox();
 		else sync();
 	};
 
@@ -514,8 +522,10 @@ export function installQuickMessageHost({
 					// said yet whether it takes a prompt, the Send waits for it.
 					if (intent.kind === "send" && written) {
 						const { id } = prompt.target.recipient;
-						if (quickPromptSilent(portOf(prompt.target)) && stood !== id) wanted = id;
-						else void sendPrompt(prompt.target);
+						if (quickPromptSilent(portOf(prompt.target)) && stood !== id) {
+							wanted = id;
+							wantedIn = showing;
+						} else void sendPrompt(prompt.target, showing);
 					}
 					sync();
 					return;
@@ -528,7 +538,7 @@ export function installQuickMessageHost({
 				// for. A draft on its way stays as it is, and the box follows it.
 				behind = !here;
 				edit(intent);
-				if (here && intent.kind === "send") void sendDraft(here.target);
+				if (here && intent.kind === "send") void sendDraft(here.target, showing);
 				sync();
 				return;
 			}
