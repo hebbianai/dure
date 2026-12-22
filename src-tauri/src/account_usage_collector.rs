@@ -40,12 +40,21 @@ impl UsageHome for AppHome {
     fn keep_private(&self, root: &Path) -> std::io::Result<()> {
         crate::app_home::ensure_app_root(root)
     }
+
+    fn person_home(&self) -> Option<PathBuf> {
+        std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+    }
 }
 
 struct CollectorShared {
     codex: ProviderAccounts<CodexUsage>,
     claude: ProviderAccounts<ClaudeUsage>,
     antigravity: ProviderAccounts<AntigravityUsage>,
+    /// Whose accounts the catalog lists: the person's home, read the same
+    /// way the checks read it.
+    home: Arc<dyn UsageHome>,
     started: AtomicBool,
 }
 
@@ -54,7 +63,8 @@ impl CollectorShared {
         Self {
             codex: ProviderAccounts::new(Arc::clone(&home)),
             claude: ProviderAccounts::new(Arc::clone(&home)),
-            antigravity: ProviderAccounts::new(home),
+            antigravity: ProviderAccounts::new(Arc::clone(&home)),
+            home,
             started: AtomicBool::new(false),
         }
     }
@@ -177,8 +187,12 @@ impl AccountUsageCollector {
     }
 
     fn sync_profiles(&self, profiles: Vec<AccountUsageProfileInput>) -> Result<(), String> {
-        let home =
-            std::env::var("HOME").map_err(|_| "account_usage_home_unavailable".to_string())?;
+        let home = self
+            .shared
+            .home
+            .person_home()
+            .and_then(|home| home.into_os_string().into_string().ok())
+            .ok_or_else(|| "account_usage_home_unavailable".to_string())?;
         let providers = [
             CodexUsage::PROVIDER,
             ClaudeUsage::PROVIDER,
@@ -281,6 +295,13 @@ mod tests {
 
         fn keep_private(&self, root: &Path) -> std::io::Result<()> {
             crate::app_home::ensure_app_root(root)
+        }
+
+        /// A folder of the test's, never the `HOME` of the person running
+        /// it. On macOS a default login is read from the person's own
+        /// Keychain whatever the home: no test here checks one.
+        fn person_home(&self) -> Option<PathBuf> {
+            Some(self.0.join("person"))
         }
     }
 

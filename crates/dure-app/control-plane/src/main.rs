@@ -278,6 +278,9 @@ fn parse_args() -> Command {
         expected_generation,
         activation_source_generation,
         staged,
+        person_home: std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from),
     };
     if command == "preflight" {
         Command::Preflight(options)

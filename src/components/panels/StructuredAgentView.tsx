@@ -187,6 +187,7 @@ function StructuredAgentViewContent({
 		presentation.runtimeRepair
 			? {
 					...presentation.runtimeRepair,
+					signInLabel: presentation.recovery?.signIn ?? undefined,
 					run: (step) => {
 						if (step === "choose_account") setAccountMenuOpen(true);
 						else
@@ -228,10 +229,13 @@ function StructuredAgentViewContent({
 							),
 						}
 					: {}),
-				// Remote panes sign in on the host through the account switcher
-				// instead of a local terminal.
 				...(presentation.recovery.signIn
-					? { signIn: () => send({ kind: "sign_in" }, "conversation") }
+					? {
+							signIn: {
+								label: presentation.recovery.signIn,
+								run: () => send({ kind: "sign_in" }, "conversation"),
+							},
+						}
 					: {}),
 			}
 		: undefined;

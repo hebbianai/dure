@@ -129,7 +129,7 @@ function recoveryHandlers(withTarget = true): ChatTurnFailureRecovery {
 			? { switchAccount: { targetName: "work", run: vi.fn() } }
 			: {}),
 		manageAccounts: vi.fn(),
-		signIn: vi.fn(),
+		signIn: { label: "Sign in to work on build-box again…", run: vi.fn() },
 	};
 }
 
@@ -179,7 +179,7 @@ describe("a failed turn's actions", () => {
 		fireEvent.click(switchTo!);
 		expect(recovery.switchAccount?.run).toHaveBeenCalledOnce();
 		// A usage limit is not a sign-in problem.
-		expect(button(t("agents.chat.recovery.signIn"))).toBeNull();
+		expect(button(recovery.signIn!.label)).toBeNull();
 	});
 
 	it("are offered by the latest failure only, and not while a turn runs", () => {
@@ -316,8 +316,8 @@ describe("a failed turn's actions", () => {
 				recovery={recovery}
 			/>,
 		);
-		fireEvent.click(button(t("agents.chat.recovery.signIn"))!);
-		expect(recovery.signIn).toHaveBeenCalledOnce();
+		fireEvent.click(button(recovery.signIn!.label)!);
+		expect(recovery.signIn!.run).toHaveBeenCalledOnce();
 		cleanup();
 
 		render(
@@ -327,6 +327,26 @@ describe("a failed turn's actions", () => {
 			/>,
 		);
 		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
+	});
+
+	it("keep managing accounts as the way on where the pane can't sign the login in", () => {
+		const recovery: ChatTurnFailureRecovery = { manageAccounts: vi.fn() };
+		render(
+			<AgentChatSurface
+				session={failedSession(
+					failedTurns({ reason: "authentication_failed" }),
+				)}
+				recovery={recovery}
+			/>,
+		);
+		const offered = document.querySelectorAll(
+			"[data-turn-failure-actions] button",
+		);
+		expect([...offered].map((action) => action.textContent)).toEqual([
+			t("agents.chat.recovery.manageAccounts"),
+		]);
+		fireEvent.click(offered[0]!);
+		expect(recovery.manageAccounts).toHaveBeenCalledOnce();
 	});
 
 	const overloaded = { error: "server_error", status: 529 };

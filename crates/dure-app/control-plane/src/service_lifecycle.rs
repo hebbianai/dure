@@ -368,6 +368,9 @@ pub struct PreparedControlPlane {
     descriptor_target: DescriptorTarget,
     /// Until it is published, so that no older backend is ended meanwhile.
     starting: File,
+    /// Whose own Claude login the usage check reads, and the `HOME` it reads
+    /// and renews every account with (`ServeOptions`).
+    person_home: Option<PathBuf>,
 }
 
 impl PreparedControlPlane {
@@ -395,6 +398,7 @@ impl PreparedControlPlane {
             mut runtime,
             descriptor_target,
             starting,
+            person_home,
         } = self;
         let mut staged_publication = descriptor_target.publish(&runtime.state.descriptor)?;
         drop(starting);
@@ -433,6 +437,7 @@ impl PreparedControlPlane {
         let mut account_usage = JoinSet::new();
         account_usage.spawn(crate::account_usage::check_when_active(
             Arc::clone(&state),
+            person_home,
             account_usage_closing,
         ));
         let mut connections = JoinSet::new();
@@ -950,6 +955,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         },
         descriptor_target,
         starting,
+        person_home: options.person_home,
     })
 }
 
