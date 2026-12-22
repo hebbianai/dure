@@ -368,7 +368,8 @@ pub struct PreparedControlPlane {
     descriptor_target: DescriptorTarget,
     /// Until it is published, so that no older backend is ended meanwhile.
     starting: File,
-    /// Whose own Claude login the usage check reads (`ServeOptions`).
+    /// Whose own Claude login the usage check reads, and the `HOME` it reads
+    /// and renews every account with (`ServeOptions`).
     person_home: Option<PathBuf>,
 }
 

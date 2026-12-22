@@ -78,7 +78,9 @@ impl UsageHome for BackendHome {
 }
 
 /// The accounts a round reads: those registered here, the one list of a
-/// backend's accounts, and the person's own login in `home`. A folder is
+/// backend's accounts, and the person's own login in `home`. Without a
+/// `home` that login is still listed, with no folder, as it always is: a
+/// check with no person's home reads none of them. A folder is
 /// read once, under the first ID registered for it, however many there
 /// are: whoever reads a reading finds it by the folder it names (#2859).
 /// An account whose folder is gone is kept under its own ID. At most
@@ -137,7 +139,8 @@ async fn claude_catalog(state: Arc<ServiceState>, person_home: Option<&Path>) ->
 }
 
 /// Checks the Claude accounts, the login in `person_home` among them, while
-/// this backend is the authority, until `closing` says to stop. Not among the
+/// this backend is the authority, until `closing` says to stop. With no
+/// `person_home` each account reads as the home unavailable. Not among the
 /// tasks that are cut off: it is told to close and ends once a login renewal
 /// under way has, so a renewal it began is never cut.
 pub(crate) async fn check_when_active(
