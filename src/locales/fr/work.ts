@@ -37,6 +37,7 @@ export const work: Record<string, string> = {
 	"work.conversations.notRunning": "Pas en cours d'exécution",
 	"work.conversations.notRunningMessageWaits": "Pas en cours d'exécution · votre message attend",
 	"work.conversations.unreachable": "Impossible de joindre son ordinateur",
+	"work.conversations.unreachableMessageWaits": "Impossible de joindre son ordinateur · votre message attend",
 	"work.conversation.showWork": "Voir son travail",
 	"work.conversation.openPane": "Ouvrir le volet de l’agent",
 	"work.conversation.nothingYet": "Rien pour l’instant. Ce que cet agent vous dit apparaît ici.",

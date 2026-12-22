@@ -146,26 +146,36 @@ function rowWords(row: WorkRow): string | undefined {
 	return newestIsMine(row) ? t("work.conversations.yours", { text: newest.text }) : newest.text;
 }
 
-/** In place of the newest words: what the line under the row's conversation
- * says of its agent (`useAppAgentNow`), as `rowAgentNow` picks it, with
- * whether Settings → Backends says its backend reaches nothing, and a
- * working one's time in whole minutes. */
-function useAgentWords(row: WorkRow, markedUnread: boolean): string | undefined {
+/** What an ended or unreachable agent's row says, by whether the person's
+ * message waits. */
+const AWAY_WORDS = {
+	notRunning: ["work.conversations.notRunning", "work.conversations.notRunningMessageWaits"],
+	unreached: ["work.conversations.unreachable", "work.conversations.unreachableMessageWaits"],
+} as const;
+
+/** What the row says of its agent, from what the line under its conversation
+ * says of it (`useAppAgentNow`) as `rowAgentNow` picks it, with whether
+ * Settings → Backends says its backend reaches nothing: `words` in place of
+ * the newest words (a working one's time in whole minutes), or `state` for
+ * the row's accessible name alone. */
+function useAgentWords(row: WorkRow, markedUnread: boolean): { words?: string; state?: string } {
 	const mine = newestIsMine(row);
 	const wordsWait = markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
 	const unreachable = useBackendCompatibilityStore(saidUnreachable(row.agent?.profile));
 	const now = rowAgentNow(useAppAgentNow(row.agent?.id, mine ? row.direct?.newest.atMs : undefined), {
+		words: row.direct !== undefined,
 		mine,
 		wordsWait,
 		unreachable,
 	});
 	const time = useWorkedFor(now?.kind === "responding" ? now.sinceMs : undefined);
-	if (!now) return undefined;
-	if (now.kind === "unreached") return t("work.conversations.unreachable");
-	if (now.kind === "notRunning")
-		return t(now.messageWaits ? "work.conversations.notRunningMessageWaits" : "work.conversations.notRunning");
+	if (!now) return {};
+	if (now.kind !== "responding") {
+		const said = t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0]);
+		return now.inPlace ? { words: said } : { state: said };
+	}
 	const word = t(now.unconfirmed ? "agents.progress.unconfirmed" : AGENT_STATUS_MARK[now.display].labelKey);
-	return time ? `${word} · ${time}` : word;
+	return { words: time ? `${word} · ${time}` : word };
 }
 
 /** Today's time, else the day. */
@@ -193,7 +203,8 @@ function WorkConversationRow({
 	const name = useRowName(row);
 	const opens = useOpenBesideRow(row, onSelect);
 	const session = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
-	const words = useAgentWords(row, markedUnread) ?? rowWords(row);
+	const said = useAgentWords(row, markedUnread);
+	const words = said.words ?? rowWords(row);
 	const files = row.direct?.newest.files ?? 0;
 	const unread = Math.max(row.direct?.unread ?? 0, markedUnread ? 1 : 0);
 	const waits = row.waits || markedUnread;
@@ -223,6 +234,7 @@ function WorkConversationRow({
 					<span className={cn("min-w-0 flex-1 truncate text-xs", waits ? "font-medium text-foreground" : "text-foreground/90")}>
 						{name}
 					</span>
+					{said.state && <span className="sr-only">, {said.state}</span>}
 					{pinMark && row.agent?.pinned !== undefined && (
 						<Pin aria-label={t("spaces.pane.pinned")} className="size-3 shrink-0 text-muted-foreground" />
 					)}

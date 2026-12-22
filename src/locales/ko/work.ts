@@ -37,6 +37,7 @@ export const work: Record<string, string> = {
 	"work.conversations.notRunning": "실행 중이 아님",
 	"work.conversations.notRunningMessageWaits": "실행 중이 아님 · 메시지가 기다리는 중",
 	"work.conversations.unreachable": "컴퓨터에 연결할 수 없음",
+	"work.conversations.unreachableMessageWaits": "컴퓨터에 연결할 수 없음 · 메시지가 기다리는 중",
 	"work.conversation.showWork": "작업 보기",
 	"work.conversation.openPane": "작업창 열기",
 	"work.conversation.nothingYet": "아직 아무것도 없습니다. 이 에이전트가 하는 말이 여기에 표시됩니다.",

@@ -70,32 +70,39 @@ export function unansweredSinceMs(
 	return undefined;
 }
 
-/** What a Work row says of its agent in place of its newest words (#3407). */
+/** What a Work row says of its agent (#3407). */
 export type RowAgentNow =
 	| Extract<AgentNow, { kind: "responding" }>
-	/** `messageWaits`: the person's message is the newest, and waits for it. */
-	| { kind: "notRunning"; messageWaits: boolean }
-	| { kind: "unreached" };
+	| {
+			kind: "notRunning" | "unreached";
+			/** The person's message is the newest, and waits for it. */
+			messageWaits: boolean;
+			/** It takes the newest words' place; else only the row's
+			 * accessible name says it, as its hollow mark shows it. */
+			inPlace: boolean;
+	  };
 
-/** What a Work row says of its agent in place of its newest words, as the
- * line under its conversation reads it (`agentNow`): that it works (#3337);
- * that its session ended, and that the person's message waits for it when
- * theirs are the newest words; or that its computer can't be reached, which
- * is never called ended (#819). An unknown state alone is no proof of that:
- * each Host session reads so until this window first sees it, so only a
- * backend said to reach nothing (`unreachable`) is. Words of the agent's
- * that wait for the person (unread, an open question, a row marked unread)
- * keep their place, as do a wait its mark names and a turn at rest. `mine`:
- * the newest words are the person's. */
+/** What a Work row says of its agent, as the line under its conversation
+ * reads it (`agentNow`). A working agent's line takes the newest words'
+ * place (#3337). An ended agent's or an unreachable one's state does where
+ * it changes what the person should expect: their message waits, or the
+ * computer can't be reached; and where the row has no words. Its own last
+ * words stay otherwise, as the summary the person comes back for. An
+ * unreachable agent is never called ended (#819), and an unknown state alone
+ * is no proof of that: each Host session reads so until this window first
+ * sees it, so only a backend said to reach nothing (`unreachable`) is.
+ * Words of the agent's that wait for the person (unread, an open question, a
+ * row marked unread) keep their place. `words`: the row has newest words;
+ * `mine`: they are the person's. */
 export function rowAgentNow(
 	now: AgentNow | null | undefined,
-	{ mine, wordsWait, unreachable }: { mine: boolean; wordsWait: boolean; unreachable: boolean },
+	{ words, mine, wordsWait, unreachable }: { words: boolean; mine: boolean; wordsWait: boolean; unreachable: boolean },
 ): RowAgentNow | undefined {
-	if (!now || (wordsWait && !mine)) return undefined;
-	if (now.kind === "responding") return now;
-	if (now.kind !== "away") return undefined;
-	if (now.display === "exited") return { kind: "notRunning", messageWaits: mine };
-	return unreachable ? { kind: "unreached" } : undefined;
+	if (now?.kind === "responding") return wordsWait && !mine ? undefined : now;
+	if (now?.kind !== "away") return undefined;
+	const kind = now.display === "exited" ? "notRunning" : unreachable ? "unreached" : undefined;
+	if (kind === undefined) return undefined;
+	return { kind, messageWaits: mine, inPlace: mine || !words || (kind === "unreached" && !wordsWait) };
 }
 
 /** How long a working agent has worked, for a list's row: the line's own

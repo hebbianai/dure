@@ -38,6 +38,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversations.notRunning": "Not running",
 	"work.conversations.notRunningMessageWaits": "Not running · your message waits",
 	"work.conversations.unreachable": "Can't reach its computer",
+	"work.conversations.unreachableMessageWaits": "Can't reach its computer · your message waits",
 	"work.conversation.showWork": "Show its work",
 	"work.conversation.openPane": "Open agent pane",
 	"work.conversation.nothingYet": "Nothing here yet. What this agent tells you shows here.",

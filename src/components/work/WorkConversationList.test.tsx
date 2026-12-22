@@ -208,14 +208,25 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 	const server = (profileId: string, kind: "unreachable" | "gone" | "notPinned" | "current") =>
 		({ profileId, remote: true, kind }) as unknown as BackendStatus;
 
-	it("says it isn't running in place of its newest words, and that the person's message waits for it", () => {
+	/** The row's accessible name. */
+	const said = (key: string) => screen.getByText(key).closest("button")?.textContent ?? "";
+
+	it("says it isn't running in place of the person's newest words, or of none, and that their message waits", () => {
 		rows([
 			["asked", "exited", 0, mine],
-			["read", "exited", 0],
+			["quiet", "exited", 0],
 		]);
+		listed.rows = listed.rows.map((each) => (each.key === "quiet" ? { ...each, direct: undefined } : each));
 		render(<WorkConversationList />);
 		expect(words("asked")).toBe(t("work.conversations.notRunningMessageWaits"));
-		expect(words("read")).toBe(t("work.conversations.notRunning"));
+		expect(words("quiet")).toBe(t("work.conversations.notRunning"));
+	});
+
+	it("keeps an ended agent's own last words, and its row's name says it isn't running", () => {
+		rows([["done", "exited", 0]]);
+		render(<WorkConversationList />);
+		expect(words("done")).toBe("done says");
+		expect(said("done")).toContain(t("work.conversations.notRunning"));
 	});
 
 	it("says a server can't be reached where Settings says so, and never calls its agent ended", () => {
@@ -231,14 +242,15 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 			["unseen-here", "unknown", 0],
 		]);
 		render(<WorkConversationList />);
-		for (const key of ["away", "away-gone", "away-unpinned"]) {
-			expect(words(key)).toBe(t("work.conversations.unreachable"));
-		}
+		expect(words("away")).toBe(t("work.conversations.unreachableMessageWaits"));
+		for (const key of ["away-gone", "away-unpinned"]) expect(words(key)).toBe(t("work.conversations.unreachable"));
+		for (const key of ["away", "away-gone", "away-unpinned"]) expect(said(key)).not.toContain(t("work.conversations.notRunning"));
 		expect(words("unseen")).toBe(t("work.conversations.yours", { text: "do it" }));
 		expect(words("unseen-here")).toBe("unseen-here says");
+		for (const key of ["unseen", "unseen-here"]) expect(said(key)).not.toContain(t("work.conversations.unreachable"));
 	});
 
-	it("keeps the agent's own words while they wait for the person", () => {
+	it("keeps the agent's own words while they wait for the person, and its row's name says the rest", () => {
 		useBackendCompatibilityStore.setState({ backends: [server("studio", "unreachable")] });
 		rows([
 			["unread", "exited", 1],
@@ -247,6 +259,8 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		]);
 		render(<WorkConversationList />);
 		for (const key of ["unread", "asks", "unread-away"]) expect(words(key)).toBe(`${key} says`);
+		for (const key of ["unread", "asks"]) expect(said(key)).toContain(t("work.conversations.notRunning"));
+		expect(said("unread-away")).toContain(t("work.conversations.unreachable"));
 	});
 
 	it("says nothing of an agent this app doesn't run", () => {
