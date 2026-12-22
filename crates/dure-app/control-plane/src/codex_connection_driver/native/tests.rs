@@ -258,6 +258,9 @@ fn managed_lifecycle(directory: &Path, guidance: Option<String>) -> ManagedLifec
         guidance,
         resume_permissions: None,
         reporter: ManagedAgentStateReporter::new("/usr/bin/false", directory),
+        discovery_root: None,
+        readiness_timeout: READINESS_REPORT_TIMEOUT,
+        host_ready: false,
         request: ManagedAttachRequest::new("fixture-session", "fixture-workspace").unwrap(),
         fence: SessionFence {
             session_id: "fixture-session".into(),
@@ -675,4 +678,447 @@ fn resume_permissions_fill_only_the_conversation_thread_resume() {
         assert!(!apply_resume_permissions(&mut untouched, &permissions));
         assert_eq!(untouched, before);
     }
+}
+
+fn readiness_manifest(socket_path: &Path, fence: &SessionFence) -> hmux_host::local_discovery::DiscoveryManifest {
+    use hmux_host::local_discovery::{
+        ClaimLinkage, DiscoveryManifest, HostLifetimeIdentity, LocalEndpoint, LocalEndpointKind,
+        ManifestCommon, ReadyManifest, SessionClass,
+    };
+    use hmux_session_protocol::{
+        AGENT_STATE_REPORT_CAPABILITY, AGENT_STATE_REPORT_CAUSALITY_CAPABILITY, PROTOCOL_V1,
+        ProcessProof, RuntimeContext, VersionRange,
+    };
+
+    DiscoveryManifest::Ready(ReadyManifest {
+        common: ManifestCommon {
+            launch_program: None,
+            schema_version: 1,
+            host_build_version: "fixture-host".into(),
+            supported_protocol: VersionRange {
+                minimum: PROTOCOL_V1,
+                maximum: PROTOCOL_V1,
+            },
+            capabilities: vec![
+                "screen_snapshot".into(),
+                "live_output".into(),
+                AGENT_STATE_REPORT_CAPABILITY.into(),
+                AGENT_STATE_REPORT_CAUSALITY_CAPABILITY.into(),
+            ],
+            lifetime: HostLifetimeIdentity {
+                workspace_id: fence.workspace_id.clone(),
+                session_id: fence.session_id.clone(),
+                runner_principal: fence.runner_principal.clone(),
+                runner_instance: fence.runner_instance.clone(),
+                channel_epoch: fence.channel_epoch,
+            },
+            host_instance_id: fence.host_instance_id.clone(),
+            provider_id: "codex".into(),
+            runtime_context: RuntimeContext::default(),
+            claim_linkage: ClaimLinkage {
+                claim_id: Some("claim-1".into()),
+                kickoff_action_id: None,
+            },
+            host_process: ProcessProof {
+                process_id: 100,
+                start_marker: "host-start".into(),
+            },
+            created_unix_ms: 1,
+            session_class: SessionClass::Managed,
+            session_name: None,
+            retirement_policy: None,
+        },
+        provider_process: ProcessProof {
+            process_id: 101,
+            start_marker: "provider-start".into(),
+        },
+        terminal_epoch: fence.terminal_epoch.clone(),
+        ready_output_seq: 1,
+        endpoint: LocalEndpoint {
+            kind: LocalEndpointKind::UnixSocket,
+            address: socket_path.to_string_lossy().into_owned(),
+        },
+        capability_token: "capability-secret".into(),
+        ready_unix_ms: 2,
+    })
+}
+
+fn serve_one_report_connection(
+    mut stream: std::os::unix::net::UnixStream,
+    fence: &SessionFence,
+    outcome: hmux_session_protocol::AgentStateReportOutcome,
+) {
+    use hmux_session_protocol::{
+        AGENT_STATE_REPORT_CAPABILITY, AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
+        AgentStateReportReceipt, AuthorizationPosture, FrameBody, FrameCodec, FrameLimits,
+        HelloAck, LifecycleState, PROTOCOL_V1, ProcessProof, ScreenSnapshot,
+        ScreenSnapshotEncoding, WireFrame,
+    };
+
+    let codec = FrameCodec::new(FrameLimits::default());
+    let FrameBody::Hello(_) = codec.read_from(&mut stream).unwrap().body else {
+        panic!("observer must send Hello first");
+    };
+    let write =
+        |stream: &mut std::os::unix::net::UnixStream, frame_id: u64, body: FrameBody| {
+            codec
+                .write_to(
+                    stream,
+                    &WireFrame {
+                        protocol_version: PROTOCOL_V1,
+                        frame_id,
+                        body,
+                    },
+                )
+                .unwrap();
+        };
+    write(
+        &mut stream,
+        1,
+        FrameBody::HelloAck(HelloAck {
+            selected_version: PROTOCOL_V1,
+            selected_capabilities: vec![
+                "screen_snapshot".into(),
+                "live_output".into(),
+                AGENT_STATE_REPORT_CAPABILITY.into(),
+                AGENT_STATE_REPORT_CAUSALITY_CAPABILITY.into(),
+            ],
+            actual_fence: fence.clone(),
+            host_build_version: "fixture-host".into(),
+            lifecycle: LifecycleState::Observing,
+            host_process: ProcessProof {
+                process_id: 100,
+                start_marker: "host-start".into(),
+            },
+            provider_process: Some(ProcessProof {
+                process_id: 101,
+                start_marker: "provider-start".into(),
+            }),
+            earliest_retained_output_seq: 1,
+            current_output_seq: 1,
+            controller_generation: 0,
+            authorization_posture: AuthorizationPosture::DaemonAuthorized,
+        }),
+    );
+    write(
+        &mut stream,
+        2,
+        FrameBody::ScreenSnapshot(ScreenSnapshot {
+            fence: fence.clone(),
+            sequence_through: 1,
+            rows: 24,
+            columns: 80,
+            encoding: ScreenSnapshotEncoding::AnsiRedrawV1,
+            controller_input_pending: None,
+            semantic_idle_ms: None,
+            repaint_bytes: b"ready".to_vec(),
+            alternate_screen: false,
+            cursor_visible: true,
+            truncated: false,
+            working_directory: None,
+            execution_location: None,
+            agent_identity: None,
+            agent_runtime_state: None,
+            provider_conversation_identity: None,
+            process_load: None,
+            recovered_presentation: None,
+            actual_profile: None,
+            in_reply_to_request_id: None,
+        }),
+    );
+    let FrameBody::AgentStateReport(report) = codec.read_from(&mut stream).unwrap().body else {
+        panic!("observer must send AgentStateReport");
+    };
+    write(
+        &mut stream,
+        3,
+        FrameBody::AgentStateReportReceipt(AgentStateReportReceipt {
+            request_id: report.request_id,
+            outcome,
+            provider_conversation_identity: None,
+        }),
+    );
+    let _ = codec.read_from(&mut stream);
+}
+
+fn spawn_fake_report_host(
+    socket_path: PathBuf,
+    fence: SessionFence,
+    outcomes: Vec<hmux_session_protocol::AgentStateReportOutcome>,
+) -> std::thread::JoinHandle<usize> {
+    let listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+    std::thread::spawn(move || {
+        let mut handled = 0usize;
+        for outcome in outcomes {
+            let (stream, _) = listener.accept().unwrap();
+            serve_one_report_connection(stream, &fence, outcome);
+            handled += 1;
+        }
+        handled
+    })
+}
+
+fn write_sequenced_attach_broker(
+    root: &Path,
+    responses: &[hmux_runtime_contract::ManagedAttachBrokerResponse],
+) -> PathBuf {
+    use hmux_runtime_contract::write_managed_attach_response;
+
+    for (index, response) in responses.iter().enumerate() {
+        let mut bytes = Vec::new();
+        write_managed_attach_response(&mut bytes, response).unwrap();
+        fs::write(root.join(format!("response-{index}.bin")), bytes).unwrap();
+    }
+    fs::write(root.join("count.txt"), "0").unwrap();
+    let runtime = root.join("fake-hmux-runtime");
+    let last = responses.len() - 1;
+    fs::write(
+        &runtime,
+        format!(
+            "#!/bin/sh\n\
+             runtime_dir=${{0%/*}}\n\
+             count=$(cat \"$runtime_dir/count.txt\")\n\
+             next=$((count + 1))\n\
+             printf '%s' \"$next\" > \"$runtime_dir/count.txt\"\n\
+             idx=$count\n\
+             if [ \"$idx\" -gt {last} ]; then idx={last}; fi\n\
+             cat \"$runtime_dir/response-$idx.bin\"\n\
+             cat >/dev/null\n"
+        ),
+    )
+    .unwrap();
+    let mut permissions = runtime.metadata().unwrap().permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&runtime, permissions).unwrap();
+    runtime
+}
+
+#[tokio::test]
+async fn readiness_report_retries_when_host_initially_returns_dropped_exited() {
+    use hmux_runtime_contract::{ManagedAttachBrokerResponse, ManagedAttachReceipt};
+    use hmux_session_protocol::AgentStateReportOutcome as ProtocolOutcome;
+
+    let directory = tempfile::Builder::new()
+        .prefix("dcr-native-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket_path = directory.path().join("host.sock");
+    let mut lifecycle = managed_lifecycle(directory.path(), None);
+    let manifest = readiness_manifest(&socket_path, &lifecycle.fence);
+    let prepared = ManagedAttachBrokerResponse::prepared(
+        ManagedAttachReceipt::new(
+            "txn-1",
+            &lifecycle.fence.session_id,
+            &lifecycle.fence.workspace_id,
+            manifest,
+            "proof-1",
+        )
+        .unwrap(),
+    );
+    let runtime = write_sequenced_attach_broker(directory.path(), &[prepared]);
+    lifecycle.reporter = ManagedAgentStateReporter::new(&runtime, directory.path());
+    let host = spawn_fake_report_host(
+        socket_path,
+        lifecycle.fence.clone(),
+        vec![ProtocolOutcome::DroppedExited, ProtocolOutcome::Applied],
+    );
+
+    let initialize = json!({"id": 1, "method": "initialize", "params": {}});
+    lifecycle.client(1, &initialize).await.unwrap();
+    let ready = json!({"id": 1, "result": {}});
+    lifecycle
+        .provider(1, &ready)
+        .await
+        .expect("readiness must retry transient DroppedExited until Applied");
+
+    assert_eq!(host.join().unwrap(), 2);
+}
+
+#[tokio::test]
+async fn readiness_report_waits_and_retries_while_host_is_starting() {
+    use hmux_runtime_contract::{ManagedAttachBrokerResponse, ManagedAttachReceipt};
+    use hmux_session_protocol::AgentStateReportOutcome as ProtocolOutcome;
+
+    let directory = tempfile::Builder::new()
+        .prefix("dcr-native-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket_path = directory.path().join("host.sock");
+    let mut lifecycle = managed_lifecycle(directory.path(), None);
+    let manifest = readiness_manifest(&socket_path, &lifecycle.fence);
+    let refused = ManagedAttachBrokerResponse::refused(
+        "hmux_managed_attach_unavailable",
+        "managed session is not ready",
+    );
+    let prepared = ManagedAttachBrokerResponse::prepared(
+        ManagedAttachReceipt::new(
+            "txn-ready",
+            &lifecycle.fence.session_id,
+            &lifecycle.fence.workspace_id,
+            manifest,
+            "proof-ready",
+        )
+        .unwrap(),
+    );
+    let runtime =
+        write_sequenced_attach_broker(directory.path(), &[refused.clone(), refused, prepared]);
+    lifecycle.reporter = ManagedAgentStateReporter::new(&runtime, directory.path());
+    let host = spawn_fake_report_host(
+        socket_path,
+        lifecycle.fence.clone(),
+        vec![ProtocolOutcome::Applied],
+    );
+
+    let initialize = json!({"id": 1, "method": "initialize", "params": {}});
+    lifecycle.client(1, &initialize).await.unwrap();
+    let ready = json!({"id": 1, "result": {}});
+    lifecycle
+        .provider(1, &ready)
+        .await
+        .expect("readiness must retry while the Host transitions from Starting to Ready");
+
+    assert_eq!(host.join().unwrap(), 1);
+    assert_eq!(
+        fs::read_to_string(directory.path().join("count.txt")).unwrap(),
+        "3"
+    );
+}
+
+#[tokio::test]
+async fn readiness_report_waits_for_starting_manifest_to_publish_ready() {
+    use hmux_host::local_discovery::{DiscoveryKey, DiscoveryRoot, StartingManifest};
+    use hmux_runtime_contract::{ManagedAttachBrokerResponse, ManagedAttachReceipt};
+    use hmux_session_protocol::AgentStateReportOutcome as ProtocolOutcome;
+
+    let directory = tempfile::Builder::new()
+        .prefix("dcr-native-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let discovery_path = directory.path().join("discovery");
+    let socket_path = directory.path().join("host.sock");
+    let mut lifecycle = managed_lifecycle(directory.path(), None);
+    lifecycle.discovery_root = Some(discovery_path.clone());
+    let manifest = readiness_manifest(&socket_path, &lifecycle.fence);
+    let hmux_host::local_discovery::DiscoveryManifest::Ready(ready_manifest) = manifest.clone()
+    else {
+        unreachable!();
+    };
+    let root = DiscoveryRoot::create(&discovery_path).unwrap();
+    let key = DiscoveryKey::new(
+        &lifecycle.fence.workspace_id,
+        &lifecycle.fence.session_id,
+        &lifecycle.fence.runner_instance,
+        lifecycle.fence.channel_epoch,
+    )
+    .unwrap();
+    let discovery = root.session(key).unwrap();
+    let lock = discovery.acquire_lifetime_lock().unwrap();
+    discovery
+        .publish_starting(
+            &lock,
+            StartingManifest {
+                common: ready_manifest.common.clone(),
+                starting_unix_ms: 1,
+            },
+        )
+        .unwrap();
+
+    let prepared = ManagedAttachBrokerResponse::prepared(
+        ManagedAttachReceipt::new(
+            "txn-starting",
+            &lifecycle.fence.session_id,
+            &lifecycle.fence.workspace_id,
+            manifest,
+            "proof-starting",
+        )
+        .unwrap(),
+    );
+    let runtime = write_sequenced_attach_broker(directory.path(), &[prepared]);
+    lifecycle.reporter = ManagedAgentStateReporter::new(&runtime, directory.path())
+        .with_discovery_root(&discovery_path);
+    let host = spawn_fake_report_host(
+        socket_path,
+        lifecycle.fence.clone(),
+        vec![ProtocolOutcome::Applied],
+    );
+
+    // Publish Ready shortly after initialize arrives, proving the driver waits
+    // while the manifest is Starting instead of invoking the broker early.
+    let publisher = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        discovery.publish_ready(&lock, ready_manifest).unwrap();
+        lock
+    });
+
+    let initialize = json!({"id": 1, "method": "initialize", "params": {}});
+    lifecycle.client(1, &initialize).await.unwrap();
+    let ready = json!({"id": 1, "result": {}});
+    lifecycle
+        .provider(1, &ready)
+        .await
+        .expect("readiness must wait for Starting -> Ready before calling broker");
+
+    let _lock = publisher.await.unwrap();
+    assert_eq!(host.join().unwrap(), 1);
+    assert_eq!(
+        fs::read_to_string(directory.path().join("count.txt")).unwrap(),
+        "1"
+    );
+}
+
+#[tokio::test]
+async fn readiness_report_still_fails_closed_after_retry_budget_expires() {
+    use hmux_runtime_contract::{ManagedAttachBrokerResponse, ManagedAttachReceipt};
+    use hmux_session_protocol::AgentStateReportOutcome as ProtocolOutcome;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let directory = tempfile::Builder::new()
+        .prefix("dcr-native-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket_path = directory.path().join("host.sock");
+    let mut lifecycle = managed_lifecycle(directory.path(), None);
+    lifecycle.readiness_timeout = Duration::from_millis(600);
+    let manifest = readiness_manifest(&socket_path, &lifecycle.fence);
+    let prepared = ManagedAttachBrokerResponse::prepared(
+        ManagedAttachReceipt::new(
+            "txn-exited",
+            &lifecycle.fence.session_id,
+            &lifecycle.fence.workspace_id,
+            manifest,
+            "proof-exited",
+        )
+        .unwrap(),
+    );
+    let runtime = write_sequenced_attach_broker(directory.path(), &[prepared]);
+    lifecycle.reporter = ManagedAgentStateReporter::new(&runtime, directory.path());
+    let stop = Arc::new(AtomicBool::new(false));
+    let host = {
+        let listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+        let fence = lifecycle.fence.clone();
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let mut handled = 0usize;
+            while let Ok((stream, _)) = listener.accept() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                serve_one_report_connection(stream, &fence, ProtocolOutcome::DroppedExited);
+                handled += 1;
+            }
+            handled
+        })
+    };
+
+    let initialize = json!({"id": 1, "method": "initialize", "params": {}});
+    lifecycle.client(1, &initialize).await.unwrap();
+    let ready = json!({"id": 1, "result": {}});
+    let error = lifecycle
+        .provider(1, &ready)
+        .await
+        .expect_err("persistent DroppedExited must still fail closed after the retry budget");
+    assert_eq!(error.reason, "native_readiness_unavailable");
+    stop.store(true, Ordering::SeqCst);
+    let _ = std::os::unix::net::UnixStream::connect(&socket_path);
+    assert!(host.join().unwrap() >= 2);
 }
