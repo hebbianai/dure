@@ -725,6 +725,9 @@ test("a release with Linux packages ships one build of the Linux SSH host progra
     "  exit 0",
     "fi",
   ];
+  // The guard's string is the lane a source with the take runs.
+  const lane = predates[0].match(/grep -Fq '([^']+)' package\.json/)[1];
+  expect(JSON.parse(fs.readFileSync("package.json", "utf8")).scripts["remote-tools:stage:release"]).toContain(lane);
   const macCheck = build.steps[index(build.steps, "Check the app's Linux SSH host programs against the Linux supply")];
   expect(macCheck.if).toBe(linuxOn);
   expect(macCheck.run.trim().split("\n")).toEqual([

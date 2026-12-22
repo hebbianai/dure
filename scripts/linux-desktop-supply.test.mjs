@@ -310,10 +310,13 @@ test("the build waits for this run's supply job to pass and keep its artifact, t
   expect(logs).toEqual(["Taking linux-packages-v1.2.3-supply after 180 s"]);
 });
 
-test("a re-run that lists no supply job takes the artifact its earlier attempt kept", async () => {
-  const { take, routes } = runSupply({ jobs: [[]], artifacts: [kept] });
+test("a re-run that lists no supply job takes the artifact its earlier attempt kept, and an expired copy beside it is left", async () => {
+  const { take, routes } = runSupply({ jobs: [[]], artifacts: [[{ ...kept[0], expired: true }, ...kept]] });
   await take;
   expect(routes).toEqual(["jobs", "artifacts"]);
+  // Not being listed starts no 5-minute window: only the wait for the supply ends it.
+  const unlisted = runSupply({ jobs: [[]], timeoutMs: 60_000 });
+  await expect(unlisted.take).rejects.toThrow("linux-packages-v1.2.3-supply did not appear in this run within 1 min");
 });
 
 test("failed asks are waited out, up to five in a row, and a failed download is tried once more", async () => {
@@ -336,6 +339,17 @@ test("failed asks are waited out, up to five in a row, and a failed download is 
   const down = runSupply({ jobs: [new Error("HTTP 503")] });
   await expect(down.take).rejects.toThrow("GitHub did not answer about linux-packages-v1.2.3-supply 5 times in a row: HTTP 503");
   expect(down.routes).toHaveLength(5);
+  // An answer in between starts the count again.
+  const failing = Array.from({ length: 4 }, () => new Error("HTTP 502"));
+  const recovering = runSupply({
+    jobs: [...failing, supplyJob("in_progress"), ...failing, supplyJob("completed", "success")],
+    artifacts: [kept],
+  });
+  await recovering.take;
+  expect(recovering.routes).toEqual([...Array(10).fill("jobs"), "artifacts"]);
+  // An artifact list that keeps failing names its own error, not a missing artifact.
+  const unlisting = runSupply({ jobs: [supplyJob("completed", "success")], artifacts: [new Error("HTTP 403")] });
+  await expect(unlisting.take).rejects.toThrow("GitHub did not answer about linux-packages-v1.2.3-supply 5 times in a row: HTTP 403");
   const lost = runSupply({ jobs: [supplyJob("completed", "success")], artifacts: [kept], downloads: 2 });
   await expect(lost.take).rejects.toThrow("gh run download: HTTP 502");
   expect(lost.downloads).toHaveLength(2);
@@ -351,10 +365,10 @@ test.each([["failure"], ["cancelled"], ["skipped"]])("a supply job that ended %s
 test("a supply that passed without the artifact, kept only an expired one, or never comes fails the build", async () => {
   const unlisted = runSupply({ jobs: [supplyJob("completed", "success")] });
   await expect(unlisted.take).rejects.toThrow("linux-packages / Hmux for Linux passed but this run keeps no linux-packages-v1.2.3-supply");
-  expect(unlisted.routes.filter((route) => route === "artifacts")).toHaveLength(7);
+  expect(unlisted.routes.filter((route) => route === "artifacts")).toHaveLength(6);
   const expired = runSupply({ jobs: [supplyJob("completed", "success")], artifacts: [[{ ...kept[0], expired: true }]] });
   await expect(expired.take).rejects.toThrow(
-    "linux-packages-v1.2.3-supply has expired; re-run linux-packages / Hmux for Linux with this release's failed jobs",
+    "linux-packages-v1.2.3-supply has expired; re-run linux-packages / Hmux for Linux, then Re-run failed jobs",
   );
   const missing = runSupply({ jobs: [supplyJob("in_progress")], timeoutMs: 60_000 });
   await expect(missing.take).rejects.toThrow("linux-packages-v1.2.3-supply did not appear in this run within 1 min");
