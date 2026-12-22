@@ -26,7 +26,8 @@ import { track } from "@/lib/ipc/telemetry";
 
 /** How a send ended: the session took the message (`sent`); it kept a send
  * it could not confirm, offered as Retry or Edit (`unconfirmed`); or the
- * message did not go and the draft has it (`failed`). */
+ * message did not go (`failed`): its files could not be saved and it never
+ * left the draft, or the session gave it back for the draft. */
 type ChatComposerSent = "sent" | "unconfirmed" | "failed";
 
 function submissionAuthority(session: AgentChatSessionView): string | null {
