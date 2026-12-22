@@ -73,6 +73,13 @@ async fn remove(state: &ServiceState, launched: &Launched) -> bool {
     .await
 }
 
+async fn restore(state: &ServiceState, agent: &AgentIdV1, wake: &OperationIdV1) {
+    let (provider, profile) = worktree_trust::agy();
+    lifecycle::restore_checkout_for_wake(state, agent, wake, (&provider, &profile))
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn scheduled_spawns_are_paged_and_resolved_by_agent() {
     let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -106,8 +113,11 @@ async fn scheduled_spawns_are_paged_and_resolved_by_agent() {
 
 #[tokio::test]
 async fn a_checkout_is_kept_until_nothing_on_it_can_be_lost_and_a_wake_restores_it() {
-    let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let (root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
     let launched = launch(&root, &state).await;
+    let home = tempfile::tempdir().unwrap();
+    let trust = worktree_trust::agy_trusting(&mut state, home.path(), root.path());
+    trust.carry(&state, &launched.checkout).await;
 
     fs::write(launched.checkout.join("notes.txt"), "keep me\n").unwrap();
     assert!(!remove(&state, &launched).await, "untracked work");
@@ -125,6 +135,7 @@ async fn a_checkout_is_kept_until_nothing_on_it_can_be_lost_and_a_wake_restores_
     git(root.path(), &["update-ref", "refs/heads/main", &tip]);
     assert!(remove(&state, &launched).await, "the default branch has it");
     assert!(!launched.checkout.exists());
+    trust.assert_as_before();
     assert_eq!(
         git(root.path(), &["rev-parse", launched.branch.as_str()]),
         tip,
@@ -132,9 +143,8 @@ async fn a_checkout_is_kept_until_nothing_on_it_can_be_lost_and_a_wake_restores_
     );
 
     let wake = OperationIdV1::new("first-wake").unwrap();
-    lifecycle::restore_checkout_for_wake(&state, &launched.agent, &wake)
-        .await
-        .unwrap();
+    restore(&state, &launched.agent, &wake).await;
+    trust.assert_trusts(&launched.checkout);
     assert_eq!(git(&launched.checkout, &["rev-parse", "HEAD"]), tip);
     assert_eq!(
         git(&launched.checkout, &["symbolic-ref", "--short", "HEAD"]),
@@ -150,9 +160,7 @@ async fn a_checkout_is_kept_until_nothing_on_it_can_be_lost_and_a_wake_restores_
     );
     assert!(!launched.checkout.exists());
     let second = OperationIdV1::new("second-wake").unwrap();
-    lifecycle::restore_checkout_for_wake(&state, &launched.agent, &second)
-        .await
-        .unwrap();
+    restore(&state, &launched.agent, &second).await;
     assert!(launched.checkout.is_dir());
 }
 
@@ -188,9 +196,7 @@ async fn a_removed_checkout_is_named_and_restorable_for_a_restart() {
     assert!(lifecycle::checkout_restorable(&state, &launched.agent).await);
 
     let restart = OperationIdV1::new("restart").unwrap();
-    lifecycle::restore_checkout_for_wake(&state, &launched.agent, &restart)
-        .await
-        .unwrap();
+    restore(&state, &launched.agent, &restart).await;
     assert!(!lifecycle::checkout_restorable(&state, &launched.agent).await);
     let (_, folder) = agent_runtime_transition_apply::runtime_workspace(&state, &selection)
         .await
@@ -219,7 +225,5 @@ async fn waking_an_agent_no_schedule_started_never_creates_a_checkout() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let person = AgentIdV1::new("started-by-a-person").unwrap();
     assert!(!lifecycle::checkout_restorable(&state, &person).await);
-    lifecycle::restore_checkout_for_wake(&state, &person, &OperationIdV1::new("wake").unwrap())
-        .await
-        .unwrap();
+    restore(&state, &person, &OperationIdV1::new("wake").unwrap()).await;
 }

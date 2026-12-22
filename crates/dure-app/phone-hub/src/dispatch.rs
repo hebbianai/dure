@@ -18,7 +18,7 @@ use super::listener::TlsConnection;
 use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
 use super::{
-    agent_chat, agent_mute, agent_read, agent_setting, attach, catalog, conversation,
+    agent_chat, agent_mute, agent_read, agent_remove, agent_setting, attach, catalog, conversation,
     conversation_watch, file_diff, folder_browser, git_status, personal, prompt_images, push,
     session_account, session_file, start_agent,
 };
@@ -89,6 +89,9 @@ pub(super) fn serve(
                     hub.box_route(box_id) == conversation::BoxRoute::Local
                 });
             }
+            agent_remove::present(&mut catalog, hub.agent_removals, |box_id| {
+                hub.box_route(box_id) == conversation::BoxRoute::Local
+            });
             catalog.personal = hub.has_messages().then_some(HubPersonal::SERVED);
             catalog.agent_spawn = hub
                 .agent_spawn
@@ -324,6 +327,24 @@ pub(super) fn serve(
                 &hub.permission,
             )),
             "the setting answer",
+        ),
+        HubRequest::RemoveAgentV1 {
+            agent_id,
+            action_id,
+        } => write_frame(
+            &mut tls,
+            dure_hub_protocol::agent_remove::encode(&agent_remove::answer(
+                hub.agent_removals,
+                hub.agent_remove_sink,
+                agent_remove::AgentRemoval {
+                    agent_id: &agent_id,
+                    action_id: &action_id,
+                    device_id: &device.device_id,
+                    device_label: &device.label,
+                },
+                &hub.permission,
+            )),
+            "the agent removal answer",
         ),
 
         // A terminal agent's conversation. The desktop reads only its own
