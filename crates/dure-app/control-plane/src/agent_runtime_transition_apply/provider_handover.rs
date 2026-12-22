@@ -183,6 +183,7 @@ fn person_message(body: &AgentTimelineItemBodyV1) -> Option<&str> {
 }
 
 struct Step {
+    call: String,
     status: &'static str,
     summary: String,
 }
@@ -223,12 +224,33 @@ fn last_turn(rows: &[AgentTimelineRowV1]) -> LastTurn {
     };
     for row in &rows[start..] {
         match &row.item.body {
-            body @ AgentTimelineItemBodyV1::Tool { output, .. } => {
+            body @ AgentTimelineItemBodyV1::Tool {
+                tool_call_id,
+                input,
+                output,
+                ..
+            } => {
                 if let Some((status, summary)) = step_summary(body) {
-                    turn.steps.push(Step {
-                        status,
-                        summary: cut(&summary, STEP_CHARS, CutAt::End),
-                    });
+                    let summary = cut(&summary, STEP_CHARS, CutAt::End);
+                    // A call has a row for its start and one for its end, and
+                    // either may be the one with its input.
+                    match turn
+                        .steps
+                        .iter_mut()
+                        .find(|step| step.call == *tool_call_id)
+                    {
+                        Some(step) => {
+                            step.status = status;
+                            if input.is_some() {
+                                step.summary = summary;
+                            }
+                        }
+                        None => turn.steps.push(Step {
+                            call: tool_call_id.clone(),
+                            status,
+                            summary,
+                        }),
+                    }
                 }
                 turn.last_result = output
                     .as_ref()
@@ -254,7 +276,7 @@ fn last_turn(rows: &[AgentTimelineRowV1]) -> LastTurn {
 
 /// A step as a transcript names it, on one line: how it ended, and its tool
 /// with what it ran (`Bash: cargo test`). `None` for a row that is no step.
-pub(crate) fn step_summary(body: &AgentTimelineItemBodyV1) -> Option<(&'static str, String)> {
+fn step_summary(body: &AgentTimelineItemBodyV1) -> Option<(&'static str, String)> {
     let AgentTimelineItemBodyV1::Tool {
         name, state, input, ..
     } = body
@@ -274,6 +296,32 @@ pub(crate) fn step_summary(body: &AgentTimelineItemBodyV1) -> Option<(&'static s
             input.as_ref().map_or_else(String::new, step_input)
         ),
     ))
+}
+
+/// The newest step of `newest_first` ([`step_summary`]), with its input from
+/// whichever row of its call has it.
+pub(crate) fn newest_step<'a>(
+    mut newest_first: impl Iterator<Item = &'a AgentTimelineRowV1>,
+) -> Option<(&'static str, String)> {
+    let mut newest = newest_first.find_map(|row| {
+        matches!(row.item.body, AgentTimelineItemBodyV1::Tool { .. }).then(|| row.item.body.clone())
+    })?;
+    if let AgentTimelineItemBodyV1::Tool {
+        tool_call_id,
+        input: missing @ None,
+        ..
+    } = &mut newest
+    {
+        *missing = newest_first.find_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Tool {
+                tool_call_id: call,
+                input,
+                ..
+            } if call == tool_call_id => input.clone(),
+            _ => None,
+        });
+    }
+    step_summary(&newest)
 }
 
 /// The part of a step's input that says what it did: the first field a
@@ -447,6 +495,39 @@ mod tests {
         assert!(told.contains("never repeat them"));
         assert!(told.contains("`dure transcript fix-refunds --all`"));
         assert!(told.ends_with("Go on from where the last turn stopped."));
+    }
+
+    #[test]
+    fn a_call_is_one_step_with_the_input_of_whichever_row_has_it() {
+        let without_input = |mut body: AgentTimelineItemBodyV1| {
+            if let AgentTimelineItemBodyV1::Tool { input, .. } = &mut body {
+                *input = None;
+            }
+            body
+        };
+        let started = tool("cargo test", AgentTimelineToolStateV1::Running, None);
+        let ended = tool(
+            "cargo test",
+            AgentTimelineToolStateV1::Completed,
+            Some("OK"),
+        );
+        for call in [
+            [without_input(started.clone()), ended.clone()],
+            [started.clone(), without_input(ended.clone())],
+            [started, ended],
+        ] {
+            let mut bodies = vec![lifecycle(AgentTimelineLifecycleStateV1::TurnStarted)];
+            bodies.extend(call);
+            let rows = rows(bodies);
+            let told = text("claude", "codex", "agent-1", Some(&rows));
+            assert!(told.contains(
+                "ran 1 step and stopped before it finished:\n- [done] Bash: cargo test\n"
+            ));
+            assert_eq!(
+                newest_step(rows.iter().rev()),
+                Some(("done", "Bash: cargo test".to_owned()))
+            );
+        }
     }
 
     #[test]

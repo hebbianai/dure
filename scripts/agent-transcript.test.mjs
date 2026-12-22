@@ -789,4 +789,30 @@ describe("agent transcript policy", () => {
       { kind: "tool_input", text: '{"path":"README.md"}' },
     ]);
   });
+
+  it("shows an ended call's input once, on the row that ended it", async () => {
+    const call = (state, input, output) => ({
+      type: "tool",
+      tool_call_id: "call-1",
+      name: "Bash",
+      state,
+      input,
+      output,
+    });
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage: async () =>
+        page([
+          row(1, call("running", null, null)),
+          row(2, call("completed", { command: "ls" }, "README.md")),
+        ]),
+    });
+
+    const text = formatAgentTranscript(transcript);
+    expect(text.match(/### Input/g)).toHaveLength(1);
+    expect(text).toMatch(/## Tool · Bash \(completed\)\n\n### Input\n\n[^#]*"command": "ls"/);
+  });
 });

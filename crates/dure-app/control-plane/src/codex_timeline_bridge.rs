@@ -2313,6 +2313,62 @@ mod tests {
         server.abort();
     }
 
+    /// A command's input is kept once, on its ended row. Codex reporting the
+    /// command again to a backend that attached since changes nothing.
+    #[tokio::test]
+    async fn an_ended_command_reported_again_after_a_reattach_keeps_its_input_once() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let running = answering_turn("inProgress", None);
+        let command = |status: &str| {
+            json!({ "item": {
+                "type": "commandExecution", "id": "command-1", "status": status, "command": "ls",
+            }})
+        };
+        for name in ["earlier.sock", "later.sock"] {
+            let socket_path = temporary.path().join(name);
+            let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
+            let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
+            bridge
+                .reconcile_history(
+                    json!({ "thread": { "id": "thread-history", "turns": [&running] } }),
+                    0,
+                )
+                .await
+                .unwrap();
+            bridge.hydrate_active_turn(Some(&running)).await.unwrap();
+            for (method, status) in [
+                ("item/started", "inProgress"),
+                ("item/completed", "completed"),
+            ] {
+                bridge
+                    .handle_incoming(answer_event(method, command(status)))
+                    .await
+                    .unwrap();
+            }
+            let commands: Vec<_> = newest_page(&service, &binding)
+                .await
+                .rows
+                .into_iter()
+                .filter_map(|row| match row.item.body {
+                    AgentTimelineItemBodyV1::Tool { state, input, .. } => {
+                        Some((state, input.map(|input| input["command"].clone())))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                commands,
+                [
+                    (AgentTimelineToolStateV1::Running, None),
+                    (AgentTimelineToolStateV1::Completed, Some(json!("ls"))),
+                ],
+                "{name}"
+            );
+            drop((bridge, incoming));
+            server.abort();
+        }
+    }
+
     /// A reattach to a conversation holding such an answer still opens
     /// (#2467): while the turn runs the answer stays as it was shown, and
     /// once Codex's snapshot holds the finished turn it finishes so.

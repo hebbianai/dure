@@ -406,6 +406,19 @@ async fn a_turn_streams_thinking_replies_tools_and_plans_until_its_prompt_is_ans
             "Assistant: Done",
         ]
     );
+    let inputs: Vec<_> = page
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Tool { input, .. } => Some(input.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        inputs,
+        [None, Some(json!({"path": "notes"}))],
+        "the ended call has its input"
+    );
     let prompt = acp
         .agent()
         .sent

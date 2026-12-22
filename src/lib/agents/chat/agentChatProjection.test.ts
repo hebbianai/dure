@@ -10,6 +10,7 @@ import {
 	transcriptTailFacts,
 } from "@/lib/agents/chat/agentChatProjection";
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
+import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
 import { observedConversationActivity } from "@/lib/agents/chat/observedRuntimeFacts";
 
 function page(sequence = 1): AgentTimelinePageV1 {
@@ -564,6 +565,36 @@ describe("agent chat projection", () => {
 				assistantMarkdown: "Tail answer",
 			},
 		]);
+	});
+
+	it("shows an ended call's input when its started row has none, also from a page that opens between the two", () => {
+		const row = (sequence: number, body: AgentTimelineRowV1["item"]["body"]): AgentTimelineRowV1 => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId: `item-${sequence}`,
+				turnId: null,
+				clientMessageId: null,
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence,
+			},
+		});
+		const call = { type: "tool", toolCallId: "call-1", name: "Bash" } as const;
+		const rows = [
+			row(1, { type: "lifecycle", state: "turn_started", detail: null }),
+			row(2, { ...call, state: "running", input: null, output: null }),
+			row(3, { ...call, state: "completed", input: { command: "ls" }, output: "README.md" }),
+		];
+		const ended = { state: "completed", input: { command: "ls" }, output: "README.md" };
+
+		const newestPage = projectAgentChatTranscript(rows.slice(2));
+		expect(newestPage).toHaveLength(1);
+		expect(newestPage[0]).toMatchObject({ kind: "row", row: { timeline: { item: { body: ended } } } });
+
+		const [turn] = projectAgentChatTranscript(rows);
+		if (turn?.kind !== "turn") throw new Error("expected a turn block");
+		expect(turn.rows).toHaveLength(1);
+		expect(turn.rows[0]).toMatchObject({ timeline: { item: { body: ended } } });
 	});
 
 	it("keeps one latest tool snapshot at its first turn position", () => {

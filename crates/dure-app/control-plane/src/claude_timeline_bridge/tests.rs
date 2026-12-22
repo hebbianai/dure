@@ -1501,6 +1501,25 @@ async fn tool_lifecycle_replay_appends_canonical_snapshots_once() {
             AgentTimelineToolStateV1::Failed,
         ]
     );
+    // Each input is kept once: on the started row when the result does not
+    // repeat it, and otherwise on the result's.
+    let inputs = page
+        .rows
+        .iter()
+        .map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Tool { input, .. } => input.clone(),
+            body => panic!("expected canonical tool snapshot, got {body:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        inputs,
+        [
+            Some(json!({ "file_path": "README.md" })),
+            None,
+            None,
+            Some(json!({ "command": "false" })),
+        ]
+    );
     assert!(matches!(
         &page.rows[1].item.body,
         AgentTimelineItemBodyV1::Tool {
