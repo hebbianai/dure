@@ -62,7 +62,11 @@ export function useWorkConversations() {
 	);
 	const choices = useWorkListChoices();
 	const projects = useStore((state) => state.projects);
-	const projectOf = useCallback((row: WorkRow) => repositoryProject(projects, row.agent?.app.projectId), [projects]);
+	const sshHosts = useStore((state) => state.sshHosts);
+	const projectOf = useCallback(
+		(row: WorkRow) => repositoryProject(projects, row.agent?.app.projectId, sshHosts),
+		[projects, sshHosts],
+	);
 	const list = useMemo(() => ({ ...base, ...organizeWorkRows(base, choices, projectOf) }), [base, choices, projectOf]);
 	// One that search found stays the one that shows, though the list
 	// leaves it out.

@@ -1,20 +1,30 @@
 import { create } from "zustand";
 import { hmux } from "@/lib/ipc";
+import type { HmuxConversationWriter } from "@/lib/ipc/hmuxContracts";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { listContinuingAgent } from "@/lib/sessions/recovery/unlistedContinuation";
 import type { Agent } from "@/types";
 
-/** Whether another live session holds an ended Agent's conversation, from
- * Hmux's own ledger on this computer:
+/** Whether another session holds an ended Agent's conversation, from Hmux's
+ * own ledger on this computer:
  * - `checking`: not answered yet. Offer nothing meanwhile.
  * - `clear`: no session this app does not list holds it, or nobody could say
  *   from the start, as on Windows. A resume then finds out.
- * - `held`: one does, and the app could not list its Agent. */
-export type ConversationWriterCheck = "checking" | "clear" | "held";
+ * - `claimed`: another create claimed the conversation, not running yet.
+ * - `held`: another running session holds it, and the app could not list its
+ *   Agent. */
+export type ConversationWriterCheck = "checking" | "clear" | "claimed" | "held";
+
+export interface ConversationWriterHolder {
+	readonly sessionId: string;
+	readonly workspaceId: string;
+}
 
 export const useConversationWriterChecks = create<{
 	readonly checks: Readonly<Record<string, ConversationWriterCheck>>;
-}>(() => ({ checks: {} }));
+	readonly holders?: Readonly<Record<string, ConversationWriterHolder>>;
+	readonly revisions?: Readonly<Record<string, number>>;
+}>(() => ({ checks: {}, holders: {}, revisions: {} }));
 
 const dependencies = {
 	readWriter: hmux.conversationWriter,
@@ -48,6 +58,25 @@ export function conversationWriterCheck(
 ): ConversationWriterCheck {
 	const subject = checkSubject(agent);
 	return subject ? (checks[subject.key] ?? "checking") : "clear";
+}
+
+/** The running session on this computer that holds the conversation when the
+ * app could not list its Agent, or undefined otherwise. */
+export function conversationWriterHolder(
+	holders: Readonly<Record<string, ConversationWriterHolder>> | undefined,
+	agent: Agent,
+): ConversationWriterHolder | undefined {
+	const subject = checkSubject(agent);
+	return subject ? holders?.[subject.key] : undefined;
+}
+
+/** Monotonic count of completed ledger reads for `agent`'s ended session. */
+export function conversationWriterRevision(
+	revisions: Readonly<Record<string, number>> | undefined,
+	agent: Agent,
+): number {
+	const subject = checkSubject(agent);
+	return subject ? (revisions?.[subject.key] ?? 0) : 0;
 }
 
 /** Which ended session an answer is about, or undefined when this computer's
@@ -89,27 +118,77 @@ export function checkConversationWriter(
 	if (!again && key in useConversationWriterChecks.getState().checks) {
 		return Promise.resolve();
 	}
-	const settle = (next: (last?: ConversationWriterCheck) => ConversationWriterCheck) =>
-		useConversationWriterChecks.setState(({ checks }) => {
+	const settle = (
+		next: (last?: ConversationWriterCheck) => {
+			readonly check: ConversationWriterCheck;
+			readonly holder?: ConversationWriterHolder;
+			readonly answered: boolean;
+		},
+	) =>
+		useConversationWriterChecks.setState((state) => {
 			if (resuming.has(agent.id)) return {};
-			const check = next(checks[key]);
-			return checks[key] === check ? {} : { checks: { ...checks, [key]: check } };
+			const { check, holder, answered } = next(state.checks[key]);
+			const prevHolders = state.holders ?? {};
+			const prevHolder = prevHolders[key];
+			const sameHolder =
+				prevHolder?.sessionId === holder?.sessionId &&
+				prevHolder?.workspaceId === holder?.workspaceId;
+			const prevRevisions = state.revisions ?? {};
+			const nextRevision = (prevRevisions[key] ?? 0) + (answered ? 1 : 0);
+			if (
+				state.checks[key] === check &&
+				sameHolder &&
+				(prevRevisions[key] ?? 0) === nextRevision
+			) {
+				return {};
+			}
+			const nextHolders = { ...prevHolders };
+			if (holder) nextHolders[key] = holder;
+			else delete nextHolders[key];
+			return {
+				checks: { ...state.checks, [key]: check },
+				holders: nextHolders,
+				revisions: { ...prevRevisions, [key]: nextRevision },
+			};
 		});
 	const check = (async () => {
-		let writer: Awaited<ReturnType<typeof readWriter>>;
+		let writer: HmuxConversationWriter | null;
 		try {
 			writer = await readWriter({ providerId: agent.provider, conversationId });
 		} catch {
 			// A failed read is no news: what was known last still stands.
-			settle((last) => last ?? "clear");
+			settle((last) => ({
+				check: last ?? "clear",
+				holder:
+					last === "held"
+						? useConversationWriterChecks.getState().holders?.[key]
+						: undefined,
+				answered: false,
+			}));
 			return;
 		}
-		// Once the ledger names a holder, a listing that fails leaves it held.
-		const held =
-			writer !== null &&
-			writer.sessionId !== sessionId &&
-			!(await list(agent, conversationId, writer).catch(() => false));
-		settle(() => (held ? "held" : "clear"));
+		if (writer === null || writer.sessionId === sessionId) {
+			settle(() => ({ check: "clear", answered: true }));
+			return;
+		}
+		if (writer.running === false) {
+			settle(() => ({ check: "claimed", answered: true }));
+			return;
+		}
+		// Once the ledger names a running holder, a listing that fails leaves it held.
+		const listed = await list(agent, conversationId, writer).catch(() => false);
+		settle(() =>
+			listed
+				? { check: "clear", answered: true }
+				: {
+						check: "held",
+						holder: {
+							sessionId: writer.sessionId,
+							workspaceId: writer.workspaceId,
+						},
+						answered: true,
+					},
+		);
 	})().finally(() => inFlight.delete(key));
 	inFlight.set(key, check);
 	return check;
