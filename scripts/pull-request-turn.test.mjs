@@ -173,7 +173,7 @@ describe("giving way", () => {
     expect(logged).toHaveLength(2);
     expect(gaveUp(result)).toBe(false);
     const summary = giveWaySummary(result);
-    expect(summary).toContain("At the front of its lane, this run gave way to:");
+    expect(summary).toContain("This run gave way to:");
     expect(summary).toContain("That is 6m 00s after the run started.");
   });
 

@@ -1,5 +1,6 @@
 import { notificationPermission, sendLocalNotification } from "./notificationDelivery";
-import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifications";
+import { createPhoneAlerts } from "./phoneAlerts";
+import { pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { createAlertTaps } from "./alertTaps";
 import { alertActions } from "./pushActivation";
 import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation, shownConversation } from "./lastConversation";
@@ -734,9 +735,9 @@ export function startApp(root: HTMLElement): () => void {
     lastConversation: loadLastConversation(),
   };
   let surface: StructuredTerminalSurface | undefined;
-  const pushSync = createPushSync({
-    permission: () => notificationPermission(false),
-    synchronize: ipc.syncPushNotifications,
+  const alerts = createPhoneAlerts({
+    settings: () => state.settings,
+    asked: (settings, permission) => setState({ settings, notificationPermission: permission }),
     changed: (pushSync) => {
       if (disposed) return;
       writeState({ pushSync });
@@ -750,16 +751,7 @@ export function startApp(root: HTMLElement): () => void {
     return pushSyncNote(state.pushSync,
       state.settings.notifications === "off" ? "granted" : state.notificationPermission);
   }
-  function syncPush(): void {
-    pushSync.request({
-      preference: state.settings.notifications,
-      language: resolveSettingsLanguage(state.settings.language),
-    });
-  }
-  const refreshPushOnForeground = () => {
-    if (document.visibilityState === "visible") syncPush();
-  };
-  document.addEventListener("visibilitychange", refreshPushOnForeground);
+  const syncPush = alerts.sync;
   const stopAppStore = watchAppStore(() => publishHome({}, true, homeVisible()));
   /**
    * Reconnects the terminal on screen whose connection was lost, exactly as
@@ -1036,6 +1028,7 @@ export function startApp(root: HTMLElement): () => void {
       if (epoch !== connectionEpoch) return;
       publish({ hubs, hubLayouts });
       syncPush();
+      if (hubs.length > 0) void alerts.askOnce();
     } catch (error) {
       if (epoch !== connectionEpoch) return;
       publish({
@@ -2954,6 +2947,7 @@ export function startApp(root: HTMLElement): () => void {
         screen: waiting() ? { kind: "home" } : state.screen,
       });
       syncPush();
+      void alerts.askOnce();
       void census();
       // After the census, which starts by clearing the last notice.
       const notice = pairedNotice(probe);
@@ -3196,8 +3190,8 @@ export function startApp(root: HTMLElement): () => void {
         select: (notifications, viaKeyboard) => {
           const refocus = choiceRefocus(viaKeyboard);
           updateSettings({ ...state.settings, notifications }, refocus);
-          // Asked when a choice needs it, never at launch: the system sheet
-          // is the person's to trigger. Choosing again is the retry.
+          // Choosing again is the retry after `alerts.askOnce`, or the first
+          // ask on a phone with no computer yet.
           if (notifications !== "off") {
             void notificationPermission(true).then((permission) => {
               syncPush();
@@ -4457,9 +4451,8 @@ export function startApp(root: HTMLElement): () => void {
     if (disposed) return;
     disposed = true;
     nativeBack.dispose();
-    pushSync.dispose();
+    alerts.dispose();
     stopAppStore();
-    document.removeEventListener("visibilitychange", refreshPushOnForeground);
     document.removeEventListener("visibilitychange", reconnectLostTerminal);
     window.removeEventListener("online", reconnectLostTerminal);
     connectionEpoch += 1;

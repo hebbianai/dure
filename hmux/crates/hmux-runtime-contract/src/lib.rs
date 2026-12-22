@@ -604,9 +604,28 @@ const TERMINAL_ENVIRONMENT_KEYS: &[&str] = &[
 /// variable. An absent key inherits the interactive profile: TERM/COLORTERM
 /// defaults are set, inherited NO_COLOR and FORCE_COLOR are removed, and other
 /// color variables remain untouched.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct TerminalEnvironment(BTreeMap<String, Option<String>>);
+
+/// Names only, as for [`ProviderStateEnvironment`]: a value, even one not yet
+/// validated, never reaches a log, a panic or a failed test.
+impl fmt::Debug for TerminalEnvironment {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let keys = |set: bool| {
+            self.0
+                .iter()
+                .filter(|(_, value)| value.is_some() == set)
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>()
+        };
+        formatter
+            .debug_struct("TerminalEnvironment")
+            .field("set_keys", &keys(true))
+            .field("removed_keys", &keys(false))
+            .finish()
+    }
+}
 
 impl TerminalEnvironment {
     pub fn new(values: BTreeMap<String, Option<String>>) -> Result<Self, RuntimeContractError> {
@@ -823,10 +842,22 @@ impl<'de> Deserialize<'de> for ProviderStateEnvironment {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Shown by name alone, as [`TerminalEnvironment`] is: it carries that
+/// environment's values, checked or not.
+#[derive(Clone, Eq, PartialEq)]
 pub struct TerminalEnvironmentPolicy {
     set: BTreeMap<String, String>,
     remove: BTreeSet<String>,
+}
+
+impl fmt::Debug for TerminalEnvironmentPolicy {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TerminalEnvironmentPolicy")
+            .field("set_keys", &self.set.keys().collect::<Vec<_>>())
+            .field("removed_keys", &self.remove)
+            .finish()
+    }
 }
 
 impl TerminalEnvironmentPolicy {
@@ -6321,6 +6352,27 @@ mod tests {
             serde_json::to_value(ManagedCreateBrokerResponse::refused("code", "no")).unwrap();
         assert_eq!(spawned_host_in_answer(&refused), None);
     }
+    #[test]
+    fn a_terminal_environment_and_its_policy_show_their_names_alone() {
+        let environment = TerminalEnvironment(BTreeMap::from([
+            ("TERM".to_owned(), Some("fixture-secret-term".to_owned())),
+            ("NO_COLOR".to_owned(), None),
+        ]));
+        let policy = interactive_terminal_environment_policy(&environment);
+        for shown in [
+            format!("{environment:?}"),
+            format!("{environment:#?}"),
+            format!("{policy:?}"),
+            format!("{policy:#?}"),
+        ] {
+            assert!(
+                shown.contains("TERM") && shown.contains("NO_COLOR"),
+                "{shown}"
+            );
+            assert!(!shown.contains("fixture-secret-term"), "{shown}");
+        }
+    }
+
     #[test]
     fn managed_agent_state_report_broker_preserves_the_exact_source_fence() {
         let fence = SessionFence {

@@ -72,6 +72,7 @@
       "agent_spawn.children.v1",
       "agent_spawn.cloud.v1",
       "agent_spawn.cloud_claude.v1",
+      "agent_spawn.cloud_environments.v1",
       "agent_spawn.cloud_reader.v1",
       "agent_spawn.conversation_observation.v1",
       "agent_spawn.existing_checkout_path.v1",

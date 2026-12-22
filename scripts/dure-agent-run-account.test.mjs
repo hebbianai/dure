@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import { selectCloudEnvironment } from "../cli/lib/run-cloud-environments.mjs";
 import { resolveAgentRunAccount } from "../cli/lib/agent-run.mjs";
 import { AppControlClientError, requestAppControl } from "../cli/lib/app-control-client.mjs";
 const descriptor={capabilities:["agent.launch_account_v1"]};
@@ -219,5 +220,33 @@ describe("Run account while the app is closed", () => {
   it("is described by dure run --help", () => {
     const help=execFileSync(process.execPath,[fileURLToPath(new URL("../cli/dure.mjs",import.meta.url)),"run","--help"],{encoding:"utf8"});
     expect(help.replace(/\s+/gu," ")).toContain("While the app is closed it uses the account the app last selected, or the provider's default login");
+  });
+});
+
+describe("the environment for a Cloud Run", () => {
+  const context = {
+    backend: { profile: { expected: { capabilities: ["agent_spawn.cloud_environments.v1"] } } },
+    executionProfile: { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" },
+    projectId: "dure",
+  };
+  const saved = "org~asenvcfg_qa";
+  it("never substitutes another environment for an ambiguous or unavailable name", async () => {
+    const requestBackend = vi.fn().mockResolvedValueOnce({ result: { schemaVersion: 1,
+      catalog: [{ id: saved, name: "Build" }, { id: "asenvcfg_two", name: "Build" }] } })
+      .mockRejectedValueOnce(new Error("private details"));
+    expect(await selectCloudEnvironment("Build", { ...context, requestBackend }))
+      .toEqual({ error: expect.stringContaining("Several environments") });
+    expect(await selectCloudEnvironment("Build", { ...context, requestBackend }))
+      .toEqual({ error: expect.stringContaining("Could not list") });
+  });
+  it("remembers a project offline, forgets a removed entry and skips lookup for explicit overrides", async () => {
+    const requestBackend = vi.fn().mockResolvedValueOnce({ result: { schemaVersion: 1, lastUsed: saved } })
+      .mockResolvedValueOnce({ result: { schemaVersion: 1, lastUsed: saved, catalog: [] } });
+    const select = (name) => selectCloudEnvironment(name, { ...context, requestBackend });
+    expect(await select()).toEqual({ environmentId: saved });
+    expect(await select()).toEqual({});
+    expect(await select("default")).toEqual({});
+    expect(await select(saved)).toEqual({ environmentId: saved });
+    expect(requestBackend).toHaveBeenCalledTimes(2);
   });
 });

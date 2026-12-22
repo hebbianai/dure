@@ -28,6 +28,13 @@ vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", () => ({
 const UNREACHED = { code: "team_unreachable" };
 const NOT_ALLOWED = { code: "team_not_allowed" };
 const OPEN: WorkspaceStatus = { says: "open", workspace: { organization: "org-server", person: "prn-me" }, files: false };
+/** One whose messages can say which question they answer. */
+const ASKS: WorkspaceStatus = {
+	says: "open",
+	workspace: { organization: "org-server", person: "prn-me" },
+	files: false,
+	answers: true,
+};
 
 const said = (seq: number, author: string, body: string) => ({
 	id: `m-${seq}`,
@@ -50,6 +57,12 @@ function server() {
 		/** The messages are not answered. */
 		silent: false,
 		asked: [] as string[],
+		/** The conversation's messages. */
+		messages: [said(1, "prn-docs", "Deployed the install page.")] as Record<string, unknown>[],
+		/** What the person sent it. */
+		commands: [] as unknown[],
+		/** The backends whose connection was asked for. */
+		profiles: [] as string[],
 		status: vi.fn(async (): Promise<WorkspaceStatus> => (there.down ? { says: "unreachable" } : OPEN)),
 		calls: undefined as unknown as PersonalCalls & FileCalls,
 		/** The connection ends: the watch it held ends with it. */
@@ -85,12 +98,15 @@ function server() {
 			if (read === "timeline") {
 				if (there.silent) return new Promise(() => {});
 				return {
-					answer: { answer: "messages", with: { messages: [said(1, "prn-docs", "Deployed the install page.")], more: false } },
+					answer: { answer: "messages", with: { messages: there.messages, more: false } },
 				};
 			}
 			throw NOT_ALLOWED;
 		},
-		command: async () => ({ reply: { reply: "done" } }),
+		command: async (command) => {
+			there.commands.push(command);
+			return { reply: { reply: "done" } };
+		},
 		upload: async () => ({ upload: "0f1e" }),
 		file: async () => ({ refused: { refused: "denied" } }),
 		watch: (from) => {
@@ -103,10 +119,17 @@ function server() {
 	return there;
 }
 
-function listOf(there: ReturnType<typeof server>): DirectConversations {
+/** The list of `there`'s conversations, and of this computer's backend
+ * `here` when given: each backend asked through its own connection. */
+function listOf(there: ReturnType<typeof server>, here?: ReturnType<typeof server>): DirectConversations {
+	const of = (profile: string) => (profile === "server-1" ? there : (here ?? there));
 	const list = createDirectConversations({
-		status: () => there.status(),
-		calls: () => there.calls,
+		status: (profile) => of(profile).status(),
+		calls: (profile) => {
+			const backend = of(profile);
+			backend.profiles.push(profile);
+			return backend.calls;
+		},
 		openWith: async () => ({ refused: { reason: "unsupported" } }),
 		kept: () => ({ list: () => [], put: () => {}, drop: () => {}, onChange: () => () => {}, alone: (work) => work() }),
 		onKept: () => () => {},
@@ -115,14 +138,14 @@ function listOf(there: ReturnType<typeof server>): DirectConversations {
 		visibility: { visible: () => true, onChange: () => () => {} },
 	});
 	held.list = list;
-	list.setSources([{ profile: "server-1", server: "Build server" }]);
+	list.setSources([...(here ? [{ profile: "local" }] : []), { profile: "server-1", server: "Build server" }]);
 	return list;
 }
 
 /** The row of the list as the Work screen picks it: an agent this app does
  * not run. */
 const rowOf = (list: DirectConversations): WorkRow => {
-	const direct = list.getState().rows[0];
+	const direct = list.getState().rows.find((row) => row.source.profile === "server-1")!;
 	return { key: `server-1\n${direct.conversation}`, waits: true, direct };
 };
 
@@ -143,6 +166,41 @@ const box = () => screen.queryByPlaceholderText(t("team.composer.placeholder", {
 const messages = () => [...document.querySelectorAll('[data-slot="team-message"]')].map((each) => each.textContent ?? "");
 const unreachable = t("work.conversation.unreachable", { server: "Build server" });
 
+/** A question of the server's agent, as its backend keeps it (#2825). */
+const asked = (ask: Record<string, unknown>) => ({ ...said(2, "prn-docs", "May I publish the docs?"), ask });
+const publishOrNot = {
+	kind: "select",
+	minSelections: 1,
+	maxSelections: 1,
+	options: [
+		{ id: "publish", label: "Publish" },
+		{ id: "wait", label: "Not now" },
+	],
+};
+
+/** The conversation of a server whose agent asked `ask`, open beside this
+ * computer's backend, whose agent asks the same. */
+async function showAsked(ask: Record<string, unknown>) {
+	const there = server();
+	const here = server();
+	for (const backend of [there, here]) {
+		backend.status.mockImplementation(async () => ASKS);
+		backend.messages.push(asked(ask));
+	}
+	const list = listOf(there, here);
+	const stop = list.watch();
+	await pass(2_000);
+	show(rowOf(list));
+	await pass(2_000);
+	return { there, here, stop };
+}
+
+/** The line under the card that names the server, when there is one. */
+const namesServer = () =>
+	[...document.querySelectorAll('[data-slot="team-ask"] p')].find(
+		(each) => each.textContent === t("team.question.permissionOn", { server: "Build server" }),
+	);
+
 beforeEach(() => {
 	vi.useFakeTimers();
 	vi.stubGlobal(
@@ -161,6 +219,61 @@ afterEach(() => {
 	cleanup();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
+});
+
+describe("a server agent's question (#2825)", () => {
+	it("is answered on its card toward that server alone, for that conversation and question, and this computer's backend is sent nothing", async () => {
+		const { there, here, stop } = await showAsked({ response: publishOrNot, state: "open" });
+		fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+		await pass(1_000);
+		expect(there.commands).toEqual([
+			expect.objectContaining({
+				do: "post",
+				conversation: "cnv-docs",
+				answers: { seq: 2, value: { kind: "select", optionIds: ["publish"] } },
+			}),
+		]);
+		// Through that server's connection: this computer's backend, asked
+		// too, is sent nothing.
+		expect(new Set(there.profiles)).toEqual(new Set(["server-1"]));
+		expect(new Set(here.profiles)).toEqual(new Set(["local"]));
+		expect(here.commands).toEqual([]);
+		stop();
+	});
+
+	it("shows its fields as plain boxes, never masked as a secret is", async () => {
+		const { stop } = await showAsked({
+			response: { kind: "fields", fields: [{ id: "branch", label: "Branch" }] },
+			state: "open",
+		});
+		const box = screen.getByLabelText("Branch") as HTMLInputElement;
+		expect(box.type).toBe("text");
+		expect(document.querySelector('input[type="password"]')).toBeNull();
+		fireEvent.change(box, { target: { value: "release" } });
+		expect(box.value).toBe("release");
+		stop();
+	});
+
+	it("names the server on a card that asks leave, its name whole", async () => {
+		const { stop } = await showAsked({ response: publishOrNot, permission: true, state: "open" });
+		const words = [...(namesServer()?.querySelectorAll("span") ?? [])].map((word) => word.textContent);
+		expect(words).toEqual(["Build", "server"]);
+		stop();
+	});
+
+	it("names the server under a question that asks leave in words alone", async () => {
+		const { stop } = await showAsked({ permission: true, state: "open" });
+		expect(messages().some((said) => said.includes("May I publish the docs?"))).toBe(true);
+		expect(namesServer()).toBeDefined();
+		stop();
+	});
+
+	it("names no server on a card that asks nothing of the kind", async () => {
+		const { stop } = await showAsked({ response: publishOrNot, state: "open" });
+		expect(document.querySelector('[data-slot="team-ask"]')).not.toBeNull();
+		expect(namesServer()).toBeUndefined();
+		stop();
+	});
 });
 
 describe("a conversation with an agent on a server", () => {

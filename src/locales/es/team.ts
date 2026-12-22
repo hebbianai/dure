@@ -78,6 +78,7 @@ export const team: Record<string, string> = {
 	"team.question.withdrawn": "El agente retiró esta pregunta",
 	"team.question.passed": "No llegó ninguna respuesta a tiempo",
 	"team.question.newerDure": "Una versión más reciente de Dure puede responder esto",
+	"team.question.permissionOn": "Pide permiso en {server}",
 	"team.decisions.keep": "Hacerlo así a partir de ahora",
 	"team.decisions.kept": "Guardado para {project}",
 	"team.decisions.undo": "Deshacer",

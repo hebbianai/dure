@@ -4,7 +4,7 @@ import { claudeCloudSession } from "../../../cli/lib/contracts/claude-cloud.mjs"
 import { Button } from "@/components/ui/button";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { cloudProvider } from "@/lib/work/cloudPlace";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
 import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
@@ -42,6 +42,7 @@ import {
 } from "@/lib/agents/nativeConversationView";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
+import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 import { workPromptRecord, workPromptShown } from "@/lib/work/workRowBox";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
@@ -58,7 +59,12 @@ export function WorkConversation({
 	paneId,
 	launchPaneId = paneId,
 	onOpenLargeWindow,
-	readOnly = false,
+	composerPlaceholder,
+	composerLabel,
+	forceTerminal = false,
+	onShowTerminal,
+	hideRequestCards = false,
+	focusTerminalToken,
 }: {
 	agent: Agent;
 	/** The agent's pane in a Space of this window; absent when it has none. */
@@ -68,9 +74,24 @@ export function WorkConversation({
 	launchPaneId?: string;
 	/** Absent when the agent has no large window. */
 	onOpenLargeWindow?: () => void;
-	/** Read-only session view beside a direct conversation: omits the second
-	 * composer while keeping pending requests answerable where they appear. */
-	readOnly?: boolean;
+	/** Optional placeholder override when the session composer sits beside a
+	 * Work conversation box. */
+	composerPlaceholder?: string;
+	/** Optional accessible name override when the session composer sits beside
+	 * a Work conversation box, so screen readers distinguish the two boxes. */
+	composerLabel?: string;
+	/** When true for a live native terminal agent, show the terminal in place
+	 * instead of its observer Conversation transcript. */
+	forceTerminal?: boolean;
+	/** Switches this native agent to its terminal view in place when asked from
+	 * inside the conversation (for instance, a terminal-only request card). */
+	onShowTerminal?: () => void;
+	/** Suppresses inline approval/question cards when the host side panel pins
+	 * that same answerable card at the top of the panel. */
+	hideRequestCards?: boolean;
+	/** Incremented when an explicit action opens the terminal view in place to
+	 * answer a dialog, moving keyboard focus onto the terminal input. */
+	focusTerminalToken?: number;
 }) {
 	const target = agentSessionWindowTarget(agent);
 	return (
@@ -84,16 +105,23 @@ export function WorkConversation({
 					<WorkChatConversation
 						agent={agent}
 						profile={target.profile}
-						launchPaneId={readOnly ? undefined : launchPaneId}
-						readOnly={readOnly}
+						launchPaneId={launchPaneId}
+						composerPlaceholder={composerPlaceholder}
+						composerLabel={composerLabel}
+						hideRequestCards={hideRequestCards}
 					/>
 				) : (
 					<WorkNativeConversation
 						agent={agent}
 						paneId={paneId}
-						launchPaneId={readOnly ? undefined : launchPaneId}
+						launchPaneId={launchPaneId}
 						onOpenLargeWindow={onOpenLargeWindow}
-						readOnly={readOnly}
+						composerPlaceholder={composerPlaceholder}
+						composerLabel={composerLabel}
+						forceTerminal={forceTerminal}
+						onShowTerminal={onShowTerminal}
+						hideRequestCards={hideRequestCards}
+						focusTerminalToken={focusTerminalToken}
 					/>
 				)}
 			</ChatFileLinks>
@@ -105,12 +133,16 @@ function WorkChatConversation({
 	agent,
 	profile,
 	launchPaneId,
-	readOnly,
+	composerPlaceholder,
+	composerLabel,
+	hideRequestCards,
 }: {
 	agent: Agent;
 	profile: AgentStructuredInteractionProfileV1;
 	launchPaneId?: string;
-	readOnly: boolean;
+	composerPlaceholder?: string;
+	composerLabel?: string;
+	hideRequestCards: boolean;
 }) {
 	// The window's shared lease on the session: the pane, its large window
 	// and this column read and send through the same controller.
@@ -157,10 +189,14 @@ function WorkChatConversation({
 			session={session}
 			typography={{ fontSize, lineHeight }}
 			attachmentTarget={attachmentTarget}
-			offersModelPicker={!readOnly && launchSelection !== undefined}
-			renderPending={(pending) => (
-				<AgentChatPendingAnswer session={session} pending={pending} />
-			)}
+			offersModelPicker={launchSelection !== undefined}
+			renderPending={
+				hideRequestCards
+					? () => null
+					: (pending) => (
+							<AgentChatPendingAnswer session={session} pending={pending} />
+						)
+			}
 		>
 			{remote ? (
 				<p role="status" className="px-3 py-1 text-meta text-muted-foreground">
@@ -198,16 +234,16 @@ function WorkChatConversation({
 				key={`${identity.backendProfileId}:${identity.agentId}:${identity.interactionSessionId}`}
 				session={session}
 			/>
-			{!readOnly && (
-				<ChatComposer
-					session={session}
-					disabled={lostThread}
-					attachmentTarget={attachmentTarget}
-					runtimeRepair={runtimeRepair}
-					launchSelection={launchSelection}
-					onOpenLaunchPane={cloud ? undefined : () => revealAgent(agent.id)}
-				/>
-			)}
+			<ChatComposer
+				session={session}
+				disabled={lostThread}
+				attachmentTarget={attachmentTarget}
+				runtimeRepair={runtimeRepair}
+				launchSelection={launchSelection}
+				onOpenLaunchPane={cloud ? undefined : () => revealAgent(agent.id)}
+				placeholder={composerPlaceholder}
+				ariaLabel={composerLabel}
+			/>
 		</AgentChatTranscript>
 	);
 }
@@ -217,13 +253,23 @@ function WorkNativeConversation({
 	paneId,
 	launchPaneId,
 	onOpenLargeWindow,
-	readOnly,
+	composerPlaceholder,
+	composerLabel,
+	forceTerminal,
+	onShowTerminal,
+	hideRequestCards,
+	focusTerminalToken,
 }: {
 	agent: Agent;
 	paneId?: string;
 	launchPaneId?: string;
 	onOpenLargeWindow?: () => void;
-	readOnly: boolean;
+	composerPlaceholder?: string;
+	composerLabel?: string;
+	forceTerminal: boolean;
+	onShowTerminal?: () => void;
+	hideRequestCards: boolean;
+	focusTerminalToken?: number;
 }) {
 	// The Host's runtime and display state, as the pane's own Conversation
 	// view reads them.
@@ -250,7 +296,7 @@ function WorkNativeConversation({
 				{t("agents.status.signedOutGuidance")}
 			</WorkQuietLine>
 		) : undefined;
-	return record ? (
+	return record && !(forceTerminal && state !== "exited") ? (
 		<WorkNativeTranscript
 			key={`${record.source.conversationId}:${record.terminalEpoch}`}
 			agent={agent}
@@ -261,7 +307,11 @@ function WorkNativeConversation({
 			paneId={paneId}
 			launchSelection={launchSelection}
 			onOpenLargeWindow={onOpenLargeWindow}
-			readOnly={readOnly}
+			composerPlaceholder={composerPlaceholder}
+			composerLabel={composerLabel}
+			onShowTerminal={onShowTerminal}
+			hideRequestCards={hideRequestCards}
+			focusTerminalToken={focusTerminalToken}
 		/>
 	) : (
 		<>
@@ -271,7 +321,7 @@ function WorkNativeConversation({
 				<WorkTerminal
 					agent={agent}
 					paneId={paneId}
-					inputDisabled={readOnly}
+					focusTerminalToken={focusTerminalToken}
 				/>
 			)}
 			<WorkContinuedNote agent={agent} />
@@ -289,7 +339,11 @@ function WorkNativeTranscript({
 	paneId,
 	launchSelection,
 	onOpenLargeWindow,
-	readOnly,
+	composerPlaceholder,
+	composerLabel,
+	onShowTerminal,
+	hideRequestCards,
+	focusTerminalToken,
 }: {
 	agent: Agent;
 	record: NativeConversationRecordV1;
@@ -302,7 +356,11 @@ function WorkNativeTranscript({
 	 * them the composer offers the way to that pane. */
 	launchSelection?: AgentLaunchSelectionSurface;
 	onOpenLargeWindow?: () => void;
-	readOnly: boolean;
+	composerPlaceholder?: string;
+	composerLabel?: string;
+	onShowTerminal?: () => void;
+	hideRequestCards: boolean;
+	focusTerminalToken?: number;
 }) {
 	const { ownerKey, snapshot, readFailure, livePending } = chat;
 	const live = record.kind === "live" ? record : undefined;
@@ -332,7 +390,7 @@ function WorkNativeTranscript({
 						agent={agent}
 						paneId={paneId}
 						pending={pending}
-						inputDisabled={readOnly}
+						focusTerminalToken={focusTerminalToken}
 					/>
 					<WorkContinuedNote agent={agent} />
 					{held}
@@ -354,7 +412,7 @@ function WorkNativeTranscript({
 		<>
 			<WorkContinuedNote agent={agent} />
 			{held ??
-				(composer && !readOnly && (
+				(composer && (
 					<NativeAgentChatComposer
 						agent={agent}
 						runtime={composer.runtime}
@@ -363,7 +421,10 @@ function WorkNativeTranscript({
 						paneId={paneId}
 						launchSelection={launchSelection}
 						onOpenLaunchPane={() => revealAgent(agent.id)}
-						onContinueInTerminal={onOpenLargeWindow}
+						onContinueInTerminal={onShowTerminal ?? onOpenLargeWindow}
+						placeholder={composerPlaceholder}
+						ariaLabel={composerLabel}
+						hideRequestCards={hideRequestCards}
 					/>
 				))}
 		</>
@@ -452,15 +513,17 @@ function WorkTerminal({
 	agent,
 	paneId,
 	pending = false,
-	inputDisabled = false,
+	focusTerminalToken,
 }: {
 	agent: Agent;
 	paneId?: string;
 	pending?: boolean;
-	inputDisabled?: boolean;
+	focusTerminalToken?: number;
 }) {
 	const { recovery } = useWorkEndedRecovery(agent, paneId);
 	const target = agentSessionWindowTarget(agent);
+	const containerRef = useRef<HTMLDivElement>(null);
+	const focusedTokenRef = useRef<number | undefined>(undefined);
 	// Do not attach and resize a live terminal for a fast first read. A slow
 	// read still gives the person the session, even if it never resolves.
 	const [waiting, setWaiting] = useState(pending);
@@ -469,13 +532,35 @@ function WorkTerminal({
 		const timer = window.setTimeout(() => setWaiting(false), 150);
 		return () => window.clearTimeout(timer);
 	}, [pending]);
+	const focusTerminalInput = useCallback(() => {
+		if (
+			focusTerminalToken === undefined ||
+			focusedTokenRef.current === focusTerminalToken
+		) {
+			return;
+		}
+		const input = containerRef.current?.querySelector<HTMLElement>(
+			`[${TERMINAL_INPUT_ATTRIBUTE}]:not([disabled])`,
+		);
+		if (!input) return;
+		focusedTokenRef.current = focusTerminalToken;
+		input.focus({ preventScroll: true });
+	}, [focusTerminalToken]);
+	useEffect(() => {
+		if (pending && waiting) return;
+		focusTerminalInput();
+	}, [pending, waiting, focusTerminalInput]);
 	if (pending && waiting) return <PanelStatus role="status">{t("common.loading")}</PanelStatus>;
 	if (target?.kind !== "terminal") {
 		return <PanelStatus role="status">{t("agents.chat.error.runtimeUnavailable")}</PanelStatus>;
 	}
 	const { binding } = target;
 	return (
-		<div data-slot="work-terminal" className="relative min-h-0 min-w-0 flex-1">
+		<div
+			ref={containerRef}
+			data-slot="work-terminal"
+			className="relative min-h-0 min-w-0 flex-1"
+		>
 			<TerminalView
 				key={binding.sessionId}
 				sessionId={binding.sessionId}
@@ -485,7 +570,7 @@ function WorkTerminal({
 				binding={binding}
 				runtimeWorkingDirectory={agent.worktreePath}
 				attachRecovery={recovery}
-				inputDisabled={inputDisabled}
+				onFirstPaint={focusTerminalInput}
 			/>
 		</div>
 	);

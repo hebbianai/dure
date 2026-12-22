@@ -24,7 +24,7 @@ vi.mock("@/lib/sessions/managed/managedConversationRecovery", () => ({
 	recoverManagedConversationPane: mocks.recoverManagedConversationPane,
 }));
 
-import { useEndedSessionRecovery } from "@/components/sessions/useEndedSessionRecovery";
+import { resumeEndedAgent, useEndedSessionRecovery } from "@/components/sessions/useEndedSessionRecovery";
 
 const sshNeverStartedBinding: AgentRuntimeBindingV1 = {
 	schemaVersion: 1,
@@ -93,5 +93,23 @@ describe("useEndedSessionRecovery", () => {
 			"conv-1",
 		);
 		expect(mocks.startManagedAgentFirstSession).not.toHaveBeenCalled();
+	});
+
+	it("resumes in the Agent's own pane when the surface names one, as Resume away from it does without", async () => {
+		const started = agentWith({
+			...sshNeverStartedBinding,
+			stopFence: stopFenceFixture(),
+		});
+		const { result } = renderHook(() =>
+			useEndedSessionRecovery(started, {
+				paneId: "pane-7",
+				showAgent: vi.fn(),
+				close: vi.fn(),
+			}),
+		);
+		await result.current.recovery.resume();
+		expect(mocks.recoverManagedConversationPane).toHaveBeenCalledExactlyOnceWith(started.id, "pane-7", "conv-1");
+		await resumeEndedAgent(started);
+		expect(mocks.recoverManagedConversationPane).toHaveBeenLastCalledWith(started.id, `agent:${started.id}`, "conv-1");
 	});
 });

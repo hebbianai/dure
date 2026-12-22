@@ -62,10 +62,12 @@ vi.mock("@/lib/agents/nextUpNavigation", async (importOriginal) => ({
 	revealAgent: mocks.revealAgent,
 }));
 
+import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkMain } from "@/components/work/WorkMain";
 import type { WorkRow } from "@/components/work/useWorkConversations";
+import { conversationKey } from "@/lib/team/teamModel";
 
 function agent(id: string, patch: Partial<Agent> = {}) {
 	return managedAgentFixture({
@@ -319,5 +321,157 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 			within(aside).getByRole("button", { name: t("common.close") }),
 		);
 		expect(screen.queryByTestId("terminal")).toBeNull();
+	});
+
+	it("gives the Work conversation box and the right side session box distinct accessible names even after typing into both", async () => {
+		const app = useStore.getState().agents.find((each) => each.id === "d")!;
+		const orgId = "org-test";
+		const convId = "dm-d";
+		const convKey = conversationKey(orgId, convId);
+		const row: WorkRow = {
+			key: `local\n${app.id}`,
+			waits: false,
+			agent: {
+				app,
+				id: app.id,
+				profile: "local",
+				managed: false,
+				leads: false,
+				needsPerson: false,
+				session: "live",
+			},
+			direct: {
+				key: `local\n${convId}`,
+				conversation: convId,
+				kind: "dm",
+				with: [
+					{
+						principal: "prn-d",
+						kind: "agent",
+						agentId: app.id,
+						name: app.displayName ?? app.name,
+					},
+				],
+				newest: { seq: 1, atMs: 1000, author: "prn-d", text: "Ready", files: 0 },
+				unread: 0,
+				lastReadSeq: 1,
+				source: { profile: "local" },
+				notSent: false,
+			},
+		};
+		const source = {
+			snapshot: {
+				organizations: [
+					{
+						id: orgId,
+						name: "Personal",
+						personal: true,
+						granted: ["organization.read"],
+					},
+				],
+				organizationMembers: new Map([[orgId, ["prn-me", "prn-d"]]]),
+				viewer: "prn-me",
+				directory: new Map([
+					[
+						"prn-me",
+						{ kind: "person" as const, id: "prn-me", name: "Me", handle: "me" },
+					],
+					[
+						"prn-d",
+						{
+							kind: "agent" as const,
+							id: "prn-d",
+							owner: "prn-me",
+							name: app.displayName ?? app.name,
+							handle: app.name,
+							agentId: app.id,
+						},
+					],
+				]),
+				conversations: new Map([
+					[
+						orgId,
+						[
+							{
+								key: convKey,
+								conversation: {
+									id: convId,
+									kind: "dm" as const,
+									visibility: "private" as const,
+									name: app.displayName ?? app.name,
+									parties: ["prn-me", "prn-d"],
+									lastSeq: 1,
+								},
+								granted: ["conversation.read", "message.post"],
+								unread: 0,
+								mentions: 0,
+								lastReadSeq: 1,
+							},
+						],
+					],
+				]),
+				messages: new Map([
+					[
+						convKey,
+						[
+							{
+								id: "m-1",
+								conversation: convId,
+								seq: 1,
+								author: "prn-d",
+								createdAtMs: 1000,
+								body: "Ready",
+								mentions: [],
+								clientId: "c-1",
+								replies: 0,
+								verified: "agent" as const,
+								reactions: [],
+							},
+						],
+					],
+				]),
+				milestones: new Map(),
+				members: new Map([[convKey, ["prn-me", "prn-d"]]]),
+				unsent: new Map(),
+				refused: new Map(),
+			},
+			actions: {
+				show: () => () => {},
+				markRead: vi.fn(async () => ({ taken: true as const })),
+			},
+		} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
+
+		useWorkSideStore.getState().openTab(row.key, "work");
+		render(
+			<TeamChannelsProvider source={source}>
+				<WorkDirectConversation row={row} />
+			</TeamChannelsProvider>,
+		);
+
+		expect(await screen.findByText("Fixed the flaky test")).toBeTruthy();
+
+		const leftName = t("team.composer.placeholder", {
+			name: app.displayName ?? app.name,
+		});
+		const rightName = t("work.side.work.composerLabel");
+		expect(leftName).not.toBe(rightName);
+
+		const leftBox = screen.getByRole("textbox", {
+			name: leftName,
+		}) as HTMLTextAreaElement;
+		const rightBox = screen.getByRole("textbox", {
+			name: rightName,
+		}) as HTMLTextAreaElement;
+		expect(screen.getAllByRole("textbox")).toEqual([leftBox, rightBox]);
+
+		// Both accessible names stay distinct even after the person types and
+		// placeholders disappear.
+		fireEvent.change(leftBox, { target: { value: "Update on the thread" } });
+		fireEvent.change(rightBox, { target: { value: "Run the unit tests" } });
+		expect(leftBox.getAttribute("aria-label")).toBe(leftName);
+		expect(rightBox.getAttribute("aria-label")).toBe(rightName);
+		expect(leftBox.getAttribute("aria-label")).not.toBe(
+			rightBox.getAttribute("aria-label"),
+		);
 	});
 });

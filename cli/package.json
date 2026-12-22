@@ -1,7 +1,7 @@
 {
   "name": "dure-cli",
   "license": "Apache-2.0",
-  "version": "0.3.5",
+  "version": "0.3.11",
   "description": "Command-line control for Dure agents",
   "type": "module",
   "bin": {

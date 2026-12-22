@@ -6,7 +6,7 @@ import { RUN_LAUNCH_SELECTION_HELP } from "./run-launch-selection.mjs";
 export const RUN_MESSAGE_OPTIONS = {
   "--project": 1, "-p": 1, "--path": 1, "--provider": 1, "--name": 1, "--worktree": 1,
   "--base-commit": 1, "--branch": 1, "--setup-command": 1, "--account": 1, "--no-recovery": 0,
-  "--cloud": 0, "--env": 1,
+  "--cloud": 0, "--env": 1, "--list-environments": 0,
   "--model": 1, "--effort": 1, "--runtime": 1, "--send-delivery": 1,
   "--permission-override": 1, "--skip-permissions": 0, "--space": 1, "--idempotency-key": 1,
   "--backend": 1, "--json": 0, "--verbose": 0, "--lead": 0, "--merge-policy": 1,
@@ -18,8 +18,9 @@ export const RUN_MESSAGE_OPTIONS = {
 export const RUN_HELP = `dure run — backend-owned Run + optional connected-client pane
 
 Usage:
+  dure run --cloud --list-environments [--account ACCOUNT] [--project PROJECT | --path PATH] [--json]
   dure run [--project PROJECT | --path PATH] [--provider ID] [--name NAME]
-           [--cloud [--env ID] | --worktree NAME [--base-commit SHA] [--branch REF]]
+           [--cloud [--env NAME|ID|default] | --worktree NAME [--base-commit SHA] [--branch REF]]
            [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery]
            [--model MODEL] [--effort EFFORT]
            [--runtime chat|terminal] [--send-delivery inbox]
@@ -57,10 +58,13 @@ branches. GitHub CLI must be able to read the repo. Even with --prompt-file, the
 passes the initial task on the Claude Code command line. Keep secrets out of the task.
 Use dure read NAME --json for the session link and any verified branch or PR.
 Follow-ups are queued from standard input. Open Claude to
-read replies or stop the remote session. Only Codex accepts --env.
+read replies or stop the remote session. Set up environments at https://claude.ai/code.
+Only Codex accepts --env.
 Codex starts from what's pushed to GitHub. Review changes in Codex. Use --account to select
-the login that owns the environment. Pass the complete published configuration ID, including
-its scope, to --env or omit it for Default. Follow up with dure send, dure read and dure runs.
+the login that owns the environment. --list-environments shows its published names and marks
+the project choice with *. Use --env NAME or the complete published configuration ID, including
+its scope. Omit --env to reuse the last successful choice for this project and login. Use
+--env default to return to Default. Follow up with dure send, dure read and dure runs.
 Local worktree, setup, permission, model, effort, terminal and inbox options do not apply.
 --worktree NAME starts a new branch in its own checkout: agent/NAME, or the name --branch gives.
 A branch that already exists is refused before anything starts.

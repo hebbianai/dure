@@ -9,6 +9,7 @@ import {
   RELEASE_RUN_JOBS,
   RETIRED_RELEASE_RUN_JOBS,
 } from "./lib/public-release-contract.mjs";
+import { SUPPLY_JOB } from "./linux-desktop-supply.mjs";
 import { parseForegroundPriorityCommand } from "./run-with-foreground-priority.mjs";
 
 const workflow = YAML.parse(
@@ -632,7 +633,10 @@ test("the DMG is packaged from the signed app with layout retries, a plain fallb
   const build = steps.findIndex((step) => step.name === "Build signed and notarized beta");
   const dmg = steps.findIndex((step) => step.name === "Package the signed app into a DMG");
   const logs = steps[dmg + 1];
-  expect(dmg).toBe(build + 1);
+  // Only the read-only check of the app's Linux SSH host programs comes between.
+  expect(steps.slice(build + 1, dmg).map((step) => step.name)).toEqual([
+    "Check the app's Linux SSH host programs against the Linux supply",
+  ]);
   expect(steps.findIndex((step) => step.id === "assets")).toBeGreaterThan(dmg + 1);
   expect(steps[dmg].env).toEqual({ APPLE_SIGNING_IDENTITY: "${{ secrets.APPLE_SIGNING_IDENTITY }}" });
   expect(steps[dmg].run).toBe(
@@ -683,11 +687,76 @@ test("Linux packages stay off until the repository variable switches them on", (
   for (const value of [undefined, "", "false", "1"])
     expect(evaluateIf(packages.if, { version }, { DURE_RELEASE_LINUX: value })).toBe(false);
   expect(evaluateIf(packages.if, { version: { result: "failure" } }, { DURE_RELEASE_LINUX: "true" })).toBe(false);
-  // The macOS jobs never wait for, or depend on, the Linux jobs.
+  // No macOS job waits for a Linux job through `needs`; with Linux packages on,
+  // the build's SSH lane takes the Linux supply itself (below).
   for (const name of ["source", "candidate", "verification", "host-preflight", "version", "build"]) {
     const needs = [workflow.jobs[name].needs ?? []].flat();
     expect(needs.some((need) => need.startsWith("linux-")), name).toBe(false);
   }
+});
+
+test("a release with Linux packages ships one build of the Linux SSH host programs in both apps", () => {
+  const linuxOn = "vars.DURE_RELEASE_LINUX == 'true'";
+  const prefix = workflow.jobs["linux-packages"].with["artifact-prefix"];
+  expect(prefix).toBe("linux-packages-${{ needs.version.outputs.tag }}");
+  expect(linuxWorkflow.env.ARTIFACT_PREFIX).toMatch(/^\$\{\{ inputs\.artifact-prefix \|\| /);
+  const upload = linuxWorkflow.jobs.supply.steps.find((step) => step.with?.name === "${{ env.ARTIFACT_PREFIX }}-supply");
+  expect(upload.with.path).toBe("${{ runner.temp }}/linux-supply.tar.gz");
+  // The macOS build names exactly that artifact, and reads it with a token,
+  // only when this run builds the Linux packages; otherwise it builds them.
+  const build = workflow.jobs.build;
+  const step = build.steps.find((entry) => entry.name === "Build signed and notarized beta");
+  expect(step.env).toMatchObject({
+    DURE_LINUX_SUPPLY_ARTIFACT: `\${{ ${linuxOn} && format('${prefix.replace("${{ needs.version.outputs.tag }}", "{0}")}-supply', needs.version.outputs.tag) || '' }}`,
+    DURE_LINUX_SUPPLY_DIR: "${{ runner.temp }}/linux-supply",
+    GH_TOKEN: `\${{ ${linuxOn} && github.token || '' }}`,
+  });
+  expect(build.permissions).toEqual({ contents: "read", actions: "read" });
+  expect(JSON.parse(fs.readFileSync("package.json", "utf8")).scripts["remote-tools:stage:release"]).toBe(
+    "node scripts/stage-macos-remote-tools.mjs release && node scripts/linux-desktop-supply.mjs ssh-programs",
+  );
+  // Each app proves it holds the receipt's bytes after it is built and
+  // before anything ships it.
+  const index = (steps, name) => steps.findIndex((entry) => entry.name === name);
+  // A source from before the take built them itself, and has nothing to check.
+  const predates = [
+    "if ! grep -Fq 'linux-desktop-supply.mjs ssh-programs' package.json; then",
+    '  echo "This source predates one build of the SSH host programs for both apps; nothing to check."',
+    "  exit 0",
+    "fi",
+  ];
+  // The guard's string is the lane a source with the take runs.
+  const lane = predates[0].match(/grep -Fq '([^']+)' package\.json/)[1];
+  expect(JSON.parse(fs.readFileSync("package.json", "utf8")).scripts["remote-tools:stage:release"]).toContain(lane);
+  const macCheck = build.steps[index(build.steps, "Check the app's Linux SSH host programs against the Linux supply")];
+  expect(macCheck.if).toBe(linuxOn);
+  expect(macCheck.run.trim().split("\n")).toEqual([
+    ...predates,
+    'node ../scripts/linux-desktop-supply.mjs check "$RUNNER_TEMP/linux-supply" src-tauri/target/release/bundle/macos/Dure.app/Contents/Resources/resources',
+  ]);
+  expect(index(build.steps, macCheck.name)).toBeGreaterThan(index(build.steps, step.name));
+  expect(index(build.steps, macCheck.name)).toBeLessThan(index(build.steps, "Package the signed app into a DMG"));
+  // Each Linux job checks what both of its finished packages ship.
+  const linuxSteps = linuxWorkflow.jobs.package.steps;
+  const linuxCheck = linuxSteps[index(linuxSteps, "Check the packages' Linux SSH host programs against the supply")];
+  expect(linuxCheck.run.trim().split("\n")).toEqual([
+    ...predates,
+    'trees="$RUNNER_TEMP/packaged-ssh-programs"',
+    'mkdir "$trees" "$trees/deb" "$trees/appimage"',
+    'dpkg-deb -x src-tauri/target/release/bundle/deb/*.deb "$trees/deb"',
+    'image=$(ls "$PWD"/src-tauri/target/release/bundle/appimage/*.AppImage)',
+    '(cd "$trees/appimage" && "$image" --appimage-extract >/dev/null)',
+    'for resources in "$trees"/deb/usr/lib/*/resources "$trees"/appimage/squashfs-root/usr/lib/*/resources; do',
+    '  node scripts/linux-desktop-supply.mjs check "$RUNNER_TEMP/linux-supply" "$resources"',
+    "done",
+  ]);
+  expect(index(linuxSteps, linuxCheck.name)).toBeGreaterThan(index(linuxSteps, "Finish the AppImage and Debian packages"));
+  expect(index(linuxSteps, linuxCheck.name)).toBeLessThan(index(linuxSteps, "Collect the packages"));
+  // The build finds the supply job by its name, and keeps its artifact past an
+  // approval's wait.
+  expect(linuxWorkflow.jobs.supply.name).toMatch(SUPPLY_JOB);
+  expect(`linux-packages / ${linuxWorkflow.jobs.supply.name}`).toMatch(SUPPLY_JOB);
+  expect(upload.with["retention-days"]).toBeGreaterThanOrEqual(14);
 });
 
 test("compiled dependencies pass from one release run of main to the next, never through a cache", () => {
@@ -748,7 +817,9 @@ test("Linux packages build on hosted runners that receive no credentials", () =>
         expect(step.with["persist-credentials"]).toBe(false);
     }
   }
-  expect(linuxWorkflow.jobs.supply["runs-on"]).toBe("macos-15");
+  // The supply needs no Mac (the proof script pins the bytes both build), and
+  // runs on a GitHub-hosted runner, never the queue's own (#2866).
+  expect(linuxWorkflow.jobs.supply["runs-on"]).toBe("ubuntu-24.04");
   expect(linuxWorkflow.jobs.package.strategy.matrix.include).toEqual([
     { arch: "x86_64", runner: "ubuntu-22.04" },
     { arch: "aarch64", runner: "ubuntu-22.04-arm" },

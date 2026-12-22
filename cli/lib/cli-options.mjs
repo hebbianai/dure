@@ -37,6 +37,7 @@ export function parseOpts(args, { run = false } = {}) {
     }
     else if (a === "--no-enter") opts.enter = false;
     else if (run && a === "--cloud") opts.cloud = true;
+    else if (run && a === "--list-environments") opts.listEnvironments = true;
     else if (run && a === "--env") opts.environmentId = take("");
     else if (a === "--no-worktree") {
       opts.worktreeSpecified = true;

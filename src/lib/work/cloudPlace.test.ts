@@ -5,7 +5,7 @@ import {
 	cloudProblem,
 	cloudProvider,
 	cloudWriter,
-	recentCloudEnvironments,
+	readCloudEnvironments,
 } from "./cloudPlace";
 
 it("keeps the remote writer hidden while existing remote runs remain readable", () => {
@@ -30,22 +30,28 @@ it("keeps the remote writer hidden while existing remote runs remain readable", 
 	).toBeTruthy();
 });
 
-it("requests the selected login's environment history only on this computer", async () => {
+it("requests the selected login and folder only on this computer", async () => {
 	const entry = { id: "ws~asenvcfg_qa", project: "sample", at: 123 };
+	const catalog = [{ id: entry.id, name: "Build", shared: false }];
 	const invokeCommand = vi.fn<backend.DureBackendInvoke>().mockResolvedValue({
 		schemaVersion: 1,
 		backendId: "backend-local",
 		backendGeneration: "gen-1",
 		routeAuthority: testDureBackendRouteAuthority("backend-local", "gen-1"),
-		result: { schemaVersion: 1, environments: [entry] },
+		result: {
+			schemaVersion: 1,
+			environments: [entry],
+			catalog,
+			lastUsed: entry.id,
+		},
 	});
 	const create = backend.createDureBackendRequester;
 	vi.spyOn(backend, "createDureBackendRequester").mockImplementationOnce(
 		(options) => create({ ...options, invokeCommand }),
 	);
 	expect(
-		await recentCloudEnvironments("codex", "work", "generation-2"),
-	).toEqual([entry]);
+		await readCloudEnvironments("codex", "work", "generation-2", "/repo"),
+	).toEqual({ recent: [entry], catalog, lastUsed: entry.id });
 	expect(invokeCommand).toHaveBeenCalledExactlyOnceWith(
 		"dure_backend_request",
 		{
@@ -56,7 +62,30 @@ it("requests the selected login's environment history only on this computer", as
 				providerId: "codex",
 				referenceId: "work",
 				credentialGeneration: "generation-2",
+				place: { kind: "folder", path: "/repo" },
 			},
 		},
 	);
+});
+
+it("falls back to recent runs when the backend only accepts the previous read", async () => {
+	const entry = { id: "ws~asenvcfg_qa", project: "sample", at: 123 };
+	const request = vi
+		.fn()
+		.mockRejectedValueOnce(
+			new backend.DureBackendRequestError(
+				"backend_transport_capability_missing",
+				"Older backend",
+				{ kind: "transport" },
+				{ capability: "agent_spawn.cloud_environments.v1" },
+			),
+		)
+		.mockResolvedValueOnce({
+			result: { schemaVersion: 1, environments: [entry] },
+		});
+	vi.spyOn(backend, "createDureBackendRequester").mockReturnValueOnce(request);
+	const choices = await readCloudEnvironments("codex", "work", "generation-2");
+	expect(choices.recent).toEqual([entry]);
+	expect(choices.catalog).toBeUndefined();
+	expect(request.mock.calls[1][1]).not.toHaveProperty("place");
 });

@@ -46,9 +46,10 @@ import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { useWorkReview } from "@/components/work/WorkReview";
-import { WorkSide } from "@/components/work/WorkSide";
+import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkSide";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import { useAgentLaunchPaneId } from "@/components/work/useAgentLaunchPaneId";
+import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { useWorkColumnClose } from "@/components/work/workColumnClose";
 import {
@@ -57,6 +58,7 @@ import {
 	useRowName,
 	type WorkRow,
 } from "@/components/work/useWorkConversations";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
@@ -71,7 +73,7 @@ import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
 import { directConversationActions } from "@/lib/work/directConversationSource";
-import { grantedBetweenTwo, withAnswers, withAppAgents, withParties } from "@/lib/work/directConversationView";
+import { grantedBetweenTwo, withAppAgents, withBackend, withParties } from "@/lib/work/directConversationView";
 import { workRowBox } from "@/lib/work/workRowBox";
 import { useWorkSideStore, type WorkSidePreviewTarget } from "@/lib/work/workSideStore";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
@@ -166,6 +168,58 @@ function ConversationArea({
 	const agent = row.agent?.app;
 	const fileContext = useWorkAgentFileContext(agent, row.direct);
 	const showWork = agent ? () => openSideTab(row.key, "work") : undefined;
+	const [attentionRequest, setAttentionRequest] = useState<
+		WorkSideAttentionRequest | undefined
+	>(undefined);
+	useEffect(() => {
+		void row.key;
+		setAttentionRequest(undefined);
+	}, [row.key]);
+	const { currentRoute: attentionRoute, routeFor: attentionRouteFor } =
+		useWorkAttentionRouting(agent);
+	const openAttentionTerminal = useCallback(() => {
+		if (!agent) return;
+		openSideTab(row.key, "work");
+		setAttentionRequest((previous) => ({
+			kind: "terminal",
+			token: (previous?.token ?? 0) + 1,
+		}));
+	}, [agent, openSideTab, row.key]);
+	const openAttention = useMemo(() => {
+		if (!agent || attentionRoute.kind === "none") return undefined;
+		return (clickedDisplay: AgentDisplayState) => {
+			const route = attentionRouteFor(clickedDisplay);
+			if (route.kind === "work_card") {
+				openSideTab(row.key, "work");
+				setAttentionRequest((previous) => ({
+					kind: "work_card",
+					token: (previous?.token ?? 0) + 1,
+				}));
+				return;
+			}
+			if (route.kind === "terminal") {
+				openAttentionTerminal();
+				return;
+			}
+			if (route.kind === "reveal_pane") {
+				revealAgent(agent.id);
+			}
+		};
+	}, [
+		agent,
+		attentionRoute.kind,
+		attentionRouteFor,
+		openSideTab,
+		openAttentionTerminal,
+		row.key,
+	]);
+	const sideShowsTopCard = Boolean(
+		agent &&
+			side?.open &&
+			side.tab === "work" &&
+			attentionRoute.kind === "work_card" &&
+			attentionRequest?.kind !== "terminal",
+	);
 	const previewInSide = useMemo(
 		() =>
 			agent
@@ -174,7 +228,7 @@ function ConversationArea({
 		[agent, openFilePreview, row.key],
 	);
 	return (
-		<WorkConversationArea openWork={showWork}>
+		<WorkConversationArea openWork={openAttention}>
 			{agent && <WorkConversationFollow key={agent.id} agent={agent} />}
 			<section
 				data-work-agent={agent?.id}
@@ -198,8 +252,9 @@ function ConversationArea({
 									profile={row.direct.source.profile}
 									listed={listed}
 									name={name}
-									// The right side is read-only, so approvals and questions stay answerable here.
-									asking={agent}
+									// Keep the card once: at the top of the side panel while its Work tab shows it, else here.
+									asking={sideShowsTopCard ? undefined : agent}
+									onOpenTerminal={openAttentionTerminal}
 									reviewAction={review.action}
 									fileContext={fileContext}
 								/>
@@ -220,6 +275,7 @@ function ConversationArea({
 					tab={side.tab}
 					previewFile={previewFile}
 					review={review.panel}
+					attentionRequest={attentionRequest}
 					onSelectTab={(tab) => openSideTab(row.key, tab)}
 					onOpenFilePreview={(target) => openFilePreview(row.key, target)}
 					onClearFilePreview={() => clearFilePreview(row.key)}
@@ -380,8 +436,9 @@ const ReadAgain = createContext<() => void>(() => {});
 export function WorkConversationSource({ profile, children }: { profile?: string; children: ReactNode }) {
 	const list = directConversations();
 	// The workspace is known once the list reached that backend.
-	const { rows } = useSyncExternalStore(list.subscribe, list.getState);
+	const { rows, sources } = useSyncExternalStore(list.subscribe, list.getState);
 	const parties = useMemo(() => rows.flatMap((row) => (row.source.profile === profile ? row.with : [])), [rows, profile]);
+	const server = sources.find((each) => each.profile === profile)?.server;
 	const there = profile === undefined ? undefined : list.workspaceOf(profile);
 	const [tries, again] = useReducer((tried: number) => tried + 1, 0);
 	return (
@@ -396,6 +453,7 @@ export function WorkConversationSource({ profile, children }: { profile?: string
 			parties={parties}
 			files={there.files}
 			answers={there.answers === true}
+			{...(server === undefined ? {} : { server })}
 			decisions={there.decisions}
 		>
 			{children}
@@ -414,6 +472,7 @@ function ClientSource({
 	parties,
 	files,
 	answers,
+	server,
 	decisions,
 	children,
 }: {
@@ -426,6 +485,8 @@ function ClientSource({
 	files?: WorkspaceFiles;
 	/** That backend keeps which message a message answers. */
 	answers: boolean;
+	/** What the person calls the server that backend runs on. */
+	server?: string;
 	/** What the person decided there; absent while that backend keeps none. */
 	decisions?: ProjectDecisions;
 	children: ReactNode;
@@ -455,7 +516,10 @@ function ClientSource({
 	// The same snapshot while the people hold every party: the list changes
 	// more often than who is in.
 	const named = useMemo(() => withParties(read, parties), [read, parties]);
-	const snapshot = useMemo(() => withAnswers(withAppAgents(named, agents), answers), [named, agents, answers]);
+	const snapshot = useMemo(
+		() => withBackend(withAppAgents(named, agents), { answers, ...(server === undefined ? {} : { server }) }),
+		[named, agents, answers, server],
+	);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
 	return (
 		<TeamChannelsProvider source={source}>
@@ -483,6 +547,7 @@ function DirectTimeline({
 	listed,
 	name,
 	asking,
+	onOpenTerminal,
 	reviewAction,
 	fileContext,
 }: {
@@ -490,6 +555,7 @@ function DirectTimeline({
 	listed: TeamListedConversation;
 	name: string;
 	asking?: Agent;
+	onOpenTerminal?: () => void;
 	reviewAction?: ReactNode;
 	fileContext?: NativeSearchFileContext;
 }) {
@@ -502,12 +568,15 @@ function DirectTimeline({
 	const focusRequested = compose?.organization === place.organization && compose.conversation === place.conversation;
 	const focusHandled = useCallback(() => useWorkConversationStore.getState().composerFocused(conversationOf(key)), [key]);
 	const started = useWorkNewStore((state) => state.started);
-	const startedHere = started?.profile === profile && started.conversation === conversationOf(key).conversation;
 	const [latest, setLatest] = useState(true);
 	const told = useTellChatView({ ...conversationOf(key), latest });
 	const readMark = useReadingMark(listed, told);
 	useEffect(() => actions.show(key), [actions, key]);
 	const messages = snapshot.messages.get(key);
+	const startedHere =
+		started?.profile === profile &&
+		started.conversation === conversationOf(key).conversation &&
+		!(messages ?? []).some((message) => message.seq > started.seq);
 	const waiting = hasDeliveryWait(messages ?? []) || hasUnansweredReceipt(messages ?? []);
 	useEffect(() => {
 		if (!waiting || !actions.refreshMessages) return;
@@ -552,7 +621,12 @@ function DirectTimeline({
 				/>
 			)}
 			{/* What the agent asks, answered here, in place of the line that names its wait. */}
-			<WorkAgentAsks agent={asking} title={name} line={<TeamAgentNow listed={listed} />} />
+			<WorkAgentAsks
+				agent={asking}
+				title={name}
+				line={<TeamAgentNow listed={listed} />}
+				onOpenTerminal={onOpenTerminal}
+			/>
 			{startedHere && <p className="m-0 px-4 pb-2 text-meta text-muted-foreground">{t("work.new.started", { name: started.name, place: started.place })}</p>}
 			{/* The box comes with the conversation: one that is not read has none,
 			    as one its workspace has yet to list. What was read stays while

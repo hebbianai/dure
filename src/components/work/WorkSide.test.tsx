@@ -8,18 +8,26 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
+import {
+	DureAgentRuntimeSourceActiveError,
+	type DureAgentRuntimeTransitionResultV1,
+} from "@/lib/ipc/dureAgentRuntime";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { WorkClaimListResultV1 } from "@/lib/ipc/dureWorkClaims";
 import type { GitHubIssueSummary } from "@/lib/ipc/github";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { conversationKey } from "@/lib/team/teamModel";
 import type { InspectedAgentLaunchSelection } from "@/lib/work/workSideAbout";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { workTeamGithubCache } from "@/lib/work/workTeamGithub";
 import { useStore } from "@/store";
-import { managedBindingFixture } from "@/test/agentFixtures";
+import { managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { openSelect } from "@/test/select";
 import type { Agent, AgentRuntimeBindingV1, Project } from "@/types";
@@ -47,6 +55,10 @@ function sshBindingFixture(
 
 const mocks = vi.hoisted(() => ({
 	revealAgent: vi.fn(),
+	openAgentSessionWindow: vi.fn(),
+	transitionAgentRuntime: vi.fn<
+		(request: unknown) => Promise<DureAgentRuntimeTransitionResultV1>
+	>(),
 	openAgentUpdate: vi.fn(),
 	olderAgents: [] as { agentId: string }[],
 	accountSwitcher: vi.fn(),
@@ -87,6 +99,28 @@ vi.mock("@/lib/agents/nextUpNavigation", async (importOriginal) => {
 	return {
 		...actual,
 		revealAgent: (agentId: string) => mocks.revealAgent(agentId),
+	};
+});
+
+vi.mock("@/lib/workspace/window/windows", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("@/lib/workspace/window/windows")>();
+	return {
+		...actual,
+		openAgentSessionWindow: (...args: unknown[]) =>
+			mocks.openAgentSessionWindow(...args),
+	};
+});
+
+vi.mock("@/lib/agents/agentRuntimeTransitionAction", async (importOriginal) => {
+	const actual =
+		await importOriginal<
+			typeof import("@/lib/agents/agentRuntimeTransitionAction")
+		>();
+	return {
+		...actual,
+		transitionAgentRuntime: (request: unknown) =>
+			mocks.transitionAgentRuntime(request),
 	};
 });
 
@@ -139,11 +173,33 @@ vi.mock("@/components/work/WorkBackgroundWork", () => ({
 }));
 
 vi.mock("@/components/work/WorkConversation", () => ({
-	WorkConversation: (props: { agent: Agent; readOnly?: boolean }) => {
+	WorkConversation: (props: {
+		agent: Agent;
+		composerPlaceholder?: string;
+		forceTerminal?: boolean;
+		hideRequestCards?: boolean;
+		focusTerminalToken?: number;
+		onShowTerminal?: () => void;
+	}) => {
 		mocks.conversationProps(props);
 		return (
-			<div data-testid="work-session" data-readonly={String(!!props.readOnly)}>
+			<div
+				data-testid="work-session"
+				data-placeholder={props.composerPlaceholder ?? ""}
+				data-force-terminal={String(!!props.forceTerminal)}
+				data-hide-request-cards={String(!!props.hideRequestCards)}
+				data-focus-terminal-token={String(props.focusTerminalToken ?? "")}
+			>
 				{`session:${props.agent.id}`}
+				{props.onShowTerminal && (
+					<button
+						type="button"
+						data-testid="continue-in-terminal"
+						onClick={props.onShowTerminal}
+					>
+						Continue in terminal
+					</button>
+				)}
 			</div>
 		);
 	},
@@ -193,6 +249,7 @@ vi.mock("@/components/sessions/useEndedSessionRecovery", () => ({
 		recovery: { resume: () => mocks.resumeAgent() },
 		signInRequired: false,
 	}),
+	resumeEndedAgent: () => mocks.resumeAgent(),
 }));
 
 const project: Project = {
@@ -264,6 +321,8 @@ describe("WorkSide right panel", () => {
 	beforeEach(() => {
 		workTeamGithubCache.clear();
 		mocks.revealAgent.mockReset();
+		mocks.openAgentSessionWindow.mockReset();
+		mocks.transitionAgentRuntime.mockReset();
 		mocks.openAgentUpdate.mockReset();
 		mocks.olderAgents = [];
 		mocks.accountSwitcher.mockReset();
@@ -296,8 +355,41 @@ describe("WorkSide right panel", () => {
 		useWorkSideStore.setState({ byRow: new Map(), previewByRow: new Map() });
 	});
 
-	it("opens at Work in read-only mode with one close button and hides the header trigger", () => {
-		renderConversation(directRow(agentA));
+	it("opens at Work with the session composer placeholder, header controls, and one close button while hiding the header trigger", () => {
+		const managedA: Agent = {
+			...agentA,
+			conversationId: "conv-a",
+			runtimeBinding: managedBindingFixture({
+				sessionId: agentA.sessionId,
+				workspaceId: "ws-1",
+				conversationIdentity: {
+					...stopFenceFixture({ terminalEpoch: "epoch-a" }),
+					schemaVersion: 1,
+					sessionId: agentA.sessionId,
+					workspaceId: "ws-1",
+					revision: "1",
+					observedThroughOutputSeq: "1",
+					source: "provider_event",
+					providerId: "claude",
+					conversationId: "conv-a",
+				},
+			}),
+		};
+		const runningA: HmuxAgentRuntimeState = {
+			terminalEpoch: "epoch-a",
+			revision: "1",
+			observedThroughOutputSeq: "1",
+			source: "provider_event",
+			lifecycle: "running",
+			activity: "working",
+			attention: "none",
+		};
+		useStore.setState({
+			agents: [managedA, agentB],
+			sessionAgentRuntimeState: { [managedA.sessionId]: runningA },
+		});
+		useAgentAttention.setState({ displayStates: { [managedA.id]: "working" } });
+		renderConversation(directRow(managedA));
 
 		const showWork = screen.getByRole("button", { name: t("work.conversation.showWork") });
 		fireEvent.click(showWork);
@@ -313,16 +405,512 @@ describe("WorkSide right panel", () => {
 		expect(tabs[0].getAttribute("aria-selected")).toBe("true");
 
 		const session = within(aside).getByTestId("work-session");
-		expect(session.getAttribute("data-readonly")).toBe("true");
-		expect(session.textContent).toBe("session:agent-a");
-		// No second card header or message composer inside the right side.
-		expect(within(aside).queryByRole("textbox")).toBeNull();
+		expect(session.getAttribute("data-placeholder")).toBe(
+			t("work.side.work.composerPlaceholder"),
+		);
+		expect(session.getAttribute("data-force-terminal")).toBe("false");
+		expect(session.textContent).toContain("session:agent-a");
 		expect(aside.querySelector('[data-slot="work-agent-card"]')).toBeNull();
+
+		// Work tab header shows the view switch and Open in a large window beside Close.
+		const header = aside.querySelector("header") as HTMLElement;
+		const viewControl = within(header).getByRole("button", {
+			name: t("agents.runtime.viewLabel"),
+		});
+		const largeWindowButton = within(header).getByRole("button", {
+			name: t("terminal.largeView.open"),
+		});
+		const closeButton = within(header).getByRole("button", {
+			name: t("common.close"),
+		});
+		expect(
+			viewControl.compareDocumentPosition(largeWindowButton) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+		expect(
+			largeWindowButton.compareDocumentPosition(closeButton) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+
+		fireEvent.click(largeWindowButton);
+		expect(mocks.openAgentSessionWindow).toHaveBeenCalledWith(
+			managedA.id,
+			managedA.name,
+			undefined,
+		);
+
+		// Switching to Files hides the Work-tab header controls.
+		fireEvent.click(within(aside).getByRole("tab", { name: t("work.side.tab.files") }));
+		expect(
+			within(header).queryByRole("button", { name: t("agents.runtime.viewLabel") }),
+		).toBeNull();
+		expect(
+			within(header).queryByRole("button", { name: t("terminal.largeView.open") }),
+		).toBeNull();
 
 		// One close button closes the side and restores "Show its work" in the head.
 		fireEvent.click(within(aside).getByRole("button", { name: t("common.close") }));
 		expect(screen.queryByRole("complementary", { name: t("work.side.label") })).toBeNull();
 		expect(screen.getByRole("button", { name: t("work.conversation.showWork") })).toBeTruthy();
+	});
+
+	it("switches a local managed native agent between Conversation and Terminal in place from the Work tab header", async () => {
+		const managedA: Agent = {
+			...agentA,
+			conversationId: "conv-a",
+			runtimeBinding: managedBindingFixture({
+				sessionId: agentA.sessionId,
+				workspaceId: "ws-1",
+				conversationIdentity: {
+					...stopFenceFixture({ terminalEpoch: "epoch-a" }),
+					schemaVersion: 1,
+					sessionId: agentA.sessionId,
+					workspaceId: "ws-1",
+					revision: "1",
+					observedThroughOutputSeq: "1",
+					source: "provider_event",
+					providerId: "claude",
+					conversationId: "conv-a",
+				},
+			}),
+		};
+		const runningA: HmuxAgentRuntimeState = {
+			terminalEpoch: "epoch-a",
+			revision: "1",
+			observedThroughOutputSeq: "1",
+			source: "provider_event",
+			lifecycle: "running",
+			activity: "waiting",
+			attention: "none",
+		};
+		useStore.setState({
+			agents: [managedA, agentB],
+			sessionAgentRuntimeState: { [managedA.sessionId]: runningA },
+		});
+		useAgentAttention.setState({ displayStates: { [managedA.id]: "waiting" } });
+		useWorkSideStore.getState().openTab(directRow(managedA).key, "work");
+		renderConversation(directRow(managedA));
+
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		expect(within(aside).getByTestId("work-session").getAttribute("data-force-terminal")).toBe("false");
+
+		const viewButton = within(aside).getByRole("button", {
+			name: t("agents.runtime.viewLabel"),
+		});
+		fireEvent.keyDown(viewButton, { key: "Enter" });
+		fireEvent.click(
+			await screen.findByRole("menuitemradio", { name: t("common.terminal") }),
+		);
+		await waitFor(() => {
+			expect(
+				within(aside).getByTestId("work-session").getAttribute("data-force-terminal"),
+			).toBe("true");
+		});
+
+		// Switching back to Conversation restores the transcript in place.
+		fireEvent.keyDown(viewButton, { key: "Enter" });
+		fireEvent.click(
+			await screen.findByRole("menuitemradio", {
+				name: t("agents.nativeChat.conversation"),
+			}),
+		);
+		await waitFor(() => {
+			expect(
+				within(aside).getByTestId("work-session").getAttribute("data-force-terminal"),
+			).toBe("false");
+		});
+
+		// In-conversation "Continue in terminal" also switches in place.
+		fireEvent.click(within(aside).getByTestId("continue-in-terminal"));
+		expect(
+			within(aside).getByTestId("work-session").getAttribute("data-force-terminal"),
+		).toBe("true");
+	});
+
+	it("reuses AgentRuntimeProfileSwitch for structured Chat agents, handling busy confirmation and staying in Terminal in place", async () => {
+		const chatAgent: Agent = {
+			...agentA,
+			runtimeBinding: undefined,
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "local",
+				interactionSessionId: "interaction-a",
+			},
+		};
+		useStore.setState({ agents: [chatAgent, agentB] });
+		useWorkSideStore.getState().openTab(directRow(chatAgent).key, "work");
+
+		mocks.transitionAgentRuntime
+			.mockRejectedValueOnce(
+				new DureAgentRuntimeSourceActiveError(
+					new DureBackendRequestError("agent_runtime_source_busy", "busy", {
+						kind: "operation",
+						disposition: "terminal",
+					}),
+					4,
+				),
+			)
+			.mockResolvedValueOnce({} as DureAgentRuntimeTransitionResultV1);
+
+		const { rerender } = renderConversation(directRow(chatAgent));
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		const header = aside.querySelector("header") as HTMLElement;
+		const switcher = within(header).getByRole("combobox", {
+			name: t("agents.runtime.viewLabel"),
+		});
+		expect(
+			within(header).getByRole("button", { name: t("terminal.largeView.open") }),
+		).toBeTruthy();
+
+		openSelect(switcher);
+		fireEvent.click(
+			await screen.findByRole("option", { name: t("common.terminal") }),
+		);
+
+		await waitFor(() => {
+			expect(mocks.transitionAgentRuntime).toHaveBeenCalledWith({
+				agentId: chatAgent.id,
+				backendProfileId: "local",
+				targetInteractionProfile: "native_cli",
+				sourceStopPolicy: "preserve",
+				expectedSourceRevision: undefined,
+			});
+		});
+
+		// Active turn refusal opens the shared discard-source confirmation dialog.
+		const confirmDialog = await screen.findByRole("dialog");
+		fireEvent.click(
+			within(confirmDialog).getByRole("button", {
+				name: t("agents.runtime.discardSourceAction"),
+			}),
+		);
+		await waitFor(() => {
+			expect(mocks.transitionAgentRuntime).toHaveBeenCalledWith({
+				agentId: chatAgent.id,
+				backendProfileId: "local",
+				targetInteractionProfile: "native_cli",
+				sourceStopPolicy: "discard",
+				expectedSourceRevision: 4,
+			});
+		});
+
+		// Once the agent projects to a native terminal runtime, the Work tab
+		// stays on Terminal in place rather than bouncing into Conversation.
+		const transitioned: Agent = {
+			...agentA,
+			interactionProfile: undefined,
+			runtimeBinding: managedBindingFixture({
+				sessionId: agentA.sessionId,
+				workspaceId: "ws-1",
+				conversationIdentity: {
+					...stopFenceFixture({ terminalEpoch: "epoch-a" }),
+					schemaVersion: 1,
+					sessionId: agentA.sessionId,
+					workspaceId: "ws-1",
+					revision: "2",
+					observedThroughOutputSeq: "2",
+					source: "provider_event",
+					providerId: "claude",
+					conversationId: "conv-a",
+				},
+			}),
+		};
+		useStore.setState({
+			agents: [transitioned, agentB],
+			sessionAgentRuntimeState: {
+				[transitioned.sessionId]: {
+					terminalEpoch: "epoch-a",
+					revision: "2",
+					observedThroughOutputSeq: "2",
+					source: "provider_event",
+					lifecycle: "running",
+					activity: "waiting",
+					attention: "none",
+				},
+			},
+		});
+		useAgentAttention.setState({
+			displayStates: { [transitioned.id]: "waiting" },
+		});
+		rerender(
+			<TooltipProvider>
+				<WorkDirectConversation row={directRow(transitioned)} />
+			</TooltipProvider>,
+		);
+		expect(
+			within(aside).getByTestId("work-session").getAttribute("data-force-terminal"),
+		).toBe("true");
+	});
+
+	it("omits the view switch for terminal-only agents while keeping Open in a large window", () => {
+		const kimi: Agent = {
+			...agentA,
+			id: "agent-kimi",
+			name: "kimi-worker",
+			provider: "kimi",
+			sessionId: "sess-kimi",
+			runtimeBinding: managedBindingFixture({ sessionId: "sess-kimi" }),
+		};
+		useStore.setState({ agents: [kimi] });
+		useWorkSideStore.getState().openTab(directRow(kimi).key, "work");
+		renderConversation(directRow(kimi));
+
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		const header = aside.querySelector("header") as HTMLElement;
+		expect(
+			within(header).queryByRole("button", { name: t("agents.runtime.viewLabel") }),
+		).toBeNull();
+		expect(
+			within(header).queryByRole("combobox", { name: t("agents.runtime.viewLabel") }),
+		).toBeNull();
+		expect(
+			within(header).getByRole("button", { name: t("terminal.largeView.open") }),
+		).toBeTruthy();
+	});
+
+	it("pins an answerable approval card at the top of the side panel and routes unanswerable approval / sign-in marks straight to the focused in-place terminal", () => {
+		const managedA: Agent = {
+			...agentA,
+			conversationId: "conv-a",
+			runtimeBinding: managedBindingFixture({
+				sessionId: agentA.sessionId,
+				workspaceId: "ws-1",
+				conversationIdentity: {
+					...stopFenceFixture({ terminalEpoch: "epoch-a" }),
+					schemaVersion: 1,
+					sessionId: agentA.sessionId,
+					workspaceId: "ws-1",
+					revision: "1",
+					observedThroughOutputSeq: "1",
+					source: "provider_event",
+					providerId: "claude",
+					conversationId: "conv-a",
+				},
+			}),
+		};
+		const orgId = "org-test";
+		const row = directRow(managedA);
+		const convId = row.direct!.conversation;
+		const convKey = conversationKey(orgId, convId);
+		const channelSource = {
+			snapshot: {
+				organizations: [
+					{
+						id: orgId,
+						name: "Personal",
+						personal: true,
+						granted: ["organization.read"],
+					},
+				],
+				organizationMembers: new Map([[orgId, ["prn-me", `p-${managedA.id}`]]]),
+				viewer: "prn-me",
+				directory: new Map([
+					[
+						"prn-me",
+						{ kind: "person" as const, id: "prn-me", name: "Me", handle: "me" },
+					],
+					[
+						`p-${managedA.id}`,
+						{
+							kind: "agent" as const,
+							id: `p-${managedA.id}`,
+							owner: "prn-me",
+							name: managedA.name,
+							handle: managedA.name,
+							agentId: managedA.id,
+						},
+					],
+				]),
+				conversations: new Map([
+					[
+						orgId,
+						[
+							{
+								key: convKey,
+								conversation: {
+									id: convId,
+									kind: "dm" as const,
+									visibility: "private" as const,
+									name: managedA.name,
+									parties: ["prn-me", `p-${managedA.id}`],
+									lastSeq: 1,
+								},
+								granted: ["conversation.read", "message.post"],
+								unread: 0,
+								mentions: 0,
+								lastReadSeq: 1,
+							},
+						],
+					],
+				]),
+				messages: new Map([
+					[
+						convKey,
+						[
+							{
+								id: "m-1",
+								conversation: convId,
+								seq: 1,
+								author: `p-${managedA.id}`,
+								createdAtMs: 1000,
+								body: "Waiting on approval",
+								mentions: [],
+								clientId: "c-1",
+								replies: 0,
+								verified: "agent" as const,
+								reactions: [],
+							},
+						],
+					],
+				]),
+				milestones: new Map(),
+				members: new Map([[convKey, ["prn-me", `p-${managedA.id}`]]]),
+				unsent: new Map(),
+				refused: new Map(),
+			},
+			actions: {
+				show: () => () => {},
+				markRead: vi.fn(async () => ({ taken: true as const })),
+			},
+		} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
+
+		// 1) Unreported approval (only terminal can answer): clicking "Approval required"
+		// opens the right side directly in Terminal view in place with a focus token.
+		useStore.setState({
+			agents: [managedA],
+			sessionAgentRuntimeState: {
+				[managedA.sessionId]: {
+					terminalEpoch: "epoch-a",
+					revision: "1",
+					observedThroughOutputSeq: "1",
+					source: "provider_event",
+					lifecycle: "running",
+					activity: "waiting",
+					attention: "approval_required",
+					attentionId: "att-raw",
+				},
+			},
+		});
+		useAgentAttention.setState({ displayStates: { [managedA.id]: "blocked" } });
+
+		const view = render(
+			<TooltipProvider>
+				<TeamChannelsProvider source={channelSource}>
+					<WorkDirectConversation row={row} />
+				</TeamChannelsProvider>
+			</TooltipProvider>,
+		);
+		const approvalButton = screen
+			.getByText(t("agents.status.approvalRequired"))
+			.closest("button") as HTMLButtonElement;
+		expect(approvalButton).toBeTruthy();
+		fireEvent.click(approvalButton);
+
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		const session = within(aside).getByTestId("work-session");
+		expect(session.getAttribute("data-force-terminal")).toBe("true");
+		expect(session.getAttribute("data-focus-terminal-token")).toBe("1");
+
+		// 2) Answerable approval (#3091 card): pins the interactive card with its
+		// buttons at the top of the side panel above WorkConversation, and hides
+		// the duplicate card inside WorkConversation.
+		view.unmount();
+		useWorkSideStore.getState().openTab(row.key, "work");
+		useStore.setState({
+			agents: [managedA],
+			sessionAgentRuntimeState: {
+				[managedA.sessionId]: {
+					terminalEpoch: "epoch-a",
+					revision: "2",
+					observedThroughOutputSeq: "2",
+					source: "provider_event",
+					lifecycle: "running",
+					activity: "waiting",
+					attention: "approval_required",
+					attentionId: "att-card-1",
+					approvalRequest: {
+						toolName: "Bash",
+						summary: "pnpm test",
+						choices: ["approve", "deny"],
+						dialogName: "approve Bash",
+					},
+				},
+			},
+		});
+		useAgentAttention.setState({ displayStates: { [managedA.id]: "blocked" } });
+		render(
+			<TooltipProvider>
+				<TeamChannelsProvider source={channelSource}>
+					<WorkDirectConversation row={row} />
+				</TeamChannelsProvider>
+			</TooltipProvider>,
+		);
+		const asideCard = screen.getByRole("complementary", { name: t("work.side.label") });
+		const topCard = asideCard.querySelector(
+			'[data-slot="work-side-attention-card"]',
+		) as HTMLElement;
+		const sessionWithCard = within(asideCard).getByTestId("work-session");
+		expect(topCard).toBeTruthy();
+		expect(within(topCard).getByRole("button", { name: t("agents.chat.allow") })).toBeTruthy();
+		expect(
+			topCard.compareDocumentPosition(sessionWithCard) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+		expect(sessionWithCard.getAttribute("data-hide-request-cards")).toBe("true");
+
+		// 3) Signed-out on a structured Chat agent reveals its pane (where Sign in lives)
+		// rather than opening a read-only side view.
+		cleanup();
+		const chatAgent: Agent = {
+			...agentA,
+			runtimeBinding: undefined,
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "local",
+				interactionSessionId: "interaction-a",
+			},
+		};
+		useWorkSideStore.setState({ byRow: new Map(), previewByRow: new Map() });
+		useStore.setState({ agents: [chatAgent], sessionAgentRuntimeState: {} });
+		useAgentAttention.setState({ displayStates: { [chatAgent.id]: "signedOut" } });
+		render(
+			<TooltipProvider>
+				<TeamChannelsProvider source={channelSource}>
+					<WorkDirectConversation row={directRow(chatAgent)} />
+				</TeamChannelsProvider>
+			</TooltipProvider>,
+		);
+		const signInButton = screen
+			.getByText(t("agents.status.signedOut"))
+			.closest("button") as HTMLButtonElement;
+		expect(signInButton).toBeTruthy();
+		fireEvent.click(signInButton);
+		expect(mocks.revealAgent).toHaveBeenCalledWith(chatAgent.id);
+		expect(
+			screen.queryByRole("complementary", { name: t("work.side.label") }),
+		).toBeNull();
+
+		// 4) Unbound agent with no answerable surface: "Approval required" stays plain text
+		// (not a button), never opening a read-only view.
+		cleanup();
+		const unboundAgent: Agent = {
+			...agentA,
+			runtimeBinding: undefined,
+			interactionProfile: undefined,
+		};
+		useStore.setState({ agents: [unboundAgent], sessionAgentRuntimeState: {} });
+		useAgentAttention.setState({ displayStates: { [unboundAgent.id]: "blocked" } });
+		render(
+			<TooltipProvider>
+				<TeamChannelsProvider source={channelSource}>
+					<WorkDirectConversation row={directRow(unboundAgent)} />
+				</TeamChannelsProvider>
+			</TooltipProvider>,
+		);
+		const plainApproval = screen.getByText(t("agents.status.approvalRequired"));
+		expect(plainApproval.closest("button")).toBeNull();
 	});
 
 	it("keeps the panel and its tab with each agent across switches, including an Escape close", () => {

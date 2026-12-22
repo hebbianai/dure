@@ -27,6 +27,7 @@ export const app: Record<string, string> = {
 	"app.menuBar.empty": "まだ会話はありません",
 	"app.menuBar.more": "作業にほか {count} 件…",
 	"app.menuBar.open": "Dureを開く",
+	"app.menuBar.quickMessage": "クイックメッセージ…",
 	"app.menuBar.quit": "Dureを終了",
 	"app.menuBar.rowDetail": "{name} · {detail}",
 	"app.menuBar.settings": "設定…",

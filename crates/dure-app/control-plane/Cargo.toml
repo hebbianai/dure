@@ -65,6 +65,8 @@ tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "proc
 tracing = "0.1"
 # 0.27 bounds partial-read initialization for large provider/history frames.
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# The account usage check's HTTPS client, with the phone hub's TLS (#3202).
+ureq = { version = "3.5", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The login keychain, which keeps the consent key (#1799).

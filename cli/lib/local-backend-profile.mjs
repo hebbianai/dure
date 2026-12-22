@@ -3,7 +3,10 @@
  * what it says of a service (local-backend.mjs joins or starts that), whether
  * the catalog still says it, and reading both while the backend is switched.
  */
-import { CONTROL_PLANE_CAPABILITIES } from "./control-plane-contract.mjs";
+import {
+  CONTROL_PLANE_CAPABILITIES,
+  KNOWN_CONTROL_PLANE_CAPABILITIES,
+} from "./control-plane-contract.mjs";
 
 export const LOCAL_PROFILE_ID = "local";
 export const LOCAL_BACKEND_ID = "dure-local";
@@ -38,7 +41,7 @@ export function profileForDescriptor(descriptor, capabilities = CONTROL_PLANE_CA
  * update that installed this client activates its own (#2671). Only a command
  * that needs the capability is refused then, as with an SSH backend. */
 export function servedProfile(descriptor, backend) {
-  return profileForDescriptor(descriptor, CONTROL_PLANE_CAPABILITIES.filter((capability) =>
+  return profileForDescriptor(descriptor, KNOWN_CONTROL_PLANE_CAPABILITIES.filter((capability) =>
     backend.capabilities.includes(capability)));
 }
 

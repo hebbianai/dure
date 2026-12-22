@@ -61,7 +61,9 @@ const READS_PER_CHECK: usize = 2;
 /// so an account nobody uses costs one start every few hours.
 const RENEWAL_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
 const MAX_CACHE_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_PROFILES: usize = 64;
+/// The most accounts of one provider a catalog holds, the person's own login
+/// among them.
+pub const MAX_PROFILES: usize = 64;
 const DEFAULT_CREDENTIAL_KEY: &str = "default";
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
@@ -337,6 +339,9 @@ pub struct ProviderAccounts<R: AccountUsageReader> {
     checks_here: watch::Sender<bool>,
     /// Where the readings are kept; `home` elsewhere is the person's home.
     dure_home: Arc<dyn UsageHome>,
+    /// Held while the provider's program renews a login: the one step of a
+    /// round that is never cut (see [`Self::renewal_ended`]).
+    renewal: AsyncMutex<()>,
 }
 
 impl<R: AccountUsageReader> ProviderAccounts<R> {
@@ -349,6 +354,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             unreachable: AtomicBool::new(false),
             checks_here: watch::Sender::new(true),
             dure_home,
+            renewal: AsyncMutex::new(()),
         }
     }
 
@@ -431,16 +437,48 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     }
 
     /// Replace this provider's catalog and drop readings of removed
-    /// accounts. Returns whether the catalog changed, and the cache write.
+    /// accounts. An account kept under another ID than the one its folder's
+    /// reading has, as another host keys it, goes on from that reading, its
+    /// renewal included: each host finds a reading by its folder (#2859).
+    /// Returns whether the catalog changed, and the cache write.
     pub fn sync(&self, accounts: BTreeMap<String, UsageAccount>) -> (bool, Result<(), String>) {
         let mut inner = self.inner.lock().unwrap();
         self.load_if_needed(&mut inner);
         let changed = inner.accounts != accounts;
         inner.accounts = accounts;
         let current: BTreeSet<_> = inner.accounts.keys().cloned().collect();
+        let mut taken_over = false;
+        let without_reading: Vec<_> = inner
+            .accounts
+            .iter()
+            .filter(|(key, _)| !inner.snapshots.contains_key(*key))
+            .filter_map(|(key, account)| {
+                Some((
+                    key.clone(),
+                    account.clone(),
+                    account.profile_directory_name()?,
+                ))
+            })
+            .collect();
+        for (key, account, folder) in without_reading {
+            let earlier = inner
+                .snapshots
+                .iter()
+                .find(|(other, snapshot)| {
+                    !current.contains(*other)
+                        && snapshot.profile_directory_name.as_deref() == Some(folder.as_str())
+                })
+                .map(|(other, _)| other.clone());
+            if let Some(mut snapshot) = earlier.and_then(|other| inner.snapshots.remove(&other)) {
+                snapshot.credential_id = account.credential_id;
+                inner.snapshots.insert(key, snapshot);
+                taken_over = true;
+            }
+        }
         let snapshot_count = inner.snapshots.len();
         inner.snapshots.retain(|key, _| current.contains(key));
-        let persisted = if inner.snapshots.len() == snapshot_count || !self.checks_here() {
+        let unchanged = inner.snapshots.len() == snapshot_count && !taken_over;
+        let persisted = if unchanged || !self.checks_here() {
             Ok(())
         } else {
             self.persist(&inner.snapshots)
@@ -531,6 +569,15 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             .failing
             .store(*result != Round::Read, Ordering::Relaxed);
         *result
+    }
+
+    /// Returns once a login renewal under way, if any, has ended. A host that
+    /// stops checking says [`Self::check_here`]`(false)` first and keeps
+    /// [`Self::run`] polled meanwhile: a round then starts no renewal and
+    /// reads nothing after one, so dropping the run once this returns cuts a
+    /// read at most, never a renewal.
+    pub async fn renewal_ended(&self) {
+        drop(self.renewal.lock().await);
     }
 
     /// Check every account now and then on the schedule, for as long as the
@@ -650,6 +697,12 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         if R::login_in_use(home, account, directory).await {
             return read;
         }
+        // A host that stopped checking starts no renewal: it waits only for
+        // one under way.
+        let renewing = self.renewal.lock().await;
+        if !self.checks_here() {
+            return read;
+        }
         let started = LoginRenewal {
             requested_at,
             outcome: LoginRenewalOutcome::Started,
@@ -660,6 +713,11 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             return read;
         }
         let run = R::renew(context, renewal, directory).await;
+        drop(renewing);
+        // Nor does it read after one: the other host reads the account now.
+        if !self.checks_here() {
+            return read;
+        }
         let read = self
             .read_and_record(context, home, account, directory)
             .await;

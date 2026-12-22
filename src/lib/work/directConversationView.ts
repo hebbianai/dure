@@ -12,10 +12,21 @@ export function grantedBetweenTwo(granted: readonly string[]): readonly string[]
 	return granted.filter((action) => !NOT_BETWEEN_TWO.has(action));
 }
 
-/** The snapshot of a backend that keeps which message a message answers. */
-export function withAnswers(snapshot: TeamChannelsSnapshot, answers: boolean): TeamChannelsSnapshot {
-	if (!answers) return snapshot;
-	return { ...snapshot, organizations: snapshot.organizations.map((each) => ({ ...each, answers: true })) };
+/** The snapshot of a backend: whether it keeps which message a message
+ * answers, and the person's name for its server when it runs on one. */
+export function withBackend(
+	snapshot: TeamChannelsSnapshot,
+	{ answers, server }: { answers: boolean; server?: string },
+): TeamChannelsSnapshot {
+	if (!answers && server === undefined) return snapshot;
+	return {
+		...snapshot,
+		organizations: snapshot.organizations.map((each) => ({
+			...each,
+			...(answers ? { answers: true as const } : {}),
+			...(server === undefined ? {} : { server }),
+		})),
+	};
 }
 
 /** A conversation can name an agent before the workspace lists it, or

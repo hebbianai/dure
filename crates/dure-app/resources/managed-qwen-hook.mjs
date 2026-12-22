@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
-import { reportManagedHook, stopFailureLimit } from "./managed-hook-report.mjs";
+import { reportManagedHook, stopFailureReason } from "./managed-hook-report.mjs";
 
 const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";
 const fenceKeys = ["workspace_id", "session_id", "runner_principal", "runner_instance",
@@ -36,11 +36,11 @@ export function normalizeQwenReport(input, environment) {
       completed = typeof input.prompt_id === "string" && input.prompt_id.length > 0
         && typeof input.last_assistant_message === "string" && input.last_assistant_message.trim() !== "";
       break;
-    // Qwen's documented StopFailure `error` names an account limit as
-    // Claude Code does; any other failure stays a plain stop.
+    // Qwen documents StopFailure as the end of a turn an API error or its
+    // loop detection stopped, with `error` in Claude Code's vocabulary.
     case "StopFailure":
-      turnFailure = stopFailureLimit(input.error);
-      if (turnFailure) attention = "error";
+      attention = "error";
+      turnFailure = stopFailureReason(input.error);
       break;
     case "SessionStart":
     case "SessionEnd":

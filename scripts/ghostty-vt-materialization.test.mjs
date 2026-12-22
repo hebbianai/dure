@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 
-import { ensureGhosttyVtProof } from "./ensure-ghostty-vt-proof.mjs";
+import { ensureGhosttyVtProof, LINUX_PROOF_BYTES } from "./ensure-ghostty-vt-proof.mjs";
 
 const temporaryDirectories = [];
 
@@ -105,7 +105,7 @@ test("reuses a finished artifact only as its receipt describes it, and makes roo
   expect(prepare).toThrow("builds again");
 });
 
-test("a Linux computer builds the proof it runs, and no other", () => {
+test("a Linux x86_64 computer builds both Linux musl proofs, and no other", () => {
   const prepare = (target) => {
     const requests = [];
     const cache = path.join(temporaryDirectory(), "cache");
@@ -126,15 +126,59 @@ test("a Linux computer builds the proof it runs, and no other", () => {
     }
     return { requests, message };
   };
-  expect(prepare("x86_64-unknown-linux-musl")).toEqual({
-    requests: [expect.stringContaining("/hmux-ghostty-vt-provenance-v2.tar.gz")],
-    message: "public download connection interrupted",
-  });
-  for (const target of ["aarch64-unknown-linux-musl", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]) {
+  for (const target of ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]) {
+    expect(prepare(target), target).toEqual({
+      requests: [expect.stringContaining("/hmux-ghostty-vt-provenance-v2.tar.gz")],
+      message: "public download connection interrupted",
+    });
+  }
+  for (const target of ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]) {
     const { requests, message } = prepare(target);
     expect(requests, target).toEqual([]);
     expect(message, target).toMatch(new RegExp(`^Only a Mac with Apple silicon builds the Ghostty VT proof for ${target}, and this host is Linux x86_64\\.\\n`));
   }
+});
+
+test("a Linux musl proof is used only with the bytes every host builds, and never built again for it", () => {
+  const cache = path.join(temporaryDirectory(), "cache");
+  const target = "aarch64-unknown-linux-musl";
+  const artifact = path.join(cache, "artifacts/recipe", target, "artifact");
+  const hash = (text) => createHash("sha256").update(text).digest("hex");
+  fs.mkdirSync(path.join(artifact, "lib"), { recursive: true });
+  fs.writeFileSync(path.join(artifact, "lib/libghostty-vt.a"), "library");
+  fs.writeFileSync(path.join(artifact, "hmux-ghostty-vt-proof.receipt"), [
+    "schema=hmux-ghostty-vt-artifact-v3",
+    `target=${target}`,
+    "headers=include/ghostty",
+    "headers_sha256=headers",
+    "library=lib/libghostty-vt.a",
+    `library_sha256=${hash("library")}`,
+    "",
+  ].join("\n"));
+  const prepare = (expectedBytes) =>
+    ensureGhosttyVtProof({
+      arch: "x64",
+      platform: "linux",
+      target,
+      environment: { DURE_GHOSTTY_VT_CACHE_ROOT: cache },
+      expectedBytes,
+      runCommand() {
+        throw new Error("builds again");
+      },
+    });
+  expect(prepare({ [target]: { library: hash("library"), headers: "headers" } })).toBe(artifact);
+  for (const expected of [{ library: hash("other"), headers: "headers" }, { library: hash("library"), headers: "other" }]) {
+    expect(() => prepare({ [target]: expected })).toThrow(
+      `The Ghostty VT proof for ${target} in ${artifact} holds library ${hash("library")} and headers headers, ` +
+        `not the library ${expected.library} and headers ${expected.headers} that every host builds from these pins.`,
+    );
+  }
+  // A proof the pins don't name is used as its receipt describes it.
+  expect(prepare({})).toBe(artifact);
+  // The pins are the bytes a hosted Mac (run 50927106959) and Linux x86_64 built.
+  expect(Object.keys(LINUX_PROOF_BYTES).sort()).toEqual(["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]);
+  expect(LINUX_PROOF_BYTES["aarch64-unknown-linux-musl"].library).toMatch(/^50877a90cddf/);
+  expect(LINUX_PROOF_BYTES["x86_64-unknown-linux-musl"].library).toMatch(/^28548c021614/);
 });
 
 test("the proof script, the build wrapper and the core crate pin the same Zig for each host", () => {
@@ -364,7 +408,7 @@ test.each([
   {
     host: { platform: "linux", arch: "arm64" },
     target: "aarch64-unknown-linux-musl",
-    reason: "Only a Mac with Apple silicon builds the Ghostty VT proof for aarch64-unknown-linux-musl, and this host is Linux arm64.",
+    reason: "Only a Mac with Apple silicon or a Linux x86_64 computer builds the Ghostty VT proof for aarch64-unknown-linux-musl, and this host is Linux arm64.",
     instead: /^On Linux, .*linux-packages-<run>-supply.*the commit its receipt\.json names.*DURE_LINUX_SUPPLY_DIR=<unpacked folder> pnpm app:linux:build\.$/,
   },
   {

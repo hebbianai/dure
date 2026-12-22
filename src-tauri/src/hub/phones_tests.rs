@@ -492,6 +492,22 @@ async fn pairing_says_why_the_relay_did_not_register() {
     assert!(!script.operations().contains(&"phone_hub.pair"));
 }
 
+/// A code names where the phone reaches the hub, so a registration that names
+/// no server draws none, and registers no phone.
+#[tokio::test]
+async fn pairing_draws_no_code_from_a_registration_that_names_no_server() {
+    let mut nameless = relay(true, true, DEFAULT_RELAY_ENDPOINT, None);
+    nameless["server_id"] = Value::Null;
+    let script = ScriptedBackend::default()
+        .then("phone_hub.status", Ok(registered_here()))
+        .then("phone_hub.status", Ok(status(nameless)));
+    let error = offer(&hub(&script), &Invites::new(&script), request())
+        .await
+        .err();
+    assert_eq!(error.as_deref(), Some(WAITING));
+    assert!(!script.operations().contains(&"phone_hub.pair"));
+}
+
 #[tokio::test]
 async fn pairing_needs_an_address_and_a_hosting_backend() {
     let script = ScriptedBackend::default();
@@ -893,11 +909,6 @@ struct Named<'a> {
 }
 
 impl PhoneHost for Named<'_> {
-    async fn endpoint(&self, advertised: &str) -> Result<(String, u16), String> {
-        self.log.note(format!("{} endpoint", self.name))?;
-        Ok((advertised.trim().to_string(), 0))
-    }
-
     async fn relay(&self) -> Result<RelayStatus, String> {
         self.log.note(format!("{} relay", self.name))?;
         Ok(RelayStatus {
@@ -1169,7 +1180,6 @@ async fn pairing_reaches_the_routes_hub_and_the_servers() {
     assert_eq!(
         hubs.log(),
         [
-            "backend endpoint",
             "backend relay",
             "backend relay",
             "backend register",
