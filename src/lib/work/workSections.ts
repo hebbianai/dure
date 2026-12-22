@@ -60,7 +60,7 @@ export interface WorkGroup<R> {
 /** Each lead with the agents it manages right after it, the leads first.
  * The rest keep their order. An agent whose lead stands in another group
  * stays here, on its own. */
-function leadsFirst<R extends WorkConversationRow>(rows: readonly R[]): Pick<WorkGroup<R>, "rows" | "under"> {
+export function leadsFirst<R extends WorkConversationRow>(rows: readonly R[]): Pick<WorkGroup<R>, "rows" | "under"> {
 	const held = new Set(rows.map((row) => row.key));
 	const workers = new Map<string, R[]>();
 	const tops: R[] = [];
