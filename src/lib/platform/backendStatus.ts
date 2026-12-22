@@ -168,6 +168,18 @@ export const saidGone =
 			(backend) => backend.profileId === profileId && backend.kind === "gone",
 		);
 
+/** Whether Settings → Backends says the backend of profile `profileId`
+ * reaches nothing: it can't be reached, it is gone, or its profile pins no
+ * host key, which reaches nothing either. */
+export const saidUnreachable =
+	(profileId: string | undefined) =>
+	({ backends }: { readonly backends: readonly BackendStatus[] }): boolean =>
+		backends.some(
+			(backend) =>
+				backend.profileId === profileId &&
+				(backend.kind === "unreachable" || backend.kind === "gone" || backend.kind === "notPinned"),
+		);
+
 /** Backends in the order a person deals with them: by status, then by name,
  * so the order stays the same from pass to pass. */
 export function backendsByAttention(
