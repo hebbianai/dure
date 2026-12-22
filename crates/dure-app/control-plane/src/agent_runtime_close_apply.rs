@@ -189,6 +189,7 @@ async fn advance_close(
     advance: AgentRuntimeCloseAdvanceV1,
     resting_turn: Option<&dure_app_sqlite::RestingTurn>,
 ) -> Result<AgentRuntimeCloseRecordV1, BackendDispatchError> {
+    let stopped = matches!(advance, AgentRuntimeCloseAdvanceV1::Stopped);
     let advanced = state
         .store
         .advance_close_with_resting_turn(
@@ -203,6 +204,15 @@ async fn advance_close(
         )
         .await
         .map_err(store_error)?;
+    // Nothing of a stopped conversation waits on its login (#2662).
+    if stopped
+        && let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
+            &close.intent.source_authority
+    {
+        state
+            .agent_conversation_runtimes
+            .forget_login_failure(&binding.interaction_session_id);
+    }
     crate::agent_runtime_changes::announce(state, &close.intent.source.agent_id).await;
     Ok(advanced)
 }

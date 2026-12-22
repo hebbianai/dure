@@ -17,6 +17,7 @@ use futures_util::future::BoxFuture;
 use super::child_result_delivery_tests::{chat_coordinator, manage_coordinator, parent_message};
 use super::team_personal_tests::{add, client, command, notes, switch};
 use super::*;
+use crate::agent_change_feed::AgentChangeEvent;
 use crate::phone_hub::personal_route::{
     AgentTurns, Passed, Route, Runtimes, TurnReader, hand_only, mention_ids, pass,
 };
@@ -148,7 +149,10 @@ impl Mentioned {
     /// The deliveries that wait, each with its agent.
     async fn waiting(&self) -> Vec<(DeliveryId, AgentRef)> {
         let opened = self.opened().await;
-        opened.pending(&self.home(), None, 200).await.unwrap()
+        opened
+            .pending(&self.home(), None, 200, Default::default())
+            .await
+            .unwrap()
     }
 
     /// The agents whose turn runs or is claimed, by the home's records.
@@ -537,10 +541,11 @@ async fn a_mention_handed_on_before_a_stop_is_had_once() {
     assert_eq!(mentioned.wakes.requests().len(), 1);
 }
 
-/// A mention of an agent that was stopped is refused, as one held when it
-/// stopped is dropped: it never waits for an agent that can't read it.
+/// A mention of an agent that stopped waits for it, unread, and the route
+/// rests: the stopped agent is not read again until its runtime changes, as
+/// its Resume or Start does. The mention goes then, once (#3407).
 #[tokio::test]
-async fn a_mention_of_a_stopped_agent_is_refused() {
+async fn a_mention_of_a_stopped_agent_goes_once_it_runs_again() {
     let mentioned = Mentioned::start().await;
     let turns = Turns::new(AgentTurns::Ended);
     let mut route = Route::default();
@@ -548,10 +553,63 @@ async fn a_mention_of_a_stopped_agent_is_refused() {
     let passed = mentioned.pass(&mut route, &turns).await;
     assert_eq!(
         mentioned.state_of(&delivery).await,
-        Some(DeliveryState::Refused)
+        Some(DeliveryState::Pending)
     );
     assert_eq!(passed, Passed::default());
     assert!(mentioned.wakes.requests().is_empty());
+
+    // It runs again, and nothing has said so yet.
+    turns.set(counted(0, false));
+    mentioned.pass(&mut route, &turns).await;
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Pending)
+    );
+    let other = AgentIdV1::new("agent-other").unwrap();
+    assert!(!route.runtime_changed(&AgentChangeEvent::Changed(vec![other])));
+
+    let agent = AgentIdV1::new(AGENT).unwrap();
+    assert!(route.runtime_changed(&AgentChangeEvent::Changed(vec![agent])));
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert!(passed.moved, "{passed:?}");
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Taken)
+    );
+    for _ in 0..2 {
+        mentioned.pass(&mut route, &turns).await;
+    }
+    assert_eq!(mentioned.wakes.requests().len(), 1);
+}
+
+/// A stopped agent is read again when the route wakes for the workspace, as
+/// when the person writes again: one that runs again with no change of its
+/// runtime seen gets what waited for it then (#3407).
+#[tokio::test]
+async fn a_stopped_agent_is_read_again_when_the_person_writes_again() {
+    let mentioned = Mentioned::start().await;
+    let turns = Turns::new(AgentTurns::Ended);
+    let mut route = Route::default();
+    let (_, first) = mentioned.mention("@coordinator anyone?", "c-1").await;
+    mentioned.pass(&mut route, &turns).await;
+
+    // One whose runtime can't be told after a wake stays passed over.
+    turns.set(AgentTurns::Unknown);
+    route.woken();
+    assert_eq!(mentioned.pass(&mut route, &turns).await, Passed::default());
+
+    turns.set(counted(0, false));
+    mentioned
+        .post(
+            "@coordinator still there?",
+            "c-2",
+            vec![mentioned.agent.clone()],
+        )
+        .await;
+    route.woken();
+    mentioned.pass(&mut route, &turns).await;
+    assert_eq!(mentioned.state_of(&first).await, Some(DeliveryState::Taken));
+    assert!(mentioned.waiting().await.is_empty());
 }
 
 /// The stop of an agent being removed can still be refused, and the agent
@@ -761,6 +819,35 @@ async fn a_removed_agent_lets_go_of_what_claimed_its_turn() {
     assert_eq!(mentioned.busy().await, Vec::<String>::new());
 }
 
+/// A stopped agent read for its claim runs again without a word of it:
+/// what waited for it was passed over in that pass, and goes in the next.
+#[tokio::test]
+async fn a_stopped_agent_read_for_its_claim_gets_what_waits_at_the_next_pass() {
+    let mentioned = Mentioned::start().await;
+    let turns = Turns::new(AgentTurns::Ended);
+    let mut route = Route::default();
+    let (_, delivery) = mentioned.mention("@coordinator anyone?", "c-1").await;
+    mentioned.keep(vec![gone_claim(AGENT)], Vec::new()).await;
+    mentioned.pass(&mut route, &turns).await;
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Pending)
+    );
+
+    turns.set(counted(0, false));
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert!(passed.waiting, "{passed:?}");
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Pending)
+    );
+    mentioned.pass(&mut route, &turns).await;
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Taken)
+    );
+}
+
 /// The backend's own reader tells a removed agent, whose record stays until
 /// its removal is finished, from a stopped one, which may run again. One it
 /// keeps no record of is removed too.
@@ -864,8 +951,8 @@ async fn mentions_that_cant_move_hold_up_no_other_agent() {
         }
     );
 
-    // Once the two agents can be told, their mentions go with no new
-    // delivery to wake the route. They stopped: the mentions are refused.
+    // Once the two agents can be told, they stopped: their mentions wait
+    // for them to run again (#3407).
     turns.set_others(AgentTurns::Ended);
     let (slow_delivery, _) = waiting.first().unwrap().clone();
     let passed = mentioned.pass(&mut route, &turns).await;
@@ -876,16 +963,16 @@ async fn mentions_that_cant_move_hold_up_no_other_agent() {
             waiting: true
         }
     );
-    assert_eq!(mentioned.waiting().await.len(), 0);
+    assert_eq!(mentioned.waiting().await.len(), 64);
     assert_eq!(
         mentioned.state_of(&slow_delivery).await,
-        Some(DeliveryState::Refused)
+        Some(DeliveryState::Pending)
     );
     assert_eq!(mentioned.wakes.requests().len(), 1);
 
     // That pass read a full page: the next goes on past it, and still
-    // doesn't rest. With nothing left, a pass from the start lets the
-    // route rest.
+    // doesn't rest. What waits for the stopped agents fills no page, so a
+    // pass from the start lets the route rest.
     let passed = mentioned.pass(&mut route, &turns).await;
     assert_eq!(
         passed,
@@ -902,6 +989,35 @@ async fn mentions_that_cant_move_hold_up_no_other_agent() {
             waiting: false
         }
     );
+
+    // A mention behind all that waits for the stopped agents goes at the
+    // pass its post wakes, which reads the stopped agents first.
+    mentioned
+        .post(
+            "@coordinator one more",
+            "c-2",
+            vec![mentioned.agent.clone()],
+        )
+        .await;
+    let (late, _) = mentioned.waiting().await.last().unwrap().clone();
+    route.woken();
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert!(passed.moved, "{passed:?}");
+    assert_eq!(mentioned.state_of(&late).await, Some(DeliveryState::Taken));
+
+    // So does one after the runtime announcements lagged.
+    mentioned
+        .post(
+            "@coordinator and another",
+            "c-3",
+            vec![mentioned.agent.clone()],
+        )
+        .await;
+    let (later, _) = mentioned.waiting().await.last().unwrap().clone();
+    assert!(route.runtime_changed(&AgentChangeEvent::Resync));
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert!(passed.moved, "{passed:?}");
+    assert_eq!(mentioned.state_of(&later).await, Some(DeliveryState::Taken));
 }
 
 /// What was let go at home is so even when the host refuses to hear of a

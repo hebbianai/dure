@@ -461,6 +461,11 @@ async fn durable_provider_failure_quiesces_recovery_after_one_attempt() {
             .unwrap(),
         Some(binding.clone()),
     );
+    // No login failed: what waits for the runtime reads as before (#2662).
+    assert_eq!(
+        state.agent_conversation_runtimes.login_failure(&binding),
+        None
+    );
 
     recovery.abort();
     let _ = recovery.await;
@@ -533,6 +538,15 @@ async fn assert_credential_authority_failure_parks(
         1,
         "an unrelated recovery wake must not retry parked credential authority {case}"
     );
+    // Recovery keeps the runtime's own login it failed on, for that exact
+    // binding, with the runtime's code (#2662).
+    assert_eq!(
+        state.agent_conversation_runtimes.login_failure(&binding),
+        Some(crate::runtime_login_failures::LoginFailure {
+            reason_code: "counting_structured_runtime_recovery_required".into(),
+            runtime_generation: binding.runtime.runtime_generation.clone(),
+        })
+    );
     assert_eq!(
         state
             .store
@@ -569,7 +583,8 @@ async fn transient_runtime_unavailability_still_retries_and_converges() {
     make_fixture_mutation_authority(&mut state);
     let agent_id = AgentIdV1::new("transient-runtime-recovery").unwrap();
     let provider_id = ProviderIdV1::new("provider.transient").unwrap();
-    initialize_recovery_runtime(&state, agent_id, provider_id.clone()).await;
+    let (_, binding) = initialize_recovery_runtime(&state, agent_id, provider_id.clone()).await;
+    let runtimes_registry = Arc::clone(&state.agent_conversation_runtimes);
     let attach_count = Arc::new(AtomicUsize::new(0));
     let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
     runtimes
@@ -586,6 +601,8 @@ async fn transient_runtime_unavailability_still_retries_and_converges() {
     eventually(async || attach_count.load(Ordering::SeqCst) >= 2)
         .await
         .expect("transient runtime unavailability must retain automatic recovery");
+    // An unavailable runtime is no login that failed (#2662).
+    assert_eq!(runtimes_registry.login_failure(&binding), None);
     tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     assert_eq!(
         attach_count.load(Ordering::SeqCst),

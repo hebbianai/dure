@@ -106,20 +106,33 @@ impl Planned {
 impl Opened {
     /// The deliveries that wait to go to `home`'s agents, oldest first,
     /// made after `after` when it names one, at most `limit`, each with its
-    /// agent.
+    /// agent. Those for the agents in `passed` are passed over: what waits
+    /// for them fills no page.
     pub(crate) async fn pending(
         &self,
         home: &HomeId,
         after: Option<DeliveryId>,
         limit: usize,
+        passed: BTreeSet<AgentRef>,
     ) -> Result<Vec<(DeliveryId, AgentRef)>, PersonalError> {
         let home = home.clone();
         self.look(move |facts| {
-            let pending = facts.pending_deliveries(&home, after.as_ref(), limit);
-            pending
-                .into_iter()
-                .map(|delivery| (delivery.id, delivery.agent))
-                .collect()
+            let (mut found, mut after) = (Vec::new(), after);
+            while found.len() < limit {
+                let page = facts.pending_deliveries(&home, after.as_ref(), limit);
+                let full = page.len() == limit;
+                after = page.last().map(|delivery| delivery.id.clone());
+                found.extend(
+                    page.into_iter()
+                        .filter(|delivery| !passed.contains(&delivery.agent))
+                        .map(|delivery| (delivery.id, delivery.agent)),
+                );
+                if !full {
+                    break;
+                }
+            }
+            found.truncate(limit);
+            found
         })
         .await
     }
