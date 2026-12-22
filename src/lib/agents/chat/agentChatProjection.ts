@@ -1,6 +1,7 @@
 import {
 	type AgentInteractionBindingV1,
 	type AgentTimelineActiveTurnV1,
+	type AgentTimelineItemBodyV1,
 	type AgentTimelinePageV1,
 	type AgentTimelineRowV1,
 	sameAgentRuntimeFence,
@@ -359,6 +360,35 @@ function foldToolSnapshots(
 	return projected;
 }
 
+/** Whether a turn holds at most the one message that opened it. Sending that
+ * message again would repeat work the agent had begun, or leave out what the
+ * person added to the turn. */
+function onlyItsMessage(rows: readonly AgentChatProjectedRow[]): boolean {
+	const messages = rows.filter(({ timeline }) => {
+		const { body } = timeline.item;
+		return body.type === "message" && body.role === "user";
+	});
+	return (
+		messages.length <= 1 &&
+		!rows.some(({ timeline }) => showsAgentWork(timeline.item.body))
+	);
+}
+
+function showsAgentWork(body: AgentTimelineItemBodyV1): boolean {
+	switch (body.type) {
+		case "message":
+			return body.role === "assistant";
+		case "pending_answer":
+		case "reasoning":
+		case "tool":
+		case "tool_input":
+		case "plan":
+			return true;
+		default:
+			return false;
+	}
+}
+
 /** `timeline` is the whole projected page: a failed turn's cause rows
  * include provider evidence, which never joins a turn's rows. */
 function finishTurn(
@@ -375,17 +405,23 @@ function finishTurn(
 	const failedMessageId = failureReason
 		? (terminalRow?.item.clientMessageId ?? null)
 		: null;
-	const failure = failureReason &&
-		terminalRow && {
-			itemId: terminalRow.item.itemId,
-			...presentTurnFailure(
-				failureReason,
-				turnFailureCause(timeline, failedMessageId),
-			),
-		};
 	const rows = foldToolSnapshots(
 		turn.rows.filter((row) => !isTurnFailureCauseRow(row, failedMessageId)),
 	);
+	const presented =
+		failureReason &&
+		presentTurnFailure(
+			failureReason,
+			turnFailureCause(timeline, failedMessageId),
+		);
+	const failure = presented &&
+		terminalRow && {
+			itemId: terminalRow.item.itemId,
+			...presented,
+			recoveries: onlyItsMessage(rows)
+				? presented.recoveries
+				: presented.recoveries.filter((recovery) => recovery !== "retry"),
+		};
 	return {
 		kind: "turn",
 		key: turn.key,

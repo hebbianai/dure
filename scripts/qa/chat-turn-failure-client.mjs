@@ -28,8 +28,12 @@ function expectation(state, expected) {
       detail: `HTTP 404 · ${expected.words}`,
       actions: [expected.chooseModel],
     },
-    "connection-lost": { sentence: expected.connectionLost, detail: expected.words, actions: [] },
-    overloaded: { sentence: expected.providerUnavailable, detail: expected.words, actions: [] },
+    "connection-lost": {
+      sentence: expected.connectionLost,
+      detail: expected.words,
+      actions: [expected.tryAgain],
+    },
+    overloaded: { sentence: expected.providerUnavailable, detail: expected.words, actions: [expected.tryAgain] },
     "signed-out": {
       sentence: expected.authenticationFailed,
       detail: expected.words,

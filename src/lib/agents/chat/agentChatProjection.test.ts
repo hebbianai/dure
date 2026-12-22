@@ -1335,6 +1335,50 @@ describe("turn failure reason projection", () => {
 		expect(plain && "failure" in plain).toBe(false);
 	});
 
+	it("offers to send a turn's message again only while the turn is just that message", () => {
+		type Body = AgentTimelinePageV1["rows"][number]["item"]["body"];
+		const recoveries = (...between: Body[]) => {
+			const bodies: Body[] = [
+				{ type: "lifecycle", state: "turn_started", detail: null },
+				{ type: "message", role: "user", markdown: "finish the report" },
+				...between,
+				{
+					type: "provider_evidence",
+					namespace: "provider.claude",
+					kind: "turn_failure_cause",
+					value: { error: "server_error", status: 529 },
+				},
+				{ type: "lifecycle", state: "turn_failed", detail: "provider_error" },
+			];
+			const [turn] = projectAgentChatTranscript(
+				bodies.map((body, index) => {
+					const next = row(index + 1);
+					next.item.clientMessageId = "message-9";
+					next.item.body = body;
+					return next;
+				}),
+			);
+			return turn?.kind === "turn" ? turn.failure?.recoveries : undefined;
+		};
+		expect(recoveries()).toEqual(["retry"]);
+		const work: Body[] = [
+			{ type: "message", role: "assistant", markdown: "Started" },
+			{ type: "reasoning", text: "Reading the notes" },
+			{
+				type: "tool",
+				toolCallId: "tool-1",
+				name: "Bash",
+				state: "completed",
+				input: null,
+				output: "ok",
+			},
+			// What the person added to the turn would be left out.
+			{ type: "message", role: "user", markdown: "and the summary" },
+		];
+		for (const body of work)
+			expect(recoveries(body), JSON.stringify(body)).toEqual([]);
+	});
+
 	it("shows a turn Claude ran on its own that its limit stopped as a failed turn", () => {
 		// The rows a turn with no prompt writes when its limit refuses it, all
 		// under the ID the driver named it by (#2790).

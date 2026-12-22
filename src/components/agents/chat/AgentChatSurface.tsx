@@ -66,6 +66,11 @@ export function AgentChatSurface({
 			shimmer={!replacing}
 			recovery={recovery}
 			offersModelPicker={launchSelection !== undefined}
+			composerClosed={
+				disabled ||
+				replacing ||
+				launchSelection?.presentation.switching === true
+			}
 			attachmentTarget={attachmentTarget}
 		>
 			<AgentTeamLine agentId={session.draftIdentity.agentId} />
