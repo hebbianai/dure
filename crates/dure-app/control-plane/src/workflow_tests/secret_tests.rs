@@ -359,10 +359,7 @@ async fn a_phone_reads_of_a_secrets_card_only_that_it_is_one_and_its_state() {
     let cursor = &before["answer"]["with"]["cursor"];
     let watched = on_a_phone(&state, "team.personal_watch", watch(cursor)).await;
     let told = watched["answer"]["with"]["events"].as_array().unwrap();
-    let asks: Vec<_> = told
-        .iter()
-        .filter_map(|event| event["message"].get("ask"))
-        .collect();
+    let asks: Vec<_> = told.iter().filter_map(|event| event.get("ask")).collect();
     assert_eq!(asks, [&left], "{watched}");
     for held in ["npm token", "NPM_TOKEN", "npm publish", "/work/site"] {
         assert!(!phone.to_string().contains(held), "{phone}");
