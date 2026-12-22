@@ -2152,16 +2152,15 @@ async fn a_dispatch_stop_withdraws_the_runs_open_questions() {
     state.phone_hub.notices = Notices::new(root.path(), true);
     state.request_slots = Arc::new(tokio::sync::Semaphore::new(crate::MAX_ACTIVE_REQUESTS));
     state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
-    let state = Arc::new(state);
     let ask = json!({
         "schemaVersion": 1, "text": "Which day?",
         "sender": { "agentId": seed.agent_id.as_str() },
         "ask": { "response": { "kind": "fields", "fields": [{ "id": "1", "label": "Day" }] } },
     });
-    let notify = notices::NOTIFY;
-    let answer =
-        request_over_test_connection(Arc::clone(&state), notify, "phone_hub.v1", ask).await;
-    let question = answer["result"]["kept"].clone();
+    let answer = notices::dispatch(&state, notices::NOTIFY, &ask)
+        .await
+        .unwrap();
+    let question = answer["kept"].clone();
     assert!(question["seq"].is_u64(), "{answer}");
     let ask_state = || async {
         let messages = super::kept_notice_tests::timeline(&state, &question["conversation"]).await;
