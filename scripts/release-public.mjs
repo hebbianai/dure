@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  RELEASE_FEEDS, STABLE_BLOCKER_LABEL, awaitServedFeed, planFeedUpdate, stableAdmission, stableManifest,
+  RELEASE_FEEDS, STABLE_BLOCKER_LABEL, awaitServedFeed, stableAdmission, stableManifest, writeFeed,
 } from "./lib/release-feed.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { draftReleaseNotes } from "./lib/release-notes.mjs";
@@ -625,18 +625,13 @@ function readFeed(channel) {
 function updateFeed(channel, tag, { bytes, signature }) {
   const feed = RELEASE_FEEDS[channel];
   const route = `repos/${COMPATIBILITY_REPOSITORY}/contents/${feed.path}`;
-  const read = () => readFeed(channel);
-  const plan = (previous) =>
-    planFeedUpdate({ channel, tag, bytes, signature, previous });
-  const update = plan(read());
-  if (update) {
-    try {
-      api(route, { input: update, compatibility: true });
-    } catch (error) {
-      if (plan(read()) !== null) throw error;
-    }
-  }
-  if (plan(read()) !== null) throw new Error(`${channel}_metadata_readback_mismatch`);
+  writeFeed({ channel, tag, bytes, signature }, {
+    read: () => readFeed(channel),
+    write: (input) => api(route, { input, compatibility: true }),
+    interval: duration("DURE_RELEASE_FEED_READBACK_POLL_MS", 2_000),
+    wait: duration("DURE_RELEASE_FEED_READBACK_WAIT_MS", 60_000),
+    sleep,
+  });
   const interval = duration("DURE_RELEASE_FEED_POLL_MS", 20_000);
   const polls = Math.floor(
     duration("DURE_RELEASE_FEED_WAIT_MS", 360_000) / Math.max(interval, 1),
