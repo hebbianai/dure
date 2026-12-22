@@ -1269,6 +1269,7 @@
 .prose-terminal h1 { font-size: 1.7em; border-bottom: 1px solid var(--border); padding-bottom: 0.3em; }
 .prose-terminal h2 { font-size: 1.4em; border-bottom: 1px solid var(--border); padding-bottom: 0.25em; }
 .prose-terminal h3 { font-size: 1.2em; }
+.prose-terminal strong { color: var(--foreground); font-weight: 600; }
 .prose-terminal p { margin: 0.8em 0; }
 .prose-terminal a { color: var(--link); text-decoration: underline; }
 .prose-terminal ul,
@@ -1333,20 +1334,39 @@
 .prose-terminal.prose-flush > :is(ul, ol):last-child > li:last-child > :last-child {
     margin-bottom: 0;
 }
-/* A team message's own blocks (TeamMessageContent) fit a message: its six
-   heading levels take three sizes set from the message's own, with no rule
-   under them, and its rules and tables keep a paragraph's spacing. */
+/* A team message's own blocks (TeamMessageContent) fit a message while
+   keeping headings visibly distinct from body prose: h1–h4 step down cleanly
+   from the message's base size, h1–h2 carry a subtle divider rule, and
+   rules/tables keep a paragraph's spacing. */
 .prose-terminal.prose-message :is(h1, h2, h3, h4, h5, h6) {
     color: var(--foreground);
     font-size: 1em;
     font-weight: 600;
     line-height: 1.35;
-    margin: 1.1em 0 0.4em;
+    margin: 1.15em 0 0.4em;
     padding: 0;
     border: none;
 }
-.prose-terminal.prose-message h1 { font-size: 1.25em; }
-.prose-terminal.prose-message h2 { font-size: 1.125em; }
+.prose-terminal.prose-message h1 {
+    font-size: 1.45em;
+    font-weight: 700;
+    margin: 1.4em 0 0.5em;
+    padding-bottom: 0.25em;
+    border-bottom: 1px solid var(--border);
+}
+.prose-terminal.prose-message h2 {
+    font-size: 1.28em;
+    margin: 1.35em 0 0.45em;
+    padding-bottom: 0.2em;
+    border-bottom: 1px solid var(--border);
+}
+.prose-terminal.prose-message h3 {
+    font-size: 1.14em;
+    margin: 1.25em 0 0.4em;
+}
+.prose-terminal.prose-message h4 {
+    font-size: 1.04em;
+}
 .prose-terminal.prose-message :is(hr, table) { margin: 0.8em 0; }
 /* A header cell lines up with its column; an alignment the table asks for
    is the cell's own style and wins. */
