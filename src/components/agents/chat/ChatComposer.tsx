@@ -3,6 +3,7 @@ import { CornerUpLeft, Square, X, Zap } from "lucide-react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
+import { ChatContextIndicator } from "@/components/agents/chat/ChatContextIndicator";
 import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
 import {
 	ChatRuntimeRepairNotice,
@@ -821,33 +822,39 @@ export function ChatComposer({
 				</>
 			}
 			action={
-				canInterrupt && session.activeTurn ? (
-					<Button
-						type="button"
-						size="icon-sm"
-						variant="outline"
-						className="rounded-full"
-						title={t("agents.chat.interrupt")}
-						disabled={disabled || session.interrupting}
-						onClick={() => void session.interrupt().catch(() => {})}
-					>
-						<Square aria-hidden="true" className="fill-current" />
-					</Button>
-				) : (
-					<ChatComposerSendButton
-						disabled={
-							disabled ||
-							draftMoving ||
-							switchInFlight ||
-							submissionInFlight ||
-							(!draft.trim() && attachments.length === 0) ||
-							session.sending ||
-							session.retryTurnAvailable ||
-							session.phase !== "ready" ||
-							providerExit !== undefined
-						}
+				<div className="flex items-center gap-1.5">
+					<ChatContextIndicator
+						session={session}
+						hidden={replacementInFlight}
 					/>
-				)
+					{canInterrupt && session.activeTurn ? (
+						<Button
+							type="button"
+							size="icon-sm"
+							variant="outline"
+							className="rounded-full"
+							title={t("agents.chat.interrupt")}
+							disabled={disabled || session.interrupting}
+							onClick={() => void session.interrupt().catch(() => {})}
+						>
+							<Square aria-hidden="true" className="fill-current" />
+						</Button>
+					) : (
+						<ChatComposerSendButton
+							disabled={
+								disabled ||
+								draftMoving ||
+								switchInFlight ||
+								submissionInFlight ||
+								(!draft.trim() && attachments.length === 0) ||
+								session.sending ||
+								session.retryTurnAvailable ||
+								session.phase !== "ready" ||
+								providerExit !== undefined
+							}
+						/>
+					)}
+				</div>
 			}
 		/>
 	);
