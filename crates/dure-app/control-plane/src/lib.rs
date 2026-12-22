@@ -344,9 +344,10 @@ pub struct ServeOptions {
     pub activation_source_generation: Option<String>,
     pub staged: bool,
     /// The person's home, whose own Claude login the backend's usage check
-    /// reads beside the registered accounts (#3202). `None` reads the
-    /// registered accounts alone, as a test does, so that no test reads the
-    /// login of the person running it.
+    /// reads beside the registered accounts, and the `HOME` it reads and
+    /// renews every account with (#3202). `None`, as a test passes, checks no
+    /// account: each reads as the home unavailable, so no test reads or
+    /// renews a login of the person running it.
     pub person_home: Option<PathBuf>,
 }
 

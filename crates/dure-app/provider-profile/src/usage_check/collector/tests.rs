@@ -12,6 +12,10 @@ impl UsageHome for TestHome {
         Ok(self.0.clone())
     }
 
+    fn person_home(&self) -> Option<PathBuf> {
+        Some(self.0.join("person"))
+    }
+
     fn keep_private(&self, root: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(root)?;

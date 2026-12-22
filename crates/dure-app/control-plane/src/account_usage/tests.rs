@@ -113,7 +113,10 @@ fn account(root: &Path, name: &str) -> (String, UsageAccount) {
 fn accounts_in(root: &Path) -> ProviderAccounts<CountingUsage> {
     let home = root.join("dure");
     std::fs::create_dir_all(&home).unwrap();
-    ProviderAccounts::new(Arc::new(BackendHome(home)))
+    ProviderAccounts::new(Arc::new(BackendHome {
+        person: Some(root.join("person")),
+        root: home,
+    }))
 }
 
 async fn until(what: &str, done: impl Fn() -> bool) {

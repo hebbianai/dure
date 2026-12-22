@@ -40,6 +40,12 @@ impl UsageHome for AppHome {
     fn keep_private(&self, root: &Path) -> std::io::Result<()> {
         crate::app_home::ensure_app_root(root)
     }
+
+    fn person_home(&self) -> Option<PathBuf> {
+        std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+    }
 }
 
 struct CollectorShared {
@@ -281,6 +287,11 @@ mod tests {
 
         fn keep_private(&self, root: &Path) -> std::io::Result<()> {
             crate::app_home::ensure_app_root(root)
+        }
+
+        /// Never the person's own: a test reads no login of theirs.
+        fn person_home(&self) -> Option<PathBuf> {
+            Some(self.0.join("person"))
         }
     }
 

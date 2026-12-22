@@ -1,7 +1,7 @@
 //! The backend's own check of its Claude accounts' usage (#3202). A build
 //! whose capability list says [`CAPABILITY`] checks the accounts registered
-//! in its Dure home while it is the authority, as the app checks its own,
-//! and the app beside it defers to it
+//! in its Dure home, and the person's own login, while it is the authority,
+//! as the app checks its own, and the app beside it defers to it
 //! (`src-tauri/src/account_usage_collector.rs`). The check runs
 //! in the shared engine (`dure_provider_profile::usage_check`); this module
 //! gives it the backend's home, catalog and authority.
@@ -55,12 +55,20 @@ pub(crate) fn checks() -> bool {
         .any(|capability| capability == CAPABILITY)
 }
 
-/// The backend's Dure home, where the app beside it reads the readings.
-struct BackendHome(PathBuf);
+/// The backend's Dure home, where the app beside it reads the readings, and
+/// the person's home it was started with (`ServeOptions::person_home`).
+struct BackendHome {
+    root: PathBuf,
+    person: Option<PathBuf>,
+}
 
 impl UsageHome for BackendHome {
     fn root(&self) -> Result<PathBuf, String> {
-        Ok(self.0.clone())
+        Ok(self.root.clone())
+    }
+
+    fn person_home(&self) -> Option<PathBuf> {
+        self.person.clone()
     }
 
     fn keep_private(&self, root: &Path) -> std::io::Result<()> {
@@ -140,7 +148,10 @@ pub(crate) async fn check_when_active(
     if !checks() {
         return;
     }
-    let accounts = ProviderAccounts::<ClaudeUsage>::new(Arc::new(BackendHome(state.home.clone())));
+    let accounts = ProviderAccounts::<ClaudeUsage>::new(Arc::new(BackendHome {
+        root: state.home.clone(),
+        person: person_home.clone(),
+    }));
     follow(
         &accounts,
         || claude_catalog(Arc::clone(&state), person_home.as_deref()),

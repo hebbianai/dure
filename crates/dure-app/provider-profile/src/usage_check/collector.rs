@@ -225,6 +225,11 @@ pub trait UsageHome: Send + Sync + 'static {
 
     /// Keeps `root` private to this account before anything is put in it.
     fn keep_private(&self, root: &Path) -> std::io::Result<()>;
+
+    /// The person's home: where their own login is, and the `HOME` an
+    /// account is read and renewed with. `None` checks no account; each
+    /// reads as the home unavailable.
+    fn person_home(&self) -> Option<PathBuf>;
 }
 
 /// One account of the catalog with what this host recorded about its limits,
@@ -629,9 +634,8 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         if accounts.is_empty() {
             return Round::Read;
         }
-        let home = match std::env::var("HOME") {
-            Ok(home) => PathBuf::from(home),
-            Err(_) => return self.record_all_failures(&accounts, R::HOME_UNAVAILABLE),
+        let Some(home) = self.dure_home.person_home() else {
+            return self.record_all_failures(&accounts, R::HOME_UNAVAILABLE);
         };
         let context = match R::prepare(&home).await {
             Ok(context) => context,
