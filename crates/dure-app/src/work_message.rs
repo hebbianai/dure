@@ -30,8 +30,8 @@ const NOT_PUT: &str = ": it could not be put on this computer";
 const MAX_ANSWERED: usize = 200;
 
 /// What `text` says to a person, when it is a message the person wrote in
-/// Work: their words, or the names of the files when they sent only files.
-/// It may be cut anywhere after the instructions. `None` for one that says
+/// Work: their words, with what became of a file that is not on the computer,
+/// or the names of the files when they sent only files. It may be cut anywhere after the instructions. `None` for one that says
 /// nothing, and for any other text.
 #[must_use]
 pub fn work_message_preview(text: &str) -> Option<String> {
@@ -51,11 +51,15 @@ pub fn work_message_preview(text: &str) -> Option<String> {
     if words.is_empty() {
         return None;
     }
-    let words = words.join("\n");
-    if !words.trim().is_empty() {
-        return Some(words);
+    let (paths, missing): (Vec<&str>, Vec<&str>) =
+        files.into_iter().partition(|file| is_path(file));
+    let said = [words.join("\n"), missing.join("\n")];
+    let said = said.into_iter().filter(|part| !part.is_empty());
+    let said = said.collect::<Vec<_>>().join("\n\n");
+    if !said.trim().is_empty() {
+        return Some(said);
     }
-    let names: Vec<&str> = files
+    let names: Vec<&str> = paths
         .into_iter()
         .map(|file| file.rsplit(['/', '\\']).next().unwrap_or(file))
         .collect();
@@ -112,7 +116,10 @@ fn after_form<'t>(form: &str, text: &'t str) -> Option<(Option<&'t str>, bool, &
             _ => {
                 let end = text.find(|char: char| !may_stand(word, char))?;
                 let (value, after) = text.split_at(end);
-                if value.is_empty() || word == "id" && !value.starts_with(char::is_alphanumeric) {
+                if value.is_empty()
+                    || value.len() > longest(word)
+                    || word == "id" && !value.starts_with(char::is_alphanumeric)
+                {
                     return None;
                 }
                 read.push((word, value));
@@ -133,6 +140,16 @@ fn may_stand(word: &str, char: char) -> bool {
         "name" => char != '`' && char != '\n',
         "id" => char.is_ascii_alphanumeric() || matches!(char, '.' | '_' | ':' | '-'),
         _ => char.is_ascii_digit(),
+    }
+}
+
+/// The most bytes a form's `word` stands for, as `dure_team` bounds them, so
+/// no words of another kind fit.
+fn longest(word: &str) -> usize {
+    match word {
+        "name" => 80,
+        "id" => 128,
+        _ => 20,
     }
 }
 
@@ -163,7 +180,7 @@ fn files(after: &str) -> Option<Vec<&str>> {
             .map_or(("", lines), |end| lines.split_at(end + 1))
     })?;
     let mut files = Vec::new();
-    for line in written.lines() {
+    for line in written.split_terminator('\n') {
         let file = line.strip_prefix("- ")?;
         if !is_path(file) && !file.ends_with(NOT_PUT) {
             return None;
