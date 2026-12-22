@@ -25,7 +25,7 @@ export interface FailedStart {
 
 /** `starting`: it may still be at it. `other`: it has, had or will have no
  * agent that this could say anything of. */
-export type StartReading =
+type StartReading =
 	| { readonly is: "failed"; readonly start: FailedStart }
 	| { readonly is: "starting" | "other" };
 
