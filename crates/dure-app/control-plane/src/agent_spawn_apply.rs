@@ -16,8 +16,8 @@ use dure_app::{
     AgentSpawnStageEvidenceV1, AgentSpawnStageInputsV1, AgentSpawnStageV1,
     AgentSpawnStartupGateKindV1, AgentSpawnStartupGateV1, AgentSpawnTerminalOutcomeV1,
     AgentSpawnWorktreePolicyV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, AgentTurnIdV1,
-    DomainStore, OperationEventIdV1, OperationIdV1, ProviderIdV1, ProviderLaunchFeatureIdV1,
-    SessionBindingRecordV1, WorkflowPromptActivityObservationRequestV1,
+    DomainStore, DomainStoreErrorV1, OperationEventIdV1, OperationIdV1, ProviderIdV1,
+    ProviderLaunchFeatureIdV1, SessionBindingRecordV1, WorkflowPromptActivityObservationRequestV1,
     WorkflowPromptActivityObserver, WorkflowPromptActivityStateV1, WorkflowPromptDeliverer,
     WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
     WorkflowSessionLaunchReceiptV1, WorkflowSessionLaunchRequestV1,
@@ -1259,8 +1259,7 @@ async fn persist_native_runtime_selection(
             Some(reference_id.clone())
         }
     };
-    let existing = store
-        .agent_checkpoint_binding_authority(&receipt.plan.agent_id)
+    let existing = read_existing_checkpoint_binding_authority(store, &receipt.plan.agent_id)
         .await
         .map_err(|error| binding_failed(error.to_string()))?;
     let exact = existing.as_ref().is_some_and(|authority| {
@@ -1334,6 +1333,69 @@ async fn persist_native_runtime_selection(
             )
         })?;
     Ok(())
+}
+
+const BINDING_READ_BUSY_RETRY_DELAY: Duration = Duration::from_millis(25);
+
+/// Reads the Agent's existing checkpoint binding after a native provider has
+/// already started. On a transient store `Busy` error, performs one bounded
+/// fresh read so the running session can still be bound without relaunching
+/// the provider or resending its prompt (#2884).
+async fn read_existing_checkpoint_binding_authority(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+) -> Result<Option<AgentCheckpointBindingAuthorityV1>, DomainStoreErrorV1> {
+    match read_checkpoint_binding_authority_once(store, agent_id).await {
+        Err(DomainStoreErrorV1::Busy { .. }) => {
+            tokio::time::sleep(BINDING_READ_BUSY_RETRY_DELAY).await;
+            read_checkpoint_binding_authority_once(store, agent_id).await
+        }
+        other => other,
+    }
+}
+
+async fn read_checkpoint_binding_authority_once(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+) -> Result<Option<AgentCheckpointBindingAuthorityV1>, DomainStoreErrorV1> {
+    #[cfg(test)]
+    if binding_read_fault::take_busy(agent_id.as_str()) {
+        return Err(DomainStoreErrorV1::Busy {
+            operation: "read_checkpoint_binding_authority",
+        });
+    }
+    store.agent_checkpoint_binding_authority(agent_id).await
+}
+
+#[cfg(test)]
+mod binding_read_fault {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    static REMAINING_BUSY_READS: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+    pub(super) fn inject_busy(agent_id: &str, count: usize) {
+        REMAINING_BUSY_READS
+            .lock()
+            .unwrap()
+            .insert(agent_id.to_owned(), count);
+    }
+
+    pub(super) fn take_busy(agent_id: &str) -> bool {
+        let mut map = REMAINING_BUSY_READS.lock().unwrap();
+        let Some(remaining) = map.get_mut(agent_id) else {
+            return false;
+        };
+        if *remaining == 0 {
+            map.remove(agent_id);
+            return false;
+        }
+        *remaining -= 1;
+        if *remaining == 0 {
+            map.remove(agent_id);
+        }
+        true
+    }
 }
 
 async fn persist_structured_runtime_selection(

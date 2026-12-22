@@ -39,6 +39,20 @@ use marker::{
     reobserve_same_profile_directory,
 };
 
+/// Coarse-tick file systems can stamp a file's change time up to one scheduler
+/// tick (~10 ms) behind the wall clock. A marker stamped within this margin
+/// before `host_created_unix_ms` may have been renewed just after the Host
+/// started, so it is treated as ambiguous rather than claimed as the Agent's
+/// own generation (#2044).
+const FILE_TIMESTAMP_CLOCK_TICK_MARGIN_MS: u64 = 10;
+
+fn generation_predates_host(since_unix_ms: i64, host_created_unix_ms: u64) -> bool {
+    u64::try_from(since_unix_ms)
+        .ok()
+        .and_then(|since| since.checked_add(FILE_TIMESTAMP_CLOCK_TICK_MARGIN_MS))
+        .is_some_and(|earliest| earliest < host_created_unix_ms)
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RegisterProviderCredentialProfileBodyV1 {
@@ -1461,10 +1475,12 @@ where
 
     /// The generation of the login an Agent's process was started on, when its
     /// `stored` profile names the account ID alone: the one registered for the
-    /// ID now, if it was in the account's folder before the process's Host was
-    /// created, at `host_created_unix_ms`. The provider starts no earlier than
-    /// its Host. A generation that came later, or a time that is not known,
-    /// proves nothing: the ID may have had another login then.
+    /// ID now, if it was in the account's folder clearly before the process's
+    /// Host was created, at `host_created_unix_ms`. The provider starts no
+    /// earlier than its Host. A generation stamped within one coarse kernel
+    /// tick before `host_created_unix_ms`, or later, or when the Host's time
+    /// is not known, proves nothing: file stamps can trail the wall clock by
+    /// up to one tick, and the ID may have had another login then.
     pub(crate) async fn generation_at_start(
         &self,
         provider_id: &ProviderIdV1,
@@ -1484,8 +1500,8 @@ where
         let published =
             read_published_profile_generation(&folder, provider_id, reference_id, error).ok()??;
         (published.generation == registered.profile.credential_generation
-            && u64::try_from(published.since_unix_ms).ok()? < host_created_unix_ms)
-            .then_some(published.generation)
+            && generation_predates_host(published.since_unix_ms, host_created_unix_ms))
+        .then_some(published.generation)
     }
 
     /// `stored` with the generation `generation_at_start` proves, as a
@@ -3276,7 +3292,8 @@ mod tests {
         };
 
         let first = register().await;
-        let started = changed_at_ms() + 1;
+        let first_changed = changed_at_ms();
+        let started = first_changed + FILE_TIMESTAMP_CLOCK_TICK_MARGIN_MS + 1;
         let at_start = async |stored: &AgentExecutionProfileV1, host: Option<u64>| {
             registry.login_at_start(&claude, stored, host).await
         };
@@ -3286,8 +3303,16 @@ mod tests {
         );
         for (host, why) in [
             (
-                Some(started - 1),
+                Some(first_changed),
                 "registered in the Host's own millisecond",
+            ),
+            (
+                Some(first_changed + 1),
+                "registered within one clock tick of the Host start",
+            ),
+            (
+                Some(first_changed + FILE_TIMESTAMP_CLOCK_TICK_MARGIN_MS),
+                "registered exactly one clock tick before the Host start",
             ),
             (Some(started - 60_000), "registered after the Host started"),
             (None, "a Host that does not say when it started"),
@@ -3315,7 +3340,7 @@ mod tests {
             id_alone,
             "the folder was replaced while the Agent ran"
         );
-        let restarted = changed_at_ms() + 1;
+        let restarted = changed_at_ms() + FILE_TIMESTAMP_CLOCK_TICK_MARGIN_MS + 1;
         assert_eq!(
             at_start(&id_alone, Some(restarted)).await,
             login("acc-profile-a", Some(&second)),
@@ -3334,12 +3359,41 @@ mod tests {
             "the old login came back after the Agent started"
         );
         // Registering an ID again that keeps its generation changes nothing.
-        let again = changed_at_ms() + 1;
+        let again = changed_at_ms() + FILE_TIMESTAMP_CLOCK_TICK_MARGIN_MS + 1;
         assert_eq!(register().await, first);
         assert_eq!(
             at_start(&id_alone, Some(again)).await,
             login("acc-profile-a", Some(&first))
         );
+    }
+
+    /// On a coarse-tick file system (up to 10 ms tick), a login renewed right
+    /// after a Host starts can receive a ctime rounded down to the start of the
+    /// Host's own tick, earlier than `host_created_unix_ms`. That rounded stamp
+    /// must be treated as ambiguous rather than claimed as the Agent's own
+    /// (#2044).
+    #[test]
+    fn login_renewed_within_one_coarse_clock_tick_after_host_start_is_not_claimed() {
+        let round_down_to_tick = |wall_ms: u64, tick_ms: u64| (wall_ms / tick_ms) * tick_ms;
+
+        for tick_ms in [1_u64, 4, 10] {
+            let tick_start = 1_700_000_000_000_u64;
+            for offset in 0..tick_ms {
+                let host_created_unix_ms = tick_start + offset;
+                let renewed_wall_ms = host_created_unix_ms + 1;
+                let rounded_ctime_ms = round_down_to_tick(renewed_wall_ms, tick_ms) as i64;
+                assert!(
+                    !generation_predates_host(rounded_ctime_ms, host_created_unix_ms),
+                    "tick={tick_ms} offset={offset} ctime={rounded_ctime_ms} host={host_created_unix_ms} must stay ambiguous"
+                );
+            }
+            // A login stamped before the full clock-tick margin still claims.
+            let old_ctime_ms = (tick_start - FILE_TIMESTAMP_CLOCK_TICK_MARGIN_MS - 1) as i64;
+            assert!(generation_predates_host(old_ctime_ms, tick_start));
+        }
+        // Negative or same-timestamp stamps never claim.
+        assert!(!generation_predates_host(-1, 100));
+        assert!(!generation_predates_host(i64::MAX, i64::MAX as u64));
     }
 
     #[tokio::test]
