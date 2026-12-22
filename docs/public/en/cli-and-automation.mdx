@@ -106,7 +106,7 @@ The sender is self-declared: as with `dure send`, any program running as your us
 
 ## Give an agent's command a password, key or code
 
-When a command needs a secret, the agent runs it with `dure secret run`, and you type the value into a card in Work. The command gets it in one environment variable, and the agent never reads it:
+When a command needs a secret, the agent runs it with `dure secret run`, and you type the value into a card in Work. Only that command gets it, in one environment variable. The agent sees what the command prints:
 
 ```sh
 dure secret run NPM_TOKEN="npm token" -- npm publish

@@ -3,8 +3,10 @@
 // `?scene=` picks what shows: `give` (the default) is the open card with its
 // masked box; `short` is it with a value too short to give typed in;
 // `held` is the value given and held, with Take it back; `used` is it once
-// the command used it; `elsewhere` is the open card where this computer's
-// backend does not take it; `declined` is the card the person declined.
+// the command used it; `elsewhere` is the open card on a server's backend,
+// which names that computer; `unnamed` is it where no name is known, as on
+// this computer's backend from before the card; `declined` is the card the
+// person declined.
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -187,11 +189,19 @@ function WorkSecretFixture() {
 		() => store.getState(),
 	);
 	const actions = useMemo(
-		() => ({ ...channelsActions(store, host.client), ...(scene === "elsewhere" ? {} : { secrets }) }),
+		() => ({
+			...channelsActions(store, host.client),
+			...(scene === "elsewhere" || scene === "unnamed" ? {} : { secrets }),
+		}),
 		[],
 	);
 	const appAgents = useMemo(() => new Map([[agent.id, { provider: agent.provider, title: agent.name }]]), []);
-	const snapshot = useMemo(() => withAppAgents(channelsSnapshot(state, ORG, false), appAgents), [state, appAgents]);
+	const snapshot = useMemo(() => {
+		const read = withAppAgents(channelsSnapshot(state, ORG, false), appAgents);
+		// The agent's backend runs on a server, as the person calls it.
+		if (scene !== "elsewhere") return read;
+		return { ...read, organizations: read.organizations.map((each) => ({ ...each, server: "build-mac" })) };
+	}, [state, appAgents]);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
 	useTyped(scene === "short" ? "abc" : undefined);
 	return (

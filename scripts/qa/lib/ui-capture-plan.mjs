@@ -117,7 +117,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",
     viewport: { width: 900, height: 640 },
-    scenes: ["give", "short", "held", "used", "elsewhere", "declined"],
+    scenes: ["give", "short", "held", "used", "elsewhere", "unnamed", "declined"],
     about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, and where it can't be given",
   },
   "work-side": {

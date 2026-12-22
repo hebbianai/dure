@@ -1,5 +1,5 @@
 import { Check } from "lucide-react";
-import { useEffect, useId, useReducer, useState } from "react";
+import { useCallback, useEffect, useId, useReducer, useRef, useState } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamKeepDecided } from "@/components/team/TeamDecisions";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
@@ -187,8 +187,22 @@ const SECRET_NOTE = {
 	declined: "team.secret.declined",
 	given: "team.secret.given",
 	gone: "team.secret.gone",
-	elsewhere: "team.secret.elsewhere",
 } as const;
+
+/** Where a value can't be given from here: in Work on the computer the
+ * agent's backend runs on, named whole as the person calls it where this
+ * app knows the name. */
+function GiveItOn({ computer }: { computer: string | undefined }) {
+	if (computer === undefined) return <p className="m-0 text-muted-foreground">{t("team.secret.elsewhereUnnamed")}</p>;
+	const [before, after] = tAround("team.secret.elsewhere", "computer");
+	return (
+		<p className="m-0 text-muted-foreground">
+			{before}
+			<WholeWords text={computer} />
+			{after}
+		</p>
+	);
+}
 
 /** A line whose words hold `code` at `slot`, drawn as code and kept whole
  * where it can be: the words around it are the reader's language. */
@@ -269,7 +283,24 @@ function Secret({
 	const id = useId();
 	const { snapshot, actions } = useTeamChannels();
 	const secrets = actions.secrets;
-	const [typed, setTyped] = useState("");
+	// The computer the agent's backend runs on: a server's, as the person
+	// calls it; this computer's has no name here.
+	const { organization } = conversationOf(conversation);
+	const computer = snapshot.organizations.find((each) => each.id === organization)?.server;
+	// The value is in the box alone, never in this card's state: what is
+	// kept is whether there is one and why it can't be given. The box is
+	// emptied when it goes, as on Give.
+	const box = useRef<HTMLInputElement | null>(null);
+	const holdBox = useCallback((node: HTMLInputElement) => {
+		box.current = node;
+		return () => {
+			node.value = "";
+			box.current = null;
+		};
+	}, []);
+	const [typed, setTyped] = useState<{ filled: boolean; problem?: ReturnType<typeof secretValueProblem> }>({
+		filled: false,
+	});
 	const [joined, setJoined] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
@@ -277,7 +308,7 @@ function Secret({
 	const { held, nowMs, readAgain } = useHeldSecret(secrets, conversation, message.seq, heard);
 	const here = secrets !== undefined && message.author !== snapshot.viewer;
 	const view = secretCardView(ask, settled, held, here, nowMs);
-	const problem = typed === "" ? undefined : secretValueProblem(typed);
+	const { problem } = typed;
 	const off = busy || closed || decline.off;
 	const change = (request: (secrets: TeamSecretActions) => Promise<TeamOutcome>) => {
 		if (!secrets) return;
@@ -301,10 +332,11 @@ function Secret({
 					className="flex flex-col gap-1.5"
 					onSubmit={(event) => {
 						event.preventDefault();
-						if (off || typed === "" || problem !== undefined) return;
-						const value = typed;
+						const value = box.current?.value ?? "";
+						if (off || value === "" || secretValueProblem(value) !== undefined) return;
 						// Out of the box at once: the backend holds it now.
-						setTyped("");
+						if (box.current) box.current.value = "";
+						setTyped({ filled: false });
 						change((secrets) => secrets.give(conversation, message.seq, value));
 					}}
 				>
@@ -318,7 +350,7 @@ function Secret({
 						autoCapitalize="off"
 						autoCorrect="off"
 						spellCheck={false}
-						value={typed}
+						ref={holdBox}
 						className="h-auto min-h-7 text-[length:inherit] leading-[inherit]"
 						disabled={off}
 						onPaste={(event) => {
@@ -328,8 +360,9 @@ function Secret({
 							setJoined(true);
 						}}
 						onChange={(event) => {
+							const value = event.target.value;
 							setJoined(false);
-							setTyped(event.target.value);
+							setTyped({ filled: value !== "", problem: value === "" ? undefined : secretValueProblem(value) });
 						}}
 					/>
 					{(joined || problem !== undefined) && (
@@ -341,7 +374,7 @@ function Secret({
 							size="xs"
 							wrap
 							className="text-[length:inherit] leading-[inherit]"
-							disabled={off || typed === "" || problem !== undefined}
+							disabled={off || !typed.filled || problem !== undefined}
 						>
 							{t("team.secret.give")}
 						</Button>
@@ -377,6 +410,7 @@ function Secret({
 			)}
 			{note && <p className="m-0 text-muted-foreground">{t(note)}</p>}
 			{/* Why it can't be given here comes first, then what can be done. */}
+			{view.view === "elsewhere" && <GiveItOn computer={computer} />}
 			{view.view === "elsewhere" && decline.allowed && (
 				<Button
 					type="button"

@@ -6,7 +6,9 @@ import { TeamAsk } from "@/components/team/TeamAsk";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamDecidedCount, TeamDecisionsProvider } from "@/components/team/TeamDecisions";
 import { t } from "@/lib/i18n";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { createProjectDecisions, type ProjectDecisions, type TeamDecision } from "@/lib/team/projectDecisions";
+import { useStore } from "@/store";
 import {
 	type TeamAsk as Ask,
 	type TeamChannelsActions,
@@ -396,8 +398,14 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 
 	/** The card under `card`, where this computer's backend takes values when
 	 * `holds` is given: what it holds of the conversation's cards, read
-	 * again after each change. */
-	function showsSecret(card: TeamMessage, messages: TeamMessage[] = [], holds?: () => TeamHeldSecret[]) {
+	 * again after each change. `server`: the conversation is on a server's
+	 * backend, named so. */
+	function showsSecret(
+		card: TeamMessage,
+		messages: TeamMessage[] = [],
+		holds?: () => TeamHeldSecret[],
+		server?: string,
+	) {
 		const answer = vi.fn<TeamChannelsActions["answer"]>(async () => ({ taken: true }));
 		const secrets = holds && {
 			give: vi.fn<TeamSecretActions["give"]>(async () => ({ taken: true })),
@@ -407,7 +415,7 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		const source = {
 			snapshot: {
 				viewer,
-				organizations: [{ id: "o", name: "Me", personal: true, granted: [] }],
+				organizations: [{ id: "o", name: "Me", personal: true, granted: [], ...(server ? { server } : {}) }],
 				conversations: new Map([["o", [{ key, conversation: { id: "dm-1", kind: "dm" } }]]]),
 				directory: new Map(),
 				messages: new Map([[key, [card, ...messages]]]),
@@ -458,10 +466,53 @@ describe("the card of a value an agent's command asks for (#2843)", () => {
 		await waitFor(() => expect(here.answer).toHaveBeenCalledWith(key, 3, { kind: "secret", given: false }));
 		cleanup();
 		const elsewhere = showsSecret(asked());
-		expect(screen.getByText(t("team.secret.elsewhere"))).toBeTruthy();
+		expect(screen.getByText(t("team.secret.elsewhereUnnamed"))).toBeTruthy();
 		expect(document.querySelector('input[type="password"]')).toBeNull();
 		fireEvent.click(button(t("team.secret.decline")));
 		await waitFor(() => expect(elsewhere.answer).toHaveBeenCalledWith(key, 3, { kind: "secret", given: false }));
+		cleanup();
+		// On a server's backend, the card names that computer, whole.
+		showsSecret(asked(), [], undefined, "build mac");
+		const named = t("team.secret.elsewhere", { computer: "build mac" });
+		expect(screen.getByText((_, node) => node?.tagName === "P" && node.textContent === named)).toBeTruthy();
+	});
+
+	it("leaves the value in no store, draft, storage or markup once given, and empties the box when it goes", async () => {
+		const marker = "qa-marker-5ef1c0de";
+		/** Every string `value` holds, through objects, arrays, maps and sets. */
+		const strings = (value: unknown, seen = new WeakSet<object>()): string[] => {
+			if (typeof value === "string") return [value];
+			if (value === null || typeof value !== "object" || seen.has(value)) return [];
+			seen.add(value);
+			const inner = value instanceof Map ? [...value.entries()] : value instanceof Set ? [...value] : Object.values(value);
+			return inner.flatMap((each) => strings(each, seen));
+		};
+		const stored = (storage: Storage) =>
+			Array.from({ length: storage.length }, (_, at) => `${storage.key(at)}=${storage.getItem(storage.key(at) ?? "")}`);
+		const left = () => [
+			document.documentElement.outerHTML,
+			...strings(useStore.getState()),
+			...strings(useComposerDrafts.getState()),
+			...stored(localStorage),
+			...stored(sessionStorage),
+		];
+		const { secrets } = showsSecret(asked(), [], () => []);
+		const box = screen.getByLabelText("npm token") as HTMLInputElement;
+		fireEvent.change(box, { target: { value: marker } });
+		// Typed, it is in the box alone, not in the page's markup.
+		expect(box.getAttribute("value")).toBeNull();
+		expect(left().filter((each) => each.includes(marker))).toEqual([]);
+		fireEvent.click(button(t("team.secret.give")));
+		await waitFor(() => expect(secrets?.give).toHaveBeenCalledWith(key, 3, marker));
+		expect(box.value).toBe("");
+		expect(left().filter((each) => each.includes(marker))).toEqual([]);
+		cleanup();
+		// Typed and never given: the box is emptied as the card goes.
+		showsSecret(asked(), [], () => []);
+		const unsent = screen.getByLabelText("npm token") as HTMLInputElement;
+		fireEvent.change(unsent, { target: { value: marker } });
+		cleanup();
+		expect(unsent.value).toBe("");
 	});
 
 	it("says where a value given stands, and takes it back while it is held", async () => {
