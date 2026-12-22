@@ -5,6 +5,7 @@ import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunc
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import type { ActionErrorPresentation } from "@/lib/agents/chat/actionErrorPresentation";
 import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
+import { EMPTY_CHAT_DRAFT } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import {
 	CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
@@ -19,6 +20,15 @@ import {
 	type DureChatCommandId,
 	resolveSlashCommand,
 } from "@/lib/agents/chat/slashCommands";
+import {
+	chatDraftHasContent,
+	chatDraftIsEmpty,
+	draftWithInput,
+	editedWorkInput,
+	isWorkInputId,
+	withoutWorkFile,
+	workDraftFiles,
+} from "@/lib/agents/chat/workMessageDraft";
 import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
 import { saveChatSessionAttachments } from "@/lib/files/sessionFileTransfer";
 import { t } from "@/lib/i18n";
@@ -98,8 +108,12 @@ export function useChatComposerSend({
 		mayEdit: mayEditDraft,
 		setText: setDraft,
 		setAttachments,
+		updateDraft,
 	} = chatDraft;
 	const draft = composed.text;
+	const { workMessage } = composed;
+	const workFiles = useMemo(() => workDraftFiles({ workMessage }), [workMessage]);
+	const hasContent = useMemo(() => chatDraftHasContent(composed), [composed]);
 	const [attachmentError, setAttachmentError] =
 		useState<ActionErrorPresentation | null>(null);
 	const rows = session.page?.rows;
@@ -231,14 +245,17 @@ export function useChatComposerSend({
 			switchInFlight ||
 			submissionInFlight ||
 			session.retryTurnAvailable ||
-			(!text.trim() && attachments.length === 0)
+			!(override?.trim() || hasContent)
 		) {
 			return undefined;
 		}
 		// A slash command runs only when this session can run it: Dure's own
 		// map to pane controls, the provider's travel as its own input, and an
 		// unknown one stays in the draft with a reason instead of being sent.
-		const resolution = resolveSlashCommand(text, slashCommands);
+		// In Work a slash is the person's text.
+		const resolution = workMessage
+			? ({ kind: "text" } as const)
+			: resolveSlashCommand(text, slashCommands);
 		if (resolution.kind === "unknown") {
 			setCommandNotice(
 				t("agents.chat.commandUnknown", { name: resolution.name }),
@@ -278,9 +295,9 @@ export function useChatComposerSend({
 		// uses. Files saved for a place the Agent no longer runs are never sent.
 		let input = resolution.kind === "command" ? text.trim() : text;
 		try {
+			let paths: string[] = [];
 			if (attachments.length > 0 && target.kind !== "unavailable") {
 				if (!binding) return undefined;
-				let paths: string[];
 				if (target.kind === "host")
 					setUploadingTo({ authority, host: target.hostName });
 				const saveScope = JSON.stringify([
@@ -320,8 +337,9 @@ export function useChatComposerSend({
 					}
 					return undefined;
 				}
-				input = buildPromptWithAttachments(input, paths);
 			}
+			if (workMessage) input = editedWorkInput(workMessage, text.trim(), paths);
+			else if (paths.length > 0) input = buildPromptWithAttachments(input, paths);
 			const activeSession = sessionRef.current;
 			if (
 				authorityRef.current !== authority ||
@@ -339,21 +357,28 @@ export function useChatComposerSend({
 			savedAttachmentsRef.current?.clear();
 			// The session steers the running turn, starts a new one, or queues the
 			// message when a turn starts or ends meanwhile.
-			setDraft("");
+			updateDraft(({ attachments }) => ({ text: "", attachments }));
 			clearAttachments();
 			// The session rejects a send in two ways and says which only by
 			// whether it gave the input back: it did (`failed`), or it keeps the
 			// send as one it could not confirm.
 			let sent: ChatComposerSent = "unconfirmed";
 			try {
-				await activeSession.send(input, (returned, cause) => {
+				const giveBack = (returned: string, cause: unknown) => {
 					sent = "failed";
 					if (authorityRef.current !== authority) return;
 					setAttachmentError({
 						message: cause instanceof Error ? cause.message : String(cause),
 					});
-					setDraft((current) => (current ? current : returned));
-				});
+					if (workMessage)
+						updateDraft((current) =>
+							chatDraftIsEmpty(current) ? composed : current,
+						);
+					else setDraft((current) => (current ? current : returned));
+				};
+				await (workMessage
+					? activeSession.send(input, giveBack, workMessage.clientMessageId)
+					: activeSession.send(input, giveBack));
 				sent = "sent";
 				if (binding) track("message_sent", { provider: binding.providerId });
 			} catch {
@@ -381,12 +406,42 @@ export function useChatComposerSend({
 		}
 	};
 
+	/** Takes an input back into the draft. False leaves it where it was: the
+	 * draft moved away, or a Work message would mix with what it holds. */
+	const takeBack = (
+		input: string,
+		clientMessageId: string,
+		joined: (current: string, input: string) => string,
+	): boolean => {
+		if (!mayEditDraft()) return false;
+		let taken = false;
+		updateDraft((current) => {
+			const next = draftWithInput(current, input, clientMessageId, joined);
+			taken = next !== undefined;
+			return next ?? current;
+		});
+		if (!taken) setCommandNotice(t("agents.chat.takeBackNeedsEmptyInput"));
+		return taken;
+	};
+	const editQueuedMessage = (clientMessageId: string) => {
+		if (!mayEditDraft()) return;
+		// Asked before the message leaves the queue, so a refusal keeps its place.
+		if (!chatDraftIsEmpty(composed) && (workMessage || isWorkInputId(clientMessageId))) {
+			setCommandNotice(t("agents.chat.takeBackNeedsEmptyInput"));
+			return;
+		}
+		void session
+			.dequeueMessage(clientMessageId, (removed) =>
+				takeBack(removed, clientMessageId, (current, input) => `${current}\n${input}`),
+			)
+			.catch(() => {});
+	};
 	const restoreRetryableTurn = () => {
 		if (!mayEditDraft()) return;
 		void session
-			.editRetryableTurn((restored) => {
-				setDraft((current) => (current ? `${restored}\n${current}` : restored));
-			})
+			.editRetryableTurn((restored, clientMessageId) =>
+				takeBack(restored, clientMessageId, (current, input) => `${input}\n${current}`),
+			)
 			.catch(() => {});
 	};
 	// A send still unconfirmed when the provider is known to have exited goes
@@ -418,10 +473,18 @@ export function useChatComposerSend({
 		attachments,
 		removeAttachment,
 		attachmentInput,
+		/** Whether the draft is a message sent in Work, and the files it came
+		 * with. */
+		editsWorkMessage: workMessage !== undefined,
+		/** Drops the message being edited, words and files. */
+		discardWorkMessage: () => updateDraft(() => EMPTY_CHAT_DRAFT),
+		workFiles,
+		removeWorkFile: (path: string) =>
+			updateDraft((current) => withoutWorkFile(current, path)),
 		/** Files that could not be read in or saved, or a send the session
 		 * gave back. */
 		attachmentError,
-		/** Why a slash command did not run. */
+		/** Why a slash command did not run, or a message was not taken back. */
 		commandNotice,
 		dismissCommandNotice: () => setCommandNotice(null),
 		/** The commands a message can name here. */
@@ -451,9 +514,11 @@ export function useChatComposerSend({
 			sessionSending: session.sending,
 			unconfirmedSend: session.retryTurnAvailable,
 			providerExited: providerExit !== undefined,
-			hasContent: draft.trim() !== "" || attachments.length > 0,
+			hasContent,
 		}),
 		submit,
+		/** Takes a queued message out of the queue, back into the draft. */
+		editQueuedMessage,
 		/** Returns the send the session keeps unconfirmed to the draft. */
 		restoreRetryableTurn,
 	};

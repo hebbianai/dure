@@ -386,7 +386,10 @@ describe("AgentChatSessionController", () => {
 				const restore = vi.fn();
 				await controller.editRetryableTurn(restore);
 				if (persisted) expect(restore).not.toHaveBeenCalled();
-				else expect(restore).toHaveBeenCalledWith("recoverable input");
+				else expect(restore).toHaveBeenCalledWith(
+						"recoverable input",
+						expect.stringMatching(/^chat-message-/),
+					);
 			} finally {
 				controller.stop();
 			}
@@ -1023,7 +1026,10 @@ describe("AgentChatSessionController", () => {
 				expect(reopened.controller.getSnapshot().actionError).toBeTruthy();
 				const restore = vi.fn();
 				await reopened.controller.editRetryableTurn(restore);
-				expect(restore).toHaveBeenCalledWith("retain this input");
+				expect(restore).toHaveBeenCalledWith(
+					"retain this input",
+					expect.stringMatching(/^chat-message-/),
+				);
 			}
 			reopened.release();
 			releases[1]();
@@ -3298,9 +3304,15 @@ describe("AgentChatSessionController", () => {
 						"failed",
 					);
 					await expect(controller.retryTurn()).rejects.toBeInstanceOf(Error);
+					// A draft that can't take it leaves it retained.
+					await controller.editRetryableTurn(() => false);
+					expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
 					const restore = vi.fn();
 					await controller.editRetryableTurn(restore);
-					expect(restore).toHaveBeenCalledWith("preserve this request");
+					expect(restore).toHaveBeenCalledWith(
+						"preserve this request",
+						expect.stringMatching(/^chat-message-/),
+					);
 				} else {
 					await controller.retryTurn();
 				}

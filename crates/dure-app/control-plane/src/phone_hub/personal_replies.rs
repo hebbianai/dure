@@ -332,7 +332,10 @@ pub(crate) async fn conclude(
         let ids = mention_ids(&opened.organization, &delivery.id);
         let mut taken = wakes.contains(&(delivery.id.as_str().to_owned(), delivery.seq))
             || inputs.contains(ids.input_id.as_str())
-            || inputs.contains(dure_app::refused_steer_queue_id(&ids.input_id).as_str());
+            || inputs.contains(dure_app::refused_steer_queue_id(&ids.input_id).as_str())
+            || inputs
+                .iter()
+                .any(|input| dure_app::is_edited_input_of(input, &ids.input_id));
         // A wake may be coalesced while the first is unread. The inbox's
         // own observation time proves which further messages that same
         // turn read, even when they needed no second wake.
