@@ -52,7 +52,12 @@ export function agentRowManagedState(
 
 /** What a program waits on its person for in its terminal: a dialog of its
  * own, a permission, an answer or a sign-in. */
-export type TerminalWaitReason = "dialog" | "permission" | "question" | "auth";
+export type TerminalWaitReason =
+	| "dialog"
+	| "permission"
+	| "question"
+	| "auth"
+	| "code_mode";
 
 /** The row's activity. It comes only from structured facts: a pending
  * approval or question the Host projected, a program reporting that it waits
@@ -294,6 +299,11 @@ function agentRowActivity(
 		return { kind: "question", question: oneLine(question), more: more.length };
 	}
 	const hostWait = facts.needsPerson ? facts.hostWait : undefined;
+	// Claude draws this question before it reports anything, so a report still
+	// here is older.
+	if (hostWait?.reason === "first_run_prompt") {
+		return { kind: "terminal_wait", reason: "code_mode" };
+	}
 	// A program's report only ever adds to a wait the authority already
 	// found; on a result it is history. A wait reads in Dure's words with the
 	// provider's name, and the program's own words follow only when they read

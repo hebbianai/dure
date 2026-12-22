@@ -295,6 +295,7 @@ export const ko: Record<string, string> = {
   "chat.status.exited": "에이전트가 종료되었습니다. 프롬프트를 전달할 수 없습니다.",
   "chat.attention.asking": "에이전트가 터미널에서 묻고 있습니다.",
   "chat.attention.dialog": "터미널에 대화상자가 열려 있습니다.",
+  "chat.attention.codeMode": "Claude가 Code Mode를 켤지 한 번만 묻습니다. 터미널에서 답하세요.",
   "chat.attention.error": "에이전트가 터미널에서 문제를 알렸습니다.",
   "chat.attention.heldPrompts.one": "터미널에 보내지 않은 텍스트가 메시지 1개를 보류하고 있습니다.",
   "chat.attention.heldPrompts.other": "터미널에 보내지 않은 텍스트가 메시지 {n}개를 보류하고 있습니다.",

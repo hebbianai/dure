@@ -106,6 +106,8 @@ export function attentionNoticeText(notice: AttentionNotice): string {
         : t("chat.attention.heldPrompts.other", { n: notice.count });
     case "dialog":
       return t("chat.attention.dialog");
+    case "code_mode":
+      return t("chat.attention.codeMode");
     case "asking":
       return t("chat.attention.asking");
   }

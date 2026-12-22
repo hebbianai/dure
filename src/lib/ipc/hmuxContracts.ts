@@ -99,9 +99,9 @@ export interface HmuxAgentRuntimeState {
 	 * older Hosts omit it. */
 	startupGate?: AgentStartupGate;
 	/** Why the Host reports `input_required` itself: a dialog the program
-	 * shows in its terminal that its provider never asked about, or prompts
-	 * the person's unsent text has held long enough (beside `heldPrompts`).
-	 * Only beside `input_required`; a reason this client does not know is
+	 * shows in its terminal that its provider never asked about, Claude's
+	 * one-time question at its start, or prompts the person's unsent text has
+	 * held long enough (beside `heldPrompts`). Only beside `input_required`; a reason this client does not know is
 	 * omitted, a plain input wait. Older Hosts omit it. */
 	inputReason?: AgentInputReason;
 }
