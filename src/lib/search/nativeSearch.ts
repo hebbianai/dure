@@ -9,9 +9,25 @@ const NATIVE_SEARCH_KINDS = [
 	"file",
 	"command",
 	"repository",
+	"message",
 ] as const;
 
 export type NativeSearchKind = (typeof NATIVE_SEARCH_KINDS)[number];
+
+export interface NativeSearchMessageMeta {
+	readonly role: "user" | "assistant";
+	readonly excerpt: string;
+	readonly exactPhrase: boolean;
+	readonly query: string;
+	readonly agentName: string;
+	/** Shown when more than one agent shares `agentName` so each stays distinct. */
+	readonly disambiguator?: string;
+	readonly projectName: string;
+	readonly computerName: string;
+	readonly createdAtMs: number;
+	/** Small monotonic tie-breaker from newest-first ordering across backends. */
+	readonly recencyRank: number;
+}
 
 type NativeSearchAction =
 	| {
@@ -23,6 +39,15 @@ type NativeSearchAction =
 			type: "open-agent";
 			agentId: string;
 			desktopId: string;
+	  }
+	| {
+			type: "open-chat-message";
+			backendProfileId: string;
+			agentId: string;
+			interactionSessionId: string;
+			timelineEpoch: string;
+			sequence: number;
+			itemId: string;
 	  }
 	| {
 			type: "open-worktree";
@@ -61,13 +86,15 @@ export interface NativeSearchItem {
 	status?: AgentDisplayState;
 	/** Key-cap sequences, in the Shortcuts page's notation. */
 	shortcut?: readonly (readonly string[])[];
+	/** Rich presentation facts for a retained Chat message hit. */
+	messageMeta?: NativeSearchMessageMeta;
 	action: NativeSearchAction;
 }
 
 export interface NativeSearchQuery {
 	text: string;
 	kinds: ReadonlySet<NativeSearchKind>;
-	prefix?: "@" | "/" | ">" | "#";
+	prefix?: "@" | "/" | ">" | "#" | "?";
 }
 
 const ALL_KINDS = new Set<NativeSearchKind>(NATIVE_SEARCH_KINDS);
@@ -79,6 +106,7 @@ const PREFIX_KINDS: Record<
 	"/": ["file"],
 	">": ["command"],
 	"#": ["worktree", "repository"],
+	"?": ["message"],
 };
 
 const KIND_ORDER: Record<NativeSearchKind, number> = {
@@ -88,6 +116,7 @@ const KIND_ORDER: Record<NativeSearchKind, number> = {
 	file: 3,
 	command: 4,
 	repository: 5,
+	message: 6,
 };
 
 /** How far a live status lifts a result: what waits on the person first,
@@ -158,6 +187,16 @@ function fieldScore(haystack: string, needle: string): number | null {
 }
 
 function itemScore(item: NativeSearchItem, query: string): number | null {
+	if (item.kind === "message" && item.messageMeta) {
+		const normalizedQuery = normalized(query);
+		if (!normalizedQuery) return null;
+		if (normalized(item.messageMeta.query) !== normalizedQuery) return null;
+		// Backend already verified every token in the full retained message;
+		// rank exact phrase hits ahead of scattered-token hits, and newest first.
+		const base = item.messageMeta.exactPhrase ? 760 : 620;
+		const recency = Math.max(0, 60 - item.messageMeta.recencyRank * 0.5);
+		return base + recency;
+	}
 	const title = normalized(item.title);
 	const detail = normalized(item.detail ?? "");
 	const keywords = normalized(item.keywords?.join(" ") ?? "");

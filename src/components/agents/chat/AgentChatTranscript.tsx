@@ -10,6 +10,8 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
+import { ChatSearchReturnBar } from "@/components/agents/chat/ChatSearchReturnBar";
+import { useChatMessageJump } from "@/components/agents/chat/useChatMessageJump";
 import {
 	type ChatTurnFailureRecovery,
 	ChatTurnFailureSurfaceProvider,
@@ -137,6 +139,12 @@ export function AgentChatTranscript({
 		}
 		return chatPageWithProviderHistory(storePage, loaded);
 	}, [storePage, history.states]);
+	const messageJump = useChatMessageJump({
+		backendProfileId: session.draftIdentity.backendProfileId,
+		interactionSessionId: session.draftIdentity.interactionSessionId,
+		page,
+		loadOlder: session.loadOlder,
+	});
 	const isLocalBackend = session.draftIdentity.backendProfileId === "local";
 	const updatingData = usePreviousBackendStore(
 		({ shown }) => isLocalBackend && shown.updatingData,
@@ -222,6 +230,13 @@ export function AgentChatTranscript({
 					{t("agents.chat.reconnecting")}
 				</LoadingRow>
 			)}
+			{(messageJump.returnBanner || messageJump.jumping) && (
+				<ChatSearchReturnBar
+					query={messageJump.returnBanner?.query ?? ""}
+					jumping={messageJump.jumping}
+					onDismiss={messageJump.dismissReturnBanner}
+				/>
+			)}
 			<ChatTurnFailureSurfaceProvider
 				recovery={recovery}
 				offersModelPicker={offersModelPicker}
@@ -245,6 +260,8 @@ export function AgentChatTranscript({
 								storePage?.hasMore ? session.loadOlder : loadOlderHistory
 							}
 							renderPending={renderPending}
+							jumpTarget={messageJump.jumpTarget}
+							highlightedTarget={messageJump.highlightedTarget}
 						/>
 					</ChatAttachmentTargetContext.Provider>
 				</ProviderHistoryGapContext.Provider>

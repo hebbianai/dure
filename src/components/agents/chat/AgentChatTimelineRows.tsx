@@ -1,9 +1,6 @@
 import { Copy } from "lucide-react";
-import { memo, type ReactNode, useMemo } from "react";
-import {
-	AgentChatVirtualTimeline,
-	type ChatTimelineContent,
-} from "@/components/agents/chat/AgentChatVirtualTimeline";
+import { memo, type ReactNode, useCallback, useMemo } from "react";
+import { AgentChatVirtualTimeline, type ChatTimelineContent } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { AnsweredRequestRow } from "@/components/agents/chat/AnsweredRequestRow";
 import { ChatConversationSummary } from "@/components/agents/chat/ChatConversationSummary";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
@@ -22,59 +19,22 @@ import { CodeBlock } from "@/components/common/CodeBlock";
 import { EmptyHint } from "@/components/common/StatusBlocks";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { Button } from "@/components/ui/button";
-import {
-	ChatTurnFailureActions,
-	recoveryMoveText,
-	useChatRecoveryMove,
-} from "@/components/agents/chat/ChatTurnFailureActions";
+import { ChatTurnFailureActions, recoveryMoveText, useChatRecoveryMove } from "@/components/agents/chat/ChatTurnFailureActions";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
-import {
-	type DureSendHeader,
-	splitDureSendHeader,
-} from "@/lib/agents/dureSendHeader";
-import {
-	type AgentChatActiveTurnV1,
-	type AgentChatProjectedRow,
-	type AgentChatTranscriptTailFacts,
-	type AgentChatTurnBlock,
-	projectAgentChatTranscript,
-	splitWaitingInputs,
-	transcriptTailFacts,
-} from "@/lib/agents/chat/agentChatProjection";
-import {
-	type AgentChatTimelineItem,
-	agentChatTimelineItems,
-} from "@/lib/agents/chat/agentChatTimelineItems";
-import type {
-	AgentPendingRequestV1,
-	AgentTimelineItemBodyV1,
-	AgentTimelinePageV1,
-} from "@/lib/agents/chat/agentConversationContract";
+import { type DureSendHeader, splitDureSendHeader } from "@/lib/agents/dureSendHeader";
+import { type AgentChatActiveTurnV1, type AgentChatProjectedRow, type AgentChatTranscriptTailFacts, type AgentChatTurnBlock, projectAgentChatTranscript, splitWaitingInputs, transcriptTailFacts } from "@/lib/agents/chat/agentChatProjection";
+import { type AgentChatTimelineItem, agentChatTimelineItems } from "@/lib/agents/chat/agentChatTimelineItems";
+import { type ChatMessageTarget, chatTimelineItemKeyForMessage } from "@/lib/agents/chat/chatMessageJump";
+import type { AgentPendingRequestV1, AgentTimelineItemBodyV1, AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentTimelineRowV1, MessageImageV1 } from "@/lib/agents/chat/agentConversationTypes";
-import {
-	formatWorkedDuration,
-	opaqueJsonText,
-} from "@/lib/agents/chat/chatFormat";
-import {
-	presentLifecycleRow,
-	sessionExitDetail,
-	sessionHeldUntil,
-} from "@/lib/agents/chat/lifecycleRowPresentation";
+import { formatWorkedDuration, opaqueJsonText } from "@/lib/agents/chat/chatFormat";
+import { presentLifecycleRow, sessionExitDetail, sessionHeldUntil } from "@/lib/agents/chat/lifecycleRowPresentation";
 import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 import { readMessageImage } from "@/lib/agents/chat/messageImageReads";
-import {
-	type PresentedMessageImage,
-	presentUserMessage,
-} from "@/lib/agents/chat/messageImages";
-import {
-	type PlanStepState,
-	presentPlan,
-} from "@/lib/agents/chat/planPresentation";
-import {
-	parseTurnFailureReason,
-	presentTurnFailure,
-} from "@/lib/agents/chat/turnFailureReason";
+import { type PresentedMessageImage, presentUserMessage } from "@/lib/agents/chat/messageImages";
+import { type PlanStepState, presentPlan } from "@/lib/agents/chat/planPresentation";
+import { parseTurnFailureReason, presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { messageLang, t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { waitingPrompts } from "../../../../cli/lib/contracts/agent-prompt-take-up.mjs";
@@ -627,26 +587,29 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	shimmerTarget,
 	heldPrompts,
 	actionableFailureItemId,
+	highlighted = false,
+	focusHighlighted,
 }: {
 	item: AgentChatTimelineItem;
 	lastUserKey: string | null;
 	shimmerTarget: AgentChatTranscriptTailFacts["activeTurnRunningTool"];
-	/** The running turn's prompts its agent has not taken up yet
-	 * (`waitingPrompts`). */
 	heldPrompts: ReadonlySet<string>;
-	/** The store's latest failure while no turn runs: the one failed turn
-	 * that offers what to do next. */
 	actionableFailureItemId: string | null;
+	highlighted?: boolean;
+	focusHighlighted?: (node: HTMLDivElement | null) => void;
 }) {
 	const { segment, turn, closesTurn, gap } = item;
 	return (
 		<div
+			ref={highlighted ? focusHighlighted : undefined}
+			tabIndex={highlighted ? -1 : undefined}
+			data-highlighted={highlighted ? "true" : undefined}
 			data-agent-chat-row-anchors={
 				segment &&
 				rowAnchors(segment.kind === "tools" ? segment.rows : [segment.row])
 			}
-			className={`w-full ${TRANSCRIPT_GAP[gap]} ${
-				closesTurn ? "group/turn relative" : ""
+			className={`w-full ${TRANSCRIPT_GAP[gap]} ${closesTurn ? "group/turn relative" : ""} ${
+				highlighted ? "rounded-md bg-glass-tint-selected/70 outline-none transition-colors" : ""
 			}`}
 		>
 			{segment?.kind === "tools" && (
@@ -694,6 +657,8 @@ export const TranscriptContents = memo(function TranscriptContents({
 	olderHistoryError,
 	onLoadOlder,
 	renderPending,
+	jumpTarget,
+	highlightedTarget,
 }: {
 	page: AgentTimelinePageV1;
 	active?: boolean;
@@ -702,6 +667,8 @@ export const TranscriptContents = memo(function TranscriptContents({
 	olderHistoryError?: string;
 	onLoadOlder: () => Promise<void>;
 	renderPending?: (request: AgentPendingRequestV1) => ReactNode;
+	jumpTarget?: ChatMessageTarget & { readonly token: number };
+	highlightedTarget?: ChatMessageTarget;
 }) {
 	const { rows, waiting } = useMemo(
 		() => splitWaitingInputs(page.rows),
@@ -738,28 +705,38 @@ export const TranscriptContents = memo(function TranscriptContents({
 			),
 		[shimmerTurnClientMessageId, shimmerTurnId, transcript],
 	);
+	const timelineItems = useMemo(() => agentChatTimelineItems(transcript), [transcript]);
+	const showRow = useMemo(() => {
+		if (!jumpTarget) return undefined;
+		const key = chatTimelineItemKeyForMessage(timelineItems, jumpTarget);
+		return key ? { key, token: jumpTarget.token } : undefined;
+	}, [timelineItems, jumpTarget]);
+	const highlightedKey = useMemo(
+		() => (highlightedTarget ? chatTimelineItemKeyForMessage(timelineItems, highlightedTarget) : undefined),
+		[timelineItems, highlightedTarget],
+	);
+	const focusHighlighted = useCallback((node: HTMLDivElement | null) => node?.focus({ preventScroll: true }), []);
 	// Keep the historical React elements stable during live-text-only updates.
 	const history = useMemo<ChatTimelineContent[]>(
 		() =>
-			agentChatTimelineItems(transcript).map((item) => ({
-				key: `history:${item.key}`,
-				content: (
-					<TimelineHistoryItem
-						item={item}
-						lastUserKey={lastUserKey}
-						shimmerTarget={activeTurnRunningTool}
-						heldPrompts={heldPrompts}
-						actionableFailureItemId={actionableFailureItemId}
-					/>
-				),
-			})),
-		[
-			transcript,
-			lastUserKey,
-			activeTurnRunningTool,
-			heldPrompts,
-			actionableFailureItemId,
-		],
+			timelineItems.map((item) => {
+				const key = `history:${item.key}`;
+				return {
+					key,
+					content: (
+						<TimelineHistoryItem
+							item={item}
+							lastUserKey={lastUserKey}
+							shimmerTarget={activeTurnRunningTool}
+							heldPrompts={heldPrompts}
+							actionableFailureItemId={actionableFailureItemId}
+							highlighted={key === highlightedKey}
+							focusHighlighted={focusHighlighted}
+						/>
+					),
+				};
+			}),
+		[timelineItems, lastUserKey, activeTurnRunningTool, heldPrompts, actionableFailureItemId, highlightedKey, focusHighlighted],
 	);
 	const items: ChatTimelineContent[] = [];
 	let header: ReactNode;
@@ -892,6 +869,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 				])}
 				header={header}
 				items={items}
+				showRow={showRow}
 			/>
 		</MessagePictures>
 	);
