@@ -4,7 +4,7 @@
 import { t } from "@/lib/i18n";
 
 export type WorkRowMenuAction =
-	| "pin" | "unpin" | "copySessionId" | "openBeside" | "mute" | "unmute" | "openWindow"
+	| "resume" | "pin" | "unpin" | "copySessionId" | "openBeside" | "mute" | "unmute" | "openWindow"
 	| "read" | "unread" | "copy" | "hide" | "restore" | "delete";
 
 export interface WorkRowMenuEntry {
@@ -17,6 +17,8 @@ export interface WorkRowMenuEntry {
 export interface WorkRowMenuContext {
 	/** One of this app's agents: the rest of its menu applies to it. */
 	readonly appAgent: boolean;
+	/** Its agent isn't running, and Resume brings it back (#3407). */
+	readonly resumable?: boolean;
 	/** The title offers the session ID. The list offers the conversation ID. */
 	readonly inHeader?: boolean;
 	readonly hasSessionId?: boolean;
@@ -37,6 +39,7 @@ export interface WorkRowMenuContext {
  * this app doesn't list has only what works without the agent's record. */
 export function workRowMenuEntries(context: WorkRowMenuContext): readonly WorkRowMenuEntry[] {
 	const entries: WorkRowMenuEntry[] = [];
+	if (context.appAgent && context.resumable) entries.push({ action: "resume", label: t("common.resumeContinue") });
 	if (context.appAgent) {
 		entries.push(context.pinned
 			? { action: "unpin", label: t("workspace.pane.unpin") }

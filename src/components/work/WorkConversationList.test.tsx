@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { noChoices, organizeWorkRows } from "@/lib/work/workSections";
 import type { WorkRow } from "@/components/work/useWorkConversations";
@@ -15,7 +15,8 @@ import { compactDuration } from "@/lib/ui/moment";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
-const listed = vi.hoisted(() => ({ rows: [] as WorkRow[] }));
+const listed = vi.hoisted(() => ({ rows: [] as WorkRow[], resume: vi.fn(() => Promise.resolve()) }));
+vi.mock("@/components/sessions/useEndedSessionRecovery", () => ({ resumeEndedAgent: listed.resume }));
 vi.mock("@/components/work/useWorkConversations", () => ({
 	useWorkConversations: () => ({
 		choices: noChoices,
@@ -263,11 +264,36 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		expect(said("unread-away")).toContain(t("work.conversations.unreachable"));
 	});
 
+	it("offers Resume on the row and first in its menu, only while its agent isn't running, and runs the one Resume", async () => {
+		useBackendCompatibilityStore.setState({ backends: [server("studio", "unreachable")] });
+		rows([
+			["asked", "exited", 0, mine],
+			["done", "exited", 0],
+			["busy", "working", 0],
+			["away", "unknown", 0, mine, "studio"],
+			["unseen", "unknown", 0],
+		]);
+		render(<WorkConversationList />);
+		const resumeOf = (key: string) =>
+			screen.getByText(key).closest("li")?.querySelector<HTMLButtonElement>(`button[aria-label="${t("common.resumeContinue")}"]`) ?? null;
+		for (const key of ["busy", "away", "unseen"]) expect(resumeOf(key)).toBeNull();
+		fireEvent.click(resumeOf("asked") as HTMLButtonElement);
+		await waitFor(() => expect(listed.resume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "asked" })));
+		fireEvent.contextMenu(screen.getByText("done"));
+		const items = screen.getAllByRole("menuitem").map((item) => item.textContent?.trim());
+		// First among the row's own entries, after the agent menu's own.
+		expect(items.indexOf(t("common.resumeContinue"))).toBe(items.indexOf(t("workspace.pane.pin")) - 1);
+		fireEvent.click(screen.getAllByRole("menuitem")[items.indexOf(t("common.resumeContinue"))] as HTMLElement);
+		await waitFor(() => expect(listed.resume).toHaveBeenLastCalledWith(expect.objectContaining({ id: "done" })));
+		expect(listed.resume).toHaveBeenCalledTimes(2);
+	});
+
 	it("says nothing of an agent this app doesn't run", () => {
 		useStore.setState({ agents: [] });
 		listed.rows = [{ ...agentRow("elsewhere", 0, "exited"), direct: { ...row("elsewhere", 0).direct, ...mine } as DirectConversation }];
 		render(<WorkConversationList />);
 		expect(words("elsewhere")).toBe(t("work.conversations.yours", { text: "do it" }));
+		expect(screen.queryByRole("button", { name: t("common.resumeContinue") })).toBeNull();
 	});
 });
 

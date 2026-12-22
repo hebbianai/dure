@@ -1,4 +1,4 @@
-import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, type LucideIcon, Mail, MailOpen, Pin, PinOff, SquareArrowOutUpRight, Trash2 } from "lucide-react";
+import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, SquareArrowOutUpRight, Trash2 } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { AgentContextMenu } from "@/components/agents/AgentContextMenu";
 import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
@@ -29,6 +29,7 @@ import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWin
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 
 const ICONS: Readonly<Record<WorkRowMenuAction, LucideIcon>> = {
+	resume: Play,
 	pin: Pin,
 	unpin: PinOff,
 	copySessionId: Copy,
@@ -73,7 +74,13 @@ export function WorkConversationTitle({
 
 type WorkRowMenuProps = { row: WorkRow; children: ReactNode } & (
 	| { title: string; onOpenAbout?: () => void }
-	| { choices: WorkListChoices; names: readonly string[]; shortId(id: string): string }
+	| {
+			choices: WorkListChoices;
+			names: readonly string[];
+			shortId(id: string): string;
+			/** The row's Resume, while its agent isn't running. */
+			onResume?: () => void;
+	  }
 );
 
 /** The title opens a dropdown. List rows use right-click, Menu or Shift+F10. */
@@ -95,6 +102,9 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 	const select = useWorkConversationStore((state) => state.select);
 	const roomBeside = useWorkConversationStore((state) => hasRoomBeside(state, row.key, state.room));
 	const run: Readonly<Record<WorkRowMenuAction, () => void>> = {
+		resume: () => {
+			if (!dropdown) place.onResume?.();
+		},
 		pin: () => setWorkRowPinned(row, true),
 		unpin: () => setWorkRowPinned(row, false),
 		copySessionId: () => {
@@ -119,6 +129,7 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 	};
 	const entries = workRowMenuEntries({
 		appAgent: agent !== undefined,
+		resumable: !dropdown && place.onResume !== undefined,
 		inHeader: dropdown,
 		hasSessionId: Boolean(sessionId),
 		pinned: row.agent?.pinned !== undefined,

@@ -13,6 +13,7 @@ import {
 } from "@/components/agents/useAgentRowFacts";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useOlderAgents } from "@/components/agents/useAgentUpdate";
+import { resumeEndedAgent } from "@/components/sessions/useEndedSessionRecovery";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
@@ -22,7 +23,6 @@ import {
 	useWorkSideAboutLaunch,
 	useWorkSideAboutSummary,
 	useWorkSideAgentRunState,
-	useWorkSideResume,
 	useWorkSideRunsOn,
 	useWorkSideStop,
 } from "@/components/work/useWorkSideAbout";
@@ -80,7 +80,6 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 	const worksFor = useWorksFor(agent.id);
 	const runState = useWorkSideAgentRunState(agent);
 	const stopAgent = useWorkSideStop(agent);
-	const resumeAgent = useWorkSideResume(agent);
 	// "Update agents" runs in the main window, and opens its list there.
 	const older = useOlderAgents();
 	const updatable =
@@ -203,7 +202,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 		setResuming(true);
 		setActionError(null);
 		try {
-			await resumeAgent();
+			await resumeEndedAgent(agent);
 			setStoppedLocally(false);
 		} catch (error) {
 			setActionError(

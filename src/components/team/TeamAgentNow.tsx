@@ -4,9 +4,12 @@
 // Host has had no sign of it for long; the wait; that its session ended; or
 // that this window can't reach it.
 import { createContext, useContext } from "react";
+import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { useIndexedAgent } from "@/components/agents/useAgentIndex";
 import { useAgentNow, useWorkedFor } from "@/components/team/useAgentNow";
+import { useWorkResume } from "@/components/work/useWorkResume";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
@@ -41,17 +44,33 @@ const Dot = () => (
 export function TeamAgentNow({ listed }: { listed: TeamListedConversation }) {
 	const { snapshot } = useTeamChannels();
 	const openWork = useContext(OpenAgentWork);
-	const now = useAgentNow(
-		dmPartner(snapshot, listed.conversation),
-		unansweredSinceMs(snapshot.messages.get(listed.key), snapshot.viewer),
-	);
+	const partner = dmPartner(snapshot, listed.conversation);
+	const now = useAgentNow(partner, unansweredSinceMs(snapshot.messages.get(listed.key), snapshot.viewer));
 	const worked = useWorkedFor(now?.kind === "responding" ? now.sinceMs : undefined);
+	// One of this app's agents whose session ended: Resume, right above the
+	// box (#3407).
+	const ended = now?.kind === "away" && now.display === "exited" && partner?.kind === "agent" ? partner.agentId : undefined;
+	const app = useIndexedAgent(ended ?? "");
+	const { resume, resuming } = useWorkResume(app);
 	if (now === undefined) return null;
 	const said =
 		now.kind === "responding" ? null : (
 			<>
 				<span className="shrink-0">{t(AGENT_STATUS_MARK[now.display].labelKey)}</span>
 				{now.kind === "waits" && <Quote message={now.reported} />}
+				{resume && (
+					<Button
+						type="button"
+						size="xs"
+						variant="attention"
+						className="shrink-0"
+						disabled={resuming}
+						aria-busy={resuming || undefined}
+						onClick={resume}
+					>
+						{t("common.resumeContinue")}
+					</Button>
+				)}
 			</>
 		);
 	return (
