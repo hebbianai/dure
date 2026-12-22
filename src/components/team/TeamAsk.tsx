@@ -359,19 +359,6 @@ function Secret({
 					</div>
 				</form>
 			)}
-			{view.view === "elsewhere" && decline.allowed && (
-				<Button
-					type="button"
-					size="xs"
-					wrap
-					variant="outline"
-					className="self-start text-[length:inherit] leading-[inherit] font-normal"
-					disabled={off}
-					onClick={() => decline.send({ kind: "secret", given: false })}
-				>
-					{t("team.secret.decline")}
-				</Button>
-			)}
 			{view.view === "held" && (
 				<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
 					<p className="m-0 text-muted-foreground">{t("team.secret.held", { time: clockTime(view.untilMs) })}</p>
@@ -389,6 +376,20 @@ function Secret({
 				</div>
 			)}
 			{note && <p className="m-0 text-muted-foreground">{t(note)}</p>}
+			{/* Why it can't be given here comes first, then what can be done. */}
+			{view.view === "elsewhere" && decline.allowed && (
+				<Button
+					type="button"
+					size="xs"
+					wrap
+					variant="outline"
+					className="self-start text-[length:inherit] leading-[inherit] font-normal"
+					disabled={off}
+					onClick={() => decline.send({ kind: "secret", given: false })}
+				>
+					{t("team.secret.decline")}
+				</Button>
+			)}
 			{/* A change not taken, while the card still stands where it was:
 			    one that moved on since says so itself. */}
 			{notice && (view.view === "give" || view.view === "held") && <TeamInlineNotice notice={notice} />}
