@@ -80,6 +80,7 @@ try {
     const published = path.join(root, "managed-pi-extension.mjs");
     fs.writeFileSync(published, fs.readFileSync(extension, "utf8")
       .replace('"__DURE_HMUX_RUNTIME_EXECUTABLE__"', JSON.stringify(runtime)));
+    fs.copyFileSync(path.join(path.dirname(extension), "managed-hook-report.mjs"), path.join(root, "managed-hook-report.mjs"));
     extensionArguments.push("--extension", published);
   }
   const request = Buffer.from(JSON.stringify({

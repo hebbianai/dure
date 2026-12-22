@@ -1,13 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
+
+const native = vi.hoisted(() => ({ hubAgentChatAction: vi.fn() }));
+vi.mock("./ipc", () => ({ ipc: native }));
+
 import type { AgentChatPending } from "./agentChatPendingWire";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 import { createApprovalGate } from "./approvalGate";
-import { createHomeChatRequests } from "./homeChatRequests";
+import { createHomeChatRequests, type HomeChatRequestsPort } from "./homeChatRequests";
 import { homeRows, needsYou } from "./homeProjection";
 import type { AgentChatActionAnswer, AgentChatTimelineAnswer, HubProbeSession } from "./ipc";
 import { needsYouKey } from "./workWaits";
 
 const now = 1_700_000_000_000;
+
+/** The requests, with `act` the command its answers reach the computer by. */
+function requestsWith({ act, ...port }: HomeChatRequestsPort & { act: typeof native.hubAgentChatAction }) {
+	native.hubAgentChatAction = act;
+	return createHomeChatRequests(port);
+}
 
 function session(id: string, displayState: string, patch: Partial<HubProbeSession> = {}): HubProbeSession {
 	return {
@@ -95,7 +105,7 @@ describe("createHomeChatRequests", () => {
 	it("reads timelines with limit 1 only for waiting chat-owned agents and forgets them once they move on", async () => {
 		const read = vi.fn(async () => timeline([permission]));
 		const changed = vi.fn();
-		const requests = createHomeChatRequests({
+		const requests = requestsWith({
 			read,
 			act: vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done" })),
 			approvalGate: () => createApprovalGate({ enabled: () => false, confirm: async () => "passed", refused: () => {} }),
@@ -149,7 +159,7 @@ describe("createHomeChatRequests", () => {
 		});
 		const confirm = vi.fn(async () => "passed" as const);
 		const readAgain = vi.fn();
-		const requests = createHomeChatRequests({
+		const requests = requestsWith({
 			read,
 			act,
 			approvalGate: () => createApprovalGate({ enabled: () => true, confirm, refused: () => {} }),
@@ -191,7 +201,7 @@ describe("createHomeChatRequests", () => {
 	it("surfaces a queued second pending request once the first lands", async () => {
 		const second: AgentChatPending = { ...permission, request_id: "req-2", summary: "git status" };
 		let currentPending: AgentChatPending[] = [permission, second];
-		const requests = createHomeChatRequests({
+		const requests = requestsWith({
 			read: vi.fn(async () => timeline(currentPending)),
 			act: vi.fn(async (): Promise<AgentChatActionAnswer> => {
 				currentPending = [second];
@@ -220,7 +230,7 @@ describe("createHomeChatRequests", () => {
 		const second: AgentChatPending = { ...permission, request_id: "req-2", summary: "git status" };
 		let currentPending: AgentChatPending[] = [permission];
 		const read = vi.fn(async () => timeline(currentPending));
-		const requests = createHomeChatRequests({
+		const requests = requestsWith({
 			read,
 			act: vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "refused", code: "request_not_found" })),
 			approvalGate: () => createApprovalGate({ enabled: () => false, confirm: async () => "passed", refused: () => {} }),
@@ -258,7 +268,7 @@ describe("createHomeChatRequests", () => {
 		);
 		const act = vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done" }));
 		const confirm = vi.fn(async () => "passed" as const);
-		const requests = createHomeChatRequests({
+		const requests = requestsWith({
 			read,
 			act,
 			approvalGate: () => createApprovalGate({ enabled: () => true, confirm, refused: () => {} }),

@@ -48,7 +48,6 @@ import {
 } from "./agentChat";
 import { requestFiles } from "./agentChatFiles";
 import {
-  type AdmitPermission,
   permissionAnswer,
   permissionRules,
   permissionTitle,
@@ -81,7 +80,8 @@ import { parseSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 export interface AgentChatViewOptions {
   /** Read the newest rows, or those before `before`. */
   readonly fetch: (before?: number) => Promise<AgentChatTimelineAnswer>;
-  readonly act: (action: AgentChatAction) => Promise<AgentChatActionAnswer>;
+  /** `undefined`: the approval sheet did not pass, so nothing was sent. */
+  readonly act: (action: AgentChatAction) => Promise<AgentChatActionAnswer | undefined>;
   /** What a code block's copy button calls. */
   readonly copyText: CopyText;
   /** Opens a page in the system browser, and says so when it can't. */
@@ -98,8 +98,6 @@ export interface AgentChatViewOptions {
   readonly rewatchMs?: number;
   /** Names each press (`actionId.newActionId`). */
   readonly actionId?: () => string;
-  /** Optional Face ID / owner approval gate for permission answers. */
-  readonly admitPermission?: AdmitPermission;
 }
 
 export interface AgentChatController {
@@ -368,7 +366,6 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       const outcome = await sendAgentChatAnswer(pending.request_id, value, {
         act: options.act,
         actionId,
-        admitPermission: options.admitPermission,
       });
       if (disposed) return;
       if (outcome.state === "done") {
@@ -652,7 +649,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     try {
       const result = await options.act({ kind: "send", actionId: actionId(), text });
       if (disposed) return;
-      notice = actionNotice("send", result);
+      notice = result && actionNotice("send", result);
     } catch {
       if (disposed) return;
       notice = actionError("send");
@@ -691,7 +688,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       const result = await options.act({ kind: "interrupt", actionId: actionId(), turnId: turn.turn_id });
       if (disposed) return;
       // A turn that already ended is what the person wanted.
-      notice = result.state === "refused" && result.code === "not_running"
+      notice = !result || (result.state === "refused" && result.code === "not_running")
         ? undefined
         : actionNotice("interrupt", result);
     } catch {

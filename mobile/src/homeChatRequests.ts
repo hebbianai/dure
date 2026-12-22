@@ -10,6 +10,7 @@
 import { newActionId } from "./actionId";
 import { type ChatRequestAnswer, sendAgentChatAnswer } from "./agentChatPending";
 import type { AgentChatAnswer, AgentChatPending } from "./agentChatPendingWire";
+import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import { isCommandError } from "./commandError";
 import type { NeedsYouCard } from "./homeProjection";
@@ -74,7 +75,6 @@ interface Entry {
 
 export interface HomeChatRequestsPort {
 	readonly read: typeof ipc.hubAgentChatTimeline;
-	readonly act: typeof ipc.hubAgentChatAction;
 	readonly approvalGate: () => ApprovalGate;
 	readonly changed: () => void;
 	readonly readAgain: () => void;
@@ -214,16 +214,14 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 				if (!disposed) port.changed();
 			};
 			settle({ requestId, state: "sending" });
-			const target = { boxId: source.session.box_id, agentId: source.session.session_id };
+			const agent = {
+				hubId: source.hubId,
+				target: { boxId: source.session.box_id, agentId: source.session.session_id },
+				terminalEpoch: source.session.terminal_epoch,
+			};
 			const outcome = await sendAgentChatAnswer(requestId, value, {
-				act: (action) => port.act(source.hubId, target, action),
+				act: (action) => sendChatAction(port.approvalGate, agent, action),
 				actionId,
-				admitPermission: (_id, send) =>
-					new Promise((resolve, reject) => {
-						port
-							.approvalGate()
-							.answer(key, () => void send().then(resolve, reject), () => resolve(undefined));
-					}),
 			});
 			if (disposed) return false;
 			if (outcome.state === "cancelled") {

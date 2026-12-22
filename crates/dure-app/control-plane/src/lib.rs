@@ -43,6 +43,7 @@ mod agent_runtime_stop_boundary;
 mod agent_runtime_transition_apply;
 mod agent_spawn_api;
 mod agent_spawn_children;
+mod agent_spawn_host_check;
 mod agent_spawn_parent_claim;
 mod agent_spawn_parents;
 mod agent_spawn_preview;
@@ -166,6 +167,7 @@ mod stdio_connection_driver;
 mod storage_api;
 mod storage_pressure;
 mod storage_warning;
+mod store_upkeep;
 mod structured_provider_composition;
 mod structured_provider_runtime;
 #[allow(clippy::print_stderr)] // Until its lines are events too (#2570).
@@ -4270,6 +4272,11 @@ async fn dispatch_authorized(
         })
         .await;
     }
+    // Served on this computer's socket alone (`handle_connection`), where the
+    // caller's process is known; every other way it is refused by name.
+    if request.operation == phone_hub::personal_secret::OPERATION {
+        return Err(phone_hub::personal_secret::elsewhere());
+    }
     if let Some(result) = boxed_operation(|| {
         child_result_notices::serve(
             state,
@@ -4503,6 +4510,9 @@ async fn dispatch_authorized(
             })
             .await
             .map_err(Into::into)
+        }
+        agent_spawn_host_check::OPERATION => {
+            boxed_operation(|| agent_spawn_host_check::read(state, &request.body)).await
         }
         agent_spawn_children::OPERATION => {
             boxed_operation(|| agent_spawn_children::list(state, &request.body)).await

@@ -135,6 +135,7 @@ import * as commandHistory from "./commandHistory";
 import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
+import { sendAttachedApprovalAnswer } from "./approvalAnswers";
 import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
 import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
@@ -3846,35 +3847,12 @@ export function startApp(root: HTMLElement): () => void {
 
   // ----------------------------------------------------------------- 터미널
 
-  /**
-   * Runs `send` past this attachment's approval sheet, as every input to an
-   * approval goes. `undefined`: the sheet did not pass, so nothing was sent.
-   */
-  function gatedApproval<T>(send: () => Promise<T>): Promise<T | undefined> {
-    return throughGate((run, dropped) => {
-      const gate = approvalGate;
-      if (gate) gate.admit(run, dropped);
-      else run();
-    }, send);
-  }
-
-  /** `send` once `admit` lets it run; `undefined` when the sheet dropped it. */
-  function throughGate<T>(
-    admit: (run: () => void, dropped: () => void) => void,
-    send: () => Promise<T>,
-  ): Promise<T | undefined> {
-    return new Promise((resolve, reject) => {
-      admit(() => void send().then(resolve, reject), () => resolve(undefined));
-    });
-  }
-
   /** Answers a Needs you card, past its own approval sheet. */
   async function answerHomeCard(card: NeedsYouCard, choice: AgentApprovalChoice): Promise<void> {
     const landed = await answerHomeApproval(card, choice, {
       answers: () => state.homeApprovals,
       update: (homeApprovals) => !disposed && setState({ homeApprovals }),
-      admit: (key, send) => throughGate((run, dropped) => homeGate().answer(key, run, dropped), send),
-      send: ipc.hubAgentApprovalAnswer,
+      gate: homeGate,
     });
     if (landed && !disposed) void readHubs({ fresh: true });
   }
@@ -3915,9 +3893,7 @@ export function startApp(root: HTMLElement): () => void {
         ...((session as Partial<HubProbeSession>).approval_answer === true
           ? {
               answerApproval: (attentionId, choice, terminalEpoch, shown) =>
-                gatedApproval(() =>
-                  ipc.hubAgentApprovalAnswer(source.id, target, terminalEpoch, attentionId, choice, shown),
-                ),
+                sendAttachedApprovalAnswer(approvalGate, homeGate, source.id, target, terminalEpoch, attentionId, choice, shown),
             }
           : {}),
         send: (text, prompt, pictures) =>

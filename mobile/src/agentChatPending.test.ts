@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-	type AdmitPermission,
 	homeChatRequestFor,
 	inlineChatQuestion,
 	permissionAnswer,
@@ -178,22 +177,16 @@ describe("inlineChatQuestion and homeChatRequestFor", () => {
 });
 
 describe("sendAgentChatAnswer", () => {
-	it("gates permission answers through admitPermission, skips it for questions, and maps outcomes", async () => {
+	it("says what became of an answer: landed, turned down at the approval sheet, refused, or not reached", async () => {
 		const act = vi.fn(async () => ({ state: "done" as const }));
-		const admitted = vi.fn();
-		const admitPermission: AdmitPermission = async (id, send) => {
-			admitted(id);
-			return send();
-		};
 
 		expect(
 			await sendAgentChatAnswer(
 				"req-1",
 				{ kind: "permission", allow: true, shown: { scope: "once" } },
-				{ act, actionId: () => "a-1", admitPermission },
+				{ act, actionId: () => "a-1" },
 			),
 		).toEqual({ state: "done" });
-		expect(admitted).toHaveBeenCalledTimes(1);
 		expect(act).toHaveBeenCalledWith({
 			kind: "answer",
 			actionId: "a-1",
@@ -201,19 +194,10 @@ describe("sendAgentChatAnswer", () => {
 			answer: { kind: "permission", allow: true, shown: { scope: "once" } },
 		});
 
-		expect(
-			await sendAgentChatAnswer(
-				"q-1",
-				{ kind: "question", answers: { db: "Postgres" } },
-				{ act, actionId: () => "a-2", admitPermission },
-			),
-		).toEqual({ state: "done" });
-		expect(admitted).toHaveBeenCalledTimes(1);
-
 		const cancelled = await sendAgentChatAnswer(
 			"req-2",
 			{ kind: "permission", allow: false },
-			{ act, actionId: () => "a-3", admitPermission: async () => undefined },
+			{ act: async () => undefined, actionId: () => "a-3" },
 		);
 		expect(cancelled).toEqual({ state: "cancelled" });
 

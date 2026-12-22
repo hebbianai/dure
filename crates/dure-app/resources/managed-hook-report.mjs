@@ -1,6 +1,26 @@
 import { execFile } from "node:child_process";
 import { isAbsolute } from "node:path";
 
+const fenceKeys = ["workspace_id", "session_id", "runner_principal", "runner_instance",
+  "channel_epoch", "host_instance_id", "terminal_epoch"];
+
+/** The exact Host fence this process inherited, or nothing if incomplete. */
+export function managedFence(environment) {
+  const fence = Object.fromEntries(fenceKeys.map((key) => [key, environment[`HMUX_${key.toUpperCase()}`]]));
+  return fenceKeys.every((key) => typeof fence[key] === "string" && fence[key]) ? fence : undefined;
+}
+
+/** The request that gives `report` to the fenced Host. Working holds the
+ * longest lease the Host grants (`AGENT_STATE_REPORT_MAX_WORKING_TTL_MS`):
+ * the provider's next event or its exit ends it. */
+export function managedStateReport(fence, report) {
+  return {
+    schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
+    report: { identity_only: false, ...report,
+      ...(report.activity === "working" ? { working_ttl_ms: "86400000" } : {}) },
+  };
+}
+
 /** Delivers one fenced state report to the Host through the channel runtime. */
 export async function sendManagedReport(runtime, request) {
   if (!isAbsolute(runtime)) return;

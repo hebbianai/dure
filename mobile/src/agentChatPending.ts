@@ -157,39 +157,21 @@ export type AgentChatAnswerOutcome =
 	| { readonly state: "cancelled" }
 	| { readonly state: "failed"; readonly notice: AgentChatNotice };
 
-/** Optional owner approval gate run before sending a permission answer. */
-export type AdmitPermission = <T>(
-	requestId: string,
-	send: () => Promise<T>,
-) => Promise<T | undefined>;
-
 export interface SendAgentChatAnswerPort {
-	readonly act: (action: AgentChatAction) => Promise<AgentChatActionAnswer>;
+	/** `undefined`: the approval sheet did not pass, so nothing was sent
+	 * (`sendChatAction`). */
+	readonly act: (action: AgentChatAction) => Promise<AgentChatActionAnswer | undefined>;
 	readonly actionId: () => string;
-	readonly admitPermission?: AdmitPermission;
 }
 
-/**
- * Sends one `AgentChatAnswer` to the computer, passing permission answers
- * through `admitPermission` when provided.
- */
+/** Sends one `AgentChatAnswer` to the computer and says what became of it. */
 export async function sendAgentChatAnswer(
 	requestId: string,
 	answer: AgentChatAnswer,
 	port: SendAgentChatAnswerPort,
 ): Promise<AgentChatAnswerOutcome> {
-	const send = () =>
-		port.act({
-			kind: "answer",
-			actionId: port.actionId(),
-			requestId,
-			answer,
-		});
 	try {
-		const result =
-			answer.kind === "permission" && port.admitPermission
-				? await port.admitPermission(requestId, send)
-				: await send();
+		const result = await port.act({ kind: "answer", actionId: port.actionId(), requestId, answer });
 		if (result === undefined) return { state: "cancelled" };
 		const notice = actionNotice("answer", result);
 		if (result.state === "done" && !notice) return { state: "done" };

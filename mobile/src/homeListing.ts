@@ -117,7 +117,6 @@ export function createHomeListing(
 	const chatRequests = chat
 		? createHomeChatRequests({
 				read: ipc.hubAgentChatTimeline,
-				act: ipc.hubAgentChatAction,
 				approvalGate: chat.approvalGate,
 				changed: chat.changed,
 				readAgain: chat.readAgain,

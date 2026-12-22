@@ -89,6 +89,8 @@ interface DirectWorkspace extends PersonalWorkspaceFacts {
 	/** What the person decided there for each project; absent while that
 	 * backend keeps none. */
 	decisions?: ProjectDecisions;
+	/** A value for one command of an agent's can be given there. */
+	secrets?: true;
 }
 
 export interface DirectConversationsOptions {
@@ -168,6 +170,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		files,
 		answers,
 		decisions,
+		secrets,
 	}: Extract<WorkspaceStatus, { says: "open" }>): DirectWorkspace => {
 		const { organization, person } = facts;
 		const calls = options.calls(profile, person);
@@ -178,6 +181,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			workspace.files = filesNow;
 			workspace.answers = answers;
 			workspace.decisions = decided(workspace.decisions);
+			workspace.secrets = secrets;
 			return workspace;
 		}
 		// Another workspace than before: nothing read of that one is in it.
@@ -205,7 +209,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 						files: () => workspace?.files !== undefined,
 					});
 		asks = { client: personal, relist: "relist" in shown ? shown.relist : undefined };
-		workspace = { organization, person, client: shown.client, files: filesNow, answers, decisions: decided() };
+		workspace = { organization, person, client: shown.client, files: filesNow, answers, decisions: decided(), secrets };
 		return workspace;
 	};
 	const open = async () => {

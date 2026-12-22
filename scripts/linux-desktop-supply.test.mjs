@@ -45,20 +45,37 @@ function repository() {
   return { parent, root };
 }
 
-/** Builds that write labelled bytes where the real scripts write binaries. */
-function supply(root, output, calls = [], host = { platform: "darwin", arch: "arm64" }) {
+const remoteBuildId = (target) => `0.2.63+fixture.dure.${target}.release`;
+
+/**
+ * Builds that write labelled bytes where the real scripts write binaries. An
+ * SSH tree's binaries hold the id `binaryId` names, as Cargo embeds it.
+ */
+function supply(root, output, calls = [], host = { platform: "darwin", arch: "arm64" }, { binaryId = remoteBuildId, fail, environment = {} } = {}) {
   return supplyLinuxDesktop({
     root,
     output,
     ...host,
-    environment: { PATH: process.env.PATH, CARGO_BUILD_TARGET: "inherited-target" },
+    environment: {
+      PATH: process.env.PATH,
+      CARGO_BUILD_TARGET: "inherited-target",
+      CARGO_BUILD_BUILD_DIR: "inherited-build-directory",
+      ...environment,
+    },
     execute(command, args, options) {
+      const buildDirectory = options.env.CARGO_BUILD_BUILD_DIR;
+      const made = Boolean(buildDirectory) && fs.existsSync(buildDirectory);
       calls.push({
         command: [command, ...args].join(" "),
         target: options.env.CARGO_BUILD_TARGET ?? null,
         triples: options.env.HMUX_REMOTE_TRIPLES ?? null,
         ...(options.env.HMUX_BUILD_ID ? { buildId: options.env.HMUX_BUILD_ID } : {}),
+        ...(buildDirectory ? { buildDirectory } : {}),
+        ...(made ? { holds: fs.readdirSync(buildDirectory).sort() } : {}),
       });
+      // Cargo leaves its compiled crates in the build directory.
+      if (made) write(path.join(buildDirectory, options.env.CARGO_BUILD_TARGET ?? "remote", "crate"), "compiled");
+      if (fail === args[0]) throw new Error("build failed");
       if (args[0] === "scripts/stage-hmux-runtime.sh") {
         for (const name of ["hmux-runtime", "hmux"])
           write(path.join(options.env.HMUX_STAGE_ARTIFACT_DIR, name), `${name} ${options.env.CARGO_BUILD_TARGET}`, 0o755);
@@ -66,8 +83,8 @@ function supply(root, output, calls = [], host = { platform: "darwin", arch: "ar
       if (args[0] === "scripts/stage-hmux-remote-resources.sh") {
         for (const target of options.env.HMUX_REMOTE_TRIPLES.split(" ")) {
           const tree = path.join(root, "src-tauri/resources/hmux-remote", target);
-          for (const name of ["hmux-runtime", "hmux"]) write(path.join(tree, "bin", name), `remote ${name} ${target}`, 0o755);
-          write(path.join(tree, "install.json"), `{"target":"${target}"}\n`);
+          for (const name of ["hmux-runtime", "hmux"]) write(path.join(tree, "bin", name), `remote ${name} ${binaryId(target)}`, 0o755);
+          write(path.join(tree, "install.json"), `{\n  "buildId": "${remoteBuildId(target)}",\n  "target": "${target}"\n}\n`);
         }
       }
     },
@@ -101,14 +118,29 @@ test.each([
   const output = path.join(parent, "supply");
   const calls = [];
   supply(root, output, calls, host);
+  // One build directory, new for this supply and never an inherited one.
+  const buildDirectory = calls[2].buildDirectory;
+  expect(path.dirname(buildDirectory)).toBe(path.join(root, "hmux/target"));
+  expect(path.basename(buildDirectory)).toMatch(/^linux-supply-build-/);
   expect(calls).toEqual([
-    // Ghostty's proof builder is a host tool: it never sees a cross target.
-    ...targets.map((target) => ({ command: `node scripts/ensure-ghostty-vt-proof.mjs --target ${target}`, target: null, triples: null })),
-    ...targets.map((target) => ({ command: "sh scripts/stage-hmux-runtime.sh release", target, triples: null })),
+    // Ghostty's proof builder is a host tool: it never sees a cross target,
+    // and it builds where the caller's settings say.
+    ...targets.map((target) => ({
+      command: `node scripts/ensure-ghostty-vt-proof.mjs --target ${target}`,
+      target: null,
+      triples: null,
+      buildDirectory: "inherited-build-directory",
+    })),
+    // Each later build reuses what the builds before it compiled there.
+    { command: "sh scripts/stage-hmux-runtime.sh release", target: targets[0], triples: null, buildDirectory, holds: [] },
+    { command: "sh scripts/stage-hmux-runtime.sh release", target: targets[1], triples: null, buildDirectory, holds: [targets[0]] },
     // The SSH host runtimes take a clean release build's own id: the macOS app
     // ships these same bytes, so it sets none of its own.
-    { command: "sh scripts/stage-hmux-remote-resources.sh release", target: null, triples: targets.join(" ") },
+    { command: "sh scripts/stage-hmux-remote-resources.sh release", target: null, triples: targets.join(" "), buildDirectory, holds: [...targets].sort() },
   ]);
+  // The directory goes with the supply; the tree around it stays.
+  expect(fs.existsSync(buildDirectory)).toBe(false);
+  expect(fs.readdirSync(path.join(root, "hmux/target"))).toEqual([]);
   const receipt = JSON.parse(fs.readFileSync(path.join(output, "receipt.json"), "utf8"));
   expect(receipt.sourceCommit).toBe(git(root, "rev-parse", "HEAD"));
   expect(Object.keys(receipt.files)).toEqual([
@@ -122,6 +154,32 @@ test.each([
     .toThrow(/^Only a Mac with Apple silicon or a Linux x86_64 computer builds the Linux desktop supply, and this host is Linux arm64\.\nOn Linux, .*DURE_LINUX_SUPPLY_DIR=/);
   expect(() => supplyLinuxDesktop({ root, output: path.join(parent, "other"), platform: "win32", arch: "x64" }))
     .toThrow(/^Only a Mac with Apple silicon or a Linux x86_64 computer builds the Linux desktop supply, and this host is Windows x86_64\.\n/);
+});
+
+test("an SSH tree whose binary lacks its own build id fails the supply", () => {
+  const { parent, root } = repository();
+  // As if Cargo had reused the sidecar build's crate for the tree's runtime.
+  expect(() => supply(root, path.join(parent, "supply"), [], undefined, { binaryId: () => "0.2.63+fixture" }))
+    .toThrow(`${path.join(parent, "supply/hmux-remote", targets[0])} hmux-runtime was not built with its build id ${remoteBuildId(targets[0])}`);
+});
+
+test("the build directory is made in the Cargo target directory the caller names", () => {
+  const { parent, root } = repository();
+  const calls = [];
+  const targetDirectory = path.join(parent, "cargo-target");
+  supply(root, path.join(parent, "supply"), calls, undefined, { environment: { CARGO_TARGET_DIR: targetDirectory } });
+  expect(path.dirname(calls[2].buildDirectory)).toBe(targetDirectory);
+  expect(fs.readdirSync(targetDirectory)).toEqual([]);
+  expect(fs.existsSync(path.join(root, "hmux/target"))).toBe(false);
+});
+
+test("a failed build still removes the shared build directory", () => {
+  const { parent, root } = repository();
+  const calls = [];
+  expect(() => supply(root, path.join(parent, "supply"), calls, undefined, { fail: "scripts/stage-hmux-remote-resources.sh" }))
+    .toThrow("build failed");
+  expect(calls.at(-1).holds).toEqual([...targets].sort());
+  expect(fs.existsSync(calls.at(-1).buildDirectory)).toBe(false);
 });
 
 test.each([["arm64", "aarch64"], ["x64", "x86_64"]])(
