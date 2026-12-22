@@ -65,6 +65,7 @@ import {
 	currentWindowRole,
 	windowRoleUrl,
 } from "@/lib/workspace/window/windowRole";
+import { subscribeWorkspacePaneReveal } from "@/lib/workspace/window/workspacePaneReveal";
 
 export { SECONDARY_WINDOW_LABEL_PREFIX } from "@/lib/workspace/window/windowLabel";
 export {
@@ -593,6 +594,7 @@ export function startWindowSync() {
   const stopAgentSessionCommands = subscribeAgentSessionWindowCommands(
     executeAgentSessionWindowCommand,
   );
+  const stopWorkspacePaneReveal = subscribeWorkspacePaneReveal();
   const stopRuntimeState = subscribeAgentSessionRuntimeState(
     (sessionId, state) =>
       useStore.getState().setSessionAgentRuntimeState(sessionId, state),
@@ -623,6 +625,7 @@ export function startWindowSync() {
     window.removeEventListener("storage", onStorage);
 		rehydration.dispose();
     stopAgentSessionCommands();
+    stopWorkspacePaneReveal();
     stopRuntimeState();
     for (const stopMirror of stopMirrors) stopMirror();
     stopDurableStore();

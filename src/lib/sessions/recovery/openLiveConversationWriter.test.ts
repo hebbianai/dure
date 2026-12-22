@@ -17,7 +17,8 @@ function makeDeps(
 		readSessionAgentId: vi.fn(async () => "agent-live"),
 		listUnlistedAgent: vi.fn(async () => true),
 		findExistingPane: vi.fn(() => undefined),
-		navigateToPanel: vi.fn(),
+		revealPane: vi.fn(async () => true),
+		currentPopoutDesktopId: () => null,
 		openAgentPanelOnDesktop: vi.fn(),
 		...overrides,
 	};
@@ -74,10 +75,10 @@ describe("openLiveConversationWriter (#253)", () => {
 			"desktop-1",
 			unlistedHolder,
 		);
-		expect(deps.navigateToPanel).not.toHaveBeenCalled();
+		expect(deps.revealPane).not.toHaveBeenCalled();
 	});
 
-	it("focuses an existing pane when the live holder is already open", async () => {
+	it("routes reveal to the pane's owning window and propagates failure when no window can show it", async () => {
 		const holder = agentFixture({
 			id: "agent-live",
 			provider: "claude",
@@ -101,8 +102,49 @@ describe("openLiveConversationWriter (#253)", () => {
 		);
 		expect(opened).toBe(true);
 		expect(deps.readSessionAgentId).not.toHaveBeenCalled();
-		expect(deps.navigateToPanel).toHaveBeenCalledWith("desktop-2", "pane-live");
+		expect(deps.revealPane).toHaveBeenCalledWith("desktop-2", "pane-live");
 		expect(deps.openAgentPanelOnDesktop).not.toHaveBeenCalled();
+
+		const unreachable = makeDeps({
+			findExistingPane: vi.fn(() => ({
+				desktopId: "desktop-2",
+				panelId: "pane-live",
+			})),
+			revealPane: vi.fn(async () => false),
+		});
+		expect(
+			await openLiveConversationWriter(
+				{ providerId: "claude", conversationId: "conv-123" },
+				unreachable,
+			),
+		).toBe(false);
+	});
+
+	it("opens an unmounted live holder in the popout's own Space when invoked from a popout", async () => {
+		const holder = agentFixture({
+			id: "agent-live",
+			provider: "claude",
+			sessionId: "session-live",
+			runtimeBinding: managedBindingFixture({
+				sessionId: "session-live",
+				workspaceId: "workspace-1",
+			}),
+		});
+		useStore.setState({ agents: [holder], activeSpaceId: "desktop-1" });
+		const deps = makeDeps({
+			currentPopoutDesktopId: () => "popout-space",
+		});
+
+		expect(
+			await openLiveConversationWriter(
+				{ providerId: "claude", conversationId: "conv-123" },
+				deps,
+			),
+		).toBe(true);
+		expect(deps.openAgentPanelOnDesktop).toHaveBeenCalledWith(
+			"popout-space",
+			holder,
+		);
 	});
 
 	it("returns false when no live writer exists or the backend cannot resolve a unique owner", async () => {

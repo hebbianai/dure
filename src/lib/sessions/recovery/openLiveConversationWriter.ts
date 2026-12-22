@@ -5,8 +5,9 @@ import { readSessionAgentId } from "@/lib/ipc/dureSessionAgents";
 import { showErrorToast, type ToastAction } from "@/lib/toast";
 import { openAgentPanelOnDesktop } from "@/lib/workspace/dock";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
-import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
+import { initialPopoutDesktopId } from "@/lib/workspace/window/windows";
+import { revealPaneInOwningWindow } from "@/lib/workspace/window/workspacePaneReveal";
 import { useStore } from "@/store";
 import type { Agent, Provider } from "@/types";
 
@@ -23,7 +24,8 @@ export interface OpenLiveConversationWriterDeps {
 	findExistingPane: (
 		agentId: string,
 	) => { desktopId: string; panelId: string } | undefined;
-	navigateToPanel: typeof navigateToPanel;
+	revealPane: (desktopId: string, panelId: string) => Promise<boolean>;
+	currentPopoutDesktopId: () => string | null;
 	openAgentPanelOnDesktop: typeof openAgentPanelOnDesktop;
 }
 
@@ -41,7 +43,9 @@ const defaultDeps: OpenLiveConversationWriterDeps = {
 			useStore.getState().layouts,
 			mountedDockviewEntries(),
 		).find((pane) => pane.agentId === agentId),
-	navigateToPanel,
+	revealPane: (desktopId, panelId) =>
+		revealPaneInOwningWindow(desktopId, panelId),
+	currentPopoutDesktopId: initialPopoutDesktopId,
 	openAgentPanelOnDesktop,
 };
 
@@ -102,12 +106,15 @@ export async function openLiveConversationWriter(
 
 	const existing = deps.findExistingPane(holder.id);
 	if (existing) {
-		deps.navigateToPanel(existing.desktopId, existing.panelId);
-		return true;
+		return deps.revealPane(existing.desktopId, existing.panelId);
 	}
+	const popoutDesktopId = deps.currentPopoutDesktopId();
 	const targetDesktopId =
-		input.desktopId?.trim() || useStore.getState().activeSpaceId.trim();
+		input.desktopId?.trim() ||
+		popoutDesktopId ||
+		useStore.getState().activeSpaceId.trim();
 	if (!targetDesktopId) return false;
+	if (popoutDesktopId && targetDesktopId !== popoutDesktopId) return false;
 	deps.openAgentPanelOnDesktop(targetDesktopId, holder);
 	return true;
 }
