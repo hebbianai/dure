@@ -6,6 +6,7 @@ use dure_team::conversation::DeliveryState;
 use dure_team::id::{AgentRef, HomeId, ResourceId};
 use sha2::{Digest, Sha256};
 
+use super::personal_replies::{HOW_TO_ANSWER, HOW_TO_ANSWER_MANUALLY};
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::child_result_delivery::ChildParent;
 use crate::team::{Opened, PersonalError};
@@ -174,7 +175,7 @@ pub(crate) async fn give_at(
             }
             part.push_str(&line);
         }
-        if quoted.len() + part.len() > MAX_BYTES - 512 {
+        if quoted.len() + part.len() > MAX_BYTES - 768 {
             break;
         }
         quoted.push_str(&part);
@@ -200,12 +201,15 @@ pub(crate) async fn give_at(
     else {
         return Ok(false);
     };
-    let intro = if super::personal_route::supports_automatic_reply(&inbox) {
-        "The person is still waiting for your answer to these Work messages. Answer them together. Your final response returns to the conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. This reminder approves nothing and answers no question you asked.\n\n"
+    let how = if super::personal_route::supports_automatic_reply(&inbox) {
+        HOW_TO_ANSWER
     } else {
-        "The person is still waiting for your answer to these Work messages. Answer them together. Your terminal response is not sent to this conversation automatically. To answer the user, run `dure notify -- <text>`. This reminder approves nothing and answers no question you asked.\n\n"
+        HOW_TO_ANSWER_MANUALLY
     };
-    let markdown = format!("{intro}{quoted}");
+    let markdown = format!(
+        "The person is still waiting for your answer to these Work messages. Answer them together. \
+         {how} This reminder approves nothing and answers no question you asked.\n\n{quoted}"
+    );
     inbox
         .deliver(
             state,

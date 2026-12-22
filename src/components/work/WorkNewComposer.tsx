@@ -159,7 +159,7 @@ function NewComposer({
 		const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
 		if (
 			(!state.attempt &&
-				(Boolean(problem) || state.limited || state.offline)) ||
+				(Boolean(problem) || state.limited || state.offline || state.environments?.loading)) ||
 			current.sending ||
 			folderOpen ||
 			(!shown.body.trim() && !shown.files.length) ||
@@ -498,7 +498,7 @@ function NewComposer({
 						}
 						disabled={
 							(!state.attempt &&
-								(Boolean(problem) || state.limited || state.offline)) ||
+								(Boolean(problem) || state.limited || state.offline || state.environments?.loading)) ||
 							draft.sending ||
 							(!shown.body.trim() && !shown.files.length)
 						}

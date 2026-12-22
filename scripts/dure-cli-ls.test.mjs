@@ -401,6 +401,38 @@ describe("dure ls canonical session projection", () => {
     expect(state.startupGate).toBe("login");
   });
 
+  it("names Claude's one-time Code Mode question, and a plain wait where the Host does not say it", () => {
+    const state = {
+      terminal_epoch: "terminal-1",
+      revision: "2",
+      observed_through_output_seq: "11",
+      lifecycle: "running",
+      activity: "waiting",
+      attention: "input_required",
+      attention_id: "attention-2",
+      source: "process_lifecycle",
+      turn_completed_count: "0",
+    };
+    const read = (agentRuntimeState) => {
+      const root = temporaryRoot();
+      const hmux = installHmuxStub(root, [hmuxSession(1, { agentRuntimeState })], {
+        capabilities: ["bounded_session_catalog_query_v1", "exact_session_probe_runtime_state_v1"],
+      });
+      const table = runSessionCli(root, hmux, ["ls"]);
+      expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+      const [header, row] = table.stdout.trim().split("\n");
+      return {
+        activity: row.split("\t")[header.split("\t").indexOf("ACTIVITY")],
+        gate: JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout).sessions[0].runtime.agentRuntimeState.startupGate,
+      };
+    };
+    expect(read({ ...state, input_reason: "first_run_prompt" })).toEqual({ activity: "code_mode_question", gate: "code_mode" });
+    // An older Host raises the wait without a reason, or none at all.
+    expect(read(state)).toEqual({ activity: "input_required", gate: undefined });
+    expect(read({ ...state, attention: "none", attention_id: null, input_reason: "first_run_prompt" }))
+      .toEqual({ activity: "waiting", gate: undefined });
+  });
+
   it("drops a startup gate that does not ride a running input request", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, [
@@ -1775,6 +1807,7 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
       attention: "none",
       attentionId: null,
       turnFailure: null,
+      reasonCode: null,
       limitResetsAtMs: null,
       turnCompletedSequence: "4",
       accountReference: "acc-chat",
@@ -1879,6 +1912,54 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
         ["rate_limit", resetsAtMs], ["rate_limit", resetsAtMs], ["usage_limit", 1], ["rate_limit", null],
         ["context_window_exceeded", null], [null, null], [null, null], [null, null],
       ]);
+  });
+
+  it("says why a Chat's prompt waits for its own login, in the words a Resume uses, and only for a code it knows (#2662)", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const waiting = (index, overrides) => hmuxSession(index, {
+      provider_id: "claude", agentRuntimeState: hostWaiting,
+      chatRuntime: chatRuntime({ agentId: `agent-chat-${index}`, name: `chat-${index}`, activity: "waiting",
+        attention: "error", attentionId: `login:runtime-${index}:message-${index}`, ...overrides }),
+    });
+    const remote = installRemoteBackendFixture(root, [
+      // Claude's code, and Codex's.
+      waiting(1, { reasonCode: "claude_conversation_credential_unavailable" }),
+      waiting(2, { reasonCode: "codex_app_server_credential_stale" }),
+      // A code this client doesn't know, and a backend that names none.
+      waiting(3, { reasonCode: "provider_login_v9" }),
+      waiting(4, {}),
+      // A code beside no error.
+      waiting(5, { activity: "working", attention: "none", attentionId: undefined,
+        reasonCode: "codex_app_server_credential_stale" }),
+    ]);
+    const env = remoteEnvironment(root, remote);
+
+    const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], env);
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], env);
+
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    expect([1, 2, 3, 4, 5].map((index) => rowOf(table.stdout, `session-${index}`)[ACTIVITY]))
+      .toEqual(["signed_out", "signed_out", "error", "error", "working"]);
+    const notices = table.stdout.split("\n").filter((line) => line.includes("signed in again"));
+    expect(notices).toEqual([
+      "chat-1 is waiting for its account to be signed in again, and a message sent to it waits behind the prompt " +
+        "it has queued. The session's account can't be used on this backend: its folder is missing from the " +
+        "accounts in this backend's Dure home, or the account isn't registered here.",
+      "chat-2 is waiting for its account to be signed in again, and a message sent to it waits behind the prompt " +
+        "it has queued. The session's provider runs on another account folder than the one the session names.",
+    ]);
+    // The table never prints a code.
+    expect(table.stdout).not.toContain("credential_");
+    expect(table.stdout).not.toContain("provider_login_v9");
+    const chats = JSON.parse(json.stdout).sessions.map(({ chatRuntime: chat }) => chat);
+    expect(chats.map((chat) => [chat.activity, chat.attention, chat.attentionId, chat.reasonCode])).toEqual([
+      ["waiting", "error", "login:runtime-1:message-1", "claude_conversation_credential_unavailable"],
+      ["waiting", "error", "login:runtime-2:message-2", "codex_app_server_credential_stale"],
+      ["waiting", "error", "login:runtime-3:message-3", null],
+      ["waiting", "error", "login:runtime-4:message-4", null],
+      ["working", "none", null, null],
+    ]);
   });
 
   it("shows a Chat agent's background work after its turn as a terminal agent's (#2723)", () => {

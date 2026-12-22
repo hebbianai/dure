@@ -25,7 +25,7 @@ const STORAGE_KEY = "hebbian.settings.v1";
 
 export const DEFAULT_SETTINGS_PREFERENCES = {
 	language: "auto",
-	notifications: "approvals",
+	notifications: "all",
 	fontSize: 12,
 	scrollSpeed: "normal",
 	haptics: true,

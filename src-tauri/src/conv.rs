@@ -30,10 +30,18 @@ mod remote_provider_rules;
 mod stamped_cache;
 pub(crate) mod transcript_follow;
 pub use recent_sessions::{
-    details_global, details_remote, list_global, list_remote, transcript_global,
-    transcript_locations, ActivityPage, NewerCursor, ProviderConversationActivity,
-    ProviderConversationDetails, ProviderConversationRecord,
+    details_global, details_remote, list_global, list_remote, record_global, record_remote,
+    transcript_global, transcript_locations, ActivityPage, NewerCursor,
+    ProviderConversationActivity, ProviderConversationDetails, ProviderConversationRecord,
 };
+
+#[tauri::command(async)]
+pub async fn provider_conversation_record(
+    provider: String,
+    conversation_id: String,
+) -> Result<Option<ProviderConversationRecord>, String> {
+    record_global(&provider, &conversation_id).await
+}
 
 #[tauri::command(async)]
 pub async fn provider_conversation_details(
@@ -41,6 +49,20 @@ pub async fn provider_conversation_details(
     conversation_id: String,
 ) -> Result<ProviderConversationDetails, String> {
     details_global(&provider, &conversation_id).await
+}
+
+#[tauri::command(async)]
+pub async fn remote_provider_conversation_record(
+    host_id: String,
+    opts: crate::ssh::SshOptions,
+    provider: String,
+    conversation_id: String,
+) -> Result<Option<ProviderConversationRecord>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        record_remote(&host_id, &opts, &provider, &conversation_id)
+    })
+    .await
+    .map_err(|error| format!("remote provider conversation record task failed: {error}"))?
 }
 
 #[tauri::command(async)]

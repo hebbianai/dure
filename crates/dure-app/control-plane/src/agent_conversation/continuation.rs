@@ -191,6 +191,14 @@ async fn pend_registered(
     state: &ServiceState,
     pending: &mut BTreeSet<AgentIdV1>,
 ) -> Result<(), &'static str> {
+    // A registration cleared what recovery kept of their login (#2662): their
+    // readers read them again, also when nothing else they read changes.
+    for agent_id in state.agent_conversation_runtimes.take_cleared_logins() {
+        let _ = state
+            .agent_conversations
+            .publish_recovery_change(&agent_id)
+            .await;
+    }
     let mut unread = Vec::new();
     for interaction_session_id in state.agent_conversation_runtimes.take_registered() {
         match state.store.agent_interaction(&interaction_session_id).await {

@@ -20,11 +20,10 @@ describe("workSideState", () => {
 		]);
 	});
 
-	it("offers Changes only for a reviewable conversation and restores it there", () => {
-		const tabs = workSideTabs({ hasTeam: true, hasReview: true });
-		expect(tabs).toEqual(["work", "team", "files", "review", "about"]);
-		expect(resolveWorkSideTab("review", tabs)).toBe("review");
-		expect(resolveWorkSideTab("review", workSideTabs({ hasTeam: true }))).toBe("work");
+	it("keeps review out of the side tab bar and falls back to work when resolved as a tab", () => {
+		const tabs = workSideTabs({ hasTeam: true });
+		expect(tabs).toEqual(["work", "team", "files", "about"]);
+		expect(resolveWorkSideTab("review", tabs)).toBe("work");
 	});
 
 	it("resolves a remembered tab when available, otherwise falls back to the first tab", () => {

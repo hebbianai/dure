@@ -84,6 +84,7 @@ fn reading(
         timeline_epoch: binding.timeline_epoch.clone(),
         turn_completed_sequence: turn_completed_sequence.into(),
         background_work: None,
+        reason_code: None,
     }
 }
 
@@ -121,6 +122,7 @@ async fn a_chat_agent_reports_each_state_once_without_a_pane_and_exits_only_when
     let binding = &chat.binding;
     let (mut feed, snapshot) = ActivityFeed::open_with(
         &state.store,
+        Arc::clone(&state.agent_conversation_runtimes),
         state.agent_conversations.notifications(),
         Duration::ZERO,
     )
@@ -309,9 +311,14 @@ async fn dropped_announcements_are_answered_with_a_fresh_snapshot() {
     let chat = chat_agent().await;
     let state = &chat.state;
     let (sender, receiver) = broadcast::channel(1);
-    let (mut feed, _) = ActivityFeed::open_with(&state.store, receiver, Duration::ZERO)
-        .await
-        .unwrap();
+    let (mut feed, _) = ActivityFeed::open_with(
+        &state.store,
+        Arc::clone(&state.agent_conversation_runtimes),
+        receiver,
+        Duration::ZERO,
+    )
+    .await
+    .unwrap();
     let mut conversation = ChatConversation {
         binding: chat.binding.clone(),
         sequence: 0,
@@ -693,9 +700,14 @@ async fn a_conversation_that_could_not_be_read_is_read_again() {
         let chat = chat_agent().await;
         let state = &chat.state;
         let (sender, receiver) = broadcast::channel(1024);
-        let (mut feed, _) = ActivityFeed::open_with(&state.store, receiver, Duration::ZERO)
-            .await
-            .unwrap();
+        let (mut feed, _) = ActivityFeed::open_with(
+            &state.store,
+            Arc::clone(&state.agent_conversation_runtimes),
+            receiver,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
         let mut conversation = ChatConversation {
             binding: chat.binding.clone(),
             sequence: 0,
@@ -746,7 +758,8 @@ async fn streamed_text_is_taken_as_it_comes() {
     let chat = chat_agent().await;
     let (sender, receiver) = broadcast::channel(4);
     let store = Arc::clone(&chat.state.store);
-    let (mut feed, _) = ActivityFeed::open_with(&store, receiver, Duration::from_secs(1))
+    let runtimes = Arc::clone(&chat.state.agent_conversation_runtimes);
+    let (mut feed, _) = ActivityFeed::open_with(&store, runtimes, receiver, Duration::from_secs(1))
         .await
         .unwrap();
     // Time stands still while the test yields, so a window would stay open.
@@ -784,10 +797,14 @@ async fn a_parked_repair_required_chat_agent_reads_as_exited_not_connecting() {
         .unwrap();
 
     // While the transition is still moving, it reads as Starting ("Connecting").
-    let active = crate::agent_conversation_activity::observe(&state.store, &agent_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let active = crate::agent_conversation_activity::observe(
+        &state.store,
+        &state.agent_conversation_runtimes,
+        &agent_id,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(active.lifecycle, ActivityLifecycle::Starting);
     assert!(matches!(
         crate::agent_conversation_outcome::chat_runtime(&state.store, &agent_id)
@@ -833,10 +850,14 @@ async fn a_parked_repair_required_chat_agent_reads_as_exited_not_connecting() {
 
     // Once parked for repair, nothing is connecting: lifecycle is Exited,
     // observe_agent reports stopped, and chat_runtime reports RepairRequired.
-    let parked = crate::agent_conversation_activity::observe(&state.store, &agent_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let parked = crate::agent_conversation_activity::observe(
+        &state.store,
+        &state.agent_conversation_runtimes,
+        &agent_id,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(parked.lifecycle, ActivityLifecycle::Exited);
     assert!(matches!(
         crate::agent_conversation_outcome::chat_runtime(&state.store, &agent_id)
@@ -848,4 +869,202 @@ async fn a_parked_repair_required_chat_agent_reads_as_exited_not_connecting() {
         crate::agent_conversation_outcome::observe_agent(&state, &agent_id).await,
         Some(json!({ "state": "stopped" }))
     );
+}
+
+/// A Chat whose runtime recovery could not reattach on its own login, with a
+/// prompt queued for it, read as working everywhere: nothing would take the
+/// prompt until someone signs in again (#2662). Every reader now reads it as
+/// waiting on an error, which every app, the CLI and the phone already show.
+/// The app's feed carries no field it doesn't know, while a Session listing
+/// names the runtime's code beside it. The reading lasts for that exact
+/// binding: a changed binding reads as its timeline says, and so does the
+/// conversation once a runtime registers, its prompt still queued.
+#[tokio::test]
+async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_error() {
+    let ChatAgent {
+        _root,
+        mut state,
+        binding,
+        ..
+    } = chat_agent().await;
+    let relay = relay_of(&binding);
+    host_chat_runtime(
+        &mut state,
+        HostingChatRuntime {
+            session: relay.clone(),
+            binding: binding.clone(),
+            recorded_relay: None,
+            activity: ProviderActivity::Unreported,
+        },
+    );
+    state
+        .agent_conversations
+        .deliver_input(
+            &dure_app::AgentStartTurnIntentV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn-queued").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new("message-queued").unwrap(),
+                input: "continue the work".into(),
+                requested_at_ms: binding.updated_at_ms + 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let read = async || {
+        crate::agent_conversation_activity::observe(
+            &state.store,
+            &state.agent_conversation_runtimes,
+            &binding.agent_id,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    };
+    let queued_on = async |binding: &AgentInteractionBindingV1| {
+        crate::agent_conversation_outcome::read_tail(&state.store, binding, 1)
+            .await
+            .unwrap()
+            .unwrap()
+            .queued_inputs
+            .inputs
+            .len()
+    };
+    // What it read before: a prompt that waits is work.
+    assert_eq!(read().await.activity, "working");
+    assert_eq!(
+        listed_chat_runtime(&state, &relay).await,
+        chat_runtime_row(&binding, "working")
+    );
+
+    assert!(
+        state
+            .agent_conversation_runtimes
+            .keep_login_failure(&binding, "codex_app_server_credential_stale")
+    );
+    let login = format!(
+        "login:{}:message-queued",
+        binding.runtime.runtime_generation
+    );
+    let waiting = read().await;
+    assert_eq!(
+        (
+            waiting.activity,
+            waiting.attention,
+            waiting.attention_id.as_deref(),
+            waiting.reason_code.as_deref()
+        ),
+        (
+            "waiting",
+            "error",
+            Some(login.as_str()),
+            Some("codex_app_server_credential_stale")
+        )
+    );
+    let fed = serde_json::to_value(&waiting).unwrap();
+    assert_eq!(fed["activity"], "waiting");
+    assert_eq!(fed["attention"], "error");
+    assert!(fed.get("reasonCode").is_none(), "{fed}");
+    let mut listed = chat_runtime_row(&binding, "waiting");
+    listed["attention"] = json!("error");
+    listed["attentionId"] = json!(login);
+    listed["reasonCode"] = json!("codex_app_server_credential_stale");
+    assert_eq!(listed_chat_runtime(&state, &relay).await, listed);
+    assert_eq!(queued_on(&binding).await, 1);
+
+    // A binding that changed is another runtime: its conversation reads as
+    // its timeline says.
+    let moved = state
+        .store
+        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            expected_binding_revision: binding.binding_revision,
+            source: binding.runtime.clone(),
+            source_execution_profile: binding.execution_profile.clone(),
+            target: AgentProviderRuntimeFenceV1 {
+                runtime_generation: "runtime-moved".into(),
+                provider_epoch: "provider-moved".into(),
+            },
+            target_execution_profile: binding.execution_profile.clone(),
+            provider_conversation_ref: binding.provider_conversation_ref.clone(),
+            replaced_at_ms: binding.updated_at_ms + 2,
+            target_provider_id: None,
+        })
+        .await
+        .unwrap();
+    let after_move = read().await;
+    assert_eq!(
+        (
+            after_move.attention,
+            after_move.attention_id,
+            after_move.reason_code
+        ),
+        ("none", None, None)
+    );
+    // Reading the newer binding dropped the failure of the one it replaced.
+    assert_eq!(
+        state.agent_conversation_runtimes.login_failure(&binding),
+        None
+    );
+
+    // Signed in again, the next attach registers a runtime: the prompt that
+    // waited is work again, still queued for it.
+    assert!(
+        state
+            .agent_conversation_runtimes
+            .keep_login_failure(&moved, "codex_app_server_credential_unavailable")
+    );
+    assert_eq!(read().await.attention, "error");
+    state
+        .agent_conversation_runtimes
+        .register(moved.clone(), Arc::new(UnansweredCommands))
+        .unwrap();
+    let working = read().await;
+    assert_eq!(
+        (working.activity, working.attention, working.reason_code),
+        ("working", "none", None)
+    );
+    assert_eq!(
+        listed_chat_runtime(&state, &relay).await["attention"],
+        "none"
+    );
+    assert_eq!(queued_on(&moved).await, 1);
+    // Its readers are told, though nothing else they read changed.
+    assert_eq!(
+        state.agent_conversation_runtimes.take_cleared_logins(),
+        std::slice::from_ref(&binding.agent_id)
+    );
+}
+
+/// A provider that is never asked anything here.
+struct UnansweredCommands;
+
+impl crate::agent_conversation::AgentProviderCommands for UnansweredCommands {
+    fn start_turn<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+        _: &'a dure_app::AgentStartTurnIntentV1,
+    ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
+        Box::pin(async { unreachable!("no turn is started") })
+    }
+
+    fn answer_pending<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+        _: &'a dure_app::AgentPendingAnswerIntentV1,
+        _: &'a dure_app::AgentPendingRequestV1,
+    ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
+        Box::pin(async { unreachable!("no request is pending") })
+    }
+
+    fn interrupt_turn<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+        _: &'a dure_app::AgentInterruptTurnRequestV1,
+    ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
+        Box::pin(async { unreachable!("no turn is interrupted") })
+    }
 }

@@ -59,6 +59,10 @@ export interface TerminalAttachRecovery {
 	readonly checkingContinuation?: boolean;
 	/** Another session does, and nothing here can show it. */
 	readonly heldElsewhere?: boolean;
+	/** No exact resume target exists (for example, no recorded provider
+	 * conversation, checkout, or project). Keeps the ended notice without
+	 * offering a Resume button that cannot work. */
+	readonly unresumable?: boolean;
 	/** Takes the ended Agent off this surface: the way on when there is no
 	 * session to resume or to show. */
 	readonly close?: () => void;

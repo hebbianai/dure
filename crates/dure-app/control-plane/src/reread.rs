@@ -99,13 +99,7 @@ pub(crate) mod seam {
         subject.changes.pop_front()
     }
 
-    pub(crate) async fn between_looks(subject: &str) {
-        if let Some(change) = next(subject) {
-            change().await;
-        }
-    }
-
-    /// [`between_looks`] for a read that runs on a blocking thread.
+    /// Runs the test change registered for `subject` on a blocking thread.
     pub(crate) fn between_looks_blocking(subject: &str) {
         if let Some(change) = next(subject) {
             tokio::runtime::Handle::current().block_on(change());
@@ -115,8 +109,6 @@ pub(crate) mod seam {
 
 #[cfg(not(test))]
 pub(crate) mod seam {
-    pub(crate) async fn between_looks(_subject: &str) {}
-
     pub(crate) fn between_looks_blocking(_subject: &str) {}
 }
 

@@ -85,7 +85,7 @@ pub(crate) const REMOVAL_OWNS_CLOSE: &str = "(closes.removal_json IS NOT NULL OR
     SELECT 1 FROM agent_dispatch_stops AS stops \
     WHERE stops.runtime_close_operation_id = closes.operation_id))";
 
-async fn close_owner_on(
+pub(crate) async fn close_owner_on(
     connection: &mut SqliteConnection,
     close_operation_id: &OperationIdV1,
 ) -> Result<AgentRuntimeCloseOwnerV1, DomainStoreErrorV1> {
@@ -104,7 +104,7 @@ async fn close_owner_on(
     })
 }
 
-async fn transition_follows_close_on(
+pub(crate) async fn transition_follows_close_on(
     connection: &mut SqliteConnection,
     transition_operation_id: &OperationIdV1,
     close_operation_id: &OperationIdV1,

@@ -10,6 +10,8 @@ import type { SshHostConfig } from "@/types";
 const mocks = vi.hoisted(() => ({
 	listLocal: vi.fn(),
 	listRemote: vi.fn(),
+	loadLocalRecord: vi.fn(),
+	loadRemoteRecord: vi.fn(),
 	loadLocalDetails: vi.fn(),
 	loadRemoteDetails: vi.fn(),
 	hostToOpts: vi.fn((host: SshHostConfig) => ({
@@ -20,6 +22,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/ipc", () => ({
 	hostToOpts: mocks.hostToOpts,
+	getProviderConversationRecord: mocks.loadLocalRecord,
+	getRemoteProviderConversationRecord: mocks.loadRemoteRecord,
 	getProviderConversationDetails: mocks.loadLocalDetails,
 	getRemoteProviderConversationDetails: mocks.loadRemoteDetails,
 	listProviderConversationRecords: mocks.listLocal,
@@ -246,15 +250,12 @@ describe("provider conversation discovery", () => {
 		]);
 	});
 
-	it("loads one conversation from only its exact execution source", async () => {
+	it("loads one conversation via the exact single-record IPC without listing", async () => {
 		const remote = host("remote", "auto");
-		mocks.listLocal.mockResolvedValue([
-			record("local-conversation", 10),
-			record("other-local", 9),
-		]);
-		mocks.listRemote.mockResolvedValue([
+		mocks.loadLocalRecord.mockResolvedValue(record("local-conversation", 10));
+		mocks.loadRemoteRecord.mockResolvedValue(
 			record("remote-conversation", 20, "remote"),
-		]);
+		);
 
 		await expect(
 			loadProviderConversationRecord(
@@ -281,11 +282,128 @@ describe("provider conversation discovery", () => {
 			hostId: "remote",
 		});
 
+		expect(mocks.loadLocalRecord).toHaveBeenCalledWith(
+			"codex",
+			"local-conversation",
+		);
+		expect(mocks.loadRemoteRecord).toHaveBeenCalledWith(
+			"remote",
+			{
+				host: "remote.test",
+				user: "agent",
+			},
+			"codex",
+			"remote-conversation",
+		);
+		expect(mocks.listLocal).not.toHaveBeenCalled();
+		expect(mocks.listRemote).not.toHaveBeenCalled();
+	});
+
+	it("returns undefined when the exact single-record read finds nothing without listing", async () => {
+		const remote = host("remote", "auto");
+		mocks.loadLocalRecord.mockResolvedValue(null);
+		mocks.loadRemoteRecord.mockResolvedValue(null);
+
+		await expect(
+			loadProviderConversationRecord(
+				{
+					provider: "claude",
+					conversationId: "missing-local",
+					executionLocation: "local",
+				},
+				[remote],
+			),
+		).resolves.toBeUndefined();
+		await expect(
+			loadProviderConversationRecord(
+				{
+					provider: "claude",
+					conversationId: "missing-remote",
+					executionLocation: "ssh",
+					hostId: "remote",
+				},
+				[remote],
+			),
+		).resolves.toBeUndefined();
+
+		expect(mocks.listLocal).not.toHaveBeenCalled();
+		expect(mocks.listRemote).not.toHaveBeenCalled();
+	});
+
+	it("falls back to listing only when the exact record command is unavailable or unsupported", async () => {
+		const remote = host("remote", "auto");
+		mocks.loadLocalRecord.mockRejectedValueOnce(
+			new Error("Command provider_conversation_record not found"),
+		);
+		mocks.listLocal.mockResolvedValueOnce([
+			record("local-fallback", 10),
+			record("other-local", 9),
+		]);
+		mocks.loadRemoteRecord.mockRejectedValueOnce(
+			new Error("provider_conversation_record_unsupported"),
+		);
+		mocks.listRemote.mockResolvedValueOnce([
+			record("remote-fallback", 20, "remote"),
+		]);
+
+		await expect(
+			loadProviderConversationRecord(
+				{
+					provider: "codex",
+					conversationId: "local-fallback",
+					executionLocation: "local",
+				},
+				[remote],
+			),
+		).resolves.toMatchObject({ id: "local-fallback" });
+		await expect(
+			loadProviderConversationRecord(
+				{
+					provider: "codex",
+					conversationId: "remote-fallback",
+					executionLocation: "ssh",
+					hostId: "remote",
+				},
+				[remote],
+			),
+		).resolves.toMatchObject({ id: "remote-fallback", hostId: "remote" });
+
 		expect(mocks.listLocal).toHaveBeenCalledOnce();
-		expect(mocks.listRemote).toHaveBeenCalledWith("remote", {
-			host: "remote.test",
-			user: "agent",
-		});
+		expect(mocks.listRemote).toHaveBeenCalledOnce();
+	});
+
+	it("propagates remote transport failures instead of retrying through full listing", async () => {
+		const remote = host("asleep", "auto");
+		mocks.loadRemoteRecord.mockRejectedValue(new Error("connection timed out"));
+
+		await expect(
+			loadProviderConversationRecord(
+				{
+					provider: "claude",
+					conversationId: "remote-conversation",
+					executionLocation: "ssh",
+					hostId: "asleep",
+				},
+				[remote],
+			),
+		).rejects.toThrow("connection timed out");
+		expect(mocks.listRemote).not.toHaveBeenCalled();
+	});
+
+	it("refuses remote single-record read when the exact saved host is unavailable", async () => {
+		await expect(
+			loadProviderConversationRecord(
+				{
+					provider: "claude",
+					conversationId: "remote-conversation",
+					executionLocation: "ssh",
+					hostId: "missing-host",
+				},
+				[host("other-host", "auto")],
+			),
+		).rejects.toThrow("provider_conversation_host_unavailable");
+		expect(mocks.loadRemoteRecord).not.toHaveBeenCalled();
+		expect(mocks.listRemote).not.toHaveBeenCalled();
 	});
 
 	it("loads details from the exact local or saved SSH execution host", async () => {

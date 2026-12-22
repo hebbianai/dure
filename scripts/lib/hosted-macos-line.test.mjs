@@ -110,18 +110,17 @@ describe("a release", () => {
   const named = (name, status, overrides) => mac(status, { name, ...overrides });
   const preflight = named("host-preflight", "completed");
   const build = (status, overrides) => named("build", status, overrides);
-  const supply = (status, overrides) => named("linux-packages / Hmux for Linux", status, overrides);
+  // The Linux supply runs on hosted Linux, and holds no one (#2866).
+  const supply = (status) => ({ ...linux(status), name: "linux-packages / Hmux for Linux" });
   const decide = (jobs, overrides = {}) => decideTurn(state({ release: release(...jobs), ...overrides }));
 
-  it("goes first until its build and its Linux supply have runners", () => {
+  it("goes first until its build has a runner", () => {
     for (const [jobs, reason] of [
       // GitHub lists a stage's jobs only once they are queued.
       [[], "has not queued its builds yet"],
       [[linux("completed"), named("host-preflight", "queued")], "has hosted macOS jobs waiting for a runner"],
       [[preflight], "has not queued its builds yet"],
-      [[preflight, build("in_progress")], "has not queued its builds yet"],
       [[preflight, build("queued"), supply("in_progress")], "has hosted macOS jobs waiting for a runner"],
-      [[preflight, build("in_progress"), supply("queued")], "has hosted macOS jobs waiting for a runner"],
       // An approval the build waits for, with and without its labels.
       [[preflight, build("waiting"), supply("in_progress")], "has hosted macOS jobs waiting for a runner"],
       [[preflight, build("waiting", { labels: [] }), supply("in_progress")], "has hosted macOS jobs waiting for a runner"],
@@ -132,6 +131,9 @@ describe("a release", () => {
 
   it("lets the line go on for the rest of it, which needs no other hosted macOS runner", () => {
     expect(decide([preflight, build("in_progress"), supply("in_progress")])).toEqual({ start: true, because: "turn" });
+    // Nor does its Linux supply, waiting for a Linux runner or not yet listed.
+    expect(decide([preflight, build("in_progress"), supply("queued")])).toEqual({ start: true, because: "turn" });
+    expect(decide([preflight, build("in_progress")])).toEqual({ start: true, because: "turn" });
     expect(decide([preflight, build("completed"), supply("completed"), linux("in_progress")]).start).toBe(true);
     // A release whose checks failed skips both, and one without Linux skips one.
     const skipped = { conclusion: "skipped", runner_name: null };

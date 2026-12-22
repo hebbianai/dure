@@ -13,7 +13,9 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { setLang } from "@/lib/i18n";
+import { bytesToBase64 } from "@/lib/platform/base64";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
@@ -76,14 +78,24 @@ const childOfLead = (
 const tokenMigration = childOfLead("agent-token-migration", "token-migration", "claude", "agent/token-migration");
 const loginFix: Agent = {
 	...childOfLead("agent-login-fix", "login-fix", "claude", "login-fix"),
+	...(scene === "work-terminal" ? { nativeView: "terminal" as const } : {}),
 	conversationId: PROVIDER_CONVERSATION_ID,
 	runtimeBinding: {
 		schemaVersion: 1,
 		runtime: "hmux_managed_v1",
 		source: "local",
 		hostId: "local",
+		backendProfileId: "local",
 		sessionId: "session-agent-login-fix",
 		workspaceId: "workspace-dure",
+		createIdempotencyKey: "create-login-fix-1",
+		stopFence: {
+			runnerPrincipal: "principal-qa",
+			runnerInstance: "runner-qa",
+			channelEpoch: "1",
+			hostInstanceId: "host-qa",
+			terminalEpoch: TERMINAL_EPOCH,
+		},
 		conversationIdentity: {
 			schemaVersion: 1,
 			terminalEpoch: TERMINAL_EPOCH,
@@ -359,8 +371,14 @@ bridge.invoke = (cmd, args) => {
 };
 
 const isTeam = scene === "team";
+const isApproval = scene === "work-approval";
+const isNarrow = scene === "work-narrow";
 const isFiles =
-	scene === "files" || scene === "file-preview" || scene === "file-preview-log";
+	scene === "files" ||
+	scene === "file-preview" ||
+	scene === "file-preview-log" ||
+	scene === "file-preview-html";
+const isHtmlPreview = scene === "file-preview-html";
 
 const RELEASE_NOTES_TEXT = `# Dure 0.2.154
 
@@ -386,6 +404,60 @@ const AUTH_TRACE_TEXT = [
 
 const RELEASE_NOTES_BYTES = new TextEncoder().encode(RELEASE_NOTES_TEXT);
 const AUTH_TRACE_BYTES = new TextEncoder().encode(AUTH_TRACE_TEXT);
+
+const SIGNIN_REPORT_TEXT = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;padding:24px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f8fafc;color:#0f172a;line-height:1.5}
+  .wrap{max-width:720px;margin:0 auto}
+  .eyebrow{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#2563eb}
+  h1{margin:4px 0 6px;font-size:22px;line-height:1.25}
+  .sub{margin:0 0 18px;font-size:13px;color:#475569}
+  .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:18px}
+  .kpi{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px}
+  .kpi-label{font-size:11px;color:#64748b}
+  .kpi-val{font-size:20px;font-weight:700;margin-top:2px}
+  .ok{color:#059669}
+  table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;font-size:13px}
+  th,td{text-align:left;padding:10px 12px;border-bottom:1px solid #e2e8f0}
+  th{background:#f1f5f9;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#475569}
+  tr:last-child td{border-bottom:0}
+</style>
+<script>window.__shouldNotRun = true;</script>
+</head>
+<body>
+  <div class="wrap">
+    <div class="eyebrow">Sign-in Recovery · Audit</div>
+    <h1>Token Refresh Verification Report</h1>
+    <p class="sub">Expired refresh cookie recovery across two desktop accounts after PR #414.</p>
+    <div class="grid">
+      <div class="kpi"><div class="kpi-label">Suites passed</div><div class="kpi-val ok">18 / 18</div></div>
+      <div class="kpi"><div class="kpi-label">Retry loops</div><div class="kpi-val">0</div></div>
+      <div class="kpi"><div class="kpi-label">Mean recovery</div><div class="kpi-val">142 ms</div></div>
+    </div>
+    <table>
+      <thead><tr><th>Scenario</th><th>Result</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>Expired refresh token</td><td class="ok">Pass</td><td>Cookie cleared, single notice emitted</td></tr>
+        <tr><td>Revoked session</td><td class="ok">Pass</td><td>Signed out cleanly without silent 401 loop</td></tr>
+        <tr><td>Multi-account switch</td><td class="ok">Pass</td><td>Sibling account session unaffected</td></tr>
+      </tbody>
+    </table>
+  </div>
+</body>
+</html>`;
+const SIGNIN_REPORT_BYTES = new TextEncoder().encode(SIGNIN_REPORT_TEXT);
+
+const SIGNIN_REPORT_ATTACHMENT = {
+	id: "att-signin-report",
+	name: "sign-in-audit.html",
+	mediaType: "text/plain",
+	bytes: SIGNIN_REPORT_BYTES.length,
+	sha256: "3".repeat(64),
+};
 
 const RELEASE_NOTES_ATTACHMENT = {
 	id: "att-release-notes",
@@ -438,6 +510,16 @@ useStore.setState({
 		{ id: "acc-work", provider: "claude", name: "Work", dir: "/Users/dev/.dure/accounts/claude-work" },
 		{ id: "acc-personal", provider: "claude", name: "Personal", dir: "/Users/dev/.dure/accounts/claude-personal" },
 	],
+	hmuxSessionMetadata: {
+		[hmuxSessionMetadataKey("workspace-dure", "session-agent-login-fix")]: {
+			sessionId: "session-agent-login-fix",
+			workspaceId: "workspace-dure",
+			lifecycle: "ready",
+			terminalEpoch: TERMINAL_EPOCH,
+			outputSeq: "12",
+			capabilities: ["agent_prompt_while_working_v1"],
+		},
+	},
 	sessionAgentRuntimeState: {
 		[tokenMigration.sessionId]: {
 			terminalEpoch: "epoch-mig",
@@ -470,23 +552,45 @@ useStore.setState({
 						],
 					},
 				}
-			: {
-					terminalEpoch: TERMINAL_EPOCH,
-					revision: "2",
-					observedThroughOutputSeq: "12",
-					source: "provider_event",
-					lifecycle: "running",
-					activity: "working",
-					attention: "none",
-					turnCompletedCount: "1",
-				},
+			: isApproval
+				? {
+						terminalEpoch: TERMINAL_EPOCH,
+						revision: "2",
+						observedThroughOutputSeq: "12",
+						source: "provider_event",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "approval_required",
+						attentionId: "att-approval-1",
+						approvalRequest: {
+							toolName: "Bash",
+							summary: "pnpm vitest run src/lib/auth/tokens.test.ts",
+							choices: ["approve", "approve_always", "deny"],
+							alwaysRule: "Bash(pnpm vitest run:*)",
+							dialogName: "approve Bash",
+						},
+					}
+				: {
+						terminalEpoch: TERMINAL_EPOCH,
+						revision: "2",
+						observedThroughOutputSeq: "12",
+						source: "provider_event",
+						lifecycle: "running",
+						activity: "working",
+						attention: "none",
+						turnCompletedCount: "1",
+						programStatus: {
+							state: "working",
+							message: "Running auth tests",
+						},
+					},
 	},
 });
 
 useAgentAttention.setState({
 	displayStates: {
 		[tokenMigration.id]: "input",
-		[loginFix.id]: isTeam ? "input" : "working",
+		[loginFix.id]: isTeam ? "input" : isApproval ? "blocked" : "working",
 		[benchRunner.id]: "working",
 		[loginTests.id]: "working",
 		[sessionCleanup.id]: "working",
@@ -586,7 +690,9 @@ const SEEDED: FakeOrganization = {
 							replies: 0,
 							verified: "agent",
 							reactions: [],
-							attachments: [RELEASE_NOTES_ATTACHMENT],
+							attachments: isHtmlPreview
+								? [SIGNIN_REPORT_ATTACHMENT]
+								: [RELEASE_NOTES_ATTACHMENT],
 						},
 					],
 			lastReadSeq: isTeam ? 2 : 3,
@@ -639,6 +745,12 @@ if (scene === "file-preview") {
 		attachment: AUTH_TRACE_ATTACHMENT,
 		seq: 1,
 	});
+} else if (scene === "file-preview-html") {
+	useWorkSideStore.getState().openFilePreview(ROW.key, {
+		conversation: conversationKey(ORG, conversationId),
+		attachment: SIGNIN_REPORT_ATTACHMENT,
+		seq: 3,
+	});
 } else if (scene !== "restore") {
 	useWorkSideStore
 		.getState()
@@ -671,17 +783,21 @@ function WorkSideFixture() {
 			...base,
 			readAttachment: async (_key: unknown, attachment: { id: string; mediaType: string }) => ({
 				mime: attachment.mediaType,
-				dataB64: btoa(
-					attachment.id === RELEASE_NOTES_ATTACHMENT.id
-						? RELEASE_NOTES_TEXT
-						: AUTH_TRACE_TEXT,
+				dataB64: bytesToBase64(
+					attachment.id === SIGNIN_REPORT_ATTACHMENT.id
+						? SIGNIN_REPORT_BYTES
+						: attachment.id === RELEASE_NOTES_ATTACHMENT.id
+							? RELEASE_NOTES_BYTES
+							: AUTH_TRACE_BYTES,
 				),
 			}),
 			readAttachmentHead: async (_key: unknown, attachment: { id: string }) => ({
 				bytes:
-					attachment.id === RELEASE_NOTES_ATTACHMENT.id
-						? RELEASE_NOTES_BYTES
-						: AUTH_TRACE_BYTES,
+					attachment.id === SIGNIN_REPORT_ATTACHMENT.id
+						? SIGNIN_REPORT_BYTES
+						: attachment.id === RELEASE_NOTES_ATTACHMENT.id
+							? RELEASE_NOTES_BYTES
+							: AUTH_TRACE_BYTES,
 				whole: true,
 			}),
 		};
@@ -699,7 +815,10 @@ function WorkSideFixture() {
 	return (
 		<TooltipProvider>
 			<div className="flex h-screen w-screen bg-background p-3">
-				<div className="pane-card-surface flex min-h-0 flex-1 overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane">
+				<div
+					className="pane-card-surface flex min-h-0 flex-1 overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane"
+					style={isNarrow ? { maxWidth: 608, margin: "0 auto" } : undefined}
+				>
 					<TeamChannelsProvider source={source}>
 						<WorkDirectConversation row={ROW} />
 					</TeamChannelsProvider>

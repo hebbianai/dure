@@ -93,6 +93,9 @@ record on this machine's backend; it is null on every other row, for a backend
 reached over SSH and when the backend cannot say, and ACTIVITY then shows
 input_required. A person answers in the agent's pane; Dure never does. The brief
 goes in after that, so don't send it again.
+ACTIVITY shows code_mode_question, and runtime.agentRuntimeState.startupGate says
+code_mode, when Claude asks once per account whether to turn on Code Mode, after a
+start, a move or a resume. Only a person answers it, in the agent's terminal.
 runtime.agentRuntimeState.inputReason says why the Host itself reports
 input_required when the provider did not ask: terminal_dialog, first_run_prompt or
 held_prompts.`,
@@ -104,8 +107,9 @@ starts. On such a row, ACTIVITY is what the Agent's conversation says, as the
 backend that runs it reads it: working during a turn, otherwise waiting or the
 attention it needs. chatRuntime holds it ({agentId, name, interactionSessionId,
 timelineEpoch, lifecycle, activity, attention, attentionId, turnFailure,
-limitResetsAtMs, turnCompletedSequence, accountReference, backgroundWork}); it
-is null on every other row and from backends that predate it. name is the
+reasonCode, limitResetsAtMs, turnCompletedSequence, accountReference,
+backgroundWork}); it is null on every other row and from backends that predate
+it. name is the
 Agent's name as that backend records it, null from backends that predate it.
 After a turn, ACTIVITY shows waiting+background, activity working and
 backgroundWork true while work its provider started, such as a shell or a
@@ -118,7 +122,11 @@ context_window_exceeded or runtime_replaced. limitResetsAtMs is when the limit
 it stopped at resets, as its provider or that machine's usage readings say; it
 is null while recovery may still move the Agent and once the Agent runs on
 another account. Both are null while the Agent isn't in error, when nothing says
-and from backends that predate them.`,
+and from backends that predate them. reasonCode names the Agent's own login
+that its backend could not start it on while a prompt waits for it, by a code
+dure runs resume names for that login: ACTIVITY then shows signed_out, and a
+line below the table says why. It is null otherwise and from backends that
+predate it.`,
     },
     {
       about: ["list", "show"],

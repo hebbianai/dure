@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import { decodeTextHead, firstLines, textPreviewOfName } from "@/lib/files/textPreview";
 
 describe("a text file's preview", () => {
-	it("is Markdown, code or text by the file's name", () => {
+	it("is Markdown, HTML, code or text by the file's name", () => {
 		expect(textPreviewOfName("notes.md")).toBe("markdown");
 		expect(textPreviewOfName("README.MARKDOWN")).toBe("markdown");
+		expect(textPreviewOfName("report.html")).toBe("html");
+		expect(textPreviewOfName("INDEX.HTM")).toBe("html");
 		expect(textPreviewOfName("main.ts")).toBe("code");
 		expect(textPreviewOfName("tokens.json")).toBe("code");
+		expect(textPreviewOfName("diagram.svg")).not.toBe("html");
 		expect(textPreviewOfName("build.log")).toBe("text");
 		expect(textPreviewOfName("LICENSE")).toBe("text");
 	});

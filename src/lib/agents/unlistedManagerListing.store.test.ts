@@ -17,6 +17,7 @@ const worker = (id: string) =>
 	managedAgentFixture({ id, name: id, projectId: project.id, runParent: { agentId: "agent-area" } });
 const lead = {
 	state: "stable",
+	routeAuthority: { profileId: "local", target: { source: "local", hostId: "local" } },
 	agentId: "agent-area",
 	providerId: "claude",
 	interactionProfile: "structured_protocol",

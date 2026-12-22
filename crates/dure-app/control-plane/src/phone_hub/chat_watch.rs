@@ -29,6 +29,7 @@ use crate::agent_conversation::AgentConversationNotificationV1;
 use crate::agent_conversation_activity::{
     ActivityEvent, ActivityFeed, ActivityLifecycle, AgentActivityV1,
 };
+use crate::agent_conversation_api::AgentConversationRuntimeRegistry;
 
 /// Changes announced within this time are read once. A phone can wait a
 /// second, and a busy conversation is then read that often at most.
@@ -82,11 +83,18 @@ impl ChatFeed {
     /// `rows`, before its news waits for the watch.
     pub(super) fn open(
         store: Arc<SqliteDomainStore>,
+        runtimes: Arc<AgentConversationRuntimeRegistry>,
         notifications: broadcast::Receiver<AgentConversationNotificationV1>,
         rows: Option<RowsSink>,
     ) -> Self {
         let latest = Arc::new(Latest::default());
-        let reader = tokio::spawn(read(store, notifications, Arc::clone(&latest), rows));
+        let reader = tokio::spawn(read(
+            store,
+            runtimes,
+            notifications,
+            Arc::clone(&latest),
+            rows,
+        ));
         Self { latest, reader }
     }
 
@@ -167,11 +175,12 @@ impl Waiting {
 
 async fn read(
     store: Arc<SqliteDomainStore>,
+    runtimes: Arc<AgentConversationRuntimeRegistry>,
     notifications: broadcast::Receiver<AgentConversationNotificationV1>,
     latest: Arc<Latest>,
     rows: Option<RowsSink>,
 ) {
-    let opened = ActivityFeed::open_with(&store, notifications, COALESCE).await;
+    let opened = ActivityFeed::open_with(&store, runtimes, notifications, COALESCE).await;
     let Ok((mut feed, snapshot)) = opened else {
         return;
     };

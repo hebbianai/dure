@@ -1,7 +1,4 @@
-// Which Agents this computer's backend binds to a live native session, and the
-// Run that started one. The app asks when Hmux names a session that its own
-// Agent list does not have (#2385). Identity only: the Host stays the authority
-// on whether the session lives.
+// Resolve a live native session on this computer (#2385). The Host owns session liveness.
 import { isDureDomainIdV1 } from "../../../cli/lib/contracts/protocol-identity.mjs";
 import {
 	createDureBackendRequester,
@@ -49,21 +46,4 @@ export async function readSessionAgentId(
 	const ids = answer.agents.map((agent) => asRecord(agent)?.agentId);
 	if (!ids.every(isDureDomainIdV1)) throw invalidResponse();
 	return answer.complete === true && ids.length === 1 ? ids[0] : undefined;
-}
-
-/** The Run that started an Agent. An Agent the app launched has none. */
-export async function readAgentRun(
-	agentId: string,
-): Promise<{ operationId: string } | undefined> {
-	const { result } = await requester()("agent_spawn.list", {
-		schemaVersion: 1,
-		selector: agentId,
-	});
-	const runs = asRecord(result)?.runs;
-	if (!Array.isArray(runs)) throw invalidResponse();
-	const run = runs.map(asRecord).find((entry) => entry?.agentId === agentId);
-	if (!run) return undefined;
-	const { operationId } = run;
-	if (!isDureDomainIdV1(operationId)) throw invalidResponse();
-	return { operationId };
 }

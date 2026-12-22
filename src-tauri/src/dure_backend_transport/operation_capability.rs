@@ -11,6 +11,7 @@ struct BodyCapability {
 /// What only the backend on this computer is asked: what it alone knows of a
 /// server's agents (#2823). No backend over SSH is checked for it.
 const ONLY_HERE: &str = "agent_manager.servers.v1";
+const CLOUD_ENVIRONMENTS: &str = "agent_spawn.cloud_environments.v1";
 const CLOUD: &str = "agent_spawn.cloud.v1";
 const REMOTE_CLOUD: &str = "agent_spawn.cloud_antigravity.v1";
 
@@ -31,6 +32,11 @@ fn enabled_in_build(capability: &str) -> bool {
 
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
+    BodyCapability {
+        operations: &["agent_spawn.cloud_environments"],
+        applies: |body| body.get("place").is_some(),
+        capability: CLOUD_ENVIRONMENTS,
+    },
     BodyCapability {
         operations: &["agent_spawn.start", "agent_spawn.preview"],
         applies: |body| body["providerId"] == "antigravity" && body["worktree"]["kind"] == "cloud",
@@ -272,7 +278,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .map(String::as_str)
         .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
         .filter(|capability| {
-            !matches!(*capability, ONLY_HERE | CLOUD) && enabled_in_build(capability)
+            !matches!(*capability, ONLY_HERE | CLOUD | CLOUD_ENVIRONMENTS) && enabled_in_build(capability)
         })
 }
 
@@ -425,6 +431,7 @@ mod tests {
         for capability in [
             super::ONLY_HERE,
             super::CLOUD,
+            super::CLOUD_ENVIRONMENTS,
             super::REMOTE_CLOUD,
             "agent_runtime.native_session.resolve.v1",
             "client_link.v1",
@@ -549,6 +556,22 @@ mod tests {
         assert_eq!(super::operation_capability("phone_hub.disable"), None);
         // A maintainer's, from the CLI: never the app's.
         assert_eq!(super::operation_capability("phone_hub.team_trial"), None);
+    }
+
+    #[test]
+    fn cloud_environment_place_needs_the_project_reader() {
+        let operation = "agent_spawn.cloud_environments";
+        assert_eq!(
+            super::operation_body_capability(operation, &serde_json::json!({})),
+            Some(super::CLOUD)
+        );
+        assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({"place":{"kind":"no_project"}})
+            ),
+            Some("agent_spawn.cloud_environments.v1")
+        );
     }
 
     #[test]
