@@ -195,9 +195,13 @@ describe("dure runs parent for an agent of a server", () => {
    * `capabilities`, or missing when there is none. */
   async function move(args, { capabilities = [AGENT_MANAGER_CAPABILITY, AGENT_MANAGER_SERVERS_CAPABILITY],
     here = { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities } } }, on = server,
-    unchanged, away, moved = "worker" } = {}) {
+    unchanged, away, unknown = false, moved = "worker" } = {}) {
     const requestBackend = vi.fn(async (profile, { body }) => {
       if (profile.id === away) throw new BackendTransportError("backend_transport_unreachable");
+      if (unknown) {
+        throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "agent_manager_agent_not_found" } });
+      }
       return { result: { schemaVersion: 1, managerChoice: body.managerChoice,
         agents: body.agentIds.map((agentId) => ({ agentId, changed: profile.id !== unchanged })) } };
     });
@@ -258,10 +262,25 @@ describe("dure runs parent for an agent of a server", () => {
     // Without --backend, before the projects of the two sides are compared.
     expect(await move(["--parent", "lead-here"], { on: local })).toMatchObject(elsewhere("worker", "build-box"));
     expect(await move(["--parent", "lead-here"], { moved: "lead-two" })).toMatchObject(elsewhere("lead-two", "local"));
+    // Also when the backend itself is the one to say so.
+    const { report } = await move(["--no-parent"], { on: local, unknown: true });
+    expect(report).toMatchObject(elsewhere("worker", "build-box").report);
+    const { report: mixed } = await move(["lead-two", "--parent", "lead-here"], { on: local });
+    expect(mixed.error.message).toBe("worker runs on backend build-box. " +
+      "Move the agents of each backend in a command of their own, with --backend.");
   });
 
-  it("is asked for on the selected backend when the list names only its SSH host", async () => {
+  it("is moved by the backend that has it, wherever the app's Agent list places it", async () => {
+    // The list names only the SSH host; or another profile of the same server;
+    // or a local profile of another ID than the app's.
     expect((await move(["--parent", "lead-here"], { moved: "host-worker" })).report.ok).toBe(true);
+    const second = { profile: { ...server.profile, id: "build-box-2" } };
+    expect((await move(["--parent", "lead-there"], { on: second })).report.ok).toBe(true);
+    const dev = { profile: { id: "build-box", transport: { kind: "local" },
+      expected: { capabilities: [AGENT_MANAGER_CAPABILITY] } } };
+    expect((await move(["--parent", "lead-there"], { on: dev })).report.ok).toBe(true);
+    expect((await move(["--no-parent"], { on: dev, unknown: true })).report.error.message)
+      .toContain("Select the backend that runs it with --backend.");
   });
 
   it("moves on its server as before where this computer has no such record", async () => {
