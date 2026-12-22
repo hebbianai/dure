@@ -36,11 +36,13 @@ export interface FolderQuestion extends FolderTrustScope {
 	 * on it. Null where nobody but the person did. */
 	readonly askedBy: { agentId?: string; sessionId?: string } | null;
 	readonly askedAtMs: number;
+	/** The start's account was removed or signed in anew, so it can't go on. */
+	readonly accountGone: boolean;
 }
 
 /** One answer that trusted a folder, as the app keeps it. */
 export interface FolderTrustGrant extends FolderTrustScope {
-	readonly answeredOn: "window" | { readonly phone: string };
+	readonly answeredOn: "window";
 	readonly atMs: number;
 }
 
@@ -56,6 +58,7 @@ const request = createDureBackendRequester({
 
 function invalidResponse(): DureBackendRequestError {
 	return new DureBackendRequestError(
+		// Not a refusal: agent_folder_questions_response_invalid
 		"agent_folder_questions_response_invalid",
 		t("ipc.dureRun.invalidResponse"),
 		{ kind: "contract" },
@@ -93,6 +96,7 @@ function parseQuestion(value: unknown): FolderQuestion {
 		agentName: entry.agentName,
 		askedBy: askedBy(entry.parent),
 		askedAtMs: entry.askedAtMs,
+		accountGone: entry.accountGone === true,
 	};
 }
 

@@ -924,7 +924,7 @@ async fn a_start_whose_run_was_discarded_after_its_plan_keeps_no_note() {
         // Long enough for the start to reach the lock. Ending the Run sooner
         // is the same answer by an easier way.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        agent_spawn_discard::end(&state.store, run.clone())
+        agent_spawn_discard::end(&state.store, run.clone(), agent_spawn_discard::DISCARDED)
             .await
             .unwrap();
         drop(guard);
@@ -987,7 +987,7 @@ async fn a_discard_and_a_late_start_never_both_happen() {
     let read = recorded(&state, "start-first").await;
     let sent = start(&state, project_note("start-first")).await.unwrap();
     assert_eq!(sent["receipt"]["state"], "succeeded", "{sent}");
-    let late = agent_spawn_discard::end(&state.store, read.clone())
+    let late = agent_spawn_discard::end(&state.store, read.clone(), agent_spawn_discard::DISCARDED)
         .await
         .unwrap_err();
     assert_eq!(late.code, "agent_spawn_revision_conflict");

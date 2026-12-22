@@ -104,15 +104,6 @@ export async function answerFolderQuestion(
 	};
 }
 
-/** `folder` as it is, with every character that draws nothing or turns the
- * text around spelled out: a name must not read as another folder. */
-export function readablePath(folder: string): string {
-	return folder.replace(
-		/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|(?! )\p{Zs}/gu,
-		(character) => `\\u{${character.codePointAt(0)?.toString(16)}}`,
-	);
-}
-
 /** The provider and account a folder is trusted for, by the names the person
  * knows. No account name: the person's own login. */
 export function folderTrustNames(

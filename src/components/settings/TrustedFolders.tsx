@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { useFolderTrustNames } from "@/components/agents/useFolderQuestionNames";
 import { SettingsSection } from "@/components/settings/SettingsSection";
 import { Button } from "@/components/ui/button";
-import { readablePath } from "@/lib/agents/folderQuestions";
 import { t } from "@/lib/i18n";
 import { BACKEND_FEATURES, backendSupports } from "@/lib/ipc";
 import {
@@ -13,6 +12,7 @@ import {
 import { errorMessage } from "@/lib/payloadGuards";
 import { showErrorToast } from "@/lib/toast";
 import { formatMoment } from "@/lib/ui/moment";
+import { visiblePath } from "@/lib/ui/visibleText";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 
 /** The folders the person trusted on Dure's card, each with its way back.
@@ -57,7 +57,7 @@ function TrustedFolder({
 }) {
 	const [busy, setBusy] = useState(false);
 	const names = useFolderTrustNames(grant);
-	const folder = readablePath(grant.folder);
+	const folder = visiblePath(grant.folder);
 	const date = formatMoment("dateTime", { dateStyle: "medium", timeStyle: "short" }, grant.atMs);
 	const takeBack = async () => {
 		setBusy(true);
@@ -80,9 +80,7 @@ function TrustedFolder({
 						names.account
 							? t("agents.folderTrust.account", { account: names.account })
 							: t("agents.folderTrust.ownLogin"),
-						grant.answeredOn === "window"
-							? t("settings.trustedFolders.here", { date })
-							: t("settings.trustedFolders.phone", { date, phone: grant.answeredOn.phone }),
+						t("settings.trustedFolders.on", { date }),
 					].join(" · ")}
 				</p>
 			</div>

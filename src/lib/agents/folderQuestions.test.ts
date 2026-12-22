@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
-import { answerFolderQuestion, folderTrustNames, readablePath } from "./folderQuestions";
+import { answerFolderQuestion, folderTrustNames } from "./folderQuestions";
 
 const ipc = vi.hoisted(() => ({
 	give: vi.fn(async (_scope: unknown) => undefined),
@@ -25,6 +25,7 @@ const question = (patch: Partial<FolderQuestion> = {}): FolderQuestion => ({
 	agentName: "review",
 	askedBy: null,
 	askedAtMs: 1,
+	accountGone: false,
 	...patch,
 });
 
@@ -87,12 +88,6 @@ describe("the person's answer to a folder question", () => {
 });
 
 describe("what the card names", () => {
-	it("spells out characters that could make one folder read as another", () => {
-		expect(readablePath("/work/my folder/한글")).toBe("/work/my folder/한글");
-		expect(readablePath("/work/\u202Egnp.exe")).toBe("/work/\\u{202e}gnp.exe");
-		expect(readablePath("/a\nb\u00a0c\u200b")).toBe("/a\\u{a}b\\u{a0}c\\u{200b}");
-	});
-
 	it("names an account as the person did, and by its folder where the app lists none", () => {
 		const accounts = [
 			{ id: "1", provider: "antigravity" as const, name: "Work", dir: "/dure/accounts/agy-1" },

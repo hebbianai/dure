@@ -94,8 +94,7 @@ fn an_answer_trusts_one_folder_for_one_provider_and_account_and_is_recorded() {
         ]
     };
     let others = all(&homes);
-    let mut answer = homes.answer("antigravity", Some("antigravity-work"));
-    answer.answered_on = TrustAnsweredOn::Phone("Kitchen phone".into());
+    let answer = homes.answer("antigravity", Some("antigravity-work"));
     assert_eq!(homes.grant(&answer), Ok(true));
     assert_eq!(
         homes.read("antigravity-work", AGY),
@@ -149,6 +148,41 @@ fn trust_the_person_gave_elsewhere_cannot_be_taken_back_here() {
     assert!(homes.grants().is_empty());
     assert!(homes.take_back(&answer).is_err());
     assert_eq!(homes.read("", AGY), trusted);
+}
+
+#[test]
+fn an_entry_the_person_makes_later_is_not_taken_for_dures() {
+    let answered = |homes: &Homes| {
+        let answer = homes.answer("antigravity", None);
+        assert_eq!(homes.grant(&answer), Ok(true));
+        answer
+    };
+    // They took Dure's entry out and later made one in the provider's dialog.
+    let homes = Homes::new();
+    let answer = answered(&homes);
+    homes.put("", AGY, &json!({"trustedWorkspaces": []}));
+    crate::prune_worktree_trust(&homes.dure(), &homes.home).unwrap();
+    let theirs = json!({"trustedWorkspaces": [homes.folder]});
+    homes.put("", AGY, &theirs);
+    assert!(homes.grants().is_empty());
+    assert!(homes.take_back(&answer).is_err());
+    assert_eq!(homes.read("", AGY), theirs);
+    // Or they made the folder a project.
+    let homes = Homes::new();
+    let answer = answered(&homes);
+    crate::trust_project(&homes.dure(), &homes.home, &homes.folder).unwrap();
+    assert!(homes.grants().is_empty());
+    assert!(homes.take_back(&answer).is_err());
+}
+
+#[test]
+fn an_answer_can_be_written_only_where_the_provider_has_a_record() {
+    let homes = Homes::new();
+    assert!(crate::takes_folder_trust("antigravity", &homes.home));
+    assert!(!crate::takes_folder_trust("codex", &homes.home));
+    let new_account = homes.dure().join("accounts/antigravity-new");
+    std::fs::create_dir_all(&new_account).unwrap();
+    assert!(!crate::takes_folder_trust("antigravity", &new_account));
 }
 
 #[test]

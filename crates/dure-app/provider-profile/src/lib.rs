@@ -124,6 +124,17 @@ pub fn workspace_trusted(
         .map(|record| (record.read)(&root.join(record.path), workspace))
 }
 
+/// Whether an answer to trust a folder can be written for `provider` in `root`.
+/// A home where the provider has no record yet gets none.
+pub fn takes_folder_trust(provider: &str, root: &Path) -> bool {
+    WORKSPACE_TRUST_RECORDS
+        .iter()
+        .filter(|record| record.provider == provider)
+        .any(|record| {
+            std::fs::symlink_metadata(root.join(record.path)).is_ok_and(|file| file.is_file())
+        })
+}
+
 /// Records `folder` as trusted by each provider above, in the person's own
 /// home and in every account's. `folder` is a canonical path the person chose.
 /// A home where the provider has no record yet gets none.
@@ -250,7 +261,8 @@ pub fn prune_worktree_trust(dure_home: &Path, platform_home: &Path) -> Result<()
         .filter(|record| record.carry.is_some())
         .flat_map(|record| record.files(platform_home, &accounts))
         .collect();
-    antigravity_trust::prune_worktree_trust(dure_home, &homes)
+    antigravity_trust::prune_worktree_trust(dure_home, &homes)?;
+    trust_grants::folder_trust_grants(dure_home, platform_home).map(|_| ())
 }
 
 mod codex_approvals;

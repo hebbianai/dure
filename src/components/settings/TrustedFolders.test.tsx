@@ -27,7 +27,7 @@ const grant: FolderTrustGrant = {
 	folder: "/work/cedar",
 	provider: "claude",
 	account: null,
-	answeredOn: { phone: "My phone" },
+	answeredOn: "window",
 	atMs: 1_790_000_000_000,
 };
 
@@ -52,7 +52,7 @@ describe("the folders the person trusted", () => {
 			name: t("settings.trustedFolders.takeBackFolder", { folder: grant.folder }),
 		});
 		const text = view.container.textContent ?? "";
-		for (const said of [grant.folder, "Claude", "My phone", t("agents.folderTrust.ownLogin")])
+		for (const said of [grant.folder, "Claude", t("agents.folderTrust.ownLogin")])
 			expect(text).toContain(said);
 		await act(async () => fireEvent.click(back));
 		expect(ipc.takeBack).toHaveBeenCalledWith(grant);

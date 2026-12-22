@@ -20,6 +20,7 @@ const question = (patch: Partial<FolderQuestion> = {}): FolderQuestion => ({
 	agentName: "review",
 	askedBy: { agentId: "agent-lead" },
 	askedAtMs: 1,
+	accountGone: false,
 	...patch,
 });
 const card = () => screen.getByRole("region");
@@ -55,6 +56,20 @@ describe("the card that asks whether to trust a folder", () => {
 		])
 			expect(text).toContain(said);
 		expect(within(card()).getByText(folder).className).not.toMatch(/truncate|line-clamp|text-ellipsis/u);
+	});
+
+	it("offers only to end a start whose account is gone", async () => {
+		const asked = question({ account: null, accountGone: true });
+		render(show([asked]));
+		await act(() => vi.advanceTimersByTimeAsync(600));
+		const text = card().textContent ?? "";
+		expect(text).toContain(t("agents.folderTrust.goneEffect"));
+		expect(text).toContain(folder);
+		// Its login is unknown, so none is named.
+		expect(text).not.toContain(t("agents.folderTrust.ownLogin"));
+		expect(within(card()).getAllByRole("button")).toHaveLength(1);
+		await act(async () => press(button("agents.folderTrust.endStart")));
+		expect(answer).toHaveBeenLastCalledWith(asked, false, [asked]);
 	});
 
 	it("takes no focus, and puts Don't trust before Trust", async () => {

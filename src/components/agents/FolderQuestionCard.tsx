@@ -4,12 +4,13 @@ import { useFolderQuestionNames } from "@/components/agents/useFolderQuestionNam
 import { useHeldAnswers } from "@/components/common/useHeldAnswers";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { answerFolderQuestion, readablePath } from "@/lib/agents/folderQuestions";
+import { answerFolderQuestion } from "@/lib/agents/folderQuestions";
 import { listUnlistedAgent } from "@/lib/agents/unlistedAgentListing";
 import { t } from "@/lib/i18n";
 import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
 import { errorMessage } from "@/lib/payloadGuards";
 import { showErrorToast, showToast } from "@/lib/toast";
+import { visiblePath } from "@/lib/ui/visibleText";
 
 /** What each provider's trust covers, as its own record has it. */
 const EFFECTS: Record<string, string> = {
@@ -35,15 +36,15 @@ function FolderQuestionCard({
 	const titleId = useId();
 	const effectId = useId();
 	const names = useFolderQuestionNames(question);
-	const folder = readablePath(question.folder);
+	const folder = visiblePath(question.folder);
 	const agent = question.agentName;
 	const answer = async (trust: boolean) => {
 		setBusy(true);
 		try {
 			const outcome = await answerFolderQuestion(question, trust, waiting);
-			if (outcome.kind === "ended")
-				showToast(t("agents.folderTrust.notStarted", { agent, folder }));
-			else if (outcome.kind === "still_untrusted")
+			if (outcome.kind === "ended") {
+				if (!question.accountGone) showToast(t("agents.folderTrust.notStarted", { agent, folder }));
+			} else if (outcome.kind === "still_untrusted")
 				showErrorToast(t("agents.folderTrust.stillUntrusted", { provider: names.provider, folder }));
 			else if (outcome.kind === "failed")
 				showErrorToast(t("agents.folderTrust.startFailed", { agent }));
@@ -66,13 +67,17 @@ function FolderQuestionCard({
 				<FolderKey className="mt-1 size-4 shrink-0 text-muted-foreground" aria-hidden />
 				<div className="min-w-0 flex-1">
 					<h2 id={titleId} className="text-base font-semibold">
-						{t("agents.folderTrust.title", { provider: names.provider })}
+						{question.accountGone
+							? t("agents.folderTrust.goneTitle", { agent })
+							: t("agents.folderTrust.title", { provider: names.provider })}
 					</h2>
-					<p className="text-meta break-words text-muted-foreground">
-						{names.account
-							? t("agents.folderTrust.account", { account: names.account })
-							: t("agents.folderTrust.ownLogin")}
-					</p>
+					{!question.accountGone && (
+						<p className="text-meta break-words text-muted-foreground">
+							{names.account
+								? t("agents.folderTrust.account", { account: names.account })
+								: t("agents.folderTrust.ownLogin")}
+						</p>
+					)}
 				</div>
 			</div>
 			<p className="mt-3 max-h-40 overflow-y-auto rounded-md bg-muted px-2.5 py-2 font-mono text-xs leading-4 break-words whitespace-pre-wrap select-text">
@@ -84,7 +89,11 @@ function FolderQuestionCard({
 					: t("agents.folderTrust.forAgent", { agent })}
 			</p>
 			<p id={effectId} className="mt-3 text-sm text-muted-foreground">
-				{t(EFFECTS[question.provider] ?? "agents.folderTrust.effect", { provider: names.provider })}
+				{question.accountGone
+					? t("agents.folderTrust.goneEffect")
+					: t(EFFECTS[question.provider] ?? "agents.folderTrust.effect", {
+							provider: names.provider,
+						})}
 			</p>
 			<div className="mt-4 flex items-center justify-end gap-2">
 				{waiting.length > 1 && (
@@ -101,18 +110,20 @@ function FolderQuestionCard({
 						if (answers(click)) void answer(false);
 					}}
 				>
-					{t("agents.folderTrust.dontTrust")}
+					{t(question.accountGone ? "agents.folderTrust.endStart" : "agents.folderTrust.dontTrust")}
 				</Button>
-				<Button
-					type="button"
-					size="sm"
-					disabled={busy}
-					onClick={(click) => {
-						if (answers(click)) void answer(true);
-					}}
-				>
-					{t("agents.folderTrust.trust")}
-				</Button>
+				{!question.accountGone && (
+					<Button
+						type="button"
+						size="sm"
+						disabled={busy}
+						onClick={(click) => {
+							if (answers(click)) void answer(true);
+						}}
+					>
+						{t("agents.folderTrust.trust")}
+					</Button>
+				)}
 			</div>
 		</section>
 	);

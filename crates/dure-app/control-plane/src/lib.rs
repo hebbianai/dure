@@ -2525,6 +2525,20 @@ async fn apply_agent_spawn_in(
     body: agent_spawn_apply::AgentSpawnApplyBody,
     untrusted_folder: UntrustedFolder,
 ) -> Result<Value, BackendDispatchError> {
+    let operation_id = body.operation_id.clone();
+    let applied = apply_agent_spawn_once(state, authority, body, untrusted_folder).await;
+    if applied.is_err() {
+        folder_questions::broke_off(state, &operation_id).await;
+    }
+    applied
+}
+
+async fn apply_agent_spawn_once(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    body: agent_spawn_apply::AgentSpawnApplyBody,
+    untrusted_folder: UntrustedFolder,
+) -> Result<Value, BackendDispatchError> {
     // The request authority already fences this dispatch to the active service
     // generation. The persisted plan generation identifies its creator; it
     // must remain resumable by a validated successor serving the same store.
@@ -2648,10 +2662,7 @@ async fn apply_agent_spawn_in(
             project_display_name: project.projection().display_name.clone(),
             workspace_acquirer: state.workspace_acquirer.as_ref(),
             hold_untrusted_folder: untrusted_folder == UntrustedFolder::Ask
-                && state
-                    .folder_questions
-                    .hold(state, &receipt.operation_id)
-                    .await?,
+                && state.folder_questions.hold(state, &receipt).await?,
             launch,
         })
     } else {
@@ -5116,7 +5127,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         if request.operation == folder_questions::SUBSCRIBE {
             return agent_change_feed::handle_subscription(state, reader, request, |state| {
-                state.folder_questions.shown()
+                state.folder_questions.changes()
             })
             .await;
         }

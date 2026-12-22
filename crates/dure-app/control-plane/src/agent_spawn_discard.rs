@@ -26,7 +26,7 @@ use crate::{
 pub(crate) const OPERATION: &str = "agent_spawn.discard";
 /// The agent has a runtime, or may have one: its removal is a stop.
 pub(crate) const HAS_RUNTIME: &str = "agent_spawn_discard_runtime_present";
-const DISCARDED: &str = "agent_spawn_discarded";
+pub(crate) const DISCARDED: &str = "agent_spawn_discarded";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -46,14 +46,21 @@ pub(crate) async fn discard(
         .ok()
         .filter(|body: &Discard| body.schema_version == 1)
         .ok_or_else(|| BackendDispatchError::terminal("agent_spawn_request_invalid"))?;
-    let agent_id = run(state, authority, &body.operation_id)
-        .await?
-        .plan
-        .agent_id;
+    discard_as(state, authority, &body.operation_id, DISCARDED).await
+}
+
+/// Ends the Run and says why it ended, unless its agent ran.
+pub(crate) async fn discard_as(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    operation_id: &OperationIdV1,
+    reason: &'static str,
+) -> Result<Value, BackendDispatchError> {
+    let agent_id = run(state, authority, operation_id).await?.plan.agent_id;
     // A start holds this lock until its Run settles, so what is read below
     // is what the discard ends.
     let _guard = state.agent_operations.acquire(&agent_id).await;
-    let mut receipt = run(state, authority, &body.operation_id).await?;
+    let mut receipt = run(state, authority, operation_id).await?;
     if !matches!(
         read_locked(state, &agent_id).await?,
         AgentRuntimeObservedV1::Unmanaged
@@ -62,7 +69,7 @@ pub(crate) async fn discard(
     }
     if receipt.state != AgentSpawnJournalStateV1::Failed {
         nothing_runs(state, &receipt).await?;
-        receipt = end(&state.store, receipt).await?;
+        receipt = end(&state.store, receipt, reason).await?;
     }
     finish(state, &receipt).await?;
     Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
@@ -70,7 +77,7 @@ pub(crate) async fn discard(
 
 /// What a Run that ended before its agent ran leaves behind: a question of its
 /// folder with the prompt kept for it, its claim on a worktree and its note.
-pub(crate) async fn finish(
+async fn finish(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Result<(), BackendDispatchError> {
@@ -158,6 +165,7 @@ fn unreadable() -> BackendDispatchError {
 pub(crate) async fn end(
     store: &SqliteDomainStore,
     mut receipt: AgentSpawnJournalReceiptV1,
+    reason: &'static str,
 ) -> Result<AgentSpawnJournalReceiptV1, BackendDispatchError> {
     // The journal ends a Run only after a stage failed, so one that stopped
     // between stages, or inside one, first records that the stage did not
@@ -203,7 +211,7 @@ pub(crate) async fn end(
     }
     let ended = AgentSpawnJournalEventBodyV1::Terminated {
         outcome: AgentSpawnTerminalOutcomeV1::Failed,
-        error_code: DISCARDED.into(),
+        error_code: reason.into(),
     };
     append(store, &receipt, ended).await.map_err(moved_on)
 }

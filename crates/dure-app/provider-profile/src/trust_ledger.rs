@@ -186,7 +186,13 @@ impl TrustLedger {
     }
 
     pub(crate) fn add_grant(&self, grant: &FolderTrustGrant) -> Result<(), String> {
-        self.change_grants(|grants| grants.push(grant.clone()))
+        self.change_grants(|grants| {
+            grants.retain(|other| {
+                (&other.provider, &other.account, &other.folder)
+                    != (&grant.provider, &grant.account, &grant.folder)
+            });
+            grants.push(grant.clone());
+        })
     }
 
     pub(crate) fn remove_grant(&self, grant: &FolderTrustGrant) -> Result<(), String> {
@@ -202,10 +208,14 @@ impl TrustLedger {
         })
     }
 
-    /// Forgets every claim on this entry: the person made it theirs everywhere.
+    /// Forgets every claim on this entry and every answer about it: the person
+    /// made it theirs everywhere.
     pub(crate) fn release(&self, entry: &str) -> Result<(), String> {
         if self.claims()?.iter().any(|claim| claim.entry == entry) {
             self.change(|claims| claims.retain(|claim| claim.entry != entry))?;
+        }
+        if self.grants()?.iter().any(|grant| grant.folder == entry) {
+            self.change_grants(|grants| grants.retain(|grant| grant.folder != entry))?;
         }
         Ok(())
     }

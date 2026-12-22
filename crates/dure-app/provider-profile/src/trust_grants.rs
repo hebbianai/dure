@@ -21,8 +21,6 @@ use crate::{
 pub enum TrustAnsweredOn {
     /// The app's main window.
     Window,
-    /// The owner's paired phone, by its name.
-    Phone(String),
 }
 
 /// One answer that trusted a folder.
@@ -69,7 +67,9 @@ pub fn grant_folder_trust(
     }
 }
 
-/// The answers whose trust is still there, oldest first.
+/// The answers whose trust is still there, oldest first. One whose entry the
+/// person took out is forgotten, so that an entry they make there later is
+/// never taken for Dure's.
 pub fn folder_trust_grants(
     dure_home: &Path,
     platform_home: &Path,
@@ -77,14 +77,16 @@ pub fn folder_trust_grants(
     let Some(ledger) = TrustLedger::existing(dure_home)? else {
         return Ok(Vec::new());
     };
-    let mut grants = ledger.grants()?;
-    // One that can't be read now is shown: it may still be trusted.
-    grants.retain(|grant| {
+    // One that can't be read now is kept: it may still be trusted.
+    let (kept, gone): (Vec<_>, Vec<_>) = ledger.grants()?.into_iter().partition(|grant| {
         target(dure_home, platform_home, grant).map_or(true, |(record, settings)| {
             (record.lists)(&settings, &grant.folder).unwrap_or(true)
         })
     });
-    Ok(grants)
+    for grant in &gone {
+        ledger.remove_grant(grant)?;
+    }
+    Ok(kept)
 }
 
 /// Takes one answer back: its entry, and the copies Dure made of it. An entry

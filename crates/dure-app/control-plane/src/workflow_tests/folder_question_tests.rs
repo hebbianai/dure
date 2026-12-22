@@ -10,6 +10,8 @@ use crate::provider_credential_profile::{
 /// A provider record that trusts every folder or none.
 struct Trust {
     given: Arc<AtomicBool>,
+    /// Whether the provider has a record that takes an answer.
+    kept: Arc<AtomicBool>,
     delegate: NativeProviderCredentialProfileLaunchPreparer,
 }
 
@@ -25,6 +27,10 @@ impl ProviderCredentialProfileLaunchPreparer for Trust {
         self.delegate.prepare(provider_id, directory)
     }
 
+    fn takes_folder_trust(&self, _provider_id: &ProviderIdV1, _directory: Option<&Path>) -> bool {
+        self.kept.load(Ordering::SeqCst)
+    }
+
     fn workspace_trusted(
         &self,
         _provider_id: &ProviderIdV1,
@@ -35,8 +41,17 @@ impl ProviderCredentialProfileLaunchPreparer for Trust {
     }
 }
 
+struct Untrusting {
+    _root: TempDir,
+    state: ServiceState,
+    launcher: FakeLauncher,
+    given: Arc<AtomicBool>,
+    kept: Arc<AtomicBool>,
+    folder: String,
+}
+
 /// A backend whose Claude trusts nothing yet, and the folder to start in.
-async fn untrusting() -> (TempDir, ServiceState, FakeLauncher, Arc<AtomicBool>, String) {
+async fn untrusting() -> Untrusting {
     let (root, mut state, launcher, _) = backend().await;
     state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
         "claude",
@@ -44,11 +59,13 @@ async fn untrusting() -> (TempDir, ServiceState, FakeLauncher, Arc<AtomicBool>, 
         false,
     ));
     let given = Arc::new(AtomicBool::new(false));
+    let kept = Arc::new(AtomicBool::new(true));
     state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
         root.path().to_path_buf(),
         Arc::clone(&state.store),
         Arc::new(Trust {
             given: Arc::clone(&given),
+            kept: Arc::clone(&kept),
             delegate: NativeProviderCredentialProfileLaunchPreparer::new(
                 root.path().to_path_buf(),
                 Some(root.path().to_path_buf()),
@@ -58,7 +75,14 @@ async fn untrusting() -> (TempDir, ServiceState, FakeLauncher, Arc<AtomicBool>, 
     let folder = root.path().join("elsewhere/a folder");
     fs::create_dir_all(&folder).unwrap();
     let folder = folder.canonicalize().unwrap().to_str().unwrap().to_string();
-    (root, state, launcher, given, folder)
+    Untrusting {
+        _root: root,
+        state,
+        launcher,
+        given,
+        kept,
+        folder,
+    }
 }
 
 fn claude(key: &str, folder: &str) -> Value {
@@ -93,21 +117,93 @@ async fn settle(
 }
 
 #[tokio::test]
-async fn a_start_waits_only_where_an_app_can_ask() {
-    let (_root, state, launcher, _, folder) = untrusting().await;
-    // Reading the questions, as an Agent can, is no app that asks them.
-    assert!(questions(&state).await.is_empty());
-    start(&state, claude("nobody-to-ask", &folder))
+async fn a_start_waits_only_while_an_app_can_ask() {
+    let on = untrusting().await;
+    // Reading the questions, as an Agent can, is no app that asks them; nor is
+    // one that has quit.
+    assert!(questions(&on.state).await.is_empty());
+    drop(on.state.folder_questions.changes().feed());
+    start(&on.state, claude("nobody-to-ask", &on.folder))
         .await
         .unwrap();
-    assert_eq!(launcher.requests().len(), 1);
-    assert!(questions(&state).await.is_empty());
+    assert_eq!(on.launcher.requests().len(), 1);
+    assert!(questions(&on.state).await.is_empty());
+}
+
+/// Trust could never be written there, so the provider asks as before.
+#[tokio::test]
+async fn a_start_does_not_wait_for_an_answer_its_provider_cannot_keep() {
+    let on = untrusting().await;
+    let _app = on.state.folder_questions.changes().feed();
+    on.kept.store(false, Ordering::SeqCst);
+    start(&on.state, claude("first-use", &on.folder))
+        .await
+        .unwrap();
+    assert_eq!(on.launcher.requests().len(), 1);
+    assert!(questions(&on.state).await.is_empty());
+}
+
+/// `run`, cut off inside the launch that followed an answer.
+async fn cut_off(state: &ServiceState, key: &str) -> dure_app::AgentSpawnJournalReceiptV1 {
+    let run = recorded(state, key).await;
+    let dure_app::AgentSpawnRecoveryDirectiveV1::RetryRequired {
+        stage,
+        failed_attempt,
+        ..
+    } = run.recovery
+    else {
+        panic!("{key} waits")
+    };
+    let again = dure_app::AgentSpawnJournalEventBodyV1::RetryAuthorized {
+        stage,
+        failed_attempt,
+    };
+    let run = agent_spawn_apply::append(&state.store, &run, again)
+        .await
+        .unwrap();
+    agent_spawn_apply::prepare_stage(&state.store, &run, stage, failed_attempt + 1)
+        .await
+        .unwrap()
+}
+
+/// The backend stopped, or the launch broke off, after the person's answer.
+#[tokio::test]
+async fn a_start_that_broke_off_keeps_its_question_until_it_is_over() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    start(state, claude("goes-on", &on.folder)).await.unwrap();
+    start(state, claude("ends", &on.folder)).await.unwrap();
+    let asked = questions(state).await;
+    let run = cut_off(state, "goes-on").await;
+    cut_off(state, "ends").await;
+    {
+        let _going_on = state.agent_operations.acquire(&run.plan.agent_id).await;
+        assert_eq!(questions(state).await, asked[1..], "one goes on right now");
+    }
+    assert_eq!(questions(state).await, asked);
+
+    on.given.store(true, Ordering::SeqCst);
+    let started = settle(state, &asked[0], "go_on").await.unwrap();
+    assert_eq!(started["receipt"]["state"], "succeeded", "{started}");
+    assert_eq!(on.launcher.requests().len(), 1);
+    let ended = settle(state, &asked[1], "end").await.unwrap();
+    assert_eq!(ended["receipt"]["terminalCode"], DECLINED, "{ended}");
+    assert!(questions(state).await.is_empty());
+    assert!(state.store.held_agent_starts().await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn a_start_in_an_untrusted_folder_waits_until_the_folder_is_trusted() {
-    let (_root, mut state, launcher, given, folder) = untrusting().await;
-    let mut changes = state.folder_questions.shown().feed();
+    let Untrusting {
+        _root,
+        mut state,
+        launcher,
+        given,
+        folder,
+        ..
+    } = untrusting().await;
+    let mut changes = state.folder_questions.changes().feed();
     let request = claude("wait-for-trust", &folder);
     let waiting = start(&state, request.clone()).await.unwrap();
     assert!(changes.queued().is_some(), "the app hears of the question");
@@ -141,7 +237,7 @@ async fn a_start_in_an_untrusted_folder_waits_until_the_folder_is_trusted() {
     assert_eq!(questions(&state).await, asked);
 
     given.store(true, Ordering::SeqCst);
-    let mut changes = state.folder_questions.shown().feed();
+    let mut changes = state.folder_questions.changes().feed();
     let started = settle(&state, &asked[0], "go_on").await.unwrap();
     assert_eq!(started["receipt"]["state"], "succeeded", "{started}");
     assert_eq!(launcher.requests().len(), 1);
@@ -154,8 +250,14 @@ async fn a_start_in_an_untrusted_folder_waits_until_the_folder_is_trusted() {
 
 #[tokio::test]
 async fn dont_trust_ends_only_that_start() {
-    let (_root, state, launcher, _, folder) = untrusting().await;
-    state.folder_questions.shown();
+    let Untrusting {
+        _root,
+        state,
+        launcher,
+        folder,
+        ..
+    } = untrusting().await;
+    let _app = state.folder_questions.changes().feed();
     start(&state, claude("first", &folder)).await.unwrap();
     start(&state, claude("second", &folder)).await.unwrap();
     let asked = questions(&state).await;
