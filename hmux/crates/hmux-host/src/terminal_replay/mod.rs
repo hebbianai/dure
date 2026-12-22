@@ -678,6 +678,9 @@ pub struct TerminalReplay {
     // and not on the wire: a new attention identity clears it. See
     // `attention_response_admitted`.
     keys_since_raised: KeysSinceRaised,
+    // The attention those keys count for: the provider's own, also while a
+    // wait the Host raised stands over it (`person_wait`).
+    keys_counted_for: Option<String>,
     // The provider limit the running turn began at, while the provider may have
     // dropped its prompt there. Host-owned and not on the wire. See
     // `dropped_prompt`.
@@ -1029,6 +1032,7 @@ impl TerminalReplay {
             awaited_fresh_prompts: 0,
             interrupt_requested: false,
             keys_since_raised: KeysSinceRaised::default(),
+            keys_counted_for: None,
             limit_behind_prompt: None,
             answerable_since: None,
             always_rule: None,
@@ -2176,6 +2180,7 @@ impl TerminalReplay {
         let previous_published_agent_runtime_state = self.published_agent_runtime_state.clone();
         let previous_provider_attention_cleared_at = self.provider_attention_cleared_at;
         let previous_keys_since_raised = self.keys_since_raised;
+        let previous_keys_counted_for = self.keys_counted_for.clone();
         let previous_limit_behind_prompt = self.limit_behind_prompt.clone();
         let previous_agent_runtime_changed_at = self.agent_runtime_changed_at;
         let previous_controller_input = self.pending_controller_input;
@@ -2222,6 +2227,7 @@ impl TerminalReplay {
             self.published_agent_runtime_state = previous_published_agent_runtime_state;
             self.provider_attention_cleared_at = previous_provider_attention_cleared_at;
             self.keys_since_raised = previous_keys_since_raised;
+            self.keys_counted_for = previous_keys_counted_for;
             self.limit_behind_prompt = previous_limit_behind_prompt;
             self.agent_runtime_changed_at = previous_agent_runtime_changed_at;
             self.pending_controller_input = previous_controller_input;

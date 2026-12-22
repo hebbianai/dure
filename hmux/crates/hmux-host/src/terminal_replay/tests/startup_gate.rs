@@ -749,11 +749,11 @@ fn an_answer_the_program_works_past_settles_when_the_program_rests() {
     );
 }
 
-/// A sign-in resolves only the gate: an approval, a question or an error
-/// raised in its place outlives it, with its request or failure, as a plain
-/// idle report would leave it. Its confirmation still holds the keys until
-/// the person closes it, even where the attention alone would admit a
-/// prompt (an error ends the turn).
+/// A sign-in resolves only the gate: an approval or a question raised in its
+/// place outlives it, with its request, as a plain idle report would leave
+/// it. Its confirmation still holds the keys until the person closes it. A
+/// failed turn outlives it too, but reads as the confirmation meanwhile
+/// (`a_sign_in_after_a_failed_turn_waits_on_its_confirmation`).
 #[test]
 fn a_resolved_sign_in_leaves_any_other_attention_in_place() {
     let now = Instant::now();
@@ -773,18 +773,12 @@ fn a_resolved_sign_in_leaves_any_other_attention_in_place() {
         always: None,
         reason: None,
     });
-    let mut failure = state_report(
-        AgentRuntimeActivity::Waiting,
-        AgentRuntimeAttention::Error,
-        false,
-    );
-    failure.turn_failure = Some(AgentTurnFailure::ProviderError);
     let question = state_report(
         AgentRuntimeActivity::Waiting,
         AgentRuntimeAttention::InputRequired,
         false,
     );
-    for raised in [approval, failure, question] {
+    for raised in [approval, question] {
         let (mut replay, _) = provider_ready_for_agent_prompt();
         let before = applied(
             replay
@@ -804,7 +798,6 @@ fn a_resolved_sign_in_leaves_any_other_attention_in_place() {
             assert_eq!(state.attention, before.attention);
             assert_eq!(state.attention_id, before.attention_id);
             assert_eq!(state.approval_request, before.approval_request);
-            assert_eq!(state.turn_failure, before.turn_failure);
             assert_eq!(state.input_reason, before.input_reason);
         };
         kept(&replay);
@@ -827,6 +820,126 @@ fn a_resolved_sign_in_leaves_any_other_attention_in_place() {
             before.attention
         );
     }
+}
+
+/// A person runs the sign-in themselves after a turn failed, as Claude Code's
+/// `/login` to go on with another account at a limit. Its confirmation holds
+/// the keys over a prompt the failure alone would leave open, so it is raised
+/// as the terminal dialog it is. Once the answer settles the same failure is
+/// back: its identity, so nobody is told of it again, and the keys pressed
+/// since, so the sign-in still lifts the limit's hold on agents' messages and
+/// still keeps the session from an automatic stop.
+#[test]
+fn a_sign_in_after_a_failed_turn_waits_on_its_confirmation() {
+    let existing = existing_conversation_prompt_target();
+    let from_an_agent = AgentPromptTarget::ExistingConversation {
+        expected_provider_id: "codex".into(),
+        expected_conversation_id: "conversation-1".into(),
+        accepts_input_while_working: false,
+        limit_hold_until_unix_ms: Some(u64::MAX),
+    };
+    for (reason, closed_with) in [
+        (Some(AgentTurnFailure::ProviderError), Answer::Enter),
+        (Some(AgentTurnFailure::UsageLimit), Answer::Enter),
+        (Some(AgentTurnFailure::UsageLimit), Answer::Escape),
+        (None, Answer::Enter),
+    ] {
+        let (mut replay, _) = provider_ready_for_agent_prompt();
+        let now = Instant::now();
+        let mut failure = state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::Error,
+            false,
+        );
+        failure.turn_failure = reason;
+        let failed = applied(
+            replay
+                .apply_agent_state_report_at(sequenced(failure, 1, Some("prompt-0001")), now)
+                .unwrap(),
+        );
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Eligible
+        );
+        assert_eq!(
+            replay.holds_agent_prompt(&from_an_agent),
+            reason == Some(AgentTurnFailure::UsageLimit)
+        );
+
+        replay.record_controller_key_input();
+        let confirmation = applied(
+            replay
+                .apply_agent_state_report_at(sequenced(signed_in_report(), 2, None), now)
+                .unwrap(),
+        );
+        assert_eq!(confirmation.attention, AgentRuntimeAttention::InputRequired);
+        assert_eq!(
+            confirmation.input_reason,
+            Some(AgentInputReason::TerminalDialog)
+        );
+        assert_eq!(confirmation.turn_failure, None);
+        assert_ne!(confirmation.attention_id, failed.attention_id);
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Refused
+        );
+
+        // The key that answers it is not pressed by `answer`, so what ends
+        // the hold below was pressed before the confirmation showed.
+        answer(&mut replay, closed_with);
+        let settled = settle_answer(&mut replay).expect("the settled answer ends the wait");
+        assert_eq!(settled.attention, AgentRuntimeAttention::Error);
+        assert_eq!(settled.attention_id, failed.attention_id);
+        assert_eq!(settled.turn_failure, reason);
+        assert_eq!(settled.input_reason, None);
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Eligible
+        );
+        assert!(!replay.holds_agent_prompt(&from_an_agent));
+        assert!(!replay.is_stop_boundary());
+    }
+}
+
+/// A new failure is another episode: the keys pressed at the last one, or at
+/// a confirmation shown over it, answered nothing of it.
+#[test]
+fn a_failure_after_a_confirmation_counts_its_own_keys() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let now = Instant::now();
+    let failure = || {
+        let mut report = state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::Error,
+            false,
+        );
+        report.turn_failure = Some(AgentTurnFailure::UsageLimit);
+        report
+    };
+    let first = applied(
+        replay
+            .apply_agent_state_report_at(sequenced(failure(), 1, Some("prompt-0001")), now)
+            .unwrap(),
+    );
+    replay
+        .apply_agent_state_report_at(sequenced(signed_in_report(), 2, None), now)
+        .unwrap();
+    replay.record_controller_key_input();
+    let working = state_report(
+        AgentRuntimeActivity::Working,
+        AgentRuntimeAttention::None,
+        false,
+    );
+    replay
+        .apply_agent_state_report_at(sequenced(working, 3, Some("prompt-0002")), now)
+        .unwrap();
+    let second = applied(
+        replay
+            .apply_agent_state_report_at(sequenced(failure(), 4, Some("prompt-0002")), now)
+            .unwrap(),
+    );
+    assert_ne!(second.attention_id, first.attention_id);
+    assert!(replay.is_stop_boundary());
 }
 
 /// The fold scopes a resolution by itself, apart from the causal order

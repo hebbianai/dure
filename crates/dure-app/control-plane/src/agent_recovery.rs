@@ -427,8 +427,9 @@ enum MayStartV1 {
     /// The failure is no longer current, or the policy no longer covers the
     /// attempt: a person, a new turn or another failure took over.
     Superseded,
-    /// The failure's own terminal runs a turn, whose end decides.
-    AfterTheTurn,
+    /// The failure's own terminal runs a turn, whose end decides, or shows a
+    /// dialog, whose answer does.
+    Undecided,
 }
 
 /// `after_failed_target` means an earlier target of this attempt failed to
@@ -543,7 +544,9 @@ async fn may_start(
 /// cron prompt up and drops it, which reads as a turn until its Host shows
 /// the same stop again (#2466). So the turn's end decides: that stop lets the
 /// attempt go on, while a finished turn or another failure supersedes it, as
-/// does anything shown in another terminal. A wait for the reset also outlives
+/// does anything shown in another terminal. Nor does a dialog the Host waits
+/// on there: the confirmation of a sign-in stands over the failure, which is
+/// shown again once the person answers it. A wait for the reset also outlives
 /// finished turns the conversation scheduled (`rests_after_scheduled_turns`).
 fn native_may_start(
     inspection: &HmuxSessionInspection,
@@ -553,11 +556,12 @@ fn native_may_start(
     if shows_failure(inspection, provider_id, failure) {
         MayStartV1::Yes
     } else if inspection.terminal_epoch == failure.terminal_epoch
-        && inspection.is_agent_working()
-        && !inspection.is_agent_at_rest()
+        && (inspection.host_input_reason()
+            == Some(hmux_session_protocol::AgentInputReason::TerminalDialog)
+            || (inspection.is_agent_working() && !inspection.is_agent_at_rest()))
     {
         // Work a turn left in the background holds the attempt too.
-        MayStartV1::AfterTheTurn
+        MayStartV1::Undecided
     } else {
         MayStartV1::Superseded
     }
@@ -765,9 +769,9 @@ async fn advance_locked(
                 MayStartV1::Superseded => {
                     return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
                 }
-                // Nothing switches or types under a running turn: the attempt
-                // keeps what it holds until the turn ends.
-                MayStartV1::AfterTheTurn => {
+                // Nothing switches or types under a running turn or an open
+                // dialog: the attempt keeps what it holds until that ends.
+                MayStartV1::Undecided => {
                     return Ok(reset_ahead(&record, observed_at_ms)
                         .map_or(AgentRecoveryHoldV1::Owned, AgentRecoveryHoldV1::WaitsUntil));
                 }
@@ -1609,7 +1613,7 @@ mod tests {
         let may_start = |host: HmuxSessionInspection| native_may_start(&host, &codex, &limit);
         assert_eq!(
             may_start(running_turn("terminal-1", true)),
-            MayStartV1::AfterTheTurn
+            MayStartV1::Undecided
         );
         assert_eq!(
             may_start(settled("attention-3", Some("usage_limit"))),
@@ -1642,7 +1646,36 @@ mod tests {
                 }),
             )
         };
-        assert_eq!(may_start(left(false)), MayStartV1::AfterTheTurn);
+        assert_eq!(may_start(left(false)), MayStartV1::Undecided);
         assert_eq!(may_start(left(true)), MayStartV1::Superseded);
+    }
+
+    /// The Host raises the confirmation of a sign-in over the failure it
+    /// stands on, and shows that failure again once it is answered. So the
+    /// dialog decides nothing, while a question the provider asks does.
+    #[test]
+    fn a_dialog_in_the_failures_terminal_leaves_the_attempt_to_its_answer() {
+        let codex = ProviderIdV1::new("codex").unwrap();
+        let limit = recorded(AgentTurnFailureReasonV1::UsageLimit);
+        let waiting = |terminal_epoch: &str, input_reason: Option<&str>| {
+            let mut state = serde_json::json!({
+                "activity": "waiting",
+                "attention": "input_required",
+                "attention_id": "attention-4",
+            });
+            if let Some(reason) = input_reason {
+                state["input_reason"] = reason.into();
+            }
+            native_may_start(&observed(terminal_epoch, state), &codex, &limit)
+        };
+        assert_eq!(
+            waiting("terminal-1", Some("terminal_dialog")),
+            MayStartV1::Undecided
+        );
+        assert_eq!(
+            waiting("terminal-2", Some("terminal_dialog")),
+            MayStartV1::Superseded
+        );
+        assert_eq!(waiting("terminal-1", None), MayStartV1::Superseded);
     }
 }

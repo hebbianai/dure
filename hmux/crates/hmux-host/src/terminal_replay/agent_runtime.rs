@@ -1216,7 +1216,7 @@ impl TerminalReplay {
     }
 
     /// Folds a report that `signs_in_at_no_gate`: its confirmation opens,
-    /// raised as a terminal dialog unless a provider attention stands, and
+    /// raised as a terminal dialog unless an approval or a question stands, and
     /// the submit nothing acknowledged yet was taken up.
     pub(super) fn open_sign_in_confirmation(
         &mut self,
