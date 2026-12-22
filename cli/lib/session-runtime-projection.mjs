@@ -1,4 +1,5 @@
 import { agentProgress } from "./agent-progress.mjs";
+import { resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { boundedText, record } from "./contracts/wire-validation.mjs";
 import { sessionHostBuild } from "./session-host-build.mjs";
 import { SESSION_QUERY_SCHEMA_VERSION } from "./contracts/sessions-list.mjs";
@@ -244,6 +245,9 @@ function chatRuntime(value) {
     attention: value.attention,
     attentionId: value.attentionId ?? null,
     turnFailure: failed && CHAT_TURN_FAILURES.has(value.turnFailure) ? value.turnFailure : null,
+    // The Agent's own login its backend could not start it on, while a
+    // prompt waits for it: only a code a Resume names for that (#2662).
+    reasonCode: failed && resumeLoginFailure(value.reasonCode) ? value.reasonCode : null,
     limitResetsAtMs: failed && Number.isSafeInteger(resetsAtMs) && resetsAtMs > 0 ? resetsAtMs : null,
     turnCompletedSequence: value.turnCompletedSequence,
     accountReference: account,
