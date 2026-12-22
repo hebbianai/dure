@@ -47,17 +47,29 @@ pub(super) async fn resolve(
     agent: &AgentIdV1,
     name: &str,
 ) -> Result<Resolved, BackendDispatchError> {
+    match lookup(state, place).await? {
+        Some(project) => Ok(project),
+        None => owned(state, agent, name),
+    }
+}
+
+/// The same project for looking up a preference and starting a Run. No agent
+/// directory, registration or generated agent identity is needed for a read.
+pub(super) async fn lookup(
+    state: &ServiceState,
+    place: &Place,
+) -> Result<Option<Resolved>, BackendDispatchError> {
     let catalog = crate::projects_catalog_before_effects(state).await?;
-    match place {
+    Ok(Some(match place {
         Place::Project { project_id } => catalog
             .project(project_id)
             .map(registered)
-            .ok_or_else(|| BackendDispatchError::terminal("agent_spawn_project_not_found")),
+            .ok_or_else(|| BackendDispatchError::terminal("agent_spawn_project_not_found"))?,
         Place::RegisteredPath { path } => catalog
             .project_for_path(path)
             .map(registered)
-            .ok_or_else(|| BackendDispatchError::terminal("agent_spawn_project_not_found")),
-        Place::NoProject => owned(state, agent, name),
+            .ok_or_else(|| BackendDispatchError::terminal("agent_spawn_project_not_found"))?,
+        Place::NoProject => return Ok(None),
         Place::Folder { path } | Place::CurrentDirectory { path } => {
             if !crate::valid_project_path(path) {
                 return Err(super::invalid());
@@ -76,16 +88,16 @@ pub(super) async fn resolve(
                     || home.as_deref() == Some(path.as_path())
                     || path.starts_with(&agents)
                 {
-                    return owned(state, agent, name);
+                    return Ok(None);
                 }
                 if let Some(project) =
                     catalog.project_for_path(path.to_str().ok_or_else(super::invalid)?)
                 {
-                    return Ok(registered(project));
+                    return Ok(Some(registered(project)));
                 }
             }
             if let Some(project) = catalog.projects().find(|project| project.root() == path) {
-                return Ok(registered(project));
+                return Ok(Some(registered(project)));
             }
             let root = path.to_str().ok_or_else(super::invalid)?.to_owned();
             let id = format!(
@@ -97,13 +109,13 @@ pub(super) async fn resolve(
                 .and_then(|name| name.to_str())
                 .unwrap_or("Folder")
                 .to_owned();
-            Ok(Resolved {
+            Resolved {
                 project: ProjectAuthority::for_folder(id, display_name, root)?,
                 owned: false,
                 register: true,
-            })
+            }
         }
-    }
+    }))
 }
 
 pub(super) fn owned(

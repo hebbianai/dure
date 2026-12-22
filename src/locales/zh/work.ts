@@ -95,6 +95,8 @@ export const work: Record<string, string> = {
 	"work.cloud.environment": "环境",
 	"work.cloud.paste": "粘贴 ID…",
 	"work.cloud.custom": "已粘贴的 ID",
+	"work.cloud.shared": "已共享",
+	"work.cloud.claudeSetup": "在网页版 Claude Code 中设置环境",
 	"work.cloud.setup": "设置环境",
 	"work.cloud.invalidId": "请粘贴已发布环境的完整 ID。",
 	"work.cloud.textOnly": "云端仅支持文本，请移除附件后再继续。",

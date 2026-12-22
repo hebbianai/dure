@@ -95,6 +95,8 @@ export const work: Record<string, string> = {
 	"work.cloud.environment": "환경",
 	"work.cloud.paste": "ID 붙여넣기…",
 	"work.cloud.custom": "붙여넣은 ID",
+	"work.cloud.shared": "공유됨",
+	"work.cloud.claudeSetup": "웹에서 Claude Code 환경 설정",
 	"work.cloud.setup": "환경 설정",
 	"work.cloud.invalidId": "게시된 환경의 전체 ID를 붙여넣으세요.",
 	"work.cloud.textOnly": "클라우드에서는 텍스트만 보낼 수 있어요. 첨부 파일을 삭제하세요.",

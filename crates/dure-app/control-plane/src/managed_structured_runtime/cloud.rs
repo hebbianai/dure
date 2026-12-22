@@ -4,6 +4,16 @@ use dure_app::{
     structured_prompt_identity,
 };
 
+pub(crate) async fn environments(
+    provider: &ProviderIdV1,
+    directory: &std::path::Path,
+) -> Option<Vec<serde_json::Value>> {
+    match provider.as_str() {
+        "codex" => codex_cloud::catalog::list(directory).await,
+        _ => None,
+    }
+}
+
 pub(crate) fn diagnostic(code: &str) -> Option<&'static str> {
     match code {
         "cloud_runtime_unsupported" => Some("Update Dure to run agents in the cloud."),

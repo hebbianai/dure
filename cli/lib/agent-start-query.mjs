@@ -1,4 +1,5 @@
 import { KNOWN_CONTROL_PLANE_CAPABILITIES } from "./control-plane-contract.mjs";
+import { validEnvironmentName } from "./contracts/cloud-environments.mjs";
 import { validCloudEnvironment } from "./contracts/agent-spawn-worktree.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeysWithOptional } from "./contracts/wire-validation.mjs";
@@ -17,8 +18,8 @@ export function cloudRunProblem(providerId, opts) {
   } else if (providerId === "claude") {
     if (opts.environmentId !== undefined) return "--env selects a Codex Cloud environment. Omit it for Claude.";
   } else if (providerId === "codex") {
-    if (opts.environmentId !== undefined && !validCloudEnvironment(providerId, opts.environmentId)) {
-      return "Pass the complete published environment ID to --env or omit it for Default.";
+    if (opts.environmentId !== undefined && !validEnvironmentName(opts.environmentId)) {
+      return "Pass an environment name or the complete published environment ID to --env.";
     }
   } else {
     return "--cloud supports Codex and Claude. Use --provider codex or --provider claude.";
@@ -51,13 +52,17 @@ export function startSupport(profile, worktree, providerId) {
   } };
 }
 
+export function startPlace({ projectId, projectPath, implicitProject }) {
+  return projectId !== undefined ? { kind: "project", projectId }
+    : projectPath !== undefined ? { kind: implicitProject ? "current_directory" : "registered_path", path: projectPath }
+      : { kind: "no_project" };
+}
+
 export function startRequest(request, { prompt, implicitProject, agentNameSupplied, prepareOnly }) {
   const { projectId, projectPath, agentName, agentNameSupplied: _supplied,
     promptDigest: _digest, includePresentationProject: _presentation, ...settings } = request;
   return { ...settings, note: prompt, prepareOnly,
-    place: projectId !== undefined ? { kind: "project", projectId }
-      : projectPath !== undefined ? { kind: implicitProject ? "current_directory" : "registered_path", path: projectPath }
-        : { kind: "no_project" },
+    place: startPlace({ projectId, projectPath, implicitProject }),
     ...(agentNameSupplied ? { name: agentName } : {}),
   };
 }
