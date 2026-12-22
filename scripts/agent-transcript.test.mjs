@@ -808,7 +808,7 @@ describe("agent transcript policy", () => {
       readPage: vi
         .fn()
         .mockResolvedValueOnce(page([row(2, call("completed", { command: "ls" }, "README.md"))], { hasMore: true }))
-        .mockResolvedValueOnce(page([row(1, call("running", null, null))], { finalSequence: 2 })),
+        .mockResolvedValueOnce(page([row(1, call("running", null, null))])),
     });
     expect(transcript.entries).toHaveLength(2);
 

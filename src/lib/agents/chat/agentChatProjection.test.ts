@@ -252,6 +252,37 @@ describe("agent chat projection", () => {
 		).toBe(true);
 	});
 
+	it("takes a running call whose input was cleared between two reads as the same row", () => {
+		const running = (command: string | null): AgentTimelineRowV1 => ({
+			...row(4),
+			item: {
+				...row(4).item,
+				body: {
+					type: "tool",
+					toolCallId: "call-1",
+					name: "Bash",
+					state: "running",
+					input: command === null ? null : { command },
+					output: null,
+				},
+			},
+		});
+		const older = page(2);
+		older.rows = [row(1), row(2)];
+		older.finalCursor.sequence = 1;
+		const merge = (before: AgentTimelineRowV1, now: AgentTimelineRowV1) => {
+			const requested = { ...page(4), rows: [row(3), before], hasMore: true };
+			return convergeAgentChatHistory({ ...requested, rows: [now] }, requested, older, {
+				agentId: "agent-1",
+				interactionSessionId: "interaction-1",
+			}).rows[3];
+		};
+
+		expect(merge(running("ls"), running(null))).toEqual(running("ls"));
+		expect(merge(running(null), running("ls"))).toEqual(running("ls"));
+		expect(() => merge(running("ls"), running("pwd"))).toThrow("agent_chat_history_row_conflict");
+	});
+
 	it("rejects conflicting overlap while deduplicating an exact retained row", () => {
 		const requested = page(4);
 		requested.rows = [row(3), row(4)];
