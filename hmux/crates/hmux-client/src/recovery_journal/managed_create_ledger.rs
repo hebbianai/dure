@@ -867,9 +867,10 @@ struct ManagedCreateLedgerRecord {
     created_unix_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     authority: Option<ManagedCreateLedgerAuthorityV3>,
-    /// The first conversation the Host observed in a session whose create
-    /// named none. Set once and never replaced. Every shipped reader ignores
-    /// it; one that rewrites the record drops it.
+    /// The conversation the Host currently (or most recently) observed in a
+    /// session whose create named none. Updated when the session switches
+    /// conversations. Every shipped reader ignores it; one that rewrites the
+    /// record drops it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     observed_conversation_identity: Option<ProviderConversationIdentitySeed>,
     #[serde(flatten)]
@@ -979,13 +980,18 @@ impl ManagedConversationWriterClaim {
     }
 
     /// Whether `record` is still this claim's owner record as to its
-    /// conversation. An observed claim needs only a record whose create named
-    /// none: the observation there orders the source (see
-    /// `conversation_writer_after`), and an older runtime that rewrote the
-    /// record dropped it without changing the owner.
+    /// conversation. An observed claim needs a record whose create named none
+    /// and whose latest recorded observation, if still present, matches this
+    /// claim: an older runtime that rewrote the record dropped the field
+    /// without changing the owner, whereas a different observation proves the
+    /// fresh session moved on to another conversation (#3454).
     fn owner_record_names_conversation(&self, record: &ManagedCreateLedgerRecord) -> bool {
         if self.observed {
             record.conversation_identity.is_none()
+                && record
+                    .observed_conversation_identity
+                    .as_ref()
+                    .is_none_or(|observed| observed == &self.conversation_identity)
         } else {
             record.conversation_identity.as_ref() == Some(self.owner_conversation())
         }
@@ -4666,9 +4672,7 @@ impl ManagedCreateLedgerReservation {
         })?;
         let current = &with_observation_of(&mut self.record, current)?;
         let mut next = next;
-        if next.observed_conversation_identity.is_none() {
-            next.observed_conversation_identity = current.observed_conversation_identity.clone();
-        }
+        next.observed_conversation_identity = current.observed_conversation_identity.clone();
         if current == &next {
             self.record = next;
             return Ok(());
@@ -4815,25 +4819,17 @@ fn matching_provider_release_guard(
 }
 
 /// The current record as a create that reserved `reserved` compares it. The
-/// Host keeps the conversation it observed first while the create still
+/// Host may record or advance its observed conversation while the create still
 /// advances its record, and an older runtime that rewrites the shard drops
-/// it; neither is a conflict, and the field is kept in both. A different
-/// observation is.
+/// it; neither is a conflict, and the latest observation is kept.
 fn with_observation_of(
     reserved: &mut ManagedCreateLedgerRecord,
     current: &ManagedCreateLedgerRecord,
 ) -> Result<ManagedCreateLedgerRecord, String> {
-    let observed = match (
-        &reserved.observed_conversation_identity,
-        &current.observed_conversation_identity,
-    ) {
-        (Some(reserved), Some(current)) if reserved != current => {
-            return Err(
-                "hmux_managed_create_ledger_conflict: observed conversation changed".to_string(),
-            );
-        }
-        (reserved, current) => reserved.clone().or_else(|| current.clone()),
-    };
+    let observed = current
+        .observed_conversation_identity
+        .clone()
+        .or_else(|| reserved.observed_conversation_identity.clone());
     reserved.observed_conversation_identity = observed.clone();
     let mut current = current.clone();
     current.observed_conversation_identity = observed;
@@ -5538,6 +5534,13 @@ fn forget_released_observation(directory: &Path, record: &ManagedCreateLedgerRec
     if record.conversation_identity.is_some() || !conversation_writer_is_released(record) {
         return;
     }
+    forget_superseded_observation(directory, observed);
+}
+
+/// Drop any released or superseded observed claims from `observed`'s writer
+/// shard. Caller holds no ledger lock, so lock order stays conversation shard
+/// first, then record shard.
+fn forget_superseded_observation(directory: &Path, observed: &ProviderConversationIdentitySeed) {
     if let Ok(mut admission) = begin_conversation_writer_admission(directory, observed) {
         let _ = admission.prune_released_observations();
     }
@@ -5847,8 +5850,18 @@ fn conversation_writer_owner_is_released(
         || record.session_id != claim.owner.session_id
         || record.idempotency_key != claim.owner.idempotency_key
         || record.request_digest != claim.owner.request_digest
-        || !claim.owner_record_names_conversation(&record)
     {
+        return Err(
+            "hmux_managed_create_ledger_invalid: conversation writer owner changed".to_string(),
+        );
+    }
+    if !claim.owner_record_names_conversation(&record) {
+        if claim.observed && record.conversation_identity.is_none() {
+            // The fresh session moved on to another observed conversation;
+            // this superseded claim is released even if a crash left it before
+            // pruning.
+            return Ok(true);
+        }
         return Err(
             "hmux_managed_create_ledger_invalid: conversation writer owner changed".to_string(),
         );

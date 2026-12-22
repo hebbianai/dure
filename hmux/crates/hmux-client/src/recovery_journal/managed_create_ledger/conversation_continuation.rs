@@ -6,11 +6,13 @@
 //!
 //! A session whose create named a conversation claimed it at admission, and
 //! claims each one its provider continues into. One whose create named none
-//! claims only the first conversation its Host observes: its create record
-//! keeps that observation, and the claim lives in the observed file beside
-//! the ordinary claims. That is what lets a later rehost of this session be
-//! ordered against a newer session of the same conversation, and what lets
-//! retiring the record find and drop its one observed claim.
+//! claims the conversation its Host currently observes: its create record
+//! keeps that observation, the claim lives in the observed file beside the
+//! ordinary claims, and switching to another conversation replaces that claim
+//! so the observed file holds at most one entry per running session. That is
+//! what lets a later rehost of this session or an older record be ordered
+//! against a newer session of the same conversation, and what lets retiring
+//! the record find and drop its observed claim.
 
 use super::*;
 
@@ -107,9 +109,15 @@ fn claim_observed(
             // A record that lost its observation (an older runtime's
             // rewrite, or a crash before the record's write) keeps it again,
             // so retiring it finds the claim and the source stays ordered.
-            if claim.observed && writer.conversation.is_none() && observation == Observation::First
-            {
-                record_first_observation(&directory, &writer.owner, observed, || Ok(()))?;
+            let superseded = if claim.observed && writer.conversation.as_ref() != Some(observed) {
+                record_observed_conversation(&directory, &writer.owner, observed, || Ok(()))?
+                    .and_then(|previous| previous)
+            } else {
+                None
+            };
+            drop(admission);
+            if let Some(previous) = superseded {
+                forget_superseded_observation(&directory, &previous);
             }
             return Ok(ConversationContinuationClaim::Held);
         }
@@ -125,46 +133,51 @@ fn claim_observed(
             });
         }
     }
-    let continued_from = match (&writer.conversation, observation) {
-        (Some(claimed), _) if claimed == observed => {
+    let continued_from = match (&writer.conversation, writer.observed, observation) {
+        (Some(claimed), false, _) if claimed == observed => {
             return Ok(ConversationContinuationClaim::Held);
         }
         // A create that named its conversation claims only what its provider
-        // reports continuing from it; a session claims one observed
-        // conversation, the first.
-        (Some(claimed), Observation::Continued) if !writer.observed => Some(claimed.clone()),
-        (Some(_), _) => {
+        // reports continuing from it.
+        (Some(claimed), false, Observation::Continued) => Some(claimed.clone()),
+        (Some(_), false, Observation::First) => {
             return Ok(ConversationContinuationClaim::ClaimsAnother);
         }
-        // A continuation of a conversation the record does not keep (its
-        // observation was never recorded, or an older runtime rewrote the
-        // record without it) is not a first observation.
-        (None, Observation::Continued) => {
+        // A fresh session holds whichever conversation it currently runs,
+        // replacing any earlier observed claim so the observed file stays
+        // bounded to at most one entry per running session (#3454).
+        (_, true, _) => None,
+        (None, false, _) => {
             return Ok(ConversationContinuationClaim::NotManaged);
         }
-        (None, Observation::First) => None,
     };
-    let first = continued_from.is_none();
+    let observed_claim = continued_from.is_none();
     let mut claim = ManagedConversationWriterClaim {
         schema_version: CONVERSATION_WRITER_SCHEMA_VERSION,
         conversation_identity: observed.clone(),
         owner: writer.owner.clone(),
         continued_from,
         handoff: None,
-        observed: first,
+        observed: observed_claim,
     };
     claim.schema_version = claim.required_schema_version();
-    if !first {
+    if !observed_claim {
         admission.write_claim(claim)?;
         return Ok(ConversationContinuationClaim::Claimed);
     }
     // A new observed claim first drops those whose owners are gone, so the
     // observed file holds no more than the sessions that still run.
     admission.prune_released_observations()?;
-    if !record_first_observation(&directory, &writer.owner, observed, || {
-        admission.write_claim(claim)
-    })? {
+    let Some(previous) =
+        record_observed_conversation(&directory, &writer.owner, observed, || {
+            admission.write_claim(claim)
+        })?
+    else {
         return Ok(ConversationContinuationClaim::NotManaged);
+    };
+    drop(admission);
+    if let Some(previous) = previous {
+        forget_superseded_observation(&directory, &previous);
     }
     Ok(ConversationContinuationClaim::Claimed)
 }
@@ -173,7 +186,7 @@ fn claim_observed(
 struct LiveWriter {
     owner: ManagedConversationWriterOwner,
     /// The conversation its record claims: the create's, or the one its Host
-    /// observed first. `None` for a fresh session not yet observed.
+    /// observed most recently. `None` for a fresh session not yet observed.
     conversation: Option<ProviderConversationIdentitySeed>,
     /// `conversation` is an observation, not the create's.
     observed: bool,
@@ -219,37 +232,40 @@ fn live_writer(
 /// create named no conversation, after `write_claim` claimed it; both happen
 /// under the record's shard lock. The claim comes first: a record that keeps
 /// an observation always had its claim, while a claim whose record lost the
-/// observation is what an older runtime's rewrite leaves anyway. It is set
-/// once: whether the record now keeps this observation.
-fn record_first_observation(
+/// observation is what an older runtime's rewrite leaves anyway. Returns
+/// `None` if the owner is no longer a live fresh generation, otherwise
+/// `Some(previous)` with any superseded observation whose claim should be
+/// pruned once the caller releases the new conversation's shard lock.
+fn record_observed_conversation(
     directory: &Path,
     owner: &ManagedConversationWriterOwner,
     observed: &ProviderConversationIdentitySeed,
     write_claim: impl FnOnce() -> Result<(), String>,
-) -> Result<bool, String> {
+) -> Result<Option<Option<ProviderConversationIdentitySeed>>, String> {
     let record_key = logical_key(&owner.workspace_id, &owner.session_id);
     let (lock_path, shard_path) = shard_paths(directory, &record_key)?;
     let _lock = acquire_shard_lock(&lock_path)?;
     let mut shard = read_shard_or_default(&shard_path)?;
     validate_shard(&shard, shard_index(&record_key)?)?;
     let Some(record) = shard.records.get_mut(&record_key) else {
-        return Ok(false);
+        return Ok(None);
     };
     if record.idempotency_key != owner.idempotency_key
         || record.request_digest != owner.request_digest
         || record.conversation_identity.is_some()
         || conversation_writer_is_released(record)
-        || record
-            .observed_conversation_identity
-            .as_ref()
-            .is_some_and(|existing| existing != observed)
     {
-        return Ok(false);
+        return Ok(None);
     }
     write_claim()?;
-    if record.observed_conversation_identity.is_none() {
-        record.observed_conversation_identity = Some(observed.clone());
+    let previous = if record.observed_conversation_identity.as_ref() != Some(observed) {
+        let previous = record
+            .observed_conversation_identity
+            .replace(observed.clone());
         write_shard(directory, &shard_path, &shard)?;
-    }
-    Ok(true)
+        previous
+    } else {
+        None
+    };
+    Ok(Some(previous))
 }
