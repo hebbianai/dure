@@ -69,6 +69,8 @@ pub(super) struct Finished {
     pub waiting: bool,
     /// This completed turn took Work input but supplied no final text.
     pub unanswered: bool,
+    /// None of the person's words that wait for a reply was taken yet.
+    pub untaken: bool,
 }
 
 pub(super) async fn finish(
@@ -98,6 +100,7 @@ pub(super) async fn finish(
     }) {
         return Ok(Finished {
             waiting: true,
+            untaken: true,
             ..Finished::default()
         });
     }
@@ -117,6 +120,7 @@ pub(super) async fn finish(
         posted: answer == TurnAnswer::Posted,
         waiting: true,
         unanswered: answer == TurnAnswer::NoText,
+        untaken: false,
     })
 }
 
