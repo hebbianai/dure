@@ -225,6 +225,21 @@ mod tests {
         );
     }
 
+    /// Only the Linux backend checks Claude accounts itself (#3202): the app
+    /// on macOS checks them, and a Windows backend holds none.
+    #[test]
+    fn the_linux_build_alone_says_it_checks_claude_accounts() {
+        let manifest = parse(SOURCE).unwrap();
+        let says = |platform: &str| {
+            capabilities_for(&manifest, platform)
+                .iter()
+                .any(|capability| capability == "account_usage.collect.claude.v1")
+        };
+        assert!(says("linux"));
+        assert!(!says("macos"));
+        assert!(!says("windows"));
+    }
+
     #[test]
     fn a_platform_entry_is_refused_unless_it_adds_new_names_within_the_limit() {
         let too_many = (0..MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 - 1)

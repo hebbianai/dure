@@ -1,0 +1,273 @@
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use dure_provider_profile::usage_check::collector::{AccountUsageReader, UsageAccount};
+
+use super::*;
+
+/// Quick paces, so a test sees many looks.
+const FAST: Paces = Paces {
+    authority: Duration::from_millis(10),
+    catalog: Duration::from_millis(40),
+};
+
+/// A reader that counts its reads in the account's folder, says it began
+/// one, and holds it while the folder has a `hold` file.
+struct CountingUsage;
+
+impl AccountUsageReader for CountingUsage {
+    const PROVIDER: &'static str = "counting";
+    const CACHE_FILE_NAME: &'static str = "counting-usage-snapshots.json";
+    const HOME_UNAVAILABLE: &'static str = "counting_home_unavailable";
+    const CREDENTIAL_UNAVAILABLE: &'static str = "counting_credential_unavailable";
+    type Reading = u32;
+    type Context = ();
+    type Login = ();
+    type Renewal = ();
+
+    fn default_directory(home: &Path) -> PathBuf {
+        home.join(".counting")
+    }
+
+    async fn prepare(_home: &Path) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    async fn login(_account: &UsageAccount, _directory: &Path) {}
+
+    async fn read(
+        _context: &(),
+        _home: &Path,
+        _account: &UsageAccount,
+        directory: &Path,
+    ) -> Result<u32, &'static str> {
+        std::fs::write(directory.join("started"), b"").unwrap();
+        while directory.join("hold").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let reads = reads(directory) + 1;
+        std::fs::write(directory.join("reads"), reads.to_string()).unwrap();
+        Ok(reads)
+    }
+}
+
+fn reads(directory: &Path) -> u32 {
+    std::fs::read_to_string(directory.join("reads")).map_or(0, |reads| reads.parse().unwrap())
+}
+
+fn account(root: &Path, name: &str) -> (String, UsageAccount) {
+    let directory = root.join(name);
+    std::fs::create_dir_all(&directory).unwrap();
+    (
+        credential_key(Some(name)),
+        UsageAccount {
+            credential_id: Some(name.to_owned()),
+            directory: Some(directory),
+        },
+    )
+}
+
+fn accounts_in(root: &Path) -> ProviderAccounts<CountingUsage> {
+    let home = root.join("dure");
+    std::fs::create_dir_all(&home).unwrap();
+    ProviderAccounts::new(Arc::new(BackendHome(home)))
+}
+
+async fn until(what: &str, done: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what} never happened"));
+}
+
+#[test]
+fn a_build_checks_exactly_when_its_capability_list_says_so() {
+    assert_eq!(checks(), cfg!(target_os = "linux"));
+}
+
+#[test]
+fn the_catalog_is_every_registered_account_and_the_persons_own_login() {
+    let catalog = catalog_of::<CountingUsage>(
+        vec![
+            (
+                "acc-work".into(),
+                Some(PathBuf::from("/accounts/claude-work")),
+            ),
+            ("acc-gone".into(), None),
+        ],
+        Some(Path::new("/home/person")),
+    );
+    assert_eq!(
+        catalog,
+        BTreeMap::from([
+            (
+                credential_key(Some("acc-work")),
+                UsageAccount {
+                    credential_id: Some("acc-work".into()),
+                    directory: Some(PathBuf::from("/accounts/claude-work")),
+                },
+            ),
+            (
+                credential_key(Some("acc-gone")),
+                UsageAccount {
+                    credential_id: Some("acc-gone".into()),
+                    directory: None,
+                },
+            ),
+            (
+                credential_key(None),
+                UsageAccount {
+                    credential_id: None,
+                    directory: Some(PathBuf::from("/home/person/.counting")),
+                },
+            ),
+        ])
+    );
+    let homeless = catalog_of::<CountingUsage>(Vec::new(), None);
+    assert_eq!(homeless[&credential_key(None)].directory, None);
+}
+
+/// It checks only while it is the authority, and stops once it is not.
+#[tokio::test]
+async fn it_checks_only_while_this_backend_is_the_authority() {
+    let root = tempfile::tempdir().unwrap();
+    let accounts = accounts_in(root.path());
+    let (key, work) = account(root.path(), "acc-work");
+    let directory = work.directory.clone().unwrap();
+    let catalog = BTreeMap::from([(key, work)]);
+    let authority = AtomicBool::new(false);
+    let (close, closing) = watch::channel(false);
+    let test = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(reads(&directory), 0);
+        assert!(!accounts.checks_here());
+        authority.store(true, Ordering::SeqCst);
+        until("a read as the authority", || reads(&directory) == 1).await;
+        assert!(accounts.checks_here());
+        authority.store(false, Ordering::SeqCst);
+        until("letting go", || !accounts.checks_here()).await;
+        close.send_replace(true);
+    };
+    tokio::join!(
+        follow(
+            &accounts,
+            async || Some(catalog.clone()),
+            || authority.load(Ordering::SeqCst),
+            closing,
+            FAST,
+        ),
+        test,
+    );
+}
+
+/// One look that says it is not the authority changes nothing; a second
+/// in a row lets go.
+#[tokio::test]
+async fn one_look_that_it_is_not_the_authority_changes_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let accounts = accounts_in(root.path());
+    let answers = Mutex::new(VecDeque::from([true, false, true, false, false]));
+    let seen = Mutex::new(Vec::new());
+    let (close, closing) = watch::channel(false);
+    let current = || {
+        // What the previous look left, before this one answers.
+        seen.lock().unwrap().push(accounts.checks_here());
+        let answer = answers.lock().unwrap().pop_front();
+        if answer.is_none() {
+            close.send_replace(true);
+        }
+        answer.unwrap_or(false)
+    };
+    follow(
+        &accounts,
+        async || Some(BTreeMap::new()),
+        current,
+        closing,
+        FAST,
+    )
+    .await;
+    assert_eq!(
+        seen.into_inner().unwrap(),
+        [false, true, true, true, true, false]
+    );
+}
+
+/// Told to close, it lets the round under way finish and starts no other.
+#[tokio::test]
+async fn closing_waits_for_the_round_under_way() {
+    let root = tempfile::tempdir().unwrap();
+    let accounts = accounts_in(root.path());
+    let (key, work) = account(root.path(), "acc-work");
+    let directory = work.directory.clone().unwrap();
+    std::fs::write(directory.join("hold"), b"").unwrap();
+    let catalog = BTreeMap::from([(key, work)]);
+    let (close, closing) = watch::channel(false);
+    let following = follow(
+        &accounts,
+        async || Some(catalog.clone()),
+        || true,
+        closing,
+        FAST,
+    );
+    tokio::pin!(following);
+    let started = async {
+        until("a read", || directory.join("started").exists()).await;
+        close.send_replace(true);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    tokio::select! {
+        () = &mut following => panic!("it returned while a read was under way"),
+        () = started => {}
+    }
+    std::fs::remove_file(directory.join("hold")).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), following)
+        .await
+        .expect("it never returned after the read ended");
+    assert_eq!(reads(&directory), 1);
+    assert!(!accounts.checks_here());
+}
+
+/// A registry it can't read leaves the catalog as it was, readings
+/// included; an account registered later is checked without waiting out
+/// the schedule.
+#[tokio::test]
+async fn the_catalog_follows_the_registry_and_survives_a_failed_read() {
+    let root = tempfile::tempdir().unwrap();
+    let accounts = accounts_in(root.path());
+    let (work_key, work) = account(root.path(), "acc-work");
+    let (home_key, home) = account(root.path(), "acc-home");
+    let work_directory = work.directory.clone().unwrap();
+    let home_directory = home.directory.clone().unwrap();
+    let registry = Mutex::new(Some(BTreeMap::from([(work_key.clone(), work.clone())])));
+    let (close, closing) = watch::channel(false);
+    let test = async {
+        until("the first read", || reads(&work_directory) == 1).await;
+        *registry.lock().unwrap() = None;
+        tokio::time::sleep(FAST.catalog * 4).await;
+        assert!(
+            accounts
+                .snapshots()
+                .iter()
+                .any(|snapshot| snapshot.credential_id.as_deref() == Some("acc-work")),
+            "a failed read of the registry dropped the account's reading"
+        );
+        *registry.lock().unwrap() = Some(BTreeMap::from([(work_key, work), (home_key, home)]));
+        until("the new account's read", || reads(&home_directory) == 1).await;
+        close.send_replace(true);
+    };
+    tokio::join!(
+        follow(
+            &accounts,
+            async || registry.lock().unwrap().clone(),
+            || true,
+            closing,
+            FAST,
+        ),
+        test,
+    );
+}

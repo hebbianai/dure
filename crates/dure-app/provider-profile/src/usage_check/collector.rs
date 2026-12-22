@@ -533,6 +533,14 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         *result
     }
 
+    /// Returns once the round under way, if any, has ended, its login renewal
+    /// included. A host that stops checking says [`Self::check_here`]`(false)`
+    /// first and keeps [`Self::run`] polled meanwhile: a round then stops
+    /// before its next account, and no other starts.
+    pub async fn settled(&self) {
+        drop(self.refresh.lock().await);
+    }
+
     /// Check every account now and then on the schedule, for as long as the
     /// host runs. `providers` holds every provider's signals, this one's
     /// included.

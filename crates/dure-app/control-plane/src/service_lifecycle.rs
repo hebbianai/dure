@@ -423,6 +423,14 @@ impl PreparedControlPlane {
         // end, so a hand-over it has begun is never cut off.
         let mut phone_hub = JoinSet::new();
         phone_hub.spawn(crate::phone_hub::host_when_active(Arc::clone(&state)));
+        // The same for the account usage check: told to close, it ends after
+        // the round under way, so a login renewal it began is never cut.
+        let (close_account_usage, account_usage_closing) = tokio::sync::watch::channel(false);
+        let mut account_usage = JoinSet::new();
+        account_usage.spawn(crate::account_usage::check_when_active(
+            Arc::clone(&state),
+            account_usage_closing,
+        ));
         let mut connections = JoinSet::new();
         let mut listener_error = None;
         loop {
@@ -457,6 +465,7 @@ impl PreparedControlPlane {
         // Before anything stops, a Chat provider whose connection ends is no
         // longer this backend's to stop (#2467).
         state.structured_runtimes.begin_ending();
+        close_account_usage.send_replace(true);
         // Requests stop first. A request under way ends as before, with its
         // connection.
         runtime.socket.close();
@@ -470,6 +479,8 @@ impl PreparedControlPlane {
         state.phone_hub.close();
         while phone_hub.join_next().await.is_some() {}
         state.phone_hub.shutdown().await;
+        // Its catalog reads the store, which closes below.
+        while account_usage.join_next().await.is_some() {}
         let browser_retirement = state.browser.shutdown().await;
         state.credential_profiles.sign_ins().shutdown().await;
         // A backend told to go lets go of its Chat providers last, before its
