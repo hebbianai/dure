@@ -85,6 +85,12 @@ describe("workNeedsPerson", () => {
 		expect(work.get("asked")).toBe(EXIT);
 	});
 
+	it("keeps the exit of an agent whose backend isn't read yet, which can't say whose words came last", () => {
+		const needs = new Map([["answered", EXIT]]);
+		expect(workNeedsPerson(needs, [talk("answered", "agent")], new Set(["answered"]))).toBe(needs);
+		expect([...workNeedsPerson(needs, [talk("answered", "agent")], new Set(["other"])).keys()]).toEqual([]);
+	});
+
 	it("is the same map when it leaves nothing out, so memos on it hold", () => {
 		const needs = new Map([
 			["asked", EXIT],
@@ -139,6 +145,60 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		// The Next up chip, the Dock badge and the menu bar's count.
 		expect(nextUp()).toEqual(orange());
 		expect(waitingCount()).toBe(2);
+	});
+
+	it("count the exits of the agents on a backend the list hasn't read yet, and narrow the rest", () => {
+		seed();
+		const remote = agentFixture({
+			id: "remote",
+			name: "remote",
+			sessionId: "session-remote",
+			startedAtMs: 9,
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "server",
+				interactionSessionId: "interaction-remote",
+			},
+		});
+		useStore.setState({ agents: [...useStore.getState().agents, remote] });
+		useAgentAttention.setState({
+			displayStates: { ...useAgentAttention.getState().displayStates, remote: "exited" },
+		});
+		mocks.needs = new Map([...mocks.needs, ["remote", EXIT]]);
+		const remoteTalk = { ...talk("remote", "agent"), key: "server dm-remote", source: { profile: "server" } };
+		// Not read yet, or never read, or too old to keep what its agents say:
+		// the list can't say whose words came last there, and the exit counts.
+		for (const state of ["reading", "unreachable", "old"]) {
+			mocks.sources = [
+				{ profile: "local", state: "ready" },
+				{ profile: "server", state },
+			];
+			expect(orange()).toEqual(["approval", "asked", "remote"]);
+			expect(nextUp()).toEqual(orange());
+			expect(waitingCount()).toBe(3);
+		}
+		// Its own words came last, as that server was read: narrowed once it is
+		// read, and while the list reads it again or can't reach it.
+		mocks.rows = [...mocks.rows, remoteTalk];
+		for (const state of ["ready", "reading", "unreachable"]) {
+			mocks.sources = [
+				{ profile: "local", state: "ready" },
+				{ profile: "server", state },
+			];
+			expect(orange()).toEqual(["approval", "asked"]);
+			expect(nextUp()).toEqual(orange());
+			expect(waitingCount()).toBe(2);
+		}
+		// A server too old to keep what its agents say tells nothing of them.
+		mocks.sources = [
+			{ profile: "local", state: "ready" },
+			{ profile: "server", state: "old" },
+		];
+		expect(orange()).toEqual(["approval", "asked", "remote"]);
+		// The list reads that server through another name for it.
+		mocks.sources = [{ profile: "local", state: "ready" }];
+		expect(orange()).toEqual(["approval", "asked"]);
 	});
 
 	it("count every exit until the list has read a backend, which can't yet say whose words came last", () => {
