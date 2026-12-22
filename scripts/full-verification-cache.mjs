@@ -20,7 +20,8 @@
 //
 // The Mac jobs hold no token that can change the repository's Actions, so they
 // delete no copy. The workflow's Linux job deletes a part's older copies once
-// that part's restore has finished, and the part saves about an hour later.
+// that part has taken in a copy, or found none to restore, and the part saves
+// about an hour later. A copy that could not be restored stays.
 // The merge queue's cleanup (`removeReplacedCopies` in lib/main-caches.mjs)
 // also removes a copy that a newer one of the same week replaced; both keep a
 // part's newest copy. A missing or unreadable copy, or a lookup that fails,
@@ -42,7 +43,8 @@ export const WORKFLOW = ".github/workflows/full-verification-of-main.yml";
 /** The folder in the runner's temp that the copy is restored to and saved from. */
 export const STAGING = "full-verification-build-cache";
 const MiB = 1024 ** 2;
-// What other workflows may save while a part saves, kept free under the limit.
+// The least room kept free under the limit for what other workflows save while
+// a part saves; the largest cache of another workflow, when that is more.
 export const MARGIN_BYTES = 256 * MiB;
 // The least room kept for a part earlier in line until its copy of the night
 // is saved, when no copy of its own says more: app-core's first copy took
@@ -98,14 +100,26 @@ function trackedLockfiles(cwd) {
     .map((file) => ({ file, text: fs.readFileSync(path.join(cwd, file), "utf8") }));
 }
 
-/** The names that the builds of the dependencies from crates.io and git carry. */
+/**
+ * The names that the builds of the dependencies from crates.io and git carry.
+ * A crate that any lockfile builds from this repository's source, a workspace
+ * member or a vendored copy (`vendor/tauri-runtime`), keeps no build.
+ */
 export function dependencyNames(lockTexts) {
-  const names = new Set();
+  const external = new Set();
+  const own = new Set();
   for (const text of lockTexts) {
-    for (const [, name] of externalLockEntries(text).matchAll(/^name = "([^"]+)"$/gm)) {
-      const crate = name.replaceAll("-", "_");
-      names.add(name).add(crate).add(`lib${crate}`);
+    // Each `[[package]]` entry, as externalLockEntries splits them.
+    for (const entry of text.split(/\n(?=\[\[package\]\]\n)/)) {
+      const name = /^name = "([^"]+)"$/m.exec(entry)?.[1];
+      if (name) (/^source = /m.test(entry) ? external : own).add(name);
     }
+  }
+  const names = new Set();
+  for (const name of external) {
+    if (own.has(name)) continue;
+    const crate = name.replaceAll("-", "_");
+    names.add(name).add(crate).add(`lib${crate}`);
   }
   return names;
 }
@@ -242,14 +256,19 @@ async function listCaches(environment, fetch) {
   throw new Error("the cache list has more than 2,000 caches");
 }
 
-/** The repository's cache limit and use, and the nightly's copies on this ref; `{ error }` if they could not be read. */
+/**
+ * The repository's cache limit and use, the largest cache of another workflow,
+ * and the nightly's copies on this ref; `{ error }` if they could not be read.
+ */
 export async function readBudget(environment, { fetch = globalThis.fetch } = {}) {
   try {
     const caches = await listCaches(environment, fetch);
+    const ours = ({ key }) => key.startsWith(`${CACHE_PREFIX}-`);
     return {
       limitBytes: LIMIT_GB * GB,
       usageBytes: caches.reduce((total, { size }) => total + size, 0),
-      copies: caches.filter(({ key, ref }) => ref === environment.GITHUB_REF && key.startsWith(`${CACHE_PREFIX}-`)),
+      largestBytes: Math.max(0, ...caches.filter((cache) => !ours(cache)).map(({ size }) => size)),
+      copies: caches.filter((cache) => cache.ref === environment.GITHUB_REF && ours(cache)),
     };
   } catch (error) {
     return { error: message(error) };
@@ -277,7 +296,7 @@ export function roomDecision({ part, key, size, budget, byHand, ahead = {} }) {
   const own = `${CACHE_PREFIX}-${part}-`;
   const waiting = CACHED_PARTS.slice(0, CACHED_PARTS.indexOf(part)).filter((name) => !keys.includes(`${CACHE_PREFIX}-${name}-${key.slice(own.length)}`));
   const held = waiting.reduce((total, name) => total + Math.max(HELD_BYTES, ahead[name] ?? 0), 0);
-  const free = budget.limitBytes - budget.usageBytes - MARGIN_BYTES - held;
+  const free = budget.limitBytes - budget.usageBytes - Math.max(MARGIN_BYTES, budget.largestBytes ?? 0) - held;
   const room = `${mib(Math.max(0, free))} free under the ${budget.limitBytes / GB} GB limit${held > 0 ? `, after ${mib(held)} kept for ${waiting.join(" and ")}` : ""}`;
   if (byHand) return { save: false, free, reason: `No copy saved: a run started by hand saves none. Tonight's would take ${mib(size)}, with ${room}` };
   if (size > free) return { save: false, free, reason: `Skipped for room: tonight's copy takes ${mib(size)}, with ${room}` };
@@ -332,10 +351,17 @@ export async function run(
         now,
       });
       const clean = cleanNight({ event: environment.GITHUB_EVENT_NAME, now });
-      // Before the Linux job deletes the older copies, what the parts earlier
-      // in line took.
+      // Before the Linux job deletes the older copies, which waits for every
+      // part's plan: what the parts earlier in line took, and whether the week
+      // has a copy to restore.
       const budget = await readBudget(environment, { fetch });
-      record({ ...keys, clean, ahead: budget.error ? {} : aheadSizes(part, budget), ...(clean ? { used: SUNDAY_LINE } : {}) });
+      record({
+        ...keys,
+        clean,
+        ahead: budget.error ? {} : aheadSizes(part, budget),
+        listed: budget.error ? null : budget.copies.some(({ key }) => key.startsWith(keys.restoreKey)),
+        ...(clean ? { used: SUNDAY_LINE } : {}),
+      });
       // The Sunday run still runs the restore step, with a key no copy has, so
       // that the Linux job deletes the older copies once it has finished.
       output(
@@ -353,19 +379,37 @@ export async function run(
     }
   } else if (command === "adopt") {
     // After the restore step: what it found, if anything, goes into the target.
+    // `done` lets the Linux job delete the part's older copies: once a copy is
+    // taken in, or there was none to restore. actions/cache answers a download
+    // that failed with a warning and no match, so a copy that the week had and
+    // that was not restored stays.
+    let done = false;
     try {
-      if (state.clean || !environment.MATCHED_KEY) {
+      if (state.clean) {
         remove(staging);
-        if (!state.clean) record({ used: "Not used: no copy yet this week for this part, toolchain and workflow, so a clean build" });
-      } else {
+        done = true;
+      } else if (environment.MATCHED_KEY) {
         moveContents(staging, leasedTarget(environment));
         record({
           used: environment.CACHE_HIT === "true" ? "Used the copy for these exact dependencies" : "Used the week's newest copy; cargo rebuilt what changed since",
         });
+        done = true;
+      } else {
+        remove(staging);
+        record({
+          used:
+            state.listed === false
+              ? "Not used: no copy yet this week for this part, toolchain and workflow, so a clean build"
+              : state.listed
+                ? "Not used: the week's copy could not be restored, so a clean build"
+                : "Not used: no copy was restored, so a clean build",
+        });
+        done = state.listed === false;
       }
     } catch (error) {
       record({ used: `Used in part: the restored copy could not all be taken in (${message(error)})` });
     }
+    output({ done }, environment);
   } else if (command === "room") {
     let decision;
     try {

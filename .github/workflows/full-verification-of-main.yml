@@ -103,14 +103,14 @@ jobs:
         id: cache-restore
         if: steps.cache-plan.outputs.restore == 'true'
         continue-on-error: true
+        timeout-minutes: 10
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/full-verification-build-cache
           key: ${{ steps.cache-plan.outputs.restore-from }}
           restore-keys: ${{ steps.cache-plan.outputs.restore-key }}
-      # It runs once the restore has succeeded, and the `cache-room` job waits
-      # for it by its name.
       - name: Take in the restored build cache
+        id: cache-adopt
         if: steps.cache-restore.outcome == 'success'
         continue-on-error: true
         env:
@@ -118,6 +118,13 @@ jobs:
           MATCHED_KEY: ${{ steps.cache-restore.outputs.cache-matched-key }}
           PART: ${{ matrix.part }}
         run: node scripts/full-verification-cache.mjs adopt "$PART"
+      # The `cache-room` job waits for this step by its name, and deletes the
+      # part's older copies only if it ran: once a copy is taken in, or there
+      # was none to restore.
+      - name: Let the older copies of the build cache go
+        if: steps.cache-adopt.outputs.done == 'true'
+        continue-on-error: true
+        run: echo "This part's older copies of the build cache may be deleted."
       - name: Install pinned dependencies
         run: corepack pnpm install --frozen-lockfile
       - name: Stage macOS native library
@@ -138,19 +145,22 @@ jobs:
           HMUX_GHOSTTY_VT_PROOF_PREFIX: ${{ steps.ghostty.outputs.prefix }}
           PART: ${{ matrix.part }}
         run: node scripts/full-verification.mjs "$PART"
-      - name: Release the exact verification target lease
-        if: always()
-        run: sh scripts/manage-ci-cargo-target.sh release
+      # It moves the leased target into the copy's folder, before the lease ends.
       - name: Check the room for the build cache
         id: cache-room
         continue-on-error: true
+        timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
           PART: ${{ matrix.part }}
         run: node scripts/full-verification-cache.mjs room "$PART"
+      - name: Release the exact verification target lease
+        if: always()
+        run: sh scripts/manage-ci-cargo-target.sh release
       - name: Save the build cache
         if: steps.cache-room.outputs.save == 'true'
         continue-on-error: true
+        timeout-minutes: 10
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/full-verification-build-cache
@@ -166,10 +176,11 @@ jobs:
 
   # A Mac job holds no token that can change the repository's Actions (#3630),
   # so this job, which runs none of the repository's code, deletes a Mac part's
-  # older copies of the build cache once the part has restored what it needs:
-  # once "Take in the restored build cache", which runs only after a restore
-  # that succeeded, has finished. The part saves tonight's copy at its end,
-  # about an hour later.
+  # older copies of the build cache once the part has taken in a copy, or found
+  # none to restore: once its step "Let the older copies of the build cache go"
+  # has run. Not before every part has planned, since a part's plan reads what
+  # the parts ahead of it took. The part saves tonight's copy at its end, about
+  # an hour later.
   cache-room:
     name: Make room for the build cache
     needs: macos-turn
@@ -186,7 +197,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PARTS: app-core hmux-and-desktop
           PREFIX: full-verification-
-          STEP: Take in the restored build cache
+          PLAN_STEP: Plan the build cache
+          STEP: Let the older copies of the build cache go
           POLL_SECONDS: "20"
           WAIT_MINUTES: "40"
         run: |
@@ -199,6 +211,14 @@ jobs:
           while [ -n "$pending" ] && [ "$SECONDS" -lt "$deadline" ]; do
             sleep "$POLL_SECONDS"
             jobs=$(gh api "$repo/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100") || continue
+            # Every part's plan has finished, or its job has.
+            planned=$(printf '%s' "$jobs" | jq -r --arg parts "$PARTS" --arg plan "$PLAN_STEP" '
+              [($parts | split(" ") | .[] | select(length > 0)) as $part
+                | (first(.jobs[] | select(.name == "Mac part (\($part))")) // null) as $j
+                | $j != null and ($j.status == "completed" or
+                    ([$j.steps[]? | select(.name == $plan and .status == "completed")] | length > 0))]
+              | all') || planned=false
+            [ "$planned" = true ] || continue
             left=""
             for part in $pending; do
               # The step's conclusion, once it has one.
@@ -216,8 +236,8 @@ jobs:
                   # The part's copies saved before this run started, and no other key:
                   # the part's name is followed by the workflow file's hash.
                   ids=$(gh api "$repo/actions/caches?key=$PREFIX$part-&ref=$GITHUB_REF&per_page=100" |
-                    jq -r --arg prefix "^$PREFIX$part-[0-9a-f]{12}-" --arg started "$started" '
-                      [.actions_caches[] | select((.key | test($prefix)) and
+                    jq -r --arg prefix "^$PREFIX$part-[0-9a-f]{12}-" --arg ref "$GITHUB_REF" --arg started "$started" '
+                      [.actions_caches[] | select((.key | test($prefix)) and .ref == $ref and
                         ((.created_at | sub("\\.[0-9]+"; "") | fromdateiso8601) < ($started | fromdateiso8601))) | .id]
                       | map(tostring) | join(" ")') ||
                     { echo "$part: its copies could not be listed; nothing deleted."; continue; }
@@ -229,7 +249,7 @@ jobs:
                       echo "$part: copy $id could not be deleted."
                     fi
                   done ;;
-                *) echo "$part: no restore to take in ($state); nothing deleted." ;;
+                *) echo "$part: no go-ahead from its restore ($state); nothing deleted." ;;
               esac
             done
             pending=${left# }

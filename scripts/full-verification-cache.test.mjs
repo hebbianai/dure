@@ -50,6 +50,10 @@ const appLock = (overrides = {}) =>
     { name: "new_debug_unreachable", version: "1.0.6", source: REGISTRY },
   ]);
 
+// The desktop app builds a vendored `tauri-runtime`; the phone app's comes from crates.io.
+const desktopLock = lock([{ name: "dure", version: "0.3.20" }, { name: "tauri-runtime", version: "2.9.1" }]);
+const mobileLock = lock([{ name: "tauri-runtime", version: "2.9.1", source: REGISTRY }]);
+
 const folders = [];
 const scratch = () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "full-verification-cache-"));
@@ -155,17 +159,20 @@ describe("what a copy keeps", () => {
       "aarch64-apple-ios/debug/deps/libdebug_unreachable-1b1b1b.rmeta",
       "debug/deps/nohash",
       "tmp/scratch/file",
+      // A dependency that another lockfile builds from this repository's source.
+      "debug/.fingerprint/tauri-runtime-6c6c6c/lib-tauri_runtime",
+      "debug/deps/libtauri_runtime-6c6c6c.rlib",
     ];
     for (const file of [...kept, ...removed]) write(path.join(target, file), "x");
 
-    prune(target, dependencyNames([appLock()]));
+    prune(target, dependencyNames([appLock(), desktopLock, mobileLock]));
 
     expect(tree(target)).toEqual([...kept].sort());
     expect(fs.existsSync(path.join(target, "tmp"))).toBe(false);
   });
 
-  it("names a dependency as cargo names its builds", () => {
-    const names = dependencyNames([appLock()]);
+  it("names a dependency as cargo names its builds, and no crate that a lockfile builds from this repository", () => {
+    const names = dependencyNames([appLock(), desktopLock, mobileLock]);
     expect([...names].sort()).toEqual([
       "libnew_debug_unreachable",
       "libproc_macro2",
@@ -211,6 +218,15 @@ describe("whether a part saves its copy", () => {
     const free = 6 * GB - MARGIN_BYTES;
     expect(decide("app-core", free)).toEqual({ save: true, free, reason: expect.stringContaining("free under the 15 GB limit") });
     expect(decide("app-core", free + 1)).toMatchObject({ save: false, reason: expect.stringMatching(/^Skipped for room: tonight's copy takes/) });
+  });
+
+  it("keeps free as much as another workflow's largest cache, which may be saved again meanwhile", () => {
+    const free = 6 * GB - 2000 * MiB;
+    const wide = { ...budget(9), largestBytes: 2000 * MiB };
+    expect(decide("app-core", free, { budget: wide })).toMatchObject({ save: true, free });
+    expect(decide("app-core", free + 1, { budget: wide }).save).toBe(false);
+    // Under the least margin, the least margin.
+    expect(decide("app-core", 6 * GB - MARGIN_BYTES, { budget: { ...budget(9), largestBytes: MiB } }).save).toBe(true);
   });
 
   it("leaves room for app-core's copy until app-core has saved tonight's", () => {
@@ -269,6 +285,7 @@ describe("whether a part saves its copy", () => {
     expect(await readBudget(environment, { fetch: answers() })).toEqual({
       limitBytes: 15 * GB,
       usageBytes: 9 * GB,
+      largestBytes: 2 * GB,
       copies: [{ key: key("app-core"), ref: "refs/heads/main", size: 4 * GB }],
     });
     // A list that can't be read whole, or a cache without its size, gives no room.
@@ -321,9 +338,11 @@ describe("a night of a Mac part", () => {
       GITHUB_STEP_SUMMARY: path.join(temp, "summary"),
       GH_TOKEN: "t",
     };
-    // Another workflow's caches take 9 GB.
-    const others = [{ key: "v0-rust-desktop-Darwin-arm64-1", ref: "refs/heads/main", size_in_bytes: 9 * GB }];
+    // Other workflows' caches take 9 GB.
+    const others = Array.from({ length: 9 }, (_, index) => ({ key: `v0-rust-${index}`, ref: "refs/heads/main", size_in_bytes: GB }));
+    const network = { down: false };
     const fetch = async () => {
+      if (network.down) return new Response("", { status: 503 });
       const caches = [...others, ...listed];
       return Response.json({ total_count: caches.length, actions_caches: caches });
     };
@@ -343,7 +362,7 @@ describe("a night of a Mac part", () => {
           .map((line) => line.split(/=(.*)/s).slice(0, 2)),
       );
     const summary = () => fs.readFileSync(environment.GITHUB_STEP_SUMMARY, "utf8").trim();
-    return { step, outputs, summary, target, staging: path.join(temp, STAGING), listed, packed };
+    return { step, outputs, summary, target, staging: path.join(temp, STAGING), listed, packed, network };
   };
 
   it("takes in the week's newest copy, builds, and saves the dependencies' builds", async () => {
@@ -357,6 +376,8 @@ describe("a night of a Mac part", () => {
     write(path.join(staging, "debug/deps/libserde-1.rlib"), "restored");
     await step("adopt", { CACHE_HIT: "false", MATCHED_KEY: `${restoreKey}000000000000` });
     expect(tree(target)).toEqual(["debug/deps/libserde-1.rlib"]);
+    // The Linux job may delete the older copies now.
+    expect(outputs().done).toBe("true");
     // The night's build.
     write(path.join(target, "debug/deps/libdure_control_plane-2.rlib"), "own");
     write(path.join(target, "debug/deps/libproc_macro2-3.rlib"), "built");
@@ -373,7 +394,7 @@ describe("a night of a Mac part", () => {
   });
 
   it("builds clean on the Sunday night run, with a restore that can find no copy, and still saves the week's first copy", async () => {
-    const { step, outputs, summary, target, staging } = night({ now: SUNDAY });
+    const { step, outputs, summary, target, staging, listed } = night({ now: SUNDAY });
     await step("plan");
     expect(outputs()).toEqual({
       restore: "true",
@@ -381,25 +402,50 @@ describe("a night of a Mac part", () => {
       "restore-from": `${CACHE_PREFIX}-app-core-clean-7-1`,
       "restore-key": "",
     });
+    const { key } = outputs();
     await step("adopt", { CACHE_HIT: "false", MATCHED_KEY: "" });
     expect(fs.existsSync(staging)).toBe(false);
+    // Last week's copies go, as on other nights.
+    expect(outputs().done).toBe("true");
     write(path.join(target, "debug/deps/libserde-1.rlib"), "built");
     await step("room");
     expect(outputs().save).toBe("true");
+    listed.push({ key, ref: "refs/heads/main", size_in_bytes: MiB });
     await step("report", { JOB_STATUS: "success" });
-    expect(summary()).toBe("**Build cache:** Not restored: the Sunday night run builds without the cache. The save of tonight's copy did not finish.");
+    expect(summary()).toMatch(
+      /^\*\*Build cache:\*\* Not restored: the Sunday night run builds without the cache\. Saved tonight's copy, 1 MiB; there was [\d,]+ MiB free under the 15 GB limit\.$/,
+    );
   });
 
   it("says a part that found no copy built clean, and that a part that failed saved nothing", async () => {
-    const { step, summary, staging } = night();
+    const { step, outputs, summary, staging } = night();
     await step("plan");
     write(path.join(staging, "partial"), "half a download");
     await step("adopt", { CACHE_HIT: "false", MATCHED_KEY: "" });
     expect(fs.existsSync(staging)).toBe(false);
+    // The week had no copy, so the older ones are other weeks'.
+    expect(outputs().done).toBe("true");
     await step("report", { JOB_STATUS: "failure" });
     expect(summary()).toBe(
       "**Build cache:** Not used: no copy yet this week for this part, toolchain and workflow, so a clean build. No copy saved: the part did not pass.",
     );
+  });
+
+  it("keeps the week's copies when the week had one that the restore did not bring", async () => {
+    // actions/cache answers a download that failed with a warning and no match.
+    const { step, outputs, summary, listed, network } = night();
+    await step("plan");
+    listed.push({ key: `${outputs()["restore-key"]}ffffffffffff`, ref: "refs/heads/main", size_in_bytes: MiB });
+    await step("plan");
+    await step("adopt", { CACHE_HIT: "false", MATCHED_KEY: "" });
+    expect(outputs().done).toBe("false");
+    await step("report", { JOB_STATUS: "failure" });
+    expect(summary()).toBe("**Build cache:** Not used: the week's copy could not be restored, so a clean build. No copy saved: the part did not pass.");
+    // Nor when the plan could not see whether the week had one.
+    network.down = true;
+    await step("plan");
+    await step("adopt", { CACHE_HIT: "false", MATCHED_KEY: "" });
+    expect(outputs().done).toBe("false");
   });
 
   it("measures a run by hand's copy, keeps it, and says what it would take", async () => {
@@ -432,24 +478,36 @@ describe("the job that deletes a part's older copies", () => {
   const job = nightly.jobs["cache-room"];
   const script = job.steps[0].run;
   const STARTED = "2026-12-22T14:25:00Z";
-  const jobsAnswer = (steps) => ({
-    jobs: Object.entries(steps).map(([part, [jobStatus, restore]]) => ({
+  const done = { status: "completed", conclusion: "success" };
+  const running = { status: "in_progress", conclusion: null };
+  const pending = { status: "pending", conclusion: null };
+  // Each part's job: its status, then its plan's step and its go-ahead's.
+  const jobsAnswer = (parts) => ({
+    jobs: Object.entries(parts).map(([part, [status, plan, go]]) => ({
       name: `Mac part (${part})`,
-      status: jobStatus,
-      steps: restore ? [{ name: "Restore the build cache", status: "completed", conclusion: "success" }, { name: "Take in the restored build cache", ...restore }] : [],
+      status,
+      steps: plan
+        ? [
+            { name: "Plan the build cache", ...plan },
+            { name: "Restore the build cache", ...pending },
+            { name: "Let the older copies of the build cache go", ...(go ?? pending) },
+          ]
+        : [],
     })),
   });
   const copy = (part, workflow, week) => `${CACHE_PREFIX}-${part}-${workflow}-${RUST}-w${week}-0123456789ab`;
+  const main = "refs/heads/main";
   const caches = [
-    { id: 1, key: copy("app-core", "a".repeat(12), "20261213"), created_at: "2026-12-14T15:40:12.123Z" },
-    { id: 2, key: copy("app-core", "b".repeat(12), "20261220"), created_at: "2026-12-21T15:41:00.5Z" },
-    { id: 3, key: copy("hmux-and-desktop", "c".repeat(12), "20261220"), created_at: "2026-12-21T15:30:00Z" },
-    // Saved after this run started, the keys of other workflows, and of a part
-    // whose name starts with another's.
-    { id: 4, key: copy("app-core", "d".repeat(12), "20261220"), created_at: "2026-12-22T15:50:00Z" },
-    { id: 5, key: "v0-rust-app-core-Darwin-arm64-eee", created_at: "2026-12-20T10:00:00Z" },
-    { id: 6, key: copy("app-core-lints", "e".repeat(12), "20261220"), created_at: "2026-12-20T10:00:00Z" },
-    { id: 7, key: `${CACHE_PREFIX}-app-core-clean-7-1`, created_at: "2026-12-20T10:00:00Z" },
+    { id: 1, ref: main, key: copy("app-core", "a".repeat(12), "20261213"), created_at: "2026-12-14T15:40:12.123Z" },
+    { id: 2, ref: main, key: copy("app-core", "b".repeat(12), "20261220"), created_at: "2026-12-21T15:41:00.5Z" },
+    { id: 3, ref: main, key: copy("hmux-and-desktop", "c".repeat(12), "20261220"), created_at: "2026-12-21T15:30:00Z" },
+    // Saved after this run started, the keys of other workflows, of a part
+    // whose name starts with another's, and a copy of another ref.
+    { id: 4, ref: main, key: copy("app-core", "d".repeat(12), "20261220"), created_at: "2026-12-22T15:50:00Z" },
+    { id: 5, ref: main, key: "v0-rust-app-core-Darwin-arm64-eee", created_at: "2026-12-20T10:00:00Z" },
+    { id: 6, ref: main, key: copy("app-core-lints", "e".repeat(12), "20261220"), created_at: "2026-12-20T10:00:00Z" },
+    { id: 7, ref: main, key: `${CACHE_PREFIX}-app-core-clean-7-1`, created_at: "2026-12-20T10:00:00Z" },
+    { id: 8, ref: "refs/heads/other", key: copy("app-core", "f".repeat(12), "20261220"), created_at: "2026-12-20T10:00:00Z" },
   ];
   const poll = (answers, environment = {}, failing = []) => {
     const root = scratch();
@@ -490,35 +548,40 @@ else process.stdout.write(JSON.stringify(scenario.run));
       },
     });
     const calls = fs.readFileSync(path.join(root, "calls"), "utf8").trim().split("\n");
-    return { ...result, deleted: calls.filter((call) => call.includes("DELETE")).map((call) => Number(call.split("/").at(-1))) };
+    return { ...result, calls, deleted: calls.filter((call) => call.includes("DELETE")).map((call) => Number(call.split("/").at(-1))) };
   };
 
-  it("waits for each part's restore, then deletes only that part's older nightly copies", () => {
-    const { status, stdout, deleted } = poll([
+  it("waits for each part's go-ahead and every part's plan, then deletes only that part's older nightly copies", () => {
+    const { status, stdout, deleted, calls } = poll([
       jobsAnswer({ "app-core": ["queued"], "hmux-and-desktop": ["queued"] }),
-      jobsAnswer({ "app-core": ["in_progress", { status: "in_progress", conclusion: null }], "hmux-and-desktop": ["queued"] }),
-      jobsAnswer({ "app-core": ["in_progress", { status: "completed", conclusion: "success" }], "hmux-and-desktop": ["queued"] }),
-      jobsAnswer({ "app-core": ["in_progress", { status: "completed", conclusion: "success" }], "hmux-and-desktop": ["in_progress", { status: "completed", conclusion: "success" }] }),
+      jobsAnswer({ "app-core": ["in_progress", done, running], "hmux-and-desktop": ["queued"] }),
+      // app-core's go-ahead, while hmux-and-desktop still reads what app-core took.
+      jobsAnswer({ "app-core": ["in_progress", done, done], "hmux-and-desktop": ["in_progress", running] }),
+      jobsAnswer({ "app-core": ["in_progress", done, done], "hmux-and-desktop": ["in_progress", done] }),
+      jobsAnswer({ "app-core": ["in_progress", done, done], "hmux-and-desktop": ["in_progress", done, done] }),
     ]);
     expect(status).toBe(0);
     expect(deleted).toEqual([1, 2, 3]);
     expect(stdout).toContain("app-core: deleted copy 1.");
+    // Each read of the jobs, and each delete, in order.
+    const order = calls.filter((call) => /\/jobs|DELETE/.test(call)).map((call) => (call.includes("DELETE") ? call.split("/").at(-1) : "jobs"));
+    expect(order).toEqual(["jobs", "jobs", "jobs", "jobs", "1", "2", "jobs", "3"]);
   });
 
-  it("deletes nothing for a part whose take-in was skipped, failed or never ran", () => {
+  it("deletes nothing for a part whose go-ahead was skipped, failed or never ran", () => {
     const { status, stdout, deleted } = poll([
       jobsAnswer({
-        "app-core": ["in_progress", { status: "completed", conclusion: "skipped" }],
-        "hmux-and-desktop": ["in_progress", { status: "completed", conclusion: "failure" }],
+        "app-core": ["in_progress", done, { status: "completed", conclusion: "skipped" }],
+        "hmux-and-desktop": ["in_progress", done, { status: "completed", conclusion: "failure" }],
       }),
     ]);
     expect(status).toBe(0);
     expect(deleted).toEqual([]);
-    expect(stdout).toContain("app-core: no restore to take in (skipped); nothing deleted.");
-    expect(stdout).toContain("hmux-and-desktop: no restore to take in (failure); nothing deleted.");
+    expect(stdout).toContain("app-core: no go-ahead from its restore (skipped); nothing deleted.");
+    expect(stdout).toContain("hmux-and-desktop: no go-ahead from its restore (failure); nothing deleted.");
     const ended = poll([jobsAnswer({ "app-core": ["completed"], "hmux-and-desktop": ["completed"] })]);
     expect(ended.deleted).toEqual([]);
-    expect(ended.stdout).toContain("app-core: no restore to take in (never ran); nothing deleted.");
+    expect(ended.stdout).toContain("app-core: no go-ahead from its restore (never ran); nothing deleted.");
   });
 
   it("gives up after its wait, and a give-up fails nothing", () => {
@@ -529,10 +592,7 @@ else process.stdout.write(JSON.stringify(scenario.run));
   });
 
   it("deletes nothing when the run or the copies can't be read, and fails nothing", () => {
-    const restored = jobsAnswer({
-      "app-core": ["in_progress", { status: "completed", conclusion: "success" }],
-      "hmux-and-desktop": ["in_progress", { status: "completed", conclusion: "success" }],
-    });
+    const restored = jobsAnswer({ "app-core": ["in_progress", done, done], "hmux-and-desktop": ["in_progress", done, done] });
     const noRun = poll([restored], {}, ["/actions/runs/7$"]);
     expect(noRun).toMatchObject({ status: 0, deleted: [], stdout: "The run could not be read; nothing deleted.\n" });
     const noCopies = poll([restored], {}, ["/actions/caches\\?"]);
@@ -540,11 +600,11 @@ else process.stdout.write(JSON.stringify(scenario.run));
     expect(noCopies.stdout).toContain("app-core: its copies could not be listed; nothing deleted.");
   });
 
-  it("knows the Mac parts and the restore step by the names the Mac job gives them", () => {
+  it("knows the Mac parts and their steps by the names the Mac job gives them", () => {
     expect(job.steps[0].env.PARTS.split(" ")).toEqual([...CACHED_PARTS]);
     expect(nightly.jobs.macos.strategy.matrix.part).toEqual([...CACHED_PARTS]);
     expect(job.steps[0].env.PREFIX).toBe(`${CACHE_PREFIX}-`);
-    expect(nightly.jobs.macos.steps.map(({ name }) => name)).toContain(job.steps[0].env.STEP);
+    expect(nightly.jobs.macos.steps.map(({ name }) => name)).toEqual(expect.arrayContaining([job.steps[0].env.STEP, job.steps[0].env.PLAN_STEP]));
     expect(nightly.jobs.macos.name).toBe("Mac part");
   });
 });

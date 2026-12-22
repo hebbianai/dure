@@ -292,7 +292,7 @@ describe("a part's run", () => {
 
 // The Mac part's own steps for the build cache (#3630), which no release has.
 const CACHE_STEPS = Object.freeze({
-  before: ["Plan the build cache", "Restore the build cache", "Take in the restored build cache"],
+  before: ["Plan the build cache", "Restore the build cache", "Take in the restored build cache", "Let the older copies of the build cache go"],
   after: ["Check the room for the build cache", "Save the build cache", "Report the build cache"],
 });
 const cacheSteps = [...CACHE_STEPS.before, ...CACHE_STEPS.after];
@@ -368,29 +368,54 @@ describe("the nightly full verification of main", () => {
     expect(linux.env).toEqual(macos.env);
   });
 
-  it("restores the build cache before anything is built and saves it after the release's steps", () => {
+  it("restores the build cache before anything is built and saves it once the part has passed", () => {
     const names = nightly.jobs.macos.steps.map(({ name }) => name);
     const lease = names.indexOf("Lease isolated verification target");
     expect(names.slice(lease + 1, lease + 1 + CACHE_STEPS.before.length)).toEqual(CACHE_STEPS.before);
     expect(names.indexOf("Install pinned dependencies")).toBe(lease + 1 + CACHE_STEPS.before.length);
-    expect(names.slice(-CACHE_STEPS.after.length - 1)).toEqual(["Release the exact verification target lease", ...CACHE_STEPS.after]);
+    // The room step moves the leased target into the copy's folder, so before the lease ends.
+    expect(names.slice(names.indexOf("Run the part") + 1)).toEqual([
+      "Check the room for the build cache",
+      "Release the exact verification target lease",
+      "Save the build cache",
+      "Report the build cache",
+    ]);
     const step = (name) => nightly.jobs.macos.steps.find((entry) => entry.name === name);
     const folder = `\${{ runner.temp }}/${STAGING}`;
-    expect(step("Restore the build cache")).toMatchObject({
+    // A transfer that hangs ends in its step, not at the job's limit.
+    expect(step("Restore the build cache")).toEqual({
+      name: "Restore the build cache",
+      id: "cache-restore",
       if: "steps.cache-plan.outputs.restore == 'true'",
+      "continue-on-error": true,
+      "timeout-minutes": 10,
       uses: expect.stringMatching(/^actions\/cache\/restore@[0-9a-f]{40}$/),
       with: { path: folder, key: "${{ steps.cache-plan.outputs.restore-from }}", "restore-keys": "${{ steps.cache-plan.outputs.restore-key }}" },
     });
-    // The Linux job waits for the take-in, which runs only after a restore that succeeded.
-    expect(step("Take in the restored build cache").if).toBe("steps.cache-restore.outcome == 'success'");
-    expect(nightly.jobs["cache-room"].steps[0].env.STEP).toBe("Take in the restored build cache");
-    expect(step("Save the build cache")).toMatchObject({
+    expect(step("Save the build cache")).toEqual({
+      name: "Save the build cache",
       if: "steps.cache-room.outputs.save == 'true'",
+      "continue-on-error": true,
+      "timeout-minutes": 10,
       uses: expect.stringMatching(/^actions\/cache\/save@[0-9a-f]{40}$/),
       with: { path: folder, key: "${{ steps.cache-plan.outputs.key }}" },
     });
-    // Only after the release's steps all passed.
+    // The Linux job waits for the go-ahead, which runs only once a copy is
+    // taken in or there was none to restore, and for every part's plan.
+    expect(step("Take in the restored build cache")).toMatchObject({ id: "cache-adopt", if: "steps.cache-restore.outcome == 'success'" });
+    expect(step("Let the older copies of the build cache go")).toEqual({
+      name: "Let the older copies of the build cache go",
+      if: "steps.cache-adopt.outputs.done == 'true'",
+      "continue-on-error": true,
+      run: expect.stringMatching(/^echo "[^"$`\\]*"$/),
+    });
+    expect(nightly.jobs["cache-room"].steps[0].env).toMatchObject({
+      STEP: "Let the older copies of the build cache go",
+      PLAN_STEP: "Plan the build cache",
+    });
+    // Only once the part has passed.
     expect(step("Check the room for the build cache")).not.toHaveProperty("if");
+    expect(step("Check the room for the build cache")["timeout-minutes"]).toBe(15);
     expect(step("Report the build cache").if).toBe("always()");
     // A cache step never fails a night.
     for (const name of cacheSteps) expect(step(name)["continue-on-error"], name).toBe(true);
