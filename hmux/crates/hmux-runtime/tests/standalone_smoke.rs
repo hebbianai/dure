@@ -2851,17 +2851,7 @@ fn written_input_publishes_its_next_viewport_without_the_continuous_output_delay
         _ => panic!("the priming input was not written to the PTY"),
     };
     assert_eq!(prime_baseline_output_sequence, prime_input_baseline);
-    while !surface.current_frame().text().contains("PROJECTION:prime") {
-        match surface.read_event().unwrap() {
-            TerminalSurfaceEvent::Frame(_) | TerminalSurfaceEvent::Event(_) => {}
-            TerminalSurfaceEvent::Receipt(receipt) => {
-                panic!("unexpected receipt while waiting for the priming frame: {receipt:?}")
-            }
-            TerminalSurfaceEvent::Control(body) => {
-                panic!("terminal surface ended before the priming frame: {body:?}")
-            }
-        }
-    }
+    read_until_text(&mut surface, "PROJECTION:prime");
     assert!(
         surface.current_frame().through_output_seq() > prime_baseline_output_sequence,
         "the provider's priming response must advance beyond the input's captured baseline"
@@ -2994,21 +2984,7 @@ fn written_input_publishes_its_next_viewport_without_the_continuous_output_delay
         Duration::from_micros(timing.output_to_projection_start_micros),
     );
     read_until_text(&mut surface, "PROJECTION:interactive");
-    while !observer
-        .current_frame()
-        .text()
-        .contains("PROJECTION:interactive")
-    {
-        match observer.read_event().unwrap() {
-            TerminalSurfaceEvent::Frame(_) | TerminalSurfaceEvent::Event(_) => {}
-            TerminalSurfaceEvent::Receipt(receipt) => {
-                panic!("unexpected receipt on the observing attachment: {receipt:?}")
-            }
-            TerminalSurfaceEvent::Control(body) => {
-                panic!("observing attachment ended before the interactive frame: {body:?}")
-            }
-        }
-    }
+    read_until_text(&mut observer, "PROJECTION:interactive");
     assert!(
         observer
             .current_frame()
@@ -3022,17 +2998,18 @@ fn written_input_publishes_its_next_viewport_without_the_continuous_output_delay
     // Each timed input goes in as soon as the reply to the one before it is on
     // screen, so the projection that showed that reply has just started and
     // the continuous-output cadence would hold the next one back. The first
-    // input only sets that up and is not timed.
-    let mut receipt_to_next_viewport = Vec::with_capacity(VIEWPORT_LATENCY_SAMPLES);
+    // input only sets that up and is not timed. The clock starts before the
+    // send, so all of a held-back wait counts.
+    let mut input_to_next_viewport = Vec::with_capacity(VIEWPORT_LATENCY_SAMPLES);
     for sample in 0..=VIEWPORT_LATENCY_SAMPLES {
         let line = format!("sample-{sample}");
+        let sent_at = Instant::now();
         let receipt = surface
             .send_text_confirmed(format!("{line}\n"), Duration::from_secs(3))
             .unwrap();
-        let receipt_at = Instant::now();
         read_until_input_viewport(&mut surface, receipt.in_reply_to_record_id);
         if sample > 0 {
-            receipt_to_next_viewport.push(receipt_at.elapsed());
+            input_to_next_viewport.push(sent_at.elapsed());
         }
         read_until_text(&mut surface, &format!("PROJECTION:{line}"));
     }
@@ -3040,19 +3017,19 @@ fn written_input_publishes_its_next_viewport_without_the_continuous_output_delay
     surface.detach().unwrap();
     fixture.terminate_and_verify();
 
-    let fastest_next_viewport = *receipt_to_next_viewport.iter().min().unwrap();
+    let fastest_next_viewport = *input_to_next_viewport.iter().min().unwrap();
     let fastest_attach = *attach_to_first_viewport.iter().min().unwrap();
     let allowed = fastest_attach * VIEWPORT_LATENCY_FACTOR;
     eprintln!(
-        "written input receipt to its next viewport: fastest={fastest_next_viewport:?} \
-         samples={receipt_to_next_viewport:?}; attach to its first viewport: \
+        "written input to its next viewport: fastest={fastest_next_viewport:?} \
+         samples={input_to_next_viewport:?}; attach to its first viewport: \
          fastest={fastest_attach:?} samples={attach_to_first_viewport:?}; allowed={allowed:?}"
     );
     assert!(
         fastest_next_viewport <= allowed,
         "written input waited {fastest_next_viewport:?} for its next viewport, against \
          {fastest_attach:?} for a fresh attachment's first viewport (allowed {allowed:?}): \
-         {receipt_to_next_viewport:?}"
+         {input_to_next_viewport:?}"
     );
 }
 
@@ -3090,9 +3067,19 @@ fn read_until_text(surface: &mut TerminalSurfaceAttachment, text: &str) {
     }
 }
 
+/// How long the written-input viewport test waits for any one event, so a
+/// frame that never comes fails the test instead of holding it.
+#[cfg(feature = "terminal-state-stream")]
+const VIEWPORT_EVENT_WAIT: Duration = Duration::from_secs(10);
+
 #[cfg(feature = "terminal-state-stream")]
 fn read_viewport_event(surface: &mut TerminalSurfaceAttachment, awaited: &str) {
-    match surface.read_event().unwrap() {
+    let event = surface
+        .read_event_before(Instant::now() + VIEWPORT_EVENT_WAIT)
+        .unwrap_or_else(|error| {
+            panic!("no event within {VIEWPORT_EVENT_WAIT:?} while waiting for {awaited}: {error}")
+        });
+    match event {
         TerminalSurfaceEvent::Frame(_) | TerminalSurfaceEvent::Event(_) => {}
         TerminalSurfaceEvent::Receipt(receipt) => {
             panic!("unexpected receipt while waiting for {awaited}: {receipt:?}")

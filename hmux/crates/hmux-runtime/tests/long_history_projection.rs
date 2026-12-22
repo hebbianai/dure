@@ -11,10 +11,6 @@ const HISTORY_ROWS: usize = 1_000_000;
 const HOT_RESERVE_ROWS: u64 = 4_096;
 const VIEWPORT_ROWS: u16 = 24;
 const SOURCE_COLUMNS: u16 = 80;
-const RESIZED_COLUMNS: u16 = SOURCE_COLUMNS - 1;
-/// One frame at 60 Hz. Reported beside the measurements; the assertion compares
-/// with the hot-tier baseline measured in the same run instead.
-const INTERACTIVE_BUDGET: Duration = Duration::from_millis(16);
 /// Hot rows alone: as much history as stays out of the cold tier.
 const HOT_HISTORY_ROWS: usize = 4_000;
 const RESIZE_SAMPLES: usize = 5;
@@ -132,9 +128,10 @@ fn fill(rows: usize, tail: &[u8], deadline: Instant) -> (TerminalReplay, Termina
     (replay, checkpoint)
 }
 
-/// One replay and its attached view, resized back and forth between two
-/// widths. A sample is `RESIZES_PER_SAMPLE` canonical resizes, each with its
-/// first complete product frame, and reads as the cost of one of them.
+/// One replay and its attached view, each resize to a width the terminal has
+/// not had before, so a cost paid once per width is in every sample. A sample
+/// is `RESIZES_PER_SAMPLE` canonical resizes, each with its first complete
+/// product frame, and reads as the cost of one of them.
 struct ResizeProbe {
     label: &'static str,
     replay: TerminalReplay,
@@ -167,11 +164,7 @@ impl ResizeProbe {
         // finish, summed over the sample.
         let mut phases = [Duration::ZERO; 4];
         for _ in 0..RESIZES_PER_SAMPLE {
-            let columns = if *resizes % 2 == 0 {
-                RESIZED_COLUMNS
-            } else {
-                SOURCE_COLUMNS
-            };
+            let columns = SOURCE_COLUMNS + 1 + u16::try_from(*resizes).unwrap();
             let before_revision = replay.current_terminal_state_revision();
             let output_seq = replay.current_output_seq();
             let started = Instant::now();
@@ -272,8 +265,8 @@ fn million_row_cold_history_resize_and_first_frame_cost_what_the_hot_rows_alone_
     let million = million.fastest();
     let allowed = hot_only * COLD_HISTORY_COST_FACTOR + COST_FLOOR;
     eprintln!(
-        "resize_and_first_frame per resize, fastest sample: hot_only={hot_only:?} million_row={million:?} \
-         allowed={allowed:?} interactive_budget={INTERACTIVE_BUDGET:?}"
+        "resize_and_first_frame per resize, fastest sample: hot_only={hot_only:?} \
+         million_row={million:?} allowed={allowed:?}"
     );
     assert!(
         million <= allowed,

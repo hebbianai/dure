@@ -575,7 +575,7 @@ fn staggered_attachment_union_stops_at_the_capture_byte_boundary() {
     ));
 }
 
-/// The largest legal capture holds the terminal for no longer than a few full
+/// The largest legal capture holds the terminal for no longer than 32 full
 /// screens of PTY ingest take on the same machine.
 ///
 /// PTY ingest waits for the capture's lock, so the stall is what the capture
