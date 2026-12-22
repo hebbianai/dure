@@ -28,9 +28,9 @@ import {
 	conversationOf,
 	type TeamAnswerGiven,
 	type TeamAnswerValue,
+	type TeamAsk as TeamAskState,
 	type TeamAskField,
 	type TeamAskResponse,
-	type TeamAsk as TeamAskState,
 	type TeamHeldSecret,
 	type TeamMessage,
 	type TeamNotice,
@@ -509,7 +509,7 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 			{server !== undefined && <AsksOn server={server} />}
 			{note && <p className="m-0 text-muted-foreground">{t(note)}</p>}
 			{later && (
-				<p className="m-0 text-muted-foreground">
+				<p className="m-0 max-w-[var(--prose-message-max-width,75ch)] text-muted-foreground">
 					{later.key === "team.question.otherwise"
 						? t(later.key, { time: momentLabel(later.byMs, Date.now()), otherwise: later.otherwise })
 						: t(later.key, { otherwise: later.otherwise })}
