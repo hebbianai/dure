@@ -981,6 +981,86 @@ pub(crate) async fn active_transition_on(
     row.map(transition_from_row).transpose()
 }
 
+/// Whether an active native runtime transition (in `source_stopped` or
+/// `target_started`, and not deferred) is currently publishing `session` as
+/// its target Session.
+pub(crate) async fn has_pending_native_transition_for_session(
+    pool: &SqlitePool,
+    session: &dure_app::WorkflowSessionGenerationV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    session.validate()?;
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            operation_id,
+            idempotency_key,
+            agent_id,
+            state,
+            journal_revision,
+            record_json,
+            created_at_ms,
+            updated_at_ms
+        FROM agent_runtime_transitions
+        WHERE state IN ('source_stopped', 'target_started')
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|error| map_sqlx("read_pending_native_transitions_for_session", error))?;
+    for row in rows {
+        let record = transition_from_row(row)?;
+        if pending_native_transition_targets_session(&record, session) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn pending_native_transition_targets_session(
+    record: &AgentRuntimeTransitionRecordV1,
+    session: &dure_app::WorkflowSessionGenerationV1,
+) -> bool {
+    if record.intent.target_interaction_profile != AgentInteractionProfileV1::NativeCli
+        || !record.permits_target_effects()
+    {
+        return false;
+    }
+    let target_provider = record.intent.target_provider_id().as_str();
+    let provider_matches = target_provider == session.provider_id.as_str()
+        || target_provider.strip_prefix("provider.") == Some(session.provider_id.as_str());
+    if !provider_matches {
+        return false;
+    }
+    if let Some(AgentRuntimeBindingAuthorityV1::NativeCli { authority }) =
+        record.target_authority.as_ref()
+    {
+        return authority.binding.session_id == session.session_id
+            && authority.runtime_workspace_id == session.workspace_id
+            && authority.runner_principal == session.runner_principal
+            && authority.runner_instance == session.runner_instance
+            && authority.channel_epoch == session.channel_epoch
+            && authority.host_instance_id == session.host_instance_id
+            && authority.terminal_epoch == session.terminal_epoch;
+    }
+    if record.state != AgentRuntimeTransitionStateV1::SourceStopped {
+        return false;
+    }
+    if record
+        .intent
+        .workspace_move
+        .as_ref()
+        .is_some_and(|movement| movement.target_workspace.workspace_id.as_str() != session.workspace_id)
+    {
+        return false;
+    }
+    let attempt_operation_id = record
+        .last_repair_operation_id
+        .as_ref()
+        .unwrap_or(&record.intent.operation_id);
+    dure_app::agent_runtime_native_launch_identity_v1(attempt_operation_id).session_id
+        == session.session_id
+}
+
 async fn transition_row_by_operation(
     pool: &SqlitePool,
     operation_id: &OperationIdV1,
