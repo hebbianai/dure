@@ -1572,7 +1572,7 @@ where
         }
         // Git's own link, not the path a caller named as the project: trust in
         // a subfolder or in another worktree is not trust in the repository.
-        let Some(repository) = crate::project_catalog::repository_folder(worktree) else {
+        let Some(repository) = dure_git_checkout::linked_worktree_repository(worktree) else {
             return Ok(false);
         };
         let prepared = self
