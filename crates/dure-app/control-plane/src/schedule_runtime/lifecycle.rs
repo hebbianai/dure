@@ -200,10 +200,12 @@ pub(crate) async fn remove_checkout_if_disposable(
         return false;
     }
     let operation = operation.clone();
-    matches!(
+    let removed = matches!(
         tokio::task::spawn_blocking(move || remove_registered(&registration, &operation)).await,
         Ok(Ok(()))
-    )
+    );
+    state.credential_profiles.prune_worktree_trust().await;
+    removed
 }
 
 fn remove_registered(

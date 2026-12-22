@@ -172,7 +172,7 @@ pub(super) async fn drive(
     let outcome = agent_runtime_close_apply::drive_locked(state, child).await?;
     let child = Box::new(load_child(state, &child.intent.operation_id).await?);
     let frozen = stop.clone();
-    with_checkout(guard, move || {
+    let settled = with_checkout(guard, move || {
         if matches!(outcome, CloseDriveOutcome::SourceRetained(_)) {
             if let CheckoutAdmission::Remove(removal) = admission {
                 removal.abort()?;
@@ -213,5 +213,7 @@ pub(super) async fn drive(
             },
         }
     })
-    .await
+    .await?;
+    state.credential_profiles.prune_worktree_trust().await;
+    Ok(settled)
 }
