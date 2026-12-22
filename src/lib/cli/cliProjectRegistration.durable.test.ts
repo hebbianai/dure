@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
 	gitExecLocal: vi.fn(),
 	gitStatus: vi.fn(),
-	codexTrustWorkspace: vi.fn(),
+	trustProjectFolder: vi.fn(),
 	inspectLocalDirectory: vi.fn(),
 }));
 
@@ -39,7 +39,7 @@ describe("project registration through the GUI durable owner", () => {
 			.mockReset()
 			.mockResolvedValue({ code: 1, stdout: "", stderr: "not a repository" });
 		mocks.gitStatus.mockReset().mockResolvedValue({ isRepo: false });
-		mocks.codexTrustWorkspace.mockReset().mockResolvedValue(true);
+		mocks.trustProjectFolder.mockReset().mockResolvedValue(true);
 		mocks.inspectLocalDirectory.mockReset().mockImplementation(async (path: string) => path);
 		run = await boot();
 	});

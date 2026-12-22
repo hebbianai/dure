@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, SshHostConfig } from "@/types";
 
 const remoteProjectDirectoryMock = vi.hoisted(() => vi.fn());
-const codexTrustWorkspaceMock = vi.hoisted(() => vi.fn(async (_path: string) => true));
+const trustProjectFolderMock = vi.hoisted(() => vi.fn(async (_path: string) => true));
 
 vi.mock("@/lib/ipc/telemetry", () => ({ track: vi.fn() }));
 vi.mock("@/lib/ipc", () => ({
@@ -12,7 +12,7 @@ vi.mock("@/lib/ipc", () => ({
 	scanWorktreesCommand: vi.fn(),
 	sshExecOnce: vi.fn(),
 	remoteProjectDirectory: remoteProjectDirectoryMock,
-	codexTrustWorkspace: codexTrustWorkspaceMock,
+	trustProjectFolder: trustProjectFolderMock,
 	gitExecLocal: vi.fn(async () => ({ stdout: "", stderr: "", code: 1 })),
 	gitStatus: vi.fn(async () => ({ isRepo: true })),
 	inspectLocalDirectory: vi.fn(async (path: string) => path),
@@ -142,9 +142,9 @@ describe("projectsStoreSlice", () => {
 	});
 });
 
-it("registers a Run's project like any other, and leaves Codex's settings to the person who adds a folder", async () => {
+it("registers a Run's project like any other, and leaves trust to the person who adds a folder", async () => {
 	const host = harness();
-	const registered = await host.state.ensureProjectForRun("/repo/run");
+	const registered = await host.state.ensureProjectForPath("/repo/run");
 	expect(registered).toMatchObject({
 		path: "/repo/run",
 		name: "run",
@@ -153,19 +153,15 @@ it("registers a Run's project like any other, and leaves Codex's settings to the
 	});
 	expect(host.state.projects).toEqual([registered]);
 	expect(track).toHaveBeenCalledWith("project_added", { kind: "local" });
-	expect(await host.state.ensureProjectForRun("/repo/run")).toBe(registered);
-	expect(await host.state.registerLocalProject("/repo/run")).toBe(registered);
-	expect(codexTrustWorkspaceMock).not.toHaveBeenCalled();
+		expect(await host.state.registerLocalProject("/repo/run")).toBe(registered);
+	expect(trustProjectFolderMock).not.toHaveBeenCalled();
 
-	// Working in a listed project is no choice of its folder; adding it is.
+	// Working in a folder is no choice of it, listed or not; adding it is.
 	expect(await host.state.ensureProjectForPath("/repo/run")).toBe(registered);
-	expect(codexTrustWorkspaceMock).not.toHaveBeenCalled();
+	await host.state.ensureProjectForPath("/repo/other");
+	expect(trustProjectFolderMock).not.toHaveBeenCalled();
 	expect(await host.state.addLocalProject("/repo/run")).toBe(registered);
-	await host.state.ensureProjectForPath("/repo/chosen");
-	expect(codexTrustWorkspaceMock.mock.calls).toEqual([
-		["/repo/run"],
-		["/repo/chosen"],
-	]);
+	expect(trustProjectFolderMock.mock.calls).toEqual([["/repo/run"]]);
 	expect(host.state.projects).toHaveLength(2);
 });
 
