@@ -759,12 +759,15 @@ async fn deliver_outcome(
         return Ok(None);
     }
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+    let host = child.terminal.as_ref().map(|reading| &reading.inspection);
+    let at_first_run_prompt = observed.outcome == ChildOutcomeV1::InputRequired
+        && host.and_then(HmuxSessionInspection::host_input_reason)
+            == Some(AgentInputReason::FirstRunPrompt);
     let limit = match observed.outcome {
         ChildOutcomeV1::Error => {
             // Recovery may continue a chat child while the next try waits for
             // its runtime, so an error not yet told is read again each time.
             child.conversation = None;
-            let host = child.terminal.as_ref().map(|reading| &reading.inspection);
             limit_stop(state, &child.agent_id, host, now)
                 .await
                 .map_err(|_| BackendDispatchError::from("child_result_limit_unavailable"))?
@@ -837,7 +840,10 @@ async fn deliver_outcome(
         observed.outcome,
         observed.interface,
         final_response.as_deref(),
-        limit.as_ref(),
+        match &limit {
+            Some(stop) => Some(OutcomeDetail::Limit(stop)),
+            None => at_first_run_prompt.then_some(OutcomeDetail::FirstRunPrompt),
+        },
     );
     let binding = match inbox {
         AgentInbox::Conversation(binding) => binding,
@@ -1488,8 +1494,19 @@ fn outcome_digest(operation_id: &OperationIdV1, parent: &ChildParent, marker: &s
     short_hex(&hash.finalize())
 }
 
-/// The title and text of the Message about one outcome. `limit` is the limit
-/// a child whose turn failed stopped at, when it stopped at one.
+/// What this backend knows of an outcome beyond its name.
+#[derive(Clone, Copy)]
+pub(crate) enum OutcomeDetail<'a> {
+    /// The limit a child whose turn failed stopped at.
+    Limit(&'a LimitStop),
+    /// The input the child needs is the answer to its provider's one-time
+    /// question: today only Claude's, whether to turn on Code Mode
+    /// (`AgentInputReason::FirstRunPrompt`).
+    FirstRunPrompt,
+}
+
+/// The title and text of the Message about one outcome, with the `detail`
+/// known of it.
 pub(crate) fn result_message(
     name: &str,
     agent_id: &AgentIdV1,
@@ -1497,17 +1514,29 @@ pub(crate) fn result_message(
     outcome: ChildOutcomeV1,
     interface: AgentInterface,
     final_response: Option<&str>,
-    limit: Option<&LimitStop>,
+    detail: Option<OutcomeDetail<'_>>,
 ) -> (String, String) {
     // A chat child has no terminal; its conversation is the record.
     let (record, command, target) = match interface {
         AgentInterface::Terminal => ("terminal", "dure read", name),
         AgentInterface::Chat => ("conversation", "dure transcript", agent_id.as_str()),
     };
-    let phrase = limit.map_or(outcome.phrase(), |_| LimitStop::PHRASE);
+    let limit = match detail {
+        Some(OutcomeDetail::Limit(stop)) => Some(stop),
+        Some(OutcomeDetail::FirstRunPrompt) | None => None,
+    };
+    let at_first_run_prompt = matches!(detail, Some(OutcomeDetail::FirstRunPrompt));
+    let phrase = match detail {
+        Some(OutcomeDetail::Limit(_)) => LimitStop::PHRASE,
+        Some(OutcomeDetail::FirstRunPrompt) => "asks whether to turn on Code Mode",
+        None => outcome.phrase(),
+    };
     let title = format!("{name} {phrase}");
     let state = match outcome {
         ChildOutcomeV1::TurnCompleted => "finished a turn and is waiting for more work",
+        ChildOutcomeV1::InputRequired if at_first_run_prompt => {
+            "is asking once whether to turn on Code Mode, and only a person decides that"
+        }
         ChildOutcomeV1::InputRequired => "is waiting for input",
         ChildOutcomeV1::DialogOpen => "has a dialog open in its terminal, which is answered there",
         ChildOutcomeV1::HeldPrompts => {
@@ -1566,6 +1595,12 @@ pub(crate) fn result_message(
         // resume starts it again first.
         ChildOutcomeV1::SessionEnded => format!(
             "Read why in its {record} with `{command} {target}`. Start it again with `dure runs resume {} --confirm-restart`, then send it work with `dure send {name} <text>`.",
+            agent_id.as_str()
+        ),
+        // The question asks for the person's consent, so the parent is given
+        // no command that answers it.
+        ChildOutcomeV1::InputRequired if at_first_run_prompt => format!(
+            "Ask the user to answer it in its terminal, and never answer it for them. `dure runs open {} --space SPACE` shows them that terminal in the app. It does no work until then.",
             agent_id.as_str()
         ),
         // What it asks is the person's to answer.
@@ -2214,10 +2249,10 @@ mod tests {
                 ChildOutcomeV1::Error,
                 AgentInterface::Chat,
                 None,
-                Some(&LimitStop {
+                Some(OutcomeDetail::Limit(&LimitStop {
                     resets_at_ms,
                     recovery,
-                }),
+                })),
             )
         };
         let reset = Some(1_800_000_000_000);
@@ -2277,6 +2312,28 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    /// Claude's one-time question asks for the person's consent, so the
+    /// parent hears what it is and no way to answer it itself.
+    #[test]
+    fn a_first_run_question_is_named_and_left_to_the_person() {
+        let (title, body) = result_message(
+            "fix-12",
+            &AgentIdV1::new("agent-1").unwrap(),
+            &OperationIdV1::new("operation-1").unwrap(),
+            ChildOutcomeV1::InputRequired,
+            AgentInterface::Terminal,
+            None,
+            Some(OutcomeDetail::FirstRunPrompt),
+        );
+        assert_eq!(title, "fix-12 asks whether to turn on Code Mode");
+        assert_eq!(
+            body,
+            "Your child Run **fix-12** is asking once whether to turn on Code Mode, and only a person decides that.\n\
+             \nAsk the user to answer it in its terminal, and never answer it for them. `dure runs open agent-1 --space SPACE` shows them that terminal in the app. It does no work until then.\n\
+             Agent `agent-1` · Run `operation-1` · outcome `input_required`.\n"
+        );
     }
 
     /// A chat child's request stays open whatever `dure send` brings it, and
