@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { t } from "@/lib/i18n";
 import { asRecord, boundedNonEmptyString } from "@/lib/payloadGuards";
 
 export type HubDiagnosticsState =
@@ -205,7 +206,7 @@ export async function inspectLocalHubDiagnostics(): Promise<HubDiagnosticsReport
 	const raw = await invoke<unknown>("dure_hub_diagnostics");
 	const report = parseHubDiagnosticsReport(raw);
 	if (!report) {
-		throw new Error("hub_diagnostics_response_invalid");
+		throw new Error(t("usage.hubDiagnostics.loadFailed"));
 	}
 	return report;
 }
