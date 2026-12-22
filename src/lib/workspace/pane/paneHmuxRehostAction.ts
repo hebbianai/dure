@@ -80,7 +80,8 @@ async function managedPaneAccountRemoved(
 		({ sessionId }) => sessionId === binding.sessionId,
 	);
 	const provider = agent?.provider ?? runningProvider(binding.sessionId, state);
-	const credentialId = binding.credentialId ?? agent?.credentialId;
+	// A binding without an account runs on the provider's default login.
+	const { credentialId } = binding;
 	if (
 		!credentialId ||
 		!provider ||

@@ -88,6 +88,17 @@ const unanswered = () =>
 	new DureBackendRequestError("backend_transport_unavailable", "no answer", {
 		kind: "transport",
 	});
+/** A failure the backend may get past, such as its store busy. */
+const passing = () =>
+	new DureBackendRequestError("provider_credential_profile_store_failed", "busy", {
+		kind: "operation",
+		disposition: "retry_same",
+	});
+const refused = () =>
+	new DureBackendRequestError("provider_credential_profile_conflict", "taken", {
+		kind: "operation",
+		disposition: "terminal",
+	});
 
 describe("selected account publication", () => {
 	beforeEach(() => {
@@ -169,16 +180,18 @@ describe("selected account publication", () => {
 		expect(f.published()).toEqual([{ claude: "work" }, { claude: "work" }]);
 	});
 
-	it("still publishes an account whose registration fails, and registers it again only when the backend gave no answer", async () => {
+	it("still publishes an account whose registration fails, and registers it again only when the backend may still take it", async () => {
 		const f = fixture();
 		f.register
 			.mockRejectedValueOnce(unanswered())
-			.mockRejectedValueOnce(new Error("folder not private"));
+			.mockRejectedValueOnce(passing())
+			.mockRejectedValueOnce(refused());
 		await f.run();
 		expect(f.published()).toEqual([{ claude: "work" }]);
 		await f.run();
 		await f.run();
-		expect(f.registered()).toEqual(["work", "home", "team", "work"]);
+		expect(f.registered()).toEqual(["work", "home", "team", "work", "home"]);
+		expect(f.published()).toEqual([{ claude: "work" }]);
 	});
 
 	it("forgets a removed account after a registration of it already on its way, and registers it no more", async () => {
@@ -188,6 +201,7 @@ describe("selected account publication", () => {
 			if (id === "home") await new Promise<void>((resolve) => (release = resolve));
 		});
 		const publishing = f.run();
+		await vi.waitFor(() => expect(f.registered()).toContain("home"));
 		const home = f.removed("home");
 		await f.run();
 		expect(f.forget).not.toHaveBeenCalled();
@@ -202,22 +216,26 @@ describe("selected account publication", () => {
 		expect(f.registered()).toEqual(["work", "home", "team"]);
 	});
 
-	it("forgets again on the next call only when the backend gave no answer", async () => {
+	it("forgets again on the next call until the forget lands or is refused for good", async () => {
 		const f = fixture();
 		const work = f.removed("work");
-		f.forget.mockRejectedValueOnce(unanswered());
+		f.forget
+			.mockRejectedValueOnce(unanswered())
+			.mockRejectedValueOnce(passing());
+		await f.run();
+		expect(f.state.accountsToForget).toEqual([work]);
 		await f.run();
 		expect(f.state.accountsToForget).toEqual([work]);
 		await f.run();
 		await f.run();
-		expect(f.forget.mock.calls).toEqual([[work], [work]]);
+		expect(f.forget.mock.calls).toEqual([[work], [work], [work]]);
 		expect(f.state.accountsToForget).toEqual([]);
 
 		const home = f.removed("home");
-		f.forget.mockRejectedValueOnce(new Error("refused"));
+		f.forget.mockRejectedValueOnce(refused());
 		await f.run();
 		await f.run();
-		expect(f.forget.mock.calls).toEqual([[work], [work], [home]]);
+		expect(f.forget.mock.calls).toEqual([[work], [work], [work], [home]]);
 		expect(f.state.accountsToForget).toEqual([]);
 	});
 

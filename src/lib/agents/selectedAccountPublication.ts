@@ -9,7 +9,7 @@
 import { providerSupportsAccountProfiles } from "@/lib/agents/providerCredentials";
 import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
 import { forgetDureProviderCredentialProfile } from "@/lib/ipc/dureAccountNames";
-import { dureBackendUnreachable } from "@/lib/ipc/dureBackend";
+import { dureBackendRefusedForGood } from "@/lib/ipc/dureBackend";
 import {
 	publishDureSelectedAccounts,
 	registerDureProviderCredentialProfile,
@@ -81,14 +81,17 @@ function selectedAccounts({
 /** Registers every listed account and publishes the selection when they
  * differ from what the backend last confirmed, and first forgets each
  * account a person removed. Publications never overlap, so the newest lands
- * last. An account is registered once, until its folder changes: what the
- * backend never answered is tried again on the next call, and what it
- * refused stays refused. */
+ * last. An account is registered once, until its folder changes, and a
+ * forget is sent until it lands: a failure the backend may get past is
+ * tried again on the next call, and what it refused for good stays
+ * refused. */
 export function createSelectedAccountPublisher(
 	dependencies: SelectedAccountPublisherDependencies,
 ): () => Promise<void> {
 	/** Each account's folder as the backend took or refused it. */
 	const settled = new Map<string, string>();
+	/** The selection the backend last took. */
+	let publishedSelection: string | undefined;
 	/** The forgets sent since this call began. */
 	const tried = new Set<string>();
 	const due = () =>
@@ -112,7 +115,7 @@ export function createSelectedAccountPublisher(
 							settled.delete(accountKey(account));
 						} catch (error) {
 							console.warn("[account registrations]", error);
-							if (dureBackendUnreachable(error)) return;
+							if (!dureBackendRefusedForGood(error)) return;
 						}
 					}
 					dependencies.settle(account);
@@ -124,18 +127,18 @@ export function createSelectedAccountPublisher(
 		const sent = await Promise.allSettled(
 			accounts.map((account) => dependencies.register(account)),
 		);
-		let unanswered: { error: unknown } | undefined;
+		let passing: { error: unknown } | undefined;
 		sent.forEach((result, index) => {
 			if (result.status === "rejected") {
 				console.warn("[account registrations]", result.reason);
-				if (dureBackendUnreachable(result.reason)) {
-					unanswered ??= { error: result.reason };
+				if (!dureBackendRefusedForGood(result.reason)) {
+					passing ??= { error: result.reason };
 					return;
 				}
 			}
 			settled.set(accountKey(accounts[index]), accounts[index].dir);
 		});
-		return unanswered;
+		return passing;
 	};
 	return selectionPublisher(
 		dependencies.readState,
@@ -153,12 +156,17 @@ export function createSelectedAccountPublisher(
 			// that could not be is still the selected one: a Run then names it
 			// instead of starting on an earlier selection.
 			const first = await register(unsettled.filter(selected));
-			await dependencies.publish(selection);
+			const selectionKey = JSON.stringify(selection);
+			if (selectionKey !== publishedSelection) {
+				publishedSelection = undefined;
+				await dependencies.publish(selection);
+				publishedSelection = selectionKey;
+			}
 			const rest = await register(
 				unsettled.filter((account) => !selected(account)),
 			);
-			const unanswered = first ?? rest;
-			if (unanswered) throw unanswered.error;
+			const passing = first ?? rest;
+			if (passing) throw passing.error;
 		},
 		forgets,
 	);

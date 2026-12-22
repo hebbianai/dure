@@ -2,9 +2,9 @@ import { providerAccountDirectoryName } from "@/lib/agents/providers";
 import { loginLeavesWithAccount } from "@/lib/agents/registeredLoginAccounts";
 import type { RecoveryProfile } from "@/lib/agents/accountRecoveryContract";
 import {
-	DureBackendRequestError,
 	dureBackendCapabilityMissing,
 	dureBackendRefused,
+	dureBackendRefusedForGood,
 } from "@/lib/ipc/dureBackend";
 import {
 	ACCOUNT_NAME_CAPABILITY,
@@ -52,18 +52,6 @@ export function accountNameRefusal(
 		: t("settings.accounts.renameFailed");
 }
 
-/** The backend will never register the login: it refused it for good, or
- * its folder is not one a backend registers. A failure it may get past
- * (no answer, a busy queue, a restart) is not. */
-function unregistrable(error: unknown): boolean {
-	if (!(error instanceof DureBackendRequestError)) return true;
-	const { failure } = error;
-	return (
-		failure.kind === "contract" ||
-		(failure.kind === "operation" && failure.disposition === "terminal")
-	);
-}
-
 /**
  * Renames one of this computer's accounts where its name is kept (#2659): on
  * this computer's backend, which registers the account's login first, so
@@ -93,7 +81,9 @@ export async function renameAccount(
 			profileDirectoryName: providerAccountDirectoryName(account),
 		});
 	} catch (error) {
-		return unregistrable(error) ? renameInApp() : "failed";
+		// The backend will never register the login: it refused it for good,
+		// or its folder is not one a backend registers.
+		return dureBackendRefusedForGood(error) ? renameInApp() : "failed";
 	}
 	try {
 		const kept = await renameDureProviderCredentialProfile({

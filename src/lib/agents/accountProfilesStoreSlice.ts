@@ -91,6 +91,8 @@ export function createAccountProfilesStoreSlice(
 
 		addRegisteredLogins: ({ providerId, profiles, policy, names, accountsRoot }) =>
 			set((s) => {
+				// A registry read from before a queued forget lands still lists
+				// the removed account; it stays removed.
 				const added = unlistedLoginAccounts({
 					provider: providerId,
 					profiles,
@@ -98,7 +100,10 @@ export function createAccountProfilesStoreSlice(
 					names,
 					accounts: s.accounts,
 					accountsRoot,
-				});
+				}).filter(
+					(account) =>
+						!s.accountsToForget.some((queued) => sameAccount(queued, account)),
+				);
 				return added.length ? { accounts: [...s.accounts, ...added] } : s;
 			}),
 

@@ -115,6 +115,28 @@ it("queues the forget even when the name could not go", async () => {
 	expect(queued()).toEqual([{ id: "acc-work", provider: "codex" }]);
 });
 
+it("keeps a removed account out of a registry read from before its forget lands (#3202)", async () => {
+	const root = "/Users/me/.dure/accounts";
+	const imported: AccountProfile = { ...work, id: "codex-work", name: "work" };
+	useStore.setState({ accounts: [imported] });
+	const read = registryWith(policyOf([]), [login("codex-work")]);
+	expect(await removeAccountFromApp(imported, read)).toBe("removed");
+	const relist = () =>
+		useStore.getState().addRegisteredLogins({
+			providerId: "codex",
+			profiles: [login("codex-work")],
+			policy: null,
+			accountsRoot: root,
+		});
+	relist();
+	expect(useStore.getState().accounts).toEqual([]);
+	// Once the backend forgot it, its registry lists it no more; a login it
+	// still lists is the person's again.
+	useStore.getState().settleAccountForget(imported);
+	relist();
+	expect(useStore.getState().accounts.map(({ id }) => id)).toEqual(["codex-work"]);
+});
+
 it("writes the policy as the backend has it now, which may name the login no more", async () => {
 	const registry = registryWith(policyOf(["acc-work"]));
 	backendHas(policyOf(["acc-home"]));
