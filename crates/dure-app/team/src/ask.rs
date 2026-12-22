@@ -19,6 +19,9 @@ const FIELDS: std::ops::RangeInclusive<usize> = 1..=4;
 /// The most characters of a label, and of the line of explanation under one.
 const MAX_LABEL: usize = 80;
 const MAX_EXPLANATION: usize = 280;
+/// The furthest ahead a question's time may be: what waits longer is asked
+/// again when it matters.
+pub const MAX_BY_AHEAD_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// The most bytes of a field's value, of a secret's command and of a folder.
 const MAX_VALUE_BYTES: usize = 1024;
 /// The most bytes of the id of an option or a field, and of a secret's name.
@@ -245,10 +248,11 @@ impl Ask {
         }
     }
 
-    /// Whether the person's own words may settle it. Never a secret: what
-    /// they typed would be kept and sent to the agent.
+    /// Whether the person's own words may settle it: while it waits for
+    /// them, open or passed (#2843). Never a secret: what they typed would
+    /// be kept and sent to the agent.
     pub(crate) fn takes_words(&self) -> bool {
-        self.state == AskState::Open && self.question.in_words()
+        matches!(self.state, AskState::Open | AskState::Passed) && self.question.in_words()
     }
 }
 
@@ -267,9 +271,12 @@ impl Question {
         if self.permission && (self.otherwise.is_some() || self.by_ms.is_some()) {
             return Err("permission_otherwise");
         }
-        // Nothing passes a question yet, so none may say it will.
-        if self.otherwise.is_some() || self.by_ms.is_some() {
-            return Err("no_default_yet");
+        // What the agent goes on with and by when come together: the host
+        // checks the time against its own clock ([`crate::host`]).
+        match (&self.otherwise, self.by_ms) {
+            (Some(otherwise), Some(_)) => check_shown(otherwise, MAX_EXPLANATION)?,
+            (None, None) => {}
+            _ => return Err("otherwise_by"),
         }
         if let Some(project) = &self.project {
             check_project(project)?;
@@ -771,13 +778,21 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_asked_to_pass_by_itself_yet() {
-        let later = Question {
-            otherwise: Some("go on".to_string()),
-            by_ms: Some(1),
+    fn what_happens_without_an_answer_comes_with_its_time() {
+        let later = |otherwise: Option<&str>, by_ms: Option<i64>| Question {
+            otherwise: otherwise.map(str::to_string),
+            by_ms,
             ..Question::default()
         };
-        assert_eq!(later.check(), Err("no_default_yet"));
+        assert_eq!(later(Some("go on"), Some(1)).check(), Ok(()));
+        assert_eq!(later(Some("go on"), None).check(), Err("otherwise_by"));
+        assert_eq!(later(None, Some(1)).check(), Err("otherwise_by"));
+        let long = "x".repeat(MAX_EXPLANATION + 1);
+        assert_eq!(later(Some(&long), Some(1)).check(), Err("too_long"));
+        assert_eq!(
+            later(Some("one\ntwo"), Some(1)).check(),
+            Err("not_one_line")
+        );
         assert_eq!(Question::default().check(), Ok(()));
     }
 

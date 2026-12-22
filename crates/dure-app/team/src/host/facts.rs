@@ -168,6 +168,13 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// is open, oldest first, at most `limit`.
     fn open_asks(&self, conversation: &ResourceId, limit: usize) -> Vec<u64>;
 
+    /// The questions that wait, in any conversation, whose time came by
+    /// `at_ms`, soonest first, at most `limit` (#2843).
+    fn due_asks(&self, at_ms: i64, limit: usize) -> Vec<(ResourceId, u64)>;
+
+    /// When the next question that waits after `after_ms` has its time.
+    fn next_due(&self, after_ms: i64) -> Option<i64>;
+
     /// The message its author sent under `client_id`, if it arrived before.
     fn message_by_client(&self, author: &PrincipalId, client_id: &ClientId) -> Option<Message>;
 

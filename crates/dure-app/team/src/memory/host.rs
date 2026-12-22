@@ -1188,6 +1188,36 @@ impl HostFacts for MemoryHost {
             .collect()
     }
 
+    fn due_asks(&self, at_ms: i64, limit: usize) -> Vec<(ResourceId, u64)> {
+        let mut due: Vec<(i64, ResourceId, u64)> = self
+            .messages
+            .values()
+            .filter_map(|message| {
+                let ask = message
+                    .ask
+                    .as_ref()
+                    .filter(|ask| ask.state == AskState::Open)?;
+                let by = ask.question.by_ms.filter(|by| *by <= at_ms)?;
+                Some((by, message.conversation.clone(), message.seq))
+            })
+            .collect();
+        due.sort();
+        due.into_iter()
+            .take(limit)
+            .map(|(_, conversation, seq)| (conversation, seq))
+            .collect()
+    }
+
+    fn next_due(&self, after_ms: i64) -> Option<i64> {
+        self.messages
+            .values()
+            .filter_map(|message| message.ask.as_ref())
+            .filter(|ask| ask.state == AskState::Open)
+            .filter_map(|ask| ask.question.by_ms)
+            .filter(|by| *by > after_ms)
+            .min()
+    }
+
     fn message_by_client(&self, author: &PrincipalId, client_id: &ClientId) -> Option<Message> {
         self.messages
             .values()

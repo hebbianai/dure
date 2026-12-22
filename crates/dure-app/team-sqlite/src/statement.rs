@@ -307,6 +307,12 @@ statements! {
          ON CONFLICT (conversation, seq) DO UPDATE SET by_ms = excluded.by_ms";
     /// One no longer does.
     CLOSE_ASK = "DELETE FROM open_ask WHERE conversation = ?1 AND seq = ?2";
+    /// The questions that wait whose time came by then, soonest first. It
+    /// reads all of `open_ask`, which holds only the questions still open.
+    DUE_ASKS = "SELECT conversation, seq FROM open_ask WHERE by_ms <= ?1 ORDER BY by_ms LIMIT ?2";
+    /// When the next question that waits after then has its time, read as
+    /// [`DUE_ASKS`] is.
+    NEXT_DUE = "SELECT min(by_ms) AS by_ms FROM open_ask WHERE by_ms > ?1";
     SET_REACTIONS = "UPDATE message SET reactions = ?3 WHERE conversation = ?1 AND seq = ?2";
 
     /// A file received for a conversation, by its id there, or by the

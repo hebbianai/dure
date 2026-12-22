@@ -550,7 +550,7 @@ mod tests {
     /// message's words, as before: a single option, a label with what nobody
     /// sees in it, one too long as it came though not once a secret is out of
     /// it, a field that asks for a password, a question that says what happens
-    /// without an answer.
+    /// without an answer but not by when.
     #[test]
     fn a_server_s_question_this_host_would_refuse_shows_as_words() {
         for ask in [
@@ -566,12 +566,24 @@ mod tests {
             json!({"response": {"kind": "fields",
                 "fields": [{"id": "f", "label": "API key"}]}, "state": "open"}),
             json!({"response": {"kind": "fields", "fields": [{"id": "f", "label": "Branch"}]},
-                "otherwise": "I go on with main.", "byMs": NOW, "state": "open"}),
+                "otherwise": "I go on with main.", "state": "open"}),
         ] {
             let shown = shown(message("Which?", json!({ "ask": ask.clone() })));
             assert_eq!(shown.body, "Which?");
             assert_eq!(shown.ask, None, "{ask}");
         }
+    }
+
+    /// A server's question that says what its agent goes on with, and by
+    /// when, shows as its card with both: the server passes it (#2843).
+    #[test]
+    fn a_server_s_question_keeps_what_happens_without_an_answer() {
+        let ask = json!({"response": {"kind": "fields", "fields": [{"id": "f", "label": "Branch"}]},
+            "otherwise": "I go on with main.", "byMs": NOW, "state": "open"});
+        let shown = shown(message("Which?", json!({ "ask": ask })));
+        let question = shown.ask.expect("a card").question;
+        assert_eq!(question.otherwise.as_deref(), Some("I go on with main."));
+        assert_eq!(question.by_ms, Some(NOW));
     }
 
     /// A server's agent gets no secret prompt on this computer: its question

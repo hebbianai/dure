@@ -13,6 +13,8 @@ import { t, tAround } from "@/lib/i18n";
 import { answerFitsResponse } from "@/lib/interactions/interactionProjection";
 import {
 	askNoteKey,
+	askOtherwise,
+	askTakesAnswer,
 	fieldsAnswer,
 	keptFor,
 	pastesLines,
@@ -36,7 +38,7 @@ import {
 	type TeamSecretActions,
 } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
-import { clockTime } from "@/lib/ui/moment";
+import { clockTime, momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 
 type Select = Extract<TeamAskResponse, { kind: "select" }>;
@@ -473,8 +475,9 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 	const { response } = ask;
 	const settled = settledAnswer(ask, message.seq, snapshot.messages.get(conversation));
 	const note = askNoteKey(ask, settled);
+	const later = askOtherwise(ask);
 	const answering: Answering = {
-		allowed: ask.state === "open" && message.author !== snapshot.viewer,
+		allowed: askTakesAnswer(ask) && message.author !== snapshot.viewer,
 		off: busy || sent || closed,
 		send: (value) => {
 			setBusy(true);
@@ -505,6 +508,13 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 			)}
 			{server !== undefined && <AsksOn server={server} />}
 			{note && <p className="m-0 text-muted-foreground">{t(note)}</p>}
+			{later && (
+				<p className="m-0 max-w-[var(--prose-message-max-width,75ch)] text-muted-foreground">
+					{later.key === "team.question.otherwise"
+						? t(later.key, { time: momentLabel(later.byMs, Date.now()), otherwise: later.otherwise })
+						: t(later.key, { otherwise: later.otherwise })}
+				</p>
+			)}
 			{notice && <TeamInlineNotice notice={notice} />}
 			{project && <TeamKeepDecided conversation={conversation} seq={message.seq} project={project} />}
 		</div>
