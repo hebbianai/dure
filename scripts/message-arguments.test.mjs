@@ -35,6 +35,17 @@ describe("message options at the CLI boundary", () => {
     }
   });
 
+  it("names a message that is one flag-shaped word outside -- when asked to", () => {
+    const settings = { options: { "--json": 0 }, leadingPositionals: 1, loneFlag: true };
+    for (const args of [["worker", "--version"], ["worker", "--version", "--json"], ["worker", "-v", "--"]]) {
+      expect(classifyMessageArgs(args, settings)).toEqual({ outcome: "lone_flag", token: args[1] });
+    }
+    for (const args of [["worker", "--", "--version"], ["worker", "--version", "fails"], ["worker", "-1"],
+      ["worker", "-"], ["worker", "fix", "--version"], ["worker", "--version", "--", "fails"], ["--worker"]]) {
+      expect(classifyMessageArgs(args, settings)).toEqual({ outcome: "ok" });
+    }
+  });
+
   it("skips option values and selectors, and checks only exact own argv entries", () => {
     const options = { "--file": 1, "--json": 0 };
     expect(classifyMessageArgs(["--file", "--json", "worker", "hello"], { options, leadingPositionals: 1 }))
