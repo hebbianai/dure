@@ -1272,6 +1272,46 @@ async fn a_schedule_that_defers_runs_no_round_and_checks_here_again_from_the_fil
     run_until(&mut run, || reads(&directories) == [2]).await;
 }
 
+/// A schedule that goes on from the file's readings checks once the oldest
+/// is a round old, and at once when a changed catalog wakes it; one that
+/// stops and checks again unseen, between rounds or while it holds, goes on
+/// holding. While it holds, its provider is not failing.
+#[tokio::test]
+async fn a_hold_ends_when_its_reading_is_a_round_old_or_a_wake_comes() {
+    let root = tempfile::tempdir().unwrap();
+    let (accounts, directories) = counting_accounts(root.path(), &["counting-a"]);
+    let account = UsageAccount {
+        credential_id: Some("counting-a".into()),
+        directory: Some(directories[0].clone()),
+    };
+    // Two seconds short of a round old: it holds for a second or two.
+    let nearly_a_round_ago = now_secs() - (POLL_INTERVAL.as_secs() - 2);
+    accounts.record_result(&account, nearly_a_round_ago, Ok(GatedReading::default()));
+    accounts.signals.failing.store(true, Ordering::Relaxed);
+    let providers = [&accounts.signals];
+    let run = accounts.run(&providers);
+    tokio::pin!(run);
+    run_for(&mut run, Duration::from_millis(300)).await;
+    assert_eq!(reads(&directories), [0]);
+    assert!(!accounts.signals.failing());
+    run_until(&mut run, || reads(&directories) == [1]).await;
+
+    // Between rounds.
+    run_for(&mut run, Duration::from_millis(100)).await;
+    accounts.check_here(false);
+    accounts.check_here(true);
+    run_for(&mut run, Duration::from_millis(300)).await;
+    assert_eq!(reads(&directories), [1]);
+    // While it holds.
+    accounts.check_here(false);
+    accounts.check_here(true);
+    run_for(&mut run, Duration::from_millis(300)).await;
+    assert_eq!(reads(&directories), [1]);
+
+    accounts.wake();
+    run_until(&mut run, || reads(&directories) == [2]).await;
+}
+
 /// The file's readings hold until the oldest is a round old, while the
 /// last check of every account read it; an account never read, or whose
 /// last check failed, is checked now.
@@ -1303,6 +1343,25 @@ fn the_files_readings_hold_until_the_oldest_is_a_round_old() {
     );
     read_at(1, now - POLL_INTERVAL.as_secs());
     assert_eq!(accounts.readings_hold_for(now), None, "b is a round old");
+    read_at(1, now - 300);
+    assert!(accounts.readings_hold_for(now).is_some());
+    // The same account in another folder: its reading is the old folder's.
+    let moved = root.path().join("counting-moved");
+    std::fs::create_dir(&moved).unwrap();
+    let mut catalog: BTreeMap<_, _> = (0..2)
+        .map(|index| {
+            (
+                credential_key(account(index).credential_id.as_deref()),
+                account(index),
+            )
+        })
+        .collect();
+    catalog
+        .get_mut(&credential_key(Some("counting-b")))
+        .unwrap()
+        .directory = Some(moved);
+    accounts.sync(catalog).1.unwrap();
+    assert_eq!(accounts.readings_hold_for(now), None, "b moved");
     // A catalog without accounts has nothing to hold for.
     accounts.sync(BTreeMap::new()).1.unwrap();
     assert_eq!(accounts.readings_hold_for(now), None);

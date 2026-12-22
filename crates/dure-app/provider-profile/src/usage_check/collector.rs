@@ -368,10 +368,11 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     /// Whether this host checks the accounts (`true`, as at the start), or
     /// defers to another host that checks the same Dure home. A round under
     /// way stops before its next account, and nothing more of it is kept; a
-    /// host that checks here again checks at once, going on from the
-    /// readings as the file holds them, so the accounts are never checked
-    /// twice over nor left unchecked across the change. Saying the same
-    /// again changes nothing.
+    /// host that checks here again goes on from the readings as the file
+    /// holds them, checking once they are a round old
+    /// ([`Self::readings_hold_for`]), so the accounts are never checked twice
+    /// over nor left unchecked across the change. Saying the same again
+    /// changes nothing.
     pub fn check_here(&self, here: bool) {
         // Under the lock, a record either lands before the change or sees it.
         let mut inner = self.inner.lock().unwrap();
@@ -564,20 +565,23 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     /// every account here read it less than a round ago. A host that starts,
     /// or checks here again after the other host checked, goes on from them
     /// and checks once the oldest is a round old, instead of checking every
-    /// account again at once (#3202). `None`, to check now, when an account
-    /// has no such reading: never read, a round old, or its last check
-    /// failed.
+    /// account again at once (#3202). `None`, to check every account now,
+    /// when one has no such reading: never read, read in another folder, a
+    /// round old, or its last check failed.
     fn readings_hold_for(&self, now: u64) -> Option<Duration> {
         let mut inner = self.inner.lock().unwrap();
         self.load_if_needed(&mut inner);
         let oldest = inner
             .accounts
-            .keys()
-            .map(|key| {
+            .iter()
+            .map(|(key, account)| {
                 inner
                     .snapshots
                     .get(key)
-                    .filter(|snapshot| snapshot.error.is_none())
+                    .filter(|snapshot| {
+                        snapshot.error.is_none()
+                            && snapshot.profile_directory_name == account.profile_directory_name()
+                    })
                     .and_then(|snapshot| snapshot.attempted_at)
             })
             .collect::<Option<Vec<_>>>()?
@@ -631,7 +635,8 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             // A host that defers waits, taking in the wakes meant for its
             // rounds: none is left to start a second round right after the
             // one it runs when it checks here again.
-            while !self.checks_here() {
+            // Marked seen, so a change it took in here starts nothing later.
+            while !*checks_here.borrow_and_update() {
                 from_file = true;
                 tokio::select! {
                     _ = checks_here.changed() => {}
@@ -641,9 +646,12 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             if std::mem::take(&mut from_file)
                 && let Some(hold) = self.readings_hold_for(now_secs())
             {
-                // A changed catalog wakes it to check now.
+                // Every account read last time: this provider is not failing,
+                // whatever it was before it deferred.
+                self.signals.failing.store(false, Ordering::Relaxed);
                 tokio::select! {
                     _ = tokio::time::sleep(hold) => {}
+                    // A changed catalog checks now.
                     _ = self.signals.wake.notified() => {}
                     _ = checks_here.changed() => {
                         from_file = true;
@@ -666,7 +674,9 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
                 _ = self.signals.wake.notified() => {}
-                _ = checks_here.changed() => {}
+                // It stopped checking, or stopped and checks again: it goes
+                // on from the file's readings either way.
+                _ = checks_here.changed() => from_file = true,
             }
         }
     }
