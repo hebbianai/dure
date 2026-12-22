@@ -35,6 +35,9 @@ pub enum PersonalOperation {
     Upload,
     /// A part of a file that a message there carries.
     File,
+    /// A password, key or code the person gives one command of an agent's
+    /// (#2843): this computer's backend only.
+    Secret,
 }
 
 impl PersonalOperation {
@@ -49,6 +52,7 @@ impl PersonalOperation {
             Self::Open => "team.personal_open",
             Self::Upload => "team.personal_upload",
             Self::File => "team.personal_file",
+            Self::Secret => "team.personal_secret",
         }
     }
 }
@@ -99,7 +103,7 @@ async fn ask(
     let answer = hub
         .team(operation.name(), body.clone())
         .await
-        .map_err(|error| failed(error.wire_code(), turning_off))?;
+        .map_err(|error| failed_for(operation, error.wire_code(), turning_off))?;
     if operation == PersonalOperation::Switch {
         if let Err(error) = app.emit(EVENT, &answer["personal"]) {
             eprintln!("[hub] Could not tell the windows about the personal workspace: {error}");
@@ -121,6 +125,19 @@ fn place(backend: &Backend, operation: PersonalOperation, body: &Value) -> Optio
         fields.remove("cursor");
     }
     Some(backend.asking(&asked))
+}
+
+/// Why the backend did not do `operation`, as a window says it. A secret's
+/// card reads where it stands again, so a refusal of one says only that it
+/// was not done: whether a value was given already is for the backend's
+/// `held` answer to say (#2843).
+fn failed_for(operation: PersonalOperation, code: &str, turning_off: bool) -> TeamError {
+    match code {
+        "team_refused" | "team_request_invalid" if operation == PersonalOperation::Secret => {
+            TeamError::host_error()
+        }
+        code => failed(code, turning_off),
+    }
 }
 
 /// Why the backend did not answer, as a window says it. Off and storage are
@@ -175,6 +192,36 @@ mod tests {
                 "{name}"
             );
         }
+        // A backend from before it lacks its capability, so the transport
+        // refuses it before anything is sent.
+        assert_eq!(
+            crate::dure_backend_transport::operation_capability(PersonalOperation::Secret.name()),
+            Some("team.personal_secret.v1"),
+        );
+        // A secret's refusal says that it was not done, not that the
+        // backend is out of reach or out of date; a backend from before it
+        // still asks for an update.
+        let said = |operation, code| {
+            let error = failed_for(operation, code, false);
+            (error.code, error.because)
+        };
+        let not_done = TeamError::host_error();
+        let update = TeamError::hosting("update");
+        for code in ["team_refused", "team_request_invalid"] {
+            assert_eq!(said(PersonalOperation::Secret, code), (not_done.code, None));
+            let other = failed(code, false);
+            assert_eq!(
+                said(PersonalOperation::Query, code),
+                (other.code, other.because)
+            );
+        }
+        assert_eq!(
+            said(
+                PersonalOperation::Secret,
+                "backend_transport_capability_missing"
+            ),
+            (update.code, update.because),
+        );
         let read: PersonalOperation = serde_json::from_value(serde_json::json!("watch")).unwrap();
         assert_eq!(read, PersonalOperation::Watch);
     }

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const reporter = fileURLToPath(new URL("../../crates/dure-app/resources/managed-hook-report.mjs", import.meta.url));
+const environment = Object.fromEntries(["WORKSPACE_ID", "SESSION_ID", "RUNNER_PRINCIPAL", "RUNNER_INSTANCE",
+  "CHANNEL_EPOCH", "HOST_INSTANCE_ID", "TERMINAL_EPOCH"].map((key) => [`HMUX_${key}`, `fixture-${key}`]));
 
 // Runs the shared reporter in a child process so it reads malformed input from its real stdin.
 test("malformed hook input never echoes its content to stderr", () => {
@@ -63,4 +65,66 @@ test("a provider's documented code names the account's limit, and a failed sign-
     [402, "usage_limit"], [429, "rate_limit"], [401, undefined], [403, "provider_error"],
     [500, "provider_error"], ["429", "provider_error"], [undefined, "provider_error"],
   ]) assert.equal(httpStatusReason(status), reason, String(status));
+});
+
+test("an incomplete Host fence cannot report", async () => {
+  const { managedFence } = await import(reporter);
+  assert.equal(managedFence(environment).session_id, "fixture-SESSION_ID");
+  for (const key of Object.keys(environment)) {
+    const incomplete = { ...environment };
+    delete incomplete[key];
+    assert.equal(managedFence(incomplete), undefined, key);
+  }
+  assert.equal(managedFence({ ...environment, HMUX_TERMINAL_EPOCH: "" }), undefined);
+});
+
+test("only a working report holds a lease", async () => {
+  const { managedFence, managedStateReport } = await import(reporter);
+  const fence = managedFence(environment);
+  assert.deepEqual(managedStateReport(fence, { request_id: "1", activity: "working" }), {
+    schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
+    report: { request_id: "1", identity_only: false, activity: "working", working_ttl_ms: "86400000" },
+  });
+  assert.deepEqual(managedStateReport(fence, { request_id: "2", activity: "waiting" }).report,
+    { request_id: "2", identity_only: false, activity: "waiting" });
+  assert.deepEqual(managedStateReport(fence, { request_id: "3", identity_only: true }).report,
+    { request_id: "3", identity_only: true });
+});
+
+test("Pi's extension reports in order, and a refused report stops neither Pi nor the next one", () => {
+  const dir = mkdtempSync(join(tmpdir(), "managed-pi-extension-"));
+  try {
+    const runtime = join(dir, "runtime");
+    const delivered = join(dir, "delivered");
+    // Keeps each request without its frame header, and refuses every one.
+    writeFileSync(runtime, `#!/bin/sh\ntail -c +5 >>'${delivered}'\necho >>'${delivered}'\nexit 1\n`);
+    chmodSync(runtime, 0o755);
+    copyFileSync(reporter, join(dir, "managed-hook-report.mjs"));
+    const extension = join(dir, "managed-pi-extension.mjs");
+    writeFileSync(extension, readFileSync(new URL("../../crates/dure-app/resources/managed-pi-extension.mjs", import.meta.url), "utf8")
+      .replace('"__DURE_HMUX_RUNTIME_EXECUTABLE__"', JSON.stringify(runtime)));
+    const script = `
+      const { default: extension } = await import(${JSON.stringify(pathToFileURL(extension).href)});
+      const handlers = {};
+      extension({ on: (name, handler) => { handlers[name] = handler; } });
+      const context = (idle) => ({ isIdle: () => idle, sessionManager: {
+        getLeafEntry: () => ({ id: "leaf", type: "message", message: { role: "assistant", stopReason: "stop" } }),
+        getSessionId: () => "conversation", getSessionFile: () => ${JSON.stringify(extension)},
+      } });
+      handlers.agent_start({ type: "agent_start" }, context(false));
+      handlers.agent_settled({ type: "agent_settled" }, context(true));
+      await handlers.session_shutdown();
+    `;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script],
+      { env: { ...environment, PATH: process.env.PATH }, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    const reports = readFileSync(delivered, "utf8").trim().split("\n").map((line) => JSON.parse(line).report);
+    assert.deepEqual(reports.map(({ activity, turn_completed, turn_completion_id, working_ttl_ms }) =>
+      ({ activity, turn_completed, turn_completion_id, working_ttl_ms })), [
+      { activity: "working", turn_completed: false, turn_completion_id: undefined, working_ttl_ms: "86400000" },
+      { activity: "waiting", turn_completed: true, turn_completion_id: "conversation:leaf", working_ttl_ms: undefined },
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

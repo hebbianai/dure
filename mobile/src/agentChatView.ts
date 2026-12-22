@@ -46,8 +46,13 @@ import {
   toolRunCall,
   turnFailures,
 } from "./agentChat";
-import { requestFiles, showsFilesOutside } from "./agentChatFiles";
-import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
+import { requestFiles } from "./agentChatFiles";
+import {
+  permissionAnswer,
+  permissionRules,
+  permissionTitle,
+  sendAgentChatAnswer,
+} from "./agentChatPending";
 import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import { parsePendingReconnect } from "@/lib/agents/chat/agentPendingPresentation";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
@@ -77,7 +82,8 @@ import { parseSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 export interface AgentChatViewOptions {
   /** Read the newest rows, or those before `before`. */
   readonly fetch: (before?: number) => Promise<AgentChatTimelineAnswer>;
-  readonly act: (action: AgentChatAction) => Promise<AgentChatActionAnswer>;
+  /** `undefined`: the approval sheet did not pass, so nothing was sent. */
+  readonly act: (action: AgentChatAction) => Promise<AgentChatActionAnswer | undefined>;
   /** What a code block's copy button calls. */
   readonly copyText: CopyText;
   /** Opens a page in the system browser, and says so when it can't. */
@@ -205,12 +211,6 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
 function noticeText(notice: AgentChatNotice): string {
   return t(notice.key, notice.values);
 }
-
-/** What allowing a request is called, by how long it holds. */
-const ALLOW_LABELS: ReadonlyMap<string, string> = new Map([
-  ["once", "agentChat.permission.allow"],
-  ["turn", "agentChat.permission.allowForTurn"],
-]);
 
 export function createAgentChatView(options: AgentChatViewOptions): AgentChatController {
   const activeMs = options.activePollMs ?? AGENT_CHAT_ACTIVE_POLL_MS;
@@ -366,71 +366,53 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     status.hidden = parts.length === 0;
   };
 
-  const answer = async (pending: AgentChatPending, value: AgentChatAction & { kind: "answer" }) => {
+  const answer = async (
+    pending: AgentChatPending,
+    value: (AgentChatAction & { kind: "answer" })["answer"],
+  ) => {
     if (answering) return;
     answering = pending.request_id;
     paint();
+    let cancelled = false;
     try {
-      const result = await options.act(value);
+      const outcome = await sendAgentChatAnswer(pending.request_id, value, {
+        act: options.act,
+        actionId,
+      });
       if (disposed) return;
-      notice = actionNotice("answer", result);
-      if (result.state === "done") drafts.delete(pending.request_id);
-    } catch {
-      if (disposed) return;
-      notice = actionError("answer");
+      if (outcome.state === "done") {
+        notice = undefined;
+        drafts.delete(pending.request_id);
+      } else if (outcome.state === "failed") {
+        notice = outcome.notice;
+      } else {
+        cancelled = true;
+      }
     } finally {
       answering = undefined;
     }
     paint();
-    void refresh();
+    if (!cancelled) void refresh();
   };
 
   const permissionCard = (pending: AgentChatPending & { kind: "permission" }) => {
     const card = element("div", "agent-chat__card");
-    const name = pending.tool_name?.trim() || pending.display_name?.trim();
     const files = requestFiles(pending);
-    const scope = pending.allow_scope ?? "once";
-    const withFiles = showsFilesOutside(pending) && scope === "once";
-    // Read as a terminal agent's request is: what it can't show is not whole.
-    const request = parseAgentApprovalRequest({
-      toolName: name || t("agentChat.permission.unnamed"),
-      summary: pending.summary ?? undefined,
-      choices: [],
-      whole: pending.whole === true || withFiles,
-    });
-    const allowLabel = ALLOW_LABELS.get(scope);
-    const allowable = request?.whole === true && request.summary !== undefined && allowLabel !== undefined;
-    card.append(
-      element(
-        "p",
-        "agent-chat__card-title",
-        name
-          ? t("agentChat.permission.named", { tool: request?.toolName ?? name })
-          : t(files.length > 0 ? "agentChat.permission.files" : "agentChat.permission.unnamed"),
-      ),
-      ...files,
-    );
-    if (request?.summary) card.append(element("pre", "chat__approval-summary", request.summary));
-    if (!allowable) card.append(element("p", "agent-chat__card-hint", t("agentChat.permission.hint")));
+    const rules = permissionRules(pending);
+    card.append(element("p", "agent-chat__card-title", permissionTitle(rules, files.length > 0)), ...files);
+    if (rules.summary) card.append(element("pre", "chat__approval-summary", rules.summary));
+    if (!rules.allowable) card.append(element("p", "agent-chat__card-hint", t("agentChat.permission.hint")));
     const actions = element("div", "agent-chat__card-actions");
     const choose = (allow: boolean, className: string, label: string) => {
       const button = element("button", `pair-button ${className}`, label);
       button.type = "button";
       presses.wire(button, pending.request_id, () => answering !== undefined, () => {
-        void answer(pending, {
-          kind: "answer",
-          actionId: actionId(),
-          requestId: pending.request_id,
-          // The computer takes Allow only with what the card showed.
-          answer: allow
-            ? { kind: "permission", allow, shown: withFiles ? { scope, files: true } : { scope } }
-            : { kind: "permission", allow },
-        });
+        void answer(pending, permissionAnswer(rules, allow));
       });
       actions.append(button);
     };
     choose(false, "pair-button--outline", t("agentChat.permission.deny"));
-    if (allowable) choose(true, "pair-button--solid", t(allowLabel));
+    if (rules.allowable && rules.allowLabel) choose(true, "pair-button--solid", t(rules.allowLabel));
     card.append(actions);
     return card;
   };
@@ -452,12 +434,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       () => {
         const answers = ready();
         if (!answers) return;
-        void answer(pending, {
-          kind: "answer",
-          actionId: actionId(),
-          requestId: pending.request_id,
-          answer: { kind: "question", answers },
-        });
+        void answer(pending, { kind: "question", answers });
       },
     );
     pending.questions.forEach((question, index) => {
@@ -522,13 +499,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       presses.wire(button, pending.request_id, () => answering !== undefined, pressed);
       actions.append(button);
     };
-    const say = (reconnected: boolean) => () =>
-      void answer(pending, {
-        kind: "answer",
-        actionId: actionId(),
-        requestId: pending.request_id,
-        answer: { kind: "reconnect", reconnected },
-      });
+    const say = (reconnected: boolean) => () => void answer(pending, { kind: "reconnect", reconnected });
     if (reconnect) {
       const { host, message, url } = reconnect;
       if (message) card.append(withMessageLang(element("p", "agent-chat__card-hint", message), message));
@@ -690,7 +661,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     try {
       const result = await options.act({ kind: "send", actionId: actionId(), text });
       if (disposed) return;
-      notice = actionNotice("send", result);
+      notice = result && actionNotice("send", result);
     } catch {
       if (disposed) return;
       notice = actionError("send");
@@ -729,7 +700,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       const result = await options.act({ kind: "interrupt", actionId: actionId(), turnId: turn.turn_id });
       if (disposed) return;
       // A turn that already ended is what the person wanted.
-      notice = result.state === "refused" && result.code === "not_running"
+      notice = !result || (result.state === "refused" && result.code === "not_running")
         ? undefined
         : actionNotice("interrupt", result);
     } catch {

@@ -13,6 +13,14 @@
 
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
+import { requestFiles } from "./agentChatFiles";
+import {
+	type ChatRequestAnswer,
+	permissionAnswer,
+	permissionTitle,
+	singleChoiceAnswer,
+} from "./agentChatPending";
+import type { AgentChatAnswer } from "./agentChatPendingWire";
 import type { UnifiedRow, UnifiedSource } from "./allSessions";
 import { needsPersonParts } from "./agentRowText";
 import { approvalUnshownLine } from "./approvalUnshown";
@@ -24,6 +32,7 @@ import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import { createRequestPresses } from "./requestPress";
 import type { TextPart } from "./textParts";
+import "./agentChatView.css";
 import "./workWaits.css";
 
 /** The row's answers, least committal first: Deny, then Allow once. */
@@ -42,6 +51,8 @@ export interface WaitActions {
 	readonly openLabel?: string;
 	/** Without it an approval's row only opens the agent. */
 	readonly answerApproval?: (card: NeedsYouCard, choice: AgentApprovalChoice) => void;
+	/** Answer a chat-owned agent's permission or single-choice question in place (#2471). */
+	readonly answerChat?: (card: NeedsYouCard, requestId: string, answer: AgentChatAnswer) => void;
 	/** Accept or decline a server key. Without it the card only shows it. */
 	readonly answerKey?: (card: KeyAskCard, accept: boolean) => void;
 }
@@ -58,31 +69,51 @@ const presses = createRequestPresses();
 
 /** The request or wait a row stands for. A Host counts its attention ids from
  * the start of each terminal, so one alone names no request. */
-export function needsYouKey({ view: { row }, approval }: NeedsYouCard): string {
+export function rowRequestKey(
+	row: Pick<UnifiedRow, "source" | "sessionId">,
+	requestId: string | undefined,
+): string {
 	const { source } = row;
 	return JSON.stringify([
 		source.kind === "hub" ? source.hubId : source.serverId,
 		row.sessionId,
 		source.session.terminal_epoch,
-		approval?.attentionId,
+		requestId,
 	]);
 }
 
+export function needsYouKey({ view: { row }, approval, chatRequest }: NeedsYouCard): string {
+	return rowRequestKey(row, approval?.attentionId ?? chatRequest?.pending.request_id);
+}
+
 /**
- * Whether the row still shows its wait: an approval whose answer reached the
- * computer leaves at once, as the chat's card does, and the next catalog read
- * takes the agent out once it moves on.
+ * Whether the row still shows its wait: an approval or chat request whose
+ * answer reached the computer leaves at once, as the chat's card does, and the
+ * next catalog read takes the agent out once it moves on.
  */
 export function waitShown(
 	card: NeedsYouCard,
 	answers: Readonly<Record<string, ApprovalAnswer>>,
+	chatAnswers: Readonly<Record<string, ChatRequestAnswer>> = {},
 ): boolean {
-	return !card.approval || pendingRequestShown(card.approval, answers[needsYouKey(card)]);
+	const key = needsYouKey(card);
+	if (card.approval) return pendingRequestShown(card.approval, answers[key]);
+	if (card.chatRequest) {
+		const answer = chatAnswers[key];
+		return !(answer?.requestId === card.chatRequest.pending.request_id && answer.state === "sent");
+	}
+	return true;
 }
 
 /** Whether the row opens on its approval: the agent waits on one. */
 export function waitsOnApproval(card: NeedsYouCard): boolean {
 	return card.status.kind === "approval";
+}
+
+/** Whether the row renders an inline request card on Home / Work: an approval
+ * wait, or a chat-owned agent's single-choice question (#2471). */
+export function waitsInline(card: NeedsYouCard): boolean {
+	return waitsOnApproval(card) || card.chatRequest?.kind === "question";
 }
 
 /** Tells the presses which answers stand this draw, keys first, so a new
@@ -142,7 +173,11 @@ export function renderApprovalRow(
 	answers: Readonly<Record<string, ApprovalAnswer>>,
 	actions: WaitActions,
 	head: HTMLElement,
+	chatAnswers: Readonly<Record<string, ChatRequestAnswer>> = {},
 ): HTMLElement {
+	if (card.chatRequest?.kind === "permission") {
+		return renderChatPermissionRow(card, card.chatRequest, chatAnswers, actions, head);
+	}
 	const { row } = card.view;
 	const answerApproval = actions.answerApproval;
 	const approval = answerApproval ? card.approval : undefined;
@@ -205,6 +240,130 @@ export function renderApprovalRow(
 		);
 		buttons.append(button);
 	}
+	item.append(buttons);
+	return item;
+}
+
+function renderChatPermissionRow(
+	card: NeedsYouCard,
+	request: Extract<NonNullable<NeedsYouCard["chatRequest"]>, { kind: "permission" }>,
+	chatAnswers: Readonly<Record<string, ChatRequestAnswer>>,
+	actions: WaitActions,
+	head: HTMLElement,
+): HTMLElement {
+	const { row } = card.view;
+	const { pending, rules } = request;
+	const key = needsYouKey(card);
+	const answer = chatAnswers[key];
+	const answerChat = actions.answerChat;
+	const item = element("li", "needs-you__card work-approval");
+	item.dataset.needsYou = row.sessionId;
+	item.dataset.request = key;
+	item.append(head);
+
+	const files = requestFiles(pending);
+	item.append(element("p", "needs-you__ask", permissionTitle(rules, files.length > 0)), ...files);
+	if (rules.summary) {
+		item.append(withMessageLang(element("pre", "needs-you__summary", rules.summary), rules.summary));
+	}
+	if (!rules.allowable) {
+		item.append(element("p", "needs-you__elsewhere", t("agentChat.permission.hint")));
+	}
+	if (answer?.problem) {
+		const problem = element("p", "needs-you__problem", t(answer.problem.key, answer.problem.values));
+		problem.setAttribute("role", "alert");
+		item.append(problem);
+	}
+
+	const buttons = element("div", "needs-you__actions");
+	const open = element(
+		"button",
+		answerChat ? "needs-you__action needs-you__action--aside" : "needs-you__action needs-you__action--primary",
+		actions.openLabel ?? t("home.needsYou.open"),
+	);
+	open.type = "button";
+	open.addEventListener("click", () => actions.open(row.source));
+	buttons.append(open);
+	if (answerChat) {
+		const choose = (allow: boolean, className: string, label: string) => {
+			const button = element("button", className, label);
+			button.type = "button";
+			presses.wire(
+				button,
+				key,
+				() => answer?.state === "sending",
+				() => answerChat(card, pending.request_id, permissionAnswer(rules, allow)),
+			);
+			buttons.append(button);
+		};
+		choose(false, "needs-you__action", t("agentChat.permission.deny"));
+		if (rules.allowable && rules.allowLabel) {
+			choose(true, "needs-you__action needs-you__action--primary", t(rules.allowLabel));
+		}
+	}
+	item.append(buttons);
+	return item;
+}
+
+/** A chat-owned agent's single-choice question answered in its row (#2471). */
+export function renderChatQuestionRow(
+	card: NeedsYouCard,
+	chatAnswers: Readonly<Record<string, ChatRequestAnswer>>,
+	actions: WaitActions,
+	head: HTMLElement,
+): HTMLElement {
+	const request = card.chatRequest;
+	if (request?.kind !== "question") return renderApprovalRow(card, {}, actions, head, chatAnswers);
+	const { row } = card.view;
+	const { pending, question } = request;
+	const key = needsYouKey(card);
+	const answer = chatAnswers[key];
+	const answerChat = actions.answerChat;
+	const item = element("li", "needs-you__card work-approval work-question");
+	item.dataset.needsYou = row.sessionId;
+	item.dataset.request = key;
+	item.append(head);
+
+	const header = question.header?.trim();
+	if (header) item.append(withMessageLang(element("p", "needs-you__header", header), header));
+	item.append(withMessageLang(element("p", "needs-you__ask", question.question), question.question));
+	if (answer?.problem) {
+		const problem = element("p", "needs-you__problem", t(answer.problem.key, answer.problem.values));
+		problem.setAttribute("role", "alert");
+		item.append(problem);
+	}
+
+	const options = element("div", "needs-you__options");
+	options.setAttribute("role", "group");
+	options.setAttribute("aria-label", t("team.question.options"));
+	question.options.forEach((option, index) => {
+		const button = withMessageLang(element("button", "needs-you__option", option.label), option.label);
+		button.type = "button";
+		if (option.description) button.title = option.description;
+		const payload = singleChoiceAnswer(question, index);
+		if (answerChat && payload) {
+			presses.wire(
+				button,
+				key,
+				() => answer?.state === "sending",
+				() => answerChat(card, pending.request_id, payload),
+			);
+		} else {
+			button.disabled = true;
+		}
+		options.append(button);
+	});
+	item.append(options);
+
+	const buttons = element("div", "needs-you__actions");
+	const open = element(
+		"button",
+		answerChat ? "needs-you__action needs-you__action--aside" : "needs-you__action needs-you__action--primary",
+		actions.openLabel ?? t("home.needsYou.open"),
+	);
+	open.type = "button";
+	open.addEventListener("click", () => actions.open(row.source));
+	buttons.append(open);
 	item.append(buttons);
 	return item;
 }

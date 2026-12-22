@@ -184,6 +184,8 @@ where
                 conversation_identity: conversation_identity.cloned(),
                 conversation_writer_released: false,
                 observed_conversation_identity: None,
+                observed_conversation_order: None,
+                prior_observed_conversations: Vec::new(),
                 canonical_rehost_recipe: canonical_rehost_recipe.clone(),
                 created_unix_ms: unix_time_ms(),
                 authority: Some(ManagedCreateLedgerAuthorityV3 {

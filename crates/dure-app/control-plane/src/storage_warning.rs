@@ -13,7 +13,7 @@
 //! descriptor, and every Message has a stable ID, so a restarted control
 //! plane warns nobody twice.
 //!
-//! The same loop removes the store's upgrade backup once it is spent.
+//! The same loop keeps the store itself small ([`crate::store_upkeep`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -34,6 +34,7 @@ use crate::storage_pressure::{
     PressureChange, PressureEpisode, Reading, ReclaimableBuildOutputHint, SAMPLE_INTERVAL,
     VolumePressure, warning_message_with_candidates,
 };
+use crate::store_upkeep::StoreUpkeep;
 use crate::{BackendDispatchError, ControlPlaneError, ServiceState, now_ms, projects_catalog};
 
 const RECORD_FILE: &str = "storage-warnings-v1.json";
@@ -48,13 +49,14 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     let mut interval = tokio::time::interval(SAMPLE_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut warnings = StorageWarnings::default();
+    let mut upkeep = StoreUpkeep::default();
     loop {
         interval.tick().await;
         if !state.is_mutation_authority() {
             continue;
         }
         // First, so the reading below counts the space it frees.
-        let _ = state.store.remove_spent_migration_backups().await;
+        upkeep.pass(&state).await;
         // A failed pass leaves every unsent warning to the next one.
         let _ = tick(&state, &mut warnings, dure_git_checkout::checkout_volume).await;
     }

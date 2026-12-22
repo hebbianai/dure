@@ -34,7 +34,12 @@ pub const HUB_HELLO_VERSION: u16 = 2;
 /// 2. Phone 0.1.13: notice rows, inbox wakes and tool runs in Chat, an ended
 ///    agent's last conversation, a server's exit summary, and background
 ///    work timed on the computer's clock.
-pub const NEWEST_PHONE_FEATURE: u16 = 2;
+/// 3. Phone 0.2.0: Work as the home with search, starting a conversation
+///    (New), pictures and files both ways, Sent, Read and Answered, answers
+///    from a notification, an agent still working, servers and their agents,
+///    the question card, where an agent's password, key or code is given, a
+///    reached usage limit, and a computer that has been quiet for days.
+pub const NEWEST_PHONE_FEATURE: u16 = 3;
 
 /// How long a paired phone waits on its socket for the hub's next bytes
 /// before it tells the person the computer is not answering.

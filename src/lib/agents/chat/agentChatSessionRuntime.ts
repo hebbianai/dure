@@ -8,6 +8,7 @@ import type { AgentInputDelivery } from "../../../../cli/lib/contracts/agent-inp
 import { AgentChatSessionController } from "@/lib/agents/chat/agentChatSessionController";
 import { createAgentChatSessionRegistry } from "@/lib/agents/chat/agentChatSessionRegistry";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
+import { publishConversationPlace } from "@/lib/agents/chat/conversationPresentationState";
 import { observedConversationActivity } from "@/lib/agents/chat/observedRuntimeFacts";
 import {
 	createDureAgentConversationClient,
@@ -83,6 +84,10 @@ const registry = createAgentChatSessionRegistry({
 			) {
 				return;
 			}
+			publishConversationPlace(
+				agent.id,
+				page.place?.kind === "cloud" ? "cloud" : undefined,
+			);
 			const activity = observedConversationActivity(page);
 			state.setSessionActivity(
 				agent.sessionId,

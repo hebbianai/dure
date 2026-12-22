@@ -140,3 +140,48 @@ async fn the_loop_removes_the_stores_spent_upgrade_backup() {
         }
     }
 }
+
+#[tokio::test]
+async fn receipts_go_only_while_this_backend_holds_the_store_and_then_once_a_day() {
+    use sqlx::Connection;
+
+    let (_root, mut state, _launcher, _prompts) = fixture_with_delivery(vec![], vec![]).await;
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path());
+    let mut connection = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    let old_receipt = "INSERT INTO client_view_write_receipts VALUES \
+        ('old', 1, 't', 'u', 'c', 1, 'i', 'v', 0, '{}', 1, 1)";
+    let count = "SELECT COUNT(*) FROM client_view_write_receipts";
+    sqlx::query(old_receipt)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    let mut upkeep = crate::store_upkeep::StoreUpkeep::default();
+
+    upkeep.pass(&state).await;
+    let kept: i64 = sqlx::query_scalar(count)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1, "another backend holds the store");
+
+    make_fixture_mutation_authority(&mut state);
+    upkeep.pass(&state).await;
+    let kept: i64 = sqlx::query_scalar(count)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(kept, 0, "the next pass goes on");
+
+    sqlx::query(old_receipt)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    upkeep.pass(&state).await;
+    let kept: i64 = sqlx::query_scalar(count)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1, "the next trim is a day later");
+}

@@ -414,13 +414,13 @@ export function workScopes(list: WorkList): {
  * whatever Space a computer seats it in, the agents that wait on the person,
  * and the server keys that do. */
 export function projectWork(
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "said">,
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "said" | "chatPending">,
 	options: WorkListOptions = {},
 ): { readonly rows: readonly HomeRow[]; readonly list: WorkList; readonly keys: readonly KeyAskCard[] } {
 	const { rows } = homeRows(model);
 	return {
 		rows,
-		list: workList(rows, model.said ?? [], needsYou(rows), options),
+		list: workList(rows, model.said ?? [], needsYou(rows, model.chatPending), options),
 		keys: keyAskCards(model.hubs),
 	};
 }

@@ -243,13 +243,14 @@ while the app is closed and the app and the phone show it. The Work view places
 only agents the app lists: for a side the app's Agent list does not hold, such
 as an agent a schedule started, the command says so (`listed: false` in
 `--json`) and prints the `dure runs open` command that opens it in a Space.
-`dure runs show` prints who manages an agent now. The backend refuses
-the agent itself, a manager below it and a manager on another backend; a
-manager in another project is refused by the CLI when the app's Agent list names
-both. With `--backend SERVER`, a server's agent also goes under an agent of this
-computer (`agent_manager.servers.v1`): only this computer keeps that, and it
-only changes where the agent is listed. Its Run keeps the parent it was started
-with, which `dure wait --children` and child result Messages follow.
+`dure runs show` prints who manages an agent now. With `--backend SERVER`, a
+server's agent also goes under an agent of this computer
+(`agent_manager.servers.v1`): only this computer keeps that, and it only changes
+where the agent is listed. Any other manager on another backend is refused, as
+are the agent itself and a manager below it; on one backend, the CLI refuses a
+manager in another project when the app's Agent list names both. Its Run keeps
+the parent it was started with, which `dure wait --children` and child result
+Messages follow.
 
 `dure runs rename AGENT "NAME"` gives an agent a name in plain words, in any
 language and up to 60 characters. The backend keeps it (`agent_name.v1`), and
@@ -1718,7 +1719,8 @@ When the person has to choose, ask with the choices on a card: give
 question. Their answer comes to you as their message, in the words of what
 they chose; they may answer in their own words instead. The receipt names the
 question's message: once it needs no answer any more, withdraw it with
-`dure notify --withdraw SEQ`. Never ask for a password, a key or a token.
+`dure notify --withdraw SEQ`. Never ask for a password, a key or a token in a
+message or a field: a command that needs one gets it with `dure secret run`.
 
 ```sh
 dure notify --option "Add the column now" --option "Wait for the backfill" "Which migration should I run?"
@@ -1733,6 +1735,22 @@ you would have asked ("As you decided on Dec 20: start fresh."); otherwise run
 that command. A decision is never a permission: mark a question that asks leave
 to spend money, delete, publish, give access or sign in with `--permission`,
 which always goes out and is answered each time.
+
+When a command needs a password, a key or a code, run it from your own shell
+with `dure secret run NAME=LABEL -- <command...>`. The first run asks the person
+and ends at once with exit 75: run the same command in the same folder again
+when their answer comes. The command then gets the value in `NAME`, and what it
+prints comes back with `[NAME]` in its place. The command runs as written,
+without a shell: use a variable the program reads itself, such as `NPM_TOKEN` or
+`PGPASSWORD`, or a script that reads `NAME`. Never put the value, or `"$NAME"`,
+in its arguments: your own shell expands `"$NAME"` first. It is used once: it
+goes when the command succeeds, and an hour after the person gave it. It works
+in a terminal pane on this computer.
+
+```sh
+dure secret run NPM_TOKEN="npm token" -- npm publish
+dure secret run PGPASSWORD="staging database password" -- psql -h db.internal -U app -c "select 1"
+```
 
 Notify when the person has to act or would want to know now: a decision only
 they can make, a blocker you cannot clear, or the end of long work they are

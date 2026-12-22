@@ -1,11 +1,12 @@
 /** Answering an approval from home's Needs you section. */
 
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import { sendApprovalAnswer } from "./approvalAnswers";
+import type { ApprovalGate } from "./approvalGate";
 import { allowShown } from "./approvalUnshown";
 import { type ApprovalAnswer, approvalAnswerProblem } from "./chat";
 import { needsYouKey } from "./workWaits";
 import type { NeedsYouCard } from "./homeProjection";
-import type { ipc } from "./ipc";
 
 /** Home's latest answers, each under the card it answers (`needsYouKey`). */
 export type HomeApprovalAnswers = Readonly<Record<string, ApprovalAnswer>>;
@@ -13,10 +14,8 @@ export type HomeApprovalAnswers = Readonly<Record<string, ApprovalAnswer>>;
 export interface HomeApprovalPort {
 	answers(): HomeApprovalAnswers;
 	update(answers: HomeApprovalAnswers): void;
-	/** `send` past the approval sheet of the card `key`, or undefined when the
-	 * person turned the sheet down. */
-	admit<T>(key: string, send: () => Promise<T>): Promise<T | undefined>;
-	send: typeof ipc.hubAgentApprovalAnswer;
+	/** The approval sheet the answer passes. */
+	gate(): ApprovalGate;
 }
 
 /**
@@ -48,15 +47,15 @@ export async function answerHomeApproval(
 	};
 	let next: ApprovalAnswer | undefined;
 	try {
-		const result = await port.admit(key, () =>
-			port.send(
-				source.hubId,
-				target,
-				session.terminal_epoch,
-				attentionId,
-				choice,
-				allowShown(request, choice),
-			),
+		const result = await sendApprovalAnswer(
+			port.gate(),
+			key,
+			source.hubId,
+			target,
+			session.terminal_epoch,
+			attentionId,
+			choice,
+			allowShown(request, choice),
 		);
 		const problem = result && approvalAnswerProblem(result);
 		if (problem) next = { attentionId, state: "failed", problem };

@@ -167,6 +167,7 @@ mod stdio_connection_driver;
 mod storage_api;
 mod storage_pressure;
 mod storage_warning;
+mod store_upkeep;
 mod structured_provider_composition;
 mod structured_provider_runtime;
 #[allow(clippy::print_stderr)] // Until its lines are events too (#2570).
@@ -4270,6 +4271,11 @@ async fn dispatch_authorized(
             phone_hub::personal_ops::dispatch(state, &request.operation, &request.body)
         })
         .await;
+    }
+    // Served on this computer's socket alone (`handle_connection`), where the
+    // caller's process is known; every other way it is refused by name.
+    if request.operation == phone_hub::personal_secret::OPERATION {
+        return Err(phone_hub::personal_secret::elsewhere());
     }
     if let Some(result) = boxed_operation(|| {
         child_result_notices::serve(

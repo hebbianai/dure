@@ -4,8 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { managedFence } from "../../crates/dure-app/resources/managed-hook-report.mjs";
 import {
-  applyOpenCodeEvent, claimOpenCodeReporter, createOpenCodeActivity, managedFence, nextOpenCodeReport,
+  applyOpenCodeEvent, claimOpenCodeReporter, createOpenCodeActivity, nextOpenCodeReport,
 } from "../../crates/dure-app/resources/managed-opencode-state.mjs";
 
 const environment = Object.fromEntries(["WORKSPACE_ID", "SESSION_ID", "RUNNER_PRINCIPAL", "RUNNER_INSTANCE",
@@ -139,16 +140,6 @@ test("only the first OpenCode in a terminal reports for it", () => {
   assert.equal(launched.DURE_OPENCODE_REPORTER_PID, "41");
   assert.equal(claimOpenCodeReporter(launched, 41), true, "a reload in the same process keeps reporting");
   assert.equal(claimOpenCodeReporter({ ...launched }, 77), false, "an OpenCode started by a tool stays quiet");
-});
-
-test("an incomplete Host fence cannot report", () => {
-  assert.deepEqual(fence.session_id, "fixture-SESSION_ID");
-  for (const key of Object.keys(environment)) {
-    const incomplete = { ...environment };
-    delete incomplete[key];
-    assert.equal(managedFence(incomplete), undefined, key);
-  }
-  assert.equal(managedFence({ ...environment, HMUX_TERMINAL_EPOCH: "" }), undefined);
 });
 
 function publishPlugin(t) {

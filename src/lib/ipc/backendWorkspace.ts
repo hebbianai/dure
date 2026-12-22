@@ -27,6 +27,10 @@ const KEEPS_ANSWERS = "conversations.ask.v1";
  * its project (#2846). Only this computer's: a server's backend owns what its
  * projects allow, so a decision kept here holds for none of them. */
 const KEEPS_DECISIONS = "conversations.decisions.v1";
+
+/** What this computer's backend lists while it holds a value the person
+ * gives one command of an agent's (#2843). A server's is never given one. */
+const HOLDS_SECRETS = "team.personal_secret.v1";
 /** What a backend from before the request itself comes to: this computer's,
  * and a server's. */
 const FROM_BEFORE: ReadonlySet<string> = new Set(["hosting.update", "hosting.server_update"]);
@@ -46,6 +50,9 @@ export type WorkspaceStatus =
 			answers?: true;
 			/** The person can keep an answer as decided for its project. */
 			decisions?: true;
+			/** A value the person gives one command of an agent's can be
+			 * given there: this computer's backend only. */
+			secrets?: true;
 	  }
 	| { says: "empty" }
 	| { says: "old" }
@@ -70,6 +77,7 @@ export async function backendWorkspace(profile: string): Promise<WorkspaceStatus
 			files: offered.includes(KEEPS_FILES),
 			...(offered.includes(KEEPS_ANSWERS) ? { answers: true as const } : {}),
 			...(here && offered.includes(KEEPS_DECISIONS) ? { decisions: true as const } : {}),
+			...(here && offered.includes(HOLDS_SECRETS) ? { secrets: true as const } : {}),
 		};
 	return { says: personal?.unavailable ? "unreachable" : "empty" };
 }

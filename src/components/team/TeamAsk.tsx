@@ -1,27 +1,42 @@
 import { Check } from "lucide-react";
-import { useId, useState } from "react";
+import { useCallback, useEffect, useId, useReducer, useRef, useState } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamKeepDecided } from "@/components/team/TeamDecisions";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { InsetPanel } from "@/components/ui/inset-panel";
 import { Label } from "@/components/ui/label";
 import { WholeWords } from "@/components/ui/whole-words";
-import { t } from "@/lib/i18n";
+import { t, tAround } from "@/lib/i18n";
 import { answerFitsResponse } from "@/lib/interactions/interactionProjection";
-import { askNoteKey, fieldsAnswer, keptFor, settledAnswer, withinFieldBytes } from "@/lib/team/askCard";
+import {
+	askNoteKey,
+	fieldsAnswer,
+	keptFor,
+	pastesLines,
+	secretCardView,
+	secretValueProblem,
+	settledAnswer,
+	withinFieldBytes,
+} from "@/lib/team/askCard";
 import {
 	type ConversationKey,
 	conversationOf,
 	type TeamAnswerGiven,
 	type TeamAnswerValue,
+	type TeamAsk as TeamAskState,
 	type TeamAskField,
 	type TeamAskResponse,
+	type TeamHeldSecret,
 	type TeamMessage,
 	type TeamNotice,
+	type TeamOutcome,
+	type TeamSecretActions,
 } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
+import { clockTime } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 
 type Select = Extract<TeamAskResponse, { kind: "select" }>;
@@ -154,6 +169,268 @@ function Fields({
 	);
 }
 
+type SecretResponse = Extract<TeamAskResponse, { kind: "secret" }>;
+
+/** Why the typed value can't be given, by the words that say so. */
+const VALUE_PROBLEM = {
+	lines: "team.secret.valueLines",
+	control: "team.secret.valueControl",
+	short: "team.secret.valueShort",
+	long: "team.secret.valueLong",
+} as const;
+
+/** How a value given ended, or where it stands, in words. */
+const SECRET_NOTE = {
+	used: "team.secret.used",
+	takenBack: "team.secret.takenBack",
+	timeUp: "team.secret.timeUp",
+	declined: "team.secret.declined",
+	given: "team.secret.given",
+	gone: "team.secret.gone",
+} as const;
+
+/** Where a value can't be given from here: in Work on the computer the
+ * agent's backend runs on, named whole as the person calls it where this
+ * app knows the name. */
+function GiveItOn({ computer }: { computer: string | undefined }) {
+	if (computer === undefined) return <p className="m-0 text-muted-foreground">{t("team.secret.elsewhereUnnamed")}</p>;
+	const [before, after] = tAround("team.secret.elsewhere", "computer");
+	return (
+		<p className="m-0 text-muted-foreground">
+			{before}
+			<WholeWords text={computer} />
+			{after}
+		</p>
+	);
+}
+
+/** A line whose words hold `code` at `slot`, drawn as code and kept whole
+ * where it can be: the words around it are the reader's language. */
+function WithCode({ words, slot, code }: { words: string; slot: string; code: string }) {
+	const [before, after] = tAround(words, slot);
+	return (
+		<p className="m-0 text-muted-foreground">
+			{before}
+			<code className="font-mono break-all text-foreground">{code}</code>
+			{after}
+		</p>
+	);
+}
+
+/** What this computer's backend holds of the card at `seq`: read as the
+ * card shows, after each change made from it, each time the conversation
+ * hears a message, and once the value's hour is up. `none`: it holds
+ * nothing of this card. */
+function useHeldSecret(
+	secrets: TeamSecretActions | undefined,
+	conversation: ConversationKey,
+	seq: number,
+	heard: number,
+): { held: TeamHeldSecret | "none" | undefined; nowMs: number; readAgain: () => void } {
+	const [held, setHeld] = useState<TeamHeldSecret | "none">();
+	const [nowMs, setNowMs] = useState(() => Date.now());
+	const [reads, readAgain] = useReducer((count: number) => count + 1, 0);
+	useEffect(() => {
+		if (!secrets) return;
+		let current = true;
+		void secrets.held(conversation).then((cards) => {
+			if (!current || cards === undefined) return;
+			setHeld(cards.find((card) => card.seq === seq) ?? "none");
+			setNowMs(Date.now());
+		});
+		return () => {
+			current = false;
+		};
+	}, [secrets, conversation, seq, heard, reads]);
+	const untilMs = held !== undefined && held !== "none" && held.state === "held" ? held.untilMs : undefined;
+	useEffect(() => {
+		if (untilMs === undefined) return;
+		const timer = window.setTimeout(
+			() => {
+				setNowMs(Date.now());
+				readAgain();
+			},
+			Math.max(0, untilMs - Date.now()) + 1_000,
+		);
+		return () => window.clearTimeout(timer);
+	}, [untilMs]);
+	return { held, nowMs, readAgain };
+}
+
+/** The card of a value an agent's command asks for (#2843): the command
+ * and its folder exactly, a masked box for the value with Give once and
+ * Decline, and once given, where it stands, with Take it back while it is
+ * held. The value goes to this computer's backend alone, which tells the
+ * agent that it was given, never what it is. Where that backend does not
+ * take it, the card says so; it is declined from anywhere. */
+function Secret({
+	conversation,
+	message,
+	ask,
+	response,
+	settled,
+	closed,
+	decline,
+}: {
+	conversation: ConversationKey;
+	message: TeamMessage;
+	ask: TeamAskState;
+	response: SecretResponse;
+	settled: TeamAnswerValue | "words" | undefined;
+	closed: boolean;
+	decline: Answering;
+}) {
+	const id = useId();
+	const { snapshot, actions } = useTeamChannels();
+	const secrets = actions.secrets;
+	// The computer the agent's backend runs on: a server's, as the person
+	// calls it; this computer's has no name here.
+	const { organization } = conversationOf(conversation);
+	const computer = snapshot.organizations.find((each) => each.id === organization)?.server;
+	// The value is in the box alone, never in this card's state: what is
+	// kept is whether there is one and why it can't be given. The box is
+	// emptied when it goes, as on Give.
+	const box = useRef<HTMLInputElement | null>(null);
+	const holdBox = useCallback((node: HTMLInputElement) => {
+		box.current = node;
+		return () => {
+			node.value = "";
+			box.current = null;
+		};
+	}, []);
+	const [typed, setTyped] = useState<{ filled: boolean; problem?: ReturnType<typeof secretValueProblem> }>({
+		filled: false,
+	});
+	const [joined, setJoined] = useState(false);
+	const [busy, setBusy] = useState(false);
+	const [notice, setNotice] = useState<TeamNotice>();
+	const heard = snapshot.messages.get(conversation)?.length ?? 0;
+	const { held, nowMs, readAgain } = useHeldSecret(secrets, conversation, message.seq, heard);
+	const here = secrets !== undefined && message.author !== snapshot.viewer;
+	const view = secretCardView(ask, settled, held, here, nowMs);
+	const { problem } = typed;
+	const off = busy || closed || decline.off;
+	const change = (request: (secrets: TeamSecretActions) => Promise<TeamOutcome>) => {
+		if (!secrets) return;
+		setBusy(true);
+		void settle(() => request(secrets)).then((outcome) => {
+			setBusy(false);
+			setNotice(outcome.notice);
+			readAgain();
+		});
+	};
+	const note = view.view in SECRET_NOTE ? SECRET_NOTE[view.view as keyof typeof SECRET_NOTE] : undefined;
+	return (
+		<div className="flex max-w-md flex-col gap-1.5">
+			<WithCode words="team.secret.as" slot="name" code={response.name} />
+			<InsetPanel className="px-2 py-1">
+				<code className="font-mono break-all whitespace-pre-wrap">{response.command}</code>
+			</InsetPanel>
+			<WithCode words="team.secret.in" slot="folder" code={response.folder} />
+			{view.view === "give" && (
+				<form
+					className="flex flex-col gap-1.5"
+					onSubmit={(event) => {
+						event.preventDefault();
+						const value = box.current?.value ?? "";
+						if (off || value === "" || secretValueProblem(value) !== undefined) return;
+						// Out of the box at once: the backend holds it now.
+						if (box.current) box.current.value = "";
+						setTyped({ filled: false });
+						change((secrets) => secrets.give(conversation, message.seq, value));
+					}}
+				>
+					<Label htmlFor={id} className="text-[length:inherit] leading-[inherit] font-normal text-muted-foreground">
+						{response.label}
+					</Label>
+					<Input
+						id={id}
+						type="password"
+						autoComplete="off"
+						autoCapitalize="off"
+						autoCorrect="off"
+						spellCheck={false}
+						ref={holdBox}
+						className="h-auto min-h-7 text-[length:inherit] leading-[inherit]"
+						disabled={off}
+						onPaste={(event) => {
+							// A box of one line joins pasted lines into one value.
+							if (!pastesLines(event.clipboardData.getData("text"))) return;
+							event.preventDefault();
+							setJoined(true);
+						}}
+						onChange={(event) => {
+							const value = event.target.value;
+							setJoined(false);
+							setTyped({ filled: value !== "", problem: value === "" ? undefined : secretValueProblem(value) });
+						}}
+					/>
+					{(joined || problem !== undefined) && (
+						<p className="m-0 text-muted-foreground">{t(VALUE_PROBLEM[joined ? "lines" : (problem ?? "lines")])}</p>
+					)}
+					<div className="flex flex-wrap gap-1.5">
+						<Button
+							type="submit"
+							size="xs"
+							wrap
+							className="text-[length:inherit] leading-[inherit]"
+							disabled={off || !typed.filled || problem !== undefined}
+						>
+							{t("team.secret.give")}
+						</Button>
+						<Button
+							type="button"
+							size="xs"
+							wrap
+							variant="outline"
+							className="text-[length:inherit] leading-[inherit] font-normal"
+							disabled={off}
+							onClick={() => decline.send({ kind: "secret", given: false })}
+						>
+							{t("team.secret.decline")}
+						</Button>
+					</div>
+				</form>
+			)}
+			{view.view === "held" && (
+				<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+					<p className="m-0 text-muted-foreground">{t("team.secret.held", { time: clockTime(view.untilMs) })}</p>
+					<Button
+						type="button"
+						size="xs"
+						wrap
+						variant="outline"
+						className="text-[length:inherit] leading-[inherit] font-normal"
+						disabled={busy || closed}
+						onClick={() => change((secrets) => secrets.takeBack(conversation, message.seq))}
+					>
+						{t("team.secret.takeBack")}
+					</Button>
+				</div>
+			)}
+			{note && <p className="m-0 text-muted-foreground">{t(note)}</p>}
+			{/* Why it can't be given here comes first, then what can be done. */}
+			{view.view === "elsewhere" && <GiveItOn computer={computer} />}
+			{view.view === "elsewhere" && decline.allowed && (
+				<Button
+					type="button"
+					size="xs"
+					wrap
+					variant="outline"
+					className="self-start text-[length:inherit] leading-[inherit] font-normal"
+					disabled={off}
+					onClick={() => decline.send({ kind: "secret", given: false })}
+				>
+					{t("team.secret.decline")}
+				</Button>
+			)}
+			{/* A change not taken, while the card still stands where it was:
+			    one that moved on since says so itself. */}
+			{notice && (view.view === "give" || view.view === "held") && <TeamInlineNotice notice={notice} />}
+		</div>
+	);
+}
+
 /** The line under a server agent's question that asks leave: the leave is
  * for that server, named as the person calls it, its words kept whole. */
 function AsksOn({ server }: { server: string }) {
@@ -215,6 +492,17 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 		<div data-slot="team-ask" className="flex flex-col gap-1.5 pt-0.5">
 			{response.kind === "select" && <Choices response={response} settled={value} answering={answering} />}
 			{response.kind === "fields" && <Fields fields={response.fields} settled={value} answering={answering} />}
+			{response.kind === "secret" && (
+				<Secret
+					conversation={conversation}
+					message={message}
+					ask={ask}
+					response={response}
+					settled={settled}
+					closed={closed}
+					decline={answering}
+				/>
+			)}
 			{server !== undefined && <AsksOn server={server} />}
 			{note && <p className="m-0 text-muted-foreground">{t(note)}</p>}
 			{notice && <TeamInlineNotice notice={notice} />}
