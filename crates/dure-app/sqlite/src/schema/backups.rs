@@ -140,12 +140,14 @@ pub(crate) async fn remove_spent_backups(
     pool: &SqlitePool,
     database_path: &Path,
 ) -> Result<(), DomainStoreErrorV1> {
-    let metadata = super::read_pool_metadata(pool).await?;
-    if metadata.migration.is_some()
-        || metadata.schema_info.schema_version != CURRENT_STORE_SCHEMA_VERSION
-    {
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| map_sqlx("remove_spent_backups", error))?;
+    if !super::is_settled_at_current_schema(&mut connection).await? {
         return Ok(());
     }
+    drop(connection);
     let database_path = database_path.to_path_buf();
     // Removing a file of several gigabytes can take a while.
     tokio::task::spawn_blocking(move || {

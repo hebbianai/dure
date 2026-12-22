@@ -4027,6 +4027,15 @@ fn migration_step_is_already_complete(metadata: &Metadata, to_version: u32) -> b
             .is_none_or(|marker| marker.from_version >= to_version)
 }
 
+/// Whether the store is at this release's schema with no upgrade in progress.
+pub(crate) async fn is_settled_at_current_schema(
+    connection: &mut SqliteConnection,
+) -> Result<bool, DomainStoreErrorV1> {
+    let metadata = read_metadata(connection).await?;
+    Ok(metadata.migration.is_none()
+        && metadata.schema_info.schema_version == CURRENT_STORE_SCHEMA_VERSION)
+}
+
 async fn read_pool_metadata(pool: &SqlitePool) -> Result<Metadata, DomainStoreErrorV1> {
     let mut connection = pool
         .acquire()

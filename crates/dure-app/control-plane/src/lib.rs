@@ -156,6 +156,7 @@ mod stdio_connection_driver;
 mod storage_api;
 mod storage_pressure;
 mod storage_warning;
+mod store_upkeep;
 mod structured_provider_composition;
 mod structured_provider_runtime;
 mod team;
