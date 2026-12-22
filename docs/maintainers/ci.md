@@ -360,9 +360,9 @@ passes.
 
 Every workflow that pull requests run keeps one run in flight per pull request:
 a newer update cancels the older run. Merging or closing the pull request also
-starts a run of the three that can wait in a line for hosted runners (public
-repository checks, Windows and Linux desktop): it runs no job and only cancels
-the run still going, which GitHub would leave going and in that line. Runs for pushes,
+starts a run of the three that can wait for their turn before they take hosted
+runners (public repository checks, Windows and Linux desktop): it runs no job and
+only cancels the run still going, which GitHub would leave going and waiting. Runs for pushes,
 dispatches, releases and schedules are never cancelled by a newer run. When an
 entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
 the entries behind it with new runs; the

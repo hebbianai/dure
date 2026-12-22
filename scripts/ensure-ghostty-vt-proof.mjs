@@ -70,7 +70,7 @@ const REPOSITORY_ROOT = fs.realpathSync(
   path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
 );
 // What a host that cannot build a proof uses instead: what a workflow prepared on
-// a hosted Mac, where one does (#1916), keyed by platform and arch.
+// a hosted runner, where one does (#1916), keyed by platform and arch.
 const LINUX_SUPPLY =
   "On Linux, a package takes its Hmux programs from the supply that the Linux desktop packages workflow prepares: download a run's linux-packages-<run>-supply artifact, check out the commit its receipt.json names and run DURE_LINUX_SUPPLY_DIR=<unpacked folder> pnpm app:linux:build.";
 const PREPARED_ELSEWHERE = {

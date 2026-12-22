@@ -627,8 +627,9 @@ fetch, so use a run started by hand for the commit you want.
 To build your own branch, enable Actions on your fork and start a workflow there,
 for example `gh workflow run windows-desktop.yml -R <owner>/dure --ref <branch>`
 or `gh workflow run linux-desktop.yml -R <owner>/dure --ref <branch>`. The
-Windows one takes a hosted macOS runner for its inputs. Frontend and shared-code checks need none
-of this. In your pull request, say which native checks you could not run.
+Windows one takes a hosted macOS runner for its inputs. Frontend and
+shared-code checks need none of this. In your pull request, say which native
+checks you could not run.
 
 #### Hmux tests on Linux
 
