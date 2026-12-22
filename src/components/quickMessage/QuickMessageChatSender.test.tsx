@@ -14,6 +14,7 @@ import type { AgentConversationInvalidationV1, DureAgentConversationClient } fro
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { type QuickPromptPort, quickChatPromptAgent, useQuickPrompt } from "@/lib/quickMessage/quickMessagePrompt";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { windowChatViews } from "@/lib/team/chatViews";
 import { cloudProvider } from "@/lib/work/cloudPlace";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -95,6 +96,9 @@ vi.mock("@/components/workspace/useAgentSessionWindowLaunchSelection", async (or
 	useAgentPaneLaunchSelection: () => mocks.launch(),
 }));
 vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => null }));
+// The main window, by its label: without one a window says no view at all,
+// and nothing here could tell that this sender says none.
+vi.mock("@tauri-apps/api/webviewWindow", () => ({ getCurrentWebviewWindow: () => ({ label: "main" }) }));
 
 import { QuickMessagePromptSender } from "@/components/quickMessage/QuickMessagePromptSender";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -307,6 +311,7 @@ afterEach(() => {
 	useAgentAttention.setState({ displayStates: {}, turns: {}, readMarks: {}, watchedFinishes: {} });
 	usePreviousBackendStore.setState(usePreviousBackendStore.getInitialState(), true);
 	useStore.setState({ agents: [], projects: [], chatDrafts: {} });
+	useWindowSidebarStore.setState(useWindowSidebarStore.getInitialState(), true);
 	vi.restoreAllMocks();
 });
 
@@ -671,8 +676,10 @@ describe("QuickMessageChatSender", () => {
 	// against a later addition, by the function the agent's pane acknowledges
 	// with (useAgentPaneAttentionAck) and by the marks themselves.
 	it("marks nothing read", async () => {
-		// A window in front, where a pane that showed the agent would read it.
+		// A window in front on the Spaces deck, where a pane that showed the
+		// agent would read it (useAgentPaneAttentionAck).
 		vi.spyOn(document, "hasFocus").mockReturnValue(true);
+		useWindowSidebarStore.getState().setTab("spaces");
 		const { chat } = stage();
 		useAgentAttention.setState({
 			turns: { [chat.agent.id]: { terminalEpoch: "epoch-one", completed: 2 } },
