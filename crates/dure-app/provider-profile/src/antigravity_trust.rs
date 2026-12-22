@@ -4,6 +4,7 @@ use std::fs::{File, Permissions};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use fs2::FileExt;
 use serde_json::Value;
@@ -17,6 +18,9 @@ use super::{
 const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
 
 const TRUSTED_FOLDERS: &str = "trustedWorkspaces";
+
+/// How long an agent's start waits for another's write to the settings.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 
 /// Whether agy trusts `workspace`: its `settings.json` lists that exact folder
 /// in `trustedWorkspaces`, where agy records each folder a person trusts at
@@ -33,7 +37,10 @@ pub(crate) fn workspace_trusted(settings: &Path, workspace: &Path) -> Result<boo
         Ok(_) => std::fs::read(settings).map_err(|error| error.to_string())?,
     };
     let document: Value = serde_json::from_slice(&source).map_err(|error| error.to_string())?;
-    Ok(names(&trusted_folders(&document)?, &resolved(workspace)?))
+    let workspace = resolved(workspace)?;
+    Ok(trusted_folders(&document)?
+        .iter()
+        .any(|entry| canonical(entry) == workspace))
 }
 
 /// Adds `worktree` to the folders agy trusts when it already trusts
@@ -41,8 +48,11 @@ pub(crate) fn workspace_trusted(settings: &Path, workspace: &Path) -> Result<boo
 /// worktree of, and says whether it did. agy 1.6.1 asks in every worktree of a
 /// trusted repository. The caller vouches for the two folders' relation.
 ///
+/// Both are compared as agy compares them, by the entry's text. A link that
+/// was trusted may lead to another repository by now, so it gives no trust.
+///
 /// Only that entry is added. A settings file that is not the user's own
-/// regular file, or that changes meanwhile, is left as it is.
+/// regular file under one name, or that changes meanwhile, is left as it is.
 pub(crate) fn carry_repository_trust(
     settings: &Path,
     repository: &Path,
@@ -62,10 +72,16 @@ fn carry_with_hook(
     }
     let folder = settings.parent().ok_or("agy settings have no folder")?;
     // Two agents that start at once each add their own worktree. The lock is
-    // on the folder itself, so it leaves no file among agy's.
+    // on the folder itself, so it needs no lock file among agy's.
     let lock = File::open(require_owned_real_directory(folder, "agy settings folder")?)
         .map_err(|error| error.to_string())?;
-    lock.lock_exclusive().map_err(|error| error.to_string())?;
+    let deadline = Instant::now() + LOCK_WAIT;
+    while let Err(error) = lock.try_lock_exclusive() {
+        if error.kind() != std::io::ErrorKind::WouldBlock || Instant::now() >= deadline {
+            return Err(format!("agy settings are in use: {error}"));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 
     let Some(before) = read_settings_file(settings)? else {
         return Ok(false);
@@ -74,15 +90,18 @@ fn carry_with_hook(
     if source.len() as u64 > MAX_SETTINGS_BYTES {
         return Err("agy settings are not a readable settings file".into());
     }
+    if generation.link_count != 1 {
+        return Err(
+            "agy settings have another hard link, which a new file would leave behind".into(),
+        );
+    }
     let mut document: Value = serde_json::from_slice(source).map_err(|error| error.to_string())?;
     let trusted = trusted_folders(&document)?;
-    let worktree = resolved(worktree)?;
-    let worktree = worktree
-        .to_str()
-        .ok_or("the worktree's path is not valid Unicode")?;
-    // agy compares the text of an entry, so another name of the worktree does
-    // not count as its entry.
-    if trusted.contains(&worktree) || !names(&trusted, &resolved(repository)?) {
+    let (repository, worktree) = (resolved(repository)?, resolved(worktree)?);
+    let [Some(repository), Some(worktree)] = [repository.to_str(), worktree.to_str()] else {
+        return Err("a folder's path is not valid Unicode".into());
+    };
+    if trusted.contains(&worktree) || !trusted.contains(&repository) {
         return Ok(false);
     }
     if let Some(entries) = document
@@ -131,11 +150,6 @@ fn trusted_folders(document: &Value) -> Result<Vec<&str>, String> {
             .ok_or_else(|| "agy trustedWorkspaces lists a value that is not a path".into()),
         Some(_) => Err("agy trustedWorkspaces is not a list".into()),
     }
-}
-
-/// Whether `trusted` names `folder`, under any name the file system has for it.
-fn names(trusted: &[&str], folder: &Path) -> bool {
-    trusted.iter().any(|entry| canonical(entry) == folder)
 }
 
 fn resolved(folder: &Path) -> Result<PathBuf, String> {
@@ -313,12 +327,41 @@ mod tests {
     }
 
     #[test]
-    fn a_repository_trusted_through_a_link_carries_its_trust() {
+    fn a_link_that_was_trusted_gives_no_trust_to_where_it_leads_now() {
         let home = Home::trusting(|base| base.join("link"));
         let link = home.repository.ancestors().nth(2).unwrap().join("link");
         std::os::unix::fs::symlink(&home.repository, link).unwrap();
-        assert_eq!(home.carry(), Ok(true));
-        assert_eq!(workspace_trusted(&home.settings, &home.worktree), Ok(true));
+        let before = home.text();
+        assert_eq!(home.carry(), Ok(false));
+        assert_eq!(home.text(), before);
+    }
+
+    #[test]
+    fn a_project_opened_through_a_link_is_recorded_under_its_own_path() {
+        let home = Home::trusting_the_repository();
+        let link = home.repository.with_file_name("link");
+        std::os::unix::fs::symlink(&home.repository, &link).unwrap();
+        let worktree = link.join(".worktrees/task");
+        assert_eq!(
+            carry_repository_trust(&home.settings, &link, &worktree),
+            Ok(true)
+        );
+        let document: Value = serde_json::from_str(&home.text()).unwrap();
+        assert_eq!(
+            document[TRUSTED_FOLDERS],
+            serde_json::json!([home.repository, home.worktree])
+        );
+    }
+
+    #[test]
+    fn settings_another_process_holds_are_left_after_a_short_wait() {
+        let home = Home::trusting_the_repository();
+        let before = home.text();
+        let held = File::open(home.settings.parent().unwrap()).unwrap();
+        held.lock_exclusive().unwrap();
+        let refused = home.carry().unwrap_err();
+        assert!(refused.starts_with("agy settings are in use"), "{refused}");
+        assert_eq!(home.text(), before);
     }
 
     #[test]
@@ -343,6 +386,13 @@ mod tests {
         assert!(home.carry().is_err());
         assert_eq!(home.text(), before);
         assert!(home.settings.is_symlink());
+
+        let home = Home::trusting_the_repository();
+        let other = home.settings.with_file_name("dotfiles.json");
+        std::fs::hard_link(&home.settings, &other).unwrap();
+        let before = home.text();
+        assert!(home.carry().is_err());
+        assert_eq!(home.text(), before);
 
         let home = Home::trusting_the_repository();
         std::fs::write(&home.settings, "not json").unwrap();
