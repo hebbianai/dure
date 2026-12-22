@@ -2599,12 +2599,13 @@ mod tests {
             assert_eq!(carry(&inner).await, Ok(false), "{}", other.display());
         }
         trust(&repository);
-        for worktree in [&inner, &beside] {
-            let read = || registry.workspace_trusted(&antigravity, &default, worktree);
-            assert_eq!(read().await, Ok(false));
-            assert_eq!(carry(worktree).await, Ok(true));
-            assert_eq!(read().await, Ok(true));
-        }
+        let read = |worktree| registry.workspace_trusted(&antigravity, &default, worktree);
+        assert_eq!(read(&inner).await, Ok(false));
+        assert_eq!(carry(&inner).await, Ok(true));
+        assert_eq!(read(&inner).await, Ok(true));
+        // A worktree outside the trusted folder still asks.
+        assert!(carry(&beside).await.is_err());
+        assert_eq!(read(&beside).await, Ok(false));
         // Claude and Codex look a worktree's repository up themselves.
         for provider in ["claude", "codex"] {
             let provider = ProviderIdV1::new(provider).unwrap();
