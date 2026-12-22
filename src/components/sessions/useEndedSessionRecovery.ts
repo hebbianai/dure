@@ -25,6 +25,23 @@ export interface EndedSessionSurface {
 	readonly close: () => void;
 }
 
+/** The one Resume of an ended Agent, with or without its pane: one whose
+ * session was never created starts, and any other resumes its exact
+ * conversation. Every Resume outside the pane runs it: the end bar, a
+ * conversation's About, its Work row and the line above its box (#3407). */
+export function resumeEndedAgent(
+	agent: Agent,
+	panelId = `agent:${agent.id}`,
+): Promise<unknown> {
+	return managedAgentAwaitsFirstStart(agent)
+		? startManagedAgentFirstSession(agent.id)
+		: recoverManagedConversationPane(
+				agent.id,
+				panelId,
+				managedConversationId(agent) ?? "",
+			);
+}
+
 /** The way on from an ended Agent in a Work column or a large window: the
  * Agent its conversation goes on in, or the same exact Resume its pane has,
  * with or without a pane. */
@@ -67,10 +84,7 @@ export function useEndedSessionRecovery(
 				}
 			: {}),
 		close,
-		resume: () =>
-			awaitsFirstStart
-				? startManagedAgentFirstSession(agent.id)
-				: recoverManagedConversationPane(agent.id, panelId, conversationId),
+		resume: () => resumeEndedAgent(agent, panelId),
 		...(awaitsFirstStart
 			? { startSession: () => startManagedAgentFirstSession(agent.id) }
 			: {}),
