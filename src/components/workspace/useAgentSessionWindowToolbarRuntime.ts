@@ -5,6 +5,7 @@ import type { NativeAgentToolbarRuntime } from "@/components/panels/NativeAgentT
 import type { StructuredAgentViewRuntime } from "@/components/panels/StructuredAgentView";
 import { useAgentSessionPaneMirror } from "@/components/workspace/useAgentSessionPaneChannel";
 import { useAgentSessionWindowLaunchSelection } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
+import { useAgentSessionWindowRehost } from "@/components/workspace/useAgentSessionWindowRehost";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { STRUCTURED_AGENT_PANE_UNAVAILABLE } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import { t } from "@/lib/i18n";
@@ -48,6 +49,11 @@ export function useAgentSessionWindowToolbarRuntime(
 		sourceWindowLabel: windowLabel,
 		...(paneOwnerId ? { sourcePaneOwnerId: paneOwnerId } : {}),
 	});
+	const rehostSurface = useAgentSessionWindowRehost({
+		agentId,
+		sourceWindowLabel: windowLabel,
+		...(paneOwnerId ? { sourcePaneOwnerId: paneOwnerId } : {}),
+	});
 	return {
 		surface: "large_window",
 		...(paneOwnerId
@@ -65,6 +71,7 @@ export function useAgentSessionWindowToolbarRuntime(
 		view: ports.view,
 		projectMove: ports.projectMove,
 		...(launchSelection ? { launchSelection } : {}),
+		...(rehostSurface ? { rehostSurface } : {}),
 	};
 }
 

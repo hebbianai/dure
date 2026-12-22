@@ -115,6 +115,8 @@ export const sessionsEnglishTranslations: Record<string, string> = {
 	"sessions.recovery.reconnecting": "Reconnecting to the Host…",
 	"sessions.recovery.ended": "Session ended. The conversation is safe.",
 	"sessions.recovery.resumeExactConversation": "Resume exact conversation",
+	"sessions.recovery.openLiveSession": "Open live session",
+	"sessions.recovery.openLiveSessionUnavailable": "No live session holding this conversation was found.",
 	"sessions.remoteResume.confirmAction": "Register folder and continue in a new pane",
 	"sessions.remoteResume.description": "Dure will register the remote working folder and resume the exact provider conversation in a new pane. No pane is created until the remote session is ready.",
 	"sessions.remoteResume.folderToRegister": "Folder to register",

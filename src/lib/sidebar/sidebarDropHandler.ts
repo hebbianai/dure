@@ -10,7 +10,10 @@
 import { message as messageDialog } from "@tauri-apps/plugin-dialog";
 import { t } from "@/lib/i18n";
 import { launchRecentSessionPane } from "@/lib/sessions/launch/recentSessionPaneLaunch";
+import { isConversationHeldElsewhere } from "@/lib/hmux/managed/managedCreateResolution";
 import { managedConversationLaunchFailureMessage } from "@/lib/sessions/managed/managedConversationLaunch";
+import { openLiveConversationWriterToastAction } from "@/lib/sessions/recovery/openLiveConversationWriter";
+import { showErrorToast } from "@/lib/toast";
 import {
 	parseRecentSessionDragPayload,
 	RECENT_SESSION_DRAG_TYPE,
@@ -111,12 +114,25 @@ export function handleSidebarDrop(
 		void launchRecentSessionPane(payload, {
 			desktopId,
 			position: pos,
-		}).catch((error) =>
-			messageDialog(managedConversationLaunchFailureMessage(error), {
+		}).catch((error) => {
+			if (
+				payload.executionLocation === "local" &&
+				isConversationHeldElsewhere(error)
+			) {
+				showErrorToast(managedConversationLaunchFailureMessage(error), {
+					action: openLiveConversationWriterToastAction({
+						providerId: payload.provider,
+						conversationId: payload.conversationId,
+						desktopId,
+					}),
+				});
+				return;
+			}
+			void messageDialog(managedConversationLaunchFailureMessage(error), {
 				title: t("common.conversationResumeFailed"),
 				kind: "error",
-			}),
-		);
+			});
+		});
 	} else if (spec.type === "move-panels" && Array.isArray(spec.items)) {
 		// Spaces의 한 pane도 일반 pane drag와 같은 실제 기준 그룹/방향을
 		// 따른다. 다중 선택만 기존 bulk 이동(기본 배치)을 유지한다.

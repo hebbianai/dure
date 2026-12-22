@@ -8,6 +8,7 @@ import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { Button } from "@/components/ui/button";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
+import type { NativeAgentRehostSurface } from "@/lib/agents/agentRehostSurface";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeAgentChatRest } from "@/lib/agents/chat/nativeAgentComposer";
@@ -29,6 +30,7 @@ export function NativeAgentResponseView({
 	shown,
 	paneId,
 	launchSelection,
+	rehostSurface,
 	setView,
 	children,
 }: {
@@ -42,6 +44,8 @@ export function NativeAgentResponseView({
 	/** The launch pills the toolbar shows over the terminal; the
 	 * Conversation's composer shows them instead while it is presented. */
 	launchSelection?: AgentLaunchSelectionSurface;
+	/** Mirrored pre-update Host rehost strip for a large window. */
+	rehostSurface?: NativeAgentRehostSurface;
 	setView: NativeAgentViewPort["setView"];
 	children: ReactNode;
 }) {
@@ -148,6 +152,7 @@ export function NativeAgentResponseView({
 							shown={shown}
 							paneId={paneId}
 							launchSelection={launchSelection}
+							rehostSurface={rehostSurface}
 							onContinueInTerminal={() => {
 								void setView("terminal").catch((error) =>
 									console.warn("[native-view] could not show the terminal", error),

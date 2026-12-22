@@ -13,8 +13,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const systemResourcesMock = vi.fn();
 const inspectIdleMock = vi.fn();
+const inspectHubMock = vi.fn();
 vi.mock("@/lib/ipc/dureAgentIdle", () => ({
 	inspectLocalAgentIdle: () => inspectIdleMock(),
+}));
+vi.mock("@/lib/ipc/dureHubDiagnostics", () => ({
+	inspectLocalHubDiagnostics: () => inspectHubMock(),
 }));
 vi.mock("@/lib/ipc", () => ({
 	systemResources: (path?: string) => systemResourcesMock(path),
@@ -51,6 +55,33 @@ async function openDiagnostics() {
 
 beforeEach(() => {
 	inspectIdleMock.mockResolvedValue(snapshot);
+	inspectHubMock.mockResolvedValue({
+		state: "running",
+		current: {
+			processId: 4321,
+			generation: "gen-2",
+			buildId: "build-2",
+			startedAtMs: 1_700_000_000_000,
+			uptimeMs: 7_200_000,
+			lastAliveAtMs: 1_700_007_200_000,
+			launchReason: "restart_unreachable",
+			launcherProcessId: 100,
+			lastPanic: null,
+		},
+		lastExit: {
+			processId: 1234,
+			generation: "gen-1",
+			buildId: "build-1",
+			startedAtMs: 1_699_996_000_000,
+			lastAliveAtMs: 1_699_999_600_000,
+			cause: "unrecorded",
+			recordedAtMs: null,
+			uptimeMs: 3_600_000,
+			signal: null,
+			error: null,
+			lastPanic: null,
+		},
+	});
 	systemResourcesMock.mockResolvedValue({
 		cpuPercent: 12.4,
 		memoryUsedBytes: 4.5 * 1024 ** 3,
@@ -74,6 +105,7 @@ afterEach(() => {
 	cleanup();
 	systemResourcesMock.mockReset();
 	inspectIdleMock.mockReset();
+	inspectHubMock.mockReset();
 	vi.useRealTimers();
 	useStore.setState({ uiPrefs: { ...DEFAULT_UI_PREFS } });
 });
@@ -223,6 +255,24 @@ describe("ResourceMonitor", () => {
 		await openDiagnostics();
 		await screen.findByText(t("usage.cleanup.invalid"));
 		expect(screen.getByText("runtime_idle_policy_unavailable")).toBeTruthy();
+	});
+	it("shows backend hub uptime and last exit even when cleanup read fails (#327)", async () => {
+		inspectIdleMock.mockRejectedValueOnce(new Error("hub offline"));
+		render(<ResourceMonitor />);
+		await openDiagnostics();
+		await screen.findByText(t("usage.hubDiagnostics.title"));
+		expect(
+			screen.getByText(t("usage.hubDiagnostics.state.running")),
+		).toBeTruthy();
+		expect(screen.getByText("(PID 4321)")).toBeTruthy();
+		expect(
+			screen.getByText(
+				t("usage.hubDiagnostics.launch.restartUnreachable"),
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByText((text) => text.includes("PID 1234")),
+		).toBeTruthy();
 	});
 	it("꺼져 있으면 표본을 뜨지 않는다", () => {
 		useStore.getState().setUiPrefs({ showResourceMonitor: false });

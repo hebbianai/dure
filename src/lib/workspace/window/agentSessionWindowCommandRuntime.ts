@@ -25,6 +25,7 @@ import type {
 } from "./agentSessionWindowCommand";
 import { executeAgentSessionChatPaneStep } from "./agentSessionWindowChatPane";
 import { executeAgentSessionLaunchSelectionStep } from "./agentSessionWindowLaunchSelection";
+import { executeAgentSessionRehostStep } from "./agentSessionWindowRehost";
 import { activateLargeViewSourcePane } from "./largeViewSourcePane";
 import { revalidateMountedPaneWindow } from "./mountedPaneWindow";
 
@@ -86,6 +87,8 @@ function sourceAgentMismatch(
 			return "launch selection command source Agent mismatch";
 		case "chat_pane":
 			return "chat pane command source Agent mismatch";
+		case "agent_rehost":
+			return "agent rehost command source Agent mismatch";
 		default:
 			return "credential command source Agent mismatch";
 	}
@@ -256,6 +259,12 @@ export async function executeAgentSessionWindowCommand(
 		if (command.step !== "unwatch")
 			requireSourceAgent(command, presentationRuntime);
 		return executeAgentSessionChatPaneStep(command);
+	}
+
+	if (command.action === "agent_rehost") {
+		if (command.step !== "unwatch")
+			requireSourceAgent(command, presentationRuntime);
+		return executeAgentSessionRehostStep(command);
 	}
 
 	if (command.action === "switch") {

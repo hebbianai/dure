@@ -11,6 +11,7 @@ import {
 	type ManagedAgentSemanticObserverConnection,
 } from "@/lib/agents/managedAgentSemanticObserverClient";
 import {
+	SEMANTIC_OBSERVER_STABLE_CONNECTION_MS,
 	semanticObserverFailureEvidence,
 	semanticObserverFailureOutcome,
 	semanticObserverRetry,
@@ -134,9 +135,16 @@ function startSemanticObservation(
 	let disconnectPending = false;
 	let terminalFailure = false;
 	let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+	let stableTimer: ReturnType<typeof setTimeout> | undefined;
 	let cancelConfirmation: (() => void) | undefined;
 	let connection: ManagedAgentSemanticObserverConnection | undefined;
 	let runtimeObservation: SessionAgentRuntimeObservation | undefined;
+	const clearStableTimer = () => {
+		if (stableTimer !== undefined) {
+			globalThis.clearTimeout(stableTimer);
+			stableTimer = undefined;
+		}
+	};
 	const refresh = (evidence: string) => {
 		try {
 			refreshRuntimeProjection({
@@ -175,6 +183,7 @@ function startSemanticObservation(
 	};
 	const disconnect = () => {
 		if (!current()) return;
+		clearStableTimer();
 		runtimeObservation?.dispose();
 		runtimeObservation = undefined;
 		if (connectInFlight && !connection) {
@@ -236,11 +245,18 @@ function startSemanticObservation(
 				return;
 			}
 			connection = attached;
-			failures = 0;
 			if (disconnectPending) {
 				disconnectPending = false;
 				disconnect();
+				return;
 			}
+			clearStableTimer();
+			stableTimer = globalThis.setTimeout(() => {
+				stableTimer = undefined;
+				if (current() && connection === attached) {
+					failures = 0;
+				}
+			}, SEMANTIC_OBSERVER_STABLE_CONNECTION_MS);
 		} catch (cause) {
 			attempt.dispose();
 			if (runtimeObservation === attempt) runtimeObservation = undefined;
@@ -301,6 +317,7 @@ function startSemanticObservation(
 		retire: () => {
 			if (retired) return;
 			retired = true;
+			clearStableTimer();
 			cancelConfirmation?.();
 			cancelConfirmation = undefined;
 			runtimeObservation?.dispose();

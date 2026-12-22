@@ -15,11 +15,16 @@ import {
 	inspectLocalAgentIdle,
 	type AgentRuntimeIdleInspection,
 } from "@/lib/ipc/dureAgentIdle";
+import { inspectLocalHubDiagnostics } from "@/lib/ipc/dureHubDiagnostics";
 import {
 	idleObservationReason,
 	idleObservationState,
 	observedIdleDuration,
 } from "@/lib/usage/agentIdleDiagnostics";
+import {
+	HubDiagnosticsSection,
+	type HubDiagnosticsReadState,
+} from "./HubDiagnosticsSection";
 import { useUsageAgents } from "./useProviderUsageState";
 
 /** Mounted only by the Pro resource widget; a closed dialog owns no reads. */
@@ -52,17 +57,29 @@ type ReadState =
 
 function CleanupObservations() {
 	const [read, setRead] = useState<ReadState>({ kind: "loading" });
+	const [hubRead, setHubRead] = useState<HubDiagnosticsReadState>({
+		kind: "loading",
+	});
 	const [revision, setRevision] = useState(0);
 	const agents = useUsageAgents();
 	useEffect(() => {
 		let alive = true;
 		setRead({ kind: "loading" });
+		setHubRead({ kind: "loading" });
 		void inspectLocalAgentIdle().then(
 			(snapshot) => {
 				if (alive) setRead({ kind: "ready", snapshot });
 			},
 			(error: unknown) => {
 				if (alive) setRead({ kind: "failed", detail: String(error) });
+			},
+		);
+		void inspectLocalHubDiagnostics().then(
+			(report) => {
+				if (alive) setHubRead({ kind: "ready", report });
+			},
+			(error: unknown) => {
+				if (alive) setHubRead({ kind: "failed", detail: String(error) });
 			},
 		);
 		return () => {
@@ -80,12 +97,13 @@ function CleanupObservations() {
 					type="button"
 					variant="outline"
 					size="sm"
-					disabled={read.kind === "loading"}
+					disabled={read.kind === "loading" && hubRead.kind === "loading"}
 					onClick={() => setRevision((value) => value + 1)}
 				>
 					{t("common.refresh")}
 				</Button>
 			</div>
+			<HubDiagnosticsSection read={hubRead} />
 			{read.kind === "loading" && <LoadingStatus className="min-h-32" />}
 			{read.kind === "failed" && (
 				<PanelStatus role="alert" className="min-h-32 items-start">

@@ -8,6 +8,7 @@ import type { IDockviewPanelHeaderProps } from "dockview-react";
 import type { MutableRefObject } from "react";
 import { useCallback } from "react";
 import { usePaneAgentUpdate } from "@/components/agents/useAgentUpdate";
+import { useAgentSessionRehostPublication } from "@/components/workspace/useAgentSessionWindowRehost";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
@@ -27,6 +28,7 @@ import { t } from "@/lib/i18n";
 import { managedAgentBuildRehostSource } from "@/lib/sessions/managed/managedBuildRehostAuthority";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
+import { openLiveConversationWriterToastAction } from "@/lib/sessions/recovery/openLiveConversationWriter";
 import { hmuxPaneConversationId, type TerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { terminalRuntimePresentationOwnerKey } from "@/lib/terminal/terminalRuntimePresentationOwner";
 import { showErrorToast, showToast } from "@/lib/toast";
@@ -91,6 +93,7 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 	paneParamsRef: MutableRefObject<Params>;
 }): PaneRehostAction {
 	const rehostBusy = usePaneActionPending(api.id, "rehost");
+	useAgentSessionRehostPublication(api.id, agent);
 	const localPaneRehost = agent
 		? undefined
 		: localHmuxRehostWorkflow(hmuxBinding);
@@ -229,11 +232,25 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 					action === "refresh"
 						? refreshFailureMessage(error)
 						: t("workspace.rehost.failed", { error: String(error) }),
-					{ paneId: api.id },
+					{
+						paneId: api.id,
+						...(action === "refresh" &&
+						isConversationHeldElsewhere(error) &&
+						agent &&
+						conversationId
+							? {
+									action: openLiveConversationWriterToastAction({
+										providerId: agent.provider,
+										conversationId,
+										paneId: api.id,
+									}),
+								}
+							: {}),
+					},
 				);
 			}
 		},
-		[api.id, executeRehost, handoff],
+		[agent, api.id, conversationId, executeRehost, handoff],
 	);
 
 	const rehostAvailable =

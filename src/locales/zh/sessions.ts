@@ -115,6 +115,8 @@ export const sessions: Record<string, string> = {
 	"sessions.recovery.reconnecting": "正在重新连接 Host…",
 	"sessions.recovery.ended": "会话已结束，对话安然无恙。",
 	"sessions.recovery.resumeExactConversation": "恢复确切对话",
+	"sessions.recovery.openLiveSession": "打开运行中的会话",
+	"sessions.recovery.openLiveSessionUnavailable": "未找到正在占用此对话的运行中会话。",
 	"sessions.remoteResume.confirmAction": "注册文件夹并在新窗格中继续",
 	"sessions.remoteResume.description": "Dure 将注册远程工作文件夹，并在新窗格中继续准确的 provider 对话。远程会话准备就绪前不会创建窗格。",
 	"sessions.remoteResume.folderToRegister": "要注册的文件夹",

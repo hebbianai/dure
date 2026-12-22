@@ -49,10 +49,12 @@ import {
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
+import { isConversationHeldElsewhere } from "@/lib/hmux/managed/managedCreateResolution";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { encodeDureDragPayload } from "@/lib/platform/productDragPayload";
 import { launchRecentSessionPane } from "@/lib/sessions/launch/recentSessionPaneLaunch";
 import { managedConversationLaunchFailureMessage } from "@/lib/sessions/managed/managedConversationLaunch";
+import { openLiveConversationWriterToastAction } from "@/lib/sessions/recovery/openLiveConversationWriter";
 import { recentSessionDragPayload } from "@/lib/sessions/recentSessionDrag";
 import { recentSessionGroupOpen } from "@/lib/sessions/recentSessionsViewProjection";
 import { useRecentSessionVisibilityStore } from "@/lib/sessions/recentSessionVisibilityStore";
@@ -62,7 +64,7 @@ import type {
 	RecentWorkItem,
 	RecentWorkProjection,
 } from "@/lib/sessions/recentWork";
-import { showToast } from "@/lib/toast";
+import { showErrorToast, showToast } from "@/lib/toast";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { cn } from "@/lib/utils";
 import { setPaneDragImage } from "@/lib/workspace/pane/paneDragImage";
@@ -525,10 +527,23 @@ export function RecentWorkSection({
 			if (!payload) throw new Error("recent_session_is_not_pane_placeable");
 			await launchRecentSessionPane(payload, { desktopId: activeSpaceId });
 		} catch (error) {
-			await messageDialog(managedConversationLaunchFailureMessage(error), {
-				title: t("common.conversationResumeFailed"),
-				kind: "error",
-			});
+			if (
+				item.executionLocation === "local" &&
+				isConversationHeldElsewhere(error)
+			) {
+				showErrorToast(managedConversationLaunchFailureMessage(error), {
+					action: openLiveConversationWriterToastAction({
+						providerId: item.provider,
+						conversationId: item.conversationId,
+						desktopId: activeSpaceId,
+					}),
+				});
+			} else {
+				await messageDialog(managedConversationLaunchFailureMessage(error), {
+					title: t("common.conversationResumeFailed"),
+					kind: "error",
+				});
+			}
 		} finally {
 			setOpening(null);
 		}

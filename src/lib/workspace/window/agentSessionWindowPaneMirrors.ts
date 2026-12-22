@@ -11,6 +11,10 @@ import {
 	type AgentSessionLaunchSelectionMirror,
 	agentSessionLaunchSelectionMirror,
 } from "./agentSessionWindowLaunchSelection";
+import {
+	type AgentSessionRehostMirror,
+	agentSessionRehostMirror,
+} from "./agentSessionWindowRehost";
 import type { AgentSessionPaneChannelStep } from "./agentSessionWindowPaneChannels";
 import { parseLargeViewSourcePaneOwnerId } from "./largeViewReturnSourceCoordinator";
 
@@ -51,4 +55,13 @@ export function agentSessionWindowChatPane(
 	transport?: AgentSessionWindowCommandBackend,
 ): AgentSessionChatPaneMirror | undefined {
 	return sourcePaneMirror(route, agentSessionChatPaneMirror, transport);
+}
+
+/** A large window's pre-update Host rehost strip: the source pane's update
+ * offer and progress, with Update run on the source window's Update agents run. */
+export function agentSessionWindowRehost(
+	route: AgentSessionWindowRoute,
+	transport?: AgentSessionWindowCommandBackend,
+): AgentSessionRehostMirror | undefined {
+	return sourcePaneMirror(route, agentSessionRehostMirror, transport);
 }

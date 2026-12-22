@@ -8,12 +8,19 @@ import {
 	agentSessionLaunchSelectionStep,
 	agentSessionLaunchSelectionStepValid,
 } from "./agentSessionWindowLaunchSelection";
+import {
+	type AgentSessionRehostCommand,
+	agentSessionRehostStep,
+	agentSessionRehostStepValid,
+} from "./agentSessionWindowRehost";
 
 /** A step on one of the surfaces a source pane publishes and its Agent's
- * large window mirrors: the launch pills, or a Chat pane's toolbar. */
+ * large window mirrors: the launch pills, a Chat pane's toolbar, or the
+ * pre-update Host rehost strip. */
 export type AgentSessionPaneChannelStep =
 	| AgentSessionLaunchSelectionCommand
-	| AgentSessionChatPaneCommand;
+	| AgentSessionChatPaneCommand
+	| AgentSessionRehostCommand;
 
 type PaneChannelAction = AgentSessionPaneChannelStep["action"];
 
@@ -36,12 +43,21 @@ const CHANNELS: Record<
 		step: (command) =>
 			agentSessionChatPaneStep(command as AgentSessionChatPaneCommand),
 	},
+	agent_rehost: {
+		valid: agentSessionRehostStepValid,
+		step: (command) =>
+			agentSessionRehostStep(command as AgentSessionRehostCommand),
+	},
 };
 
 export function isAgentSessionPaneChannelAction(
 	action: unknown,
 ): action is PaneChannelAction {
-	return action === "launch_selection" || action === "chat_pane";
+	return (
+		action === "launch_selection" ||
+		action === "chat_pane" ||
+		action === "agent_rehost"
+	);
 }
 
 /** Whether an untrusted bridge payload is a well-formed step of its channel. */

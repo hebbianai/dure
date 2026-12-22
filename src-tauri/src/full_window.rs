@@ -200,7 +200,6 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
 /// The app's commands that answer every window that holds panes, and no other:
 /// an agent's pane signs in, switches its account and starts agents wherever it
 /// is shown. A diff, source control or presentation window has no such pane.
-/// The Windows app has a handler of its own without these lists (#1470).
 pub(crate) const PANE_WINDOW_COMMANDS: &[&str] = &[
     // SSH logins the app keeps, and which Hosts use them.
     "ssh_secret_set",

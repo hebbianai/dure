@@ -414,6 +414,32 @@ fn the_app_registers_each_listed_command_behind_the_check() {
 }
 
 #[test]
+fn the_windows_shell_registers_window_commands_behind_the_check() {
+    let source = include_str!("windows.rs");
+    let (_, after) = source
+        .split_once("crate::full_window::for_listed_windows(")
+        .expect("the Windows app's commands are behind the full-window check");
+    let (_, handler) = after
+        .split_once("tauri::generate_handler![")
+        .expect("the Windows app registers a Tauri command handler");
+    let (commands, _) = handler.split_once(']').unwrap();
+    let registered: Vec<&str> = commands
+        .lines()
+        .filter_map(|line| line.trim().strip_suffix(','))
+        .filter_map(|path| path.rsplit("::").next())
+        .collect();
+    for required in ["open_desktop_window", "webview_storage_options"] {
+        assert_eq!(
+            registered.iter().filter(|name| **name == required).count(),
+            1,
+            "{required}"
+        );
+    }
+    assert!(source.contains("crate::full_window::configure("));
+    assert!(source.contains("crate::full_window::main_opened("));
+}
+
+#[test]
 fn a_request_every_window_hears_goes_through_main_or_else_a_torn_out_window() {
     let windows = FullWindows::default();
     assert_eq!(windows.any_open(), None);

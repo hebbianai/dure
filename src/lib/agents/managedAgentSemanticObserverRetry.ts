@@ -7,6 +7,12 @@ import {
 const INITIAL_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 /**
+ * How long a semantic observer connection must stay attached before resetting
+ * its consecutive-failure backoff. A stream that disconnects immediately after
+ * attaching must continue backing off rather than looping once a second.
+ */
+export const SEMANTIC_OBSERVER_STABLE_CONNECTION_MS = 15_000;
+/**
  * Consecutive failures tolerated before an observation stops retrying.
  *
  * With the backoff below this is roughly three minutes of trying, which covers

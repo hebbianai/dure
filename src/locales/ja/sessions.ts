@@ -115,6 +115,8 @@ export const sessions: Record<string, string> = {
 	"sessions.recovery.reconnecting": "Hostに再接続中…",
 	"sessions.recovery.ended": "セッションは終了しました。会話は無事です。",
 	"sessions.recovery.resumeExactConversation": "正確な会話を再開",
+	"sessions.recovery.openLiveSession": "実行中のセッションを開く",
+	"sessions.recovery.openLiveSessionUnavailable": "この会話を保持している実行中のセッションが見つかりませんでした。",
 	"sessions.remoteResume.confirmAction": "フォルダーを登録して新しいペインで続ける",
 	"sessions.remoteResume.description": "Dure はリモート作業フォルダーを登録し、正確な provider 会話を新しいペインで再開します。リモートセッションの準備が完了するまでペインは作成されません。",
 	"sessions.remoteResume.folderToRegister": "登録するフォルダー",

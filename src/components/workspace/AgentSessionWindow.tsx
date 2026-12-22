@@ -493,6 +493,7 @@ function AgentSessionWindowTerminal({
             agent={agent}
             disabled={runtime.transitioning || runtime.conversationViewDisabled}
             launchSelection={runtime.launchSelection}
+            rehostSurface={runtime.rehostSurface}
             setView={runtime.view.setView}
           >
             <TerminalView

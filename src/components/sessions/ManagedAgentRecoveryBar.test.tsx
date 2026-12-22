@@ -854,6 +854,11 @@ describe("ManagedAgentRecoveryBar", () => {
 						false),
 			);
 			expect(notice.textContent).not.toContain(code);
+			expect(
+				screen.getByRole("button", {
+					name: t("sessions.recovery.openLiveSession"),
+				}),
+			).toBeTruthy();
 		} finally {
 			unregister();
 		}

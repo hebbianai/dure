@@ -115,6 +115,8 @@ export const sessions: Record<string, string> = {
 	"sessions.recovery.reconnecting": "Reconnexion au Host…",
 	"sessions.recovery.ended": "Session terminée, conversation intacte.",
 	"sessions.recovery.resumeExactConversation": "Reprendre la conversation exacte",
+	"sessions.recovery.openLiveSession": "Ouvrir la session active",
+	"sessions.recovery.openLiveSessionUnavailable": "Aucune session active tenant cette conversation n’a été trouvée.",
 	"sessions.remoteResume.confirmAction": "Enregistrer le dossier et continuer dans un nouveau volet",
 	"sessions.remoteResume.description": "Dure enregistrera le dossier de travail distant et reprendra la conversation exacte du fournisseur dans un nouveau volet. Aucun volet n’est créé avant que la session distante soit prête.",
 	"sessions.remoteResume.folderToRegister": "Dossier à enregistrer",

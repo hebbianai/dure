@@ -115,6 +115,8 @@ export const sessions: Record<string, string> = {
 	"sessions.recovery.reconnecting": "Host에 다시 연결하는 중…",
 	"sessions.recovery.ended": "세션이 끝났지만 대화는 안전해요.",
 	"sessions.recovery.resumeExactConversation": "정확한 대화 재개",
+	"sessions.recovery.openLiveSession": "실행 중인 세션 열기",
+	"sessions.recovery.openLiveSessionUnavailable": "이 대화를 이어가고 있는 실행 중인 세션을 찾지 못했습니다.",
 	"sessions.remoteResume.confirmAction": "폴더를 등록하고 새 pane에서 이어가기",
 	"sessions.remoteResume.description": "원격 작업 폴더를 등록하고 정확한 provider 대화를 새 pane에서 이어갑니다. 원격 세션 준비가 끝나기 전에는 pane을 만들지 않습니다.",
 	"sessions.remoteResume.folderToRegister": "등록할 폴더",

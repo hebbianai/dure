@@ -334,10 +334,14 @@ pub fn run() {
             crate::full_window::main_opened(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            app_caps,
-            crate::app_update::app_update_check,
-            home_dir,
+        .invoke_handler(crate::full_window::for_listed_windows(
+            tauri::generate_handler![
+                app_caps,
+                crate::app_update::app_update_check,
+                crate::webview_storage::webview_storage_options,
+                crate::full_window::open_desktop_window,
+                crate::hub_diagnostics::dure_hub_diagnostics,
+                home_dir,
             crate::durable_writes::durable_write_take,
             crate::durable_writes::durable_write_newest,
             crate::durable_writes::durable_write_unseen,
@@ -447,7 +451,8 @@ pub fn run() {
             crate::dropped_files::save_quick_dispatch_attachments,
             crate::dropped_files::save_chat_attachments,
             crate::dropped_files::read_chat_attachment,
-        ])
+        ],
+        ))
         .build(context)
         .expect("failed to build the Dure Windows desktop app");
     crate::ssh::accepted::tell_windows_of_changes(app.handle());

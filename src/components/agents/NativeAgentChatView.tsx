@@ -7,6 +7,7 @@ import type { NativeAgentChatState } from "@/components/agents/useNativeAgentCha
 import { useNativeAgentTranscriptPage } from "@/components/agents/useNativeAgentTranscriptPage";
 import { PanelStatus } from "@/components/common/PanelStatus";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
+import type { NativeAgentRehostSurface } from "@/lib/agents/agentRehostSurface";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { backgroundWorkSession } from "@/lib/agents/chat/backgroundWork";
 import type { LiveNativeConversationRecordV1 } from "@/lib/agents/nativeConversationView";
@@ -28,6 +29,7 @@ export function NativeAgentChatView({
 	shown,
 	paneId,
 	launchSelection,
+	rehostSurface,
 	onContinueInTerminal,
 }: {
 	agent: Agent;
@@ -40,6 +42,8 @@ export function NativeAgentChatView({
 	paneId?: string;
 	/** The launch pills the composer shows in the toolbar's place. */
 	launchSelection?: AgentLaunchSelectionSurface;
+	/** Mirrored pre-update Host rehost strip for a large window. */
+	rehostSurface?: NativeAgentRehostSurface;
 	onContinueInTerminal(): void;
 }) {
 	// The desktop reads background work for its own managed sessions; for a
@@ -101,6 +105,7 @@ export function NativeAgentChatView({
 				chat={chat}
 				paneId={paneId}
 				launchSelection={launchSelection}
+				rehostSurface={rehostSurface}
 				notices={
 					page &&
 					readFailure && (

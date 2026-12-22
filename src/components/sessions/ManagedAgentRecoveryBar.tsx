@@ -28,6 +28,9 @@ import { managedConversationId } from "@/lib/sessions/managed/managedConversatio
 import { recoverExitedManagedConversationPane } from "@/lib/sessions/managed/managedConversationLaunch";
 import { useManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import {
+	openLiveConversationWriter,
+} from "@/lib/sessions/recovery/openLiveConversationWriter";
+import {
 	type HmuxManagedPaneBindingV1,
 	hmuxPaneConversationId,
 } from "@/lib/terminal/terminalBinding";
@@ -36,11 +39,15 @@ import { invokePaneAction } from "@/lib/workspace/pane/paneActionRegistry";
 
 interface RecoveryFailure {
 	message: string;
+	heldElsewhere?: boolean;
 }
 
 function recoveryFailure(error: unknown): RecoveryFailure {
 	if (isConversationHeldElsewhere(error)) {
-		return { message: t("terminal.recovery.heldElsewhere") };
+		return {
+			message: t("terminal.recovery.heldElsewhere"),
+			heldElsewhere: true,
+		};
 	}
 	return { message: error instanceof Error ? error.message : String(error) };
 }
@@ -260,6 +267,23 @@ export function ManagedAgentRecoveryBar({
 		});
 	};
 
+	const resolvedConversationId =
+		selectedConversationId || storedConversationId || refreshConversationId || "";
+	const openLiveSession = async () => {
+		if (!agent || !resolvedConversationId) return;
+		await runRecovery(async () => {
+			const opened = await openLiveConversationWriter({
+				providerId: agent.provider,
+				conversationId: resolvedConversationId,
+			});
+			if (!opened) {
+				setFailure({
+					message: t("sessions.recovery.openLiveSessionUnavailable"),
+				});
+			}
+		});
+	};
+
 	if (!agent || !binding || !visible) return fallback;
 	if (suspended) return null;
 	const conversationId =
@@ -269,10 +293,21 @@ export function ManagedAgentRecoveryBar({
 	const hasExactConversationOption =
 		storedConversationId !== "" || (candidates?.length ?? 0) > 0;
 	const failureNotice = failure ? (
-		<div className="text-destructive">
+		<div className="space-y-1.5 text-destructive">
 			<p>
 				{t("sessions.exactResume.failureReason")}: {failure.message}
 			</p>
+			{failure.heldElsewhere && resolvedConversationId && (
+				<Button
+					type="button"
+					size="xs"
+					variant="outline"
+					disabled={actionDisabled}
+					onClick={() => void openLiveSession()}
+				>
+					{t("sessions.recovery.openLiveSession")}
+				</Button>
+			)}
 		</div>
 	) : null;
 

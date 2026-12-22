@@ -118,9 +118,16 @@ const mocks = vi.hoisted(() => ({
 	requestAgentSessionLaunchSelection: vi.fn(
 		async (_request: Record<string, unknown>): Promise<unknown> => undefined,
 	),
+	requestAgentSessionRehost: vi.fn(
+		async (_request: Record<string, unknown>): Promise<unknown> => undefined,
+	),
 	/** The launch presentation the source pane publishes, and its follower. */
 	launchPresentation: undefined as unknown,
 	followLaunchPresentation: undefined as
+		| undefined
+		| ((presentation: unknown) => void),
+	rehostPresentation: null as unknown,
+	followRehostPresentation: undefined as
 		| undefined
 		| ((presentation: unknown) => void),
 	forkAgent: vi.fn(),
@@ -320,6 +327,26 @@ vi.mock("@/lib/workspace/window/agentSessionWindowPaneMirrors", () => {
 								command,
 								...route(source),
 							}),
+					}
+				: undefined,
+		agentSessionWindowRehost: (source: Route) =>
+			source.sourcePaneOwnerId
+				? {
+						watch: (onPresentation: (presentation: unknown) => void) => {
+							mocks.followRehostPresentation = onPresentation;
+							onPresentation(mocks.rehostPresentation);
+							return () => {
+								mocks.followRehostPresentation = undefined;
+							};
+						},
+						run: async (command: unknown) => {
+							await mocks.requestAgentSessionRehost({
+								action: "agent_rehost",
+								step: "run",
+								command,
+								...route(source),
+							});
+						},
 					}
 				: undefined,
 	};
@@ -1205,6 +1232,97 @@ describe("AgentSessionWindowRoot", () => {
 		expect(models()).toHaveLength(1);
 		expect(models()[0]?.closest("form")).toBeNull();
 		expect(models()[0]).toHaveProperty("disabled", true);
+	});
+
+	it("offers inline pre-update Host rehost from the large window composer through its source pane (#923)", async () => {
+		const binding = managedBindingFixture({
+			sessionId: "session-1",
+			workspaceId: "workspace-1",
+			conversationIdentity: {
+				...stopFenceFixture({ terminalEpoch: "epoch-1" }),
+				schemaVersion: 1,
+				sessionId: "session-1",
+				workspaceId: "workspace-1",
+				revision: "1",
+				observedThroughOutputSeq: "1",
+				source: "provider_event",
+				providerId: "claude",
+				conversationId: "conversation-1",
+			},
+		});
+		mocks.rehostPresentation = {
+			refreshing: false,
+			offerVersion: "0.3.4",
+			rowText: null,
+			refused: false,
+		};
+		useStore.setState({
+			agents: [
+				{
+					...target,
+					provider: "claude",
+					runtimeBinding: binding,
+					nativeView: "conversation",
+				},
+			],
+			agentActivity: { "agent-1": "working" },
+			hmuxSessionMetadata: {
+				[JSON.stringify(["workspace-1", "session-1"])]: {
+					sessionId: "session-1",
+					workspaceId: "workspace-1",
+					sessionName: "agent-1",
+					sessionClass: "managed",
+					lifecycle: "ready",
+					manifestLifecycle: "ready",
+					health: "compatible_old_healthy",
+					inputAllowed: true,
+					detachOnly: false,
+					terminalEpoch: "epoch-1",
+					outputSeq: "1",
+					capabilities: ["terminal_state_binary_v1"],
+				},
+			},
+			sessionAgentRuntimeState: {
+				"session-1": {
+					terminalEpoch: "epoch-1",
+					revision: "1",
+					observedThroughOutputSeq: "1",
+					source: "provider_event",
+					lifecycle: "running",
+					activity: "working",
+					attention: "none",
+				},
+			},
+		});
+		try {
+			render(
+				<AgentSessionWindowRoot
+					agentId="agent-1"
+					sourceWindowLabel="win-workspace-2"
+					sourcePaneOwnerId="desktop-2:agent:agent-1"
+				/>,
+			);
+			const updateButton = await screen.findByRole("button", {
+				name: t("agents.update.paneAction", { version: "0.3.4" }),
+			});
+			expect(
+				screen.getByText(t("agents.nativeChat.reason.hostOutdated")),
+			).toBeTruthy();
+			fireEvent.click(updateButton);
+			await waitFor(() =>
+				expect(mocks.requestAgentSessionRehost).toHaveBeenCalledWith({
+					action: "agent_rehost",
+					step: "run",
+					command: { kind: "update" },
+					agentId: "agent-1",
+					sourceWindowLabel: "win-workspace-2",
+					sourcePaneOwnerId: "desktop-2:agent:agent-1",
+				}),
+			);
+		} finally {
+			mocks.rehostPresentation = null;
+			mocks.requestAgentSessionRehost.mockClear();
+		}
 	});
 
 	it("moves the Agent into Chat from the large window through its source pane", async () => {

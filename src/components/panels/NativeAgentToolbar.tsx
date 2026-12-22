@@ -18,6 +18,7 @@ import { AgentPanelToolbarFrame } from "@/components/panels/AgentPanelToolbarFra
 import { AgentPanelWindowActions } from "@/components/panels/AgentPanelWindowActions";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
+import type { NativeAgentRehostSurface } from "@/lib/agents/agentRehostSurface";
 import type { AgentProjectMovePort } from "@/lib/agents/agentProjectMoveTypes";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import type { NativeAgentViewPort } from "@/lib/agents/chatHandover";
@@ -58,6 +59,9 @@ export interface NativeAgentToolbarRuntime {
 	 * window. Absent while there is nothing to present. The toolbar shows
 	 * them over the terminal; the Conversation's composer, in their place. */
 	readonly launchSelection?: AgentLaunchSelectionSurface;
+	/** Pre-update Host rehost strip mirrored from the source pane in a large
+	 * window; absent in a pane that reads its own stores directly. */
+	readonly rehostSurface?: NativeAgentRehostSurface;
 	/** Pane-only until AGENT_TOOLBAR_CONTROLS offers it on the large window. */
 	readonly history?: Omit<
 		ComponentProps<typeof AgentConversationHistoryControl>,

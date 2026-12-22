@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
 	openAgentPanel: vi.fn(),
 	openPath: vi.fn(),
 	openAgentPanelOnDesktop: vi.fn(),
+	showErrorToast: vi.fn(),
 	showToast: vi.fn(),
 }));
 
@@ -37,7 +38,10 @@ vi.mock("@/lib/sessions/managed/managedConversationLaunch", () => ({
 vi.mock("@/lib/platform/clipboardWrite", () => ({
 	copyTextToClipboard: mocks.copyTextToClipboard,
 }));
-vi.mock("@/lib/toast", () => ({ showToast: mocks.showToast }));
+vi.mock("@/lib/toast", () => ({
+	showErrorToast: mocks.showErrorToast,
+	showToast: mocks.showToast,
+}));
 vi.mock("@/lib/workspace/dock", () => ({
 	openAgentPanel: mocks.openAgentPanel,
 	openAgentPanelOnDesktop: mocks.openAgentPanelOnDesktop,

@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
+import type { NativeAgentRehostSurface } from "@/lib/agents/agentRehostSurface";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import { useBackendFailureContext } from "@/lib/agents/chat/backendFailure";
@@ -85,6 +86,7 @@ export function NativeAgentChatComposer({
 	notices,
 	paneId,
 	launchSelection,
+	rehostSurface,
 	onOpenLaunchPane,
 	onContinueInTerminal,
 	placeholder,
@@ -107,6 +109,9 @@ export function NativeAgentChatComposer({
 	 * here lock only for a pending account switch. A busy owner refuses a pick
 	 * it can't run, as it does from the toolbar. */
 	launchSelection?: AgentLaunchSelectionSurface;
+	/** Mirrored pre-update Host rehost strip when this composer lives in a
+	 * separate window from the pane that owns the agent's update run. */
+	rehostSurface?: NativeAgentRehostSurface;
 	/** Where no launch selection reaches this composer, opens the agent's
 	 * pane, which has it: the pills' place says they are there. */
 	onOpenLaunchPane?: () => void;
@@ -191,8 +196,12 @@ export function NativeAgentChatComposer({
 	// The reason heads the box with its remedy where the remedy can be
 	// asked for here; otherwise it is the control row's one quiet line.
 	const rehostStrip =
-		reason?.remedy === "rehost" && updateAgentId && paneId
-			? { agentId: updateAgentId, paneId }
+		reason?.remedy === "rehost" && updateAgentId
+			? rehostSurface
+				? { surface: rehostSurface }
+				: paneId
+					? { agentId: updateAgentId, paneId }
+					: undefined
 			: undefined;
 	const backendProfileId = nativeAgentPromptBackendProfileId(agent);
 	const backend = useBackendFailureContext(backendProfileId, sendError?.atMs);
