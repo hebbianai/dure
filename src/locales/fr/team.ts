@@ -275,7 +275,6 @@ export const team: Record<string, string> = {
 	"team.flows.link.title": "Lien d’invitation",
 	"team.flows.link.description": "Envoyez-le à une seule personne, en privé. Qui le détient peut demander à rejoindre jusqu’à ce qu’il soit utilisé, ou jusqu’à {time}.",
 	"team.flows.link.label": "Lien d’invitation",
-	"team.flows.link.copy": "Copier le lien",
 	"team.flows.link.copied": "Copié",
 	"team.flows.link.copyFailed": "Copie impossible. Sélectionnez le lien et copiez-le.",
 	"team.flows.link.once": "Dure ne garde pas ce lien. Copiez-le maintenant : une fois cette fenêtre fermée, il ne pourra plus être affiché.",

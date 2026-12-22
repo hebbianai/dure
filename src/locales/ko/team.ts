@@ -275,7 +275,6 @@ export const team: Record<string, string> = {
 	"team.flows.link.title": "초대 링크",
 	"team.flows.link.description": "한 사람에게만 따로 보내세요. 링크를 가진 사람은 쓰이기 전까지, 또는 {time}까지 참여를 요청할 수 있습니다.",
 	"team.flows.link.label": "초대 링크",
-	"team.flows.link.copy": "링크 복사",
 	"team.flows.link.copied": "복사됨",
 	"team.flows.link.copyFailed": "복사하지 못했습니다. 링크를 선택해 복사하세요.",
 	"team.flows.link.once": "Dure는 이 링크를 보관하지 않습니다. 지금 복사하세요. 닫으면 다시 볼 수 없습니다.",

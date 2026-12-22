@@ -204,6 +204,22 @@ describe("a right-click on a message", () => {
 		expect(screen.queryByRole("menu")).toBeNull();
 	});
 
+	it("is the link's on a link in it, also from inside the link's open menu", () => {
+		const row = show(message({ author: "mina", body: "See [the notes](https://example.com/notes)." }));
+		fireEvent.contextMenu(screen.getByRole("button", { name: "the notes" }));
+		expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+			t("common.openLink"),
+			t("common.copyLink"),
+		]);
+		fireEvent.contextMenu(menuItem(t("common.copyLink")) as HTMLElement);
+		expect(menuItem(t("team.message.edit"))).toBeNull();
+		fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+		// Beside it, the message's own.
+		fireEvent.contextMenu(row);
+		expect(menuItem(t("team.message.edit"))).not.toBeNull();
+		expect(menuItem(t("common.copyLink"))).toBeNull();
+	});
+
 	it("is the system's on words the person selected", () => {
 		const row = show(message());
 		const selection = {

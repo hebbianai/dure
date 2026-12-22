@@ -29,12 +29,19 @@ function ContextMenuTrigger({
 
 function ContextMenuContent({
   className,
+  onContextMenu,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Content>) {
   return (
     <ContextMenuPrimitive.Portal>
       <ContextMenuPrimitive.Content
         data-slot="context-menu-content"
+        // Drawn elsewhere, its events still go up through what it opened from:
+        // a right-click in it must not open the menu around that one.
+        onContextMenu={(event) => {
+          onContextMenu?.(event)
+          event.preventDefault()
+        }}
         className={cn(
           "z-50 max-h-(--radix-context-menu-content-available-height) min-w-40 origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden overflow-y-auto duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95",
           MENU_SURFACE_CLASS,
