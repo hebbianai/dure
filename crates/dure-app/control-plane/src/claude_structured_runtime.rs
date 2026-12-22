@@ -1231,6 +1231,21 @@ where
         )?)
     }
 
+    /// The provider launch-feature settings a Claude Chat Query starts with,
+    /// read from the backend's launch defaults at each start or resume so
+    /// running conversations keep what they started with (#2159).
+    async fn launch_settings(
+        &self,
+        provider_id: &ProviderIdV1,
+    ) -> Result<serde_json::Map<String, serde_json::Value>, ClaudeStructuredRuntimeErrorV1> {
+        let defaults = self
+            .store
+            .provider_launch_defaults()
+            .await
+            .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?;
+        Ok(launching_claude_settings(&defaults, provider_id))
+    }
+
     /// Returns the replacement carrier rather than the bare error: this is the
     /// frame where a host attach failure still knows *why*, and every caller
     /// that does not want the evidence narrows it back with one map_err.
@@ -1282,6 +1297,7 @@ where
                     .await?
             }
         };
+        let launch_settings = self.launch_settings(&binding.provider_id).await?;
 
         let (binding, mut prepared) = self.prepare_launch(binding, &workspace_id, &cwd).await?;
         let descriptor = match prepared.journal.state() {
@@ -1338,6 +1354,7 @@ where
                 binding: binding.clone(),
                 cwd: cwd.clone(),
                 environment,
+                launch_settings,
                 permission_mode: launch_options.permission_mode.clone(),
                 model: launch_options.model.clone(),
                 effort: launch_options.effort.clone(),
@@ -1563,6 +1580,9 @@ where
             &self.configuration.environment,
             &prepared_profile.environment(),
         )?;
+        let launch_settings = self
+            .launch_settings(&authoritative_binding.provider_id)
+            .await?;
         let conversation_observer = self.relay_conversation_observer(&relay);
         let attachment = self
             .host
@@ -1570,6 +1590,7 @@ where
                 binding: authoritative_binding.clone(),
                 cwd: context.cwd.clone(),
                 environment,
+                launch_settings,
                 permission_mode: launch_options.permission_mode.clone(),
                 model: launch_options.model.clone(),
                 effort: launch_options.effort.clone(),
@@ -2802,6 +2823,18 @@ fn prepared_claude_environment(
     }
     validate_environment(&environment)?;
     Ok(environment)
+}
+
+/// The settings document that `defaults` turns on for `provider_id` through
+/// the same provider-adapter table terminal launches use.
+fn launching_claude_settings(
+    defaults: &dure_app::ProviderLaunchDefaultsV1,
+    provider_id: &ProviderIdV1,
+) -> serde_json::Map<String, serde_json::Value> {
+    dure_provider_adapter::native_provider_launch_feature_settings(
+        provider_id,
+        defaults.launch_features(provider_id),
+    )
 }
 
 fn control_environment(key: &str) -> bool {

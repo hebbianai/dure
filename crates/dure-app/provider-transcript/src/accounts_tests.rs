@@ -40,6 +40,7 @@ fn default_roots_follow_each_provider_override_and_ignore_an_empty_one() {
             claude_projects: home.join(".claude/projects"),
             codex_sessions: home.join(".codex/sessions"),
             pi_sessions: home.join(".pi/agent/sessions"),
+            antigravity_brain: home.join(".gemini/antigravity-cli/brain"),
         }
     );
 
@@ -57,6 +58,7 @@ fn default_roots_follow_each_provider_override_and_ignore_an_empty_one() {
             ("CLAUDE_CONFIG_DIR", "/state/claude"),
             ("CODEX_HOME", "/state/codex"),
             ("PI_CODING_AGENT_DIR", "/state/pi"),
+            ("DURE_ANTIGRAVITY_CONFIG_DIR", "/state/agy-account"),
         ]),
     );
     assert_eq!(
@@ -65,6 +67,7 @@ fn default_roots_follow_each_provider_override_and_ignore_an_empty_one() {
             claude_projects: Path::new("/state/claude/projects").into(),
             codex_sessions: Path::new("/state/codex/sessions").into(),
             pi_sessions: Path::new("/state/pi/sessions").into(),
+            antigravity_brain: Path::new("/state/agy-account/.gemini/antigravity-cli/brain").into(),
         }
     );
     // Pi's own sessions directory outranks its agent directory.
@@ -264,4 +267,40 @@ fn a_pi_session_is_read_where_pi_keeps_it_and_never_in_a_profile() {
     );
     let read = read_newest(&roots, &[profile], "pi", id).unwrap();
     assert_eq!(read.entries[0].text, "where Pi keeps it");
+}
+
+#[test]
+fn an_antigravity_conversation_reads_the_newest_copy_across_default_and_account_profiles() {
+    let home = tempfile::tempdir().unwrap();
+    let roots = TranscriptRoots::resolve(home.path(), no_environment);
+    let profile = home.path().join(".dure/accounts/antigravity-work");
+    let id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let log = |text: &str| {
+        format!(
+            "{}\n{}\n",
+            serde_json::json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-21T18:14:01Z","content":"<USER_REQUEST>\nCheck status\n</USER_REQUEST>"}),
+            serde_json::json!({"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-21T18:14:10Z","content":text})
+        )
+    };
+    write_at(
+        &roots
+            .antigravity_brain
+            .join(id)
+            .join(".system_generated/logs/transcript_full.jsonl"),
+        &log("from default gemini home"),
+        1_000,
+    );
+    write_at(
+        &profile
+            .join(".gemini/antigravity-cli/brain")
+            .join(id)
+            .join(".system_generated/logs/transcript_full.jsonl"),
+        &log("from antigravity account profile"),
+        2_000,
+    );
+    let read = read_newest(&roots, &[profile], "antigravity", id).unwrap();
+    assert_eq!(
+        read.final_response.as_deref(),
+        Some("from antigravity account profile")
+    );
 }

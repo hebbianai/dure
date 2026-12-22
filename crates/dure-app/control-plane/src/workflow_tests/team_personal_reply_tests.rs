@@ -1085,3 +1085,330 @@ async fn a_late_message_before_a_partial_reply_keeps_the_stretch_start() {
     assert_eq!(stretch.first, first);
     assert_eq!(stretch.messages[0].seq, late);
 }
+
+async fn mentioned_with_provider(provider: &'static str) -> Mentioned {
+    let source_authority = SourceLaunchAuthorityFixture {
+        source_provider_id: provider,
+        agent_provider_id: ProviderIdV1::new(provider).unwrap(),
+        ..SourceLaunchAuthorityFixture::default()
+    };
+    let (root, state, _launcher, wakes, _) = fixture_with_source_launch_authority(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 4],
+        vec![ActivityOutcome::Observed("9")],
+        HmuxPermissionMode::Default,
+        "coordinator-terminal",
+        source_authority,
+    )
+    .await;
+    let agent_id = AgentIdV1::new(AGENT).unwrap();
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .store
+        .converge_agent_checkpoint_provider_conversation(&authority, "coordinator-conversation")
+        .await
+        .unwrap();
+    let mut run_body = existing_session_run_body();
+    run_body["session"]["providerId"] = json!(provider);
+    let created = invoke_orchestration(
+        &state,
+        "assignment-create-provider-session",
+        "run.create",
+        run_body,
+    )
+    .await;
+    let context = created["receipt"]["context"].clone();
+    state
+        .store
+        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id,
+            provider_id: ProviderIdV1::new(provider).unwrap(),
+            interaction_profile: AgentInteractionProfileV1::NativeCli,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    switch(&state, true).await;
+    let notes = notes(&state).await;
+    let agent = add(&state, AGENT, &notes).await;
+    Mentioned {
+        _root: root,
+        state,
+        context,
+        wakes,
+        notes,
+        agent,
+    }
+}
+
+async fn read_inbox_events(mentioned: &Mentioned) -> Value {
+    invoke_orchestration(
+        &mentioned.state,
+        "read-coordinator-inbox",
+        "events.read",
+        json!({
+            "schemaVersion": 1,
+            "authority": mentioned.context["target"]["authority"],
+            "target": mentioned.context["target"],
+            "participant": mentioned.context["participant"],
+            "deliveryCapability": mentioned.context["deliveryCapability"],
+            "endpointFence": mentioned.context["endpointFence"],
+            "after": 0,
+            "limit": 32,
+        }),
+    )
+    .await["receipt"]
+        .clone()
+}
+
+#[tokio::test]
+async fn antigravity_direct_message_gets_auto_reply_guidance_and_posts_final_transcript_turn() {
+    let mentioned = mentioned_with_provider("antigravity").await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(&mentioned, &conversation, None, "agy-q", "Check status?").await;
+    let pending = mentioned.waiting().await;
+    let [(delivery, _)] = pending.as_slice() else {
+        panic!("one delivery waits: {pending:?}");
+    };
+    let turns = Turns::new(counted(1, false));
+    assert!(mentioned.pass(&mut Route::default(), &turns).await.moved);
+
+    let inbox_message = mentioned.message_of(delivery).await;
+    let body = inbox_message["common"]["descriptionMarkdown"]
+        .as_str()
+        .unwrap();
+    assert!(
+        body.contains("Your final response returns to this conversation automatically"),
+        "{body}"
+    );
+
+    // Antigravity holds wakes until its first provider hook report; derive the
+    // exact wake prompt from the committed delivery receipt as interaction_wake does.
+    let ids = mention_ids(&mentioned.opened().await.organization, delivery);
+    let progress = mentioned
+        .state
+        .store
+        .orchestration_message_progress(&ids.interaction_id)
+        .await
+        .unwrap();
+    let receipt_id = progress[0].receipt.receipt_id.as_str();
+    let digest = receipt_id.strip_prefix("delivery-").unwrap_or(receipt_id);
+    let wake_ref = &digest[..12];
+    let wake = dure_provider_profile::transcript::inbox_wake::InboxWake::with_person_messages(
+        &dure_provider_profile::transcript::inbox_wake::InboxWake::for_message(wake_ref),
+        &format!(
+            "Message {seq} in {}:\nCheck status?\n",
+            conversation.as_str()
+        ),
+    );
+
+    let state_dir = tempfile::tempdir().unwrap();
+    let roots =
+        dure_provider_profile::transcript::TranscriptRoots::in_state_directory(state_dir.path());
+    let conv_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let log_path = roots
+        .antigravity_brain
+        .join(conv_id)
+        .join(".system_generated/logs/transcript_full.jsonl");
+    std::fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+    let framed_wake = format!(
+        "<USER_REQUEST>\n{wake}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-22T03:14:01+09:00.\n</ADDITIONAL_METADATA>"
+    );
+    std::fs::write(
+        &log_path,
+        format!(
+            "{}\n{}\n{}\n",
+            json!({
+                "step_index": 1211,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-21T18:14:01Z",
+                "content": framed_wake,
+            }),
+            json!({
+                "step_index": 1212,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-21T18:14:05Z",
+                "tool_calls": [{ "name": "orchestration_events_read", "args": {} }],
+            }),
+            json!({
+                "step_index": 1218,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-21T18:14:36Z",
+                "content": "Status is green.",
+            }),
+        ),
+    )
+    .unwrap();
+
+    let parsed =
+        dure_provider_profile::transcript::final_turn::read(&roots, "antigravity", conv_id)
+            .unwrap()
+            .expect("completed antigravity turn");
+    let completed_turn = Completed {
+        key: format!("native:antigravity:{conv_id}:{}", parsed.key),
+        started_at_ms: Some(
+            chrono::DateTime::parse_from_rfc3339(parsed.started_at.as_deref().unwrap())
+                .unwrap()
+                .timestamp_millis(),
+        ),
+        finished_at_ms: Some(
+            chrono::DateTime::parse_from_rfc3339(parsed.finished_at.as_deref().unwrap())
+                .unwrap()
+                .timestamp_millis(),
+        ),
+        inputs: parsed
+            .inputs
+            .into_iter()
+            .map(|origin| Input {
+                client_message_id: None,
+                origin,
+                taken: true,
+            })
+            .collect(),
+        inputs_complete: parsed.inputs_complete,
+        response: parsed.response,
+        chat_turn_id: None,
+        initial_prompt_digest: None,
+    };
+
+    assert!(reply(&mentioned, &completed_turn).await);
+    let kept = messages(&mentioned, &conversation).await;
+    let kept = kept.as_array().expect("message page");
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[1]["body"], "Status is green.");
+    let page = super::super::team_personal_tests::query(
+        &mentioned.state,
+        None,
+        &Query::Messages {
+            conversation,
+            range: Range::Latest,
+            limit: 50,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        page["answer"]["with"]["receipts"],
+        json!([{ "seq": seq, "status": "answered" }])
+    );
+}
+
+#[tokio::test]
+async fn unsupported_native_provider_gets_explicit_notify_guidance_and_nudges_once_without_spinning()
+ {
+    let mentioned = mentioned_with_provider("cursor").await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(&mentioned, &conversation, None, "cur-q", "Status?").await;
+    let pending = mentioned.waiting().await;
+    let [(delivery, _)] = pending.as_slice() else {
+        panic!("one delivery waits: {pending:?}");
+    };
+    let turns = Turns::new(counted(1, false));
+    assert!(mentioned.pass(&mut Route::default(), &turns).await.moved);
+
+    // The initial Work DM must tell unsupported native providers not to rely on auto-reply.
+    let inbox_message = mentioned.message_of(delivery).await;
+    let body = inbox_message["common"]["descriptionMarkdown"]
+        .as_str()
+        .unwrap();
+    assert!(
+        body.contains("Your terminal response is not sent to this conversation automatically"),
+        "{body}"
+    );
+    assert!(body.contains("`dure notify -- <text>`"), "{body}");
+    assert!(
+        !body.contains("returns to this conversation automatically"),
+        "{body}"
+    );
+
+    let agent_id = AgentIdV1::new(AGENT).unwrap();
+    let read_err = crate::agent_final_response::turn::read(&mentioned.state, &agent_id)
+        .await
+        .err()
+        .expect("cursor has no transcript reader");
+    assert_eq!(read_err.code, "agent_runtime_native_history_unsupported");
+
+    // Before the inbox is read, finish() does not fail, does not mark Read, and does not nudge.
+    let opened = mentioned.opened().await;
+    let before_read = crate::phone_hub::personal_replies::finish(
+        &mentioned.state,
+        &opened,
+        &mentioned.home(),
+        &agent_id,
+    )
+    .await
+    .unwrap();
+    assert!(!before_read.posted);
+    assert!(before_read.waiting);
+    assert!(!before_read.unanswered);
+    assert_eq!(read_marks(&mentioned, &conversation).await.0, 0);
+
+    // Once the agent reads its inbox, finish() advances Read and qualifies for a single nudge.
+    read_inbox_events(&mentioned).await;
+    let after_read = crate::phone_hub::personal_replies::finish(
+        &mentioned.state,
+        &opened,
+        &mentioned.home(),
+        &agent_id,
+    )
+    .await
+    .unwrap();
+    assert!(!after_read.posted);
+    assert!(after_read.waiting);
+    assert!(after_read.unanswered);
+    assert_eq!(read_marks(&mentioned, &conversation).await.0, seq);
+
+    // The single nudge also tells the unsupported native provider to reply via `dure notify`.
+    assert!(nudge(&mentioned, i64::MAX).await);
+    let events = read_inbox_events(&mentioned).await;
+    let remind_id = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|event| event["kind"]["interactionId"].as_str())
+        .find(|id| id.starts_with("message.team-remind."))
+        .expect("a nudge message in the inbox");
+    let remind = parent_message(&mentioned.state, &mentioned.context, remind_id).await;
+    let remind_body = remind["common"]["descriptionMarkdown"].as_str().unwrap();
+    assert!(
+        remind_body
+            .contains("Your terminal response is not sent to this conversation automatically"),
+        "{remind_body}"
+    );
+    assert!(
+        !remind_body.contains("returns to the conversation automatically"),
+        "{remind_body}"
+    );
+
+    // After the single nudge is recorded, finish() stops keeping the agent in the reply loop.
+    let after_nudge = crate::phone_hub::personal_replies::finish(
+        &mentioned.state,
+        &opened,
+        &mentioned.home(),
+        &agent_id,
+    )
+    .await
+    .unwrap();
+    assert!(!after_nudge.posted);
+    assert!(!after_nudge.waiting);
+    assert!(!after_nudge.unanswered);
+}

@@ -477,21 +477,92 @@ pub fn list_sessions_over_ssh(
 /// box's `hmux` has them. Steps down to an older listing only after a typed
 /// unsupported-version refusal, never after auth or trust failures, and every
 /// attempt shares the one deadline.
+///
+/// The newest listing version accepted by a server is remembered on that
+/// shared SSH connection so subsequent refreshes on the same connection start
+/// directly at it without paying a refused exec per poll. A new SSH
+/// connection, or a version refusal of the remembered listing, clears that
+/// memory and restarts from the newest listing.
 pub fn list_sessions_with_facts_over_ssh(
     ssh: SshExecConfig,
     timeout: Duration,
 ) -> Result<Vec<RemoteCatalogSession>, CatalogError> {
     let limit = Limit::total(timeout)?;
-    let (oldest, newer) = LISTINGS
-        .split_last()
-        .expect("LISTINGS names at least one listing");
-    for listing in newer {
-        match list_sessions_over_ssh_version(ssh.clone(), limit, *listing) {
-            Err(error) if error.is_unsupported_protocol_version() => {}
-            result => return result,
+    let (mut transport, connection, deadline) =
+        exchange::open_with_connection::<CatalogError>(ssh.clone(), limit)?;
+    let command = ssh.command.clone();
+    if let Some(remembered) = connection
+        .remembered_listing(&command)
+        .and_then(listing_for_request_version)
+    {
+        match send_and_read_catalog(&mut transport, deadline, remembered) {
+            Ok(sessions) => return Ok(sessions),
+            Err(error) if error.is_unsupported_protocol_version() => {
+                connection.clear_remembered_listing(&command, remembered.request_version);
+                return list_sessions_from_top(ssh, limit, None, Some(remembered.request_version));
+            }
+            Err(error) => return Err(error),
         }
     }
-    list_sessions_over_ssh_version(ssh, limit, *oldest)
+    list_sessions_from_top(ssh, limit, Some((transport, connection, deadline)), None)
+}
+
+fn listing_for_request_version(request_version: u16) -> Option<Listing> {
+    LISTINGS
+        .into_iter()
+        .find(|listing| listing.request_version == request_version)
+}
+
+fn list_sessions_from_top(
+    ssh: SshExecConfig,
+    limit: Limit,
+    mut first_channel: Option<(
+        crate::SshTransportHalves,
+        std::sync::Arc<crate::dialer::SharedConnection>,
+        std::time::Instant,
+    )>,
+    skip_request_version: Option<u16>,
+) -> Result<Vec<RemoteCatalogSession>, CatalogError> {
+    let command = ssh.command.clone();
+    let candidates: Vec<Listing> = LISTINGS
+        .into_iter()
+        .filter(|listing| Some(listing.request_version) != skip_request_version)
+        .collect();
+    let (oldest, newer) = candidates
+        .split_last()
+        .expect("LISTINGS names at least two listings");
+    for listing in newer {
+        let (mut transport, connection, deadline) = match first_channel.take() {
+            Some(opened) => opened,
+            None => exchange::open_with_connection::<CatalogError>(ssh.clone(), limit)?,
+        };
+        match send_and_read_catalog(&mut transport, deadline, *listing) {
+            Ok(sessions) => {
+                connection.remember_listing(&command, listing.request_version);
+                return Ok(sessions);
+            }
+            Err(error) if error.is_unsupported_protocol_version() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let (mut transport, connection, deadline) = match first_channel.take() {
+        Some(opened) => opened,
+        None => exchange::open_with_connection::<CatalogError>(ssh, limit)?,
+    };
+    let sessions = send_and_read_catalog(&mut transport, deadline, *oldest)?;
+    connection.remember_listing(&command, oldest.request_version);
+    Ok(sessions)
+}
+
+fn send_and_read_catalog(
+    transport: &mut crate::SshTransportHalves,
+    deadline: std::time::Instant,
+    listing: Listing,
+) -> Result<Vec<RemoteCatalogSession>, CatalogError> {
+    let request =
+        encode_request_with_listing_version(GatewayRequest::ListSessions, listing.request_version)?;
+    exchange::write_request::<CatalogError>(transport, &request, deadline)?;
+    read_catalog(&mut transport.reader, listing.catalog_version)
 }
 
 fn list_sessions_over_ssh_version(

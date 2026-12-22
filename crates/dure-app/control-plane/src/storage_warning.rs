@@ -12,6 +12,8 @@
 //! episodes and the leads they reached are kept beside the backend
 //! descriptor, and every Message has a stable ID, so a restarted control
 //! plane warns nobody twice.
+//!
+//! The same loop removes the store's upgrade backup once it is spent.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -51,6 +53,8 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
         if !state.is_mutation_authority() {
             continue;
         }
+        // First, so the reading below counts the space it frees.
+        let _ = state.store.remove_spent_migration_backups().await;
         // A failed pass leaves every unsent warning to the next one.
         let _ = tick(&state, &mut warnings, dure_git_checkout::checkout_volume).await;
     }

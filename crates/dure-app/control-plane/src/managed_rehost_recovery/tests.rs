@@ -315,6 +315,7 @@ async fn a_refused_resume_expires_an_operation_that_never_started() {
         ManagedRehostResolutionLookup::RetryRequired { .. }
     ));
     let resumer = ScriptedResumer::refusing("hmux_managed_rehost_unavailable");
+    let _ = crate::backend_log::take_recorded();
 
     let report = sweep_now(root.path(), Arc::clone(&resumer)).await;
 
@@ -325,6 +326,12 @@ async fn a_refused_resume_expires_an_operation_that_never_started() {
             expired: 1,
             ..SweepReport::default()
         }
+    );
+    let events = crate::backend_log::take_recorded();
+    assert!(
+        events.iter().any(|event| event.name() == "move_given_up"
+            && event.field("why") == Some(&serde_json::json!("refused"))),
+        "expected move_given_up(refused) event"
     );
     assert!(matches!(
         resolution(root.path()),

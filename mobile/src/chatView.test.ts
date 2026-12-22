@@ -701,6 +701,48 @@ describe("the chat view", () => {
       expect(send).toHaveBeenCalledTimes(2);
       expect(container.querySelector(".chat__row--sent")?.textContent).toContain("deploy");
     });
+
+    it("withdraws the mid-turn offer when the server did not negotiate it, and delivers once at idle (#2336)", async () => {
+      const send = vi
+        .fn<ChatViewOptions["send"]>()
+        .mockResolvedValueOnce({
+          state: "refused",
+          code: "not_idle",
+          prompt_while_working_negotiated: false,
+        })
+        .mockResolvedValueOnce({ state: "written_to_pty", record_id: "r-2" })
+        .mockResolvedValueOnce({ state: "written_to_pty", record_id: "r-3" });
+      const { container } = open({ send, promptWhileWorking: true, pollIntervalMs: 20 });
+      controller?.observe(working());
+      type(container, "deploy");
+      await flush();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(container.querySelector(".chat__row--queued")?.textContent).toContain(t("chat.queue.queued"));
+      expect(container.querySelector(".chat__row--queued")?.textContent).not.toContain(t("chat.queue.sending"));
+
+      // Waiting past multiple poll intervals and working steps makes no further dials.
+      for (const revision of ["2", "3", "4"]) controller?.observe(working({ revision }));
+      await new Promise((resolve) => setTimeout(resolve, 65));
+      expect(send).toHaveBeenCalledTimes(1);
+
+      // Idle delivers the queued prompt once.
+      controller?.observe(runtime({ turnCompletedCount: "2" }));
+      await flush();
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(container.querySelector(".chat__row--sent")?.textContent).toContain("deploy");
+
+      // A later turn on the same chat queues immediately without dialing or showing "Sending...".
+      controller?.observe(working({ revision: "5", turnCompletedCount: "2" }));
+      type(container, "second");
+      await flush();
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(container.querySelector(".chat__row--queued")?.textContent).toContain(t("chat.queue.queued"));
+      expect(container.querySelector(".chat__row--queued")?.textContent).not.toContain(t("chat.queue.sending"));
+
+      controller?.observe(runtime({ turnCompletedCount: "3" }));
+      await flush();
+      expect(send).toHaveBeenCalledTimes(3);
+    });
   });
 
   it("keeps the sent bubble until a read shows the prompt's own turn", async () => {
@@ -763,6 +805,15 @@ describe("the chat view", () => {
       }),
     );
     expect(attention?.textContent).toContain(t("chat.attention.dialog"));
+    controller?.observe(
+      runtime({
+        revision: "4",
+        attention: "input_required",
+        attentionId: "attention-9",
+        inputReason: "first_run_prompt",
+      }),
+    );
+    expect(attention?.textContent).toContain(t("chat.attention.codeMode"));
   });
 
   it("sends after a turn that ended on a provider error, and still says the agent reported it", async () => {

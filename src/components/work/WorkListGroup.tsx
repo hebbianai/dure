@@ -35,6 +35,7 @@ export function WorkListGroup({
 	const { over, ...drop } = useWorkGroupDrop(dropOf);
 	const shown = all ? group.rows : group.rows.slice(0, RESTING_SHOWN);
 	const name = group.pinned ? t("spaces.pane.pinned") : (group.name ?? t("work.row.other"));
+	const fullTitle = group.hint ? `${name} · ${group.hint}` : name;
 	return (
 		<section data-slot="work-group" data-drop={over || undefined} className="mx-1.5" {...drop}>
 			{headed && (
@@ -42,7 +43,7 @@ export function WorkListGroup({
 					<button
 						type="button"
 						aria-expanded={!folded}
-						title={name}
+						title={fullTitle}
 						className={cn(
 							"flex w-full min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-left text-meta font-medium text-muted-foreground hover:text-foreground",
 							over && "bg-glass-tint-hover text-foreground",
@@ -50,7 +51,15 @@ export function WorkListGroup({
 						onClick={() => useWorkListChoices.setState((choices) => withGroupFolded(choices, group.key, !folded))}
 					>
 						<ChevronRight aria-hidden className={cn("size-3 shrink-0", !folded && "rotate-90")} />
-						<span className="min-w-0 truncate">{name}</span>
+						<span className="min-w-0 truncate">
+							{name}
+							{group.hint && (
+								<>
+									{" "}
+									<span className="font-normal text-muted-foreground/70">· {group.hint}</span>
+								</>
+							)}
+						</span>
 						{folded && <span className="ml-auto pl-2 font-normal tabular-nums">{group.rows.length}</span>}
 					</button>
 				</h3>

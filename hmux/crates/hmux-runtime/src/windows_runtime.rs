@@ -144,8 +144,8 @@ const HOST_BUILD_ID: &str = env!("HMUX_BUILD_ID");
 const RUNTIME_PRODUCT_PROFILE: &str = "structured-terminal-v1";
 #[cfg(not(feature = "terminal-state-stream"))]
 const RUNTIME_PRODUCT_PROFILE: &str = "runtime-core-v1";
-const HOST_READY_TIMEOUT: Duration = Duration::from_secs(20);
-const HOST_READY_POLL: Duration = Duration::from_millis(25);
+const READY_TIMEOUT: Duration = Duration::from_secs(20);
+const READY_POLL: Duration = Duration::from_millis(25);
 const EXIT_GRACE: Duration = Duration::from_secs(3);
 const CLIENT_ADMISSION_TIMEOUT: Duration = Duration::from_secs(3);
 const FRAME_COMPLETION_TIMEOUT: Duration = Duration::from_secs(64);
@@ -1188,7 +1188,7 @@ fn spawn_host_after_preflight(
         let _ = child.wait();
         return Err(error);
     }
-    let deadline = Instant::now() + HOST_READY_TIMEOUT;
+    let deadline = Instant::now() + READY_TIMEOUT;
     loop {
         let ready = match host_is_ready(packet) {
             Ok(ready) => ready,
@@ -1230,7 +1230,7 @@ fn spawn_host_after_preflight(
             let _ = child.wait();
             return Err("Windows Hmux Host did not become ready before the deadline".into());
         }
-        thread::sleep(HOST_READY_POLL);
+        thread::sleep(READY_POLL);
     }
 }
 

@@ -278,8 +278,9 @@ impl SqliteDomainStore {
         &self.path
     }
 
-    pub fn migration_backups_summary(&self) -> schema::StoreBackupsSummary {
-        schema::migration_backups_summary(&self.path)
+    /// Removes the upgrade backups this store no longer needs.
+    pub async fn remove_spent_migration_backups(&self) -> Result<(), DomainStoreErrorV1> {
+        schema::remove_spent_backups(&self.pool, &self.path).await
     }
 
     pub async fn close(&self) {

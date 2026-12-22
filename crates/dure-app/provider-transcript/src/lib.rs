@@ -14,6 +14,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 mod accounts;
+mod antigravity;
 mod backend_page;
 mod claude_local_command;
 mod claude_pasted_content;
@@ -36,6 +37,7 @@ pub use accounts::{
     MAX_ACCOUNT_PROFILES, MAX_ACCOUNT_ROOT_ENTRIES, account_profile_directories,
     newest_conversation_file, read_newest,
 };
+pub use antigravity::{antigravity_turn, find_antigravity_conversation};
 pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
 pub use claude_local_command::CLAUDE_OUTPUT_TAGS;
 use claude_local_command::{ClaudeLocalCommand, claude_cut_command, claude_local_command};
@@ -54,8 +56,8 @@ pub use pi::{find_pi_conversation, pi_turn};
 pub use tools::{
     ActivitySize, MAX_TOOL_CALLS, MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES, NewerCursor,
     ProviderConversationActivity, ProviderToolCall, ProviderToolResult, ProviderToolState,
-    TOOL_SUMMARY_FIELDS, ToolEvent, ToolEventParser, bounded_input, claude_tool_events,
-    codex_tool_events, pi_tool_events, tool_events_for,
+    TOOL_SUMMARY_FIELDS, ToolEvent, ToolEventParser, antigravity_tool_events, bounded_input,
+    claude_tool_events, codex_tool_events, pi_tool_events, tool_events_for,
 };
 pub use transcript_file::{
     MAX_WINDOWS_DECODED_BYTES, TranscriptWindows, bounded_windows, transcript_name,
@@ -711,6 +713,7 @@ pub fn turn_parser(provider: &str) -> Option<TurnParser> {
         "claude" => Some(claude_turn),
         "codex" => Some(codex_turn),
         "pi" => Some(pi_turn),
+        "antigravity" => Some(antigravity_turn),
         _ => None,
     }
 }
@@ -1171,14 +1174,17 @@ pub struct TranscriptRoots {
     pub claude_projects: PathBuf,
     pub codex_sessions: PathBuf,
     pub pi_sessions: PathBuf,
+    pub antigravity_brain: PathBuf,
 }
 
 impl TranscriptRoots {
     /// The roots the providers themselves use for one user, given how its
     /// environment names them (`var`): `CLAUDE_CONFIG_DIR` or `~/.claude`,
-    /// `CODEX_HOME` or `~/.codex`, and `PI_CODING_AGENT_SESSION_DIR`, or the
-    /// `sessions` of `PI_CODING_AGENT_DIR` or `~/.pi/agent`. An empty value
-    /// names nothing, as for the providers.
+    /// `CODEX_HOME` or `~/.codex`, `PI_CODING_AGENT_SESSION_DIR` (or the
+    /// `sessions` of `PI_CODING_AGENT_DIR` or `~/.pi/agent`), and
+    /// `DURE_ANTIGRAVITY_CONFIG_DIR/.gemini/antigravity-cli/brain` or
+    /// `~/.gemini/antigravity-cli/brain`. An empty value names nothing, as for
+    /// the providers.
     #[must_use]
     pub fn resolve(home: &Path, var: impl Fn(&str) -> Option<OsString>) -> Self {
         let named = |name: &str| {
@@ -1187,6 +1193,9 @@ impl TranscriptRoots {
                 .map(PathBuf::from)
         };
         let state = |name: &str, default: &str| named(name).unwrap_or_else(|| home.join(default));
+        let antigravity_gemini = named("DURE_ANTIGRAVITY_CONFIG_DIR")
+            .map(|root| root.join(".gemini"))
+            .unwrap_or_else(|| home.join(".gemini"));
         Self {
             claude_projects: state("CLAUDE_CONFIG_DIR", ".claude").join("projects"),
             codex_sessions: state("CODEX_HOME", ".codex").join("sessions"),
@@ -1195,20 +1204,22 @@ impl TranscriptRoots {
                     .unwrap_or_else(|| home.join(".pi").join("agent"))
                     .join("sessions")
             }),
+            antigravity_brain: antigravity_gemini.join("antigravity-cli").join("brain"),
         }
     }
 
     /// The roots under one provider state directory, the one a backend names
     /// a provider's state with: a credential profile's directory (Claude's
-    /// `CLAUDE_CONFIG_DIR`, Codex's `CODEX_HOME`) or the provider's default,
-    /// `~/.claude`, `~/.codex` or `~/.pi`. Only the provider's own root is
-    /// ever looked in.
+    /// `CLAUDE_CONFIG_DIR`, Codex's `CODEX_HOME`, Antigravity's `.gemini`
+    /// state folder) or the provider's default, `~/.claude`, `~/.codex`,
+    /// `~/.pi` or `~/.gemini`. Only the provider's own root is ever looked in.
     #[must_use]
     pub fn in_state_directory(home: &Path) -> Self {
         Self {
             claude_projects: home.join("projects"),
             codex_sessions: home.join("sessions"),
             pi_sessions: home.join("agent").join("sessions"),
+            antigravity_brain: home.join("antigravity-cli").join("brain"),
         }
     }
 }
@@ -1276,6 +1287,7 @@ fn conversation_path(
         }
         "codex" => codex_rollout(&roots.codex_sessions, conversation_id),
         "pi" => find_pi_conversation(&roots.pi_sessions, conversation_id),
+        "antigravity" => find_antigravity_conversation(&roots.antigravity_brain, conversation_id),
         _ => return Err("provider transcript export is unsupported".to_string()),
     };
     path.ok_or_else(|| "provider conversation was not found".to_string())

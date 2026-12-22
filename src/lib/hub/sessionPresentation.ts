@@ -93,7 +93,7 @@ export interface SessionPresentation
 	readonly switchingAccount?: true;
 	/** The agent waits on a dialog its program shows in its terminal, which
 	 * its provider never asked about (the Host's `input_required` with the
-	 * reason `terminal_dialog`). It is answered in that terminal, not with a
+	 * reason `terminal_dialog` or `first_run_prompt`). It is answered in that terminal, not with a
 	 * reply. Absent otherwise and from older desktops. */
 	readonly terminalDialog?: true;
 	/** How many messages unsent text at the agent's prompt holds, while the
@@ -182,7 +182,9 @@ export function sessionPresentation(
 		...(row.heldReason && row.heldAccount ? { heldAccount: row.heldAccount } : {}),
 		...(row.recoveryPinned ? { recoveryPinned: true as const } : {}),
 		...(row.switchingAccount ? { switchingAccount: true as const } : {}),
-		...(row.hostWait?.reason === "terminal_dialog"
+		// The question is a dialog in that terminal as well.
+		...(row.hostWait?.reason === "terminal_dialog" ||
+		row.hostWait?.reason === "first_run_prompt"
 			? { terminalDialog: true as const }
 			: {}),
 		...(row.hostWait?.reason === "held_prompts"

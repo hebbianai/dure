@@ -1089,6 +1089,49 @@
       ]
     },
     {
+      "name": "the one-time question at Claude's start waits on a dialog",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "process_lifecycle"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "input_required",
+            "source": "process_lifecycle",
+            "attention_id": "first-run-1",
+            "input_reason": "first_run_prompt"
+          },
+          "shows": {
+            "displayState": "input",
+            "terminalDialog": true,
+            "dated": false
+          },
+          "due": {
+            "kind": "question",
+            "id": "attention:first-run-1"
+          }
+        }
+      ]
+    },
+    {
       "name": "messages behind what an Enter opened wait on a dialog",
       "steps": [
         {

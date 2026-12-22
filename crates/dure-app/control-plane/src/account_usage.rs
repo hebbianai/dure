@@ -21,6 +21,10 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::ServiceState;
+use crate::backend_log::{
+    self,
+    event::{FileStep, OwnFile, own_file_failed},
+};
 pub(crate) use claude_host::BackendHttp;
 use claude_host::ClaudeUsage;
 
@@ -172,8 +176,12 @@ async fn follow<R: AccountUsageReader, Read: Future<Output = Option<Catalog>>>(
             if starting || (is_current && due) {
                 if let Some(catalog) = catalog().await {
                     let (changed, persisted) = accounts.sync(catalog);
-                    if let Err(error) = persisted {
-                        eprintln!("[account-usage] Could not keep the readings: {error}");
+                    if persisted.is_err() {
+                        backend_log::record(own_file_failed(
+                            OwnFile::AccountUsage,
+                            FileStep::Write,
+                            None,
+                        ));
                     }
                     // A host that starts checking checks at once: a wake now
                     // would run a second round right after that one.

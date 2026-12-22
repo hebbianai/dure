@@ -9,8 +9,10 @@
 //! change this file, and a review of this file decides what the log can hold.
 //!
 //! To add an event, add it to the catalogue. To add a set of codes, name each
-//! one in `log_codes!`. One of Dure's own IDs needs a type of its own that
-//! only takes the shape Dure gives that ID.
+//! one in `log_codes!`. One of Dure's own IDs needs a type of its own in
+//! `own_ids!`, with every shape Dure gives that kind of ID. Why something
+//! failed is an error code from this program's source ([`Reason`]) or the
+//! system's number ([`SystemRefusal`]), never a text.
 
 use std::panic::{Location, PanicHookInfo};
 use std::time::Duration;
@@ -40,6 +42,12 @@ mod sealed {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Count(pub u64);
 
+impl Count {
+    pub(crate) fn of(count: usize) -> Self {
+        Self(u64::try_from(count).unwrap_or(u64::MAX))
+    }
+}
+
 impl sealed::Sealed for Count {}
 impl LogField for Count {
     const MEASURE: bool = true;
@@ -67,6 +75,35 @@ impl sealed::Sealed for SystemCode {}
 impl LogField for SystemCode {
     fn value(&self) -> Value {
         self.0.into()
+    }
+}
+
+/// Why the system refused something, without its words for it: they can name a
+/// path. None for a refusal of Dure's own.
+pub(crate) trait SystemRefusal {
+    fn system_code(&self) -> Option<SystemCode>;
+}
+
+impl SystemRefusal for std::io::Error {
+    fn system_code(&self) -> Option<SystemCode> {
+        self.raw_os_error().map(SystemCode)
+    }
+}
+
+impl SystemRefusal for crate::ControlPlaneError {
+    fn system_code(&self) -> Option<SystemCode> {
+        match self {
+            Self::Io(error) => error.system_code(),
+            _ => None,
+        }
+    }
+}
+
+/// Yes or no.
+impl sealed::Sealed for bool {}
+impl LogField for bool {
+    fn value(&self) -> Value {
+        (*self).into()
     }
 }
 
@@ -191,6 +228,101 @@ impl LogField for Generation {
     }
 }
 
+/// How one of Dure's own IDs ends.
+enum Ending {
+    /// This many hexadecimal digits.
+    Hex(usize),
+    /// This many random characters, as the app draws them.
+    Random(usize),
+}
+
+impl Ending {
+    fn fits(&self, ending: &str) -> bool {
+        match *self {
+            Self::Hex(length) => lower_hex(ending, length),
+            Self::Random(length) => {
+                let is_drawn =
+                    |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+                ending.len() == length && ending.bytes().all(is_drawn)
+            }
+        }
+    }
+}
+
+/// Dure's own IDs, a type for each kind, with every beginning and ending Dure
+/// gives that kind. An ID of another shape is left out, and so is any other
+/// text: a capability is a word and hexadecimal digits too, and is a key.
+macro_rules! own_ids {
+    ($($(#[$doc:meta])* $name:ident($id:ty) { $($beginning:literal => $ending:expr),* $(,)? })*) => {$(
+        $(#[$doc])*
+        #[derive(Clone, Debug, Eq, PartialEq)]
+        pub struct $name(String);
+
+        impl $name {
+            /// The only way to one.
+            pub(crate) fn of(id: &$id) -> Option<Self> {
+                let id = id.as_str();
+                [$(($beginning, $ending)),*]
+                    .iter()
+                    .any(|(beginning, ending)| {
+                        id.strip_prefix(beginning).is_some_and(|rest| ending.fits(rest))
+                    })
+                    .then(|| Self(id.into()))
+            }
+        }
+
+        impl sealed::Sealed for $name {}
+        impl LogField for $name {
+            fn value(&self) -> Value {
+                self.0.as_str().into()
+            }
+        }
+    )*};
+}
+
+own_ids! {
+    AgentId(dure_app::AgentIdV1) {
+        "agent-" => Ending::Hex(32),
+        "agent-" => Ending::Random(8),
+        "agent-workflow-" => Ending::Hex(64),
+    }
+
+    ConversationId(dure_app::AgentInteractionSessionIdV1) {
+        "claude-chat-" => Ending::Hex(24),
+        "codex-chat-" => Ending::Hex(24),
+        "opencode-chat-" => Ending::Hex(24),
+        "pi-chat-" => Ending::Hex(24),
+    }
+
+    /// A change of an Agent's runtime.
+    ChangeId(dure_app::OperationIdV1) {
+        "runtime-transition-" => Ending::Hex(64),
+    }
+}
+
+/// An error code from the program's own source, such as
+/// `agent_queue_store_failed`. It takes only a text that was written there:
+/// nothing else is a `&'static str`, since the one way to make such a text at
+/// run time, `leak`, is forbidden in these crates (`clippy.toml`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Reason(&'static str);
+
+impl Reason {
+    /// The only way to one. None for a text that isn't shaped like a code.
+    pub(crate) fn of(code: &'static str) -> Option<Self> {
+        let is_shaped =
+            |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
+        ((1..=64).contains(&code.len()) && code.bytes().all(is_shaped)).then_some(Self(code))
+    }
+}
+
+impl sealed::Sealed for Reason {}
+impl LogField for Reason {
+    fn value(&self) -> Value {
+        self.0.into()
+    }
+}
+
 /// Closed sets of codes. The log has the name written here.
 macro_rules! log_codes {
     ($($(#[$doc:meta])* $set:ident { $($(#[$code_doc:meta])* $code:ident => $name:literal),* $(,)? })*) => {$(
@@ -245,12 +377,20 @@ impl Field {
 }
 
 impl Event {
-    pub(super) fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         self.name
     }
 
     pub(super) fn fields(&self) -> impl Iterator<Item = (&'static str, &Value)> {
         self.fields.iter().map(|field| (field.name, &field.value))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn field(&self, name: &str) -> Option<&Value> {
+        self.fields
+            .iter()
+            .find(|field| field.name == name)
+            .map(|field| &field.value)
     }
 
     /// Whether `other` is the same thing again, whatever it measured.
@@ -445,6 +585,114 @@ log_codes! {
     /// Fixed refusal code reported when a request passed its deadline (#3099).
     RequestDeadlineCode {
         BackendRequestDeadlineExceeded => "backend_request_deadline_exceeded",
+    }
+
+    /// A file of Dure's own.
+    OwnFile {
+        /// What a run of the backend leaves about itself.
+        RunRecord => "run_record",
+        SlowStatementLog => "slow_statement_log",
+        WorkspaceEnvironment => "workspace_environment",
+        AccountUsage => "account_usage",
+    }
+
+    /// What was being done with it.
+    FileStep {
+        Create => "create",
+        Write => "write",
+        Remove => "remove",
+    }
+
+    /// Which step of a Chat's own work.
+    ChatStep {
+        /// Reading which Agents have work.
+        ReadWork => "read_work",
+        /// Going on with one Agent's.
+        Continue => "continue",
+        PublishGoal => "publish_goal",
+        /// Telling a relaunched Chat that its previous turn was cut off.
+        TellCutTurn => "tell_cut_turn",
+    }
+
+    /// What a moved Agent's new target is.
+    SuccessorTarget {
+        Session => "session",
+        Conversation => "conversation",
+    }
+
+    /// Which auxiliary store read fell back during an Agent runtime move.
+    MoveReadStep {
+        StoppedTurn => "stopped_turn",
+        StillStopped => "still_stopped",
+        RecoveryOwner => "recovery_owner",
+    }
+
+    /// Why an unfinished managed rehost was retired.
+    MoveEnd {
+        Refused => "refused",
+        ConversationWentOn => "conversation_went_on",
+    }
+
+    /// Why a completed managed rehost was not published to an Agent.
+    MoveUnpublished {
+        NoAgent => "no_agent",
+        Failed => "failed",
+        CompletedFailed => "completed_failed",
+        ConversationWentOn => "conversation_went_on",
+    }
+
+    /// Which auxiliary lookup failed while sweeping unfinished managed rehosts.
+    MoveCheckStep {
+        Edges => "edges",
+        Conversation => "conversation",
+    }
+
+    /// When a browser wasn't closed for sure.
+    BrowserMoment {
+        /// Starting it had failed.
+        Start => "start",
+        /// The backend was ending.
+        End => "end",
+    }
+
+    /// What pull requests were read for.
+    PullRequestStep {
+        /// To see what is new.
+        Look => "look",
+        /// To show them with their Runs.
+        List => "list",
+    }
+
+    /// Whose integration or folder trust was left out.
+    LeftOut {
+        All => "all",
+        /// Every provider whose hooks are scripts.
+        Scripts => "scripts",
+        Claude => "claude",
+        Codex => "codex",
+        Pi => "pi",
+        Gemini => "gemini",
+        QwenCode => "qwen-code",
+        Antigravity => "antigravity",
+        OpenClaude => "openclaude",
+        OpenCode => "opencode",
+        Other => "other",
+    }
+}
+
+impl LeftOut {
+    pub(crate) fn named(provider: &str) -> Self {
+        match provider {
+            "claude" => Self::Claude,
+            "codex" => Self::Codex,
+            "pi" => Self::Pi,
+            "gemini" => Self::Gemini,
+            "qwen-code" => Self::QwenCode,
+            "antigravity" => Self::Antigravity,
+            "openclaude" => Self::OpenClaude,
+            "opencode" => Self::OpenCode,
+            _ => Self::Other,
+        }
     }
 }
 
@@ -641,6 +889,112 @@ log_events! {
         code: RequestDeadlineCode,
     );
 
+    /// A file of Dure's own could not be read, written or removed.
+    own_file_failed(file: OwnFile, step: FileStep, errno: Option<SystemCode>);
+
+    /// A backend ended with this many messages of a Chat not stored, so its
+    /// conversation can have a hole.
+    messages_not_stored(conversation: Option<ConversationId>, count: Count);
+
+    /// An answer stays as it was shown, though the provider's record of it
+    /// differs. The lengths are in bytes.
+    answer_kept_as_shown(conversation: Option<ConversationId>, shown: Count, recorded: Count);
+
+    /// An attach to a running Codex was given up: more than `limit` bytes came
+    /// before its replies.
+    codex_attach_given_up(conversation: Option<ConversationId>, limit: Count);
+
+    /// A step of a Chat's own work failed, such as sending what is queued.
+    chat_step_failed(agent: Option<AgentId>, step: ChatStep, reason: Option<Reason>, retries: bool);
+
+    /// Nothing goes on with the Chats' work any more until the backend starts
+    /// again.
+    chat_work_stopped(reason: Option<Reason>);
+
+    /// A notice a conversation had dropped was not queued again.
+    notice_not_requeued(conversation: Option<ConversationId>);
+
+    /// A Host did not take the ID of the conversation its provider runs, so it
+    /// files the session's end without it.
+    conversation_not_filed();
+
+    /// A round over all Hosts failed. Tried again later.
+    host_round_failed(reason: Option<Reason>);
+
+    /// An Agent whose runtime changed was not told its successor notice
+    /// (such as carried-over scheduled prompts or a continued turn).
+    successor_not_told(
+        target: SuccessorTarget,
+        change: Option<ChangeId>,
+        conversation: Option<ConversationId>,
+        may_have_read_it: bool,
+    );
+
+    /// An auxiliary store read failed during an Agent runtime move, so the
+    /// move fell back safely.
+    move_context_not_read(
+        step: MoveReadStep,
+        agent: Option<AgentId>,
+        conversation: Option<ConversationId>,
+        change: Option<ChangeId>,
+    );
+
+    /// A Chat stayed on an older build's Host after a quiet move attempt
+    /// failed for a reason other than being busy.
+    chat_host_move_failed(conversation: Option<ConversationId>);
+
+    /// A Chat's withheld stopped-session row could not be written, so the Chat
+    /// may still read as running.
+    chat_move_session_unclosed(agent: Option<AgentId>);
+
+    /// A round over all Hosts went on without this Agent: the store did not
+    /// say which Host it has.
+    host_round_skipped(agent: Option<AgentId>);
+
+    /// An Agent's move to another Host that nobody had finished was completed
+    /// by the backend. Whoever asks for a move makes its ID, in a shape of
+    /// their own, so these events have none.
+    move_completed_late();
+
+    /// A completed move was published to its Agent by a later recovery sweep.
+    move_published_late();
+
+    /// A completed move could not be published to its Agent.
+    move_not_published(why: MoveUnpublished);
+
+    /// Such a move was given up before it stopped anything, or retired because
+    /// its conversation moved on in another session.
+    move_given_up(why: MoveEnd);
+
+    /// An auxiliary lookup failed during managed rehost recovery.
+    move_check_failed(step: MoveCheckStep);
+
+    /// Unfinished moves could not be gone through. Tried again later.
+    moves_not_recovered();
+
+    /// A browser may still run.
+    browser_not_closed(when: BrowserMoment);
+
+    /// Observed pull requests could not be read.
+    pull_requests_not_read(step: PullRequestStep);
+
+    /// Agents of this provider can't start in a terminal here: what Dure adds
+    /// to its settings could not be written.
+    provider_left_out(provider: LeftOut, errno: Option<SystemCode>);
+
+    /// A new worktree could not inherit its repository's provider folder trust.
+    worktree_trust_not_carried(provider: LeftOut);
+
+    /// What Dure adds to the providers' settings stays as it was.
+    integrations_kept(requirement: Option<Reason>);
+
+    /// Temporary SSH folders that earlier runs left were removed.
+    ssh_folders_removed(count: Count);
+
+    /// The backend runs in the systemd scope it was started from, and the
+    /// system may end it together with what else runs there.
+    shares_its_callers_scope(errno: Option<SystemCode>);
+
     /// This many events were not written: too many at once, or the disk
     /// refused them.
     events_not_written(count: Count);
@@ -722,6 +1076,73 @@ mod tests {
         ] {
             assert!(RuntimeRef::of(&other).is_none(), "{other}");
         }
+    }
+
+    #[test]
+    fn each_kind_of_id_takes_the_shapes_dure_gives_it_and_never_a_key() {
+        let hex = |length: usize| "0123456789abcdef".repeat(4)[..length].to_string();
+        let agent = |id: &str| AgentId::of(&dure_app::AgentIdV1::new(id).unwrap());
+        let conversation =
+            |id: &str| ConversationId::of(&dure_app::AgentInteractionSessionIdV1::new(id).unwrap());
+        let change = |id: &str| ChangeId::of(&dure_app::OperationIdV1::new(id).unwrap());
+        for id in [
+            format!("agent-{}", hex(32)),
+            "agent-V1StGXR8".into(),
+            format!("agent-workflow-{}", hex(64)),
+        ] {
+            assert_eq!(agent(&id).unwrap().value(), id);
+        }
+        for provider in ["claude", "codex", "opencode", "pi"] {
+            let id = format!("{provider}-chat-{}", hex(24));
+            assert_eq!(conversation(&id).unwrap().value(), id);
+        }
+        let id = format!("runtime-transition-{}", hex(64));
+        assert_eq!(change(&id).unwrap().value(), id);
+
+        for other in [
+            // A capability has a word and hexadecimal digits as well.
+            format!("capability-interaction-{}", hex(48)),
+            format!("capability-worker-wake-{}", hex(64)),
+            hex(32),
+            hex(64),
+            "jane".into(),
+            format!("agent-jane-{}", hex(32)),
+            format!("agent-{}", hex(48)),
+            format!("agent-{}", hex(32).to_uppercase()),
+            format!("jane-chat-{}", hex(24)),
+            format!("codex-chat-{}", hex(48)),
+            format!("runtime-transition-jane-{}", hex(64)),
+        ] {
+            assert_eq!(agent(&other), None, "{other}");
+            assert_eq!(conversation(&other), None, "{other}");
+            assert_eq!(change(&other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_reason_has_the_shape_of_a_code() {
+        assert!(Reason::of("agent_queue_store_failed").is_some());
+        for other in [
+            "",
+            "Could not read it",
+            "/home/jane",
+            "jane@example.com",
+            "a-b",
+        ] {
+            assert!(Reason::of(other).is_none(), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_of_the_system_is_its_number_alone() {
+        let refused = std::io::Error::from_raw_os_error(libc::ENOSPC);
+        assert_eq!(refused.system_code(), Some(SystemCode(libc::ENOSPC)));
+        let within = crate::ControlPlaneError::from(refused);
+        assert_eq!(within.system_code(), Some(SystemCode(libc::ENOSPC)));
+        let own = std::io::Error::other("/home/jane/secret can't be read");
+        assert_eq!(own.system_code(), None);
+        let said = crate::ControlPlaneError::Message("/home/jane/secret".into());
+        assert_eq!(said.system_code(), None);
     }
 
     #[test]

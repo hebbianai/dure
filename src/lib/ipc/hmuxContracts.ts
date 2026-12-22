@@ -99,9 +99,9 @@ export interface HmuxAgentRuntimeState {
 	 * older Hosts omit it. */
 	startupGate?: AgentStartupGate;
 	/** Why the Host reports `input_required` itself: a dialog the program
-	 * shows in its terminal that its provider never asked about, or prompts
-	 * the person's unsent text has held long enough (beside `heldPrompts`).
-	 * Only beside `input_required`; a reason this client does not know is
+	 * shows in its terminal that its provider never asked about, Claude's
+	 * one-time question at its start, or prompts the person's unsent text has
+	 * held long enough (beside `heldPrompts`). Only beside `input_required`; a reason this client does not know is
 	 * omitted, a plain input wait. Older Hosts omit it. */
 	inputReason?: AgentInputReason;
 }
@@ -312,6 +312,9 @@ export type HmuxManagedRehostResolution =
 export interface HmuxConversationWriter {
 	readonly sessionId: string;
 	readonly workspaceId: string;
+	/** False when a create holds its pre-start claim and has not completed
+	 * yet. Omitted by older fixtures, which represent a running writer. */
+	readonly running?: boolean;
 }
 
 export interface HmuxManagedConversationIdentity {

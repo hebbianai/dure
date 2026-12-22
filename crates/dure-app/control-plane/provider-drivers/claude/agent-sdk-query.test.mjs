@@ -902,6 +902,41 @@ test("managed memory settings reach the SDK without changing credential or permi
 	await controller.close();
 });
 
+test("launch feature settings reach the SDK initialize settings alongside managed memory", async () => {
+	const codeMode = { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" } };
+	for (const [label, extra, expectedSettings] of [
+		["code mode alone", { launchSettings: codeMode }, codeMode],
+		[
+			"code mode with autoMemoryDirectory",
+			{
+				autoMemoryDirectory: "/data/dure/memories/claude/work/project",
+				launchSettings: codeMode,
+			},
+			{
+				autoMemoryDirectory: "/data/dure/memories/claude/work/project",
+				env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" },
+			},
+		],
+	]) {
+		const prepared = { ...binding(), ...extra };
+		const observed = observations(prepared);
+		const controller = await createController(prepared, observed, scriptedQuery(observed));
+		assert.deepEqual(observed.queryOptions[0].settings, expectedSettings, label);
+		assert.equal(observed.queryOptions[0].settingsDelivery, "initialize", label);
+		assert.equal(
+			Object.hasOwn(observed.queryOptions[0].env, "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"),
+			false,
+			label,
+		);
+		await controller.close();
+	}
+	const bad = { ...binding(), launchSettings: { env: { CLAUDE_CODE_ENTRYPOINT: "cli" } } };
+	await assert.rejects(
+		createController(bad, observations(bad), scriptedQuery(observations(bad))),
+		/dure_claude_agent_sdk_launch_settings_invalid/u,
+	);
+});
+
 test("conversation instructions append to the preset without changing the human input", async () => {
 	for (const providerSessionId of [null, SESSION_ID]) {
 		const original = binding(1, providerSessionId);
@@ -2424,11 +2459,19 @@ test("a close the host asked for ends as closed, whatever status Claude Code exi
 	}
 });
 
-// Once without settings, once with the managed memory folder, which goes
-// to Claude in the initialize request and must be confirmed there.
-for (const [name, autoMemoryDirectory] of [
-	["", undefined],
-	[" with its settings over stdin", "/private/tmp/dure-fake-agent-sdk-memory"],
+// Once without settings, once with the managed memory folder, and once with
+// launch feature settings (such as Code Mode), which go to Claude in the
+// initialize request and must be confirmed there.
+for (const [name, extraBinding] of [
+	["", {}],
+	[" with its settings over stdin", { autoMemoryDirectory: "/private/tmp/dure-fake-agent-sdk-memory" }],
+	[
+		" with launch feature settings over stdin",
+		{
+			autoMemoryDirectory: "/private/tmp/dure-fake-agent-sdk-memory",
+			launchSettings: { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" } },
+		},
+	],
 ]) test(`the pinned SDK consumes a persistent fake stream-json CLI without network access${name}`, async () => {
 	const runtime = await loadPinnedClaudeSdkRuntime();
 	const executable = path.resolve(
@@ -2437,7 +2480,7 @@ for (const [name, autoMemoryDirectory] of [
 	);
 	const prepared = Object.freeze({
 		...binding(6, null),
-		...(autoMemoryDirectory ? { autoMemoryDirectory } : {}),
+		...extraBinding,
 		cwd: process.cwd(),
 		env: Object.freeze({
 			CLAUDE_CONFIG_DIR: "/private/tmp/dure-fake-agent-sdk-config",

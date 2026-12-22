@@ -119,6 +119,23 @@ describe("AgentRow", () => {
 		);
 	});
 
+	it("says what Claude asks once, whole on a card however narrow", () => {
+		const asking = agentRowModel({
+			agentId: "agent-1",
+			title: "Fix the build",
+			state: "input",
+			needsPerson: { reason: "input" },
+			hostWait: { reason: "first_run_prompt" },
+			prompt: "Fix the checkout test",
+		});
+		const line = () => screen.getByText(t("agents.row.terminalWait.codeMode"));
+		render(<AgentRow row={asking} variant="card" />);
+		expect(line().className).not.toContain("line-clamp");
+		cleanup();
+		render(<AgentRow row={asking} />);
+		expect(line().className).toContain("line-clamp-2");
+	});
+
 	it("keeps a card's controls beside its first line only", () => {
 		render(
 			<AgentRow

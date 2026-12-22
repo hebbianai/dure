@@ -1004,10 +1004,10 @@ where
         for (session, bridge) in &attached {
             let unhandled = bridge.unhandled();
             if unhandled > 0 {
-                eprintln!(
-                    "dure-control-plane: Chat {} ended with {unhandled} incoming messages unstored",
-                    session.as_str(),
-                );
+                backend_log::record(event::messages_not_stored(
+                    event::ConversationId::of(session),
+                    event::Count(unhandled),
+                ));
             }
         }
     }

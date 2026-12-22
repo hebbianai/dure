@@ -88,8 +88,12 @@ async fn run(store: Store, mut record: Record, mode: String, lock: &File) {
     record.updated_at_ms = crate::now_ms().unwrap_or(record.updated_at_ms);
     // A failed durable write leaves the pending record. The next observer can
     // detect the released operation lock and surface interrupted cleanup.
-    if let Err(error) = store.write(&record) {
-        eprintln!("workspace environment {}: {error}", record.id);
+    if store.write(&record).is_err() {
+        crate::backend_log::record(crate::backend_log::event::own_file_failed(
+            crate::backend_log::event::OwnFile::WorkspaceEnvironment,
+            crate::backend_log::event::FileStep::Write,
+            None,
+        ));
     }
 }
 

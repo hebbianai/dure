@@ -298,7 +298,7 @@ fn find_healthy_named_replacement(
     let mut healthy = Vec::new();
     let mut incompatible = 0_usize;
     let mut unstable = 0_usize;
-    let worker = CatalogCensusWorker::new(std::env::current_exe()?);
+    let worker = CatalogCensusWorker::new(crate::current_hmux_executable()?);
     let descriptors = list_local_sessions_isolated(catalog, &worker, REPLACEMENT_CENSUS_BUDGET)?;
     for descriptor in descriptors.into_iter().filter(|candidate| {
         candidate.session_class == SessionClass::Standalone

@@ -1,4 +1,5 @@
 import { projectIndexFor, type ProjectPathRecord } from "@/lib/spaces/projectIndex";
+import { repositoryNameHint } from "@/lib/spaces/repositoryNameHint";
 import type { WorkConversationRow } from "@/lib/work/conversationList";
 
 /** A row keeps its backend-qualified key even when the agent has no pane.
@@ -17,6 +18,8 @@ export const noChoices: WorkListChoices = { sections: {}, hidden: {}, unread: {}
 export interface WorkRowProject {
 	id: string;
 	name: string;
+	/** What tells this project from another of the same name. */
+	hint?: string;
 }
 
 /** The project that stands for `projectId`'s repository in every list (its
@@ -25,11 +28,14 @@ export interface WorkRowProject {
 export function repositoryProject(
 	projects: readonly (ProjectPathRecord & { name: string })[],
 	projectId: string | undefined,
+	sshHosts?: readonly { readonly id: string; readonly name: string }[],
 ): WorkRowProject | undefined {
 	if (projectId === undefined) return undefined;
 	const index = projectIndexFor(projects);
 	const project = index.byId.get(index.repositoryId(projectId));
-	return project && { id: project.id, name: project.name };
+	if (!project) return undefined;
+	const hint = sshHosts ? repositoryNameHint(project.id, projects, sshHosts) : undefined;
+	return { id: project.id, name: project.name, ...(hint ? { hint } : {}) };
 }
 
 /** The rows under one heading: the ones the person pinned, a section the
@@ -40,6 +46,8 @@ export interface WorkGroup<R> {
 	/** A section's or a project's name; absent for the pinned ones and where
 	 * the project isn't known. */
 	name?: string;
+	/** What tells a project heading from another of the same name. */
+	hint?: string;
 	/** The person made it. */
 	section: boolean;
 	/** The rows the person pinned, in the order they pinned them. */
@@ -120,7 +128,7 @@ export function organizeWorkRows<R extends WorkConversationRow>(
 	const urgent: R[] = [];
 	const hidden: R[] = [];
 	const sections = new Map<string, R[]>();
-	const projects = new Map<string, { name?: string; rows: R[] }>();
+	const projects = new Map<string, { name?: string; hint?: string; rows: R[] }>();
 	for (const row of list.every) {
 		const { section, markedUnread, hidden: hide } = rowChoices(row, choices);
 		if (section && !sections.has(section)) sections.set(section, []);
@@ -131,7 +139,11 @@ export function organizeWorkRows<R extends WorkConversationRow>(
 		else if (listed.has(row.key)) {
 			const project = projectOf(row);
 			const key = projectGroupKey(project);
-			const group = projects.get(key) ?? { name: project?.name, rows: [] };
+			const group = projects.get(key) ?? {
+				name: project?.name,
+				...(project?.hint ? { hint: project.hint } : {}),
+				rows: [],
+			};
 			group.rows.push(row);
 			projects.set(key, group);
 		}
@@ -148,9 +160,13 @@ export function organizeWorkRows<R extends WorkConversationRow>(
 	}
 	const byName = [...projects].sort(
 		([a, one], [b, other]) =>
-			Number(a === OTHER_GROUP) - Number(b === OTHER_GROUP) || (one.name ?? "").localeCompare(other.name ?? ""),
+			Number(a === OTHER_GROUP) - Number(b === OTHER_GROUP) ||
+			(one.name ?? "").localeCompare(other.name ?? "") ||
+			(one.hint ?? "").localeCompare(other.hint ?? ""),
 	);
-	for (const [key, { name, rows }] of byName) groups.push({ key, name, section: false, ...leadsFirst(rows) });
+	for (const [key, { name, hint, rows }] of byName) {
+		groups.push({ key, name, ...(hint ? { hint } : {}), section: false, ...leadsFirst(rows) });
+	}
 	return { rows: [...urgent, ...groups.flatMap((group) => group.rows)], urgent, groups, hidden, names };
 }
 
