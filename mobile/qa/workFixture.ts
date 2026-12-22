@@ -197,9 +197,10 @@ const AGENTS: readonly Agent[] = [
 		ended: true,
 	},
 	// Long ago, as an old computer still lists them: one exited on its own,
-	// and one whose Host died after its last word, an error, which the
-	// computer sends as ended once it proves that Host gone. Neither waits
-	// for the person.
+	// whose Host keeps that record until it is resumed or removed, so it
+	// waits for the person as on the desktop (#3407); and one whose Host died
+	// after its last word, an error, which the computer sends as ended once it
+	// proves that Host gone, and which waits on no one.
 	{
 		id: "managed-b07e",
 		name: "managed_b07e3d6a41",

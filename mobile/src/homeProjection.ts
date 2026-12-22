@@ -225,26 +225,6 @@ export function needsYou(rows: readonly HomeRow[]): NeedsYouCard[] {
 	return cards.sort(newestFirst((card) => card.view.need?.sinceMs));
 }
 
-/** What waits for the person in a session that goes on, as on the desktop: an
- * approval, an answer, messages unsent text holds, a sign-in, or a turn that
- * failed. */
-const WAITS: ReadonlySet<NeedsPersonStatus["kind"]> = new Set([
-	"approval",
-	"input",
-	"held_prompts",
-	"sign_in",
-	"error",
-]);
-
-/**
- * Whether the card waits for the person: its agent is still there to take
- * what they do. An agent that exited has no session left to answer in: its
- * card only says what happened, waits on no one, and counts nowhere.
- */
-export function cardWaits(card: NeedsYouCard): boolean {
-	return WAITS.has(card.status.kind);
-}
-
 /**
  * The Host's record of this session's unexpected exit, if it describes the
  * process running now. The shared authority makes that call

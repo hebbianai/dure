@@ -638,7 +638,7 @@ describe("what waits on the Work list", () => {
 		]);
 	});
 
-	it("says why an agent stopped, and leads an exited one, found by Search, to its details instead of attaching", () => {
+	it("says why an agent stopped, waits on one whose exit its Host recorded, and leads that one to its details instead of attaching", () => {
 		const exit = (code: string) => ({ code, terminal_epoch: "epoch-gone", occurred_unix_ms: String(now) });
 		const sessions = [
 			session("broke", "error"),
@@ -646,11 +646,12 @@ describe("what waits on the Work list", () => {
 			session("ended", "exited", { ready: false, lifecycle: "exited" }),
 		];
 		draw(sessions);
-		// The list leaves the ended ones out, as the desktop's does.
-		expect(row("gone")).toBeNull();
+		// The list leaves out the one that ended as asked, as the desktop's does;
+		// one whose provider exited on its own waits for the person there (#3407).
+		expect(row("gone").classList).toContain("work-row--waits");
 		expect(row("ended")).toBeNull();
 		const { open, info } = draw(sessions, {}, { query: "" });
-		expect(row("gone").classList).not.toContain("work-row--waits");
+		expect(row("gone").classList).toContain("work-row--waits");
 		// One that ended with no word of why still says what happened, in the
 		// word its hollow mark is named by, so the mark is not named again.
 		expect(words("ended")).toBe(t("common.exited"));
@@ -661,7 +662,7 @@ describe("what waits on the Work list", () => {
 		expect(open.mock.calls[0][0].session.session_id).toBe("broke");
 
 		expect(words("gone")).toBe(t("home.needsYou.unexpectedExit"));
-		expect(row("gone").querySelector(".work-row__unread")).toBeNull();
+		expect(row("gone").querySelector(".work-row__unread")?.getAttribute("aria-label")).toBe(t("work.waiting"));
 		pressRow("gone");
 		expect(info).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "gone" }));
 		expect(open).toHaveBeenCalledTimes(1);

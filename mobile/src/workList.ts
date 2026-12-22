@@ -7,10 +7,12 @@
  * Its rows are the agents home lists (`homeRows`) and the conversations their
  * computers keep (`personalInbox.ts`, #2824). An agent only a person can move
  * forward carries its Needs you card (`needsYou`), whose approval the row
- * answers in place. Only a card whose agent is still there waits
- * (`cardWaits`): an exit only says what happened. Agents the desktop's list
- * leaves out, ended ones that said nothing, are found by Search, and none of
- * them waits. This file decides and draws nothing on screen.
+ * answers in place. Every card waits: `needsYou` makes one from the
+ * needs-person authority (`needsPersonOf`) for an agent on a computer that
+ * answers, so an exit its Host recorded for the process now waits until the
+ * agent is resumed or removed, as on the desktop (#3407). Agents the desktop's list
+ * leaves out, ones that ended as asked and said nothing, are found by Search,
+ * and none of them waits. This file decides and draws nothing on screen.
  */
 
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -38,7 +40,6 @@ import type { CensusModel } from "./censusView";
 import { type KeyAskCard, keyAskCards } from "./homeKeyAsk";
 import { homeNodeOf, managerNodeOf } from "./homeRelations";
 import {
-	cardWaits,
 	type HomeRow,
 	homeRowDisplayState,
 	homeRows,
@@ -157,7 +158,7 @@ function workList(
 			managed: (view.agent?.path?.length ?? 0) > 0,
 			...(lead === undefined || lead === id ? {} : { lead: agentKey("", lead) }),
 			leads: view.agent?.managed !== undefined,
-			needsPerson: card !== undefined && cardWaits(card),
+			needsPerson: card !== undefined,
 			session: sessionOf(view),
 			...(view.activityAt === undefined ? {} : { activityAt: view.activityAt }),
 			view,
