@@ -16,9 +16,19 @@ const NativeSearchDialog = lazy(() =>
 export function LazyNativeSearchDialog() {
 	const { activation: request, open } = useOverlayActivation<{
 		initialQuery: string;
+		restoreMessageSearch?: boolean;
 	}>();
 	const activate = useCallback(
-		(initialQuery: string) => open({ initialQuery }),
+		(
+			initialQuery: string,
+			options?: { readonly restoreMessageSearch?: boolean },
+		) =>
+			open({
+				initialQuery,
+				...(options?.restoreMessageSearch
+					? { restoreMessageSearch: true }
+					: {}),
+			}),
 		[open],
 	);
 

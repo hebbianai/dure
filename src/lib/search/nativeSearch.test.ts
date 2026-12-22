@@ -34,7 +34,10 @@ describe("parseNativeSearchQuery", () => {
 			"worktree",
 			"repository",
 		]);
-		expect(parseNativeSearchQuery("readme").kinds.size).toBe(6);
+		expect([...parseNativeSearchQuery("? timeout").kinds]).toEqual([
+			"message",
+		]);
+		expect(parseNativeSearchQuery("readme").kinds.size).toBe(7);
 	});
 });
 
