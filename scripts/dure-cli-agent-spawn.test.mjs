@@ -285,6 +285,10 @@ describe("agent spawn query contract", () => {
     expect(refused("credential_overlay_home_unreadable")).toContain("settings file has a mistake in it");
     expect(refused("credential_overlay_io")).toContain("read and enter");
     expect(refused("credential_overlay_source_untrusted")).toContain("backend user owns them");
+    // Codex was asked before the Run was recorded (#3532).
+    expect(refused("codex_app_server_credential_unavailable")).toContain("nothing was started. Sign in to it");
+    expect(refused("codex_app_server_credential_unavailable")).toContain("--account ACCOUNT");
+    expect(refused("codex_app_server_credential_stale")).toContain("using a different sign-in than the account's");
     expect(refused("provider_credential_profile_unavailable")).toBe("Dure agent spawn unavailable: " +
       "provider_credential_profile_unavailable\nthe backend rejected the request");
   });

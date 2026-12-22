@@ -2461,7 +2461,7 @@ fn agent_spawn_preview_failure(
         return BackendDispatchError::terminal(&code);
     }
     let Some(reason) = agent_spawn_api::provider_preflight_reason(&code) else {
-        return code.into();
+        return agent_spawn_preview::account_refusal(code);
     };
     // A preflight refusal follows a validated request, so its provider parses.
     match body
