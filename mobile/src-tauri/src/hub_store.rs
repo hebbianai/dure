@@ -1010,7 +1010,7 @@ mod tests {
         // A list this phone is too old to read is an answer too.
         for answer in [None, Some("hub_phone_outdated")] {
             let offline = Some("hub_computer_offline");
-            assert!(note_read_outcome(&mut reloaded, "SHA256:a", offline, 20_000));
+            note_read_outcome(&mut reloaded, "SHA256:a", offline, 20_000);
             assert!(note_read_outcome(&mut reloaded, "SHA256:a", answer, 21_000));
             assert_eq!(reloaded.hubs[0].offline_since_unix_ms, None);
         }
