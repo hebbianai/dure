@@ -1174,6 +1174,8 @@ where
                 detail: Some("provider_account_not_found".into()),
             });
         }
+        // Trust answered in that account goes from the others too.
+        self.prune_worktree_trust().await;
         Ok(RemovedProviderCredentialProfileV1 {
             provider_id: provider_id.as_str().to_owned(),
             account_id: body.account_id,

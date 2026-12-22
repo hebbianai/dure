@@ -112,10 +112,15 @@ fn carry_with_hook(
     // What an earlier worktree at this path left behind. Another record that
     // can't be written is no reason to refuse this one; the next prune reports it.
     let _ = prune_claims(&ledger, homes, lock_wait);
-    if lists(settings, entry)? || taken_back(&ledger.claims()?, settings, entry) {
+    let claims = ledger.claims()?;
+    if lists(settings, entry)? || taken_back(&claims, settings, entry) {
         return Ok(false);
     }
     let claim = Claim::worktree(settings, entry, &repository)?;
+    // The repository's entry here may be a copy, which is no evidence.
+    if !has_source(&claims, &claim, homes).unwrap_or(false) {
+        return Ok(false);
+    }
     add_claimed(&ledger, &claim, lock_wait, before_publish, |trusted| {
         trusted.contains(&from)
     })
@@ -140,14 +145,12 @@ fn add_claimed(
         }
         add_folder(document, entry)
     });
-    let written = match &added {
-        Ok(added) => *added,
-        Err(_) => lists(settings, entry).unwrap_or(true),
-    };
-    if written {
-        ledger.mark(claim, ClaimState::Added)?;
-    } else {
-        ledger.remove(claim)?;
+    match &added {
+        Ok(true) => drop(ledger.mark(claim, ClaimState::Added)?),
+        // It can't be seen whether the entry is there: the next prune looks.
+        Err(_) if lists(settings, entry).is_err() => {}
+        // A write that failed is undone, so an entry that is there is theirs.
+        Ok(false) | Err(_) => ledger.remove(claim)?,
     }
     added
 }
@@ -238,6 +241,16 @@ fn has_source(claims: &[Claim], claim: &Claim, homes: &[PathBuf]) -> Result<bool
     unread.map_or(Ok(false), Err)
 }
 
+/// Whether the account these settings were in was removed. One added later under
+/// its name is another account.
+fn home_is_gone(settings: &Path) -> bool {
+    // `.gemini/antigravity-cli/settings.json` in the home.
+    settings.ancestors().nth(3).is_some_and(|home| {
+        std::fs::symlink_metadata(home)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
 /// One file may be named through a link to the home it is in.
 fn same_file(one: &Path, other: &Path) -> bool {
     one == other
@@ -280,6 +293,9 @@ fn settle(
     homes: &[PathBuf],
     lock_wait: Duration,
 ) -> Result<(), String> {
+    if home_is_gone(&claim.settings) {
+        return ledger.remove(claim);
+    }
     let listed = lists(&claim.settings, &claim.entry)?;
     match (claim.state, listed) {
         // Back after the person took it out: it is theirs.
@@ -817,6 +833,44 @@ mod tests {
         std::fs::remove_dir_all(&worktree).unwrap();
         home.prune().unwrap();
         assert_eq!(home.carried(), [worktree]);
+    }
+
+    #[test]
+    fn a_folder_the_person_trusts_while_dure_writes_is_theirs() {
+        let home = Home::trusting_the_repository();
+        let theirs = serde_json::json!({ "trustedWorkspaces": [home.repository, home.worktree] });
+        let refused = carry_with_hook(
+            &home.settings,
+            &[],
+            &home.dure_home,
+            &home.repository,
+            &home.worktree,
+            LOCK_WAIT,
+            || std::fs::write(&home.settings, theirs.to_string()).unwrap(),
+        );
+        assert_eq!(refused, Err("agy settings changed meanwhile".into()));
+        assert_eq!(home.claims(), 0);
+        std::fs::remove_dir_all(&home.worktree).unwrap();
+        home.prune().unwrap();
+        assert_eq!(home.carried(), std::slice::from_ref(&home.worktree));
+    }
+
+    #[test]
+    fn settings_half_written_meanwhile_are_not_the_persons_refusal() {
+        let home = Home::trusting_the_repository();
+        let before = home.text();
+        let refused = carry_with_hook(
+            &home.settings,
+            &[],
+            &home.dure_home,
+            &home.repository,
+            &home.worktree,
+            LOCK_WAIT,
+            || std::fs::write(&home.settings, "{").unwrap(),
+        );
+        assert!(refused.is_err());
+        std::fs::write(&home.settings, before).unwrap();
+        assert_eq!(home.carry(), Ok(true));
     }
 
     /// Dure ended after it took the entry out and before it dropped the claim.

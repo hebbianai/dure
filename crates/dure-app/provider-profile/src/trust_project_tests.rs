@@ -300,6 +300,32 @@ fn a_copy_is_no_source_for_a_third_account() {
 }
 
 #[test]
+fn a_copy_of_the_repositorys_trust_is_no_evidence_for_a_worktree() {
+    let homes = Homes::new();
+    let worktree = homes.worktree();
+    let [own, work, _] = homes.agy(&[&homes.project], &[]);
+    assert_eq!(homes.on(WORK, "antigravity", &homes.project), Ok(true));
+    let root = homes.home.join(WORK);
+    std::fs::write(&own, "not json").unwrap();
+    assert_eq!(homes.carry_repository(&root, &worktree), Ok(false));
+    assert_eq!(trusted(&work), json!([homes.project]));
+    set_trusted(&own, &[&homes.project]);
+    assert_eq!(homes.carry_repository(&root, &worktree), Ok(true));
+}
+
+#[test]
+fn an_account_added_again_under_a_removed_ones_name_is_another() {
+    let homes = Homes::new();
+    let project = homes.project.as_path();
+    homes.agy(&[project], &[]);
+    assert_eq!(homes.on_spare("antigravity", project), Ok(true));
+    std::fs::remove_dir_all(homes.home.join(SPARE)).unwrap();
+    homes.prune().unwrap();
+    homes.agy(&[project], &[]);
+    assert_eq!(homes.on_spare("antigravity", project), Ok(true));
+}
+
+#[test]
 fn trust_taken_back_at_its_source_leaves_every_copy() {
     for at_a_start in [false, true] {
         let homes = Homes::new();
