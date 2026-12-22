@@ -29,6 +29,7 @@ const identity = {
 	interactionSessionId: "qa-turn-failure-conversation",
 };
 const PROMPT = "qa-turn-failure-prompt";
+const ASK = "Summarize what changed in the release notes since last week.";
 // The pane's own surface: it owns the launch selection the failure's
 // "Choose another model…" opens.
 const launchSelection = qaLaunchSelection("qa-turn-failure");
@@ -140,7 +141,7 @@ function rows(scenario: Scenario): AgentTimelineRowV1[] {
 		row(4, "qa-ask", {
 			type: "message",
 			role: "user",
-			markdown: "Summarize what changed in the release notes since last week.",
+			markdown: ASK,
 		}),
 		...(scenario.cause
 			? [
@@ -177,7 +178,7 @@ function sessionView(scenario: Scenario): AgentChatSessionView {
 			itemId: FAILURE_ITEM,
 			createdAtMs: 7,
 			reason: scenario.reason,
-			userInput: null,
+			userInput: ASK,
 		},
 	});
 }
@@ -271,6 +272,7 @@ function failureFacts() {
 			providerError: t("agents.chat.turnFailure.providerError"),
 			chooseModel: t("agents.chat.recovery.chooseModel"),
 			signIn: t("agents.chat.recovery.signIn"),
+			tryAgain: t("common.retry"),
 			manageAccounts: t("agents.chat.recovery.manageAccounts"),
 			words: current.words ?? null,
 		},

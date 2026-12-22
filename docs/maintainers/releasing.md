@@ -486,6 +486,8 @@ anonymously, rechecks hashes/signatures, then conditionally updates the existing
 `hebbianai/hebbian-releases:main/beta/latest.json` from those anonymous copies.
 Its URL stays unchanged for installed clients; the new manifest points to the
 immutable archive in `dure`.
+After a feed write, the command checks the GitHub Contents API every two
+seconds for up to a minute because it can briefly return the previous version.
 `raw.githubusercontent.com` caches that URL for up to five minutes, so the
 anonymous readback checks it every 20 seconds for up to six minutes before
 failing with `beta_metadata_anonymous_readback_mismatch`.

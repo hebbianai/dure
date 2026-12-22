@@ -3,6 +3,12 @@
 #[path = "managed_smoke/rehost_cli.rs"]
 mod rehost_cli;
 
+#[path = "support/smoke_waits.rs"]
+mod smoke_waits;
+use smoke_waits::STATE_WAIT;
+#[cfg(feature = "terminal-state-stream")]
+use smoke_waits::is_session_projection;
+
 #[path = "managed_smoke/progress_cli.rs"]
 mod progress_cli;
 
@@ -890,7 +896,7 @@ fn managed_create_predecessor_launches_at_the_checkpoint_geometry() {
     wait_for_presentation_dimensions(&discovery_root, &source, 19, 57);
     fs::write(&source_release, b"release").unwrap();
     let catalog = LocalSessionCatalog::new(&discovery_root);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if catalog
             .find(&SessionSelector::new(
@@ -949,7 +955,7 @@ fn managed_create_predecessor_launches_at_the_checkpoint_geometry() {
     wait_for_file_content(&replacement_geometry, b"19 57\n");
     fs::write(&replacement_release, b"release").unwrap();
     let replacement = replacement.session().descriptor().clone();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     while catalog
         .find(&SessionSelector::new(
             &replacement.session_id,
@@ -3328,7 +3334,7 @@ fn managed_create_is_idempotent_and_reattaches_to_one_provider_pty() {
         .mutation_handle()
         .send_input(b"two\n".to_vec())
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     let mut wrote = false;
     let mut output = Vec::new();
     let exit = loop {
@@ -3526,7 +3532,7 @@ fn exited_exact_conversation_writer_durably_yields_to_a_new_session() {
         "conversation-writer-exited",
         vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
     );
-    let release_deadline = Instant::now() + Duration::from_secs(3);
+    let release_deadline = Instant::now() + STATE_WAIT;
     let replacement = loop {
         match creator.create_with_disposition(replacement_request.clone()) {
             Ok(replacement) => break replacement,
@@ -3939,7 +3945,7 @@ fn released_create_stays_fail_closed_after_stop_and_manifest_gc() {
     );
     wait_for_file_content(&provider_spawns, b"x");
     let catalog = LocalSessionCatalog::new(&discovery_root);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STATE_WAIT;
     let descriptor = loop {
         if let Ok(descriptor) = catalog.find(&SessionSelector::new(
             "released-session",
@@ -4067,7 +4073,7 @@ fn chain_stop_recovers_a_ready_generation_after_create_response_loss() {
     );
     wait_for_file_content(&provider_spawns, b"x");
     let catalog = LocalSessionCatalog::new(&discovery_root);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STATE_WAIT;
     let descriptor = loop {
         if let Ok(descriptor) = catalog.find(&SessionSelector::new(
             request.session_id(),
@@ -4153,7 +4159,7 @@ fn assert_tree_omits(root: &std::path::Path, needle: &str) {
 }
 
 fn wait_for_file_content(path: &std::path::Path, expected: &[u8]) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         match fs::read(path) {
             Ok(content) if content == expected => return,
@@ -4300,7 +4306,7 @@ fn explicit_resume_replacement_preserves_the_source_tombstone() {
     wait_for_screen_text(source.session(), &["managed-before-recovery"]);
     fs::write(&source_release, b"release").unwrap();
     let catalog = LocalSessionCatalog::new(&discovery_root);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let descriptor = catalog
             .find(&SessionSelector::new(
@@ -4391,7 +4397,7 @@ fn explicit_resume_replacement_preserves_the_source_tombstone() {
         recovered.source_fence.terminal_epoch,
         source_descriptor.terminal_epoch
     );
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + STATE_WAIT;
     while !resume_marker.is_file() {
         assert!(
             Instant::now() < deadline,
@@ -4429,7 +4435,7 @@ fn explicit_resume_replacement_preserves_the_source_tombstone() {
         "managed-replacement"
     );
     fs::write(&replacement_release, b"release").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let descriptor = catalog
             .find(&SessionSelector::new(
@@ -4876,7 +4882,7 @@ fn managed_stop_is_exact_idempotent_and_leaves_sibling_session_running() {
     );
 
     fs::write(&sibling_release, b"release").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if catalog
             .find(&SessionSelector::new(
@@ -4969,7 +4975,7 @@ fn quiescent_managed_stop_accepts_current_output_snapshot_after_waiting_redraw()
     ));
     let catalog = LocalSessionCatalog::new(&discovery_root);
     std::fs::write(&redraw_trigger, b"ready").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     let quiescence = loop {
         let observer = LocalSessionObserver::connect(
             &catalog,
@@ -5027,7 +5033,7 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
         expected_activity: hmux_host::local_protocol::AgentRuntimeActivity,
         expected_source: hmux_host::local_protocol::AgentRuntimeStateSource,
     ) {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + STATE_WAIT;
         loop {
             let event = surface
                 .read_event_before(deadline)
@@ -5096,7 +5102,7 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
         "runtime-crossing-target",
         Some("workspace-runtime-crossing".into()),
     );
-    let lifecycle_deadline = Instant::now() + Duration::from_secs(3);
+    let lifecycle_deadline = Instant::now() + STATE_WAIT;
     loop {
         let observer =
             LocalSessionObserver::connect(&catalog, &selector, ObserverAttachOptions::default())
@@ -5415,6 +5421,16 @@ impl UnixAgentPromptFixture {
     }
 
     fn stop(&self, label: &str) {
+        // The provider must still be running when the test ends. A stop the
+        // Host carried out comes back as `AlreadyExited` when its receipt is
+        // lost or the session's exit reaches the stopper first, as on a busy
+        // runner, so the outcome alone cannot say who ended the session.
+        assert_eq!(
+            probe_local_process_generation(&self.created.session().descriptor().provider_process)
+                .unwrap(),
+            LocalProcessGenerationStatus::Live,
+            "the provider exited before the test stopped it"
+        );
         let stopped = ManagedSessionStopper::new(&self.runtime, &self.cwd)
             .with_discovery_root(&self.discovery_root)
             .stop(exact_managed_stop_request(
@@ -5422,7 +5438,14 @@ impl UnixAgentPromptFixture {
                 self.created.session().descriptor(),
             ))
             .unwrap();
-        assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
+        assert!(
+            matches!(
+                stopped.outcome(),
+                ManagedStopOutcome::Stopped | ManagedStopOutcome::AlreadyExited
+            ),
+            "{:?}",
+            stopped.outcome()
+        );
     }
 }
 
@@ -5821,16 +5844,19 @@ fn concurrent_fresh_agent_prompts(conversation_id: Option<&str>) {
 #[cfg(feature = "terminal-state-stream")]
 #[test]
 fn settled_identified_completion_wakes_a_pending_fresh_prompt() {
+    // The Host wakes a waiting prompt on its transition and otherwise looks
+    // again every half second, all within `HOST_ADMISSION_WAIT`, which this
+    // timeout leaves it. A prompt neither admitted waits that out and cannot
+    // end before half of it, on any runner; one the completion admitted ends
+    // long before.
+    let timeout = timeout_for_the_longest_admission_wait();
     let fixture = UnixAgentPromptFixture::new("settled-completion-wake");
     let mut surface = fixture.surface();
     let started = Instant::now();
     let sender = thread::spawn(move || {
-        let outcome = surface.send_fresh_agent_prompt_confirmed(
-            "after settled completion".into(),
-            Duration::from_secs(5),
-        );
-        surface.detach().unwrap();
-        outcome
+        let outcome =
+            surface.send_fresh_agent_prompt_confirmed("after settled completion".into(), timeout);
+        (outcome, surface.detach())
     });
 
     thread::sleep(Duration::from_millis(100));
@@ -5838,14 +5864,13 @@ fn settled_identified_completion_wakes_a_pending_fresh_prompt() {
         "conversation-settled-completion-wake",
         "0199dddd-eeee-7b80-b357-ffdc5afdf273",
     );
-    sender
-        .join()
-        .unwrap()
-        .expect("the settled completion must wake and admit the pending prompt");
+    let (outcome, detached) = sender.join().unwrap();
+    outcome.expect("the settled completion must wake and admit the pending prompt");
     assert!(
-        started.elapsed() < Duration::from_secs(4),
+        started.elapsed() < HOST_ADMISSION_WAIT / 2,
         "the prompt waited for its client deadline instead of the Host transition"
     );
+    detached.unwrap();
     wait_for_screen_text(
         fixture.created.session(),
         &["AGENT_PROMPT_CONSUMED:after settled completion"],
@@ -5856,14 +5881,27 @@ fn settled_identified_completion_wakes_a_pending_fresh_prompt() {
 #[cfg(feature = "terminal-state-stream")]
 #[test]
 fn provider_exit_classifies_a_pending_prompt_as_host_exiting() {
-    let fixture = UnixAgentPromptFixture::with_provider_script("provider-exit", "sleep 2");
+    // The provider exits when the test writes a marker, a second after the
+    // send starts, not on a timer of its own that a slow start could outlast
+    // before the test attaches. Nothing shows that the prompt has reached the
+    // Host by then; a second is ample for one frame. Nothing reports the
+    // program ready, so the prompt waits for its admission, and the Host
+    // keeps it waiting for `HOST_ADMISSION_WAIT` at most, long after the
+    // provider has gone.
+    let fixture = UnixAgentPromptFixture::with_provider_script(
+        "provider-exit",
+        "while [ ! -e \"$1.exit\" ]; do sleep 0.02; done",
+    );
+    let exit = fixture.marker("exit");
     let mut surface = fixture.surface();
+    let timeout = timeout_for_the_longest_admission_wait();
     let sender = thread::spawn(move || {
-        let outcome = surface
-            .send_fresh_agent_prompt_confirmed("must not write".into(), Duration::from_secs(5));
+        let outcome = surface.send_fresh_agent_prompt_confirmed("must not write".into(), timeout);
         let _ = surface.detach();
         outcome
     });
+    thread::sleep(Duration::from_secs(1));
+    fs::write(&exit, b"").unwrap();
 
     let error = sender
         .join()
@@ -6118,7 +6156,7 @@ fn draft_guarded_command_input_waits_for_an_open_provider_prompt() {
     });
     assert!(delivered.atomic());
     assert!(delivered.draft_guarded());
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if std::fs::read_to_string(&fixture.received_prompt)
             .ok()
@@ -6259,6 +6297,7 @@ fn quiescent_managed_stop_ignores_structured_focus_control_input() {
             TerminalSurfaceEvent::Receipt(receipt) => {
                 panic!("unexpected receipt after the focus input: {receipt:?}")
             }
+            TerminalSurfaceEvent::Control(body) if is_session_projection(&body) => {}
             TerminalSurfaceEvent::Control(body) => {
                 panic!("terminal surface ended after the focus input: {body:?}")
             }
@@ -7058,7 +7097,7 @@ fn advisory_lock_is_available(path: &std::path::Path) -> bool {
 }
 
 fn wait_for_advisory_lock_available(path: &std::path::Path) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     while !advisory_lock_is_available(path) {
         assert!(
             Instant::now() < deadline,
@@ -7090,7 +7129,7 @@ fn terminate_owned_test_process_if_live(process: &ProcessDescriptor) {
 }
 
 fn wait_for_process_absent(process: &ProcessDescriptor) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if matches!(
             probe_local_process_generation(process).unwrap(),
@@ -7122,7 +7161,7 @@ fn wait_for_lifetime_lock_available(
         .unwrap()
         .open_session(key)
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         match discovery.acquire_lifetime_lock() {
             Ok(lock) => {
@@ -7141,8 +7180,22 @@ fn wait_for_lifetime_lock_available(
     }
 }
 
+/// The longest a Host waits for a fresh prompt's admission.
+#[cfg(feature = "terminal-state-stream")]
+const HOST_ADMISSION_WAIT: Duration =
+    Duration::from_millis(terminal_state_protocol::MAX_AGENT_PROMPT_ADMISSION_WAIT_MS as u64);
+
+/// A client timeout that leaves the Host all of `HOST_ADMISSION_WAIT` once
+/// the client has kept its margin for the receipt.
+#[cfg(feature = "terminal-state-stream")]
+fn timeout_for_the_longest_admission_wait() -> Duration {
+    let timeout = HOST_ADMISSION_WAIT + Duration::from_secs(1);
+    assert!(timeout - hmux_client::agent_prompt_receipt_margin(timeout) >= HOST_ADMISSION_WAIT);
+    timeout
+}
+
 fn wait_for_path(path: &std::path::Path) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     while !path.exists() {
         assert!(Instant::now() < deadline, "timed out waiting for {path:?}");
         thread::sleep(Duration::from_millis(20));
@@ -7150,7 +7203,7 @@ fn wait_for_path(path: &std::path::Path) {
 }
 
 fn wait_for_child_marker(child: &mut std::process::Child, path: &std::path::Path) {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + STATE_WAIT;
     while !path.exists() {
         assert_eq!(
             child.try_wait().unwrap(),
@@ -7679,7 +7732,7 @@ done
         "completion hook did not consult the exact Codex goal authority"
     );
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     let settled = loop {
         let observer = LocalSessionObserver::connect(
             &catalog,
@@ -8128,7 +8181,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
         AgentStateReportOutcome::NoOp,
         "the Host must own completion idempotency across adapter reconnects"
     );
-    let completion_deadline = Instant::now() + Duration::from_secs(3);
+    let completion_deadline = Instant::now() + STATE_WAIT;
     let baseline_observer = loop {
         let observer = LocalSessionObserver::connect(
             &catalog,
@@ -8380,7 +8433,7 @@ fn structured_semantics_follow_output_that_does_not_change_the_viewport() {
     assert_eq!(surface.current_frame().through_output_seq(), 0);
 
     fs::write(&output_trigger, b"emit").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     let mut previous_output_seq = 0;
     let observed_output_seq = loop {
         let snapshot = session.read_screen(None).unwrap();
@@ -9310,7 +9363,7 @@ fn wait_for_receipts(
     input_id: &str,
     resize_id: &str,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     let mut input = false;
     let mut resize = false;
     while !input || !resize {
@@ -9335,7 +9388,7 @@ fn wait_for_receipts(
 
 #[cfg(feature = "terminal-state-stream")]
 fn wait_for_resize_receipt(controller: &mut hmux_client::LocalSessionController, resize_id: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         match controller.read_event().unwrap() {
             Some(ControllerEvent::ResizeReceipt(receipt)) if receipt.request_id == resize_id => {
@@ -9371,7 +9424,7 @@ fn wait_for_presentation_dimensions(
     .unwrap();
     let root = DiscoveryRoot::open(discovery_root).unwrap();
     let discovery = root.open_session(source.discovery_key().unwrap()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         match discovery.read_presentation_checkpoint(&source) {
             Ok(Some(checkpoint))
@@ -9392,7 +9445,7 @@ fn wait_for_presentation_dimensions(
 
 fn wait_for_exited(discovery_root: &std::path::Path, session_id: &str, workspace_id: &str) {
     let catalog = LocalSessionCatalog::new(discovery_root);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if catalog
             .find(&SessionSelector::new(
@@ -9417,7 +9470,7 @@ fn wait_for_screen_text(
     session: &hmux_client::LocalSession,
     expected: &[&str],
 ) -> hmux_host::local_protocol::ScreenSnapshot {
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let snapshot = session.read_screen(None).unwrap();
         let repaint = String::from_utf8_lossy(&snapshot.repaint_bytes);

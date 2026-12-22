@@ -2,8 +2,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   buildPromptWithAttachments,
+  openWorkMessage,
   splitPromptAttachments,
   WORK_MESSAGE_FORMS,
+  writeWorkMessage,
 } from "../cli/lib/contracts/prompt-attachments.mjs";
 
 // The Rust copy (dure-provider-transcript's prompt_attachments) reads the same
@@ -75,6 +77,17 @@ describe("a message the person wrote in Work", () => {
     expect(split.attachments.map(({ path }) => path)).toEqual(files);
     expect(split.attachments.every(({ received }) => received === true)).toBe(true);
   });
+
+  // The backend ends its last line and writes none after it; the others are
+  // previews, cut short.
+  it.each(work.messages.filter(({ prompt }) => /[^\n]\n$/.test(prompt)))(
+    "opens and is written back word for word: $case",
+    ({ prompt }) => {
+      const message = openWorkMessage(prompt);
+      const paths = message.attachments.map(({ path }) => path);
+      expect(writeWorkMessage({ ...message, paths })).toBe(prompt);
+    },
+  );
 
   it.each(work.whole)("stays whole: $case", ({ prompt }) => {
     expect(splitPromptAttachments(prompt)).toEqual({ body: prompt, attachments: [] });

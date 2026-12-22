@@ -179,6 +179,9 @@ function WorkChatConversation({
 			typography={{ fontSize, lineHeight }}
 			attachmentTarget={attachmentTarget}
 			offersModelPicker={launchSelection !== undefined}
+			composerClosed={
+				lostThread || launchSelection?.presentation.switching === true
+			}
 			renderPending={
 				hideRequestCards
 					? () => null
