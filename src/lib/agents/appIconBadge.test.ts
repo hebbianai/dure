@@ -38,7 +38,7 @@ function install() {
 
 beforeEach(() => {
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
-	useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+	useTeamUnread.setState(useTeamUnread.getInitialState(), true);
 	mocks.store.setState({
 		agents: ["a", "b", "c"].map((id) => ({ id })),
 		notifyPrefs: { ...DEFAULT_NOTIFY_PREFS },
@@ -94,6 +94,19 @@ describe("installAppIconBadge", () => {
 		expect(setBadge.mock.lastCall).toEqual([2]);
 		useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
 		expect(setBadge.mock.lastCall).toEqual([2]);
+		stop();
+	});
+
+	it("counts server agents' unread messages alongside local unread and clears immediately when read (#2997)", () => {
+		const { setBadge, stop } = install();
+		useTeamUnread.setState({ serverAgents: 2, serverUnreadFrom: ["c"] });
+		useTeamUnread.setState({ agents: 1, unreadFrom: ["a"] });
+		setDisplayStates({ c: "blocked" });
+		// c already counts as unread, so needs-person does not double-count it.
+		expect(setBadge.mock.lastCall).toEqual([3]);
+		setDisplayStates({});
+		useTeamUnread.setState({ agents: 0, unreadFrom: [], serverAgents: 0, serverUnreadFrom: [] });
+		expect(setBadge.mock.lastCall).toEqual([undefined]);
 		stop();
 	});
 

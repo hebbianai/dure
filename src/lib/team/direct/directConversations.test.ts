@@ -971,4 +971,98 @@ describe("the conversations with the person's agents", () => {
 		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["n"]);
 		stop();
 	});
+
+	it("watch only servers for unread counts without opening a second watch on this computer or on a server (#2997)", async () => {
+		const here = backend("local", [{ conversation: "a", atMs: 10, unread: 1 }]);
+		const build = backend("build", [{ conversation: "c", atMs: 20, unread: 2 }]);
+		const { made } = list({ local: here, build });
+		made.setSources(sources("local", "build"));
+		const stopServers = made.watchServers();
+		await settle();
+		// Only the server is watched while no full list is showing.
+		expect(here.status).not.toHaveBeenCalled();
+		expect(here.held).toBe(0);
+		expect(build.status).toHaveBeenCalledTimes(1);
+		expect(build.held).toBe(2);
+		expect(made.getState().rows.map((row) => [row.source.profile, row.conversation, row.unread])).toEqual([
+			["build", "c", 2],
+		]);
+		// No polling timer runs while the server stays connected and quiet.
+		const queriesBefore = build.queries.length;
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect(build.status).toHaveBeenCalledTimes(1);
+		expect(build.held).toBe(2);
+		expect(build.queries).toHaveLength(queriesBefore);
+		// Opening the full list starts local and reuses the server's existing watch.
+		const stopList = made.watch();
+		await settle();
+		expect(here.status).toHaveBeenCalledTimes(1);
+		expect(build.status).toHaveBeenCalledTimes(1);
+		expect(build.held).toBe(2);
+		// Closing the full list stops local while keeping the server watch alive.
+		stopList();
+		await here.tell();
+		const localHeldAfterStop = here.held;
+		build.rows = [{ conversation: "c", atMs: 30, seq: 2, unread: 3 }];
+		await build.tell();
+		expect(made.getState().rows.find((row) => row.source.profile === "build")?.unread).toBe(3);
+		expect(here.held).toBe(localHeldAfterStop);
+		stopServers();
+		await build.tell();
+		const buildHeldAfterStop = build.held;
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect(build.held).toBe(buildHeldAfterStop);
+	});
+
+	it("stop watching servers while nobody sees the window and resume when seen again (#2997)", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20, unread: 1 }]);
+		let seen = true;
+		const told = new Set<() => void>();
+		const see = async (now: boolean) => {
+			seen = now;
+			for (const listener of told) listener();
+			await settle();
+		};
+		const { made } = list(
+			{ build },
+			{
+				visibility: {
+					visible: () => seen,
+					onChange: (listener) => {
+						told.add(listener);
+						return () => told.delete(listener);
+					},
+				},
+			},
+		);
+		made.setSources(sources("build"));
+		const stop = made.watchServers();
+		await settle();
+		await see(false);
+		await build.tell();
+		const held = build.held;
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect(build.held).toBe(held);
+		build.rows = [{ conversation: "c", atMs: 30, seq: 2, unread: 2 }];
+		await see(true);
+		expect(made.getState().rows[0].unread).toBe(2);
+		stop();
+		expect(told.size).toBe(0);
+	});
+
+	it("clears unread immediately when a read mark for a workspace arrives from another screen or window (#2997)", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20, seq: 4, unread: 2 }]);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watchServers();
+		await settle();
+		expect(made.getState().rows[0].unread).toBe(2);
+		// A read mark for another organization leaves this server untouched.
+		made.heardWorkspaceReadMark("org-other", "c", 4);
+		expect(made.getState().rows[0].unread).toBe(2);
+		made.heardWorkspaceReadMark("org-build", "c", 4);
+		expect(made.getState().rows[0].unread).toBe(0);
+		expect(made.getState().unread).toBe(0);
+		stop();
+	});
 });

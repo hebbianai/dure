@@ -6,7 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: class {} }));
 
-import { directConversations, useDirectConversations } from "@/lib/team/direct/appDirectConversations";
+import {
+	directConversations,
+	useDirectConversations,
+	watchDirectConversations,
+	watchServerDirectConversations,
+} from "@/lib/team/direct/appDirectConversations";
 import { keptPostsOf, rememberedServers, rememberServer, useDirectMemory } from "@/lib/team/direct/directMemory";
 import { useStore } from "@/store";
 
@@ -190,5 +195,20 @@ describe("this window's list of conversations with agents", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it("watches only server backends through watchServerDirectConversations and shares source following with watchDirectConversations (#2997)", async () => {
+		rememberServer("build");
+		const stopServers = watchServerDirectConversations();
+		await vi.waitFor(() => expect(asked).toEqual(["build"]));
+		const profileReadsBefore = mocks.invoke.mock.calls.filter(([cmd]) => cmd === "dure_backend_profiles").length;
+		const stopAll = watchDirectConversations();
+		await vi.waitFor(() => expect(asked).toContain("local"));
+		// Sharing followSources does not re-query the profile catalog just from adding a second watcher.
+		expect(
+			mocks.invoke.mock.calls.filter(([cmd]) => cmd === "dure_backend_profiles").length,
+		).toBeLessThanOrEqual(profileReadsBefore + 1);
+		stopAll();
+		stopServers();
 	});
 });

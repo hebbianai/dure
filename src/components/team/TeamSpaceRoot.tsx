@@ -21,9 +21,14 @@ import { createPersonalTeamClient } from "@/lib/team/client/personalTeamClient";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { TeamClientStore } from "@/lib/team/client/teamClientStore";
 import { withPersonalTeamClient } from "@/lib/team/client/withPersonalTeamClient";
+import {
+	directConversations,
+	watchServerDirectConversations,
+} from "@/lib/team/direct/appDirectConversations";
 import { personalSpace } from "@/lib/team/personalSpace";
 import { channelsTabShown, teamSpace } from "@/lib/team/teamSpace";
 import type { TeamSpaceStatus } from "@/lib/team/teamSpaceSource";
+import { publishServerUnread } from "@/lib/team/teamUnreadStore";
 
 const TeamSpaceShown = createContext(false);
 const TeamSpaceSaid = createContext<TeamSpaceStatus | undefined>(undefined);
@@ -100,6 +105,17 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 	useEffect(() => teamSpace.start(), []);
 	const personal = useSyncExternalStore(personalSpace.subscribe, personalSpace.getSnapshot);
 	useEffect(() => personalSpace.start(), []);
+	// Keep server agents' unread messages counted on the Work rail icon and
+	// the app icon badge even while Work is not on screen (#2997). Watches
+	// only servers so this computer's personal workspace keeps its single watch.
+	useEffect(() => {
+		const stopPublish = publishServerUnread(directConversations());
+		const stopWatch = watchServerDirectConversations();
+		return () => {
+			stopWatch();
+			stopPublish();
+		};
+	}, []);
 	const link = space?.link === true;
 	const paused = space?.offered === true && !link;
 	// Open, not only on: while it is on and could not be opened, or until the

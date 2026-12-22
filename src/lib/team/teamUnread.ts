@@ -8,8 +8,10 @@
 // as unread. The
 // Channels list shows each row's own unread and mentions, whatever was
 // chosen there.
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { alertsByChoice } from "@/lib/team/chatAlerts";
 import type { TeamClientState } from "@/lib/team/client/teamClientStore";
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import type { TeamListedConversation } from "@/lib/team/teamModel";
 
 type Counted = Pick<
@@ -32,11 +34,24 @@ export function unreadForPerson(listed: Counted, nowMs: number): number {
 export interface TeamUnread {
 	/** In Channels: its channels and the person's conversations with people. */
 	channels: number;
-	/** In Work: what their agents told them in their personal workspace. */
+	/** In Work: what their agents told them in their personal workspace on
+	 * this computer. */
 	agents: number;
 	/** The agents whose words those are, by their id on this computer's
 	 * backend, sorted. */
 	unreadFrom: readonly string[];
+	/** In Work: what their agents on servers told them (#2997). */
+	serverAgents?: number;
+	/** The server agents whose words those are, by their id on their backend,
+	 * sorted. Kept separate from `unreadFrom` so local rows are never marked
+	 * unread by a server agent sharing an id. */
+	serverUnreadFrom?: readonly string[];
+}
+
+/** Unread messages from the person's agents on servers (#2997). */
+export interface ServerAgentUnread {
+	serverAgents: number;
+	serverUnreadFrom: readonly string[];
 }
 
 /** What every joined workspace holds for the person, each message counted
@@ -63,11 +78,43 @@ export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnre
 	return { channels, agents, unreadFrom: [...unreadFrom].sort() };
 }
 
+/** What the person's agents on servers told them, from the direct
+ * conversations list (#2997). This computer's backend is skipped here because
+ * `teamUnreadCount` already counts it from the personal workspace. */
+export function serverUnreadCount(
+	rows: readonly Pick<DirectConversation, "source" | "unread" | "with">[],
+): ServerAgentUnread {
+	let serverAgents = 0;
+	const serverUnreadFrom = new Set<string>();
+	for (const row of rows) {
+		if (row.source.profile === LOCAL_BACKEND_PROFILE || row.unread <= 0) continue;
+		serverAgents += row.unread;
+		for (const party of row.with) {
+			if (party.kind === "agent" && party.agentId !== undefined) {
+				serverUnreadFrom.add(party.agentId);
+			}
+		}
+	}
+	return { serverAgents, serverUnreadFrom: [...serverUnreadFrom].sort() };
+}
+
+/** Unread messages from the person's agents across this computer and their
+ * servers (#2997). */
+export function agentUnreadCount(
+	unread: Pick<TeamUnread, "agents" | "serverAgents">,
+): number {
+	return unread.agents + (unread.serverAgents ?? 0);
+}
+
 /** How many of the agents in `needsYou` wait for the person with nothing
  * unread from them: one whose words wait unread counts once, as unread
- * (#2970). */
-export function needYouOnly(needsYou: Iterable<string>, unread: TeamUnread): number {
+ * (#2970, #2997). */
+export function needYouOnly(
+	needsYou: Iterable<string>,
+	unread: Pick<TeamUnread, "unreadFrom" | "serverUnreadFrom">,
+): number {
 	const told = new Set(unread.unreadFrom);
+	for (const agentId of unread.serverUnreadFrom ?? []) told.add(agentId);
 	let count = 0;
 	for (const agentId of needsYou) if (!told.has(agentId)) count += 1;
 	return count;

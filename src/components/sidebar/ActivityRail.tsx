@@ -16,7 +16,7 @@ import type { ComponentProps, ComponentType, ReactElement, ReactNode } from "rea
 import { PluginMark } from "@/components/plugins/PluginMark";
 import { SshRailIcon } from "@/components/sidebar/RailIcons";
 import { useRailViews } from "@/components/sidebar/useRailViews";
-import { needYouOnly } from "@/lib/team/teamUnread";
+import { agentUnreadCount, needYouOnly } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import {
 	ContextMenu,
@@ -199,7 +199,7 @@ export function ActivityRail({
 	const attentionCount = agentsOnWork
 		? needYouOnly(workNeeds.keys(), teamUnread)
 		: needsPerson.size;
-	const workUnread = agentsOnWork ? teamUnread.agents : 0;
+	const workUnread = agentsOnWork ? agentUnreadCount(teamUnread) : 0;
 	const channelsUnread = teamUnread.channels + (agentsOnWork ? 0 : teamUnread.agents);
 	// What each tab counts for the person, in its badge and its name.
 	const railCounts: Partial<Record<RailViewId, { count: number; label: string }>> = {

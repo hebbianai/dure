@@ -336,7 +336,55 @@ describe("ActivityRail", () => {
 			).toBe("3");
 		} finally {
 			teamSpace.shown = false;
-			useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+			useTeamUnread.setState(useTeamUnread.getInitialState(), true);
+		}
+	});
+
+	it("counts server agents' unread messages on Work alongside local unread without double counting (#2997)", () => {
+		const previous = useStore.getState();
+		teamSpace.shown = true;
+		useWindowSidebarStore.setState({ open: true, tab: "spaces" });
+		useStore.setState({ agents: [agentFixture({ id: "srv-1" }), agentFixture({ id: "loc-1" })] });
+		useAgentAttention.setState({ displayStates: { "srv-1": "blocked" } });
+		try {
+			useTeamUnread.setState({
+				channels: 1,
+				agents: 1,
+				unreadFrom: ["loc-1"],
+				serverAgents: 2,
+				serverUnreadFrom: ["srv-1"],
+			});
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			// Work is not active (Spaces is), yet Work counts 1 local + 2 server = 3 without double-counting srv-1.
+			const work = screen.getByRole("button", {
+				name: `${t("work.title")} · ${t("team.rail.unread", { count: 3 })}`,
+			});
+			expect(work.textContent).toBe("3");
+			expect(
+				screen.getByRole("button", { name: `${t("team.title")} · ${t("team.rail.unread", { count: 1 })}` })
+					.textContent,
+			).toBe("1");
+			// Reading the server conversation drops Work unread to 1 (plus srv-1's attention count = 2).
+			act(() => useTeamUnread.setState({ serverAgents: 0, serverUnreadFrom: [] }));
+			expect(
+				screen.getByRole("button", {
+					name: `${t("work.title")} · ${t("spaces.rail.needsAttention", { n: 1 })}, ${t("team.rail.unread", { count: 1 })}`,
+				}).textContent,
+			).toBe("2");
+			// A non-main window without Work keeps server unread off Channels (which cannot open server DMs).
+			act(() => useTeamUnread.setState({ serverAgents: 4, serverUnreadFrom: ["srv-1"] }));
+			cleanup();
+			windows.isMainWindow.mockReturnValue(false);
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			expect(
+				screen.getByRole("button", { name: `${t("team.title")} · ${t("team.rail.unread", { count: 2 })}` })
+					.textContent,
+			).toBe("2");
+		} finally {
+			teamSpace.shown = false;
+			useAgentAttention.setState({ displayStates: {} });
+			useStore.setState({ agents: previous.agents });
+			useTeamUnread.setState(useTeamUnread.getInitialState(), true);
 		}
 	});
 
