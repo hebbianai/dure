@@ -1346,6 +1346,36 @@ describe("StructuredAgentPanel mount", () => {
 		);
 	});
 
+	it("offers managing accounts, and no sign-in, for a login it can't tell (#1230)", async () => {
+		// The account left the app's list while its agent kept running on it.
+		mocks.accounts = [];
+		render(
+			<StructuredAgentPanel
+				agent={{
+					...agent,
+					executionProfile: {
+						kind: "credential_reference",
+						reference_id: "removed-account",
+						credential_generation: "generation-1",
+					},
+				}}
+				profile={profile}
+				panelProps={panelProps}
+				launchSelection={launchSelection}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={vi.fn()}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+		expect(mocks.published?.surface.presentation.recovery?.signIn).toBeNull();
+		expect(mocks.chatProps?.recovery).toEqual({
+			manageAccounts: expect.any(Function),
+		});
+		await expect(
+			mocks.published!.surface.run({ kind: "sign_in" }),
+		).rejects.toMatchObject({ code: "client_chat_pane_action_unavailable" });
+	});
+
 	it("signs a host's default login in on that host (#1230)", async () => {
 		const host = {
 			id: "host-1",

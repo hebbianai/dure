@@ -329,6 +329,26 @@ describe("a failed turn's actions", () => {
 		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
 	});
 
+	it("keep managing accounts as the way on where the pane can't sign the login in", () => {
+		const recovery: ChatTurnFailureRecovery = { manageAccounts: vi.fn() };
+		render(
+			<AgentChatSurface
+				session={failedSession(
+					failedTurns({ reason: "authentication_failed" }),
+				)}
+				recovery={recovery}
+			/>,
+		);
+		const offered = document.querySelectorAll(
+			"[data-turn-failure-actions] button",
+		);
+		expect([...offered].map((action) => action.textContent)).toEqual([
+			t("agents.chat.recovery.manageAccounts"),
+		]);
+		fireEvent.click(offered[0]!);
+		expect(recovery.manageAccounts).toHaveBeenCalledOnce();
+	});
+
 	const overloaded = { error: "server_error", status: 529 };
 
 	it.each([
