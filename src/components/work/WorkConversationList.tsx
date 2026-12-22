@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { WorkListGroup } from "@/components/work/WorkListGroup";
 import { WorkListHead } from "@/components/work/WorkListHead";
+import { WorkRowHoverCard } from "@/components/work/WorkRowHoverCard";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { WorkStarts } from "@/components/work/WorkStarts";
 import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
@@ -223,7 +224,8 @@ function WorkConversationRow({
 	const waits = row.waits || markedUnread;
 	return (
 		<WorkRowMenu row={row} {...menu} {...(resume ? { onResume: resume } : {})}>
-			<div className="group/work-row relative">
+			<WorkRowHoverCard row={row} name={name}>
+				<div className="group/work-row relative">
 				<button
 					type="button"
 					aria-current={selected || undefined}
@@ -306,7 +308,8 @@ function WorkConversationRow({
 						<Play className="fill-current" />
 					</Button>
 				)}
-			</div>
+				</div>
+			</WorkRowHoverCard>
 		</WorkRowMenu>
 	);
 }
