@@ -13,6 +13,7 @@
 		"agent_conversation.read_provider_history": "agent_conversation.read_provider_history",
 		"agent_conversation.read_queue": "agent_conversation.read_queue",
 		"agent_conversation.recover": "agent_conversation.recover",
+		"agent_conversation.search": "agent_conversation.search.v1",
 		"agent_conversation.start_turn": "agent_conversation.start_turn",
 		"agent_conversation.steer_turn": "agent_conversation.steer_turn",
 		"agent_goal.put": "agent_goal.v1",

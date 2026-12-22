@@ -19,6 +19,7 @@ pub mod agent_conversation_api;
 mod agent_conversation_history;
 mod agent_conversation_outcome;
 mod agent_conversation_recover;
+mod agent_conversation_search;
 mod agent_dispatch_stop_apply;
 mod agent_final_response;
 mod agent_manager;
@@ -4312,6 +4313,11 @@ async fn dispatch_authorized(
         }
         agent_conversation_history::OPERATION => {
             boxed_operation(|| agent_conversation_history::read(state, &request.body))
+                .await
+                .map_err(agent_conversation_api_error)
+        }
+        agent_conversation_search::OPERATION => {
+            boxed_operation(|| agent_conversation_search::search(state, &request.body))
                 .await
                 .map_err(agent_conversation_api_error)
         }

@@ -1,3 +1,4 @@
+mod agent_conversation_search_tests;
 mod interaction_progress;
 mod new_agent_tests;
 mod phone_new_tests;
