@@ -1,7 +1,7 @@
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentInteractionBindingV1, AgentInteractionProfileV1,
     AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentRuntimeTransitionRecordV1,
-    AgentTimelineEpochV1, ProviderIdV1,
+    AgentTimelineEpochV1, DomainStore, ProviderIdV1, WorkspaceRecordV1,
 };
 
 use crate::structured_provider_runtime::{
@@ -9,7 +9,23 @@ use crate::structured_provider_runtime::{
     replacement_target_conversation_matches,
 };
 
-use super::{conflict, digest, invalid, safe_token};
+use super::{conflict, digest, invalid, safe_token, unavailable};
+
+pub(super) async fn agent_workspace(
+    store: &impl DomainStore,
+    binding: &AgentInteractionBindingV1,
+) -> Result<WorkspaceRecordV1, Error> {
+    let agent = store
+        .agent(&binding.agent_id)
+        .await
+        .map_err(|_| unavailable())?
+        .ok_or_else(invalid)?;
+    store
+        .workspace(&agent.workspace_id)
+        .await
+        .map_err(|_| unavailable())?
+        .ok_or_else(invalid)
+}
 
 pub(super) fn initial_binding(
     agent: &dure_app::AgentRecordV1,
