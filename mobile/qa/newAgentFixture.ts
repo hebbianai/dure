@@ -73,6 +73,32 @@ export const newResult: NewResult = {
 	},
 	conversation: { conversation: "conversation-demo", seq: 1 },
 };
+/** A start of Claude in a new worktree that stopped at `stage`. */
+export const newFailed = (
+	stage: string,
+	code: string,
+	detail?: string,
+): NewResult => ({
+	...newResult,
+	receipt: {
+		state: "retry_required",
+		recovery: {
+			kind: "retry_required",
+			stage,
+			error_code: code,
+			...(detail ? { error_detail: detail } : {}),
+		},
+		plan: {
+			agentId: "agent-demo",
+			request: {
+				agentName: "improve-the-sign-in",
+				providerId: "claude",
+				worktree: { kind: "dedicated", branch: "agent/improve-the-sign-in" },
+			},
+		},
+	},
+	conversation: null,
+});
 export const answered = <T>(result: T): NewAnswer<T> => ({
 	hub_agent_spawn_version: 1,
 	result,

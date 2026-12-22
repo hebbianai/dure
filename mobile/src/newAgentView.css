@@ -16,7 +16,10 @@
 .new-agent__lead[hidden] { display: none; }
 .new-agent__feedback { flex: none; margin: 0 28px 4px; color: var(--muted-foreground); font-size: calc(12 * var(--type)); line-height: 1.5; }
 .new-agent__feedback:empty { display: none; }
-.new-agent__feedback p { margin: 0; }
+/* A sentence may end with a folder on a line of its own. */
+.new-agent__feedback p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.new-agent__details summary { min-height: 36px; padding: 8px 0; }
+.new-agent__details pre { margin: 0 0 4px; font: 400 calc(12 * var(--type))/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .new-agent__feedback .new-agent__choice { min-height: 36px; padding: 6px 0; }
 .new-agent__choice { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 48px; padding: 12px 20px; border: 0; background: none; color: var(--foreground); font: inherit; text-align: left; overflow-wrap: anywhere; }
 .new-agent__choice:active { background: var(--glass-tint-selected); }

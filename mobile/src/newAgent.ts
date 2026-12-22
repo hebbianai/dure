@@ -38,9 +38,17 @@ export interface NewResult {
 	schemaVersion: 1;
 	receipt: null | {
 		state: string;
-		recovery?: { kind: string; error_code?: string; error_detail?: string };
+		recovery?: {
+			kind: string;
+			stage?: string;
+			error_code?: string;
+			error_detail?: string;
+		};
 		terminalCode?: string | null;
-		plan: { agentId: string; request: { agentName: string } };
+		plan: {
+			agentId: string;
+			request: { agentName: string; providerId?: string; worktree?: unknown };
+		};
 		[key: string]: unknown;
 	};
 	place: null | {

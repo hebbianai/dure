@@ -1,0 +1,48 @@
+import { describe, expect, it } from "vitest";
+import { newFailed } from "../qa/newAgentFixture";
+import { t } from "./i18n";
+import { newAgentTrouble } from "./newAgentTrouble";
+
+const failed = (stage: string, code: string, detail?: string) =>
+	newAgentTrouble(newFailed(stage, code, detail).receipt!, "Laptop");
+const next = t("new.runBlocked");
+const claude = { provider: "Claude Code", host: "Laptop" };
+
+describe("a start on the phone that needs the person", () => {
+	it.each([
+		["worktree", "workspace_branch_already_checked_out", undefined, "branchOpen", { branch: "agent/improve-the-sign-in" }],
+		["worktree", "workspace_git_timeout", undefined, "gitTimeout", {}],
+		["worktree", "workspace_repository_unavailable", undefined, "notRepository", {}],
+		["worktree", "some_code", undefined, "worktree", {}],
+		["structured_launch", "claude_conversation_credential_stale", undefined, "signInSameAccount", {}],
+		["structured_launch", "agent_runtime_workspace_unavailable", undefined, "folderGone", {}],
+		["structured_launch", "some_code", undefined, "chatThere", claude],
+		["runtime_launch", "some_code", undefined, "terminalThere", claude],
+		["runtime_launch", "agent_spawn_native_binding_failed", undefined, "notConnected", claude],
+		["structured_prompt_delivery", "some_code", undefined, "messageNotDelivered", {}],
+		["a_new_step", "some_code", undefined, "general", {}],
+	])("words %s / %s from its own catalog", (stage, code, detail, key, vars) => {
+		const id = `agents.startFailure.${key}`;
+		const said = t(id, vars);
+		expect(said).not.toBe(id);
+		expect(failed(stage, code, detail)).toEqual({ text: `${said} ${next}`, details: `${stage}\n${code}` });
+	});
+
+	it("names the computer that has no room for Claude's program", () => {
+		const { text } = failed(
+			"structured_launch",
+			"claude_conversation_runtime_no_room",
+			"needs 250 MB in this host's home, and 90 MB is free",
+		);
+		expect(text).toBe(
+			`${t("agents.quickDispatch.claudeRoom", { needed: "250", free: "90", host: "Laptop" })} ${next}`,
+		);
+	});
+
+	it("doesn't call a start failed whose end is unknown", () => {
+		const { receipt } = newFailed("worktree", "some_code");
+		expect(
+			newAgentTrouble({ ...receipt!, state: "inspect_before_retry", recovery: { kind: "inspect_before_retry" } }, "Laptop"),
+		).toEqual({ text: next, details: undefined });
+	});
+});
