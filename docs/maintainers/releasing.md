@@ -327,6 +327,9 @@ dependencies that a night of the same week saved
 ([`scripts/full-verification-cache.mjs`](../../scripts/full-verification-cache.mjs)),
 except on the Sunday night run, which builds clean; each part's summary says
 whether a copy was used and whether its own was saved or skipped for room. A
+part saves only a copy that fits, beside every other cache, under `LIMIT_GB` in
+that script, which follows the organization's Actions cache limit (15 GB): a job
+can't read that setting, so lower `LIMIT_GB` before the limit is lowered. A
 release never reads that cache. It publishes nothing, and no merge and no Beta
 version waits for it. A night with a failed check opens an issue, and later
 nights comment on it; a night that ended before its checks did says so in an
