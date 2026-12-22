@@ -4125,6 +4125,28 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		controller.stop();
 	});
 
+	it("does not send a failed turn's message again once its answer had begun", async () => {
+		const value = failedTurn();
+		if (value.type !== "page") throw new Error("expected page fixture");
+		value.page.liveText = [
+			{
+				streamId: "stream-1",
+				itemId: "stream-1",
+				kind: "assistant",
+				text: "Reading",
+				turnId: null,
+				clientMessageId: "message-1",
+				providerMessageId: "answer-1",
+				updatedAtMs: 3,
+			},
+		];
+		const fixture = client(value);
+		const controller = await started(fixture);
+		await controller.resendFailedTurn();
+		expect(asked(fixture)).toEqual([]);
+		controller.stop();
+	});
+
 	it("keeps a failed turn's resend it could not confirm for Retry, not for a second send", async () => {
 		const fixture = client(failedTurn());
 		const deliver = vi.mocked(fixture.transport.deliverInput);

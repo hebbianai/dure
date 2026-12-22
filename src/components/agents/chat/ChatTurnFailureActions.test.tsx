@@ -12,6 +12,7 @@ import { currentLang, t } from "@/lib/i18n";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { useStore } from "@/store";
 import { agentLaunchSelectionFixture } from "@/test/agentLaunchSelectionFixture";
+import { heldLiveText } from "@/test/chatLiveTextFixture";
 import { chatComposerSessionFixture as session } from "@/test/chatComposerSessionFixture";
 
 const mocks = vi.hoisted(() => ({
@@ -360,6 +361,27 @@ describe("a failed turn's actions", () => {
 				}}
 			/>,
 		);
+		expect(button(t("common.retry"))).toBeNull();
+	});
+
+	it("do not offer to send it again beside an answer the failure cut off", () => {
+		const value = failedSession(
+			failedTurns({ reason: "provider_error", cause: overloaded }),
+		);
+		const liveText = heldLiveText([
+			{
+				streamId: "stream-1",
+				itemId: "stream-1",
+				kind: "assistant",
+				text: "Reading",
+				turnId: null,
+				clientMessageId: "message-1",
+				providerMessageId: "answer-1",
+				updatedAtMs: 3,
+			},
+		]);
+		render(<AgentChatSurface session={{ ...value, liveText }} />);
+		expect(screen.getByText("Reading")).toBeTruthy();
 		expect(button(t("common.retry"))).toBeNull();
 	});
 

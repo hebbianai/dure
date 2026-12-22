@@ -239,7 +239,12 @@ export function AgentChatTranscript({
 				recovery={recovery}
 				offersModelPicker={offersModelPicker}
 				resend={
-					canResendFailedTurn(session, composerClosed) ? resend : undefined
+					canResendFailedTurn(
+						session,
+						composerClosed || session.liveText.read().length > 0,
+					)
+						? resend
+						: undefined
 				}
 			>
 				<ProviderHistoryGapContext.Provider value={gaps}>

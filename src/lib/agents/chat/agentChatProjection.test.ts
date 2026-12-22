@@ -1337,11 +1337,19 @@ describe("turn failure reason projection", () => {
 
 	it("offers to send a turn's message again only while the turn is just that message", () => {
 		type Body = AgentTimelinePageV1["rows"][number]["item"]["body"];
-		const recoveries = (...between: Body[]) => {
+		const started: Body = {
+			type: "lifecycle",
+			state: "turn_started",
+			detail: null,
+		};
+		const asked: Body = {
+			type: "message",
+			role: "user",
+			markdown: "finish the report",
+		};
+		const recoveriesOf = (...held: Body[]) => {
 			const bodies: Body[] = [
-				{ type: "lifecycle", state: "turn_started", detail: null },
-				{ type: "message", role: "user", markdown: "finish the report" },
-				...between,
+				...held,
 				{
 					type: "provider_evidence",
 					namespace: "provider.claude",
@@ -1350,7 +1358,7 @@ describe("turn failure reason projection", () => {
 				},
 				{ type: "lifecycle", state: "turn_failed", detail: "provider_error" },
 			];
-			const [turn] = projectAgentChatTranscript(
+			const blocks = projectAgentChatTranscript(
 				bodies.map((body, index) => {
 					const next = row(index + 1);
 					next.item.clientMessageId = "message-9";
@@ -1358,9 +1366,28 @@ describe("turn failure reason projection", () => {
 					return next;
 				}),
 			);
+			const turn = blocks[blocks.length - 1];
 			return turn?.kind === "turn" ? turn.failure?.recoveries : undefined;
 		};
+		const recoveries = (...between: Body[]) =>
+			recoveriesOf(started, asked, ...between);
 		expect(recoveries()).toEqual(["retry"]);
+		// The session coming up for the turn, or its queue, is not work.
+		expect(
+			recoveries(
+				{ type: "lifecycle", state: "session_ready", detail: null },
+				{ type: "queued_input", state: "dispatched" },
+			),
+		).toEqual(["retry"]);
+		// The start scrolled out of the loaded rows, and the work with it: only
+		// a later message is left beside the failure.
+		expect(
+			recoveriesOf({ type: "queued_input", state: "dispatched" }, asked),
+		).toEqual([]);
+		// Something else opened the turn, and the message only joined it.
+		expect(
+			recoveriesOf(started, { type: "inbox_wake" } as Body, asked),
+		).toEqual([]);
 		const work: Body[] = [
 			{ type: "message", role: "assistant", markdown: "Started" },
 			{ type: "reasoning", text: "Reading the notes" },

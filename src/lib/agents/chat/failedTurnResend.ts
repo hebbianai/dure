@@ -9,11 +9,12 @@ import { chatComposerGate } from "@/lib/agents/chat/chatComposerGate";
 /** Whether the session can send its latest failed turn's message again, at
  * the person's press: the store kept that message, this failure's was not
  * sent again yet, nothing runs or waits in the conversation, and the
- * composer's own Send would be open. `closed` is what the surface closes its
- * composer for. */
+ * composer's own Send would be open. `held` is what the caller alone knows
+ * holds it back: the surface closes its composer, or the failed turn left an
+ * answer it was still writing (`liveText`). */
 export function canResendFailedTurn(
 	session: AgentChatSettledSnapshot,
-	closed = false,
+	held = false,
 ): boolean {
 	const failure = session.page?.latestFailure;
 	if (!failure || failure.itemId === session.resentFailureItemId) return false;
@@ -21,7 +22,7 @@ export function canResendFailedTurn(
 	if (session.queuedMessages.length > 0) return false;
 	return (
 		chatComposerGate({
-			disabled: closed,
+			disabled: held,
 			draftMoving: false,
 			replacing: false,
 			switching: false,
@@ -42,8 +43,10 @@ export async function resendFailedTurn(
 	session: AgentChatSessionPort,
 ): Promise<void> {
 	const snapshot = session.snapshot();
-	const failure = snapshot.page?.latestFailure;
-	if (!failure?.userInput || !canResendFailedTurn(snapshot)) return;
+	const { page } = snapshot;
+	const failure = page?.latestFailure;
+	if (!page || !failure?.userInput) return;
+	if (!canResendFailedTurn(snapshot, page.liveText.length > 0)) return;
 	session.update({ resentFailureItemId: failure.itemId });
 	await session.send(failure.userInput, (_input, error) => {
 		// Nothing was sent or retained: the failure offers it again.
