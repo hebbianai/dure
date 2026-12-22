@@ -259,9 +259,8 @@ fn record_observed_conversation(
     }
     write_claim()?;
     let previous = if record.observed_conversation_identity.as_ref() != Some(observed) {
-        let previous = record
-            .observed_conversation_identity
-            .replace(observed.clone());
+        let previous =
+            record.set_observed_conversation(observed.clone(), next_observed_conversation_order());
         write_shard(directory, &shard_path, &shard)?;
         previous
     } else {

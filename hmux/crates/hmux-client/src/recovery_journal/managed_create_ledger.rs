@@ -850,6 +850,18 @@ struct ManagedCreateSuccessorRecord {
     created_unix_ms: u64,
 }
 
+/// Bounded history of prior conversations a fresh session observed before
+/// switching away (`#3454`), kept on its create record so older records remain
+/// ordered after the session switches or stops (`#3427`).
+const MAX_PRIOR_OBSERVED_CONVERSATIONS: usize = 32;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PriorObservedConversation {
+    conversation_identity: ProviderConversationIdentitySeed,
+    observed_order: u64,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ManagedCreateLedgerRecord {
@@ -873,17 +885,104 @@ struct ManagedCreateLedgerRecord {
     /// record drops it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     observed_conversation_identity: Option<ProviderConversationIdentitySeed>,
+    /// Monotonic nanosecond stamp when this record claimed
+    /// `observed_conversation_identity`. Optional so shipped readers ignore it
+    /// and v0.3.11 records fall back to `created_unix_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observed_conversation_order: Option<u64>,
+    /// Earlier conversations this fresh session observed before switching away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    prior_observed_conversations: Vec<PriorObservedConversation>,
     #[serde(flatten)]
     state: ManagedCreateLedgerRecordState,
 }
 
 impl ManagedCreateLedgerRecord {
     /// The conversation this record's writer claim is about: the one its
-    /// create named, or else the one its Host observed first.
+    /// create named, or else the one its Host observed most recently.
     fn claimed_conversation(&self) -> Option<&ProviderConversationIdentitySeed> {
         self.conversation_identity
             .as_ref()
             .or(self.observed_conversation_identity.as_ref())
+    }
+
+    /// Monotonic order at which this fresh record observed `identity`, if ever.
+    fn observed_order_of(&self, identity: &ProviderConversationIdentitySeed) -> Option<u64> {
+        if self.conversation_identity.is_some() {
+            return None;
+        }
+        if self.observed_conversation_identity.as_ref() == Some(identity) {
+            return Some(
+                self.observed_conversation_order
+                    .unwrap_or_else(|| self.created_unix_ms.saturating_mul(1_000_000)),
+            );
+        }
+        self.prior_observed_conversations
+            .iter()
+            .find(|entry| &entry.conversation_identity == identity)
+            .map(|entry| entry.observed_order)
+    }
+
+    /// Whether this record ever claimed or observed `identity`.
+    fn claimed_or_observed(&self, identity: &ProviderConversationIdentitySeed) -> bool {
+        self.conversation_identity.as_ref() == Some(identity)
+            || self.observed_order_of(identity).is_some()
+    }
+
+    /// Update the fresh record's current observed conversation to `observed`
+    /// at `order`, retaining any previous observation in bounded history so
+    /// older records remain ordered after the switch or stop (`#3427`).
+    /// Returns the superseded observation, if any.
+    fn set_observed_conversation(
+        &mut self,
+        observed: ProviderConversationIdentitySeed,
+        order: u64,
+    ) -> Option<ProviderConversationIdentitySeed> {
+        self.prior_observed_conversations
+            .retain(|entry| entry.conversation_identity != observed);
+        let previous = self
+            .observed_conversation_identity
+            .replace(observed.clone());
+        let previous_order = self.observed_conversation_order.replace(order);
+        let previous = previous.filter(|prev| prev != &observed);
+        if let Some(prev) = previous.as_ref() {
+            self.prior_observed_conversations
+                .retain(|entry| &entry.conversation_identity != prev);
+            self.prior_observed_conversations
+                .push(PriorObservedConversation {
+                    conversation_identity: prev.clone(),
+                    observed_order: previous_order
+                        .unwrap_or_else(|| self.created_unix_ms.saturating_mul(1_000_000)),
+                });
+            if self.prior_observed_conversations.len() > MAX_PRIOR_OBSERVED_CONVERSATIONS {
+                let overflow =
+                    self.prior_observed_conversations.len() - MAX_PRIOR_OBSERVED_CONVERSATIONS;
+                self.prior_observed_conversations.drain(..overflow);
+            }
+        }
+        previous
+    }
+}
+
+fn next_observed_conversation_order() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static LAST_ORDER: AtomicU64 = AtomicU64::new(0);
+    let now_ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(1, |duration| {
+            u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+        })
+        .max(1);
+    let mut previous = LAST_ORDER.load(Ordering::Relaxed);
+    loop {
+        let next = now_ns.max(previous.saturating_add(1));
+        match LAST_ORDER.compare_exchange_weak(previous, next, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(_) => return next,
+            Err(observed) => previous = observed,
+        }
     }
 }
 
@@ -3431,6 +3530,8 @@ pub fn claim_unborn_successor_cleanup(
         conversation_identity: None,
         conversation_writer_released: false,
         observed_conversation_identity: None,
+        observed_conversation_order: None,
+        prior_observed_conversations: Vec::new(),
         canonical_rehost_recipe: None,
         created_unix_ms: unix_time_ms(),
         authority: None,
@@ -3905,6 +4006,8 @@ where
             conversation_identity,
             conversation_writer_released: false,
             observed_conversation_identity: None,
+            observed_conversation_order: None,
+            prior_observed_conversations: Vec::new(),
             canonical_rehost_recipe,
             created_unix_ms: unix_time_ms(),
             authority: Some(ManagedCreateLedgerAuthorityV3 {
@@ -4673,6 +4776,8 @@ impl ManagedCreateLedgerReservation {
         let current = &with_observation_of(&mut self.record, current)?;
         let mut next = next;
         next.observed_conversation_identity = current.observed_conversation_identity.clone();
+        next.observed_conversation_order = current.observed_conversation_order;
+        next.prior_observed_conversations = current.prior_observed_conversations.clone();
         if current == &next {
             self.record = next;
             return Ok(());
@@ -4826,13 +4931,16 @@ fn with_observation_of(
     reserved: &mut ManagedCreateLedgerRecord,
     current: &ManagedCreateLedgerRecord,
 ) -> Result<ManagedCreateLedgerRecord, String> {
-    let observed = current
-        .observed_conversation_identity
-        .clone()
-        .or_else(|| reserved.observed_conversation_identity.clone());
-    reserved.observed_conversation_identity = observed.clone();
     let mut current = current.clone();
-    current.observed_conversation_identity = observed;
+    if current.observed_conversation_identity.is_some() {
+        reserved.observed_conversation_identity = current.observed_conversation_identity.clone();
+        reserved.observed_conversation_order = current.observed_conversation_order;
+        reserved.prior_observed_conversations = current.prior_observed_conversations.clone();
+    } else if reserved.observed_conversation_identity.is_some() {
+        current.observed_conversation_identity = reserved.observed_conversation_identity.clone();
+        current.observed_conversation_order = reserved.observed_conversation_order;
+        current.prior_observed_conversations = reserved.prior_observed_conversations.clone();
+    }
     Ok(current)
 }
 
@@ -6004,20 +6112,28 @@ pub fn conversation_writer_after(
         shard
             .records
             .get(&source_key)
-            .is_some_and(|record| record.claimed_conversation() == Some(identity))
+            .is_some_and(|record| record.claimed_or_observed(identity))
     };
     if !source_claimed_it {
         return Ok(None);
     }
     let admission = begin_conversation_writer_admission(&directory, identity)?;
-    let Some(claim) = admission.claim() else {
-        return Ok(None);
-    };
-    let writer = if conversation_writer_owner_is_released(discovery_root, &directory, claim)? {
-        conversation_writer_successor_owner(&directory, claim)?
-            .unwrap_or_else(|| claim.owner.clone())
+    let writer = if let Some(claim) = admission.claim() {
+        if conversation_writer_owner_is_released(discovery_root, &directory, claim)? {
+            conversation_writer_successor_owner(&directory, claim)?
+                .unwrap_or_else(|| claim.owner.clone())
+        } else {
+            claim.owner.clone()
+        }
     } else {
-        claim.owner.clone()
+        // When a fresh session took over `identity` and later stopped (or
+        // switched away), its live observed claim was pruned to keep the
+        // observed file bounded. Create records retain the observation and
+        // its monotonic order so older records stay ordered against it (#3427).
+        let Some(latest) = latest_observed_conversation_writer(&directory, identity)? else {
+            return Ok(None);
+        };
+        latest
     };
     if writer.workspace_id == source_workspace_id && writer.session_id == source_session_id {
         return Ok(None);
@@ -6029,6 +6145,57 @@ pub fn conversation_writer_after(
     )
     .map(Some)
     .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))
+}
+
+/// The most recent fresh session whose create record observed `identity`.
+/// Called under `identity`'s conversation shard lock when no live or ordinary
+/// claim remains in the shard; scans existing create shards one lock at a time,
+/// preserving the ledger's conversation-first lock order.
+fn latest_observed_conversation_writer(
+    directory: &Path,
+    identity: &ProviderConversationIdentitySeed,
+) -> Result<Option<ManagedConversationWriterOwner>, String> {
+    let mut latest: Option<(u64, u64, ManagedConversationWriterOwner)> = None;
+    for index in 0..LEDGER_SHARDS {
+        let lock_path = directory.join(format!("shard_{index:02x}.lock"));
+        let shard_path = directory.join(format!("shard_{index:02x}.json"));
+        if !private_path_exists(&shard_path)? {
+            continue;
+        }
+        let _lock = acquire_shard_lock(&lock_path)?;
+        let shard = read_shard_or_default(&shard_path)?;
+        validate_shard(&shard, index)?;
+        for record in shard.records.values() {
+            let Some(order) = record.observed_order_of(identity) else {
+                continue;
+            };
+            let candidate = ManagedConversationWriterOwner {
+                workspace_id: record.workspace_id.clone(),
+                session_id: record.session_id.clone(),
+                idempotency_key: record.idempotency_key.clone(),
+                request_digest: record.request_digest.clone(),
+            };
+            let supersedes = latest.as_ref().is_none_or(|(best_order, best_created, best)| {
+                (
+                    order,
+                    record.created_unix_ms,
+                    candidate.workspace_id.as_str(),
+                    candidate.session_id.as_str(),
+                    candidate.idempotency_key.as_str(),
+                ) > (
+                    *best_order,
+                    *best_created,
+                    best.workspace_id.as_str(),
+                    best.session_id.as_str(),
+                    best.idempotency_key.as_str(),
+                )
+            });
+            if supersedes {
+                latest = Some((order, record.created_unix_ms, candidate));
+            }
+        }
+    }
+    Ok(latest.map(|(_, _, owner)| owner))
 }
 
 /// The private ledger directory, when one was ever created; never creates it.
@@ -6601,13 +6768,24 @@ fn validate_record(
             );
         }
     }
+    if record.prior_observed_conversations.len() > MAX_PRIOR_OBSERVED_CONVERSATIONS {
+        return Err(
+            "hmux_managed_create_ledger_invalid: prior observed conversations exceed capacity"
+                .to_string(),
+        );
+    }
     for identity in [
         &record.conversation_identity,
         &record.observed_conversation_identity,
     ]
     .into_iter()
     .flatten()
-    {
+    .chain(
+        record
+            .prior_observed_conversations
+            .iter()
+            .map(|entry| &entry.conversation_identity),
+    ) {
         identity
             .validate()
             .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))?;
