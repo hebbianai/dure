@@ -729,3 +729,81 @@ async fn forgetting_an_unknown_id_or_a_folder_name_changes_nothing() {
     assert_eq!(canonical_ids(&store).await, ["acc-profile-a"]);
     assert_eq!(names(&store).await, ["Work"]);
 }
+
+/// The ID named for its folder, forgotten while the folder passed to another
+/// of its IDs, registers again as the folder's own ID; the other one stays
+/// an alias, and the folder keeps its generation, device, inode and name
+/// (#3202). Another generation is another login, which it can't take.
+#[tokio::test]
+async fn a_folder_named_id_registered_again_owns_its_folder_again() {
+    let temporary = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(&temporary.path().join("domain.sqlite"))
+        .await
+        .unwrap();
+    let mut own = registration();
+    own.profile.reference_id = own.profile_directory_name.as_str().into();
+    let provider_id = own.profile.provider_id.clone();
+    let mut alias = own.clone();
+    alias.profile.reference_id = "acc-x".into();
+    for registration in [&own, &alias] {
+        store
+            .register_provider_credential_profile(None, registration)
+            .await
+            .unwrap();
+    }
+    store
+        .rename_provider_account(
+            &provider_id,
+            "claude-work",
+            &dure_app::ProviderAccountNameInputV1::new("Work").unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .forget_provider_credential_profile_reference(&provider_id, "claude-work")
+            .await
+            .unwrap()
+    );
+    assert_eq!(canonical_ids(&store).await, ["acc-x"]);
+
+    assert_eq!(
+        store
+            .register_provider_credential_profile(None, &own)
+            .await
+            .unwrap(),
+        own
+    );
+    assert_eq!(canonical_ids(&store).await, ["claude-work"]);
+    assert_eq!(
+        store
+            .provider_credential_profile_for_launch_reference(&provider_id, "claude-work")
+            .await
+            .unwrap(),
+        Some(own.clone())
+    );
+    assert_eq!(
+        store
+            .provider_credential_profile(&provider_id, "acc-x")
+            .await
+            .unwrap(),
+        Some(alias)
+    );
+    assert_eq!(names(&store).await, ["Work"]);
+
+    assert!(
+        store
+            .forget_provider_credential_profile_reference(&provider_id, "claude-work")
+            .await
+            .unwrap()
+    );
+    let mut another_login = own.clone();
+    another_login.profile.credential_generation = "credential-v1-another".into();
+    assert!(matches!(
+        store
+            .register_provider_credential_profile(None, &another_login)
+            .await,
+        Err(DomainStoreErrorV1::IdentityConflict { .. })
+    ));
+    assert_eq!(canonical_ids(&store).await, ["acc-x"]);
+}

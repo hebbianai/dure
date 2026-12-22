@@ -760,6 +760,13 @@ pub enum ProviderCredentialProfileErrorV1 {
     StoreFailed,
 }
 
+/// What one look at a launch's account found.
+enum Seen {
+    Resolved(Option<ResolvedProviderCredentialProfileV1>),
+    /// The account was registered at the first look and gone at the last.
+    ForgottenMeanwhile,
+}
+
 /// A refused launch preparation and what the backend looked for. The detail
 /// names the public account reference and the failed check so the account can
 /// be fixed; the profile directory locator stays private to this backend.
@@ -1400,6 +1407,37 @@ where
         lookup: AccountLookup,
     ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialLaunchFailureV1>
     {
+        match self
+            .resolve_seen(provider_id, execution_profile, lookup)
+            .await?
+        {
+            Seen::Resolved(resolved) => Ok(resolved),
+            // Forgotten while this looked: an Agent bound to the account
+            // finds its folder as a forgotten account's, once.
+            Seen::ForgottenMeanwhile if lookup == AccountLookup::Bound => {
+                match self
+                    .resolve_seen(provider_id, execution_profile, lookup)
+                    .await?
+                {
+                    Seen::Resolved(resolved) => Ok(resolved),
+                    Seen::ForgottenMeanwhile => {
+                        Err(ProviderCredentialProfileErrorV1::StaleGeneration.into())
+                    }
+                }
+            }
+            Seen::ForgottenMeanwhile => {
+                Err(ProviderCredentialProfileErrorV1::StaleGeneration.into())
+            }
+        }
+    }
+
+    /// One look of `resolve_with_detail`.
+    async fn resolve_seen(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+        lookup: AccountLookup,
+    ) -> Result<Seen, ProviderCredentialLaunchFailureV1> {
         let Some(ObservedRegistration {
             registration,
             directory: observation,
@@ -1409,7 +1447,7 @@ where
             .inspect_registration(provider_id, execution_profile, lookup)
             .await?
         else {
-            return Ok(None);
+            return Ok(Seen::Resolved(None));
         };
         let reference_id = &registration.profile.reference_id;
         if marker_generation.is_none() {
@@ -1450,17 +1488,18 @@ where
                     && final_registration.profile.credential_generation
                         == registration.profile.credential_generation
             }
-            None => forgotten,
+            None if !forgotten => return Ok(Seen::ForgottenMeanwhile),
+            None => true,
         };
         if !unchanged {
             return Err(ProviderCredentialProfileErrorV1::StaleGeneration.into());
         }
-        Ok(Some(ResolvedProviderCredentialProfileV1 {
+        Ok(Seen::Resolved(Some(ResolvedProviderCredentialProfileV1 {
             profile: registration.profile,
             directory: final_observation.canonical_path,
             directory_device: final_observation.device,
             directory_inode: final_observation.inode,
-        }))
+        })))
     }
 
     /// The generation of the login an Agent's process was started on, when its

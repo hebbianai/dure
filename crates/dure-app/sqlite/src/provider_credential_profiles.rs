@@ -57,6 +57,11 @@ async fn register_on(
     expected_credential_generation: Option<&str>,
     registration: &ProviderCredentialProfileRegistrationV1,
 ) -> Result<ProviderCredentialProfileRegistrationV1, DomainStoreErrorV1> {
+    if expected_credential_generation.is_none()
+        && let Some(reclaimed) = reclaim_folder_named_id_on(connection, registration).await?
+    {
+        return Ok(reclaimed);
+    }
     reject_cross_namespace_launch_reference(connection, registration).await?;
     let existing = profile_on(
         connection,
@@ -151,6 +156,106 @@ async fn register_on(
     .await
     .map_err(|error| map_sqlx("register_provider_credential_profile", error))?;
     Ok(registration.clone())
+}
+
+/// The ID named for its folder, registered again for that folder after it was
+/// forgotten and the folder passed to another of its IDs: it becomes the
+/// folder's own ID again, and that one an alias, with the folder's
+/// generation, device, inode and name kept. A folder-named ID is only ever
+/// its folder's own. None when the registration is not that.
+async fn reclaim_folder_named_id_on(
+    connection: &mut SqliteConnection,
+    registration: &ProviderCredentialProfileRegistrationV1,
+) -> Result<Option<ProviderCredentialProfileRegistrationV1>, DomainStoreErrorV1> {
+    const OPERATION: &str = "register_provider_credential_profile";
+    let provider_id = &registration.profile.provider_id;
+    let reference_id = &registration.profile.reference_id;
+    if reference_id != registration.profile_directory_name.as_str()
+        || profile_on(connection, provider_id, reference_id)
+            .await?
+            .is_some()
+    {
+        return Ok(None);
+    }
+    let Some(owner) = sqlx::query(
+        "SELECT * FROM provider_credential_profiles WHERE provider_id = ?1 AND profile_directory_name = ?2",
+    )
+    .bind(provider_id.as_str())
+    .bind(registration.profile_directory_name.as_str())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx(OPERATION, error))?
+    .map(decode)
+    .transpose()?
+    else {
+        return Ok(None);
+    };
+    if owner.profile.credential_generation != registration.profile.credential_generation {
+        return Ok(None);
+    }
+    let mut aliases = sqlx::query_scalar::<_, String>(
+        "SELECT reference_id FROM provider_credential_profile_aliases WHERE provider_id = ?1 AND canonical_reference_id = ?2 ORDER BY reference_id",
+    )
+    .bind(provider_id.as_str())
+    .bind(&owner.profile.reference_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx(OPERATION, error))?;
+    aliases.push(owner.profile.reference_id.clone());
+    rename_folder_id_on(
+        connection,
+        OPERATION,
+        provider_id,
+        &owner.profile.reference_id,
+        reference_id,
+        &aliases,
+    )
+    .await?;
+    update_registration_on(connection, reference_id, &owner, registration)
+        .await
+        .map(Some)
+}
+
+/// Gives the folder whose own ID is `from` the own ID `to`, with `aliases`
+/// as its other IDs. An alias names its folder's own ID, so the aliases go
+/// before that ID changes and come back naming `to`.
+async fn rename_folder_id_on(
+    connection: &mut SqliteConnection,
+    operation: &'static str,
+    provider_id: &ProviderIdV1,
+    from: &str,
+    to: &str,
+    aliases: &[String],
+) -> Result<(), DomainStoreErrorV1> {
+    sqlx::query(
+        "DELETE FROM provider_credential_profile_aliases WHERE provider_id = ?1 AND canonical_reference_id = ?2",
+    )
+    .bind(provider_id.as_str())
+    .bind(from)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx(operation, error))?;
+    sqlx::query(
+        "UPDATE provider_credential_profiles SET reference_id = ?3 WHERE provider_id = ?1 AND reference_id = ?2",
+    )
+    .bind(provider_id.as_str())
+    .bind(from)
+    .bind(to)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx(operation, error))?;
+    for alias in aliases {
+        sqlx::query(
+            "INSERT INTO provider_credential_profile_aliases (provider_id, reference_id, canonical_reference_id) VALUES (?1, ?2, ?3)",
+        )
+        .bind(provider_id.as_str())
+        .bind(alias)
+        .bind(to)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx(operation, error))?;
+    }
+    Ok(())
 }
 
 async fn update_registration_on(
@@ -334,38 +439,18 @@ async fn forget_reference_on(
         forget_directory_on(connection, operation, provider_id, &directory).await?;
         return Ok(true);
     };
-    // An alias names its folder's own ID, so the aliases go before that ID
-    // changes and come back naming the heir. Registration keeps every alias
-    // ID apart from every folder's name, so the heir keeps the two
-    // launch-reference namespaces apart as the folder's own ID did.
-    sqlx::query(
-        "DELETE FROM provider_credential_profile_aliases WHERE provider_id = ?1 AND canonical_reference_id = ?2",
+    // Registration keeps every alias ID apart from every folder's name, so
+    // the heir keeps the two launch-reference namespaces apart as the
+    // folder's own ID did.
+    rename_folder_id_on(
+        connection,
+        operation,
+        provider_id,
+        reference_id,
+        heir,
+        others,
     )
-    .bind(provider_id.as_str())
-    .bind(reference_id)
-    .execute(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx(operation, error))?;
-    sqlx::query(
-        "UPDATE provider_credential_profiles SET reference_id = ?3 WHERE provider_id = ?1 AND reference_id = ?2",
-    )
-    .bind(provider_id.as_str())
-    .bind(reference_id)
-    .bind(heir)
-    .execute(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx(operation, error))?;
-    for other in others {
-        sqlx::query(
-            "INSERT INTO provider_credential_profile_aliases (provider_id, reference_id, canonical_reference_id) VALUES (?1, ?2, ?3)",
-        )
-        .bind(provider_id.as_str())
-        .bind(other)
-        .bind(heir)
-        .execute(&mut *connection)
-        .await
-        .map_err(|error| map_sqlx(operation, error))?;
-    }
+    .await?;
     Ok(true)
 }
 

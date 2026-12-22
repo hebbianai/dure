@@ -72,15 +72,17 @@ enum MarkedFolders {
     Several,
 }
 
+/// Why an Agent on a forgotten account finds no one folder of it: `found`,
+/// and the way out, `advice`.
 fn forgotten_failure(
     provider_id: &ProviderIdV1,
     reference_id: &str,
     found: &str,
+    advice: &str,
 ) -> ProviderCredentialLaunchFailureV1 {
     ProviderCredentialLaunchFailureV1::unavailable(format!(
         "{FORGOTTEN}: {provider} account {reference_id} was forgotten on this backend, and \
-         {found} as the one this agent runs on; add the account again, or move the agent to \
-         another account",
+         {found} as the one this agent runs on; {advice}",
         provider = provider_id.as_str()
     ))
 }
@@ -187,10 +189,14 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         let (name, observation) = match folders {
             MarkedFolders::One { name, observation } => (name, observation),
             MarkedFolders::None => {
+                // Added again, an unmarked folder becomes a new login of
+                // the account, which this Agent's generation doesn't name.
                 return Err(forgotten_failure(
                     provider_id,
                     reference_id,
                     "no account folder here is marked",
+                    "move the agent to another account, since adding the account again makes \
+                     it a new login",
                 ));
             }
             MarkedFolders::Several => {
@@ -198,6 +204,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
                     provider_id,
                     reference_id,
                     "more than one account folder here is marked",
+                    "add the account again, or move the agent to another account",
                 ));
             }
         };

@@ -347,8 +347,8 @@ async fn a_folder_without_the_marker_is_refused() {
         refusal.check_message(),
         Some(
             "claude account acc-work was forgotten on this backend, and no account folder here \
-             is marked as the one this agent runs on; add the account again, or move the agent \
-             to another account"
+             is marked as the one this agent runs on; move the agent to another account, since \
+             adding the account again makes it a new login"
         )
     );
     // A start, a switch and a move name the refusal as it is.
@@ -518,4 +518,43 @@ async fn forgetting_then_adding_the_account_again_keeps_the_agents_generation() 
             Some(ProviderCredentialProfileErrorV1::StaleGeneration)
         );
     }
+}
+
+/// Forgetting the ID named for a folder that has another ID passes the
+/// folder to that one. Registering the folder under its own name again, as
+/// `dure accounts register claude --dir claude-work` does, brings the ID
+/// back as the folder's own, with the folder's generation, so an Agent
+/// started on it resolves again (#3202).
+#[tokio::test]
+async fn a_folder_named_id_can_be_registered_again_after_its_folder_passed_on() {
+    let home = Home::with(&["claude-work"]).await;
+    let registry = home.registry();
+    let own = register(&registry, "claude-work", "claude-work").await;
+    register(&registry, "acc-x", "claude-work").await;
+    assert!(forget(&registry, "claude-work").await.registered);
+
+    assert_eq!(register(&registry, "claude-work", "claude-work").await, own);
+    assert_eq!(
+        home.store
+            .provider_credential_profile_for_launch_reference(&claude(), "claude-work")
+            .await
+            .unwrap()
+            .map(|registration| registration.profile.reference_id),
+        Some("claude-work".into())
+    );
+    assert!(
+        home.store
+            .provider_credential_profile(&claude(), "acc-x")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        registry
+            .resolve(&claude(), &bound(&own))
+            .await
+            .unwrap()
+            .map(|profile| profile.directory().to_path_buf()),
+        Some(home.folder("claude-work"))
+    );
 }
