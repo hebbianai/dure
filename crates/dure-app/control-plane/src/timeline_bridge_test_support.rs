@@ -245,3 +245,54 @@ pub(crate) async fn replace_runtime_during_a_turn(
         .await
         .unwrap()
 }
+
+/// Goes on with the conversation until its first event has outlived its
+/// receipt, removes the receipts nothing asks for, and returns that event. The
+/// newest event is `KEPT_SOURCE_RECEIPTS + 1` or later.
+pub(crate) async fn outlive_the_first_receipt(
+    temporary: &TempDir,
+    service: &ConversationService,
+    binding: &AgentInteractionBindingV1,
+) -> AgentProviderEventCommitV1 {
+    let event = |sequence| AgentProviderEventCommitV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        event: AgentProviderEventIdentityV1 {
+            runtime: binding.runtime.clone(),
+            sequence,
+        },
+        source_fingerprint: format!("source-{sequence}"),
+        mutations: Vec::new(),
+        recorded_at_ms: binding.updated_at_ms,
+    };
+    for sequence in 1..=dure_app_sqlite::KEPT_SOURCE_RECEIPTS + 1 {
+        service
+            .commit_provider_event(&event(sequence))
+            .await
+            .unwrap();
+    }
+    trim_receipts(&temporary.path().join("domain.sqlite")).await;
+    event(1)
+}
+
+/// Removes every receipt nothing asks for from the store at `path`.
+pub(crate) async fn trim_receipts(path: &std::path::Path) {
+    let store = SqliteDomainStore::open(path).await.unwrap();
+    let mut trim = dure_app_sqlite::WriteReceiptTrim::default();
+    while store.trim_write_receipts(&mut trim, 0).await.unwrap()
+        == dure_app_sqlite::WriteReceiptTrimStep::More
+    {}
+    store.close().await;
+
+    use sqlx::Connection;
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path);
+    let mut connection = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    let oldest: i64 =
+        sqlx::query_scalar("SELECT MIN(provider_sequence) FROM agent_timeline_source_receipts")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert!(oldest > 1, "the first event's receipt is still there");
+}
