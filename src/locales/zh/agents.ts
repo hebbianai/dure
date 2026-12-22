@@ -198,6 +198,9 @@ export const agents: Record<string, string> = {
 	"agents.chat.commandUnknown": "未知命令 /{name}。输入 / 查看此会话支持的命令。",
 	"agents.chat.commandBusy": "请等待当前轮次结束后再运行 /{name}。",
 	"agents.chat.queuedMore": "加载更多",
+	"agents.chat.editingWorkMessage": "正在编辑你在工作中发送的消息",
+	"agents.chat.takeBackNeedsEmptyInput":
+		"请先发送或清空正在输入的内容，再把消息移回这里。",
 	"agents.chat.queuedEdit": "移回输入框",
 	"agents.chat.queuedEditPending": "待完成的编辑",
 	"agents.chat.error.queuedEditBackendChanged":

@@ -64,6 +64,9 @@ describe("agent chat action requests", () => {
 			input: "hello",
 			requestedAtMs: 123,
 		});
+		expect(
+			requests.startTurn(runtime, input, "team-mention-1-edited").clientMessageId,
+		).toBe("team-mention-1-edited-id");
 		expect(requests.steerTurn(runtime, activeTurn, input)).toEqual({
 			schemaVersion: 1,
 			interactionSessionId: "interaction-1",

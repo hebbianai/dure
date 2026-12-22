@@ -12,6 +12,12 @@ import type {
 } from "@/lib/agents/chat/agentConversationContract";
 import type { ProviderConversationActivity } from "@/lib/ipc/conversations";
 
+/** Puts retained input back into a draft. False leaves it retained. */
+export type RestoreRetainedInput = (
+	input: string,
+	clientMessageId: string,
+) => unknown;
+
 type AgentChatSessionPhase = "detached" | "connecting" | "ready" | "error";
 
 /** A refusal from the backend, as it said it: its code and its message. */
@@ -148,10 +154,12 @@ interface AgentChatSessionActions {
 	/** Into the running turn while one runs, a new turn otherwise, and the
 	 * conversation's queue at a turn boundary. A send the session cannot
 	 * confirm is retained, offered as Retry or Edit; input it neither
-	 * delivered nor retained goes back through `restore` with the error. */
+	 * delivered nor retained goes back through `restore` with the error.
+	 * `editOf` is the input ID of the Work message this one edits. */
 	send(
 		input: string,
 		restore?: (input: string, error: unknown) => void,
+		editOf?: string,
 	): Promise<void>;
 	dequeueMessage(
 		clientMessageId: string,
@@ -159,7 +167,7 @@ interface AgentChatSessionActions {
 	): Promise<string>;
 	loadMoreQueued(): Promise<void>;
 	retryTurn(): Promise<void>;
-	editRetryableTurn(restore: (input: string) => void): Promise<void>;
+	editRetryableTurn(restore: RestoreRetainedInput): Promise<void>;
 	answerPending(requestId: string, answer: unknown): Promise<void>;
 	interrupt(): Promise<void>;
 	/** Restarts the exited provider on the same conversation. */

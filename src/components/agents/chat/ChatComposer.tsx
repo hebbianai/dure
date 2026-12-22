@@ -163,6 +163,10 @@ export function ChatComposer({
 		uploadingHost,
 		gate,
 		submit,
+		editsWorkMessage,
+		workFiles,
+		removeWorkFile,
+		editQueuedMessage,
 		restoreRetryableTurn,
 	} = useChatComposerSend({
 		session,
@@ -206,7 +210,8 @@ export function ChatComposer({
 	const inputDisabled = gate.input.kind === "closed";
 	usePaneInputFocus({ paneApi, inputRef, inputReady: !inputDisabled });
 
-	const commandQuery = inputDisabled ? null : slashCommandQuery(draft);
+	const commandQuery =
+		inputDisabled || editsWorkMessage ? null : slashCommandQuery(draft);
 	const paletteCommands =
 		commandQuery === null ? [] : matchSlashCommands(slashCommands, commandQuery);
 	const palette = useComposerPalette({
@@ -355,18 +360,7 @@ export function ChatComposer({
 										<IconButton
 											title={t("agents.chat.queuedEdit")}
 											className="size-5 opacity-0 group-hover/queued:opacity-100 focus-visible:opacity-100"
-											onClick={() => {
-												if (!mayEditDraft()) return;
-												void session
-													.dequeueMessage(input.clientMessageId, (removed) => {
-														if (!mayEditDraft()) return false;
-														setDraft((current) =>
-															current ? `${current}\n${removed}` : removed,
-														);
-														return true;
-													})
-													.catch(() => {});
-											}}
+											onClick={() => editQueuedMessage(input.clientMessageId)}
 										>
 											<CornerUpLeft aria-hidden="true" />
 										</IconButton>
@@ -421,8 +415,13 @@ export function ChatComposer({
 							)}
 						</div>
 					)}
+					{editsWorkMessage && (
+						<p className="m-0 px-1 pt-0.5 text-[0.85em] text-muted-foreground">
+							{t("agents.chat.editingWorkMessage")}
+						</p>
+					)}
 					<ChatComposerAttachments
-						attachments={attachments}
+						attachments={[...workFiles, ...attachments]}
 						// A send keeps its files in the draft until they are saved
 						// where the Agent runs; then the message takes them.
 						status={
@@ -432,7 +431,15 @@ export function ChatComposer({
 									})
 								: undefined
 						}
-						onRemove={submissionInFlight ? undefined : removeAttachment}
+						onRemove={
+							submissionInFlight
+								? undefined
+								: (index) => {
+										const received = workFiles[index];
+										if (received) removeWorkFile(received.path);
+										else removeAttachment(index - workFiles.length);
+									}
+						}
 					/>
 				</>
 			}

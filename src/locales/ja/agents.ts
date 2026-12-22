@@ -198,6 +198,9 @@ export const agents: Record<string, string> = {
 	"agents.chat.commandUnknown": "不明なコマンド /{name} です。/ を入力すると、このセッションで使えるコマンドが表示されます。",
 	"agents.chat.commandBusy": "/{name} を実行するには、現在のターンが終わるまでお待ちください。",
 	"agents.chat.queuedMore": "さらに表示",
+	"agents.chat.editingWorkMessage": "作業で送ったメッセージを編集中",
+	"agents.chat.takeBackNeedsEmptyInput":
+		"入力中の内容を先に送信するか消してから、メッセージを戻してください。",
 	"agents.chat.queuedEdit": "入力欄に戻す",
 	"agents.chat.queuedEditPending": "編集中のメッセージ",
 	"agents.chat.error.queuedEditBackendChanged":

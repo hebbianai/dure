@@ -197,6 +197,9 @@ export const agents: Record<string, string> = {
 	"agents.chat.commandUnknown": "Commande inconnue /{name}. Tapez / pour voir les commandes prises en charge par cette session.",
 	"agents.chat.commandBusy": "Attendez la fin du tour en cours avant d'exécuter /{name}.",
 	"agents.chat.queuedMore": "Charger plus",
+	"agents.chat.editingWorkMessage": "Modification de votre message envoyé dans Travail",
+	"agents.chat.takeBackNeedsEmptyInput":
+		"Envoyez ou effacez d’abord ce que vous écrivez, puis renvoyez le message ici.",
 	"agents.chat.queuedEdit": "Renvoyer dans la saisie",
 	"agents.chat.queuedEditPending": "Modification à terminer",
 	"agents.chat.error.queuedEditBackendChanged":

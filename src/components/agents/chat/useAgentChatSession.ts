@@ -13,6 +13,7 @@ import { acquireAgentChatSession } from "@/lib/agents/chat/agentChatSessionRunti
 import {
 	type AgentChatLiveText,
 	hiddenChatSnapshotReader,
+	type RestoreRetainedInput,
 } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentGoalUpdateV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
@@ -136,15 +137,19 @@ export function useAgentChatSession(
 			controller
 				? controller.loadMoreQueued()
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
-		send: (input: string, restore?: (input: string, error: unknown) => void) =>
+		send: (
+			input: string,
+			restore?: (input: string, error: unknown) => void,
+			editOf?: string,
+		) =>
 			controller
-				? controller.send(input, restore)
+				? controller.send(input, restore, editOf)
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
 		retryTurn: () =>
 			controller
 				? controller.retryTurn()
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
-		editRetryableTurn: async (restore: (input: string) => void) =>
+		editRetryableTurn: async (restore: RestoreRetainedInput) =>
 			controller?.editRetryableTurn(restore),
 		answerPending: (requestId: string, answer: unknown) =>
 			controller

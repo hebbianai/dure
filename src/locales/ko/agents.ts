@@ -197,6 +197,9 @@ export const agents: Record<string, string> = {
 	"agents.chat.commandUnknown": "알 수 없는 명령 /{name}입니다. /를 입력하면 이 세션이 지원하는 명령을 볼 수 있습니다.",
 	"agents.chat.commandBusy": "/{name} 명령을 실행하려면 현재 턴이 끝날 때까지 기다리세요.",
 	"agents.chat.queuedMore": "더 보기",
+	"agents.chat.editingWorkMessage": "작업에서 보낸 메시지 편집 중",
+	"agents.chat.takeBackNeedsEmptyInput":
+		"쓰고 있는 내용을 먼저 보내거나 지운 다음 메시지를 다시 가져오세요.",
 	"agents.chat.queuedEdit": "입력창으로 되돌리기",
 	"agents.chat.queuedEditPending": "복원할 메시지",
 	"agents.chat.error.queuedEditBackendChanged":
