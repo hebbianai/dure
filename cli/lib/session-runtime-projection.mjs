@@ -79,15 +79,14 @@ function turnFailure(value) {
     : null;
 }
 
-// Gates a provider can be stopped at that a person must answer. A gate rides
-// only beside the running input request it arrived with.
-const STARTUP_GATES = new Set(["login"]);
-
+// Gates a provider can be stopped at that a person must answer: the sign-in
+// its adapter reported, or Claude's one-time Code Mode question, the only wait
+// a Host raises as first_run_prompt. A gate rides only beside the running
+// input request it arrived with. A Host that predates the reason says neither.
 function startupGate(value) {
-  return value.lifecycle === "running" && value.attention === "input_required" &&
-    STARTUP_GATES.has(value.startup_gate)
-    ? value.startup_gate
-    : null;
+  if (value.lifecycle !== "running" || value.attention !== "input_required") return null;
+  if (value.startup_gate === "login") return "login";
+  return value.input_reason === "first_run_prompt" ? "code_mode" : null;
 }
 
 /** Whether the provider is stopped at its sign-in, missing or expired, as

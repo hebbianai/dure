@@ -23,6 +23,7 @@ use crate::agent_conversation::{
 use crate::provider_timeline_journal::{ProviderTimelineJournal, digest, now_ms, protocol_error};
 use crate::provider_turn_boundary::TurnBoundary;
 
+pub(super) mod catalog;
 mod events;
 use events::{Event, Failure};
 

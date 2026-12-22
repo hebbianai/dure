@@ -3770,15 +3770,15 @@ describe("알림", () => {
     pushSupported = true;
     const root = await launch();
     const lastCall = () => invocations.filter((call) => call.command === "sync_push_notifications").pop();
-    expect(lastCall()?.args.preference).toBe("approvals");
+    expect(lastCall()?.args.preference).toBe("all");
     expect(invocations.some((call) => call.command === "terminal_attach")).toBe(false);
     pick(root, ".work-foot__settings").click();
     await settle();
     settingsRow(root, "notifications").click();
     await settle();
-    root.querySelectorAll<HTMLButtonElement>(".settings-choice__row")[0]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".settings-choice__row")[1]?.click();
     await settle();
-    expect(lastCall()?.args.preference).toBe("all");
+    expect(lastCall()?.args.preference).toBe("approvals");
     notificationPermission = "denied";
     setHidden(false);
     document.dispatchEvent(new Event("visibilitychange"));
@@ -3787,6 +3787,97 @@ describe("알림", () => {
     root.querySelectorAll<HTMLButtonElement>(".settings-choice__row")[2]?.click();
     await settle();
     expect(lastCall()?.args.preference).toBeNull();
+  });
+
+  describe("asking for notifications by itself (#3462)", () => {
+    const lastPreference = () =>
+      invocations.filter((call) => call.command === "sync_push_notifications").pop()?.args.preference;
+    const comeBack = async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await settle();
+    };
+
+    beforeEach(() => {
+      pushSupported = true;
+      notificationPermission = "default";
+      hubRows = [hubRow()];
+    });
+
+    it("asks a paired phone once, and then tells its computers to send everything", async () => {
+      await launch();
+      expect(permissionRequests).toBe(1);
+      expect(lastPreference()).toBe("all");
+      await comeBack();
+      await launch();
+      expect(permissionRequests).toBe(1);
+      expect(lastPreference()).toBe("all");
+    });
+
+    it("asks right after the first pairing, not before", async () => {
+      hubRows = [];
+      const root = await openPairing();
+      expect(permissionRequests).toBe(0);
+      const area = root.querySelector("textarea");
+      if (!area) throw new Error("no textarea");
+      area.value = "dure-hub:3.eyJib3hfbGFiZWwiOiLrp6Xrtoף";
+      pick(root, ".paste__submit").click();
+      await settle();
+      expect(permissionRequests).toBe(0);
+      hubRows = [hubRow()];
+      pick(root, ".confirm__connect").click();
+      await settle();
+      expect(permissionRequests).toBe(1);
+      expect(lastPreference()).toBe("all");
+    });
+
+    /** Picking a choice asks iOS, so "approvals" stored on a phone iOS never
+     * asked is the old default, saved along with another setting. */
+    it("replaces the old default nobody picked", async () => {
+      saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, notifications: "approvals", fontSize: 15 });
+      await launch();
+      expect(permissionRequests).toBe(1);
+      expect(loadSettingsPreferences()).toMatchObject({ notifications: "all", fontSize: 15 });
+      expect(lastPreference()).toBe("all");
+    });
+
+    it("never asks a phone that already allowed them, and keeps its choice", async () => {
+      notificationPermission = "granted";
+      saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, notifications: "approvals" });
+      await launch();
+      expect(permissionRequests).toBe(0);
+      expect(loadSettingsPreferences().notifications).toBe("approvals");
+      expect(lastPreference()).toBe("approvals");
+    });
+
+    it("never asks again after a refusal", async () => {
+      sheetAnswer = "denied";
+      await launch();
+      expect(permissionRequests).toBe(1);
+      expect(lastPreference()).toBeNull();
+      await comeBack();
+      await launch();
+      expect(permissionRequests).toBe(1);
+      expect(lastPreference()).toBeNull();
+    });
+
+    it("leaves Off alone", async () => {
+      saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, notifications: "off" });
+      await launch();
+      expect(permissionRequests).toBe(0);
+      expect(loadSettingsPreferences().notifications).toBe("off");
+      expect(lastPreference()).toBeNull();
+    });
+
+    /** Android takes no alerts from a computer, and reads a refusal as not asked. */
+    it("asks nothing on Android", async () => {
+      const userAgent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Android");
+      try {
+        await launch();
+        expect(permissionRequests).toBe(0);
+      } finally {
+        userAgent.mockRestore();
+      }
+    });
   });
 
   it("does not duplicate remote iOS alerts with attachment-local notifications", async () => {
@@ -3842,6 +3933,7 @@ describe("알림", () => {
   });
 
   it("승인만이면 턴이 끝나도 알리지 않는다", async () => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, notifications: "approvals" });
     setHidden(true);
     await openWith(working("4"), idle("5"));
     expect(sentNotifications).toEqual([]);
@@ -3897,7 +3989,7 @@ describe("알림", () => {
     await settle();
     // Never asked: the row and the note say the choice is what asks.
     expect(pick(settingsRow(root, "notifications"), ".settings__row-detail").textContent).toBe(
-      t("{choice} · 권한 필요", { choice: t("승인만") }),
+      t("{choice} · 권한 필요", { choice: t("모두") }),
     );
     settingsRow(root, "notifications").click();
     await settle();
@@ -3937,7 +4029,7 @@ describe("알림", () => {
     pick(root, ".work-foot__settings").click();
     await settle();
     expect(pick(settingsRow(root, "notifications"), ".settings__row-detail").textContent).toBe(
-      t("승인만"),
+      t("모두"),
     );
     settingsRow(root, "notifications").click();
     await settle();
@@ -3993,7 +4085,7 @@ describe("알림", () => {
     pick(root, ".work-foot__settings").click();
     await settle();
     expect(pick(settingsRow(root, "notifications"), ".settings__row-detail").textContent).toBe(
-      t("{choice} · 권한 없음 — 설정에서 허용", { choice: t("승인만") }),
+      t("{choice} · 권한 없음 — 설정에서 허용", { choice: t("모두") }),
     );
   });
 
@@ -4010,7 +4102,7 @@ describe("알림", () => {
     pick(root, ".work-foot__settings").click();
     await settle();
     expect(pick(settingsRow(root, "notifications"), ".settings__row-detail").textContent).toBe(
-      t("{choice} · 권한 없음 — 설정에서 허용", { choice: t("승인만") }),
+      t("{choice} · 권한 없음 — 설정에서 허용", { choice: t("모두") }),
     );
     // The plugin's snapshot is taken; the person now allows it in 설정 and comes back.
     notificationPermission = "granted";
@@ -4019,7 +4111,7 @@ describe("알림", () => {
     pick(root, ".work-foot__settings").click();
     await settle();
     expect(pick(settingsRow(root, "notifications"), ".settings__row-detail").textContent).toBe(
-      t("승인만"),
+      t("모두"),
     );
     expect(permissionRequests).toBe(0);
 
@@ -4571,6 +4663,7 @@ describe("홈 화면", () => {
    * moved to, or the next arrow goes nowhere.
    */
   it("알림 화면은 권한 응답으로 다시 그려져도 고른 행이 포커스를 지킨다", async () => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, notifications: "approvals" });
     notificationPermission = "default";
     const root = await launch();
     pick(root, ".work-foot__settings").click();

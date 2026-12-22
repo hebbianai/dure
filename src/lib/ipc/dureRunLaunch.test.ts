@@ -1,15 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { worktreeDirectoryName } from "@/lib/scm/worktrees/worktreePlan";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
-import { readRunLaunch } from "./dureRunLaunch";
+import { readAgentRun, readRunLaunch } from "./dureRunLaunch";
 
-const answer = vi.hoisted(() => ({ receipt: undefined as unknown }));
+const answer = vi.hoisted(() => ({ receipt: undefined as unknown, runs: [] as unknown[] }));
 const requests = vi.hoisted(() => [] as unknown[]);
 vi.mock("./dureAgentRun", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./dureAgentRun")>()),
 	createRunRequester: () => async (...request: unknown[]) => {
 		requests.push(request);
-		return { result: { schemaVersion: 1, receipt: answer.receipt } };
+		return { result: { schemaVersion: 1, receipt: answer.receipt, runs: answer.runs } };
 	},
 }));
 
@@ -100,6 +100,18 @@ const common = {
 
 beforeEach(() => {
 	requests.length = 0;
+});
+
+it("reads the agent's Run on the exact server generation that reported the runtime", async () => {
+	const server = testDureBackendRouteAuthority("backend", "generation-1", "box-1");
+	answer.runs = [
+		{ agentId: "agent-other", operationId: "other" },
+		{ agentId: "agent-area", operationId: "spawn-area" },
+	];
+	await expect(readAgentRun("agent-area", server)).resolves.toEqual({ operationId: "spawn-area" });
+	expect(requests).toEqual([
+		["agent_spawn.list", { schemaVersion: 1, selector: "agent-area" }, { kind: "exact", authority: server }],
+	]);
 });
 
 describe("readRunLaunch", () => {

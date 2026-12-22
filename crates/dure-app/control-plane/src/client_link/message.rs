@@ -143,6 +143,7 @@ pub(crate) fn frame_child_result(
     if let Some(response) = response {
         body.push_str(match outcome {
             ClientOutboxChildOutcomeV1::Error => "\nWhat its backend says of the error:\n\n",
+            ClientOutboxChildOutcomeV1::InputRequired => "\nWhat its backend says it asks:\n\n",
             _ => "\nIts answer begins:\n\n",
         });
         quote(&mut body, response);
@@ -743,6 +744,25 @@ mod tests {
                 "> It is waiting for its account to be signed in again. Sending it more won't run.\n\n\
                  Read its whole answer with `dure runs response agent-child-1 --backend build-box`. \
                  Unless what its backend says is that sending it more won't run, answer it with `dure send --backend build-box agent-child-1 <text>`.\n"
+            ),
+            "{body}"
+        );
+    }
+
+    /// What a child's backend says it asks is quoted as that too.
+    #[test]
+    fn a_childs_question_is_quoted_as_its_backends_words() {
+        let (_, body) = frame_child_result(
+            "build-box",
+            &AgentIdV1::new("agent-child-1").unwrap(),
+            &OperationIdV1::new("operation-child-1").unwrap(),
+            ClientOutboxChildOutcomeV1::InputRequired,
+            Some("It is asking once whether to turn on Code Mode."),
+        );
+        assert!(
+            body.contains(
+                "is waiting for input.\n\nWhat its backend says it asks:\n\n\
+                 > It is asking once whether to turn on Code Mode.\n"
             ),
             "{body}"
         );

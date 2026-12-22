@@ -561,18 +561,7 @@ where
         for_stop: bool,
         target_workspace: Option<&dure_app::WorkspaceRecordV1>,
     ) -> Result<(String, PathBuf), Error> {
-        let agent = self
-            .store
-            .agent(&binding.agent_id)
-            .await
-            .map_err(|_| unavailable())?
-            .ok_or_else(invalid)?;
-        let workspace = self
-            .store
-            .workspace(&agent.workspace_id)
-            .await
-            .map_err(|_| unavailable())?
-            .ok_or_else(invalid)?;
+        let workspace = agent_workspace(self.store.as_ref(), binding).await?;
         let workspace = target_workspace.unwrap_or(&workspace);
         workspace.validate().map_err(|_| invalid())?;
         // A stop goes by the recorded process: a folder that is gone since

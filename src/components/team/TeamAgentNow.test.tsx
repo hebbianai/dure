@@ -143,7 +143,7 @@ describe("TeamAgentNow", () => {
 		);
 	});
 
-	it("opens the agent's work from an approval or a question, which the box under it can't answer", () => {
+	it("opens the agent's answerable surface from approval, input, and sign-in marks", () => {
 		const openWork = vi.fn();
 		runsHere("blocked", { state: "blocked", blocked_kind: "permission", message: "Bash: pnpm db:migrate" });
 		shows(undefined, openWork);
@@ -151,12 +151,18 @@ describe("TeamAgentNow", () => {
 			`${t("agents.status.approvalRequired")}${t("agents.row.programQuote", { message: "Bash: pnpm db:migrate" })}`,
 		);
 		fireEvent.click(showWork() as HTMLElement);
-		expect(openWork).toHaveBeenCalledTimes(1);
+		expect(openWork).toHaveBeenNthCalledWith(1, "blocked");
 		cleanup();
 		runsHere("input", { state: "blocked", blocked_kind: "question", message: "Which branch?" });
 		shows(undefined, openWork);
 		fireEvent.click(showWork() as HTMLElement);
-		expect(openWork).toHaveBeenCalledTimes(2);
+		expect(openWork).toHaveBeenNthCalledWith(2, "input");
+		cleanup();
+		runsHere("signedOut");
+		shows(undefined, openWork);
+		expect(line()).toBe(t("agents.status.signedOut"));
+		fireEvent.click(showWork() as HTMLElement);
+		expect(openWork).toHaveBeenNthCalledWith(3, "signedOut");
 	});
 
 	it("stays words where there is no work to open, or the wait isn't answered there", () => {

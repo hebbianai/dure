@@ -1,0 +1,167 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { listUnlistedAgent } from "@/lib/agents/unlistedAgentListing";
+import type { DirectConversation, DirectConversationsState } from "@/lib/team/direct/directConversations";
+import { agentKey } from "@/lib/work/conversationList";
+import { installWorkAgentListing } from "@/lib/work/workAgentListing";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { readWorkConversationList } from "@/lib/work/workRows";
+import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
+import type { Project } from "@/types";
+
+const project = { id: "app-project", name: "repo", path: "/repo", kind: "local", isRepo: true } as Project;
+const started = {
+	requestId: "request", agentId: "agent-a", name: "Review", profile: "local",
+	conversation: "dm-a", seq: 1, place: "/repo",
+};
+
+const row: DirectConversation = {
+	key: "local dm-a", source: { profile: "local" }, conversation: "dm-a", kind: "dm",
+	with: [
+		{ principal: "person", kind: "person" },
+		{ principal: "agent", kind: "agent", agentId: "agent-a" },
+	],
+	newest: { seq: 1, atMs: 1, author: "person", text: "", files: 0 },
+	lastReadSeq: 1, unread: 0, notSent: false,
+};
+
+function feed(...rows: DirectConversation[]) {
+	let state: DirectConversationsState = {
+		rows, sources: [{ profile: "local", state: "ready", notSent: [] }], unread: 0, asking: 0, more: false,
+	};
+	const listeners = new Set<() => void>();
+	return {
+		getState: () => state,
+		subscribe(listener: () => void) {
+			listeners.add(listener);
+			return () => listeners.delete(listener);
+		},
+		change(patch: Partial<DirectConversationsState>) {
+			state = { ...state, ...patch };
+			for (const listener of listeners) listener();
+		},
+	};
+}
+
+const initial = useStore.getState();
+let stop = () => {};
+afterEach(() => {
+	stop();
+	useStore.setState(initial, true);
+	useWorkNewStore.setState(useWorkNewStore.getInitialState(), true);
+	useWorkConversationStore.setState(useWorkConversationStore.getInitialState(), true);
+});
+
+it.each([
+	{ order: "New", owned: false },
+	{ order: "already listed", owned: false },
+	{ order: "New", owned: true },
+	{ order: "already listed", owned: true },
+])("joins the running agent to the same Work row ($order, agent-owned folder: $owned)", async ({ order, owned }) => {
+	const projects = owned ? [] : [project];
+	const path = owned ? "/owned/review" : "/repo/.worktrees/review";
+	useStore.setState({ projects, agents: [] });
+	const direct = order === "New" ? feed() : feed(row);
+	const key = agentKey("local", "agent-a");
+	const current = () => readWorkConversationList(direct.getState().rows).rows;
+	const backend = { id: "dure-local", generation: "local-v1" };
+	const inspect = vi.fn().mockResolvedValue({
+		state: "stable", backend, providerId: "antigravity", interactionProfile: "structured_protocol",
+		interactionSessionId: "interaction-a", launchSelection: { permissionMode: "auto_edit" },
+		executionProfile: { kind: "credential_reference", reference_id: "account", credential_generation: "1" },
+		routeAuthority: { profileId: "local", target: { source: "local", hostId: "local" }, backend },
+		projectionContext: {
+			agent: { agentId: "agent-a" },
+			project: { projectId: owned ? "agent-a" : "project", rootPath: owned ? path : "/repo" },
+			workspace: { workspaceId: "workspace", rootPath: path },
+		},
+	});
+	const readAgentRun = vi.fn().mockResolvedValue({ operationId: "start-a" });
+	const readRunLaunch = vi.fn().mockResolvedValue({
+		agentName: "Review", interactionProfile: "structured_protocol",
+		worktree: owned ? { kind: "project_root" } : { kind: "dedicated", branch: "review", directoryName: "review", rootPath: path },
+	});
+	stop = installWorkAgentListing(direct, (id, scope) =>
+		listUnlistedAgent(id, scope, { inspect, readAgentRun, readRunLaunch }),
+	);
+	if (order === "New") {
+		useWorkNewStore.getState().setStarted(owned ? { ...started, place: path } : started);
+		expect(inspect).toHaveBeenCalledOnce();
+		direct.change({ rows: [row] });
+	}
+	expect(current()[0].key).toBe(key);
+	expect(current()[0].agent).toBeUndefined();
+	await vi.waitFor(() => expect(current()[0].agent?.app).toMatchObject({
+		provider: "antigravity", projectId: owned ? "agent-a" : project.id, worktreePath: path,
+		interactionProfile: { interactionSessionId: "interaction-a" },
+	}));
+	direct.change({ rows: [{ ...row, newest: { ...row.newest, seq: 2, author: "agent" } }] });
+	expect(current()).toHaveLength(1);
+	expect(current()[0]).toMatchObject({ key, direct: { conversation: "dm-a" } });
+	expect(useStore.getState().spaces).toBe(initial.spaces);
+	expect(useStore.getState().projects).toBe(projects);
+	expect(inspect).toHaveBeenCalledOnce();
+	expect(readRunLaunch).toHaveBeenCalledOnce();
+});
+
+it("does not revive a removed row from the last start or publish a late result", async () => {
+	const direct = feed();
+	const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
+	stop = installWorkAgentListing(direct, list);
+	useWorkNewStore.getState().setStarted(started);
+	const work = list.mock.calls[0][1]?.work;
+	expect(work?.startedHere?.("/repo")).toBe(true);
+	expect(work?.startedHere?.("/another")).toBe(false);
+	direct.change({ rows: [row] });
+	expect(work?.current()).toBe(true);
+	direct.change({ rows: [] });
+	expect(work?.current()).toBe(false);
+	await Promise.resolve();
+	direct.change({});
+	expect(list).toHaveBeenCalledOnce();
+});
+
+it("retries a failed lookup on selection, never on an unrelated feed change", async () => {
+	const direct = feed(row);
+	const list = vi.fn<typeof listUnlistedAgent>().mockRejectedValue(new Error("offline"));
+	stop = installWorkAgentListing(direct, list);
+	await Promise.resolve();
+	direct.change({ unread: 1 });
+	expect(list).toHaveBeenCalledOnce();
+	useWorkConversationStore.setState({ selected: agentKey("local", "agent-a") });
+	await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+	stop();
+	expect(list.mock.calls[1][1]?.work?.current()).toBe(false);
+});
+
+it("skips unreachable, departed, ambiguous and already owned agents", () => {
+	const direct = feed(row);
+	direct.change({ sources: [{ profile: "local", state: "unreachable", notSent: [] }] });
+	const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(true);
+	stop = installWorkAgentListing(direct, list);
+	const party = row.with[1];
+	direct.change({ sources: [{ profile: "local", state: "ready", notSent: [] }], rows: [
+		{ ...row, with: [{ ...party, here: false }] },
+		{ ...row, with: [party, { ...party, agentId: "agent-b" }] },
+	] });
+	useStore.setState({ agents: [agentFixture({ id: "agent-a" })] });
+	direct.change({ rows: [row] });
+	expect(list).not.toHaveBeenCalled();
+});
+
+it("uses the server from New when the feed already has the conversation and the first inspection was busy", async () => {
+	const direct = feed();
+	const list = vi.fn<typeof listUnlistedAgent>().mockRejectedValueOnce(new Error("inspection busy")).mockResolvedValue(false);
+	stop = installWorkAgentListing(direct, list);
+	direct.change({
+		rows: [{ ...row, source: { profile: "server" } }],
+		sources: [{ profile: "server", state: "ready", notSent: [] }],
+	});
+	useWorkNewStore.getState().setStarted({ ...started, profile: "server" });
+	await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+	expect(list.mock.calls.map(([id, scope]) => [id, scope?.work?.profile])).toEqual([
+		["agent-a","server"],
+		["agent-a","server"],
+	]);
+});

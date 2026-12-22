@@ -1451,12 +1451,19 @@ mod tests {
         assert_eq!(timing.input_record_id, 8);
         assert_eq!(timing.input_baseline_output_sequence, 8);
         assert_eq!(timing.first_output_sequence, 9);
-        let started = std::time::Instant::now();
-        assert_eq!(publication.wait_after(1), Some(3));
+        // The bypass is the cleared cadence anchor, which leaves `wait_after`
+        // no interval to wait out. Reading the anchor, as the check above does,
+        // keeps a preempted test thread from reading as a retained delay.
         assert!(
-            started.elapsed() < std::time::Duration::from_millis(20),
+            publication
+                .state
+                .lock()
+                .unwrap()
+                .last_projection_started_at
+                .is_none(),
             "the first output newer than accepted input retained the continuous-output delay"
         );
+        assert_eq!(publication.wait_after(1), Some(3));
 
         assert!(publication.mark_output_dirty(10, Instant::now()));
         let started = std::time::Instant::now();

@@ -717,7 +717,25 @@ async fn recent_cloud_runs_are_unique_latest_first_and_scoped_to_the_exact_login
         let run = apply_codex(&store, intent, index as i64 + 1).await;
         assert!(store.agent_runs_in_cloud(&run.plan.agent_id).await.unwrap());
     }
-    let recent = store.recent_cloud_runs(&provider, &owner).await.unwrap();
+    for (profile, project, expected) in [
+        (&owner, "dure", Some("cloud-3")), // Default supersedes the previous choice.
+        (&owner, "other", None),
+        (&login("owner", "generation-2"), "dure", Some("cloud-5")),
+        (&login("other", "generation-1"), "dure", Some("cloud-4")),
+    ] {
+        let last = store
+            .recent_cloud_runs(&provider, profile, Some(project))
+            .await
+            .unwrap();
+        assert_eq!(
+            last.first().map(|run| run.plan.request.agent_name.as_str()),
+            expected
+        );
+    }
+    let recent = store
+        .recent_cloud_runs(&provider, &owner, None)
+        .await
+        .unwrap();
     assert_eq!(
         recent
             .iter()
@@ -727,7 +745,7 @@ async fn recent_cloud_runs_are_unique_latest_first_and_scoped_to_the_exact_login
     );
     assert!(
         store
-            .recent_cloud_runs(&provider, &AgentExecutionProfileV1::ProviderDefault)
+            .recent_cloud_runs(&provider, &AgentExecutionProfileV1::ProviderDefault, None)
             .await
             .unwrap()
             .is_empty()

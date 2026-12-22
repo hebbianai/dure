@@ -1,8 +1,18 @@
 import { t } from "@/lib/i18n";
 import backendIdentity from "../../../cli/lib/control-plane-build-identity.json";
-import { createDureBackendRequester } from "@/lib/ipc/dureBackend";
+import {
+	CLOUD_ENVIRONMENTS,
+	cloudChoices,
+	type CloudChoices,
+} from "../../../cli/lib/contracts/cloud-environments.mjs";
+import {
+	createDureBackendRequester,
+	dureBackendCapabilityMissing,
+} from "@/lib/ipc/dureBackend";
 import type { Provider } from "@/types";
 import { validCloudEnvironment } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
+
+export type { CloudChoices };
 
 // The saved ID is opaque. Its scope, when present, belongs to the ID.
 interface CloudProvider {
@@ -11,6 +21,7 @@ interface CloudProvider {
 	review(): string;
 	checkoutRequired?(): string;
 	environments?: { setup: string; settings: string };
+	externalSetup?: { url: string; label(): string };
 	requiresProject?: boolean;
 	writerCapability?: string;
 	validId(id: string): boolean;
@@ -43,6 +54,10 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 	},
 	claude: {
 		name: "Claude Cloud",
+		externalSetup: {
+			url: "https://claude.ai/code",
+			label: () => t("work.cloud.claudeSetup"),
+		},
 		review: () => t("work.cloud.claudeReview"),
 		checkoutRequired: () => t("work.cloud.claudeCheckout"),
 		reviewIn: "Claude",
@@ -155,18 +170,13 @@ export function sameCloudPlace(value: unknown, place?: CloudPlace) {
 	);
 }
 
-export interface RecentEnvironment {
-	id: string;
-	project: string;
-	at: number;
-}
-
-/** Optional local history. A backend without this read still accepts pasted IDs. */
-export async function recentCloudEnvironments(
+/** Local to this computer. An older backend still supplies recent choices. */
+export async function readCloudEnvironments(
 	provider: Provider,
 	referenceId: string,
 	credentialGeneration: string,
-): Promise<RecentEnvironment[]> {
+	path?: string,
+): Promise<CloudChoices> {
 	try {
 		const request = createDureBackendRequester({
 			profileId: "local",
@@ -177,26 +187,22 @@ export async function recentCloudEnvironments(
 			requestFailedCode: "agent_run_transport_failed",
 			requestFailedMessage: "ipc.dureRun.requestFailed",
 		});
-		const response = await request("agent_spawn.cloud_environments", {
+		const body = {
 			schemaVersion: 1,
 			providerId: provider,
 			referenceId,
 			credentialGeneration,
+		};
+		const place = path ? { kind: "folder", path } : { kind: "no_project" };
+		const response = await request("agent_spawn.cloud_environments", {
+			...body,
+			place,
+		}).catch((error) => {
+			if (!dureBackendCapabilityMissing(error, CLOUD_ENVIRONMENTS)) throw error;
+			return request("agent_spawn.cloud_environments", body);
 		});
-		const entries = response.result.environments;
-		if (!Array.isArray(entries)) return [];
-		return entries
-			.slice(0, 10)
-			.filter(
-				(entry) =>
-					entry &&
-					typeof entry.id === "string" &&
-					cloudProvider(provider)?.validId(entry.id) &&
-					typeof entry.project === "string" &&
-					Number.isSafeInteger(entry.at) &&
-					Number.isFinite(new Date(entry.at).getTime()),
-			);
+		return cloudChoices(provider, response.result);
 	} catch {
-		return [];
+		return { recent: [] };
 	}
 }

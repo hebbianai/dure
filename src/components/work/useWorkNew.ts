@@ -1,3 +1,4 @@
+import { useCloudEnvironments } from "./useCloudEnvironments";
 import { resolveQuickDispatchProject } from "@/lib/agents/quickDispatch/quickDispatchDefaults";
 import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
 import {
@@ -84,6 +85,12 @@ export function useWorkNew(observe = true) {
 		open: state.open,
 		observe: true,
 	});
+	const environments = useCloudEnvironments(
+		observe && state.open && !state.attempt,
+		choices,
+		logins,
+		choices.folderPath ?? project?.path,
+	);
 	const accountChoices = choices.hostId
 		? logins.registry
 			? registryLoginChoices(choices.provider, logins.registry).choices
@@ -184,6 +191,7 @@ export function useWorkNew(observe = true) {
 		efforts,
 		catalog,
 		logins,
+		environments,
 		lead,
 		show(prefill?: QuickDispatchPrefill) {
 			const project =

@@ -401,6 +401,38 @@ describe("dure ls canonical session projection", () => {
     expect(state.startupGate).toBe("login");
   });
 
+  it("names Claude's one-time Code Mode question, and a plain wait where the Host does not say it", () => {
+    const state = {
+      terminal_epoch: "terminal-1",
+      revision: "2",
+      observed_through_output_seq: "11",
+      lifecycle: "running",
+      activity: "waiting",
+      attention: "input_required",
+      attention_id: "attention-2",
+      source: "process_lifecycle",
+      turn_completed_count: "0",
+    };
+    const read = (agentRuntimeState) => {
+      const root = temporaryRoot();
+      const hmux = installHmuxStub(root, [hmuxSession(1, { agentRuntimeState })], {
+        capabilities: ["bounded_session_catalog_query_v1", "exact_session_probe_runtime_state_v1"],
+      });
+      const table = runSessionCli(root, hmux, ["ls"]);
+      expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+      const [header, row] = table.stdout.trim().split("\n");
+      return {
+        activity: row.split("\t")[header.split("\t").indexOf("ACTIVITY")],
+        gate: JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout).sessions[0].runtime.agentRuntimeState.startupGate,
+      };
+    };
+    expect(read({ ...state, input_reason: "first_run_prompt" })).toEqual({ activity: "code_mode_question", gate: "code_mode" });
+    // An older Host raises the wait without a reason, or none at all.
+    expect(read(state)).toEqual({ activity: "input_required", gate: undefined });
+    expect(read({ ...state, attention: "none", attention_id: null, input_reason: "first_run_prompt" }))
+      .toEqual({ activity: "waiting", gate: undefined });
+  });
+
   it("drops a startup gate that does not ride a running input request", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, [

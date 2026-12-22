@@ -34,6 +34,22 @@ export function defaultAgentRunName(providerId, idempotencyKey) {
   return `${provider}-${suffix}`;
 }
 
+// New delegates naming to the backend. Legacy spawn keeps its old rule.
+export function runDestination(opts, { providerId, legacySpawn, idempotencyKey }) {
+  const explicit = typeof opts.worktree === "string" ? opts.worktree : undefined;
+  const suppliedName = opts.name || explicit;
+  const agentName = suppliedName || (legacySpawn ? defaultAgentRunName(providerId, idempotencyKey) : undefined);
+  const legacyWorktree = legacySpawn && (opts.agent || opts.prompt) && opts.worktree !== false;
+  const worktreeName = explicit || (legacyWorktree ? agentName : undefined);
+  const worktree = opts.cloud ? { kind: "cloud", ...(opts.environmentId === undefined ? {} : { environmentId: opts.environmentId }) }
+    : worktreeName ? {
+      kind: "dedicated",
+      ...(opts.baseCommit !== undefined ? { base_commit_sha: opts.baseCommit } : {}),
+      branch: opts.branch ?? `agent/${worktreeName}`,
+    } : { kind: "project_root" };
+  return { suppliedName, agentName, worktree };
+}
+
 // Neither pre-launch question can start a Run. Even when the window took
 // the question, a timeout leaves the CLI free to consult the backend.
 function launchQueryUnavailable(error) {
@@ -290,6 +306,15 @@ export async function collectAgentRun({
   if (project.error) {
     const { code, message } = project.error;
     return { report: failed("preview", code, { disposition: "terminal", message }), presentationProject: null };
+  }
+  if (newAgent && worktree.kind === "cloud" && providerId === "codex") {
+    const { selectCloudEnvironment } = await import("./run-cloud-environments.mjs");
+    const choice = await selectCloudEnvironment(worktree.environmentId, {
+      backend, requestBackend, executionProfile, projectId: project.projectId, projectPath, implicitProject,
+    });
+    if (choice.error) return { report: failed("preview", "agent_spawn_request_invalid",
+      { disposition: "terminal", message: choice.error }), presentationProject: null };
+    worktree = { kind: "cloud", ...choice };
   }
   const preview = (selectedPreference, action = "preview") => collectAgentSpawnQuery({
     action,
