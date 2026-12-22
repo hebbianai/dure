@@ -1,10 +1,12 @@
 // The person's conversations with their agents, as one list over this
 // computer's backend and their servers' (#2825). Each backend keeps its own
 // agents' conversations; this reads the newest of each, keeps them current
-// while a window shows the list, and holds no copy of its own beyond it.
+// while a window shows the list (or, for servers, while a window counts
+// unread words for the rail and app icon, #2997), and holds no copy of its
+// own beyond it.
 //
 // Nothing here runs on a timer while a backend is there: one watch is held
-// for each, and only while the list shows in a window somebody sees. One that
+// for each, and only while watched in a window somebody sees. One that
 // can't be reached, or is from before it kept what its agents say, is asked
 // again with growing pauses, and one that has nothing from them yet with
 // steady ones.
@@ -291,13 +293,15 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 	};
 	return {
 		start() {
+			if (run) return;
 			run = { turn: Promise.resolve(), asked: 0 };
 			if (state !== "ready") become("reading");
 			void open();
 		},
 		stop() {
-			run?.unwatch?.();
-			clearTimeout(run?.timer);
+			if (!run) return;
+			run.unwatch?.();
+			clearTimeout(run.timer);
 			run = undefined;
 			failures = 0;
 			since = undefined;
@@ -352,9 +356,10 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 	const lists = new Map<string, { source: DirectSource; list: ReturnType<typeof createBackendList> }>();
 	const told = new Set<string>();
 	const visibility = options.visibility ?? documentVisibility;
-	/** How many lists show, and what runs for them while the window is seen. */
+	/** How many full lists show, and how many server-only watchers run for
+	 * unread counts, while the window is seen. */
 	let showing = 0;
-	let running = false;
+	let watchingServers = 0;
 	let stopHearing = () => {};
 	let state: DirectConversationsState = { rows: [], unread: 0, asking: 0, sources: [], more: false };
 
@@ -398,14 +403,38 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 		},
 	};
 
+	const wants = (profile: string) =>
+		visibility.visible() &&
+		(showing > 0 || (watchingServers > 0 && profile !== LOCAL_BACKEND_PROFILE));
+
 	const follow = () => {
-		const run = showing > 0 && visibility.visible();
-		if (run === running) return;
-		running = run;
-		for (const { list } of lists.values()) {
-			if (run) list.start();
+		for (const [profile, { list }] of lists) {
+			if (wants(profile)) list.start();
 			else list.stop();
 		}
+	};
+
+	const hold = (scope: "all" | "servers") => {
+		let over = false;
+		const was = showing + watchingServers;
+		if (scope === "all") showing += 1;
+		else watchingServers += 1;
+		if (was === 0) {
+			const stops = [visibility.onChange(follow), options.onKept(changed)];
+			stopHearing = () => {
+				for (const stop of stops) stop();
+			};
+			changed();
+		}
+		follow();
+		return () => {
+			if (over) return;
+			over = true;
+			if (scope === "all") showing -= 1;
+			else watchingServers -= 1;
+			if (showing + watchingServers === 0) stopHearing();
+			follow();
+		};
 	};
 
 	return {
@@ -430,7 +459,7 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 				before.delete(source.profile);
 				const list = held ?? createBackendList(source.profile, own, changed);
 				lists.set(source.profile, { source, list });
-				if (!held && running) list.start();
+				if (!held && wants(source.profile)) list.start();
 			}
 			for (const [profile, { list }] of before) {
 				list.stop();
@@ -440,23 +469,14 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 		},
 		/** Keeps the list current until the returned function is called. */
 		watch() {
-			let over = false;
-			showing += 1;
-			if (showing === 1) {
-				const stops = [visibility.onChange(follow), options.onKept(changed)];
-				stopHearing = () => {
-					for (const stop of stops) stop();
-				};
-				changed();
-			}
-			follow();
-			return () => {
-				if (over) return;
-				over = true;
-				showing -= 1;
-				if (showing === 0) stopHearing();
-				follow();
-			};
+			return hold("all");
+		},
+		/** Keeps only server backends current (skipping this computer's local
+		 * backend, which the window's team store watches) until the returned
+		 * function is called (#2997). Shares the single watch per server with
+		 * `watch()`. */
+		watchServers() {
+			return hold("servers");
 		},
 		/** Reads older ones. */
 		async more() {
@@ -473,6 +493,15 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 		 * window: it waits no longer, also before its backend was told. */
 		heardReadMark(profile: string, conversation: string, seq: number) {
 			lists.get(profile)?.list.heardReadMark(conversation, seq);
+		},
+		/** The person read a conversation of `organization` up to `seq` on
+		 * another screen or in another window: it waits no longer here either. */
+		heardWorkspaceReadMark(organization: string, conversation: string, seq: number) {
+			for (const { list } of lists.values()) {
+				if (list.workspace()?.organization === organization) {
+					list.heardReadMark(conversation, seq);
+				}
+			}
 		},
 		/** The person's conversation with an agent, for them to write first: the
 		 * same one each time, or why there is none. Once it resolves,

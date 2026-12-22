@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { TeamClientState } from "@/lib/team/client/teamClientStore";
 import { emptyWorkspace, withAnswer } from "@/lib/team/client/workspaceState";
 import {
+	agentUnreadCount,
 	needYouOnly,
 	nextCountChange,
+	serverUnreadCount,
 	teamUnreadCount,
 	unreadForPerson,
 } from "@/lib/team/teamUnread";
@@ -182,5 +184,46 @@ describe("nextCountChange", () => {
 		};
 		expect(nextCountChange(state, 10)).toBe(30);
 		expect(nextCountChange(state, 60)).toBeUndefined();
+	});
+});
+
+describe("serverUnreadCount", () => {
+	it("counts unread messages from server backends only and never double-counts local rows (#2997)", () => {
+		const counted = serverUnreadCount([
+			{
+				source: { profile: "local" },
+				unread: 4,
+				with: [{ principal: "p-loc", kind: "agent", agentId: "local-agent" }],
+			},
+			{
+				source: { profile: "build", server: "Build" },
+				unread: 2,
+				with: [
+					{ principal: "p-me", kind: "person" },
+					{ principal: "p-srv-b", kind: "agent", agentId: "srv-b" },
+				],
+			},
+			{
+				source: { profile: "gpu", server: "GPU" },
+				unread: 3,
+				with: [{ principal: "p-srv-a", kind: "agent", agentId: "srv-a" }],
+			},
+			{
+				source: { profile: "gpu", server: "GPU" },
+				unread: 0,
+				with: [{ principal: "p-srv-c", kind: "agent", agentId: "srv-c" }],
+			},
+		]);
+		expect(counted).toEqual({
+			serverAgents: 5,
+			serverUnreadFrom: ["srv-a", "srv-b"],
+		});
+		expect(agentUnreadCount({ agents: 4, serverAgents: counted.serverAgents })).toBe(9);
+		expect(
+			needYouOnly(["local-agent", "srv-a", "other"], {
+				unreadFrom: ["local-agent"],
+				serverUnreadFrom: counted.serverUnreadFrom,
+			}),
+		).toBe(1);
 	});
 });

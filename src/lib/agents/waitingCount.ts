@@ -5,7 +5,7 @@
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNextUp } from "@/lib/agents/nextUpNavigation";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
-import { needYouOnly } from "@/lib/team/teamUnread";
+import { agentUnreadCount, needYouOnly } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useStore } from "@/store";
 
@@ -17,7 +17,7 @@ export function waitingCount(): number {
 		readNextUp().needsYou.map((entry) => entry.agentId),
 		unread,
 	);
-	return needsYou + unread.channels + unread.agents;
+	return needsYou + unread.channels + agentUnreadCount(unread);
 }
 
 /** Calls `changed` whenever a fact the number reads may have changed, until

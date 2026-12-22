@@ -4,7 +4,8 @@ import type {
 	TeamClientStore,
 } from "@/lib/team/client/teamClientStore";
 import { emptyWorkspace, withAnswer } from "@/lib/team/client/workspaceState";
-import { publishTeamUnread, useTeamUnread } from "@/lib/team/teamUnreadStore";
+import type { DirectConversation, DirectConversationsState } from "@/lib/team/direct/directConversations";
+import { publishServerUnread, publishTeamUnread, useTeamUnread } from "@/lib/team/teamUnreadStore";
 
 /** A team client store that holds `state` and tells its listeners. */
 function storeHolding(state: TeamClientState) {
@@ -60,7 +61,7 @@ const holding = (unread: number, mutedUntilMs?: number): TeamClientState => ({
 });
 
 afterEach(() => {
-	useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+	useTeamUnread.setState(useTeamUnread.getInitialState(), true);
 	vi.useRealTimers();
 });
 
@@ -104,5 +105,87 @@ describe("publishTeamUnread when a mute ends", () => {
 		vi.advanceTimersByTime(1);
 		expect(useTeamUnread.getState().channels).toBe(3);
 		stop();
+	});
+});
+
+describe("publishServerUnread", () => {
+	const directRow = (profile: string, agentId: string, unread: number): DirectConversation => ({
+		conversation: `dm-${agentId}`,
+		kind: "dm",
+		with: [{ principal: `prn-${agentId}`, kind: "agent", agentId }],
+		newest: { seq: 1, atMs: 100, author: `prn-${agentId}`, text: "hi", files: 0 },
+		unread,
+		lastReadSeq: unread > 0 ? 0 : 1,
+		key: `${profile} dm-${agentId}`,
+		source: profile === "local" ? { profile } : { profile, server: profile },
+		notSent: false,
+	});
+
+	function listHolding(rows: DirectConversation[]) {
+		const listeners = new Set<() => void>();
+		let state: DirectConversationsState = {
+			rows,
+			unread: rows.reduce((all, row) => all + row.unread, 0),
+			asking: 0,
+			sources: [],
+			more: false,
+		};
+		return {
+			list: {
+				getState: () => state,
+				subscribe(listener: () => void) {
+					listeners.add(listener);
+					return () => listeners.delete(listener);
+				},
+			},
+			set(next: DirectConversation[]) {
+				state = {
+					rows: next,
+					unread: next.reduce((all, row) => all + row.unread, 0),
+					asking: 0,
+					sources: [],
+					more: false,
+				};
+				for (const listener of listeners) listener();
+			},
+			listeners,
+		};
+	}
+
+	it("publishes server unread independently of local and channel counts without double counting (#2997)", () => {
+		const team = storeHolding(holding(2));
+		const direct = listHolding([
+			directRow("local", "loc-1", 4),
+			directRow("build", "srv-1", 3),
+		]);
+		const stopTeam = publishTeamUnread(team.store);
+		const stopServers = publishServerUnread(direct.list);
+		expect(useTeamUnread.getState()).toMatchObject({
+			channels: 2,
+			agents: 0,
+			serverAgents: 3,
+			serverUnreadFrom: ["srv-1"],
+		});
+		// Reading the server conversation drops serverAgents back to 0 immediately.
+		direct.set([directRow("local", "loc-1", 4), directRow("build", "srv-1", 0)]);
+		expect(useTeamUnread.getState()).toMatchObject({
+			channels: 2,
+			serverAgents: 0,
+			serverUnreadFrom: [],
+		});
+		// Stopping team publishing leaves server counts intact, and vice versa.
+		direct.set([directRow("build", "srv-1", 2)]);
+		stopTeam();
+		expect(useTeamUnread.getState()).toMatchObject({
+			channels: 0,
+			serverAgents: 2,
+			serverUnreadFrom: ["srv-1"],
+		});
+		stopServers();
+		expect(useTeamUnread.getState()).toMatchObject({
+			serverAgents: 0,
+			serverUnreadFrom: [],
+		});
+		expect(direct.listeners.size).toBe(0);
 	});
 });

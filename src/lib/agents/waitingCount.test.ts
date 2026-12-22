@@ -37,7 +37,7 @@ import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 
 beforeEach(() => {
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
-	useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+	useTeamUnread.setState(useTeamUnread.getInitialState(), true);
 	mocks.store.setState({
 		agents: ["a", "b"].map((id) => ({ id })),
 		notifyPrefs: { ...DEFAULT_NOTIFY_PREFS },
@@ -49,6 +49,21 @@ describe("waitingCount", () => {
 		useAgentAttention.setState({ displayStates: { a: "blocked", b: "input" } });
 		useTeamUnread.setState({ channels: 3, agents: 1, unreadFrom: ["a"] });
 		expect(waitingCount()).toBe(5);
+	});
+
+	it("includes server agents' unread messages without double counting agents that also need a person (#2997)", () => {
+		useAgentAttention.setState({ displayStates: { a: "blocked", b: "input" } });
+		useTeamUnread.setState({
+			channels: 1,
+			agents: 2,
+			unreadFrom: ["a"],
+			serverAgents: 3,
+			serverUnreadFrom: ["b"],
+		});
+		// Both a (local) and b (server) have unread words, so neither is counted again in needsYou.
+		expect(waitingCount()).toBe(6);
+		useTeamUnread.setState({ serverAgents: 0, serverUnreadFrom: [] });
+		expect(waitingCount()).toBe(4);
 	});
 
 	it("is the same number with the Dock badge switched off", () => {
@@ -64,14 +79,15 @@ describe("followWaitingCount", () => {
 		const stop = followWaitingCount(changed);
 		useAgentAttention.setState({ displayStates: { a: "blocked" } });
 		useTeamUnread.setState({ channels: 1 });
+		useTeamUnread.setState({ serverAgents: 2, serverUnreadFrom: ["b"] });
 		mocks.store.setState({ agents: [{ id: "a" }] });
 		for (const listener of direct.listeners) listener();
-		expect(changed).toHaveBeenCalledTimes(4);
+		expect(changed).toHaveBeenCalledTimes(5);
 		mocks.store.setState({ notifyPrefs: { ...DEFAULT_NOTIFY_PREFS, appIconBadge: false } });
-		expect(changed).toHaveBeenCalledTimes(4);
+		expect(changed).toHaveBeenCalledTimes(5);
 		stop();
 		useTeamUnread.setState({ channels: 2 });
-		expect(changed).toHaveBeenCalledTimes(4);
+		expect(changed).toHaveBeenCalledTimes(5);
 		expect(direct.listeners.size).toBe(0);
 	});
 });
