@@ -27,6 +27,14 @@ pub(super) const HOW_TO_ANSWER: &str = "Your final response returns to this conv
     this conversation is there for the person to read, even when no app or phone could be \
     notified: the command's receipt says both, and a kept answer is never sent again.";
 
+/// How a native provider whose transcript Dure cannot read answers the
+/// person's words. Keeps the same kept-vs-notified distinction as
+/// [`HOW_TO_ANSWER`].
+pub(super) const HOW_TO_ANSWER_MANUALLY: &str = "Your terminal response is not sent to this \
+    conversation automatically. To answer the user, run `dure notify -- <text>`. An answer kept in \
+    this conversation is there for the person to read, even when no app or phone could be \
+    notified: the command's receipt says both, and a kept answer is never sent again.";
+
 /// Recovery discovery runs only at route startup or a workspace wake.
 /// These queries never mark a message read or write as the person.
 pub(crate) async fn discover(
@@ -73,7 +81,7 @@ pub(crate) async fn discover(
 }
 
 #[derive(Default)]
-pub(super) struct Finished {
+pub(crate) struct Finished {
     pub posted: bool,
     pub waiting: bool,
     /// This completed turn took Work input but supplied no final text.
@@ -82,7 +90,7 @@ pub(super) struct Finished {
     pub untaken: bool,
 }
 
-pub(super) async fn finish(
+pub(crate) async fn finish(
     state: &ServiceState,
     opened: &Opened,
     home: &HomeId,
@@ -113,14 +121,19 @@ pub(super) async fn finish(
             ..Finished::default()
         });
     }
-    let Some(completed) = turn::read(state, agent)
-        .await
-        .map_err(|error| unavailable(error.code))?
-    else {
-        return Ok(Finished {
-            waiting: true,
-            ..Finished::default()
-        });
+    let completed = match turn::read(state, agent).await {
+        Ok(Some(completed)) => completed,
+        Ok(None) => {
+            return Ok(Finished {
+                waiting: true,
+                ..Finished::default()
+            });
+        }
+        Err(error) if error.code == "agent_runtime_native_history_unsupported" => {
+            return finish_unsupported_native(state, opened, home, agent, &candidates, &deliveries)
+                .await;
+        }
+        Err(error) => return Err(unavailable(error.code)),
     };
     let answer = conclude(state, opened, home, agent, &completed).await?;
     // The next pass verifies the remaining cutoff, including any later
@@ -129,6 +142,75 @@ pub(super) async fn finish(
         posted: answer == TurnAnswer::Posted,
         waiting: true,
         unanswered: answer == TurnAnswer::NoText,
+        untaken: false,
+    })
+}
+
+/// Native CLI providers without a transcript reader cannot return a turn's
+/// final text automatically. Use authenticated inbox observation to advance
+/// the agent's read mark and trigger the single unanswered reminder without
+/// polling forever once nudged or when no inbox record exists.
+async fn finish_unsupported_native(
+    state: &ServiceState,
+    opened: &Opened,
+    home: &HomeId,
+    agent: &AgentIdV1,
+    candidates: &[dure_team::conversation::Message],
+    deliveries: &[dure_team::conversation::Delivery],
+) -> Result<Finished, PersonalError> {
+    let Some(first) = candidates.first() else {
+        return Ok(Finished::default());
+    };
+    let agent_ref = AgentRef::new(agent.as_str()).map_err(unavailable)?;
+    let conversation = first.conversation.clone();
+    let mut has_inbox_record = false;
+    let mut observed_seq: Option<u64> = None;
+    for delivery in deliveries {
+        if delivery.agent != agent_ref {
+            continue;
+        }
+        let ids = mention_ids(&opened.organization, &delivery.id);
+        let progress = state
+            .store
+            .orchestration_message_progress(&ids.interaction_id)
+            .await
+            .map_err(unavailable)?;
+        if !progress.is_empty() {
+            has_inbox_record = true;
+        }
+        if progress
+            .iter()
+            .any(|entry| entry.observed_at_ms.is_some() || entry.acknowledged_at_ms.is_some())
+        {
+            observed_seq = Some(observed_seq.map_or(delivery.seq, |seq| seq.max(delivery.seq)));
+        }
+    }
+    let Some(received) = observed_seq else {
+        return Ok(Finished {
+            posted: false,
+            waiting: has_inbox_record,
+            unanswered: false,
+            untaken: false,
+        });
+    };
+    let Decided::Done(_) = opened
+        .run(
+            home,
+            Who::Agent(agent_ref),
+            Command::MarkRead {
+                conversation,
+                seq: received,
+            },
+        )
+        .await?
+    else {
+        return Ok(Finished::default());
+    };
+    let nudged = super::personal_nudges::already_recorded(state, opened, home, agent).await?;
+    Ok(Finished {
+        posted: false,
+        waiting: !nudged,
+        unanswered: !nudged,
         untaken: false,
     })
 }

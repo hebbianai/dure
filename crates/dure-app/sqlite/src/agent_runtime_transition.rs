@@ -984,7 +984,8 @@ pub(crate) async fn active_transition_on(
 
 /// Whether an active native runtime transition (in `source_stopped` or
 /// `target_started`, and not deferred) is currently publishing `session` as
-/// its target Session.
+/// its target Session. A started target still counts: only the commit rebinds
+/// the source's Dispatch to it.
 pub(crate) async fn has_pending_native_transition_for_session(
     pool: &SqlitePool,
     session: &dure_app::WorkflowSessionGenerationV1,
@@ -1022,7 +1023,7 @@ fn pending_native_transition_targets_session(
     session: &dure_app::WorkflowSessionGenerationV1,
 ) -> bool {
     if record.intent.target_interaction_profile != AgentInteractionProfileV1::NativeCli
-        || !record.permits_target_effects()
+        || record.target_is_deferred()
     {
         return false;
     }
@@ -1050,7 +1051,9 @@ fn pending_native_transition_targets_session(
         .intent
         .workspace_move
         .as_ref()
-        .is_some_and(|movement| movement.target_workspace.workspace_id.as_str() != session.workspace_id)
+        .is_some_and(|movement| {
+            movement.target_workspace.workspace_id.as_str() != session.workspace_id
+        })
     {
         return false;
     }

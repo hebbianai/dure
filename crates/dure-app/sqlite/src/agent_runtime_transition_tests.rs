@@ -1173,7 +1173,7 @@ async fn schema_eighty_two_migrates_for_admitted_superseded_transition() {
 
 #[tokio::test]
 async fn non_workspace_post_start_rejection_persists_and_rehost_advances_past_retired_native_target()
-{
+ {
     use dure_app::{
         AgentRuntimeNativeRehostCommitV1, AgentRuntimeNativeRehostRepairTransitionV1,
         AgentRuntimeNativeRehostSourceV1, AgentRuntimeReplacementAuthorityV1,

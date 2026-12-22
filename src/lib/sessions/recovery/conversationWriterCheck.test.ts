@@ -3,6 +3,8 @@ import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures
 import {
 	checkConversationWriter,
 	conversationWriterCheck,
+	conversationWriterHolder,
+	conversationWriterRevision,
 	pauseConversationWriterChecks,
 	useConversationWriterChecks,
 } from "./conversationWriterCheck";
@@ -18,7 +20,9 @@ const other = { sessionId: "session-moved", workspaceId: "workspace-1" };
 const answer = (agent = ended) =>
 	conversationWriterCheck(useConversationWriterChecks.getState().checks, agent);
 
-beforeEach(() => useConversationWriterChecks.setState({ checks: {} }));
+beforeEach(() =>
+	useConversationWriterChecks.setState({ checks: {}, holders: {}, revisions: {} }),
+);
 
 describe("checkConversationWriter", () => {
 	it("is checking until Hmux has answered, then clear when nobody holds it", async () => {
@@ -141,5 +145,61 @@ describe("checkConversationWriter", () => {
 		await checkConversationWriter(elsewhere, {}, { readWriter, list: vi.fn() });
 		expect(readWriter).not.toHaveBeenCalled();
 		expect(answer(elsewhere)).toBe("clear");
+	});
+
+	it("marks a pre-start claim as claimed without calling list, then clears when abandoned (#2416)", async () => {
+		const list = vi.fn();
+		const readWriter = vi
+			.fn()
+			.mockResolvedValueOnce({ ...other, running: false })
+			.mockResolvedValueOnce(null);
+		await checkConversationWriter(ended, {}, { readWriter, list });
+		expect(answer()).toBe("claimed");
+		expect(list).not.toHaveBeenCalled();
+		expect(
+			conversationWriterHolder(
+				useConversationWriterChecks.getState().holders,
+				ended,
+			),
+		).toBeUndefined();
+		const revAfterClaim = conversationWriterRevision(
+			useConversationWriterChecks.getState().revisions,
+			ended,
+		);
+		expect(revAfterClaim).toBe(1);
+
+		await checkConversationWriter(ended, { again: true }, { readWriter, list });
+		expect(answer()).toBe("clear");
+		expect(
+			conversationWriterRevision(
+				useConversationWriterChecks.getState().revisions,
+				ended,
+			),
+		).toBe(2);
+	});
+
+	it("retains the running holder session and workspace IDs while held, and clears them once free (#2415)", async () => {
+		const list = vi.fn().mockResolvedValue(false);
+		const readWriter = vi
+			.fn()
+			.mockResolvedValueOnce({ ...other, running: true })
+			.mockResolvedValueOnce(null);
+		await checkConversationWriter(ended, {}, { readWriter, list });
+		expect(answer()).toBe("held");
+		expect(
+			conversationWriterHolder(
+				useConversationWriterChecks.getState().holders,
+				ended,
+			),
+		).toEqual(other);
+
+		await checkConversationWriter(ended, { again: true }, { readWriter, list });
+		expect(answer()).toBe("clear");
+		expect(
+			conversationWriterHolder(
+				useConversationWriterChecks.getState().holders,
+				ended,
+			),
+		).toBeUndefined();
 	});
 });

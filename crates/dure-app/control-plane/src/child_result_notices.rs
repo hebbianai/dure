@@ -199,11 +199,10 @@ async fn requeue_dropped(state: &ServiceState, interrupt: &serde_json::Value) {
             }
         }
     };
-    if let Err(error) = requeued.await {
-        eprintln!(
-            "Dure conversation {conversation}: a dropped notice was not queued again: {}",
-            error.code
-        );
+    if requeued.await.is_err() {
+        crate::backend_log::record(crate::backend_log::event::notice_not_requeued(
+            crate::backend_log::event::ConversationId::of(&conversation),
+        ));
     }
 }
 

@@ -17,7 +17,12 @@ import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 /** The Host's facts the composer reads. */
 type ComposerRuntime = Pick<
 	HmuxAgentRuntimeState,
-	"lifecycle" | "activity" | "attention" | "programStatus" | "backgroundWork"
+	| "lifecycle"
+	| "activity"
+	| "attention"
+	| "inputReason"
+	| "programStatus"
+	| "backgroundWork"
 >;
 
 type NativeAgentChatComposerReason =
@@ -28,6 +33,7 @@ type NativeAgentChatComposerReason =
 	| "hostOutdated"
 	| "unreported"
 	| "attention"
+	| "codeMode"
 	| "request"
 	| "unavailable";
 
@@ -118,7 +124,11 @@ export function nativeAgentChatComposerState({
 	) {
 		return {
 			kind: "disabled",
-			reason: requestAnswersHere ? "request" : "attention",
+			reason: requestAnswersHere
+				? "request"
+				: runtime.inputReason === "first_run_prompt"
+					? "codeMode"
+					: "attention",
 		};
 	}
 	// During a turn, a program that reports itself at rest (for example after
@@ -207,6 +217,7 @@ const COMPOSER_REASON: Record<
 	},
 	unreported: { copy: "agents.nativeChat.reason.unreported" },
 	attention: { copy: "agents.nativeChat.reason.attention" },
+	codeMode: { copy: "agents.row.terminalWait.codeMode" },
 	request: { copy: "agents.nativeChat.reason.request" },
 	unavailable: { copy: "agents.nativeChat.reason.unavailable" },
 };

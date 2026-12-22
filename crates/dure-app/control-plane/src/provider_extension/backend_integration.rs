@@ -191,7 +191,12 @@ fn write_files(
                 ProviderRuntimeIntegrationV1::CommandWrapper { path },
             );
         }
-        Err(error) => eprintln!("left Codex out of the backend's managed integrations: {error}"),
+        Err(errno) => {
+            crate::backend_log::record_once_open(crate::backend_log::event::provider_left_out(
+                crate::backend_log::event::LeftOut::Codex,
+                errno,
+            ))
+        }
     }
     publish_hooks(control_dir, hmux_runtime, &mut integrations);
     Ok(integrations)
@@ -204,23 +209,25 @@ fn publish_codex(
     control_plane: &Path,
     hmux_runtime: &Path,
     config_root: Result<PathBuf, String>,
-) -> Result<String, String> {
-    let chain = codex_notify_chain_v1(&config_root?)?;
+) -> Result<String, Option<crate::backend_log::event::SystemCode>> {
+    use crate::backend_log::event::SystemRefusal as _;
+    let config_root = config_root.map_err(|_| None)?;
+    let chain = codex_notify_chain_v1(&config_root).map_err(|_| None)?;
     let notify = if chain.is_empty() {
         None
     } else {
         let (digest, contents) = codex_user_notify_wrapper_v1(&chain);
         let path = control_dir.join(format!("{CODEX_USER_NOTIFY_PREFIX}{digest}.sh"));
         private_record::replace_bytes(&path, &contents, 0o700)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.system_code())?;
         Some(path)
     };
     let launcher = control_dir.join(CODEX_LAUNCHER_FILE);
     let contents = codex_native_launcher_v1(control_plane, hmux_runtime, notify.as_deref())
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| None)?;
     private_record::replace_bytes(&launcher, &contents, 0o700)
-        .map_err(|error| error.to_string())?;
-    utf8(&launcher).map_err(|error| error.to_string())
+        .map_err(|error| error.system_code())?;
+    utf8(&launcher).map_err(|_| None)
 }
 
 /// Write the integrations of the providers whose hooks are scripts into the
@@ -231,34 +238,30 @@ fn publish_hooks(
     hmux_runtime: &Path,
     integrations: &mut BTreeMap<ProviderIdV1, ProviderRuntimeIntegrationV1>,
 ) {
+    use crate::backend_log::event::{LeftOut, SystemRefusal as _, provider_left_out};
     let directory = control_dir.join(HOOKS_DIRECTORY);
     let created = match fs::DirBuilder::new().mode(0o700).create(&directory) {
-        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error.to_string()),
-        _ => require_owner_directory(&directory).map_err(|_| {
-            format!(
-                "{} must be a directory only this user can open",
-                directory.display()
-            )
-        }),
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error.system_code()),
+        // It must be a directory only this user can open.
+        _ => require_owner_directory(&directory).map_err(|_| None),
     };
-    if let Err(error) = created {
-        eprintln!(
-            "left the providers whose hooks are scripts out of the backend's managed integrations: {error}"
-        );
+    if let Err(errno) = created {
+        crate::backend_log::record_once_open(provider_left_out(LeftOut::Scripts, errno));
         return;
     }
     for provider in MANAGED_HOOK_PROVIDERS_V1 {
         let written = managed_hook_integration_v1(provider, &directory, hmux_runtime)
-            .map_err(|error| error.to_string())
+            .ok()
+            .flatten()
+            .ok_or(None)
             .and_then(|rendered| {
-                let rendered = rendered.ok_or("it has no managed integration")?;
                 for file in &rendered.files {
                     private_record::replace_bytes(
                         &directory.join(file.name),
                         &file.contents,
                         file.mode,
                     )
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| error.system_code())?;
                 }
                 Ok(rendered.integration)
             });
@@ -269,8 +272,11 @@ fn publish_hooks(
                     integration,
                 );
             }
-            Err(error) => {
-                eprintln!("left {provider} out of the backend's managed integrations: {error}");
+            Err(errno) => {
+                crate::backend_log::record_once_open(provider_left_out(
+                    LeftOut::named(provider),
+                    errno,
+                ));
             }
         }
     }
@@ -282,4 +288,33 @@ fn utf8(path: &Path) -> Result<String, ControlPlaneError> {
         .ok_or(ControlPlaneError::Invalid(
             "the Dure home path must be UTF-8",
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publish_hooks_records_provider_left_out_when_hooks_dir_is_blocked() {
+        let _ = crate::backend_log::take_recorded();
+        let temp = tempfile::tempdir().unwrap();
+        let control_dir = temp.path();
+        // A regular file where the hooks directory belongs stops creation
+        // without needing root or chmod tricks.
+        fs::write(control_dir.join(HOOKS_DIRECTORY), b"not-a-directory").unwrap();
+        let mut integrations = BTreeMap::new();
+        publish_hooks(
+            control_dir,
+            Path::new("/nonexistent/hmux"),
+            &mut integrations,
+        );
+        assert!(integrations.is_empty());
+        let events = crate::backend_log::take_recorded();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].name(), "provider_left_out");
+        assert_eq!(
+            events[0].field("provider"),
+            Some(&serde_json::json!("scripts"))
+        );
+    }
 }

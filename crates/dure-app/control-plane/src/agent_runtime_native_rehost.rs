@@ -768,9 +768,8 @@ pub(crate) async fn apply_resume(
         return Err(conflict());
     }
 
-    let (retain_replacement_authority, retired_replacement_authority) = match repair_record
-        .as_ref()
-        .filter(|transition| {
+    let (retain_replacement_authority, retired_replacement_authority) =
+        match repair_record.as_ref().filter(|transition| {
             matches!(
                 transition.replacement_authority,
                 Some(dure_app::AgentRuntimeReplacementAuthorityV1(
@@ -778,20 +777,20 @@ pub(crate) async fn apply_resume(
                 ))
             )
         }) {
-        Some(transition) => (
-            false,
-            retire_failed_replacement(
-                state,
-                transition,
-                &body.operation_id,
-                "resume",
-                None,
-                &body.target,
-            )
-            .await?,
-        ),
-        None => (true, None),
-    };
+            Some(transition) => (
+                false,
+                retire_failed_replacement(
+                    state,
+                    transition,
+                    &body.operation_id,
+                    "resume",
+                    None,
+                    &body.target,
+                )
+                .await?,
+            ),
+            None => (true, None),
+        };
     let current_authority = match retired_replacement_authority.as_ref() {
         Some(dure_app::AgentRuntimeReplacementAuthorityV1(
             AgentRuntimeBindingAuthorityV1::NativeCli { authority: retired },

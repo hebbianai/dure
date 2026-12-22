@@ -1,0 +1,125 @@
+//! A provider runs before its Host publishes the session as Ready, so its
+//! first report can arrive while the session is still Starting (#3483).
+use super::*;
+use hmux_client::ManagedClaudeHookReporter;
+
+/// Kills the Host this test stopped, whichever way the test ends.
+struct StoppedHost(ProcessDescriptor);
+
+impl StoppedHost {
+    fn resume(&self) {
+        drop(PausedExactManagedTestHost(self.0.clone()));
+    }
+}
+
+impl Drop for StoppedHost {
+    fn drop(&mut self) {
+        terminate_owned_test_process_if_live(&self.0);
+    }
+}
+
+/// Claude reports its session start once, and the Host types a fresh brief
+/// only after it: a report lost to the start would hold the brief for good.
+#[test]
+fn a_report_that_beats_the_hosts_ready_publication_reaches_the_host() {
+    let state = tempfile::tempdir().unwrap();
+    let discovery_root = state.path().join("discovery");
+    let host_stopped = state.path().join("host-stopped");
+    let epoch = state.path().join("terminal-epoch");
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let request = ManagedCreateRequest::new(
+        "start-report-create",
+        "start-report",
+        "workspace-start-report",
+        "claude",
+        PermissionMode::Default,
+        &cwd,
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "printf %s \"$HMUX_TERMINAL_EPOCH\" > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"; exec /bin/sleep 60"
+                .into(),
+            "--".into(),
+            epoch.to_string_lossy().into_owned(),
+        ],
+        24,
+        80,
+    )
+    .unwrap();
+    // The Host stops itself once its provider runs, before it is Ready.
+    let mut create = spawn_managed_create_at_guardian_cut(
+        &discovery_root,
+        &cwd,
+        &request,
+        &host_stopped,
+        "provider_spawned",
+    );
+    wait_for_child_marker(&mut create, &host_stopped);
+    wait_for_path(&epoch);
+    let starting = read_starting_manifest(
+        &discovery_root,
+        request.workspace_id(),
+        request.session_id(),
+    );
+    let host = StoppedHost(ProcessDescriptor {
+        process_id: starting.common.host_process.process_id,
+        start_marker: starting.common.host_process.start_marker.clone(),
+    });
+    let fence = SessionFence {
+        workspace_id: request.workspace_id().into(),
+        session_id: request.session_id().into(),
+        runner_principal: starting.common.lifetime.runner_principal.clone(),
+        runner_instance: starting.common.lifetime.runner_instance.clone(),
+        channel_epoch: starting.common.lifetime.channel_epoch,
+        host_instance_id: starting.common.host_instance_id.clone(),
+        terminal_epoch: fs::read_to_string(&epoch).unwrap(),
+    };
+    let reporter = ManagedClaudeHookReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
+        .with_discovery_root(&discovery_root);
+    let session_start = serde_json::json!({
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "session_id": "conversation-start-report",
+    });
+
+    // Another generation's report has nothing to wait for here.
+    let other = SessionFence {
+        host_instance_id: "another-host".into(),
+        ..fence.clone()
+    };
+    let refused = reporter
+        .report(other, session_start.clone(), 1, None)
+        .unwrap_err();
+    assert_eq!(refused.code(), "hmux_claude_hook_report_refused");
+
+    let report = thread::spawn(move || reporter.report(fence, session_start, 2, None));
+    thread::sleep(Duration::from_millis(500));
+    assert!(
+        !report.is_finished(),
+        "the report gave up on a starting session: {:?}",
+        report.join()
+    );
+    host.resume();
+    let receipt = report.join().unwrap().unwrap();
+    assert_eq!(receipt.outcome, AgentStateReportOutcome::Applied);
+    assert!(create.wait().unwrap().success());
+
+    let observer = LocalSessionObserver::connect(
+        &LocalSessionCatalog::new(&discovery_root),
+        &SessionSelector::new(request.session_id(), Some(request.workspace_id().into())),
+        ObserverAttachOptions::default(),
+    )
+    .unwrap();
+    let runtime = observer
+        .attachment()
+        .initial_snapshot
+        .agent_runtime_state
+        .clone()
+        .expect("the Host holds the provider's report");
+    observer.detach().unwrap();
+    assert_eq!(
+        runtime.source,
+        hmux_client::AgentRuntimeStateSource::ProviderEvent
+    );
+    stop_ready_managed_test_sessions(&discovery_root, &cwd);
+}

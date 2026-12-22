@@ -175,7 +175,8 @@ async fn stop_failed_target(
                 &close.intent.operation_id,
             )
             .await
-            .map_err(|error| match error {
+            .map_err(|error| {
+                match error {
                 super::agent_runtime_transition_apply::native::ReplacementStopFailure::Refused => {
                     conflict("agent_runtime_stop_conflict")
                 }
@@ -183,6 +184,7 @@ async fn stop_failed_target(
                     error,
                 ) => BackendDispatchError::from(error)
                     .with_disposition(BackendFailureDispositionV1::RetrySame),
+            }
             })
         }
     }

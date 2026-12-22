@@ -36,6 +36,7 @@ export const work: Record<string, string> = {
 	"work.conversations.notSent": "보내지 못한 답이 있음",
 	"work.conversations.notRunning": "실행 중이 아님",
 	"work.conversations.notRunningMessageWaits": "실행 중이 아님 · 메시지가 기다리는 중",
+	"work.conversations.unexpectedExitMessageWaits": "예기치 않게 종료됨 · 메시지가 기다리는 중",
 	"work.conversations.unreachable": "컴퓨터에 연결할 수 없음",
 	"work.conversations.unreachableMessageWaits": "컴퓨터에 연결할 수 없음 · 메시지가 기다리는 중",
 	"work.conversation.showWork": "작업 보기",

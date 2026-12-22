@@ -77,6 +77,10 @@ export function StructuredTerminalRecoveryStatus({
 		useState<TerminalRecoveryFailure>();
 	const [errorDetailsOpen, setErrorDetailsOpen] = useState(false);
 	const autoResumeAttemptedRef = useRef(false);
+	const heldRefusalRevisionRef = useRef<number | undefined>(undefined);
+	const continuationCheckRevision = attachRecovery?.continuationCheckRevision;
+	const continuationCheckRevisionRef = useRef(continuationCheckRevision);
+	continuationCheckRevisionRef.current = continuationCheckRevision;
 	const worktreeRecoveryRef = useRef(attachRecovery?.worktree);
 	worktreeRecoveryRef.current = attachRecovery?.worktree;
 	const worktreePath = attachRecovery?.worktree?.path;
@@ -146,8 +150,12 @@ export function StructuredTerminalRecoveryStatus({
 		try {
 			return await attachRecovery.resume();
 		} catch (cause) {
+			const failure = terminalRecoveryFailure("resume", cause);
+			heldRefusalRevisionRef.current = failure.heldElsewhere
+				? continuationCheckRevisionRef.current
+				: undefined;
 			setResumeState("failed");
-			setActionFailure(terminalRecoveryFailure("resume", cause));
+			setActionFailure(failure);
 			throw cause;
 		}
 	}, [attachRecovery]);
@@ -192,6 +200,7 @@ export function StructuredTerminalRecoveryStatus({
 	const heldElsewhere =
 		attachRecovery?.heldElsewhere === true ||
 		(resumeState === "failed" && actionFailure?.heldElsewhere === true);
+	const openHeldSession = attachRecovery?.openHeldSession;
 	const unresumable = attachRecovery?.unresumable === true;
 	const close = attachRecovery?.close;
 	// Each button's exact handler doubles as the pane's named action so UI and
@@ -201,10 +210,25 @@ export function StructuredTerminalRecoveryStatus({
 	// resumed.
 	const actions: readonly SessionRecoveryAction[] = checking || continuation
 		? []
-		: heldElsewhere || unresumable
-			? close
-				? [{ name: "close", label: t("common.close"), run: async () => close() }]
-				: []
+		: heldElsewhere
+			? [
+					...(openHeldSession
+						? [
+								{
+									name: "open_in_sessions",
+									label: t("terminal.recovery.openInSessions"),
+									run: async () => openHeldSession(),
+								},
+							]
+						: []),
+					...(close
+						? [{ name: "close", label: t("common.close"), run: async () => close() }]
+						: []),
+				]
+			: unresumable
+				? close
+					? [{ name: "close", label: t("common.close"), run: async () => close() }]
+					: []
 			: [
 				...(worktreeMissing
 					? [
@@ -284,14 +308,23 @@ export function StructuredTerminalRecoveryStatus({
 	}, [error, automaticResumeReady, recoveryAction, replacing]);
 
 	// What is known about who holds the conversation replaces what the last
-	// refusal said. When that session ends, the pane can resume again.
+	// refusal said. When that session ends — or a later ledger check confirms
+	// nobody holds the claim — the pane can resume again.
 	const answered =
 		continuation !== undefined || attachRecovery?.heldElsewhere === true;
+	const clearedAfterRefusal =
+		resumeState === "failed" &&
+		actionFailure?.heldElsewhere === true &&
+		!answered &&
+		continuationCheckRevision !== undefined &&
+		heldRefusalRevisionRef.current !== undefined &&
+		continuationCheckRevision > heldRefusalRevisionRef.current;
 	useEffect(() => {
-		if (!answered) return;
+		if (!answered && !clearedAfterRefusal) return;
+		heldRefusalRevisionRef.current = undefined;
 		setResumeState("idle");
 		setActionFailure(undefined);
-	}, [answered]);
+	}, [answered, clearedAfterRefusal]);
 
 	const firstStart = attachRecovery?.startSession !== undefined;
 	const failedFirstStartCause = firstStart

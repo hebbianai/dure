@@ -32,6 +32,7 @@ export const terminalEnglishTranslations = {
 	"terminal.recovery.showAgent": "Show {name}",
 	"terminal.recovery.sameNameAgent": "another Agent with the same name",
 	"terminal.recovery.heldElsewhere": "Another session is continuing this conversation.",
+	"terminal.recovery.openInSessions": "Open in Sessions",
 	"terminal.recovery.signInTitle": "Sign-in required",
 	"terminal.recovery.signInBody": "{account} is signed out or its sign-in expired, so the session stopped at the sign-in screen. Sign in again or switch accounts, then resume.",
 	"terminal.recovery.signInBodyUnnamed": "This account is signed out or its sign-in expired, so the session stopped at the sign-in screen. Sign in again or switch accounts, then resume.",

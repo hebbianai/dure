@@ -5,7 +5,7 @@ use std::time::Duration;
 use dure_control_plane::{
     ActivateStagedOptions, AwaitGenerationStoppedOptions, ClaudeStructuredRuntimeOptions,
     EndPreviousBackendOptions, GatewayOptions, HubLaunch, LAUNCH_REASON_ENVIRONMENT,
-    PreviousBackendOptions, ServeOptions, activate_staged, await_generation_stopped,
+    PreviousBackendOptions, ServeOptions, activate_staged, await_generation_stopped, backend_log,
     codex_connection_driver, control_plane_identity, decode_gateway_socket_hex,
     end_previous_backend, gateway, managed_rehost_preflight, preflight, previous_backend,
     provider_runtime_integration_status, release_use, serve,
@@ -293,7 +293,9 @@ fn parse_args() -> Command {
         // is.
         // SAFETY: arguments are parsed before the runtime starts any thread.
         if let Err(error) = unsafe { user_scope::rerun_in_own_scope() } {
-            eprintln!("dure-control-plane: could not move into its own scope: {error}");
+            backend_log::record_once_open(backend_log::event::shares_its_callers_scope(
+                error.raw_os_error().map(backend_log::event::SystemCode),
+            ));
         }
         let launch = HubLaunch::observed(std::env::var(LAUNCH_REASON_ENVIRONMENT).ok().as_deref());
         // SAFETY: arguments are parsed before the runtime starts any thread.

@@ -1,8 +1,8 @@
 mod backups;
 mod migration;
-pub(crate) use backups::is_recoverable_backup;
 pub use backups::{StoreBackupsSummary, migration_backups_summary};
 use backups::{UpgradeBackup, backup_path_to_text, prune_backups};
+pub(crate) use backups::{is_recoverable_backup, remove_spent_backups};
 use migration::migrate_schema;
 
 use std::path::{Path, PathBuf};
@@ -2409,7 +2409,7 @@ async fn inspect_existing_database(path: &Path) -> Result<Option<Metadata>, Doma
 
 async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), DomainStoreErrorV1> {
     let mut metadata = initialize_if_empty(pool).await?;
-    let mut backup = UpgradeBackup::new(path);
+    let mut backup = UpgradeBackup::new(path, metadata.schema_info.schema_version);
     loop {
         metadata.schema_info.validate_for_current_host()?;
         match metadata.schema_info.schema_version {
@@ -2417,6 +2417,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 if let Some(marker) = metadata.migration {
                     return Err(interrupted_migration_error(&marker));
                 }
+                backup.finish();
                 return Ok(());
             }
             1 => {

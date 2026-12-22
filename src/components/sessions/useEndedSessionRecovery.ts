@@ -9,6 +9,7 @@ import { canResumeEndedAgent } from "@/lib/sessions/managed/endedAgentResumabili
 import { managedAgentWorktreeRecovery } from "@/lib/sessions/managed/managedAgentWorktreeRecovery";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
+import { openConversationInSessions } from "@/lib/sessions/sessionsPaneTarget";
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
 import { agentPaneContext } from "@/lib/workspace/pane/agentPaneContext";
 import { useStore } from "@/store";
@@ -77,6 +78,23 @@ export function useEndedSessionRecovery(
 		}),
 		checkingContinuation: continuation.state === "checking",
 		heldElsewhere: continuation.state === "held",
+		...(continuation.checkRevision !== undefined
+			? { continuationCheckRevision: continuation.checkRevision }
+			: {}),
+		...(continuation.state === "held" && continuation.holder && conversationId
+			? {
+					openHeldSession: () => {
+						const holder = continuation.holder;
+						if (!holder) return;
+						void openConversationInSessions({
+							provider: agent.provider,
+							conversationId,
+							sessionId: holder.sessionId,
+							workspaceId: holder.workspaceId,
+						});
+					},
+				}
+			: {}),
 		...("agentId" in continuation
 			? {
 					continuation: {

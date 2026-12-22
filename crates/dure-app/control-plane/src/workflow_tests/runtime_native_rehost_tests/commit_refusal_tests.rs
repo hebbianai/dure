@@ -276,8 +276,12 @@ async fn setup_target_started_with_unfoldable_target_dispatch(
     .unwrap();
     pool.close().await;
 
-    let initial_stop_calls_file =
-        install_stop_broker(&root, &mut state, "initial-refusal", StopBrokerBehavior::Refuse);
+    let initial_stop_calls_file = install_stop_broker(
+        &root,
+        &mut state,
+        "initial-refusal",
+        StopBrokerBehavior::Refuse,
+    );
     make_fixture_mutation_authority(&mut state);
 
     CommitRefusalFixture {
@@ -324,8 +328,9 @@ async fn park_via_drive(state: &ServiceState, operation_id: &OperationIdV1) {
 
 #[tokio::test]
 async fn deterministic_commit_refusal_at_target_started_parks_in_repair_required_without_stopping_target()
-{
-    let fixture = setup_target_started_with_unfoldable_target_dispatch("park", Vec::new(), None).await;
+ {
+    let fixture =
+        setup_target_started_with_unfoldable_target_dispatch("park", Vec::new(), None).await;
 
     // Before recovery runs, observation reads the move as in progress (`target_started`).
     let before = inspect_json(&fixture.state, &fixture.agent_id).await;
@@ -529,7 +534,7 @@ async fn transient_commit_failure_at_target_started_keeps_retrying_and_reads_as_
 
 #[tokio::test]
 async fn repair_on_running_native_target_stops_it_first_and_never_starts_a_second_session_when_stop_fails()
-{
+ {
     let mut fixture = setup_target_started_with_unfoldable_target_dispatch(
         "repair-native",
         vec![LaunchOutcome::Succeed],
@@ -757,12 +762,9 @@ async fn repair_to_structured_stops_running_native_target_before_opening_chat() 
     // 2. Once stopping S2 succeeds, Repair stops S2 first and then opens and
     //    commits the structured target cleanly.
     let repair_attempt_2 = "repair-chat-2";
-    let (successor_op, _) =
-        dure_app::agent_runtime_transition_identity(repair_attempt_2).unwrap();
-    let stop_request = exact_stop_request_for_authority(
-        cleanup_stop_id(&successor_op),
-        &fixture.target_authority,
-    );
+    let (successor_op, _) = dure_app::agent_runtime_transition_identity(repair_attempt_2).unwrap();
+    let stop_request =
+        exact_stop_request_for_authority(cleanup_stop_id(&successor_op), &fixture.target_authority);
     let ok_calls = install_stop_broker(
         &fixture.root,
         &mut fixture.state,
@@ -770,8 +772,7 @@ async fn repair_to_structured_stops_running_native_target_before_opening_chat() 
         StopBrokerBehavior::Succeed(Box::new(stop_request)),
     );
     let open_ok_count = Arc::new(AtomicUsize::new(0));
-    let mut ok_runtimes =
-        structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    let mut ok_runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
     ok_runtimes
         .register(
             ProviderIdV1::new("codex").unwrap(),
@@ -1312,7 +1313,7 @@ async fn native_rehost_from_original_source_stops_running_s2_before_publishing_s
 
 #[tokio::test]
 async fn native_resume_on_running_native_target_stops_s2_first_and_refuses_publishing_s2_or_leaving_both_running()
-{
+ {
     let mut fixture = setup_target_started_with_unfoldable_target_dispatch(
         "resume-s2",
         Vec::new(),
