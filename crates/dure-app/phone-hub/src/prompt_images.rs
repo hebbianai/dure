@@ -39,6 +39,7 @@
 
 use super::conversation::{self, BoxRoute, ConversationSink, PromptRequest};
 use super::permission::{self, PhonePermission};
+use super::session_file::{PasteBudget, retry_after};
 use dure_hub_protocol::conversation::{
     AgentPromptState, ConversationRefusal, HubAgentPromptResult,
 };
@@ -48,6 +49,7 @@ use dure_hub_protocol::prompt_image::{
 use dure_private_files::{PrivateFiles, free_space, leaves_the_floor};
 use std::io::Read;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const DIRECTORY_PREFIX: &str = "phone-";
 
@@ -65,12 +67,42 @@ const _: () = {
     assert!(MOST_PICTURE_BYTES <= hmux_client::session_files::MAX_BYTES);
 };
 
-/// Answer an `AgentPromptV2`: read its pictures off `stream`, save them, and
-/// prompt with them, or refuse.
+/// Answer an `AgentPromptV2`: check the device's budget, read its pictures off
+/// `stream`, save them, and prompt with them, or refuse.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn answer(
     sink: Option<&dyn ConversationSink>,
     route: BoxRoute,
     attachments: Option<&Path>,
+    budget: &PasteBudget,
+    device: &str,
+    request: PromptRequest,
+    headers: &[PromptImageHeader],
+    stream: &mut impl Read,
+    permission: &PhonePermission,
+) -> HubAgentPromptResult {
+    answer_at(
+        sink,
+        route,
+        attachments,
+        budget,
+        device,
+        Instant::now(),
+        request,
+        headers,
+        stream,
+        permission,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn answer_at(
+    sink: Option<&dyn ConversationSink>,
+    route: BoxRoute,
+    attachments: Option<&Path>,
+    budget: &PasteBudget,
+    device: &str,
+    now: Instant,
     request: PromptRequest,
     headers: &[PromptImageHeader],
     stream: &mut impl Read,
@@ -83,6 +115,7 @@ pub(crate) fn answer(
         conversation::checked_prompt(sink, route, request, true).and_then(|(sink, request)| {
             let kinds = prompt_image::check_types(headers)
                 .map_err(|error| refused(ConversationRefusal::InvalidRequest, error))?;
+            budget.take(device, now).map_err(rate_limited)?;
             let announced = headers.iter().map(|header| header.bytes).sum();
             let pictures = saving(attachments, announced, attachments.and_then(free_space))?;
             Ok((sink, request, kinds, pictures))
@@ -136,6 +169,16 @@ pub(crate) fn answer(
 
 fn refused(code: ConversationRefusal, detail: impl ToString) -> HubAgentPromptResult {
     HubAgentPromptResult::refused(code, detail.to_string())
+}
+
+fn rate_limited(wait: Duration) -> HubAgentPromptResult {
+    let when = retry_after(wait);
+    refused(
+        ConversationRefusal::RateLimited,
+        format!(
+            "This phone has attached as many pictures as this computer takes for now. Try again in {when}"
+        ),
+    )
 }
 
 /// A new private folder for a prompt's pictures, `announced` bytes in all,
@@ -316,10 +359,13 @@ mod tests {
     ) -> (HubAgentPromptResult, usize) {
         let sent = frames(pictures);
         let mut stream = sent.as_slice();
+        let budget = PasteBudget::default();
         let result = answer(
             Some(desk),
             route,
             root,
+            &budget,
+            "phone-1",
             request(text),
             headers,
             &mut stream,
@@ -403,10 +449,13 @@ mod tests {
     fn a_removed_phones_pictures_are_not_saved() {
         let home = tempfile::tempdir().unwrap();
         let desk = Desk::answering(HubAgentPromptResult::written("terminal-1", "7"));
+        let budget = PasteBudget::default();
         let result = answer(
             Some(&desk),
             BoxRoute::Local,
             Some(home.path()),
+            &budget,
+            "phone-1",
             request("Look"),
             &[header("image/png", png_shot())],
             &mut frames(&[png_shot()]).as_slice(),
@@ -474,10 +523,13 @@ mod tests {
         for asked in [words, epoch, conversation, session] {
             let sent = frames(&[png_shot(), jpeg_shot()]);
             let mut stream = sent.as_slice();
+            let budget = PasteBudget::default();
             let result = answer(
                 Some(&desk),
                 BoxRoute::Local,
                 Some(&root),
+                &budget,
+                "phone-1",
                 asked,
                 &[
                     header("image/png", png_shot()),
@@ -581,10 +633,13 @@ mod tests {
             &whole[..whole.len() - 1],
             &whole[..frames(&[png_shot()]).len()],
         ] {
+            let budget = PasteBudget::default();
             let result = answer(
                 Some(&desk),
                 BoxRoute::Local,
                 Some(home.path()),
+                &budget,
+                "phone-1",
                 request("Look"),
                 &[
                     header("image/png", png_shot()),
@@ -686,10 +741,13 @@ mod tests {
             }],
             Vec::new(),
         ] {
+            let budget = PasteBudget::default();
             let result = answer(
                 Some(&desk),
                 BoxRoute::Local,
                 Some(&root),
+                &budget,
+                "phone-1",
                 request("Look"),
                 &headers,
                 &mut [].as_slice(),
@@ -772,5 +830,120 @@ mod tests {
         );
         assert_eq!(prompts[0].1, [jpeg_shot().to_vec()]);
         assert!(Path::new(&prompts[0].0.attachments[0]).starts_with(&root));
+    }
+
+    /// A phone past its per-device budget is refused `rate_limited` with its
+    /// picture frames drained and nothing saved; another device keeps its own
+    /// budget, and refilling restores the first device.
+    #[test]
+    fn prompts_past_the_device_budget_are_refused_without_saving() {
+        use crate::session_file::PASTE_PACE;
+
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("chat-attachments");
+        let desk = Desk::answering(HubAgentPromptResult::written("terminal-1", "7"));
+        let budget = PasteBudget::default();
+        let start = Instant::now();
+        let ask = |device: &str, at: Instant, root: &Path| {
+            let sent = frames(&[png_shot(), jpeg_shot()]);
+            let mut stream = sent.as_slice();
+            let result = answer_at(
+                Some(&desk),
+                BoxRoute::Local,
+                Some(root),
+                &budget,
+                device,
+                at,
+                request("Look"),
+                &[
+                    header("image/png", png_shot()),
+                    header("image/jpeg", jpeg_shot()),
+                ],
+                &mut stream,
+                &crate::permission::PhonePermission::always(),
+            );
+            (result, stream.len())
+        };
+
+        for _ in 0..PASTE_PACE.burst {
+            let (result, unread) = ask("phone-1", start, &root);
+            assert_eq!(result.state, AgentPromptState::WrittenToPty);
+            assert_eq!(unread, 0);
+        }
+        let saved_before = left(&root).len();
+        assert_eq!(saved_before, PASTE_PACE.burst as usize);
+
+        // Next prompt from the same phone is refused before saving, with its
+        // picture frames drained so the phone hears the refusal.
+        let over_root = home.path().join("over-budget");
+        let (limited, unread) = ask("phone-1", start, &over_root);
+        assert_eq!(limited.state, AgentPromptState::Refused);
+        assert_eq!(limited.code, Some(ConversationRefusal::RateLimited));
+        assert!(
+            limited
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("Try again"))
+        );
+        assert_eq!(unread, 0);
+        assert!(!over_root.exists());
+        assert_eq!(
+            desk.prompts.lock().unwrap().len(),
+            PASTE_PACE.burst as usize
+        );
+
+        // Another phone has its own budget.
+        let (other, unread) = ask("phone-2", start, &root);
+        assert_eq!(other.state, AgentPromptState::WrittenToPty);
+        assert_eq!(unread, 0);
+
+        // After one refill interval, phone-1 may attach pictures again.
+        let (refilled, unread) = ask("phone-1", start + PASTE_PACE.refill, &root);
+        assert_eq!(refilled.state, AgentPromptState::WrittenToPty);
+        assert_eq!(unread, 0);
+    }
+
+    /// End-to-end through the hub: a burst past the budget is refused with
+    /// `rate_limited` over the wire and leaves nothing saved on disk.
+    #[test]
+    fn hub_refuses_prompt_pictures_past_the_device_budget() {
+        use crate::session_file::PASTE_PACE;
+
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("chat-attachments");
+        let desk = Arc::new(Desk::answering(HubAgentPromptResult::written(
+            "terminal-1",
+            "7",
+        )));
+        let served = Arc::clone(&desk);
+        let hub = TestHub::start(|services| {
+            services
+                .serving_conversations(served)
+                .saving_attachments_in(root.clone())
+        });
+        let send_one = || {
+            let mut phone = hub.ask(HubRequest::AgentPromptV2 {
+                box_id: BOX_ID.into(),
+                workspace_id: "workspace-1".into(),
+                session_id: "session-1".into(),
+                text: "Look".into(),
+                expected_terminal_epoch: "terminal-1".into(),
+                expected_conversation_id: Some("conversation-1".into()),
+                images: vec![header("image/jpeg", jpeg_shot())],
+            });
+            write_image(&mut phone, jpeg_shot()).unwrap();
+            read_prompt(&mut phone).unwrap()
+        };
+        for _ in 0..PASTE_PACE.burst {
+            assert_eq!(send_one().state, AgentPromptState::WrittenToPty);
+        }
+        let refused = send_one();
+        assert_eq!(refused.state, AgentPromptState::Refused);
+        assert_eq!(refused.code, Some(ConversationRefusal::RateLimited));
+        assert_eq!(left(&root).len(), PASTE_PACE.burst as usize);
+        assert_eq!(
+            desk.prompts.lock().unwrap().len(),
+            PASTE_PACE.burst as usize
+        );
     }
 }

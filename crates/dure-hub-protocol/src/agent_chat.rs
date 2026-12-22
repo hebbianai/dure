@@ -658,6 +658,11 @@ pub struct AgentChatPending {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentChatQueued {
     pub preview: String,
+    /// Dure's notice this queued input is (such as a message from a remote
+    /// agent, #2340). Absent for the person's own queued input and from older
+    /// desktops; an older phone ignores it and shows `preview`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<AgentChatItemNotice>,
 }
 
 /// What the timeline shows now.
@@ -1137,8 +1142,39 @@ mod tests {
             ],
             queued: vec![AgentChatQueued {
                 preview: "after that, run lint".to_string(),
+                notice: None,
             }],
         }
+    }
+
+    #[test]
+    fn a_queued_notice_is_optional_and_round_trips() {
+        let mut with_notice = timeline(Vec::new());
+        with_notice.queued.push(AgentChatQueued {
+            preview: "The build is green.".to_string(),
+            notice: Some(AgentChatItemNotice::RemoteMessage {
+                sender: AgentChatNoticeSender {
+                    label: "claude-3 on build-box".to_string(),
+                    remote: Some(AgentChatNoticeRemote {
+                        profile_id: "build-box".to_string(),
+                        agent_id: "agent-3".to_string(),
+                        name: Some("claude-3".to_string()),
+                    }),
+                },
+            }),
+        });
+        let result = HubAgentChatTimelineResult::timeline(with_notice);
+        let framed = encode_timeline(&result).expect("encodes");
+        let read = read_timeline(&mut framed.as_slice()).expect("reads");
+        assert_eq!(read, result);
+        let wire = serde_json::to_value(&read.timeline.as_ref().expect("timeline").queued)
+            .expect("to value");
+        assert!(wire[0].get("notice").is_none());
+        assert_eq!(wire[1]["notice"]["kind"], "remote_message");
+
+        let older: AgentChatQueued =
+            serde_json::from_str(r#"{"preview":"after that"}"#).expect("reads older");
+        assert_eq!(older.notice, None);
     }
 
     #[test]

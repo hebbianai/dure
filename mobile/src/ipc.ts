@@ -140,7 +140,7 @@ export type ConversationRefusal =
   | "invalid_request"
   | "attention_changed"
   | "probe_timeout"
-  | "unavailable"
+  | "unavailable" | "rate_limited"
   | "unknown";
 
 /** Rust `HubConversationImageResult`. */

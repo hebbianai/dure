@@ -118,3 +118,12 @@ it("carries the backend's recovery wait only while one is known", () => {
 		"continuesAtMs",
 	);
 });
+
+it("carries a reached usage limit only while one is known", () => {
+	expect(
+		sessionPresentation({ kind: "agent", displayState: "error", limitResetsAtMs: 1_700_000_900_000 }),
+	).toMatchObject({ displayState: "error", limitResetsAtMs: 1_700_000_900_000 });
+	expect(JSON.stringify(sessionPresentation({ kind: "agent", displayState: "error" }))).not.toContain(
+		"limitResetsAtMs",
+	);
+});

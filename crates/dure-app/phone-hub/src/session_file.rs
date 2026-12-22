@@ -311,14 +311,19 @@ pub(crate) fn listed_fence(rows: &[HubCatalogEntry], target: &PasteTarget) -> Op
     })
 }
 
-/// The refusal of a paste past the phone's budget, `wait` before the next.
-fn rate_limited(wait: Duration) -> SessionFileResult {
+/// Human-readable wait before the next paced request.
+pub(crate) fn retry_after(wait: Duration) -> String {
     let seconds = wait.as_secs_f64().ceil().max(1.0) as u64;
-    let when = if seconds < 90 {
+    if seconds < 90 {
         format!("{seconds} seconds")
     } else {
         format!("{} minutes", seconds.div_ceil(60))
-    };
+    }
+}
+
+/// The refusal of a paste past the phone's budget, `wait` before the next.
+fn rate_limited(wait: Duration) -> SessionFileResult {
+    let when = retry_after(wait);
     SessionFileResult::refused_with(
         SessionFileRefusal::RateLimited,
         format!(

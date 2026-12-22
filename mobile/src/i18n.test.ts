@@ -43,6 +43,8 @@ describe("mobile message resolution", () => {
 			"home.needsYou.signInExit",
 			"home.needsYou.signInExitServer",
 			"home.row.continuesAt",
+			"home.row.limitReached",
+			"chat.returned.rateLimited",
 			"chat.copyCode",
 		]) {
 			expect(t(id)).not.toBe(id);
@@ -91,5 +93,21 @@ describe("mobile message resolution", () => {
 		expect(recoveryText({ continuesAtMs: atMs, heldReason: "pinned" }, atMs - 60_000)).toBe(
 			pinned.replace("{time}", time),
 		);
+	});
+
+	/** #2170: a reached model-group limit says so with its reset time in en
+	 * and ko, only while the reset time is in the future. */
+	it.each([
+		["en", "Limit reached · resets at {time}"],
+		["ko", "한도 도달 · {time}에 초기화"],
+	] as const)("says when an agent's limit resets in %s only while in the future", (language, expected) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		const atMs = new Date(2026, 10, 27, 15, 10).getTime();
+		const time = clockTimeLabel(atMs, language, atMs - 60_000);
+		expect(recoveryText({ limitResetsAtMs: atMs }, atMs - 60_000)).toBe(
+			expected.replace("{time}", time),
+		);
+		expect(recoveryText({ limitResetsAtMs: atMs }, atMs)).toBeUndefined();
+		expect(recoveryText({ limitResetsAtMs: atMs }, atMs + 60_000)).toBeUndefined();
 	});
 });

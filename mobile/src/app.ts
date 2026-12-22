@@ -136,7 +136,7 @@ import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
 import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
-import type { NeedsYouCard } from "./homeProjection";
+import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import { attachPullToRefresh } from "./pullToRefresh";
@@ -3994,8 +3994,8 @@ export function startApp(root: HTMLElement): () => void {
         trail: sessionTrail(session.session_id),
         branch: currentBranch(session.session_id),
         ...(screenState.watchReason === undefined ? {} : { watchReason: screenState.watchReason }),
-        session,
-        attached,
+        session, attached,
+        limitResetsAtMs: sessionLimitResetMs(state.hubSessions, session.session_id),
         runtime: state.terminalRuntime?.attachmentId === attachmentId
           ? state.terminalRuntime.runtime : undefined,
         unavailable: state.terminalUnavailable?.attachmentId === attachmentId

@@ -11,6 +11,7 @@
 import { type RecentListRow, recentAgent, recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
+import { recoveryText } from "./agentRowText";
 import { CHAT_TRANSCRIPT_LIMIT } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createEndedChatView } from "./endedChatView";
@@ -179,8 +180,17 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       const { chat } = kept;
       const mount = (container: HTMLElement) => chat.mount(container);
       if (!("talk" in screen)) {
+        const presentation = (screen.session as Partial<HubProbeSession>).presentation;
+        const limit =
+          presentation?.displayState === "error" && presentation.limitResetsAtMs !== undefined
+            ? recoveryText({ limitResetsAtMs: presentation.limitResetsAtMs }, Date.now())
+            : undefined;
         return renderAgentChatScreen(
-          { title: sessionTitle(screen.session), machine: screen.source.label, waiting },
+          {
+            title: sessionTitle(screen.session),
+            machine: [screen.source.label, limit].filter(Boolean).join(" · "),
+            waiting,
+          },
           { back, chat: mount },
         );
       }

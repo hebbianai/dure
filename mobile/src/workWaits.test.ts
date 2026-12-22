@@ -398,6 +398,20 @@ describe("what waits on the Work list", () => {
 		expect(state?.firstElementChild?.textContent).toBe(t("home.row.switchingAccount"));
 	});
 
+	it("says on the agent's row when its limit is reached, only while the reset is in the future (#2170)", () => {
+		const future = Date.now() + 600_000;
+		draw([session("limited", "error", { presentation: { limitResetsAtMs: future } })]);
+		expect(waits()).toHaveLength(1);
+		const state = row("limited").querySelector(".work-row__state");
+		expect(state?.firstElementChild?.textContent).toBe(
+			recoveryText({ limitResetsAtMs: future }, Date.now()),
+		);
+
+		// Once the reset time has passed, the row keeps no stale limit line.
+		draw([session("limited", "error", { presentation: { limitResetsAtMs: Date.now() - 60_000 } })]);
+		expect(row("limited").querySelector(".work-row__state")).toBeNull();
+	});
+
 	it("takes no press meant for the card that stood there before", () => {
 		vi.useFakeTimers();
 		const asks = (id: string, attentionId: string) =>

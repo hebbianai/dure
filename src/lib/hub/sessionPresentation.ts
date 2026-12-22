@@ -73,6 +73,11 @@ export interface SessionPresentation
 	 * the shared needs-person and row rules, as the desktop does. Absent
 	 * while no wait is known. */
 	readonly continuesAtMs?: number;
+	/** When the Agent's model group's usage limit resets while recovery is off
+	 * and nothing continues it by itself (`agent_recovery.waits`'s
+	 * `limitsReached`). Shown on the phone only while in the future. Absent
+	 * otherwise and from older desktops. */
+	readonly limitResetsAtMs?: number;
 	/** Why recovery keeps that waiting Agent on its own account instead of
 	 * moving it, beside `continuesAtMs`. A word on the wire: a phone reads
 	 * one a newer desktop adds as a plain wait (`isRecoveryHold`). */
@@ -125,6 +130,7 @@ type PresentationRow = SpacesFacetSource & {
 	readonly notificationsMuted?: boolean;
 	readonly titleGiven?: boolean;
 	readonly continuesAtMs?: number;
+	readonly limitResetsAtMs?: number;
 	readonly heldReason?: RecoveryHold;
 	readonly heldAccount?: string;
 	/** Undefined while the Agent's backend has not listed its pins. */
@@ -178,6 +184,7 @@ export function sessionPresentation(
 			? { managerSessionId: relation.managerSessionId }
 			: {}),
 		...(row.continuesAtMs === undefined ? {} : { continuesAtMs: row.continuesAtMs }),
+		...(row.limitResetsAtMs === undefined ? {} : { limitResetsAtMs: row.limitResetsAtMs }),
 		...(row.heldReason ? { heldReason: row.heldReason } : {}),
 		...(row.heldReason && row.heldAccount ? { heldAccount: row.heldAccount } : {}),
 		...(row.recoveryPinned ? { recoveryPinned: true as const } : {}),

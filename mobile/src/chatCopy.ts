@@ -52,6 +52,8 @@ function returnedText(reason: ReturnReason): string {
       return t("chat.returned.conversationUnknown");
     case "invalid_request":
       return t("chat.returned.invalid");
+    case "rate_limited":
+      return t("chat.returned.rateLimited");
     case "pictures_lost":
       return t("chat.returned.picturesLost");
     case "uncertain_pictures_lost":

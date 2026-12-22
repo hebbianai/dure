@@ -465,6 +465,9 @@ pub enum ConversationRefusal {
     /// The desktop could not reach the session or answer at all (the session
     /// exited, for example).
     Unavailable,
+    /// This phone has attached as many prompt pictures as this computer takes
+    /// for now; nothing was read or saved. Ask again later.
+    RateLimited,
     #[serde(other)]
     Unknown,
 }
@@ -1655,6 +1658,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_rate_limited_prompt_round_trips_and_unknown_codes_stay_readable() {
+        let limited = HubAgentPromptResult::refused(
+            ConversationRefusal::RateLimited,
+            "Try again in 10 seconds",
+        );
+        let wire = serde_json::to_value(&limited).expect("to value");
+        assert_eq!(wire["code"], "rate_limited");
+        let framed = encode_prompt(&limited).expect("encode");
+        assert_eq!(read_prompt(&mut framed.as_slice()).expect("read"), limited);
+
+        // An older phone reads a refusal code it does not know as `Unknown`.
+        let future = serde_json::json!({
+            "hub_conversation_version": HUB_CONVERSATION_VERSION,
+            "state": "refused",
+            "code": "a_later_code",
+            "detail": "Try later",
+        });
+        let framed = frame::encode(&future, MAX_PROMPT_RESULT_BYTES).expect("encode");
+        let read = read_prompt(&mut framed.as_slice()).expect("read");
+        assert_eq!(read.code, Some(ConversationRefusal::Unknown));
     }
 
     #[test]

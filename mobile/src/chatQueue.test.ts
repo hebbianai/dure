@@ -21,6 +21,8 @@ import {
   serverQueueKey,
   settleDelivery,
 } from "./chatQueue";
+import { noteText } from "./chatCopy";
+import { t } from "./i18n";
 import type { AgentPromptAnswer, ConversationRefusal } from "./ipc";
 import type { PromptPicture } from "./promptPictures";
 
@@ -143,6 +145,7 @@ describe("settleDelivery", () => {
     "input_draft_pending",
     "conversation_unknown",
     "invalid_request",
+    "rate_limited",
     "remote_unsupported",
     "unknown",
   ] as const)("stops after %s and gives the text back", (code) => {
@@ -151,6 +154,12 @@ describe("settleDelivery", () => {
       text: "run the tests",
       reason: code,
     });
+  });
+
+  it("maps rate_limited to its own composer note (#2323)", () => {
+    expect(noteText({ kind: "returned", reason: "rate_limited" })).toBe(
+      t("chat.returned.rateLimited"),
+    );
   });
 
   it("gives the text back unsent-or-not when the answer was lost after writing", () => {

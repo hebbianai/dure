@@ -56,6 +56,33 @@ export function noticeRow(
   return row;
 }
 
+/**
+ * The row for a queued notice waiting for the running turn to end (#2340), as
+ * the desktop's `QueuedNotice` draws it: a quiet notice row wearing the bell
+ * icon (never the delivered inbox icon and never the person's own message
+ * bubble), not editable.
+ */
+export function queuedNoticeRow(
+  notice: AgentChatItemNotice,
+  preview: string,
+  copyText: CopyText,
+  opened: Set<string>,
+  key: string,
+): HTMLElement {
+  const row = element("div", "chat__notice");
+  row.dataset.notice = notice.kind;
+  row.dataset.queuedNotice = notice.kind;
+  const told: Told = { markdown: preview, truncated: false };
+  if (notice.kind === "remote_message") {
+    row.append(remoteMessage(notice, told, false, copyText, opened, key, iconBell));
+  } else if (notice.kind === "child_results") {
+    row.append(childResults(notice, told, copyText, opened, key));
+  } else {
+    row.append(sentence(notice, told, copyText, opened, key));
+  }
+  return row;
+}
+
 /** A remote message's row in `row`, drawn again once its first line is cut,
  * which is known only once the row is laid out, and again whenever its width
  * changes. */
@@ -158,13 +185,14 @@ function remoteMessage(
   copyText: CopyText,
   opened: Set<string>,
   key: string,
+  icon = iconInbox,
 ): HTMLElement {
   const { remote, label } = notice.sender;
   const from = remote ? remoteSenderName(remote) : labelSenderName(label);
   const { title, text } = framedMessagePreview(told.markdown);
   return foldedRow(
     {
-      icon: glyph(iconInbox, 14, "chat__summary-icon"),
+      icon: glyph(icon, 14, "chat__summary-icon"),
       parts: [element("span", "chat__summary-part", t("agentChat.notice.remoteMessage", { sender: from }))],
       under: title ? withMessageLang(element("span", "chat__notice-quote", title), title) : undefined,
       body: cut || text ? opensOnto(remoteQuote(told.markdown)?.text ?? "", told.truncated, copyText) : [],

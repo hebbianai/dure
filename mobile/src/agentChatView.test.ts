@@ -488,6 +488,54 @@ describe("the chat of a chat-owned agent", () => {
     ]);
   });
 
+  it("shows a queued remote message as a queued notice, not as the person's own queued input (#2340)", async () => {
+    const sender = {
+      label: "claude-3 on build-box",
+      remote: { profile_id: "build-box", agent_id: "agent-3", name: "claude-3" },
+    };
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            turn: { turn_id: "turn-1" },
+            queued: [
+              { preview: "run the tests" },
+              {
+                preview:
+                  'Message from claude-3 on build-box.\n\n> The build is green.\n\nAnswer only when needed.',
+                notice: { kind: "remote_message", sender },
+              },
+              { preview: "fallback queued", notice: { kind: "a_later_kind" } },
+            ],
+            latest: 1,
+          }),
+        ),
+      ),
+    });
+    await flush();
+
+    // Person's own queued message + unreadable queued notice render as user rows.
+    const userQueued = [...container.querySelectorAll(".chat__row--user.chat__row--queued")];
+    expect(userQueued.map((row) => row.querySelector(".chat__bubble")?.textContent)).toEqual([
+      "run the tests",
+      "fallback queued",
+    ]);
+
+    // Queued remote message renders as a queued notice (not a user bubble, not editable).
+    const notice = container.querySelector<HTMLElement>('.chat__notice[data-queued-notice="remote_message"]');
+    expect(notice).not.toBeNull();
+    expect(notice?.classList.contains("chat__row--queued")).toBe(true);
+    expect(notice?.classList.contains("chat__row--user")).toBe(false);
+    expect(notice?.querySelector(".chat__summary-part")?.textContent).toContain(
+      t("agentChat.notice.remoteMessage", {
+        sender: t("agentChat.notice.remoteSender", { agent: "claude-3", backend: "build-box" }),
+      }),
+    );
+    expect(notice?.querySelector(".chat__notice-quote")?.textContent).toBe("The build is green.");
+    expect(notice?.querySelector(":scope > .chat__meta")?.textContent).toBe(t("agentChat.queued"));
+    expect(notice?.querySelector("button")).toBeNull();
+  });
+
   it("keeps an opened summary open as older rows come in, and dates one from weeks ago", async () => {
     const weeksAgo = new Date(2026, 9, 1, 9, 5).getTime();
     const fetch = vi.fn(async (before?: number) =>
