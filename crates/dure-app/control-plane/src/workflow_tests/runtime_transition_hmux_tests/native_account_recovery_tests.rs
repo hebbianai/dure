@@ -7,8 +7,9 @@ use super::super::agent_conversation_recovery_tests::iso_ms;
 use super::*;
 use dure_app::{
     AgentNativeRecoveryContinuationV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
-    AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1, ProviderRecoveryAccountV1,
-    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
+    AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1,
+    ProviderCredentialProfileStore, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1,
+    ProviderRecoveryStore,
 };
 use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
 
@@ -1828,6 +1829,55 @@ impl ClaudeAtALimit {
         fs::write(project.join(format!("{CONVERSATION}.jsonl")), lines).unwrap();
     }
 
+    /// Turns account switching on, with one more account to move to.
+    async fn add_an_account(&self, key: &str) {
+        let directory = self.account.with_file_name("claude-other");
+        fs::create_dir_all(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        self.state
+            .credential_profiles
+            .register(
+                provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                    schema_version: 1,
+                    provider_id: "claude".into(),
+                    reference_id: "other".into(),
+                    profile_directory_name: "claude-other".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let provider_id = ProviderIdV1::new("claude").unwrap();
+        let accounts = self
+            .state
+            .store
+            .provider_credential_profiles(&provider_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|profile| ProviderRecoveryAccountV1 {
+                name: profile.reference_id.clone(),
+                profile,
+            })
+            .collect();
+        self.state
+            .store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id,
+                    expected_revision: 1,
+                    idempotency_key: format!("{key}-switching"),
+                    enabled: true,
+                    accounts,
+                    continue_after_reset: true,
+                    groups: Vec::new(),
+                },
+                now_ms().unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+
     async fn close(&self, key: &str) {
         agent_runtime_close_apply::apply(
             &self.state,
@@ -2034,11 +2084,14 @@ async fn a_scheduled_turn_keeps_the_wait_a_persons_ends_it_uses_real_hmux() {
 
 /// A Claude terminal whose cron jobs stay scheduled was continued after a
 /// reset, and then stopped at a limit that resets in an hour. `finished` says
-/// whether the continued turn came to its end before that limit. What the
-/// owner makes of the second limit, and that limit's reset.
+/// whether the continued turn came to its end before that limit. With
+/// `other_account`, recovery has one more account, which its usage reading
+/// shows used up only once it was picked. What the owner makes of the second
+/// limit, and that limit's reset.
 async fn a_second_limit(
     key: &str,
     finished: bool,
+    other_account: bool,
 ) -> (
     Result<agent_recovery::AgentRecoveryHoldV1, &'static str>,
     i64,
@@ -2077,6 +2130,9 @@ async fn a_second_limit(
         );
     }
 
+    if other_account {
+        claude.add_an_account(key).await;
+    }
     let now_s = now_ms().unwrap() / 1000;
     let reset_s = now_s + 60 * 60;
     let usage = claude
@@ -2086,10 +2142,12 @@ async fn a_second_limit(
         .parent()
         .unwrap()
         .join("claude-usage-snapshots.json");
-    let check = json!({"schemaVersion": 1, "snapshots": [{"credentialId": "account",
-        "capturedAt": now_s - 5, "attemptedAt": now_s - 5, "error": null, "windows": [
-            {"id": "five_hour", "kind": "fiveHour", "model": null,
-                "usedPercent": 100.0, "resetsAt": reset_s}]}]});
+    let full = |account: &str| {
+        json!({"credentialId": account, "capturedAt": now_s - 5, "attemptedAt": now_s - 5,
+            "error": null, "windows": [{"id": "five_hour", "kind": "fiveHour", "model": null,
+                "usedPercent": 100.0, "resetsAt": reset_s}]})
+    };
+    let check = json!({"schemaVersion": 1, "snapshots": [full("account"), full("other")]});
     fs::write(&usage, check.to_string()).unwrap();
     fs::set_permissions(&usage, fs::Permissions::from_mode(0o600)).unwrap();
     state_reporter::report_turn_failure(
@@ -2106,6 +2164,24 @@ async fn a_second_limit(
     );
     let hold = agent_recovery::advance(&claude.state, &claude.agent_id).await;
     assert_eq!(claude.prompts.requests().len(), 1);
+    let attempts = claude
+        .state
+        .store
+        .agent_recovery_attempts(&claude.agent_id)
+        .await
+        .unwrap();
+    let [AgentRecoveryAttemptV1::Native(latest)] = attempts
+        .iter()
+        .filter(|attempt| attempt.attempt_id() != claude.waiting.attempt_id)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("the second limit has its own native attempt: {attempts:?}");
+    };
+    assert_eq!(
+        !latest.unusable_targets.is_empty() || !latest.other_organization_targets.is_empty(),
+        other_account,
+        "the other account was picked, and set aside: {latest:?}"
+    );
     claude.close(key).await;
     (hold, reset_s * 1000)
 }
@@ -2117,16 +2193,18 @@ async fn a_second_limit(
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_limit_after_a_finished_turn_waits_with_a_cron_job_scheduled_uses_real_hmux() {
-    let (hold, reset_at_ms) = a_second_limit("native-cron-again", true).await;
-    let Ok(agent_recovery::AgentRecoveryHoldV1::WaitsUntil(resume_at_ms)) = hold else {
-        panic!("expected a wait for the second reset: {hold:?}");
-    };
-    assert!(
-        (reset_at_ms + 60_000..=reset_at_ms + 180_000).contains(&resume_at_ms),
-        "{resume_at_ms} vs {reset_at_ms}"
-    );
+    for (key, other_account) in [("native-cron-again", false), ("native-cron-pool", true)] {
+        let (hold, reset_at_ms) = a_second_limit(key, true, other_account).await;
+        let Ok(agent_recovery::AgentRecoveryHoldV1::WaitsUntil(resume_at_ms)) = hold else {
+            panic!("{key}: expected a wait for the second reset: {hold:?}");
+        };
+        assert!(
+            (reset_at_ms + 60_000..=reset_at_ms + 180_000).contains(&resume_at_ms),
+            "{key}: {resume_at_ms} vs {reset_at_ms}"
+        );
+    }
 
-    let (hold, _) = a_second_limit("native-cron-refused", false).await;
+    let (hold, _) = a_second_limit("native-cron-refused", false, false).await;
     assert_eq!(hold, Err("agent_recovery_accounts_exhausted"));
 }
 
