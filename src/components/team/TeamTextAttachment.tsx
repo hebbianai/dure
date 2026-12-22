@@ -1,5 +1,5 @@
 import { FileText } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
 	type MessageFile,
 	MessageFileActions,
@@ -8,19 +8,20 @@ import {
 } from "@/components/agents/chat/ChatAttachments";
 import { useMessagePictures, type ViewedText } from "@/components/agents/chat/MessagePictures";
 import { TeamMessageContent } from "@/components/team/TeamMessageContent";
+import { buildAttachmentHtmlPreview } from "@/lib/files/htmlPreview";
 import { firstLines, type ShownText } from "@/lib/files/textPreview";
-import type { TextHead } from "@/lib/team/attachmentTextHeads";
 import { t } from "@/lib/i18n";
+import type { TextHead } from "@/lib/team/attachmentTextHeads";
 
 const NO_MENTIONS: [] = [];
 
-/** A text, Markdown or code file a message carries, as a card with its name
- * and its first six lines (#3114): Markdown as a message reads, through the
- * same parser, which renders no HTML, no taller than six lines of code; code
- * and other text as monospace lines, cut at the card's edge rather than
- * wrapped. Where there is more, a fade and Show more open it in the viewer. Until its
- * first bytes prove it is text, and where they cannot be read, it is a chip
- * like any other file. */
+/** A text, Markdown, HTML or code file a message carries, as a card with its
+ * name (#3114): Markdown as a message reads, through the same parser, which
+ * renders no HTML, no taller than six lines of code; HTML as a clipped static
+ * sandboxed preview; code and other text as monospace lines, cut at the card's
+ * edge rather than wrapped. Where there is more, a fade and Show more open it
+ * in the viewer. Until its first bytes prove it is text, and where they cannot
+ * be read, it is a chip like any other file. */
 export function TeamTextAttachment({
 	viewed,
 	head,
@@ -59,14 +60,23 @@ function TextCard({
 	onOpen?: () => void;
 }) {
 	const viewer = useMessagePictures();
-	const { lines, more: cut } = firstLines(text.text);
+	const isHtml = viewed.preview === "html";
+	const htmlPreview = useMemo(
+		() => (isHtml ? buildAttachmentHtmlPreview(text.text, { inline: true }) : null),
+		[isHtml, text.text],
+	);
+	const { lines, more: cut } = useMemo(
+		() => (isHtml ? { lines: "", more: false } : firstLines(text.text)),
+		[isHtml, text.text],
+	);
 	const body = useRef<HTMLDivElement>(null);
 	const [overflows, setOverflows] = useState(false);
 	useLayoutEffect(() => {
+		if (isHtml) return;
 		const element = body.current;
 		if (element) setOverflows(element.scrollHeight > element.clientHeight + 1);
-	}, [lines]);
-	const more = cut || !text.whole || overflows;
+	}, [isHtml, lines]);
+	const more = isHtml || cut || !text.whole || overflows;
 	const open = (opener: HTMLElement) => (onOpen ? onOpen() : viewer?.open(viewed.key, opener));
 	return (
 		<MessageFileMenu file={file}>
@@ -89,32 +99,54 @@ function TextCard({
 						<MessageFileActions file={file} />
 					</span>
 				</div>
-				{/* Six monospace lines of 1.2em, and their padding. */}
-				<div
-					ref={body}
-					data-slot="text-attachment-lines"
-					className="relative max-h-[calc(7.2em+1rem)] overflow-hidden px-3 py-2"
-				>
-					{viewed.preview === "markdown" ? (
-						<TeamMessageContent body={lines} mentions={NO_MENTIONS} viewer="" className="text-[0.9em]" />
-					) : (
-						<pre className="m-0 overflow-hidden font-mono text-[0.8em] leading-[1.5] whitespace-pre text-foreground [tab-size:4]">
-							{lines}
-						</pre>
-					)}
-					{more && (
-						<span
+				{isHtml && htmlPreview ? (
+					<button
+						type="button"
+						data-slot="html-attachment-preview"
+						aria-label={t("agents.chat.image.open", { name: viewed.label })}
+						onClick={(event) => open(event.currentTarget)}
+						className="relative block h-48 w-full cursor-pointer overflow-hidden border-b border-border bg-white text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+					>
+						<iframe
+							title={viewed.label}
+							// Opaque-origin sandbox + strict CSP in srcDoc: never executes
+							// scripts or loads external network resources.
+							sandbox=""
+							scrolling="no"
+							tabIndex={-1}
 							aria-hidden="true"
-							className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-card to-transparent"
+							srcDoc={htmlPreview.srcdoc}
+							className="pointer-events-none absolute top-0 left-0 h-[133.3334%] w-[133.3334%] origin-top-left scale-75 border-0 bg-white"
 						/>
-					)}
-				</div>
+					</button>
+				) : (
+					/* Six monospace lines of 1.2em, and their padding. */
+					<div
+						ref={body}
+						data-slot="text-attachment-lines"
+						className="relative max-h-[calc(7.2em+1rem)] overflow-hidden px-3 py-2"
+					>
+						{viewed.preview === "markdown" ? (
+							<TeamMessageContent body={lines} mentions={NO_MENTIONS} viewer="" className="text-[0.9em]" />
+						) : (
+							<pre className="m-0 overflow-hidden font-mono text-[0.8em] leading-[1.5] whitespace-pre text-foreground [tab-size:4]">
+								{lines}
+							</pre>
+						)}
+						{more && (
+							<span
+								aria-hidden="true"
+								className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-card to-transparent"
+							/>
+						)}
+					</div>
+				)}
 				{more && (
 					<button
 						type="button"
 						data-slot="text-attachment-more"
 						onClick={(event) => open(event.currentTarget)}
-						className="self-start px-3 pt-0.5 pb-2 text-[0.85em] font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
+						className={`self-start px-3 pb-2 text-[0.85em] font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:underline ${isHtml ? "pt-1.5" : "pt-0.5"}`}
 					>
 						{t("team.attachment.showMore")}
 					</button>

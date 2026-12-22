@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamMessageRow } from "@/components/team/TeamMessageRow";
+import { HTML_VIEWER_MAX_BYTES } from "@/lib/files/textPreview";
 import { t } from "@/lib/i18n";
 import { bytesToBase64 } from "@/lib/platform/base64";
 import {
@@ -71,10 +72,16 @@ function attachment(id: string, name: string, bytes: number): TeamAttachment {
 }
 
 /** A message from Theo carrying `files`, whose bytes `contents` holds by
- * name; a name it lacks cannot be read. */
-function show(files: TeamAttachment[], contents: Record<string, Uint8Array>, whole = true) {
-	const read = (name: string) => {
-		const bytes = contents[name];
+ * name; a name it lacks cannot be read. Optional `fullContents` supplies full
+ * bytes for `readAttachment` when `whole` is false. */
+function show(
+	files: TeamAttachment[],
+	contents: Record<string, Uint8Array>,
+	whole = true,
+	fullContents?: Record<string, Uint8Array>,
+) {
+	const read = (name: string, source: Record<string, Uint8Array> = contents) => {
+		const bytes = source[name];
 		if (!bytes) throw new Error("team_files_unsupported");
 		return bytes;
 	};
@@ -82,7 +89,7 @@ function show(files: TeamAttachment[], contents: Record<string, Uint8Array>, who
 		readAttachmentHead: vi.fn(async (_c: unknown, file: TeamAttachment) => ({ bytes: read(file.name), whole })),
 		readAttachment: vi.fn(async (_c: unknown, file: TeamAttachment) => ({
 			mime: "text/plain",
-			dataB64: bytesToBase64(read(file.name)),
+			dataB64: bytesToBase64(read(file.name, fullContents ?? contents)),
 		})),
 		openAttachment: vi.fn(async () => {}),
 	} as unknown as TeamChannelsActions;
@@ -168,6 +175,67 @@ describe("a text file a message carries", () => {
 		expect(await within(viewer).findByText(/first 12/)).toBeTruthy();
 		fireEvent.click(within(viewer).getByRole("button", { name: t("agents.chat.image.next") }));
 		expect(await within(viewer).findByText("second file")).toBeTruthy();
+	});
+
+	it("renders an HTML file as a sandboxed preview card and opens a full sandboxed HTML viewer", async () => {
+		const html =
+			'<!doctype html><html><head><style>body{font-family:sans-serif}</style><script>alert(1)</script></head>' +
+			'<body><h1>Quarterly Report</h1><p onclick="x()">All metrics green.</p></body></html>';
+		show([attachment("h", "report.html", encode(html).length)], { "report.html": encode(html) });
+		await vi.waitFor(() => expect(cards()).toHaveLength(1));
+		const card = cards()[0] as HTMLElement;
+		expect(card.querySelector("pre")).toBeNull();
+		const previewButton = card.querySelector('[data-slot="html-attachment-preview"]') as HTMLButtonElement;
+		expect(previewButton).toBeTruthy();
+		const inlineFrame = previewButton.querySelector("iframe") as HTMLIFrameElement;
+		expect(inlineFrame.getAttribute("sandbox")).toBe("");
+		const inlineSrcdoc = inlineFrame.getAttribute("srcdoc") ?? "";
+		expect(inlineSrcdoc).toContain("Content-Security-Policy");
+		expect(inlineSrcdoc).toContain("Quarterly Report");
+		expect(inlineSrcdoc).not.toContain("<script>");
+		expect(inlineSrcdoc).not.toContain("onclick=");
+
+		fireEvent.click(previewButton);
+		const viewer = await screen.findByRole("dialog");
+		const htmlViewer = viewer.querySelector('[data-slot="html-viewer"]') as HTMLElement;
+		expect(htmlViewer).toBeTruthy();
+		expect(within(htmlViewer).getByText(t("panels.fileViewer.htmlScriptsBlocked"))).toBeTruthy();
+		const viewerFrame = htmlViewer.querySelector("iframe") as HTMLIFrameElement;
+		expect(viewerFrame.getAttribute("sandbox")).toBe("");
+		expect(viewerFrame.getAttribute("srcdoc")).toContain("All metrics green.");
+		expect(viewer.querySelector('[data-slot="code-editor"]')).toBeNull();
+	});
+
+	it("loads full bytes for truncated HTML attachments under the viewer cap and keeps the cut notice above it", async () => {
+		const head = "<!doctype html><html><body><h1>Top section</h1>";
+		const full = `${head}<p>Tail section loaded in full</p></body></html>`;
+		const actions = show(
+			[attachment("h-big", "large-report.html", 120_000)],
+			{ "large-report.html": encode(head) },
+			false,
+			{ "large-report.html": encode(full) },
+		);
+		fireEvent.click(await screen.findByRole("button", { name: t("team.attachment.showMore") }));
+		const viewer = await screen.findByRole("dialog");
+		await vi.waitFor(() => {
+			const frame = viewer.querySelector('[data-slot="html-viewer"] iframe') as HTMLIFrameElement | null;
+			expect(frame?.getAttribute("srcdoc")).toContain("Tail section loaded in full");
+		});
+		expect(actions.readAttachment).toHaveBeenCalledTimes(1);
+		expect(viewer.querySelector('[data-slot="text-viewer-cut"]')).toBeNull();
+
+		cleanup();
+		const hugeActions = show(
+			[attachment("h-huge", "huge-report.html", HTML_VIEWER_MAX_BYTES + 1)],
+			{ "huge-report.html": encode(head) },
+			false,
+		);
+		fireEvent.click(await screen.findByRole("button", { name: t("team.attachment.showMore") }));
+		const hugeViewer = await screen.findByRole("dialog");
+		expect(
+			await within(hugeViewer).findByText(t("files.message.cut", { size: formatBytes(64 * 1024) })),
+		).toBeTruthy();
+		expect(hugeActions.readAttachment).not.toHaveBeenCalled();
 	});
 
 	it("keeps the chip for a file whose first bytes are not text, or cannot be read", async () => {
