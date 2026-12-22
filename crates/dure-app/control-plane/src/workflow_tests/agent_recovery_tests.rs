@@ -417,11 +417,14 @@ async fn recovery_pool_fixture_on(
     (root, Arc::new(state), runtime, agent_id)
 }
 
+/// Waits for the recovery worker's first input to be accepted. The worker
+/// stops the source, opens the target and sends, which takes well over 3 s on
+/// one busy CPU (#3543), so this waits as long as other converging waits do.
 async fn wait_for_accepted(
     state: &ServiceState,
     commands: &RecoveryCommands,
 ) -> Result<(), tokio::time::error::Elapsed> {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(HANG_DEADLINE, async {
         commands.observed.notified().await;
         let intent = commands.inputs.lock().unwrap()[0].clone();
         loop {

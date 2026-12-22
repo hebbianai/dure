@@ -16,11 +16,14 @@ mod claude_permission_mode;
 pub mod claude_settings;
 mod claude_shapes;
 mod claude_shared_state;
+mod codex_sandbox;
 mod conversation_files;
 mod conversation_projects;
 pub mod conversation_sharing;
 pub mod login_usage;
 pub mod usage_check;
+
+pub use codex_sandbox::codex_sandboxed_by_settings;
 
 /// Where a provider records the folders a person trusted at its prompt,
 /// relative to its profile folder or home, and how to read that record.
