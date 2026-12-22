@@ -1,7 +1,9 @@
 // `dure accounts forget`: forgets one account ID on a backend (#3202). The
 // login stays signed in and its folder stays on the backend's host, with the
 // folder's other IDs; agents already on the account keep running on it, and
-// new agents, switches and recovery no longer take the ID. The CLI and other
+// new agents, switches and recovery no longer take the ID. A Dure app on the
+// backend's computer registers every account it lists, so one it still lists
+// comes back; removing it there forgets it for good. The CLI and other
 // clients call the same backend operation.
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
@@ -29,7 +31,8 @@ export async function forgetAccount({ providerId, accountId, json }, { backend, 
     backend: backendId, providerId, accountId, registered })
     : registered
       ? `Forgot ${providerId} account ID ${accountId} on backend ${backendId}: new agents, switches and ` +
-        "recovery no longer take this ID. Its folder and sign-in stay there, and agents already on it keep running."
+        "recovery no longer take this ID. Its folder and sign-in stay there, and agents already on it keep running. " +
+        "A Dure app on that computer that still lists the account registers it again, so remove it there."
       : `Backend ${backendId} has no ${providerId} account ${accountId} registered, so nothing was forgotten.`);
   return true;
 }

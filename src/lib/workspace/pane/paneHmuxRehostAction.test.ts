@@ -345,6 +345,7 @@ describe("a managed terminal's account", () => {
 		),
 		createIdempotencyKey: "create-source",
 	};
+	const hostStarts = vi.fn();
 	const restart = () =>
 		executeLocalHmuxPaneRehost({
 			component: "agent",
@@ -359,23 +360,49 @@ describe("a managed terminal's account", () => {
 		});
 
 	beforeEach(() => {
-		useStore.setState({ sessionAgent: { [binding.sessionId]: "codex" } });
-		mocks.executeManaged.mockResolvedValue(managedReceipt(binding.workspaceId));
+		hostStarts.mockClear();
+		useStore.setState({
+			accounts: [],
+			sessionAgent: { [binding.sessionId]: "codex" },
+		});
+		// A new rehost runs the guard before the Host starts it.
+		mocks.executeManaged.mockImplementation(
+			async (_binding, beforeStart?: () => Promise<void>) => {
+				await beforeStart?.();
+				hostStarts();
+				return managedReceipt(binding.workspaceId);
+			},
+		);
 	});
 
-	it("stops a restart before Hmux acts once its backend no longer lists the account (#3202)", async () => {
+	it("stops a new restart before the Host starts it once the app and the backend no longer list the account (#3202)", async () => {
 		backendLists("account-2");
 		await expect(restart()).rejects.toThrow(t("workspace.rehost.accountRemoved"));
 		expect(mocks.accountClient).toHaveBeenCalledWith("local");
 		expect(mocks.readAccounts).toHaveBeenCalledWith("codex");
-		expect(mocks.executeManaged).not.toHaveBeenCalled();
+		expect(hostStarts).not.toHaveBeenCalled();
 	});
 
-	it("restarts when the backend lists the account, or can't say", async () => {
+	it("restarts when the app or the backend lists the account, or the backend can't say", async () => {
 		backendLists("account-2", "account-1");
 		await restart();
+		backendLists("account-2");
+		useStore.setState({
+			accounts: [
+				{ id: "account-1", provider: "codex", name: "Work", dir: "/a/codex-work" },
+			],
+		});
+		await restart();
+		useStore.setState({ accounts: [] });
 		mocks.readAccounts.mockRejectedValue(new Error("backend offline"));
 		await restart();
-		expect(mocks.executeManaged).toHaveBeenCalledTimes(2);
+		expect(hostStarts).toHaveBeenCalledTimes(3);
+	});
+
+	it("never stops a rehost already on its way", async () => {
+		backendLists("account-2");
+		mocks.executeManaged.mockResolvedValue(managedReceipt(binding.workspaceId));
+		await restart();
+		expect(mocks.readAccounts).not.toHaveBeenCalled();
 	});
 });

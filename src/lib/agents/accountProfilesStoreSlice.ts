@@ -47,7 +47,19 @@ export interface AccountProfilesStoreSlice {
 	nameAccounts: (names: ReadonlyMap<string, string>) => void;
 	removeAccount: (id: string) => void;
 	setActiveAccount: (provider: Provider, id?: string) => void;
+	/** Removed accounts whose own ID this computer's backend is still to
+	 * forget (#3202). `removeAccount` queues each with the removal, and the
+	 * account publication sends the forget and settles it, so none is lost
+	 * when a window closes or the app quits. */
+	accountsToForget: AccountToForget[];
+	/** The backend forgot the account, refused to, or it is listed again. */
+	settleAccountForget: (account: AccountToForget) => void;
 }
+
+export type AccountToForget = Pick<AccountProfile, "id" | "provider">;
+
+const sameAccount = (a: AccountToForget, b: AccountToForget) =>
+	a.id === b.id && a.provider === b.provider;
 
 type AccountProfilesHostState = AccountProfilesStoreSlice;
 
@@ -64,6 +76,7 @@ export function createAccountProfilesStoreSlice(
 	return {
 		accounts: [],
 		activeAccounts: {},
+		accountsToForget: [],
 
 		addAccount: (a) => {
 			if (!providerSupportsAccountProfiles(a.provider)) {
@@ -108,6 +121,7 @@ export function createAccountProfilesStoreSlice(
 
 		removeAccount: (id) =>
 			set((s) => {
+				const removed = s.accounts.find((a) => a.id === id);
 				const activeAccounts = { ...s.activeAccounts };
 				for (const k of Object.keys(activeAccounts) as Provider[]) {
 					if (activeAccounts[k] === id) delete activeAccounts[k];
@@ -115,8 +129,28 @@ export function createAccountProfilesStoreSlice(
 				return {
 					accounts: s.accounts.filter((a) => a.id !== id),
 					activeAccounts,
+					...(removed &&
+					!s.accountsToForget.some((queued) => sameAccount(queued, removed))
+						? {
+								accountsToForget: [
+									...s.accountsToForget,
+									{ id, provider: removed.provider },
+								],
+							}
+						: {}),
 				};
 			}),
+
+		settleAccountForget: (account) =>
+			set((s) =>
+				s.accountsToForget.some((queued) => sameAccount(queued, account))
+					? {
+							accountsToForget: s.accountsToForget.filter(
+								(queued) => !sameAccount(queued, account),
+							),
+						}
+					: s,
+			),
 
 		setActiveAccount: (provider, id) => {
 			if (!providerSupportsAccountProfiles(provider)) {

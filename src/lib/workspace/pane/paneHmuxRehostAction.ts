@@ -63,10 +63,11 @@ interface LocalHmuxPaneRehostContext {
 }
 
 /**
- * Whether the backend no longer lists the account a managed terminal ran on,
- * as after the person removed it from the app (#3202). Hmux would restart the
- * provider on it, and the backend would then refuse to publish the restart.
- * False when the backend lists it, or can't say.
+ * Whether the account a managed terminal ran on was removed: the app no
+ * longer lists it and neither does the backend, as after the person removed
+ * it (#3202). Hmux would restart the provider on it, and the backend would
+ * then refuse to publish the restart. False when either lists it, or the
+ * backend can't say.
  */
 async function managedPaneAccountRemoved(
 	binding: Pick<
@@ -75,11 +76,17 @@ async function managedPaneAccountRemoved(
 	>,
 ): Promise<boolean> {
 	const state = useStore.getState();
-	const provider =
-		state.agents.find(({ sessionId }) => sessionId === binding.sessionId)
-			?.provider ?? runningProvider(binding.sessionId, state);
-	const { credentialId } = binding;
-	if (!credentialId || !provider) return false;
+	const agent = state.agents.find(
+		({ sessionId }) => sessionId === binding.sessionId,
+	);
+	const provider = agent?.provider ?? runningProvider(binding.sessionId, state);
+	const credentialId = binding.credentialId ?? agent?.credentialId;
+	if (
+		!credentialId ||
+		!provider ||
+		state.accounts.some(({ id }) => id === credentialId)
+	)
+		return false;
 	const registry = await createAccountRecoveryClient(
 		binding.backendProfileId ?? "local",
 	)
@@ -135,10 +142,11 @@ export async function executeLocalHmuxPaneRehost({
 	);
 	if (managedShell) return;
 
-	if (await managedPaneAccountRemoved(binding)) {
-		throw new Error(t("workspace.rehost.accountRemoved"));
-	}
-	const recovery = await executeManagedBindingRecovery(binding);
+	const recovery = await executeManagedBindingRecovery(binding, async () => {
+		if (await managedPaneAccountRemoved(binding)) {
+			throw new Error(t("workspace.rehost.accountRemoved"));
+		}
+	});
 	if (!recovery.replacement.stopFence) {
 		throw new Error("managed recovery replacement has no stop fence");
 	}

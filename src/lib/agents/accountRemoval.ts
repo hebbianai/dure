@@ -1,7 +1,6 @@
 import type { RecoveryPolicy } from "@/lib/agents/accountRecoveryContract";
 import { forgetAccountName } from "@/lib/agents/accountRename";
 import { openProviderAccountRemoval } from "@/lib/agents/providerSignIn";
-import { forgetAccountRegistration } from "@/lib/agents/selectedAccountPublication";
 import {
 	loginLeavesWithAccount,
 	loginReferenceIds,
@@ -129,10 +128,10 @@ export async function removeAccountFromApp(
 		!openProviderAccountRemoval(account)
 	)
 		return "unopened";
+	// The backend finds the name by the account's ID, so the name goes first;
+	// the removal queues the forget of the ID, which the account publication
+	// sends (#3202).
+	await forgetAccountName(account, snapshots).catch(() => {});
 	useStore.getState().removeAccount(account.id);
-	// The name goes by the account's ID, so before the ID does.
-	void forgetAccountName(account, snapshots).then(() =>
-		forgetAccountRegistration(account),
-	);
 	return "removed";
 }

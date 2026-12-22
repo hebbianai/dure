@@ -24,25 +24,23 @@ import {
 import { publishCliLaunchAnswers } from "@/lib/ipc/cliLaunchAnswers";
 import { agentSpawnInteractionPreference } from "@/lib/workspace/pane/interfaceMode";
 import { useStore } from "@/store";
+import type { AccountToForget } from "@/lib/agents/accountProfilesStoreSlice";
 import type { AccountProfile, Provider } from "@/types";
 
 type ListedAccount = Pick<AccountProfile, "id" | "provider" | "dir">;
-type RemovedAccount = Pick<AccountProfile, "id" | "provider">;
+
+type AccountPublicationState = AccountSelectionState & {
+	readonly accountsToForget: readonly AccountToForget[];
+};
 
 interface SelectedAccountPublisherDependencies {
 	/** The current selection, or null while the saved one is not loaded. */
-	readState(): AccountSelectionState | null;
+	readState(): AccountPublicationState | null;
 	register(account: ListedAccount): Promise<unknown>;
-	forget(account: RemovedAccount): Promise<unknown>;
+	forget(account: AccountToForget): Promise<unknown>;
+	/** The forget of `account` needs sending no more. */
+	settle(account: AccountToForget): void;
 	publish(accounts: Partial<Record<Provider, string>>): Promise<void>;
-}
-
-interface SelectedAccountPublisher {
-	(): Promise<void>;
-	/** Forgets the registration of an account the app no longer lists, before
-	 * anything else this publisher sends, so a registration already on its
-	 * way can't bring it back. */
-	forget(account: RemovedAccount): Promise<void>;
 }
 
 /** The accounts the backend can register: those of a provider with account
@@ -63,7 +61,7 @@ function registrableAccounts({
 	});
 }
 
-const accountKey = ({ provider, id }: RemovedAccount) => `${provider}:${id}`;
+const accountKey = ({ provider, id }: AccountToForget) => `${provider}:${id}`;
 
 /** The account each provider's new agents use. A provider on its default
  * login, or without account profiles, has none. */
@@ -81,72 +79,93 @@ function selectedAccounts({
 }
 
 /** Registers every listed account and publishes the selection when they
- * differ from what the backend last confirmed, and forgets each removed
- * account first. Publications never overlap, so the newest lands last; a
- * failed one is tried again on the next call, and so is a forget the backend
- * never answered. */
+ * differ from what the backend last confirmed, and first forgets each
+ * account a person removed. Publications never overlap, so the newest lands
+ * last. An account is registered once, until its folder changes: what the
+ * backend never answered is tried again on the next call, and what it
+ * refused stays refused. */
 export function createSelectedAccountPublisher(
 	dependencies: SelectedAccountPublisherDependencies,
-): SelectedAccountPublisher {
-	const forgetting = new Map<string, RemovedAccount>();
-	let unanswered: RemovedAccount[] = [];
+): () => Promise<void> {
+	/** Each account's folder as the backend took or refused it. */
+	const settled = new Map<string, string>();
+	/** The forgets sent since this call began. */
+	const tried = new Set<string>();
+	const due = () =>
+		(dependencies.readState()?.accountsToForget ?? []).filter(
+			(account) => !tried.has(accountKey(account)),
+		);
 	const forgets: PendingWork = {
-		start() {
-			for (const account of unanswered) {
-				forgetting.set(accountKey(account), account);
-			}
-			unanswered = [];
-		},
-		pending: () => forgetting.size > 0,
+		start: () => tried.clear(),
+		pending: () => due().length > 0,
 		async send() {
 			const listed = new Set(
 				(dependencies.readState()?.accounts ?? []).map(accountKey),
 			);
-			// An account listed again, under the same ID, stays registered.
-			const removed = [...forgetting.values()].filter(
-				(account) => !listed.has(accountKey(account)),
+			await Promise.all(
+				due().map(async (account) => {
+					tried.add(accountKey(account));
+					// An account listed again under the same ID stays registered.
+					if (!listed.has(accountKey(account))) {
+						try {
+							await dependencies.forget(account);
+							settled.delete(accountKey(account));
+						} catch (error) {
+							console.warn("[account registrations]", error);
+							if (dureBackendUnreachable(error)) return;
+						}
+					}
+					dependencies.settle(account);
+				}),
 			);
-			forgetting.clear();
-			const sent = await Promise.allSettled(
-				removed.map((account) => dependencies.forget(account)),
-			);
-			sent.forEach((result, index) => {
-				if (result.status === "fulfilled") return;
-				console.warn("[account registrations]", result.reason);
-				if (dureBackendUnreachable(result.reason)) unanswered.push(removed[index]);
-			});
 		},
 	};
-	const publish = selectionPublisher(
+	const register = async (accounts: readonly ListedAccount[]) => {
+		const sent = await Promise.allSettled(
+			accounts.map((account) => dependencies.register(account)),
+		);
+		let unanswered: { error: unknown } | undefined;
+		sent.forEach((result, index) => {
+			if (result.status === "rejected") {
+				console.warn("[account registrations]", result.reason);
+				if (dureBackendUnreachable(result.reason)) {
+					unanswered ??= { error: result.reason };
+					return;
+				}
+			}
+			settled.set(accountKey(accounts[index]), accounts[index].dir);
+		});
+		return unanswered;
+	};
+	return selectionPublisher(
 		dependencies.readState,
 		(state) => ({
 			accounts: registrableAccounts(state),
 			selection: selectedAccounts(state),
 		}),
 		async (_, { accounts, selection }) => {
-			const registrations = await Promise.allSettled(
-				accounts.map(async (account) => dependencies.register(account)),
+			const unsettled = accounts.filter(
+				(account) => settled.get(accountKey(account)) !== account.dir,
 			);
-			// An account that could not be registered is still the selected one: a
-			// Run then names it instead of starting on an earlier selection.
+			const selected = (account: ListedAccount) =>
+				selection[account.provider] === account.id;
+			// The selected accounts go first, so a Run finds them registered. One
+			// that could not be is still the selected one: a Run then names it
+			// instead of starting on an earlier selection.
+			const first = await register(unsettled.filter(selected));
 			await dependencies.publish(selection);
-			const refused = registrations.find(
-				(registration) => registration.status === "rejected",
+			const rest = await register(
+				unsettled.filter((account) => !selected(account)),
 			);
-			if (refused) throw refused.reason;
+			const unanswered = first ?? rest;
+			if (unanswered) throw unanswered.error;
 		},
 		forgets,
 	);
-	return Object.assign(() => publish(), {
-		forget(account: RemovedAccount) {
-			forgetting.set(accountKey(account), account);
-			return publish();
-		},
-	});
 }
 
-/** Work a publisher sends before each snapshot: what one call adds is sent
- * in that call, and what `send` keeps for later goes at the next `start`. */
+/** Work a publisher sends before each snapshot. `start` begins a call, and
+ * what `send` leaves pending then waits for the next one. */
 interface PendingWork {
 	start(): void;
 	pending(): boolean;
@@ -164,9 +183,9 @@ function selectionPublisher<State, Snapshot>(
 	let confirmed: string | undefined;
 	let publishing = false;
 	return async () => {
-		work?.start();
 		if (publishing) return;
 		publishing = true;
+		work?.start();
 		try {
 			let attempted: string | undefined;
 			for (;;) {
@@ -214,11 +233,12 @@ export function startSelectedAccountPublication(): () => void {
 		readState,
 		register: (account) =>
 			registerDureProviderCredentialProfile(launchAccountRegistration(account)),
-		forget: forgetDirectly,
+		forget: ({ provider, id }) =>
+			forgetDureProviderCredentialProfile({ providerId: provider, referenceId: id }),
+		settle: (account) => useStore.getState().settleAccountForget(account),
 		publish: (accounts) =>
 			publishDureSelectedAccounts({ appChannel, accounts }),
 	});
-	running = publishSelection;
 	const publish = () => {
 		void publishAnswers();
 		void publishSelection();
@@ -227,7 +247,8 @@ export function startSelectedAccountPublication(): () => void {
 	const stopStore = useStore.subscribe((state, previous) => {
 		if (
 			state.activeAccounts !== previous.activeAccounts ||
-			state.accounts !== previous.accounts
+			state.accounts !== previous.accounts ||
+			state.accountsToForget !== previous.accountsToForget
 		)
 			publish();
 		else if (
@@ -241,27 +262,5 @@ export function startSelectedAccountPublication(): () => void {
 		stopHydration();
 		stopStore();
 		window.removeEventListener("focus", publish);
-		if (running === publishSelection) running = undefined;
 	};
-}
-
-const forgetDirectly = ({ provider, id }: RemovedAccount) =>
-	forgetDureProviderCredentialProfile({ providerId: provider, referenceId: id });
-
-let running: SelectedAccountPublisher | undefined;
-
-/** Forgets the registration of an account a person removed from the app
- * (#3202), through the running publication so it lands after any
- * registration of the account already on its way. Only the account's own ID
- * goes: another ID the same login has, such as one the CLI registered, stays.
- * Best effort, as the rest of the removal: a backend that can't forget keeps
- * the registration. */
-export function forgetAccountRegistration(account: RemovedAccount): void {
-	if (running) {
-		void running.forget(account);
-		return;
-	}
-	void forgetDirectly(account).catch((error: unknown) =>
-		console.warn("[account registrations]", error),
-	);
 }
