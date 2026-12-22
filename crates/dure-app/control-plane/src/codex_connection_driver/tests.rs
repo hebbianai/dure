@@ -312,6 +312,22 @@ async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_run
     let (refused, mut refusal) = tokio::sync::mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
+        // After each write tungstenite moves what it has left to send to the
+        // front of its buffer, and a Unix socket on macOS takes 8 KiB a
+        // write: the three messages here moved some 768 GiB, past the
+        // request's 30 s on a hosted Mac (#2862). The fixture's Codex writes
+        // 4 MiB at a time instead.
+        let send_buffer: libc::c_int = 4 * 1024 * 1024;
+        let set = unsafe {
+            libc::setsockopt(
+                std::os::fd::AsRawFd::as_raw_fd(&stream),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                (&send_buffer as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
         let mut socket = accept_async_with_config(stream, Some(websocket_configuration()))
             .await
             .unwrap();

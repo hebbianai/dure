@@ -101,12 +101,17 @@ fn uncertain_delivery(rows: &[AgentTimelineRowV1]) -> bool {
         .is_some_and(|(_, delivery)| delivery == Some("unconfirmed"))
 }
 
+struct ClientPlace {
+    workspace: WorkspaceIdV1,
+    root: PathBuf,
+}
+
 pub(super) struct Remote {
     launcher: Launcher,
     program: PathBuf,
     profiles: Arc<ProviderCredentialProfileRegistry<SqliteDomainStore>>,
-    workspace: String,
-    cwd: PathBuf,
+    store: Arc<SqliteDomainStore>,
+    project_id: ProjectIdV1,
     project: String,
     first: AgentClientMessageIdV1,
     journal: Arc<Journal>,
@@ -117,8 +122,7 @@ impl Remote {
     pub(super) async fn new(
         manager: &ManagedStructuredRuntimeManager<SqliteDomainStore>,
         journal: Arc<Journal>,
-        workspace: String,
-        cwd: PathBuf,
+        project_id: ProjectIdV1,
         project: String,
         first: AgentClientMessageIdV1,
     ) -> Result<Self, super::Error> {
@@ -142,8 +146,8 @@ impl Remote {
             launcher: Launcher::Hmux(Box::new(manager.configuration.clone())),
             program: super::cloud::executable(&manager.configuration.provider)?,
             profiles: manager.credential_profiles.clone(),
-            workspace,
-            cwd,
+            store: manager.store.clone(),
+            project_id,
             project,
             first,
             journal,
@@ -178,6 +182,7 @@ impl Remote {
 
     async fn launch(
         &self,
+        place: &ClientPlace,
         binding: &AgentInteractionBindingV1,
         turn: &Turn,
         viewer: Option<&str>,
@@ -202,8 +207,8 @@ impl Remote {
         ));
         self.launcher
             .launch(
-                &self.cwd,
-                &self.workspace,
+                &place.root,
+                place.workspace.as_str(),
                 &key,
                 command,
                 self.login(binding).await?,
@@ -217,18 +222,41 @@ impl Remote {
         turn: &Turn,
     ) -> Result<Running, CommandError> {
         check(&self.program).await?;
-        let cwd = self.cwd.clone();
-        let repo = tokio::task::spawn_blocking(move || {
-            let origin = GitReader::new(&cwd, Budget::new(Duration::from_secs(5), 32768))
+        // Folder trust is exact. Keep the workspace identity for Hmux, but
+        // both local terminals use the registered project on every turn.
+        let workspace = super::agent_workspace(self.store.as_ref(), binding)
+            .await
+            .map_err(|_| lost())?;
+        workspace.validate().map_err(|_| lost())?;
+        if workspace.project_id != self.project_id {
+            return Err(lost());
+        }
+        let record = self
+            .store
+            .project(&self.project_id)
+            .await
+            .map_err(|_| lost())?
+            .ok_or_else(lost)?;
+        let (place, repo) = tokio::task::spawn_blocking(move || {
+            let project = crate::project_catalog::ProjectAuthority::for_folder(
+                record.project_id.to_string(),
+                record.display_name,
+                record.root_path,
+            )
+            .map_err(|_| lost())?;
+            let origin = GitReader::new(project.root(), Budget::new(Duration::from_secs(5), 32768))
                 .read(&["remote", "get-url", "--all", "origin"])
                 .map_err(|_| lost())?;
-            super::cloud::github_repository(origin.trim())
-                .map(str::to_owned)
-                .ok_or_else(lost)
+            let repo = super::cloud::github_repository(origin.trim()).ok_or_else(lost)?;
+            let place = ClientPlace {
+                workspace: workspace.workspace_id,
+                root: project.root().into(),
+            };
+            Ok::<_, CommandError>((place, repo.to_owned()))
         })
         .await
         .map_err(|_| lost())??;
-        let mut client = self.launch(binding, turn, None).await?;
+        let mut client = self.launch(&place, binding, turn, None).await?;
         let resume = binding.provider_conversation_ref.as_deref();
         let (frame, id) = stable_prompt(&mut client, &self.project, resume).await?;
         self.login(binding).await?;
@@ -240,7 +268,7 @@ impl Remote {
         client.send(resources.clone(), Input::Escape).await?;
         let prompt = client.changed(&resources).await?;
         screen::ready(&prompt, &self.project, Some(&id))?.ok_or_else(lost)?;
-        let view = self.launch(binding, turn, Some(&id)).await?;
+        let view = self.launch(&place, binding, turn, Some(&id)).await?;
         Ok(Running::new(
             client,
             view,

@@ -39,6 +39,7 @@ const CLI: &str = r#"#!/bin/sh
 set -eu
 if [ "$1" = --help ]; then echo '--remote-agent --project --conversation agentview'; exit 0; fi
 id=889433a9-049b-4b5a-af2f-8a8be49e0a34
+pwd -P >> folders
 echo "$*" >> args
 case "$*" in
   "--remote-agent --project=project_a"|"--remote-agent --project=project_a --conversation=$id") view=no; rm -f active canceled ;;
@@ -176,22 +177,29 @@ impl Pilot {
         }
         let journal = Arc::new(Journal::new(service.clone(), &binding).await.unwrap());
         journal.start_session().await.unwrap();
+        let store = Arc::new(
+            SqliteDomainStore::open(dir.path().join("domain.sqlite"))
+                .await
+                .unwrap(),
+        );
+        let workspace = super::super::agent_workspace(store.as_ref(), &binding)
+            .await
+            .unwrap();
+        let mut project = store.project(&workspace.project_id).await.unwrap().unwrap();
+        project.root_path = dir.path().canonicalize().unwrap().to_str().unwrap().into();
+        store.upsert_project(&project).await.unwrap();
         let remote = Remote {
             launcher: Launcher::Fixture,
             program,
-            workspace: "workspace".into(),
-            cwd: dir.path().into(),
+            store: store.clone(),
+            project_id: workspace.project_id,
             project: "project_a".into(),
             first: AgentClientMessageIdV1::new("first").unwrap(),
             journal,
             active: Arc::default(),
             profiles: Arc::new(ProviderCredentialProfileRegistry::new(
                 dir.path().into(),
-                Arc::new(
-                    SqliteDomainStore::open(dir.path().join("domain.sqlite"))
-                        .await
-                        .unwrap(),
-                ),
+                store,
             )),
         };
         Self {
@@ -266,6 +274,74 @@ async fn no_task_or_answer_on_fallback_missing_project_prompt_or_wrong_attachmen
             },
             "{mode}"
         );
+    }
+}
+
+#[tokio::test]
+async fn client_and_viewer_use_the_registered_project_even_with_a_linked_workspace() {
+    let p = Pilot::new("ready").await;
+    let root = p.dir.path().canonicalize().unwrap();
+    let store = p.remote.store.as_ref();
+    let mut workspace = super::super::agent_workspace(store, &p.binding)
+        .await
+        .unwrap();
+    let linked = ".worktrees/worker";
+    for args in [
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            "fixture",
+        ],
+        vec!["worktree", "add", "-q", "--detach", linked],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(&root)
+                .args(["-c", "core.hooksPath=/dev/null"])
+                .args(args)
+                .status()
+                .await
+                .unwrap()
+                .success()
+        );
+    }
+    workspace.root_path = root.join(linked).to_str().unwrap().into();
+    store.upsert_workspace(&workspace).await.unwrap();
+    p.service
+        .start_turn(&p.remote, &p.intent("first"), None)
+        .await
+        .unwrap();
+    assert_eq!(p.file("folders"), format!("{}\n", root.display()).repeat(2));
+    assert!(!root.join(linked).join("args").exists());
+}
+
+#[tokio::test]
+async fn a_different_project_or_missing_root_never_falls_back_to_the_workspace() {
+    for mismatch in [false, true] {
+        let mut p = Pilot::new("ready").await;
+        let store = p.remote.store.as_ref();
+        let mut project = store.project(&p.remote.project_id).await.unwrap().unwrap();
+        if mismatch {
+            p.remote.project_id = ProjectIdV1::new("other").unwrap();
+            project.project_id = p.remote.project_id.clone();
+        } else {
+            project.root_path = p.dir.path().join("missing").to_str().unwrap().into();
+        }
+        store.upsert_project(&project).await.unwrap();
+        assert!(
+            p.service
+                .start_turn(&p.remote, &p.intent("first"), None)
+                .await
+                .is_err()
+        );
+        assert!(p.file("args").is_empty());
     }
 }
 

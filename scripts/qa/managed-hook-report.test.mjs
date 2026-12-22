@@ -50,16 +50,17 @@ test("malformed runtime reply is reported as a lifecycle failure without echoing
   }
 });
 
-test("a provider's documented code names the account's limit, and only a limit", async () => {
-  const { httpStatusLimit, stopFailureLimit } = await import(reporter);
+test("a provider's documented code names the account's limit, and a failed sign-in nothing, and any other failure a provider error", async () => {
+  const { httpStatusReason, stopFailureReason } = await import(reporter);
   // StopFailure `error`, as Claude Code documents it and OpenClaude and Qwen Code keep it.
-  for (const [error, limit] of [
+  for (const [error, reason] of [
     ["rate_limit", "rate_limit"], ["billing_error", "usage_limit"], ["authentication_failed", undefined],
-    ["server_error", undefined], ["invalid_request", undefined], ["unknown", undefined], [undefined, undefined],
-  ]) assert.equal(stopFailureLimit(error), limit, String(error));
+    ["server_error", "provider_error"], ["invalid_request", "provider_error"], ["loop_detected", "provider_error"],
+    ["unknown", "provider_error"], [undefined, "provider_error"],
+  ]) assert.equal(stopFailureReason(error), reason, String(error));
   // The same statuses as `AgentTurnFailureReasonV1::from_http_status`.
-  for (const [status, limit] of [
-    [402, "usage_limit"], [429, "rate_limit"], [401, undefined], [403, undefined], [500, undefined],
-    ["429", undefined], [undefined, undefined],
-  ]) assert.equal(httpStatusLimit(status), limit, String(status));
+  for (const [status, reason] of [
+    [402, "usage_limit"], [429, "rate_limit"], [401, undefined], [403, "provider_error"],
+    [500, "provider_error"], ["429", "provider_error"], [undefined, "provider_error"],
+  ]) assert.equal(httpStatusReason(status), reason, String(status));
 });

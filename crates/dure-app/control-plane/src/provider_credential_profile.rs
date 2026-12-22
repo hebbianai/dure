@@ -2189,6 +2189,45 @@ where
                 .ok()
                 .flatten();
         };
+        self.folder_of(&registered)
+    }
+
+    /// Each account registered for `provider_id`, with its folder as
+    /// [`Self::bound_folder`] finds a registered account's: `None` for one
+    /// that is gone. It only looks: nothing is prepared.
+    pub(crate) async fn registered_folders(
+        &self,
+        provider_id: &ProviderIdV1,
+    ) -> Result<Vec<(String, Option<PathBuf>)>, ProviderCredentialProfileErrorV1> {
+        let profiles = self
+            .store
+            .provider_credential_profiles(provider_id)
+            .await
+            .map_err(map_store_error)?;
+        let mut folders = Vec::with_capacity(profiles.len());
+        for profile in profiles {
+            let folder = self
+                .reference_folder(provider_id, &profile.reference_id)
+                .await;
+            folders.push((profile.reference_id, folder));
+        }
+        Ok(folders)
+    }
+
+    async fn reference_folder(
+        &self,
+        provider_id: &ProviderIdV1,
+        reference_id: &str,
+    ) -> Option<PathBuf> {
+        let registered = self
+            .registered_reference(provider_id, reference_id)
+            .await
+            .ok()?;
+        self.folder_of(&registered)
+    }
+
+    /// The folder `registered` names, while it is in place under accounts/.
+    fn folder_of(&self, registered: &RegisteredProviderCredentialProfileV1) -> Option<PathBuf> {
         observe_profile_directory(
             &self.home,
             &registered.profile_directory_name,
@@ -3819,6 +3858,75 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// Each registered account with its folder, as the usage check reads
+    /// them: two IDs of one folder each, and `None` for a folder that is gone.
+    /// Nothing in the accounts' folders changes.
+    #[tokio::test]
+    async fn registered_folders_list_every_account_and_only_look() {
+        let temporary = tempfile::tempdir().unwrap();
+        let home = temporary.path();
+        owner_directory_at(&home.join("accounts"));
+        for name in ["claude-work", "claude-home"] {
+            owner_directory_at(&home.join("accounts").join(name));
+        }
+        let store = Arc::new(
+            SqliteDomainStore::open(&home.join("application-state.sqlite3"))
+                .await
+                .unwrap(),
+        );
+        let registry = ProviderCredentialProfileRegistry::new(home.to_path_buf(), store);
+        for (reference, folder) in [
+            ("acc-work-a", "claude-work"),
+            ("acc-work-b", "claude-work"),
+            ("acc-home", "claude-home"),
+        ] {
+            registry
+                .register(RegisterProviderCredentialProfileBodyV1 {
+                    schema_version: 1,
+                    provider_id: "claude".into(),
+                    reference_id: reference.into(),
+                    profile_directory_name: folder.into(),
+                })
+                .await
+                .unwrap();
+        }
+        std::fs::remove_dir_all(home.join("accounts/claude-home")).unwrap();
+        let contents = || {
+            let mut contents = Vec::new();
+            let mut folders = vec![home.join("accounts")];
+            while let Some(folder) = folders.pop() {
+                for entry in std::fs::read_dir(&folder).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        folders.push(path.clone());
+                        contents.push((path, None));
+                    } else {
+                        let bytes = std::fs::read(&path).unwrap();
+                        contents.push((path, Some(bytes)));
+                    }
+                }
+            }
+            contents.sort();
+            contents
+        };
+        let before = contents();
+        let mut folders = registry
+            .registered_folders(&ProviderIdV1::new("claude").unwrap())
+            .await
+            .unwrap();
+        folders.sort();
+        let work = home.join("accounts/claude-work").canonicalize().unwrap();
+        assert_eq!(
+            folders,
+            [
+                ("acc-home".to_owned(), None),
+                ("acc-work-a".to_owned(), Some(work.clone())),
+                ("acc-work-b".to_owned(), Some(work)),
+            ]
+        );
+        assert_eq!(contents(), before);
     }
 
     #[tokio::test]

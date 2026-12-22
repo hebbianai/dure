@@ -3788,7 +3788,10 @@ test("every Claude signal of the account's limit or login classifies so, and the
 			expected,
 		]),
 		["HTTP 402", [], failed({ api_error_status: 402 }), "usage_limit"],
-		["HTTP 403", [], failed({ api_error_status: 403 }), "authentication_failed"],
+		["HTTP 401", [], failed({ api_error_status: 401 }), "authentication_failed"],
+		// A 403 can be a policy, plan or region refusal that signing in again
+		// cannot fix: one rule with `AgentTurnFailureReasonV1::from_http_status`.
+		["HTTP 403", [], failed({ api_error_status: 403 }), "provider_error"],
 		["HTTP 529", [], failed({ api_error_status: 529 }), "provider_error"],
 	];
 	for (const [name, beforeResult, resultPatch, expected] of cases) {

@@ -188,7 +188,10 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
             return Ok(binding);
         }
         let provider = &self.configuration.provider;
-        let (workspace, cwd) = self.runtime_place(&binding, false, None).await?;
+        let codex_cwd = match provider.kind {
+            ManagedProviderKind::Codex => Some(self.runtime_place(&binding, false, None).await?.1),
+            _ => None,
+        };
         let (_, first_message) =
             structured_prompt_identity(&plan.operation_id).ok_or_else(invalid)?;
         let journal = crate::provider_timeline_journal::ProviderTimelineJournal::new(
@@ -206,8 +209,7 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
                     agy_cloud::Remote::new(
                         self,
                         Arc::new(journal),
-                        workspace,
-                        cwd,
+                        plan.authority.project_id,
                         environment_id.ok_or_else(invalid)?,
                         first_message,
                     )
@@ -215,7 +217,7 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
                 ),
                 ManagedProviderKind::Codex => Arc::new(codex_cloud::CodexCloud::new(
                     executable(provider)?,
-                    cwd,
+                    codex_cwd.ok_or_else(invalid)?,
                     self.credential_profiles.clone(),
                     environment_id,
                     first_message,
