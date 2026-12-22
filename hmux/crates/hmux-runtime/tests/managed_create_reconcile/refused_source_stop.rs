@@ -1226,6 +1226,7 @@ fn assert_next_refresh_replaces_an_exited_target(name: &'static str, corrected: 
     let exited = replacement_root(&exiting);
     wait_for_unfinished_launch_to_exit(&fixture.discovery_root, &exited);
 
+    let mut settles_by = None;
     if !corrected {
         // The same request runs the provider once more, as a new generation.
         let again = fixture.creator().replace_current_and_advance(exiting);
@@ -1234,13 +1235,24 @@ fn assert_next_refresh_replaces_an_exited_target(name: &'static str, corrected: 
             "the exited target still blocks Refresh: {again:?}"
         );
         assert_eq!(fs::read_to_string(&runs).unwrap(), "run\nrun\n");
+        settles_by = Some(Instant::now() + Duration::from_secs(10));
     }
-    let target = advanced(
-        fixture
+    // That Refresh can return while its provider still runs. Until it is gone,
+    // its generation keeps its launch and refuses a corrected one.
+    let target = loop {
+        match fixture
             .creator()
             .replace_current_and_advance(fixture.request.clone())
-            .expect("the corrected Refresh must start"),
-    );
+        {
+            Err(error)
+                if error.code() == MANAGED_CREATE_SUCCESSOR_DIGEST_CONFLICT_CODE
+                    && settles_by.is_some_and(|deadline| Instant::now() < deadline) =>
+            {
+                thread::sleep(Duration::from_millis(20));
+            }
+            corrected => break advanced(corrected.expect("the corrected Refresh must start")),
+        }
+    };
     assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
     assert_ne!(target.session_id, exited.session_id());
     fixture.release(&target);
@@ -1412,6 +1424,52 @@ fn a_corrected_refresh_passes_a_successor_that_got_ready_and_exited() {
 #[test]
 fn a_corrected_refresh_after_a_cut_one_passes_a_successor_that_got_ready_and_exited() {
     assert_corrected_refresh_passes_an_exited_successor("exited-successor-cut", true, true);
+}
+
+/// The successor's Host was killed, so no exit was ever published for it.
+#[test]
+fn a_corrected_refresh_passes_a_successor_whose_host_was_killed() {
+    let fixture = RefreshFixture::new("killed-successor-host");
+    let hold_open = fixture.state.path().join("hold-open");
+    fixture.source();
+    let first = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the first Refresh must start"),
+    );
+    fs::remove_file(&hold_open).unwrap();
+    fixture.wait_for_exited(&first);
+    fs::write(&hold_open, b"1").unwrap();
+    let successor = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the second Refresh must start a successor"),
+    );
+    let found = DiscoveryRoot::open(&fixture.discovery_root)
+        .unwrap()
+        .find_manifest_by_session(&successor.workspace_id, &successor.session_id)
+        .unwrap();
+    let DiscoveryManifest::Ready(ready) = found.manifest else {
+        panic!("the successor must be Ready")
+    };
+    let process = |proof: ProcessProof| ProcessDescriptor {
+        process_id: proof.process_id,
+        start_marker: proof.start_marker,
+    };
+    terminate_exact_process(&process(ready.common.host_process), "successor Host");
+    terminate_exact_provider_session(&process(ready.provider_process), "successor provider");
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(with_another_permission_mode(&fixture.request))
+            .expect("the corrected Refresh must start"),
+    );
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    assert_ne!(target.session_id, successor.session_id);
+    fixture.release(&target);
 }
 
 #[test]

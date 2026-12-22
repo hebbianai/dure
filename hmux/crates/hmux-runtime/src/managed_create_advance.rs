@@ -489,8 +489,8 @@ fn pause_after_successor_persist_for_test() {}
 
 /// A successor created for another launch policy that never runs again is
 /// passed through: the advance continues from it under the current policy. It
-/// was abandoned before completion or retired, or its provider exited, which is
-/// settled here first. A successor that may still run, including one prepared
+/// was abandoned before completion or retired, or its provider is gone, which
+/// is settled here first. A successor that may still run, including one prepared
 /// but not launched yet, keeps the policy it was created with.
 fn terminal_successor(
     discovery_root: &std::path::Path,
@@ -512,14 +512,8 @@ fn terminal_successor(
         | State::Pending
         | State::PreSpawnAbsenceUnverified(_)
         | State::PreSpawnAbsenceCheckpointed(_) => false,
-        State::Completed(receipt) => {
-            super::managed_create_intent::replay_completed_receipt(discovery_root, receipt)
-                .err()
-                .and_then(|error| {
-                    super::managed_create_failure::exact_exited_generation(error.as_ref()).cloned()
-                })
-                .is_some_and(|exited| super::stop_managed_provider(exited.stop_request()).is_ok())
-        }
+        State::Completed(receipt) => ended_generation_stop(discovery_root, &identity, receipt)
+            .is_some_and(|stop| super::stop_managed_provider(&stop).is_ok()),
         // Launched, or already settling: reconciliation finishes only one that
         // is proven gone.
         launched => {
@@ -532,6 +526,35 @@ fn terminal_successor(
         }
     };
     over.then_some(target)
+}
+
+/// The stop that retires a completed generation whose provider is gone. Its
+/// Host publishes that exit, but one that was killed never does, and one that
+/// still shuts down has not yet.
+fn ended_generation_stop(
+    discovery_root: &std::path::Path,
+    identity: &ManagedCreateReconcileRequest,
+    receipt: hmux_runtime_contract::ManagedCreateReceipt,
+) -> Option<ManagedStopRequest> {
+    #[cfg(unix)]
+    if let Ok(hmux_host::local_discovery::DiscoveryManifest::Ready(ready)) =
+        hmux_host::local_discovery::DiscoveryRoot::open(discovery_root)
+            .and_then(|root| {
+                root.find_manifest_by_session(identity.workspace_id(), identity.session_id())
+            })
+            .map(|found| found.manifest)
+        && super::managed_abandonment::require_provider_gone(&ready).is_ok()
+    {
+        // The stop's fence still has to match the generation of the receipt.
+        let evidence = completed_source_evidence(discovery_root, identity, &receipt).ok()?;
+        return super::managed_create_failure::exact_stop_request(&evidence).ok();
+    }
+    #[cfg(windows)]
+    let _ = identity;
+    let error =
+        super::managed_create_intent::replay_completed_receipt(discovery_root, receipt).err()?;
+    super::managed_create_failure::exact_exited_generation(error.as_ref())
+        .map(|exited| exited.stop_request().clone())
 }
 
 fn allocate_successor(
