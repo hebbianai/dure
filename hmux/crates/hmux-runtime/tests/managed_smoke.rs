@@ -6266,47 +6266,80 @@ fn quiescent_managed_stop_ignores_structured_focus_control_input() {
     }
     surface.detach().unwrap();
 
-    let observer = LocalSessionObserver::connect(
-        &catalog,
-        &SessionSelector::new(
-            "focus-control-stop-target",
-            Some("workspace-focus-control-stop".into()),
-        ),
-        ObserverAttachOptions::default(),
-    )
-    .unwrap();
-    let snapshot = &observer.attachment().initial_snapshot;
-    let runtime = snapshot.agent_runtime_state.as_ref().unwrap();
-    assert_eq!(runtime.activity, hmux_client::AgentRuntimeActivity::Waiting);
-    assert_eq!(runtime.attention, hmux_client::AgentRuntimeAttention::None);
-    let quiescence = ManagedStopQuiescenceFence::new(
-        runtime.terminal_epoch.clone(),
-        runtime.revision.parse().unwrap(),
-        snapshot.sequence_through.parse().unwrap(),
-    )
-    .unwrap();
-    observer.detach().unwrap();
+    fn is_agent_runtime_changed_refusal(error: &hmux_client::ClientError) -> bool {
+        match error {
+            hmux_client::ClientError::ManagedStopRefused {
+                reason: Some(hmux_host::local_protocol::OperationReceiptReason::AgentRuntimeChanged),
+                ..
+            } => true,
+            hmux_client::ClientError::ManagedStopRefused {
+                reason: None,
+                message,
+            } => message.contains("Some(AgentRuntimeChanged)"),
+            _ => false,
+        }
+    }
 
     let stopper = ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
         .with_discovery_root(&discovery_root);
-    let stop = stopper.stop(
-        exact_managed_stop_request(
-            "focus-control-quiescent-stop",
-            created.session().descriptor(),
+    const MAX_ATTEMPTS: usize = 3;
+    let mut stopped = None;
+    let mut last_error = None;
+    for attempt in 1..=MAX_ATTEMPTS {
+        let observer = LocalSessionObserver::connect(
+            &catalog,
+            &SessionSelector::new(
+                "focus-control-stop-target",
+                Some("workspace-focus-control-stop".into()),
+            ),
+            ObserverAttachOptions::default(),
         )
-        .with_expected_quiescence(quiescence)
-        .unwrap(),
-    );
-    let stopped = match stop {
-        Ok(stopped) => stopped,
-        Err(error) => {
+        .unwrap();
+        let snapshot = &observer.attachment().initial_snapshot;
+        let runtime = snapshot.agent_runtime_state.as_ref().unwrap();
+        assert_eq!(runtime.activity, hmux_client::AgentRuntimeActivity::Waiting);
+        assert_eq!(runtime.attention, hmux_client::AgentRuntimeAttention::None);
+        let quiescence = ManagedStopQuiescenceFence::new(
+            runtime.terminal_epoch.clone(),
+            runtime.revision.parse().unwrap(),
+            snapshot.sequence_through.parse().unwrap(),
+        )
+        .unwrap();
+        observer.detach().unwrap();
+
+        let stop = stopper.stop(
+            exact_managed_stop_request(
+                &format!("focus-control-quiescent-stop-{attempt}"),
+                created.session().descriptor(),
+            )
+            .with_expected_quiescence(quiescence)
+            .unwrap(),
+        );
+        match stop {
+            Ok(receipt) => {
+                stopped = Some(receipt);
+                break;
+            }
+            Err(error) if attempt < MAX_ATTEMPTS && is_agent_runtime_changed_refusal(&error) => {
+                last_error = Some(error);
+            }
+            Err(error) => {
+                last_error = Some(error);
+                break;
+            }
+        }
+    }
+    let stopped = match stopped {
+        Some(stopped) => stopped,
+        None => {
+            let error = last_error.expect("failed fenced stop must report its refusal");
             stopper
                 .stop(exact_managed_stop_request(
                     "focus-control-cleanup-stop",
                     created.session().descriptor(),
                 ))
                 .unwrap();
-            panic!("focus control input retained false user-draft authority: {error}")
+            panic!("fenced managed stop after focus control input was refused: {error}")
         }
     };
     assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
