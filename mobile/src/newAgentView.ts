@@ -25,6 +25,7 @@ import {
 	readNew,
 	recoverNew,
 	rememberNewProvider,
+	removed,
 	type KeptNew,
 	type NewAnswer,
 	type NewAttempt,
@@ -372,7 +373,10 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				idempotencyKey: attempt.input.idempotencyKey,
 				includeStart: true,
 			});
-			if ("result" in answer && answer.result.receipt === null) {
+			if (
+				"result" in answer &&
+				(answer.result.receipt === null || removed(answer.result))
+			) {
 				kept = { version: 1, draft: kept.draft };
 				failure = undefined;
 				notice = undefined;
@@ -536,7 +540,11 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					})
 				: await startAttempt(attempt);
 			if ("error" in answer) failure = answer.error;
-			else {
+			else if (removed(answer.result)) {
+				kept = { version: 1, draft: kept.draft };
+				save();
+				notice = t("new.notStarted");
+			} else {
 				if (attempt.input.providerId)
 					rememberNewProvider(
 						ports.storage,

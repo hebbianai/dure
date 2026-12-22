@@ -1,4 +1,5 @@
 use super::*;
+use crate::managed_launch_left::LaunchLeft;
 use cloud::require_local;
 
 impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainStore> {
@@ -166,6 +167,35 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
                 return self.stop_cloud(binding).await;
             }
             self.stop_binding(binding, false).await
+        })
+    }
+
+    fn stop_unrecorded<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+        Box::pin(async move {
+            if cloud::run(&self.store, &binding.agent_id).await?.is_some() {
+                return self.stop_cloud(binding).await.map(drop);
+            }
+            let agent = self
+                .store
+                .agent(&binding.agent_id)
+                .await
+                .map_err(|_| unavailable())?
+                .ok_or_else(invalid)?;
+            let files = runtime_files(&self.configuration, binding)?;
+            match managed_connection_driver::managed_connection_driver_left(
+                &self.configuration,
+                agent.workspace_id.as_str(),
+                &files,
+            )
+            .await
+            {
+                LaunchLeft::Nothing => Ok(()),
+                LaunchLeft::Session => self.stop_binding(binding, false).await.map(drop),
+                LaunchLeft::Unknown => Err(stop_failed()),
+            }
         })
     }
 
