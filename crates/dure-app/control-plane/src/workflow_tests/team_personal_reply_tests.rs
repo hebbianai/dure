@@ -442,6 +442,136 @@ async fn chat_acceptance_stays_sent_until_the_completed_turn_proves_read() {
     );
 }
 
+/// A stopped agent that something waits for is removed: its removal names
+/// it, and what waited for it is refused.
+#[tokio::test]
+async fn a_stopped_agent_removed_has_what_waited_for_it_refused() {
+    let mut mentioned = Mentioned::start().await;
+    let (chat, _provider) = super::super::child_result_delivery_tests::chat_agent(
+        &mentioned.state,
+        "removed-agent",
+        "Removed agent",
+        "removed-conversation",
+        "removed-interaction",
+    )
+    .await;
+    mentioned.agent = add(&mentioned.state, "removed-agent", &mentioned.notes).await;
+    chat.stop(&mentioned.state).await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(&mentioned, &conversation, None, "removed-1", "Still there?").await;
+    let opened = mentioned.opened().await;
+    let delivery = || async {
+        opened
+            .message_deliveries(conversation.clone(), vec![seq])
+            .await
+            .unwrap()[0]
+            .state
+    };
+    let mut route = Route::default();
+    pass(&mentioned.state, &opened, &mut route, &Runtimes)
+        .await
+        .unwrap();
+    assert_eq!(delivery().await, DeliveryState::Pending);
+
+    let mut changes = mentioned
+        .state
+        .agent_runtime_changes
+        .feed_with_coalesce(std::time::Duration::ZERO);
+    let body = crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+        schema_version: 1,
+        agent_id: chat.binding.agent_id.clone(),
+    };
+    crate::agent_runtime_remove_apply::apply(&mentioned.state, "remove-stopped", body)
+        .await
+        .unwrap();
+    let changed = tokio::time::timeout(std::time::Duration::from_secs(5), changes.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(route.runtime_changed(&changed));
+    pass(&mentioned.state, &opened, &mut route, &Runtimes)
+        .await
+        .unwrap();
+    assert_eq!(delivery().await, DeliveryState::Refused);
+}
+
+/// A Chat agent whose provider exited: what the person writes to it waits,
+/// and the route rests, until its relaunched provider records its start.
+#[tokio::test]
+async fn a_chat_agent_takes_what_waited_once_its_provider_starts_again() {
+    use crate::agent_conversation::AgentConversationNotificationKindV1 as Kind;
+    use crate::phone_hub::personal_route::conversation_change;
+    let mut mentioned = Mentioned::start().await;
+    let (mut chat, _provider) = super::super::child_result_delivery_tests::chat_agent(
+        &mentioned.state,
+        "relaunched-agent",
+        "Relaunched agent",
+        "relaunched-conversation",
+        "relaunched-interaction",
+    )
+    .await;
+    mentioned.agent = add(&mentioned.state, "relaunched-agent", &mentioned.notes).await;
+    let exited = chat.lifecycle(
+        "relaunched-exited",
+        AgentTimelineLifecycleStateV1::SessionExited,
+    );
+    chat.commit(&mentioned.state, vec![exited]).await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(
+        &mentioned,
+        &conversation,
+        None,
+        "relaunched-1",
+        "Still there?",
+    )
+    .await;
+    let opened = mentioned.opened().await;
+    let delivery = || async {
+        opened
+            .message_deliveries(conversation.clone(), vec![seq])
+            .await
+            .unwrap()[0]
+            .state
+    };
+    let mut route = Route::default();
+    let passed = pass(&mentioned.state, &opened, &mut route, &Runtimes)
+        .await
+        .unwrap();
+    assert_eq!(passed, Passed::default());
+    assert_eq!(delivery().await, DeliveryState::Pending);
+
+    // Its relaunched provider records its start, which names it.
+    let mut notifications = mentioned.state.agent_conversations.notifications();
+    let ready = chat.lifecycle(
+        "relaunched-ready",
+        AgentTimelineLifecycleStateV1::SessionReady,
+    );
+    chat.commit(&mentioned.state, vec![ready]).await;
+    let (notification, changed) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let notification = notifications.recv().await.unwrap();
+            if let Some(changed) = conversation_change(&mentioned.state, &notification).await {
+                break (notification, changed);
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let mut streamed = notification.clone();
+    streamed.kinds = vec![Kind::LiveText];
+    assert!(
+        conversation_change(&mentioned.state, &streamed)
+            .await
+            .is_none()
+    );
+    assert!(route.runtime_changed(&changed));
+    let passed = pass(&mentioned.state, &opened, &mut route, &Runtimes)
+        .await
+        .unwrap();
+    assert!(passed.moved, "{passed:?}");
+    assert_eq!(delivery().await, DeliveryState::Taken);
+}
+
 #[tokio::test]
 async fn a_chat_input_the_provider_did_not_take_does_not_get_an_answer() {
     let mentioned = Mentioned::start().await;
