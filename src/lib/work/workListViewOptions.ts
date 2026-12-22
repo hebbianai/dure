@@ -218,7 +218,7 @@ export function workRowConnection(
 	};
 }
 
-export type WorkListGroupKind =
+type WorkListGroupKind =
 	| "pinned"
 	| "section"
 	| "project"
@@ -233,7 +233,7 @@ export interface WorkProjectedGroup<R> extends WorkGroup<R> {
 	readonly removable?: boolean;
 }
 
-export interface WorkProjectedBand<R> {
+interface WorkProjectedBand<R> {
 	readonly key: "projects" | "connections";
 	readonly groups: readonly WorkProjectedGroup<R>[];
 }
