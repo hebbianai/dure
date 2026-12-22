@@ -236,3 +236,311 @@ pub(super) fn read_retirement_record(
     validate_record(&record, workspace_id, session_id)?;
     Ok(Some(record))
 }
+
+pub fn checkpoint_retirement_exact(
+    discovery_root: &Path,
+    receipt: &ManagedStopReceipt,
+) -> Result<ManagedCreateRetirement, String> {
+    update_retirement_exact(discovery_root, receipt, false)
+}
+
+pub fn finalize_retirement_exact(
+    discovery_root: &Path,
+    receipt: &ManagedStopReceipt,
+) -> Result<ManagedCreateRetirement, String> {
+    update_retirement_exact(discovery_root, receipt, true)
+}
+
+pub(super) fn update_retirement_exact(
+    discovery_root: &Path,
+    receipt: &ManagedStopReceipt,
+    finalize: bool,
+) -> Result<ManagedCreateRetirement, String> {
+    let retirement = update_retirement_record(discovery_root, receipt, finalize)?;
+    // A retired record no longer writes the conversation its Host observed.
+    // Read again without the record's lock, so that the conversation shard
+    // is taken first; a retry after a crash forgets it then.
+    if finalize
+        && let Ok(Some(record)) =
+            read_retirement_record(discovery_root, receipt.workspace_id(), receipt.session_id())
+    {
+        forget_released_observation(&discovery_root.join(LEDGER_DIRECTORY), &record);
+    }
+    Ok(retirement)
+}
+
+pub(super) fn update_retirement_record(
+    discovery_root: &Path,
+    receipt: &ManagedStopReceipt,
+    finalize: bool,
+) -> Result<ManagedCreateRetirement, String> {
+    receipt
+        .validate()
+        .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))?;
+    let directory = discovery_root.join(LEDGER_DIRECTORY);
+    match fs::symlink_metadata(&directory) {
+        Ok(_) => ensure_private_directory(&directory)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ManagedCreateRetirement::NoLedger);
+        }
+        Err(_) => {
+            return Err("hmux_managed_create_ledger_invalid: directory is unreadable".to_string());
+        }
+    }
+    let record_key = logical_key(receipt.workspace_id(), receipt.session_id());
+    let (lock_path, shard_path) = shard_paths(&directory, &record_key)?;
+    let _lock = acquire_shard_lock(&lock_path)?;
+    let mut shard = read_shard_or_default(&shard_path)?;
+    validate_shard(&shard, shard_index(&record_key)?)?;
+    let Some(mut record) = shard.records.get(&record_key).cloned() else {
+        return Ok(ManagedCreateRetirement::NoLedger);
+    };
+    validate_record(&record, receipt.workspace_id(), receipt.session_id())?;
+    record.state = match &record.state {
+        ManagedCreateLedgerRecordState::Completed {
+            receipt: create_receipt,
+            retired,
+            retiring_stop_receipt,
+        } => {
+            validate_completed_generation(create_receipt, receipt)?;
+            if *retired {
+                return Ok(ManagedCreateRetirement::Exact);
+            }
+            validate_retirement_owner(retiring_stop_receipt.as_deref(), receipt, finalize)?;
+            ManagedCreateLedgerRecordState::Completed {
+                receipt: create_receipt.clone(),
+                retired: finalize,
+                retiring_stop_receipt: Some(encode_stop_receipt(receipt)?),
+            }
+        }
+        ManagedCreateLedgerRecordState::LaunchReleased {
+            host_process,
+            starting_generation,
+        } => {
+            validate_uncompleted_generation(
+                discovery_root,
+                &record,
+                host_process,
+                starting_generation.as_deref(),
+                receipt,
+            )?;
+            if finalize {
+                return Err(
+                    "hmux_managed_create_ledger_invalid: retirement was not checkpointed"
+                        .to_string(),
+                );
+            }
+            ManagedCreateLedgerRecordState::RetiringBeforeCreateCompletion {
+                stop_receipt: encode_stop_receipt(receipt)?,
+            }
+        }
+        ManagedCreateLedgerRecordState::RetiringBeforeCreateCompletion { stop_receipt } => {
+            validate_same_stop_generation(stop_receipt, receipt)?;
+            if finalize {
+                ManagedCreateLedgerRecordState::RetiredBeforeCreateCompletion {
+                    stop_receipt: stop_receipt.clone(),
+                }
+            } else {
+                record.state.clone()
+            }
+        }
+        ManagedCreateLedgerRecordState::RetiredBeforeCreateCompletion { stop_receipt } => {
+            validate_same_stop_generation(stop_receipt, receipt)?;
+            return Ok(ManagedCreateRetirement::Exact);
+        }
+        ManagedCreateLedgerRecordState::RootLineagePending => {
+            return Err(
+                "hmux_managed_create_ledger_invalid: Root lineage is not yet admitted".to_string(),
+            );
+        }
+        ManagedCreateLedgerRecordState::SuccessorLineagePending => {
+            return Err(
+                "hmux_managed_create_ledger_invalid: successor lineage is not yet actionable"
+                    .to_string(),
+            );
+        }
+        ManagedCreateLedgerRecordState::PreSpawnAbsenceUnverified
+        | ManagedCreateLedgerRecordState::Prepared
+        | ManagedCreateLedgerRecordState::PreSpawnAbsenceCheckpointed => {
+            if finalize {
+                return Err(
+                    "hmux_managed_create_ledger_invalid: retirement was not checkpointed"
+                        .to_string(),
+                );
+            }
+            // A current broker reserves `prepared` before checking for an
+            // already-running managed generation. When that generation
+            // predates the create ledger, the broker deliberately refuses to
+            // adopt it and leaves this side-effect-free reservation behind.
+            // An exact managed-stop receipt proves the independently fenced
+            // predecessor has now exited. Permanently retire the logical ID
+            // before allowing the recovery saga to create its fresh target;
+            // a concurrent creator still has to CAS this prepared record and
+            // therefore cannot release another Host after this checkpoint.
+            ManagedCreateLedgerRecordState::RetiringBeforeCreateCompletion {
+                stop_receipt: encode_stop_receipt(receipt)?,
+            }
+        }
+        ManagedCreateLedgerRecordState::SpawnReserved { .. } => {
+            return Err(
+                "hmux_managed_create_ledger_invalid: stop does not match a released create generation"
+                    .to_string(),
+            );
+        }
+        ManagedCreateLedgerRecordState::AbandonedBeforeCreateCompletion => {
+            return Err(
+                "hmux_managed_create_ledger_invalid: abandoned create has no stopped generation"
+                    .to_string(),
+            );
+        }
+        ManagedCreateLedgerRecordState::CleanupClosedBeforeCreateAdmission => {
+            return Err(
+                "hmux_managed_create_ledger_invalid: cleanup-closed create has no stopped generation"
+                    .to_string(),
+            );
+        }
+    };
+    shard.records.insert(record_key, record);
+    write_shard(&directory, &shard_path, &shard)?;
+    Ok(ManagedCreateRetirement::Exact)
+}
+
+pub(super) fn validate_uncompleted_generation(
+    discovery_root: &Path,
+    record: &ManagedCreateLedgerRecord,
+    host_process: &ProcessDescriptor,
+    starting_generation: Option<&ManagedStartingGeneration>,
+    stop: &ManagedStopReceipt,
+) -> Result<(), String> {
+    let root = DiscoveryRoot::open(discovery_root)
+        .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))?;
+    let found = root
+        .find_manifest_by_session(&record.workspace_id, &record.session_id)
+        .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))?;
+    let DiscoveryManifest::Exited(exited) = &found.manifest else {
+        return Err(
+            "hmux_managed_create_ledger_invalid: stopped uncompleted generation changed"
+                .to_string(),
+        );
+    };
+    let common = found.manifest.common();
+    let generation = found.manifest.generation();
+    if common.session_class != SessionClass::Managed
+        || common.claim_linkage.kickoff_action_id.as_deref()
+            != Some(record.idempotency_key.as_str())
+        || common.host_process.process_id != host_process.process_id
+        || common.host_process.start_marker != host_process.start_marker
+        || common.lifetime.runner_principal != stop.runner_principal()
+        || common.lifetime.runner_instance != stop.runner_instance()
+        || common.lifetime.channel_epoch != stop.channel_epoch()
+        || generation.host_instance_id != stop.host_instance_id()
+        || generation.terminal_epoch.as_deref() != Some(stop.terminal_epoch())
+        || starting_generation.is_some_and(|starting| {
+            starting.host_process != *host_process
+                || starting.provider_process.process_id
+                    != exited.tombstone.provider_process.process_id
+                || starting.provider_process.start_marker
+                    != exited.tombstone.provider_process.start_marker
+                || !starting.generation_fence.matches_generation(
+                    stop.runner_principal(),
+                    stop.runner_instance(),
+                    &stop.channel_epoch().to_string(),
+                    stop.host_instance_id(),
+                    stop.terminal_epoch(),
+                )
+        })
+    {
+        return Err(
+            "hmux_managed_create_ledger_invalid: stopped uncompleted generation changed"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn validate_completed_generation(
+    serialized: &str,
+    stop: &ManagedStopReceipt,
+) -> Result<(), String> {
+    let create: ManagedCreateReceipt = serde_json::from_str(serialized).map_err(|_| {
+        "hmux_managed_create_ledger_invalid: completed create receipt is malformed".to_string()
+    })?;
+    create
+        .validate()
+        .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))?;
+    let fence = create.generation_fence().ok_or_else(|| {
+        "hmux_managed_create_ledger_invalid: completed create receipt has no generation fence"
+            .to_string()
+    })?;
+    if create.workspace_id() != stop.workspace_id()
+        || create.session_id() != stop.session_id()
+        || !fence.matches_generation(
+            stop.runner_principal(),
+            stop.runner_instance(),
+            &stop.channel_epoch().to_string(),
+            stop.host_instance_id(),
+            stop.terminal_epoch(),
+        )
+    {
+        return Err(
+            "hmux_managed_create_ledger_invalid: stopped generation does not match create receipt"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn validate_retirement_owner(
+    serialized: Option<&str>,
+    receipt: &ManagedStopReceipt,
+    finalize: bool,
+) -> Result<(), String> {
+    match serialized {
+        Some(existing) => validate_same_stop_generation(existing, receipt),
+        None if finalize => {
+            Err("hmux_managed_create_ledger_invalid: retirement was not checkpointed".to_string())
+        }
+        None => Ok(()),
+    }
+}
+
+pub(super) fn validate_same_stop_generation(
+    serialized: &str,
+    receipt: &ManagedStopReceipt,
+) -> Result<(), String> {
+    let existing = decode_persisted_stop_receipt(
+        serialized,
+        "hmux_managed_create_ledger_invalid: retiring stop receipt is malformed",
+    )?;
+    let changed = if existing.stop_id() != receipt.stop_id() {
+        Some("stop id")
+    } else if existing.workspace_id() != receipt.workspace_id() {
+        Some("workspace id")
+    } else if existing.session_id() != receipt.session_id() {
+        Some("session id")
+    } else if existing.runner_principal() != receipt.runner_principal() {
+        Some("runner principal")
+    } else if existing.runner_instance() != receipt.runner_instance() {
+        Some("runner instance")
+    } else if existing.channel_epoch() != receipt.channel_epoch() {
+        Some("channel epoch")
+    } else if existing.host_instance_id() != receipt.host_instance_id() {
+        Some("Host instance id")
+    } else if existing.terminal_epoch() != receipt.terminal_epoch() {
+        Some("terminal epoch")
+    } else {
+        None
+    };
+    if let Some(changed) = changed {
+        return Err(format!(
+            "hmux_managed_create_ledger_invalid: another generation owns retirement ({changed} changed)"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn encode_stop_receipt(receipt: &ManagedStopReceipt) -> Result<String, String> {
+    serde_json::to_string(receipt).map_err(|_| {
+        "hmux_managed_create_ledger_failed: stop receipt serialization failed".to_string()
+    })
+}
