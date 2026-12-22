@@ -11,6 +11,7 @@ export const en: Record<string, string> = {
   "agents.startFailure.notRepository": "The worktree couldn't be created: the project's folder can't be read as a Git repository.",
   "agents.startFailure.signInSameAccount": "That account's sign-in can't be used. Sign in again.",
   "agents.startFailure.folderGone": "The agent's folder is no longer there.",
+  "agents.startFailure.folderWaiting": "The agent starts once you answer, in Dure on the computer it runs on, whether to trust its folder.",
   "agents.startFailure.chatThere": "{provider}'s chat program didn't start on {host}.",
   "agents.startFailure.terminalThere": "{provider} didn't start in its terminal on {host}.",
   "agents.startFailure.notConnected": "{provider} started, but Dure couldn't connect to it.",

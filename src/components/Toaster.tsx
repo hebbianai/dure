@@ -5,6 +5,7 @@ import {
   AgentUpdateNotice,
   useAgentUpdateCard,
 } from "@/components/agents/AgentUpdateNotice";
+import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
 import { UpdateNoticeQueue } from "@/components/common/UpdateNoticeQueue";
 import { RestartPreparationNotice } from "@/components/common/RestartPreparationNotice";
 import {
@@ -25,6 +26,7 @@ import { SshKeyAskPhones } from "@/components/ssh/SshKeyAskPhones";
 import { SshRefusalStepsDialog } from "@/components/ssh/SshRefusalStepsDialog";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { useFolderQuestions } from "@/lib/agents/folderQuestions";
 import { t } from "@/lib/i18n";
 import {
   claimPaneToasts,
@@ -167,6 +169,9 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   // it comes after an update and agents to restore, before the rest.
   const keyAsks = useWaitingSshKeyAsks(mainWindow);
   const keyAsk = mainWindow && keyAsks.length > 0;
+  // An agent's start waits on this answer: it comes right after a server key.
+  const folderQuestions = useFolderQuestions(mainWindow);
+  const folderQuestion = folderQuestions.length > 0;
   return (
     <>
       <RestartPreparationNotice />
@@ -191,6 +196,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
             visibleNotice !== undefined ||
             restoreAll ||
             keyAsk ||
+            folderQuestion ||
             lowDisk
           }
         />
@@ -205,9 +211,19 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
       ) : null}
       {mainWindow ? <SshKeyAskPhones waiting={keyAsks} /> : null}
       {mainWindow ? (
+        <FolderQuestionCorner
+          waiting={folderQuestions}
+          hidden={modalOpen || visibleNotice !== undefined || restoreAll || keyAsk}
+        />
+      ) : null}
+      {mainWindow ? (
         <LowDiskSpaceNotice
           hidden={
-            modalOpen || visibleNotice !== undefined || restoreAll || keyAsk
+            modalOpen ||
+            visibleNotice !== undefined ||
+            restoreAll ||
+            keyAsk ||
+            folderQuestion
           }
         />
       ) : null}
@@ -223,6 +239,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
             restoreAll ||
             agentUpdate ||
             keyAsk ||
+            folderQuestion ||
             lowDisk
           }
         />

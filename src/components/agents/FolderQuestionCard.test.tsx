@@ -1,0 +1,103 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
+import { t } from "@/lib/i18n";
+import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
+
+const answer = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => ({ kind: "ended" as const })));
+vi.mock("@/lib/agents/folderQuestions", async (original) => ({
+	...(await original<typeof import("@/lib/agents/folderQuestions")>()),
+	answerFolderQuestion: answer,
+}));
+
+const folder = `/Users/dev/${"a-long-folder-name/".repeat(12)}cedar`;
+const question = (patch: Partial<FolderQuestion> = {}): FolderQuestion => ({
+	operationId: "start-1",
+	folder,
+	provider: "antigravity",
+	account: "agy-work",
+	agentName: "review",
+	askedBy: { agentId: "agent-lead" },
+	askedAtMs: 1,
+	...patch,
+});
+const card = () => screen.getByRole("region");
+const button = (key: string) => within(card()).getByRole("button", { name: t(key) });
+const press = (target: HTMLElement) => {
+	fireEvent.pointerDown(target);
+	fireEvent.click(target, { detail: 1 });
+};
+const show = (waiting: FolderQuestion[], hidden = false) => (
+	<FolderQuestionCorner waiting={waiting} hidden={hidden} />
+);
+
+beforeEach(() => {
+	vi.useFakeTimers();
+	answer.mockClear();
+});
+afterEach(() => {
+	cleanup();
+	vi.useRealTimers();
+});
+
+describe("the card that asks whether to trust a folder", () => {
+	it("names the whole folder, the provider, the account, the agent and who asked", () => {
+		render(show([question(), question({ operationId: "start-2" })]));
+		const text = card().textContent ?? "";
+		for (const said of [
+			folder,
+			t("agents.folderTrust.title", { provider: "Antigravity" }),
+			"agy-work",
+			t("agents.folderTrust.askedBy", { asker: "agent-lead", agent: "review" }),
+			t("agents.folderTrust.effectAntigravity"),
+			t("agents.folderTrust.more", { count: 1 }),
+		])
+			expect(text).toContain(said);
+		expect(within(card()).getByText(folder).className).not.toMatch(/truncate|line-clamp|text-ellipsis/u);
+	});
+
+	it("takes no focus, and puts Don't trust before Trust", async () => {
+		render(show([question()]));
+		await act(() => vi.advanceTimersByTimeAsync(600));
+		expect(document.activeElement).toBe(document.body);
+		expect(within(card()).getAllByRole("button").map((it) => it.textContent)).toEqual([
+			t("agents.folderTrust.dontTrust"),
+			t("agents.folderTrust.trust"),
+		]);
+	});
+
+	it("answers nothing for a press or a key that came while it was new", async () => {
+		render(show([question()]));
+		press(button("agents.folderTrust.trust"));
+		fireEvent.keyDown(button("agents.folderTrust.trust"), { key: "Enter" });
+		await act(() => vi.advanceTimersByTimeAsync(600));
+		// The click of the key that went down before the card had stood.
+		fireEvent.click(button("agents.folderTrust.trust"), { detail: 0 });
+		expect(answer).not.toHaveBeenCalled();
+	});
+
+	it("gives the person's answer for this question", async () => {
+		const asked = question();
+		render(show([asked]));
+		await act(() => vi.advanceTimersByTimeAsync(600));
+		await act(async () => press(button("agents.folderTrust.trust")));
+		expect(answer).toHaveBeenLastCalledWith(asked, true, [asked]);
+		await act(async () => press(button("agents.folderTrust.dontTrust")));
+		expect(answer).toHaveBeenLastCalledWith(asked, false, [asked]);
+	});
+
+	it("holds again for the next question and after a modal", async () => {
+		const next = question({ operationId: "start-2", folder: "/work/other" });
+		const view = render(show([question()]));
+		await act(() => vi.advanceTimersByTimeAsync(600));
+		view.rerender(show([next]));
+		press(button("agents.folderTrust.trust"));
+		await act(() => vi.advanceTimersByTimeAsync(600));
+		view.rerender(show([next], true));
+		expect(screen.queryByRole("region")).toBeNull();
+		view.rerender(show([next]));
+		press(button("agents.folderTrust.trust"));
+		expect(answer).not.toHaveBeenCalled();
+	});
+});

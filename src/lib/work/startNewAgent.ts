@@ -4,6 +4,7 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace } from "./cloudPlace";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
+import { FOLDER_TRUST_DECLINED, waitsForFolderTrust } from "@/lib/ipc/dureFolderQuestions";
 import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
 import { resolveAgentRuntimeCredentialPreparation } from "@/lib/agents/agentRuntimeCredentialSwitch";
 import { resolveProjectBackend } from "@/lib/agents/projectBackend";
@@ -302,8 +303,28 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			}
 			throw agentRunTransportError(cause);
 		});
-	return completeStart(request, attempt.prepared, call);
+	return completeStart(request, attempt.prepared, await folderAnswered(attempt, call));
 };
+
+/** How often New looks whether its start's folder question is answered. */
+const FOLDER_ANSWER_POLL_MS = 1_500;
+
+/** The start once the person has answered whether to trust its folder. This
+ * computer's main window asks; the backend then starts the agent or ends the
+ * start. Another computer's question is answered there, so New says so. */
+async function folderAnswered(
+	attempt: NewAgentAttempt,
+	call: DureBackendResponse,
+): Promise<DureBackendResponse> {
+	let latest = call;
+	while (!attempt.request.hostId && waitsForFolderTrust(asRecord(latest.result.receipt))) {
+		await new Promise((resolve) => setTimeout(resolve, FOLDER_ANSWER_POLL_MS));
+		latest = await statusOf(attempt).catch((cause: unknown) => {
+			throw agentRunTransportError(cause);
+		});
+	}
+	return latest;
+}
 
 async function completeStart(
 	request: StartNewAgentRequest,
@@ -379,7 +400,9 @@ async function completeStart(
 				"agent_run_start_pending",
 			lifecycle.state === "prompt_delivery_uncertain"
 				? t("work.new.promptUncertain")
-				: lifecycle.terminalCode
+				: lifecycle.terminalCode === FOLDER_TRUST_DECLINED
+					? t("agents.startFailure.folderNotTrusted")
+					: lifecycle.terminalCode
 					? t("agents.startFailure.general")
 					: t("work.new.startPending"),
 			details,

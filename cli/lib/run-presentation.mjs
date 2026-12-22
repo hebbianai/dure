@@ -6,7 +6,7 @@ import {
 } from "./app-control-client.mjs";
 import { backendHostLinksOrNone } from "./backend-host-links.mjs";
 import { AGENT_SPAWN_SEND_DELIVERIES, agentSpawnLaunchProjection } from "./agent-spawn-query.mjs";
-import { startupGateGuidance, stoppedAtStartupGate } from "./run-startup-gate.mjs";
+import { folderTrustGuidance, startupGateGuidance, stoppedAtStartupGate } from "./run-startup-gate.mjs";
 import { runLoginGuidance } from "./spawn-credential-refusal.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
 export {
@@ -331,7 +331,7 @@ export function runReceiptSummary(report, presentation = null) {
 /** What to do about a Run that stopped short, where the CLI knows: a Codex
  * login it can't use, or a first-run question only a person answers. */
 export const runReceiptGuidance = (report, presentation = null) =>
-  runLoginGuidance(report) ?? startupGateGuidance(report, presentation);
+  runLoginGuidance(report) ?? folderTrustGuidance(report) ?? startupGateGuidance(report, presentation);
 
 /** Why a Run stopped short, from the receipt's recovery or terminal code:
  *  the stage that failed, its machine code, the bounded detail line, and what
