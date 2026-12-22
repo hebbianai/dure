@@ -15,7 +15,7 @@ use hmux_client::{
     AttachReplay, ClientError, ConnectionOptions, LocalAttachRole, LocalConnection, LocalSession,
     LocalSessionCatalog, StandaloneCreateRequest, StandaloneSessionCreator,
 };
-use hmux_host::local_protocol::{FrameBody, Input, ReconnectCursor};
+use hmux_host::local_protocol::{FrameBody, Input, ReconnectCursor, ScreenSnapshot};
 use std::time::{Duration, Instant};
 
 /// How long a drained read waits for a frame that is already on its way.
@@ -132,6 +132,24 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window == needle)
 }
 
+/// Reads the screen until it shows `expected`, one snapshot at a time, so the
+/// wait never depends on keeping pace with a live stream.
+fn wait_for_screen(session: &LocalSession, expected: &[u8]) -> ScreenSnapshot {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let snapshot = session.read_screen(None).unwrap();
+        if contains(&snapshot.repaint_bytes, expected) {
+            return snapshot;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the screen never showed {:?}",
+            String::from_utf8_lossy(expected)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The end-to-end claim: a reattach that offers a cursor gets the bytes it
 /// missed and *not* the screen it already has.
 ///
@@ -216,31 +234,14 @@ fn a_cursor_the_host_retired_falls_back_to_a_snapshot_that_reports_the_gap() {
     let cursor = first.reconnect_cursor();
     drop(first);
 
-    let mut producer = fixture.attach(None);
-    producer
-        .writer()
-        .send(FrameBody::Input(Input {
-            request_id: "flood".into(),
-            controller_generation: producer.hello_ack().controller_generation,
-            bytes: b"flood\n".to_vec(),
-        }))
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    producer.set_read_timeout(None).unwrap();
-    loop {
-        assert!(
-            Instant::now() < deadline,
-            "provider never finished flooding"
-        );
-        match producer.read_body().unwrap() {
-            FrameBody::OutputDelta(delta) if contains(&delta.bytes, b"flood-done") => break,
-            FrameBody::Exit(exit) => panic!("provider exited during flood: {}", exit.reason),
-            _ => {}
-        }
-    }
-    drain(&mut producer);
-    let flooded_through = producer.reconnect_cursor().after_output_seq;
-    drop(producer);
+    // Nobody reads the flood as it streams. A live reader that falls behind it
+    // is refused by the Host with `ResourceLimit` ("requires snapshot
+    // recovery"), which is the Host's answer to a slow reader rather than a
+    // fault, and on a busy runner it decides whether this test can pass. The
+    // input goes through the one-shot writer, which returns at its receipt,
+    // and the end of the flood is read off the screen.
+    fixture.session.send_input(b"flood\n".to_vec()).unwrap();
+    let flooded_through = wait_for_screen(&fixture.session, b"flood-done").sequence_through;
 
     let resumed = fixture.attach(Some(cursor.clone()));
 

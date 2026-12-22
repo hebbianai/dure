@@ -68,7 +68,7 @@ fn refuse_to_link(target: &str) {
     println!(
         "cargo:warning=HMUX_GHOSTTY_VT_PROOF_PREFIX is not set, so this can be checked and linted but not built: \
          the build never downloads or builds Ghostty. On a Mac with Apple silicon, or on Linux x86_64 for \
-         x86_64-unknown-linux-musl, run cargo through the repository's \
+         a Linux musl target, run cargo through the repository's \
          `sh scripts/with-hmux-build-environment.sh {target} -- cargo ...`, which prepares a proof for {target}; \
          on other hosts, see \"Without a Mac with Apple silicon\" in CONTRIBUTING.md"
     );

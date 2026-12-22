@@ -41,25 +41,24 @@ const turnSkipped = (job) => job?.name === TURN_JOB_NAME && job.conclusion === "
 const timeOf = (value) => Date.parse(value ?? "") || 0;
 const waitingMacosJobs = (jobs) => jobs.filter((job) => isHostedMacos(job) && jobIsWaiting(job));
 
-// The release's last jobs on hosted macOS runners, which it queues together.
+// The release's last job on a hosted macOS runner. Its Linux supply runs on
+// hosted Linux since #2866.
 export const RELEASE_BUILD_JOB = "build";
-export const RELEASE_SUPPLY_JOB = "linux-packages";
 
 /**
  * Why an unfinished release still has to get a hosted macOS runner, or null. It
  * asks for them in stages, and GitHub lists a stage's jobs only once they are
- * queued, so it goes first until its last stage has its runners. The rest of a
+ * queued, so it goes first until its last stage, the build, has its runner. The rest of a
  * release, an hour or more, needs no others (the wiring test checks this), but
  * for an entitled build's launch check (#1441): its jobs come after the build,
  * and while they wait for runners the release goes first again.
  */
 export function releaseNeed({ jobs }) {
   const builds = jobs.filter((job) => job.name === RELEASE_BUILD_JOB);
-  const supplies = jobs.filter((job) => job.name === RELEASE_SUPPLY_JOB || job.name.startsWith(`${RELEASE_SUPPLY_JOB} / `));
   // A build that waits for an approval may be listed without its labels.
   const unlabelled = builds.some((job) => jobIsWaiting(job) && !job.labels?.length);
   if (unlabelled || waitingMacosJobs(jobs).length > 0) return "has hosted macOS jobs waiting for a runner";
-  return builds.length > 0 && supplies.length > 0 ? null : "has not queued its builds yet";
+  return builds.length > 0 ? null : "has not queued its builds yet";
 }
 
 // The longest a merge queue entry lets a release go first. A queue job that got

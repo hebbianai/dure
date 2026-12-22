@@ -10,6 +10,25 @@ import type { ParsedWorktree } from "./dureAgentRunWorktree";
 import type { DureBackendRouteAuthorityV1 } from "./dureBackendRoute";
 import { isDureDomainIdV1 } from "./dureProtocolIdentity";
 
+/** Only a Run recorded on the same backend generation can supply launch facts. */
+export async function readAgentRun(
+	agentId: string,
+	authority: DureBackendRouteAuthorityV1,
+): Promise<{ operationId: string } | undefined> {
+	const { result } = await createRunRequester()(
+		"agent_spawn.list",
+		{ schemaVersion: 1, selector: agentId },
+		{ kind: "exact", authority },
+	);
+	const runs = asRecord(result)?.runs;
+	if (!Array.isArray(runs)) throw invalidRunReceipt();
+	const run = runs.map(asRecord).find((entry) => entry?.agentId === agentId);
+	if (!run) return undefined;
+	const { operationId } = run;
+	if (!isDureDomainIdV1(operationId)) throw invalidRunReceipt();
+	return { operationId };
+}
+
 /** Read only the launch facts the current runtime cannot supply, on the
  * same backend generation that reported the Agent: what `dure run` presents
  * a Run with (its name, project, workspace, parent and start), and for a

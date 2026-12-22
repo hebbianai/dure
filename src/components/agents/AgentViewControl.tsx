@@ -27,7 +27,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { ErrorText } from "@/components/ui/error-text";
-import { ToolbarControl } from "@/components/ui/toolbar-control";
+import {
+	ToolbarControl,
+	type ToolbarControlReveal,
+} from "@/components/ui/toolbar-control";
 import type {
 	NativeAgentViewPort,
 	NativeAgentViewV1,
@@ -70,6 +73,7 @@ export function AgentViewControl({
 	chatDisabledTitle,
 	port,
 	onSwitchingChange,
+	reveal = 4,
 }: {
 	agentId: string;
 	/** The observer view currently presented. */
@@ -84,6 +88,7 @@ export function AgentViewControl({
 	chatDisabledTitle?: string;
 	port: NativeAgentViewPort;
 	onSwitchingChange?(switching: boolean): void;
+	reveal?: ToolbarControlReveal;
 }) {
 	const inFlight = useChatHandoverInFlight(agentId);
 	const [requesting, setRequesting] = useState(false);
@@ -174,7 +179,7 @@ export function AgentViewControl({
 							label={viewLabel}
 							title={title}
 							icon={icon}
-							reveal={4}
+							reveal={reveal}
 							aria-busy={switching}
 							data-view-state={
 								switching

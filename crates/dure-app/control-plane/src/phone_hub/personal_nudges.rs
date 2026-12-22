@@ -6,6 +6,7 @@ use dure_team::conversation::DeliveryState;
 use dure_team::id::{AgentRef, HomeId, ResourceId};
 use sha2::{Digest, Sha256};
 
+use super::personal_replies::HOW_TO_ANSWER;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::child_result_delivery::ChildParent;
 use crate::team::{Opened, PersonalError};
@@ -126,7 +127,10 @@ pub(crate) async fn give_at(
             stretch.messages.iter().map(|message| message.seq).collect(),
         )
         .await?;
-    let mut markdown = "The person is still waiting for your answer to these Work messages. Answer them together. Your final response returns to the conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. This reminder approves nothing and answers no question you asked.\n\n".to_owned();
+    let mut markdown = format!(
+        "The person is still waiting for your answer to these Work messages. Answer them together. \
+         {HOW_TO_ANSWER} This reminder approves nothing and answers no question you asked.\n\n"
+    );
     let mut last = None;
     for message in stretch.messages.iter().take(8) {
         let Some(delivery) = deliveries.iter().find(|delivery| {

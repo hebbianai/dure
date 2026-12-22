@@ -12,7 +12,6 @@ import {
   GIVE_WAY_AFTER_MS,
   RELEASE_BUILD_JOB,
   RELEASE_FIRST_LIMIT_MS,
-  RELEASE_SUPPLY_JOB,
   STALL_LIMIT_MS,
   TURN_JOB_NAME,
 } from "./lib/hosted-macos-line.mjs";
@@ -602,7 +601,6 @@ describe("hosted macOS turn wiring", () => {
     expect(gated.sort()).toEqual([
       "control-plane-macos-artifact.yml build",
       "full-verification-of-main.yml macos",
-      "linux-desktop.yml packages",
       "macos-provisioning-check.yml check",
       "public-repository.yml desktop",
       "public-repository.yml hmux",
@@ -641,8 +639,8 @@ describe("hosted macOS turn wiring", () => {
     expect(turns.map((job) => job.name)).toEqual([TURN_JOB_NAME]);
   });
 
-  it("gives the release no hosted macOS job after the build and the Linux supply", () => {
-    // Others stop yielding to a release once those two have runners. Every job has
+  it("gives the release no hosted macOS job after the build", () => {
+    // Others stop yielding to a release once its build has a runner. Every job has
     // to be one of the kinds below, so a new way to pick a runner fails here.
     const { jobs } = workflows["release.yml"];
     const before = (name, seen = new Set()) => {
@@ -650,17 +648,18 @@ describe("hosted macOS turn wiring", () => {
       return seen;
     };
     const build = jobs[RELEASE_BUILD_JOB];
-    const supply = jobs[RELEASE_SUPPLY_JOB];
     const macosRunner = "macos-15";
     expect(build["runs-on"]).toBe(macosRunner);
-    expect(supply.uses).toBe("./.github/workflows/linux-desktop-build.yml");
-    // GitHub lists them under these names, and queues them together: neither waits
-    // for the other.
-    expect([build.name, supply.name]).toEqual([undefined, undefined]);
-    expect(before(RELEASE_BUILD_JOB).has(RELEASE_SUPPLY_JOB)).toBe(false);
-    expect(before(RELEASE_SUPPLY_JOB).has(RELEASE_BUILD_JOB)).toBe(false);
+    // GitHub lists it under this name.
+    expect(build.name).toBeUndefined();
+    // The Linux packages run on hosted Linux alone, their supply too (#2866).
+    expect(jobs["linux-packages"].uses).toBe("./.github/workflows/linux-desktop-build.yml");
+    for (const job of Object.values(workflows["linux-desktop-build.yml"].jobs)) {
+      const labels = job.strategy?.matrix?.include?.map(({ runner }) => runner) ?? [job["runs-on"]];
+      for (const label of labels) expect(label).toMatch(/^ubuntu-/);
+    }
     for (const [name, job] of Object.entries(jobs)) {
-      if (name === RELEASE_BUILD_JOB || name === RELEASE_SUPPLY_JOB || job["runs-on"] === "ubuntu-24.04") continue;
+      if (name === RELEASE_BUILD_JOB || job.uses === "./.github/workflows/linux-desktop-build.yml" || job["runs-on"] === "ubuntu-24.04") continue;
       if (job["runs-on"] === macosRunner && before(RELEASE_BUILD_JOB).has(name)) continue;
       // After the build only the launch check below. Linux signing runs on
       // ubuntu-24.04, so it is skipped above.
@@ -673,13 +672,6 @@ describe("hosted macOS turn wiring", () => {
       expect([job["runs-on"], job.if], name).toEqual(allowed[name]);
     }
     expect(jobs["linux-sign"]["runs-on"]).toBe("ubuntu-24.04");
-
-    // The supply's one hosted macOS job comes first in the workflow it calls.
-    const { supply: hosted, package: packages, ...others } = workflows["linux-desktop-build.yml"].jobs;
-    expect(others).toEqual({});
-    expect([hosted["runs-on"], hosted.needs]).toEqual(["macos-15", undefined]);
-    expect(packages["runs-on"]).toBe("${{ matrix.runner }}");
-    for (const { runner: label } of packages.strategy.matrix.include) expect(label).toMatch(/^ubuntu-/);
   });
 
   it("keeps every workflow but the release to one stage of hosted macOS jobs", () => {
@@ -757,7 +749,7 @@ describe("hosted macOS turn wiring", () => {
         join(directory, "gh"),
         `#!${process.execPath}\nconst route = process.argv[3];\n` +
           `const build = { name: "build", labels: ["macos-15"], status: process.env.BUILD, conclusion: null, runner_name: "", created_at: new Date().toISOString() };\n` +
-          `const supply = { ...build, name: "linux-packages", status: "in_progress", runner_name: "GitHub Actions 1" };\n` +
+          `const supply = { ...build, name: "linux-packages / Hmux for Linux", labels: ["ubuntu-24.04"], status: "queued" };\n` +
           `if (route.includes("/labels/")) { console.error("gh: Not Found (HTTP 404)"); process.exit(1); }\n` +
           `const answer = route === "rate_limit" ? { resources: { core: { remaining: 1000 } } }\n` +
           `  : route === ${JSON.stringify(dispatches)} ? { workflow_runs: [${JSON.stringify(release(2))}] }\n` +

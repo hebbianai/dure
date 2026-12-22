@@ -44,7 +44,7 @@ describe("Linux desktop configuration boundary", () => {
   });
 
   // The Hmux sidecars, Linux SSH host runtimes and checkout helper come from
-  // the macOS-built supply that `linux-desktop-supply.mjs stage` places first;
+  // the supply that `linux-desktop-supply.mjs stage` places first;
   // the build itself stages the frontend and the Dure CLI payload.
   test("builds the frontend and the Dure CLI before bundling, never the macOS-only stages", () => {
     const scripts = json("package.json").scripts;

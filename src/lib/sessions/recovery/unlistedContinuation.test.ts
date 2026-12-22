@@ -22,6 +22,7 @@ const generation = {
 };
 const runtime = {
 	state: "stable",
+	routeAuthority: { profileId: "local", target: { source: "local", hostId: "local" } },
 	agentId: "agent-moved",
 	providerId: "claude",
 	interactionProfile: "native_cli",
