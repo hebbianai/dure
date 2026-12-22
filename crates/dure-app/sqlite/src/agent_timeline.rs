@@ -3024,7 +3024,7 @@ pub(crate) async fn record_steer_intent(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("record_agent_steer_intent", error))?;
-    let result = record_steer_intent_on(&mut connection, intent, notice).await?;
+    let result = record_steer_intent_with_policy_on(&mut connection, intent, notice, false).await?;
     if result.newly_prepared {
         crate::agent_person_inputs::record_on(&mut connection, intent, origin).await?;
     }
@@ -3035,12 +3035,43 @@ pub(crate) async fn record_steer_intent(
     Ok(result)
 }
 
+/// Journals a non-person background steer into a running turn only while that
+/// turn carries no person input. When the active turn already carries a person
+/// input, refuses before writing anything so the caller queues the background
+/// input for the next turn.
+pub(crate) async fn record_background_steer_intent(
+    pool: &SqlitePool,
+    intent: &AgentStartTurnIntentV1,
+    notice: Option<&dure_app::AgentNoticeV1>,
+) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
+    intent.validate()?;
+    let mut connection = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| map_sqlx("record_agent_background_steer_intent", error))?;
+    let result = record_steer_intent_with_policy_on(&mut connection, intent, notice, true).await?;
+    connection
+        .commit()
+        .await
+        .map_err(|error| map_sqlx("record_agent_background_steer_intent", error))?;
+    Ok(result)
+}
+
 /// A steer joins the RUNNING turn: one durable user row under the active
 /// turn's id, no TurnStarted lifecycle row, same idempotent effect tracking.
 pub(crate) async fn record_steer_intent_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
     notice: Option<&dure_app::AgentNoticeV1>,
+) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
+    record_steer_intent_with_policy_on(connection, intent, notice, false).await
+}
+
+async fn record_steer_intent_with_policy_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+    notice: Option<&dure_app::AgentNoticeV1>,
+    yield_to_person_turn: bool,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     if let Some(mut receipt) = turn_effect_on(
         connection,
@@ -3077,6 +3108,20 @@ pub(crate) async fn record_steer_intent_on(
             entity: "agent_turn",
             id: intent.turn_id.to_string(),
             reason: "the steering target is no longer the active turn".into(),
+        });
+    }
+    if yield_to_person_turn
+        && crate::agent_person_inputs::turn_has_person_input_on(
+            connection,
+            &intent.interaction_session_id,
+            &intent.turn_id,
+        )
+        .await?
+    {
+        return Err(DomainStoreErrorV1::IdentityConflict {
+            entity: "agent_turn",
+            id: intent.turn_id.to_string(),
+            reason: "background input yields to an active turn carrying person input".into(),
         });
     }
     // The row is checked as any notice is when it is appended.

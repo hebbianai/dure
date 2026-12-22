@@ -837,6 +837,16 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
+    fn record_agent_background_steer_intent_from<'a>(
+        &'a self,
+        intent: &'a dure_app::AgentStartTurnIntentV1,
+        notice: Option<&'a dure_app::AgentNoticeV1>,
+    ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
+        Box::pin(agent_timeline::record_background_steer_intent(
+            &self.pool, intent, notice,
+        ))
+    }
+
     fn complete_agent_turn_effect<'a>(
         &'a self,
         completion: &'a dure_app::AgentCompleteTurnEffectV1,
