@@ -34,10 +34,18 @@ struct WorkspaceTrustRecord {
     /// How to carry a trusted repository's trust to one of its linked
     /// worktrees, for a provider that asks again in each.
     carry: Option<CarryRepositoryTrust>,
+    /// How to remove a trust entry Dure itself added when a worktree goes.
+    revoke: Option<RevokeWorktreeTrust>,
+    /// How to prune entries Dure added for worktrees removed outside Dure.
+    prune: Option<PruneWorktreeTrust>,
 }
 
-/// Takes the record, the repository's main folder and the worktree.
-type CarryRepositoryTrust = fn(&Path, &Path, &Path) -> Result<bool, String>;
+/// Takes the record, `dure_home`, the repository's main folder and the worktree.
+type CarryRepositoryTrust = fn(&Path, &Path, &Path, &Path) -> Result<bool, String>;
+/// Takes `dure_home` and the removed worktree.
+type RevokeWorktreeTrust = fn(&Path, &Path) -> Result<bool, String>;
+/// Takes `dure_home`.
+type PruneWorktreeTrust = fn(&Path) -> Result<usize, String>;
 
 /// Claude's project trust, read with the same bounded, owned-file reader as
 /// managed profile preparation, and Antigravity's `trustedWorkspaces`.
@@ -48,12 +56,16 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
         read: claude_shared_state::workspace_trusted,
         // Claude Code 2.1.354 looks up a worktree's repository itself.
         carry: None,
+        revoke: None,
+        prune: None,
     },
     WorkspaceTrustRecord {
         provider: "antigravity",
         path: ".gemini/antigravity-cli/settings.json",
         read: antigravity_trust::workspace_trusted,
         carry: Some(antigravity_trust::carry_repository_trust),
+        revoke: Some(antigravity_trust::revoke_worktree_trust),
+        prune: Some(antigravity_trust::prune_removed_worktree_trust),
     },
 ];
 
@@ -87,12 +99,14 @@ pub fn asks_in_each_worktree(provider: &str) -> bool {
 
 /// Records `worktree` as trusted in `provider`'s own record in `root` when the
 /// provider already trusts `repository` there, the main folder of the
-/// repository that `worktree` is linked to. Says whether it wrote; an error
-/// says why the record was left as it is. The trust is always the person's
-/// own answer: a repository the record does not name gives none.
+/// repository that `worktree` is linked to, and tracks ownership under
+/// `dure_home` so Dure removes only entries it added (#3485). Says whether it
+/// wrote; an error says why the record was left as it is. The trust is always
+/// the person's own answer: a repository the record does not name gives none.
 pub fn carry_repository_trust(
     provider: &str,
     root: &Path,
+    dure_home: &Path,
     repository: &Path,
     worktree: &Path,
 ) -> Result<bool, String> {
@@ -101,9 +115,54 @@ pub fn carry_repository_trust(
         .find(|record| record.provider == provider)
         .and_then(|record| Some((record, record.carry?)))
         .map_or(Ok(false), |(record, carry)| {
-            carry(&root.join(record.path), repository, worktree)
+            carry(&root.join(record.path), dure_home, repository, worktree)
                 .map_err(|error| format!("{}: {error}", record.path))
         })
+}
+
+/// Removes any trust entry Dure itself added for `worktree` across providers
+/// that track carried worktree trust under `dure_home` (#3485). Never removes
+/// entries a person added. Returns `Ok(true)` if any entry was removed, or an
+/// error listing any records that could not be safely updated.
+pub fn revoke_carried_repository_trust(dure_home: &Path, worktree: &Path) -> Result<bool, String> {
+    let mut removed = false;
+    let mut errors = Vec::new();
+    for record in WORKSPACE_TRUST_RECORDS {
+        let Some(revoke) = record.revoke else {
+            continue;
+        };
+        match revoke(dure_home, worktree) {
+            Ok(did_remove) => removed |= did_remove,
+            Err(error) => errors.push(format!("{}: {error}", record.path)),
+        }
+    }
+    if errors.is_empty() {
+        Ok(removed)
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+/// Prunes carried worktree trust entries whose worktrees were removed or
+/// replaced outside Dure (#3485). Returns the number of entries removed, or an
+/// error describing any records that could not be safely updated.
+pub fn prune_removed_worktree_trust(dure_home: &Path) -> Result<usize, String> {
+    let mut removed = 0usize;
+    let mut errors = Vec::new();
+    for record in WORKSPACE_TRUST_RECORDS {
+        let Some(prune) = record.prune else {
+            continue;
+        };
+        match prune(dure_home) {
+            Ok(count) => removed += count,
+            Err(error) => errors.push(format!("{}: {error}", record.path)),
+        }
+    }
+    if errors.is_empty() {
+        Ok(removed)
+    } else {
+        Err(errors.join("; "))
+    }
 }
 mod codex_approvals;
 #[cfg(test)]
