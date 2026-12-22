@@ -246,10 +246,7 @@ fn persist_config(temporary: tempfile::NamedTempFile, path: &Path) -> Result<(),
     Ok(())
 }
 
-pub(crate) fn ensure_workspace_trusted(
-    home: &Path,
-    workspace: &Path,
-) -> Result<CodexWorkspaceTrust, String> {
+fn ensure_workspace_trusted(home: &Path, workspace: &Path) -> Result<CodexWorkspaceTrust, String> {
     ensure_trusted_with_hook(home, workspace, || {})
 }
 
@@ -297,6 +294,29 @@ fn folder_to_trust(home: &Path, folder: &Path) -> Result<Option<PathBuf>, String
     let folder = dure_git_checkout::linked_worktree_repository(&folder)
         .map_or(Ok(folder), |repository| resolve(&repository))?;
     Ok((!resolve(home)?.starts_with(&folder)).then_some(folder))
+}
+
+/// What Codex's config says of the folder a managed start works in, on Windows.
+/// Adding a location is what records a project; a start only passes that on to a
+/// worktree the project's repository names back. None for any other folder:
+/// nothing is recorded, and Codex asks for itself.
+#[cfg(any(windows, test))]
+pub(crate) fn trust_started_folder(
+    home: &Path,
+    folder: &Path,
+) -> Result<Option<CodexWorkspaceTrust>, String> {
+    let config = read_config(&home.join(".codex/config.toml"))?
+        .map_or_else(String::new, |(content, _)| content);
+    let recorded = |folder: &Path| existing_trust(&config, &normalize_workspace_path(folder)?);
+    if let Some(trust) = recorded(folder)? {
+        return Ok(Some(trust));
+    }
+    match folder_to_trust(home, folder)? {
+        Some(project) if recorded(&project)? == Some(CodexWorkspaceTrust::AlreadyTrusted) => {
+            ensure_workspace_trusted(home, folder).map(Some)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Records a folder the person picked in the app as trusted by each provider.
@@ -643,6 +663,43 @@ mod tests {
             trusted.sort();
             assert_eq!(trusted, picked, "only what was picked");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_start_records_only_a_worktree_of_a_project_that_was_added() {
+        let homes = Homes::new();
+        let start = |folder: &Path| trust_started_folder(&homes.home, folder).unwrap();
+        let project = homes.repository("code/project");
+        homes.git(
+            &project,
+            &["worktree", "add", "--quiet", "-b", "side", "../side"],
+        );
+        let side = project.with_file_name("side");
+        let planted = homes.folder("downloads/planted");
+        std::fs::copy(side.join(".git"), planted.join(".git")).unwrap();
+        for folder in [&project, &side, &planted, &homes.home] {
+            assert_eq!(start(folder), None, "nobody added the project");
+        }
+        assert_eq!(homes.trusted()[0], Vec::<PathBuf>::new());
+
+        homes.pick(&project);
+        assert_eq!(start(&project), Some(CodexWorkspaceTrust::AlreadyTrusted));
+        assert_eq!(start(&side), Some(CodexWorkspaceTrust::Added));
+        for folder in [&planted, &homes.repository("code/other")] {
+            assert_eq!(start(folder), None);
+        }
+        assert_eq!(homes.trusted()[0], [project.clone(), side]);
+
+        let config = homes.home.join(".codex/config.toml");
+        let refused = project_header(project.to_str().unwrap()) + "\ntrust_level = \"untrusted\"\n";
+        std::fs::write(&config, &refused).unwrap();
+        assert_eq!(
+            start(&project),
+            Some(CodexWorkspaceTrust::ExistingUntrusted)
+        );
+        assert_eq!(start(&project.with_file_name("side")), None);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), refused);
     }
 
     #[cfg(unix)]
