@@ -22,7 +22,23 @@ vi.mock("@/components/workspace/useAgentSessionWindowLaunchSelection", () => ({
 }));
 
 const PANE = "agent:agent-1";
-const PILLS = { run: async () => {} } as AgentLaunchSelectionSurface;
+const PILLS: AgentLaunchSelectionSurface = {
+	presentation: {
+		loaded: true,
+		hydrationError: false,
+		model: null,
+		effort: null,
+		permissionMode: "default",
+		switching: false,
+		error: null,
+		observedModel: null,
+		catalog: { offered: false, status: "idle" },
+		modelOptions: [],
+		effortOptions: [],
+		permissionOptions: [],
+	},
+	run: async () => {},
+};
 
 function inputs(
 	change: (
