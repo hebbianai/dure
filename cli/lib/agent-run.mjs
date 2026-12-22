@@ -14,6 +14,7 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage, selectRegisteredAccount } from "./registered-account-profiles.mjs";
 import { recoveryPinUnsupported, requestRecoveryPin } from "./recovery-pin.mjs";
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
+import { readHostWarnings } from "./run-host-check.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
 import { appAdoptsBackgroundRuns, formatRunPresentation, runReceiptGuidance } from "./run-presentation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -407,7 +408,11 @@ export async function collectAgentRun({
     }
   }
 
-  const report = newAgent ? await preview(refusal ? undefined : interactionPreference, "apply") : await collectAgentSpawnQuery({
+  // Said before the start makes a worktree, and kept in the report.
+  const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt: previewReport.receipt, deadlineMs });
+  for (const { message } of hostWarnings) warn(`${message}\n`);
+
+  const started = newAgent ? await preview(refusal ? undefined : interactionPreference, "apply") : await collectAgentSpawnQuery({
     action: "apply",
     operationId: previewReport.receipt.operationId,
     planToken: previewReport.receipt.plan.planToken,
@@ -418,6 +423,7 @@ export async function collectAgentRun({
     requestBackend,
     verbose,
   });
+  const report = hostWarnings.length > 0 ? { ...started, hostWarnings } : started;
   // The agent of this computer that started the Run is introduced to that
   // backend only now that it started there (#1799).
   if (report.receipt?.state === "succeeded" && validSpawnParentClient(parent)) {
