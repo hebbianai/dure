@@ -8,6 +8,7 @@ import type { WorkRow } from "@/components/work/useWorkConversations";
 import { startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { showErrorToast } from "@/lib/toast";
 import { useFailedStart, useFailedStarts } from "@/lib/work/failedStartStore";
 import { changeWorkRow } from "@/lib/work/workListActions";
 
@@ -34,10 +35,15 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 					busy={busy}
 					onCancel={() => ask(null)}
 					onConfirm={() =>
-						void remove(row.key).then((removed) => {
+						void remove(row.key).then(async (removed) => {
 							// Nothing is left to do in it, so it waits no longer. Its words
 							// stay under the hidden ones.
-							if (removed) return changeWorkRow({ ...row, startWaits: false }, { operation: "hide" });
+							if (!removed) return;
+							try {
+								await changeWorkRow({ ...row, startWaits: false }, { operation: "hide" });
+							} catch {
+								showErrorToast(t("work.row.saveFailed"));
+							}
 						})
 					}
 				/>

@@ -19,6 +19,7 @@ import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { showErrorToast } from "@/lib/toast";
 import { openContextMenuFromKey } from "@/lib/ui/keyboardContextMenu";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useFailedStart, useFailedStarts } from "@/lib/work/failedStartStore";
 import { hasRoomBeside } from "@/lib/work/openConversations";
 import { openWorkRowBeside } from "@/lib/work/openWorkRowBeside";
@@ -124,6 +125,7 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 		},
 		// The conversation asks first, over its box.
 		removeStart: () => {
+			useWorkNewStore.getState().close();
 			select(row.key);
 			useFailedStarts.getState().ask(row.key);
 		},

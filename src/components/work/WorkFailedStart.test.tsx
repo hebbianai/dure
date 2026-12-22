@@ -81,6 +81,15 @@ describe("the line of a start that failed (#3532)", () => {
 		expect(useFailedStarts.getState().starts.size).toBe(0);
 	});
 
+	it("says so when the row of a removed one can't be hidden", async () => {
+		calls.remove.mockResolvedValue(undefined);
+		calls.change.mockRejectedValue(new Error("unsent words"));
+		shows();
+		press("common.remove");
+		press("common.remove");
+		await waitFor(() => expect(calls.toast).toHaveBeenCalledWith(t("work.row.saveFailed")));
+	});
+
 	it("keeps the row and says why when it can't be removed", async () => {
 		calls.remove.mockRejectedValue(new Error("a session is there"));
 		shows();

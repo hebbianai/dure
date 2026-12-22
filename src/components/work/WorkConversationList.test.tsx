@@ -110,7 +110,7 @@ describe("a Work row whose agent never started (#3532)", () => {
 
 	it("says so in place of the newest words, never as running, and tries again from the row", () => {
 		const retry = vi.fn(async () => {});
-		listed.rows = [{ ...row("lost", 0), waits: true }, row("fine", 0)];
+		listed.rows = [{ ...row("lost", 0), waits: true, startWaits: true }, row("fine", 0)];
 		useFailedStarts.setState({ starts: new Map([["lost", {} as FailedStart]]), retry });
 		render(<WorkConversationList />);
 		const button = screen.getByText(t("work.conversations.notStartedMessageWaits")).closest("button") as HTMLButtonElement;

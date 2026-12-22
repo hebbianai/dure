@@ -148,7 +148,7 @@ export function WorkConversationRow({
 	const failedStart = useFailedStart(row);
 	const retrying = useFailedStarts((state) => state.busy.has(row.key));
 	const words = failedStart
-		? t(failedStart.onlyRemove ? "work.conversations.notStarted" : "work.conversations.notStartedMessageWaits")
+		? t(row.startWaits ? "work.conversations.notStartedMessageWaits" : "work.conversations.notStarted")
 		: (said.words ?? rowWords(row));
 	// Resume, or another try of a start that failed, in the time's place while the row is pointed at or in focus,
 	// and first in its menu.
