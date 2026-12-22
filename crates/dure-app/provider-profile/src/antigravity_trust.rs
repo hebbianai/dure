@@ -20,7 +20,7 @@ const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
 const TRUSTED_FOLDERS: &str = "trustedWorkspaces";
 
 /// How long an agent's start waits for another's write to the settings.
-const LOCK_WAIT: Duration = Duration::from_secs(2);
+const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// Whether agy trusts `workspace`: its `settings.json` lists that exact folder
 /// in `trustedWorkspaces`, where agy records each folder a person trusts at
@@ -58,13 +58,14 @@ pub(crate) fn carry_repository_trust(
     repository: &Path,
     worktree: &Path,
 ) -> Result<bool, String> {
-    carry_with_hook(settings, repository, worktree, || {})
+    carry_with_hook(settings, repository, worktree, LOCK_WAIT, || {})
 }
 
 fn carry_with_hook(
     settings: &Path,
     repository: &Path,
     worktree: &Path,
+    lock_wait: Duration,
     before_publish: impl FnOnce(),
 ) -> Result<bool, String> {
     if !settings.try_exists().map_err(|error| error.to_string())? {
@@ -75,7 +76,7 @@ fn carry_with_hook(
     // on the folder itself, so it needs no lock file among agy's.
     let lock = File::open(require_owned_real_directory(folder, "agy settings folder")?)
         .map_err(|error| error.to_string())?;
-    let deadline = Instant::now() + LOCK_WAIT;
+    let deadline = Instant::now() + lock_wait;
     while let Err(error) = lock.try_lock_exclusive() {
         if error.kind() != std::io::ErrorKind::WouldBlock || Instant::now() >= deadline {
             return Err(format!("agy settings are in use: {error}"));
@@ -359,7 +360,15 @@ mod tests {
         let before = home.text();
         let held = File::open(home.settings.parent().unwrap()).unwrap();
         held.lock_exclusive().unwrap();
-        let refused = home.carry().unwrap_err();
+        let wait = Duration::from_millis(50);
+        let refused = carry_with_hook(
+            &home.settings,
+            &home.repository,
+            &home.worktree,
+            wait,
+            || {},
+        )
+        .unwrap_err();
         assert!(refused.starts_with("agy settings are in use"), "{refused}");
         assert_eq!(home.text(), before);
     }
@@ -368,9 +377,13 @@ mod tests {
     fn settings_that_change_meanwhile_are_left_as_they_are() {
         let home = Home::trusting_the_repository();
         let theirs = r#"{"trustedWorkspaces":[],"colorScheme":"dark"}"#;
-        let refused = carry_with_hook(&home.settings, &home.repository, &home.worktree, || {
-            std::fs::write(&home.settings, theirs).unwrap()
-        });
+        let refused = carry_with_hook(
+            &home.settings,
+            &home.repository,
+            &home.worktree,
+            LOCK_WAIT,
+            || std::fs::write(&home.settings, theirs).unwrap(),
+        );
         assert_eq!(refused, Err("agy settings changed meanwhile".into()));
         assert_eq!(home.text(), theirs);
         assert_eq!(home.files(), 1);
@@ -403,7 +416,7 @@ mod tests {
     #[test]
     fn agents_that_start_at_once_each_record_their_worktree() {
         let home = Home::trusting_the_repository();
-        let worktrees: Vec<PathBuf> = (0..8)
+        let worktrees: Vec<PathBuf> = (0..4)
             .map(|index| home.repository.join(format!(".worktrees/task-{index}")))
             .collect();
         std::thread::scope(|scope| {

@@ -1555,15 +1555,27 @@ where
         let Some(repository) = crate::project_catalog::repository_folder(worktree) else {
             return Ok(false);
         };
-        self.read_prepared_profile(provider_id, execution_profile, |directory| {
-            self.launch_preparer.carry_repository_trust(
-                provider_id,
-                directory,
+        let prepared = self
+            .prepare_for_launch(provider_id, execution_profile)
+            .await
+            .map_err(|error| error.code().to_string())?;
+        let directory = prepared
+            .resolved()
+            .map(|profile| profile.directory().to_path_buf());
+        let preparer = Arc::clone(&self.launch_preparer);
+        let (provider_id, worktree) = (provider_id.clone(), worktree.to_path_buf());
+        // It may wait for another agent's write to the same record.
+        tokio::task::spawn_blocking(move || {
+            preparer.carry_repository_trust(
+                &provider_id,
+                directory.as_deref(),
                 &repository,
-                worktree,
+                &worktree,
             )
         })
         .await
+        .map_err(|error| error.to_string())?
+        .map_err(str::to_string)
     }
 
     /// Prepares the profile a launch uses, as the launch itself would, and
