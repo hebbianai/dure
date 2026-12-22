@@ -60,6 +60,9 @@ export const MAIN_CACHES = Object.freeze([
     name: "ghostty-proof",
     job: "runHmuxChecks",
     prefix: "hmux-ghostty-vt-proof-",
+    // A copy for each target the Hmux checks link the core for, the Mac's and
+    // Linux's (#2866); main lacks the cache while it lacks either.
+    targets: ["aarch64-apple-darwin", "x86_64-unknown-linux-musl"],
     hash: ({ cwd, rev }) =>
       digest(treeEntries({ cwd, rev, paths: ["scripts/ensure-ghostty-vt-proof.mjs", "hmux/crates/terminal-core-ghostty"] })),
   },
@@ -197,11 +200,14 @@ export function readMainCaches({ cwd, head, lastRun, repository, api }) {
       return null;
     }
   };
-  return MAIN_CACHES.map(({ name, job, prefix, hash, rustCache }) => {
+  return MAIN_CACHES.map(({ name, job, prefix, targets, hash, rustCache }) => {
     try {
       if (hash) {
         const expected = hash({ cwd, rev: head });
-        return { name, job, stale: hashedCacheStale({ caches: listed(prefix), prefix, hash: expected }), hash: expected };
+        const stale = targets
+          .map((target) => `${prefix}${target}-`)
+          .some((copy) => hashedCacheStale({ caches: listed(copy), prefix: copy, hash: expected }));
+        return { name, job, stale, hash: expected };
       }
       const { prefixes, inputs, step } = rustCacheKey(workflowText, rustCache);
       const changed = lastRun
