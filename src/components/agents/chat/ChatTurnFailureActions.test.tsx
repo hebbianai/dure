@@ -364,6 +364,34 @@ describe("a failed turn's actions", () => {
 		expect(button(t("common.retry"))).toBeNull();
 	});
 
+	it.each([
+		["was answered", { reason: null, answered: true }],
+		[
+			"failed on something nobody can send again",
+			{ reason: "context_window_exceeded" as const, answered: false },
+		],
+	])("never offer to send an older message again once a newer turn %s", (_name, newer) => {
+		const rows = failedTurns(
+			{ reason: "provider_error", cause: overloaded },
+			{ reason: newer.reason },
+		);
+		if (newer.answered)
+			rows[rows.length - 1]!.item.body = {
+				type: "lifecycle",
+				state: "turn_completed",
+				detail: null,
+			};
+		const older = t("agents.chat.turnFailure.providerUnavailable");
+		// Opened, then opened again as after a reload: a new view and a session
+		// that remembers no press.
+		for (let opened = 0; opened < 2; opened++) {
+			render(<AgentChatSurface session={failedSession(rows)} />);
+			expect(screen.getByText(older)).toBeTruthy();
+			expect(button(t("common.retry"))).toBeNull();
+			cleanup();
+		}
+	});
+
 	it("do not offer to send it again beside an answer the failure cut off", () => {
 		const value = failedSession(
 			failedTurns({ reason: "provider_error", cause: overloaded }),
