@@ -17,6 +17,7 @@ use super::identity::DeviceToken;
 use super::listener::TlsConnection;
 use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
+use super::trouble::{HubTrouble, report};
 use super::{
     agent_chat, agent_mute, agent_read, agent_remove, agent_setting, attach, catalog, conversation,
     conversation_watch, file_diff, folder_browser, git_status, personal, prompt_images, push,
@@ -71,7 +72,7 @@ pub(super) fn serve(
                         &device.device_id,
                         std::time::Instant::now(),
                     )),
-                    "the notice",
+                    "notice",
                 );
             }
         }
@@ -97,7 +98,7 @@ pub(super) fn serve(
                 .agent_spawn
                 .filter(|backend| backend.offered())
                 .map(|_| dure_hub_protocol::agent_spawn::AgentSpawnCapability::served());
-            write_frame(&mut tls, catalog::encode(&catalog), "the session list");
+            write_frame(&mut tls, catalog::encode(&catalog), "session_list");
         }
 
         // A server key that waits on the person. A hub where no desktop app
@@ -109,7 +110,7 @@ pub(super) fn serve(
                     dure_hub_protocol::ssh_key_ask::encode(
                         &key_asks.answer(&answer, &hub.permission),
                     ),
-                    "the key answer",
+                    "key_answer",
                 );
             }
         }
@@ -122,7 +123,7 @@ pub(super) fn serve(
                 &push::answer_subscription(registry, hub.push, device, subscription),
                 dure_hub_protocol::push::MAX_RESULT_BYTES,
             ),
-            "the push subscription result",
+            "push_subscription_result",
         ),
         // The catalog advertises it (`push_registration`, #660 S3).
         HubRequest::UpdatePushSubscriptionV2 { registration } => write_frame(
@@ -133,7 +134,7 @@ pub(super) fn serve(
                 device,
                 registration,
             )),
-            "the push registration result",
+            "push_registration_result",
         ),
 
         // The catalog offers it (`held_hosts`, #2247).
@@ -142,7 +143,7 @@ pub(super) fn serve(
             write_frame(
                 &mut tls,
                 held_hosts::encode(&HubHeldHostsResult::of(saved)),
-                "the held Hosts answer",
+                "held_hosts_answer",
             );
         }
 
@@ -182,7 +183,7 @@ pub(super) fn serve(
                 hub.home,
                 path.as_deref(),
             )),
-            "the folder list",
+            "folder_list",
         ),
         HubRequest::CreateFolder { parent, name } => write_frame(
             &mut tls,
@@ -192,7 +193,7 @@ pub(super) fn serve(
                 &name,
                 &hub.permission,
             )),
-            "the folder creation result",
+            "folder_creation_result",
         ),
         // 화면이 내려보낸 그대로. 여기서 폴더를 세지 않는 이유는 `launch_offer.rs`
         // 머리말에 있다 — 스페이스·프로젝트·설치된 제공자는 전부 앱의 개념이고,
@@ -217,11 +218,7 @@ pub(super) fn serve(
                 &hub.permission,
                 (ask == Ask::Offer).then(|| hub.source.catalog()),
             );
-            write_frame(
-                &mut tls,
-                wire::encode_answer(&answer),
-                "the agent start result",
-            );
+            write_frame(&mut tls, wire::encode_answer(&answer), "agent_start_result");
         }
         HubRequest::LaunchOffer => write_frame(
             &mut tls,
@@ -229,7 +226,7 @@ pub(super) fn serve(
                 &hub.launch
                     .map_or_else(HubLaunchOffer::unpublished, LaunchOfferState::get),
             ),
-            "the location list",
+            "location_list",
         ),
         HubRequest::StartAgent {
             target_id,
@@ -283,7 +280,7 @@ pub(super) fn serve(
                 session_id,
                 &hub.permission,
             )),
-            "the account answer",
+            "account_answer",
         ),
         HubRequest::SwitchSessionAccountV1 {
             session_id,
@@ -300,7 +297,7 @@ pub(super) fn serve(
                 confirm_restart,
                 &hub.permission,
             )),
-            "the account answer",
+            "account_answer",
         ),
         HubRequest::MarkAgentReadV1 {
             agent_id,
@@ -315,7 +312,7 @@ pub(super) fn serve(
                 read_through,
                 &hub.permission,
             )),
-            "the read mark answer",
+            "read_mark_answer",
         ),
         HubRequest::SetAgentSettingV1 { agent_id, setting } => write_frame(
             &mut tls,
@@ -326,7 +323,7 @@ pub(super) fn serve(
                 setting,
                 &hub.permission,
             )),
-            "the setting answer",
+            "setting_answer",
         ),
         HubRequest::RemoveAgentV1 {
             agent_id,
@@ -344,7 +341,7 @@ pub(super) fn serve(
                 },
                 &hub.permission,
             )),
-            "the agent removal answer",
+            "agent_removal_answer",
         ),
 
         // A terminal agent's conversation. The desktop reads only its own
@@ -370,7 +367,7 @@ pub(super) fn serve(
                     after,
                 },
             )),
-            "the conversation",
+            "conversation",
         ),
         HubRequest::ConversationImageV1 {
             box_id,
@@ -392,7 +389,7 @@ pub(super) fn serve(
                     index,
                 },
             )),
-            "the image",
+            "image",
         ),
         HubRequest::ConversationAttachmentV1 {
             box_id,
@@ -414,7 +411,7 @@ pub(super) fn serve(
                     index,
                 },
             )),
-            "the attached picture",
+            "attached_picture",
         ),
         HubRequest::AgentBackgroundWorkV1 {
             box_id,
@@ -432,7 +429,7 @@ pub(super) fn serve(
                     },
                 ),
             ),
-            "the background work",
+            "background_work",
         ),
         HubRequest::AgentPromptV1 {
             box_id,
@@ -456,7 +453,7 @@ pub(super) fn serve(
                 },
                 &hub.permission,
             )),
-            "the prompt result",
+            "prompt_result",
         ),
         // The pictures follow the greeting: read before the answer.
         HubRequest::AgentPromptV2 {
@@ -489,7 +486,7 @@ pub(super) fn serve(
             write_frame(
                 &mut tls,
                 dure_hub_protocol::conversation::encode_prompt(&result),
-                "the prompt result",
+                "prompt_result",
             );
         }
         HubRequest::AgentApprovalAnswerV1 {
@@ -515,7 +512,7 @@ pub(super) fn serve(
                 },
                 &hub.permission,
             )),
-            "the answer result",
+            "answer_result",
         ),
         // A watch keeps the connection while the phone shows the chat, and
         // ends when what it watches does or a write finds the phone gone.
@@ -547,7 +544,7 @@ pub(super) fn serve(
             if let Some(framed) =
                 agent_chat::answer_request(hub.agent_chats, route, &request, &hub.permission)
             {
-                write_frame(&mut tls, framed, "the chat answer");
+                write_frame(&mut tls, framed, "chat_answer");
             }
         }
         HubRequest::AgentChatWatchV1 { box_id, agent_id } => agent_chat::serve_watch(
@@ -567,7 +564,7 @@ pub(super) fn serve(
                 let query = personal_wire::read_query(&mut tls);
                 let keeper = hub.messages_of(own, &box_id);
                 let answer = personal::answer_query(keeper.as_deref().map_err(|why| *why), query);
-                write_frame(&mut tls, personal_wire::encode_answer(&answer), "a message");
+                write_frame(&mut tls, personal_wire::encode_answer(&answer), "message");
             }
         }
         HubRequest::PersonalCommandV1 { box_id } => {
@@ -579,7 +576,7 @@ pub(super) fn serve(
                     command,
                     &hub.permission,
                 );
-                write_frame(&mut tls, personal_wire::encode_answer(&answer), "a message");
+                write_frame(&mut tls, personal_wire::encode_answer(&answer), "message");
             }
         }
         HubRequest::PersonalWatchV1 { box_id } => {
@@ -621,7 +618,7 @@ pub(super) fn serve(
                 },
                 &hub.permission,
             )),
-            "the patch",
+            "patch",
         ),
         HubRequest::CreatePullRequest {
             session_id,
@@ -689,15 +686,15 @@ pub(super) fn serve(
 
 /// Answer with one frame.
 ///
-/// A frame that cannot be encoded is logged: the phone reads the closed
+/// A frame that cannot be encoded is reported, with the code `what` for it: the phone reads the closed
 /// connection as a refusal, and without the line neither side says why.
 /// A failed write needs no line, since the phone that would read it is gone.
-fn write_frame(out: &mut impl Write, framed: Result<Vec<u8>, FrameError>, what: &str) {
+fn write_frame(out: &mut impl Write, framed: Result<Vec<u8>, FrameError>, what: &'static str) {
     match framed {
         Ok(framed) => {
             let _ = out.write_all(&framed).and_then(|()| out.flush());
         }
-        Err(error) => eprintln!("[hub] Could not encode {what} in a frame: {error}"),
+        Err(error) => report(HubTrouble::FrameNotSent(what), None, &error),
     }
 }
 
@@ -705,7 +702,7 @@ fn write_staged(out: &mut impl Write, result: &SessionFileResult) {
     write_frame(
         out,
         frame::encode(result, dure_hub_protocol::session_file::MAX_RESULT_BYTES),
-        "the staged file result",
+        "staged_file_result",
     );
 }
 
@@ -717,7 +714,7 @@ fn source_control(out: &mut impl Write, hub: &ServedHub<'_>, request: GitStatusR
             request,
             &hub.permission,
         )),
-        "the source control answer",
+        "source_control_answer",
     );
 }
 
@@ -732,7 +729,7 @@ fn write_launch(out: &mut impl Write, result: &HubStartAgentResult) {
     write_frame(
         out,
         dure_hub_protocol::start_agent::encode(result),
-        "the launch result",
+        "launch_result",
     );
 }
 

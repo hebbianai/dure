@@ -12,6 +12,7 @@ use super::listener::TlsConnection;
 use super::permission::PhonePermission;
 use super::server::{GatewayProcess, ServedHub};
 use super::terminal_width::{self, ConnectionObserver, Direction};
+use super::trouble::{HubTrouble, TerminalStep, report};
 use hebbian_bounded_process::{CommandSpec, person_launch};
 use hmux_client::gateway_invocation;
 use hmux_client::transport::DEFAULT_MAX_FRAME_BYTES;
@@ -43,9 +44,14 @@ pub(super) fn serve(tls: TlsConnection, hub: &ServedHub<'_>, writable: bool, box
                 }
                 serve_remote_gateway(tls, gateway, observer, asked);
             }
-            Err(error) => eprintln!("[hub] Could not open the remote Hmux gateway: {error}"),
+            Err(error) => not_opened(TerminalStep::OtherHost, None, &error),
         }
     }
+}
+
+/// The phone only sees that its terminal closed.
+fn not_opened(step: TerminalStep, errno: Option<i32>, words: &dyn std::fmt::Display) {
+    report(HubTrouble::Terminal(step), errno, words);
 }
 
 fn serve_remote_gateway(
@@ -146,13 +152,13 @@ fn serve_gateway(
     hub: &ServedHub<'_>,
 ) {
     if let Some(Err(detail)) = gateway.verify.as_ref().map(|check| check()) {
-        eprintln!("[hub] Did not start hmux mobile-gateway: {detail}");
+        not_opened(TerminalStep::Verify, None, &detail);
         return;
     }
     let mut command = match gateway_command(gateway, writable) {
         Ok(command) => command,
         Err(detail) => {
-            eprintln!("[hub] Did not start hmux mobile-gateway: {detail}");
+            not_opened(TerminalStep::Capabilities, None, &detail);
             return;
         }
     };
@@ -164,7 +170,7 @@ fn serve_gateway(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            eprintln!("[hub] Could not start hmux mobile-gateway: {error}");
+            not_opened(TerminalStep::Start, error.raw_os_error(), &error);
             return;
         }
     };

@@ -18,6 +18,7 @@
 
 use super::identity::{self, DeviceToken, IdentityError, Redeemed};
 use super::push::{AlertState, PushApi};
+use super::trouble::ListStep;
 use dure_hub_protocol::held_hosts::HeldHost;
 use dure_hub_protocol::push::{PushGrant, PushSubscription};
 use dure_hub_protocol::redemption::KnownAs;
@@ -352,9 +353,8 @@ impl DeviceRegistry {
             let mut unsaved = self.unsaved();
             unsaved.extend(removed.iter().map(|device| token_digest(&device.token)));
             if !unsaved.is_empty() {
-                eprintln!(
-                    "[hub] The device list keeps removed devices until it can be saved: {error}"
-                );
+                // It keeps them until it can be saved.
+                error.report(ListStep::Write);
             }
             Ok(removed)
         })
@@ -660,6 +660,7 @@ pub(super) fn new_device_id() -> Result<String, IdentityError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trouble::{HubTrouble, take_reported};
 
     const CHILD_ROOT: &str = "DURE_TEST_DEVICE_WRITER_ROOT";
     const CHILD_TOKEN: &str = "DURE_TEST_DEVICE_WRITER_TOKEN";
@@ -840,10 +841,15 @@ mod tests {
         // No write begins while this is no file, whoever runs the test.
         std::fs::remove_file(&lock).unwrap();
         std::fs::create_dir(&lock).unwrap();
+        let _ = take_reported();
         assert_eq!(
             registry.revoke(&gone.device_id).unwrap(),
             Some(gone.clone())
         );
+        let [(trouble, Some(_))] = take_reported()[..] else {
+            panic!("one trouble, with the system's number");
+        };
+        assert_eq!(trouble, HubTrouble::PairedPhones(ListStep::Write));
         let list = registry.snapshot().unwrap();
         assert_eq!(list.devices, std::slice::from_ref(&kept));
         assert!(

@@ -32,6 +32,7 @@
 use super::devices::DeviceRegistry;
 use super::identity::{DeviceToken, IdentityError, Redeemed, random_token};
 use super::listener::{self, TlsConnection};
+use super::trouble::ListStep;
 use dure_hub_protocol::redemption::{self, KnownAs, RedemptionId};
 use serde::{Deserialize, Serialize};
 use std::io::Write as _;
@@ -383,7 +384,7 @@ pub(super) fn serve(
             return;
         }
         Err(Unredeemed::Failed(error)) => {
-            eprintln!("[hub] Could not register the phone that redeemed a pairing code: {error}");
+            error.report(ListStep::Write);
             return;
         }
     };

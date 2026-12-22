@@ -33,6 +33,7 @@ use super::seats::{self, SessionKey};
 use super::session_account;
 use super::start_agent;
 use super::terminal_width::TerminalWidths;
+use super::trouble::ListStep;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::personal::PersonalFailure;
 use dure_hub_protocol::watch::{self, Changes, Ender, WatchPace, WatchSignal};
@@ -1513,9 +1514,7 @@ fn takes_a_phones_place(
     match registry.snapshot() {
         Ok(list) => identity::authenticate(&device.token, &list.devices).is_some(),
         Err(error) => {
-            eprintln!(
-                "[hub] Rejecting the connection because the device list could not be read: {error}"
-            );
+            error.report(ListStep::Read);
             false
         }
     }
@@ -1580,9 +1579,7 @@ pub(super) fn serve_one(
         Err(error) => {
             // 목록을 읽지 못하면 아무도 통과하지 못한다. 조용히 실패하면
             // "폰이 안 붙는다" 만 남고 이유가 어디에도 없다.
-            eprintln!(
-                "[hub] Rejecting the connection because the device list could not be read: {error}"
-            );
+            error.report(ListStep::Read);
             return;
         }
     };
@@ -1623,7 +1620,7 @@ pub(super) fn serve_one(
         // Once per pairing. A failure keeps no phone out: its next connection
         // records it.
         if let Err(error) = registry.record_connection(&hello.device.device_id) {
-            eprintln!("[hub] Could not record a phone's first connection: {error}");
+            error.report(ListStep::Write);
         }
     }
     if listener::write_ack(&mut tls, hello.device).is_err() {

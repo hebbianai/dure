@@ -602,6 +602,9 @@ log_codes! {
         AccountUsage => "account_usage",
         /// Whether a phone is paired here.
         PhoneNote => "phone_note",
+        PairedPhones => "paired_phones",
+        /// The servers' keys the person accepted in Dure.
+        KeptHostKeys => "kept_host_keys",
         /// The sidebar as phones are shown it.
         Sidebar => "sidebar",
         /// How phones reach the person's servers.
@@ -646,6 +649,17 @@ log_codes! {
     RelayLinkFor {
         Phones => "phones",
         Team => "team",
+    }
+
+    /// How far a phone's terminal had come when it failed.
+    PhoneTerminalStep {
+        /// Reaching the other Host it runs on.
+        OtherHost => "other_host",
+        /// Checking that the terminal program is the expected one.
+        Verify => "verify",
+        /// Asking the program what it can do.
+        Capabilities => "capabilities",
+        Start => "start",
     }
 
     /// Why an alert did not reach a phone.
@@ -1101,6 +1115,17 @@ log_events! {
     /// An alert did not reach a phone.
     phone_alert_not_sent(why: AlertUnsent);
 
+    /// A phone's terminal did not open.
+    phone_terminal_failed(step: PhoneTerminalStep, errno: Option<SystemCode>);
+
+    /// An answer to a phone or a team's member was too large to send. `what` is
+    /// the library's code for it.
+    phone_frame_not_sent(what: Option<Reason>);
+
+    /// This process may hold fewer files open than the phones can need, so
+    /// their connections may fail. No limit when the system did not tell it.
+    open_files_low(limit: Option<Count>, needed: Count, errno: Option<SystemCode>);
+
     /// An Agent's notice took long, by its parts.
     notice_slow(
         resolve: Duration,
@@ -1112,6 +1137,9 @@ log_events! {
 
     /// A team hosted here could not be opened, read, written or closed.
     team_store_failed(step: TeamStep, reason: Option<Reason>, errno: Option<SystemCode>);
+
+    /// A team's store that had failed answers its members again.
+    team_store_recovered();
 
     /// A development build takes a device that keeps its keys in a plain file.
     team_test_keys_on();

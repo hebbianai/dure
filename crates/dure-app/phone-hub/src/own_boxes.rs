@@ -26,6 +26,7 @@ use crate::host::{ListedBox, RemoteBoxes, RemoteGateway};
 use crate::layout::RemoteHost;
 use crate::permission::PhonePermission;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
+use crate::trouble::{HubTrouble, report};
 use hmux_client::transport::TransportInterrupt;
 use hmux_ssh_transport::{
     AcceptedKeys, GatewayLogin, HostKeyPolicy, NotLocated, OpenSsh, SavedAlias, SavedHost,
@@ -227,7 +228,7 @@ impl PersonsSsh {
         // Where it can't be taken out, the person's own key still is the only
         // one that counts for this connection.
         if let Err(error) = self.accepted.retire_superseded(&located.known_host) {
-            eprintln!("[phone-hub] A host key Dure kept was not taken out: {error}");
+            report(HubTrouble::KeptHostKey, error.raw_os_error(), &error);
         }
         let keys = located.trusted_keys()?;
         if keys

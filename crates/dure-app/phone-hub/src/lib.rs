@@ -16,6 +16,9 @@
 //! agents' transcripts are, the remote boxes, the screen and the push service.
 //! The backend hosts it (`phone_hub` in `dure-control-plane`).
 
+// What goes wrong is reported (`trouble`): the backend's error output is discarded.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 pub mod agent_chat;
 mod agent_chat_delivery;
 mod agent_chat_files;
@@ -26,6 +29,8 @@ pub mod agent_remove;
 pub mod agent_setting;
 pub mod alerts;
 mod allow;
+// Only the app runs this, and it keeps no such log.
+#[allow(clippy::print_stderr)]
 pub mod app_host;
 mod attach;
 mod attached_pictures;
@@ -75,6 +80,7 @@ mod test_hub;
 pub mod test_phone;
 #[cfg(test)]
 mod test_relay;
+pub mod trouble;
 pub mod untold;
 pub mod watched_rows;
 
