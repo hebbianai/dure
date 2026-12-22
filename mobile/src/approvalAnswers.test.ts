@@ -358,6 +358,48 @@ describe("a chat-owned agent's own card", () => {
 		}
 	});
 
+	it("offers Allow on neither card once the computer refused it on one (#3560)", async () => {
+		const refused = { state: "refused", code: "rejected", reason: "answer_on_computer" };
+		const labels = (card: string) =>
+			[...root.querySelectorAll(`${card} button`)].map((button) => button.textContent);
+		const [home, own] = ['[data-needs-you="chat"]', ".agent-chat__card"];
+		const reason = t("agentChat.refused.answerOnComputer");
+
+		// Refused on home's card, then opened by a tap on that card.
+		asks(permission("refused-on-home"));
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });
+		dispose = startApp(root);
+		await settle();
+		native.hubAgentChatAction.mockResolvedValueOnce(refused);
+		await press(t("agentChat.permission.allow"), home);
+		expect(labels(home)).toEqual([t("home.needsYou.open"), t("agentChat.permission.deny")]);
+		root.querySelector<HTMLElement>(`${home} .needs-you__summary`)!.click();
+		await settle();
+		expect(labels(own)).toEqual([t("agentChat.permission.deny")]);
+		expect(root.querySelector(own)?.textContent).toContain(reason);
+		expect(answers()).toHaveLength(1);
+		dispose();
+
+		// Refused on the chat's card, then seen on home's.
+		asks(permission("refused-in-chat"));
+		await openChat(false);
+		native.hubAgentChatAction.mockResolvedValueOnce(refused);
+		await press(t("agentChat.permission.allow"));
+		expect(labels(own)).toEqual([t("agentChat.permission.deny")]);
+		dispose();
+		dispose = startApp(root);
+		await settle();
+		expect(labels(home)).toEqual([t("home.needsYou.open"), t("agentChat.permission.deny")]);
+		expect(root.querySelector(home)?.textContent).toContain(reason);
+
+		// A later Deny that fails says so, and why Allow is gone stays.
+		native.hubAgentChatAction.mockResolvedValueOnce({ state: "refused", code: "unavailable" });
+		await press(t("agentChat.permission.deny"), home);
+		const problems = [...root.querySelectorAll(`${home} .needs-you__problem`)].map((line) => line.textContent);
+		expect(problems).toHaveLength(2);
+		expect(problems[0]).toBe(reason);
+	});
+
 	it("asks for nobody with the setting off, nor for a question", async () => {
 		asks(permission("request-1"));
 		await openChat(false);

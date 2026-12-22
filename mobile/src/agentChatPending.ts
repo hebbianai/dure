@@ -191,9 +191,6 @@ export interface ChatRequestAnswer {
 	readonly requestId: string;
 	readonly state: "sending" | "sent" | "failed";
 	readonly problem?: AgentChatNotice;
-	/** The computer refused Allow for this request (`answer_on_computer`), so
-	 * the card no longer offers Allow while Deny and the reason stay (#3560). */
-	readonly answerOnComputer?: true;
 }
 
 /** What became of an answer sent to a chat-owned agent. */

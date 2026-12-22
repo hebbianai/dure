@@ -73,6 +73,7 @@ import { listBack } from "./listBack";
 import { chatItemNotice } from "./agentChatItemNotice";
 import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
+import type { AllowRefusals } from "./allowRefusals";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 import type { AgentChatAction, AgentChatActionAnswer, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
 import { newActionId } from "./actionId";
@@ -85,6 +86,8 @@ export interface AgentChatViewOptions {
   readonly fetch: (before?: number) => Promise<AgentChatTimelineAnswer>;
   /** `undefined`: the approval sheet did not pass, so nothing was sent. */
   readonly act: (action: AgentChatAction) => Promise<AgentChatActionAnswer | undefined>;
+  /** The Allows this agent's computer refused, shared with its Needs you card. */
+  readonly refusals: AllowRefusals;
   /** What a code block's copy button calls. */
   readonly copyText: CopyText;
   /** Opens a page in the system browser, and says so when it can't. */
@@ -241,8 +244,6 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const drafts = new Map<string, { selections: ReadonlySet<number>[]; others: string[] }>();
   /** The connectors whose page was opened from here, by request. */
   const opened = new Set<string>();
-  /** Permission requests the computer refused Allow on (`answer_on_computer`, #3560). */
-  const refusedAllow = new Map<string, AgentChatNotice>();
 
   const older = element("button", "agent-chat__older", t("agentChat.older"));
   older.type = "button";
@@ -376,10 +377,9 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       if (outcome.state === "done") {
         notice = undefined;
         drafts.delete(pending.request_id);
-        refusedAllow.delete(pending.request_id);
       } else if (outcome.state === "failed") {
         if (outcome.answerOnComputer) {
-          refusedAllow.set(pending.request_id, outcome.notice);
+          options.refusals.keep(pending.request_id, outcome.notice);
           notice = undefined;
         } else {
           notice = outcome.notice;
@@ -398,7 +398,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     const card = element("div", "agent-chat__card");
     const files = requestFiles(pending);
     const rules = permissionRules(pending);
-    const refusedNotice = refusedAllow.get(pending.request_id);
+    const refusedNotice = options.refusals.of(pending.request_id);
     const allowOffered = canAllowPermission(rules, refusedNotice !== undefined);
     card.append(element("p", "agent-chat__card-title", permissionTitle(rules, files.length > 0)), ...files);
     if (rules.summary) card.append(element("pre", "chat__approval-summary", rules.summary));
@@ -531,7 +531,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   let cardsDrawn = "";
   const paintCards = () => {
     const pending = fallback ? [] : (timeline?.pending ?? []);
-    const drawn = JSON.stringify([pending, answering, [...opened], [...refusedAllow.entries()]]);
+    const drawn = JSON.stringify([pending, answering, [...opened], pending.map((request) => options.refusals.of(request.request_id))]);
     if (drawn === cardsDrawn) return;
     cardsDrawn = drawn;
     presses.place(pending.map((request) => request.request_id));
@@ -553,7 +553,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       );
       cards.hidden = pending.length === 0;
     });
-    for (const kept of [drafts, opened, refusedAllow]) {
+    for (const kept of [drafts, opened]) {
       for (const id of kept.keys()) {
         if (!pending.some((request) => request.request_id === id)) kept.delete(id);
       }

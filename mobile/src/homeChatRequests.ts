@@ -10,6 +10,7 @@
 import { newActionId } from "./actionId";
 import { canAllowPermission, type ChatRequestAnswer, sendAgentChatAnswer } from "./agentChatPending";
 import type { AgentChatAnswer, AgentChatPending } from "./agentChatPendingWire";
+import { allowRefusals } from "./allowRefusals";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import { isCommandError } from "./commandError";
@@ -195,57 +196,43 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 		async answer(card, requestId, value) {
 			const { source } = card.view.row;
 			if (source.kind !== "hub" || source.session.agent_chat !== true) return false;
-			const key = needsYouKey(card);
-			const previous = answers[key]?.requestId === requestId ? answers[key] : undefined;
+			const agent = {
+				hubId: source.hubId,
+				target: { boxId: source.session.box_id, agentId: source.session.session_id },
+				terminalEpoch: source.session.terminal_epoch,
+			};
+			const refusals = allowRefusals({ ...agent, agentId: agent.target.agentId });
 			if (
 				value.kind === "permission" &&
 				value.allow &&
 				!(
 					card.chatRequest?.kind === "permission" &&
 					card.chatRequest.pending.request_id === requestId &&
-					canAllowPermission(card.chatRequest.rules, previous?.answerOnComputer === true)
+					canAllowPermission(card.chatRequest.rules, refusals.of(requestId) !== undefined)
 				)
 			) {
 				return false;
 			}
+			const key = needsYouKey(card);
 			if (answers[key]?.state === "sending") return false;
 			const settle = (next: ChatRequestAnswer | undefined) => {
 				const { [key]: _old, ...others } = answers;
 				answers = next ? { ...others, [key]: next } : others;
 				if (!disposed) port.changed();
 			};
-			settle({
-				requestId,
-				state: "sending",
-				...(previous?.answerOnComputer
-					? {
-							answerOnComputer: true as const,
-							...(previous.problem ? { problem: previous.problem } : {}),
-						}
-					: {}),
-			});
-			const agent = {
-				hubId: source.hubId,
-				target: { boxId: source.session.box_id, agentId: source.session.session_id },
-				terminalEpoch: source.session.terminal_epoch,
-			};
+			settle({ requestId, state: "sending" });
 			const outcome = await sendAgentChatAnswer(requestId, value, {
 				act: (action) => sendChatAction(port.approvalGate, agent, action),
 				actionId,
 			});
 			if (disposed) return false;
 			if (outcome.state === "cancelled") {
-				settle(previous?.answerOnComputer ? previous : undefined);
+				settle(undefined);
 				return false;
 			}
 			if (outcome.state === "failed") {
-				const answerOnComputer = outcome.answerOnComputer || previous?.answerOnComputer;
-				settle({
-					requestId,
-					state: "failed",
-					problem: outcome.notice,
-					...(answerOnComputer ? { answerOnComputer: true as const } : {}),
-				});
+				if (outcome.answerOnComputer) refusals.keep(requestId, outcome.notice);
+				settle({ requestId, state: "failed", problem: outcome.notice });
 				// It may have been answered elsewhere, with another one waiting now.
 				reread(card.view.row.key);
 				return false;

@@ -24,6 +24,7 @@ import {
 	singleChoiceAnswer,
 } from "./agentChatPending";
 import type { AgentChatAnswer } from "./agentChatPendingWire";
+import { allowRefusals } from "./allowRefusals";
 import type { UnifiedRow, UnifiedSource } from "./allSessions";
 import { needsPersonParts } from "./agentRowText";
 import { approvalUnshownLine } from "./approvalUnshown";
@@ -177,7 +178,9 @@ export function wireCardOpen(item: HTMLElement, open: () => void): void {
 		if (target instanceof Element && target.closest("button, a, input, textarea, select, [role='button']")) {
 			return;
 		}
-		if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
+		// The tap that ends selecting the card's own words opens nothing.
+		const selection = window.getSelection();
+		if (selection && !selection.isCollapsed && selection.containsNode(item, true)) return;
 		open();
 	});
 }
@@ -277,8 +280,15 @@ function renderChatPermissionRow(
 	const key = needsYouKey(card);
 	const answer = chatAnswers[key];
 	const answerChat = actions.answerChat;
-	const refusedOnComputer = answer?.requestId === pending.request_id && answer.answerOnComputer === true;
-	const allowOffered = canAllowPermission(rules, refusedOnComputer);
+	const refusal =
+		row.source.kind === "hub"
+			? allowRefusals({
+					hubId: row.source.hubId,
+					agentId: row.source.session.session_id,
+					terminalEpoch: row.source.session.terminal_epoch,
+				}).of(pending.request_id)
+			: undefined;
+	const allowOffered = canAllowPermission(rules, refusal !== undefined);
 	const item = element("li", "needs-you__card work-approval");
 	item.dataset.needsYou = row.sessionId;
 	item.dataset.request = key;
@@ -294,8 +304,11 @@ function renderChatPermissionRow(
 	if (!rules.allowable) {
 		item.append(element("p", "needs-you__elsewhere", t("agentChat.permission.hint")));
 	}
-	if (answer?.problem) {
-		const problem = element("p", "needs-you__problem", t(answer.problem.key, answer.problem.values));
+	// Why Allow is gone stays, also when a later Deny fails for its own reason.
+	const later = answer?.problem?.key === refusal?.key ? undefined : answer?.problem;
+	for (const notice of [refusal, later]) {
+		if (!notice) continue;
+		const problem = element("p", "needs-you__problem", t(notice.key, notice.values));
 		problem.setAttribute("role", "alert");
 		item.append(problem);
 	}

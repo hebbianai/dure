@@ -5,6 +5,7 @@ import {
   createAgentChatView,
   renderAgentChatScreen,
 } from "./agentChatView";
+import { allowRefusals } from "./allowRefusals";
 import { t } from "./i18n";
 import { ko } from "./locales/ko";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
@@ -52,6 +53,7 @@ let controller: AgentChatController | undefined;
 
 function open(overrides: Partial<AgentChatViewOptions> = {}) {
   const options = {
+    refusals: allowRefusals({ hubId: "qa-hub", agentId: "chat", terminalEpoch: "epoch-chat" }),
     fetch: vi.fn(async () => answer(timeline())),
     act: vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done", delivery: "started" })),
     copyText: vi.fn(async () => true),
