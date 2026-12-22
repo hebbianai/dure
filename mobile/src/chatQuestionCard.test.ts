@@ -215,6 +215,7 @@ describe("a question answered from the phone (#2011)", () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(card.querySelector("[role=alert]")?.textContent).toBe(t("chat.approval.changed"));
 		expect(card.querySelector("h3")).toBe(heading);
+		expect(card.textContent).not.toContain(t("chat.question.wordsInTerminal"));
 		expect(options(card)[0].disabled).toBe(true);
 		await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
 		options(card)[0].click();

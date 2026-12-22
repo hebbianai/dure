@@ -123,6 +123,12 @@ export function createQuestionCard(openTerminal: () => void): QuestionCard {
 			// What went wrong moves the options over it.
 			problem.textContent = answering?.problem ?? "";
 			problem.hidden = !answering?.problem;
+			// A problem's own words already send the person to the terminal.
+			where.textContent = !question
+				? t("chat.question.inTerminal")
+				: question.otherAnswer && !answering?.problem
+					? t("chat.question.wordsInTerminal")
+					: "";
 			presses.place(next ? [next, problem.textContent] : []);
 			if (next === shown) {
 				for (const refresh of refreshes) refresh();
@@ -142,7 +148,6 @@ export function createQuestionCard(openTerminal: () => void): QuestionCard {
 					}
 				: undefined;
 			asked.replaceChildren(...(pending?.request.questions ?? []).map((each) => questionSection(each, pick)));
-			where.textContent = pick ? (question?.otherAnswer ? t("chat.question.wordsInTerminal") : "") : t("chat.question.inTerminal");
 			open.classList.toggle("chat__approval-action--primary", !pick);
 			// Another question is read from its first line.
 			place = 0;
