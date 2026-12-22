@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -13,6 +13,7 @@ import {
   javascriptSelection,
   runPart,
 } from "./full-verification.mjs";
+import { CACHE_PREFIX, STAGING } from "./full-verification-cache.mjs";
 import { ALL_JAVASCRIPT_GATE_SCRIPT, PUSH_GATE_ORDER, pushGatePlan } from "./lib/push-gate-contract.mjs";
 import { scriptTestInvocations } from "./run-changed-script-tests.mjs";
 
@@ -289,6 +290,13 @@ describe("a part's run", () => {
   });
 });
 
+// The Mac part's own steps for the build cache (#3630), which no release has.
+const CACHE_STEPS = Object.freeze({
+  before: ["Plan the build cache", "Restore the build cache", "Take in the restored build cache"],
+  after: ["Check the room for the build cache", "Save the build cache", "Report the build cache"],
+});
+const cacheSteps = [...CACHE_STEPS.before, ...CACHE_STEPS.after];
+
 describe("the nightly full verification of main", () => {
   it("runs every night and on request, in this repository", () => {
     expect(nightly.on.schedule).toEqual([{ cron: "23 14 * * *" }]);
@@ -334,14 +342,14 @@ describe("the nightly full verification of main", () => {
         run: 'node scripts/full-verification.mjs "$PART"',
       };
     });
-    expect(macos.steps).toEqual(expected);
+    expect(macos.steps.filter(({ name }) => !cacheSteps.includes(name))).toEqual(expected);
     expect(macos["runs-on"]).toBe(released["runs-on"]);
     expect(macos.env).toEqual(released.env);
   });
 
   it("sets up a Linux part with the Mac part's steps, but those that are the Mac's own", () => {
     const { linux, macos } = nightly.jobs;
-    const macOnly = ["Stage macOS native library", "Materialize public pinned Ghostty proof"];
+    const macOnly = ["Stage macOS native library", "Materialize public pinned Ghostty proof", ...cacheSteps];
     const expected = macos.steps
       .filter(({ name }) => !macOnly.includes(name))
       .flatMap((step) => {
@@ -360,16 +368,75 @@ describe("the nightly full verification of main", () => {
     expect(linux.env).toEqual(macos.env);
   });
 
+  it("restores the build cache before anything is built and saves it after the release's steps", () => {
+    const names = nightly.jobs.macos.steps.map(({ name }) => name);
+    const lease = names.indexOf("Lease isolated verification target");
+    expect(names.slice(lease + 1, lease + 1 + CACHE_STEPS.before.length)).toEqual(CACHE_STEPS.before);
+    expect(names.indexOf("Install pinned dependencies")).toBe(lease + 1 + CACHE_STEPS.before.length);
+    expect(names.slice(-CACHE_STEPS.after.length - 1)).toEqual(["Release the exact verification target lease", ...CACHE_STEPS.after]);
+    const step = (name) => nightly.jobs.macos.steps.find((entry) => entry.name === name);
+    const folder = `\${{ runner.temp }}/${STAGING}`;
+    expect(step("Restore the build cache")).toMatchObject({
+      if: "steps.cache-plan.outputs.restore == 'true'",
+      uses: expect.stringMatching(/^actions\/cache\/restore@[0-9a-f]{40}$/),
+      with: { path: folder, key: "${{ steps.cache-plan.outputs.key }}", "restore-keys": "${{ steps.cache-plan.outputs.restore-key }}" },
+    });
+    // The Linux job reads the restore step's conclusion, so it has no continue-on-error.
+    expect(step("Restore the build cache")).not.toHaveProperty("continue-on-error");
+    expect(step("Save the build cache")).toMatchObject({
+      if: "steps.cache-room.outputs.save == 'true'",
+      uses: expect.stringMatching(/^actions\/cache\/save@[0-9a-f]{40}$/),
+      with: { path: folder, key: "${{ steps.cache-plan.outputs.key }}" },
+    });
+    // Only after the release's steps all passed.
+    expect(step("Check the room for the build cache")).not.toHaveProperty("if");
+    expect(step("Report the build cache").if).toBe("always()");
+    // A cache step never fails a night.
+    for (const name of cacheSteps.filter((name) => name !== "Restore the build cache")) {
+      expect(step(name)["continue-on-error"]).toBe(true);
+    }
+  });
+
+  it("keeps a build cache that no release reads", () => {
+    const workflows = new URL("../.github/workflows/", import.meta.url);
+    for (const file of readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name))) {
+      if (file === "full-verification-of-main.yml") continue;
+      const text = readFileSync(new URL(file, workflows), "utf8");
+      expect(text, file).not.toContain("full-verification-cache");
+      // No cache step of another workflow reads the nightly's keys or folder.
+      for (const job of Object.values(parse(text).jobs ?? {})) {
+        for (const step of job.steps ?? []) {
+          if (!/^(actions\/cache|Swatinem\/rust-cache)/.test(step.uses ?? "")) continue;
+          const inputs = JSON.stringify(step.with ?? {});
+          expect(inputs, `${file}: ${step.name ?? step.uses}`).not.toContain(`${CACHE_PREFIX}-`);
+          expect(inputs, `${file}: ${step.name ?? step.uses}`).not.toContain(STAGING);
+        }
+      }
+    }
+  });
+
+  it("deletes a part's older copies in a job that runs none of the repository's code", () => {
+    const job = nightly.jobs["cache-room"];
+    expect(job).toMatchObject({ needs: "macos-turn", "continue-on-error": true, "runs-on": "ubuntu-24.04", permissions: { actions: "write" } });
+    expect(job.steps).toHaveLength(1);
+    expect(job.steps[0]).not.toHaveProperty("uses");
+    expect(job.steps[0].run).not.toMatch(/scripts\/|node |pnpm|cargo|checkout/);
+    const starts = (github) => evaluate(job.if, { github });
+    expect(starts({ event_name: "schedule", repository })).toBe(true);
+    expect(starts({ event_name: "workflow_dispatch", repository })).toBe(false);
+    expect(starts({ event_name: "schedule", repository: "someone/dure" })).toBe(false);
+  });
+
   it("runs one night at a time", () => {
     expect(nightly.concurrency).toEqual({ group: "full-verification-of-main", "cancel-in-progress": false });
   });
 
   it("has no secret, no release environment and nothing it could publish with", () => {
     expect(nightly.permissions).toEqual({ contents: "read" });
-    for (const job of ["macos", "linux"]) {
-      expect(nightly.jobs[job]).not.toHaveProperty("permissions");
-      expect(nightly.jobs[job]).not.toHaveProperty("environment");
-    }
+    // The Mac parts read the build cache's room; no build job can change the Actions.
+    expect(nightly.jobs.macos.permissions).toEqual({ actions: "read", contents: "read" });
+    expect(nightly.jobs.linux).not.toHaveProperty("permissions");
+    for (const job of ["macos", "linux", "cache-room"]) expect(nightly.jobs[job]).not.toHaveProperty("environment");
     expect(nightly.jobs.outcome.permissions).toEqual({ actions: "read" });
     expect(JSON.stringify(nightly)).not.toMatch(/secrets[.:]/);
   });

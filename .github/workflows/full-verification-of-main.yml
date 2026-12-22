@@ -31,11 +31,16 @@ jobs:
     uses: ./.github/workflows/hosted-macos-turn.yml
 
   # The parts that need a Mac, two at once, with the steps of the release's
-  # `verification` job except the two that look at the signing setup.
+  # `verification` job except the two that look at the signing setup, and the
+  # steps of the build cache (scripts/full-verification-cache.mjs).
   # scripts/full-verification.test.mjs keeps the parts and the steps equal.
   macos:
     name: Mac part
     needs: macos-turn
+    # Read only: the build cache's room and copies (#3630).
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -87,6 +92,29 @@ jobs:
           CARGO_TARGET_DIR: ""
           HEBBIAN_CI_TARGET_STALE_LEASE_SECONDS: "11400"
         run: sh scripts/manage-ci-cargo-target.sh prepare
+      - name: Plan the build cache
+        id: cache-plan
+        continue-on-error: true
+        env:
+          PART: ${{ matrix.part }}
+        run: node scripts/full-verification-cache.mjs plan "$PART"
+      # The `cache-room` job waits for this step's name.
+      - name: Restore the build cache
+        id: cache-restore
+        if: steps.cache-plan.outputs.restore == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/full-verification-build-cache
+          key: ${{ steps.cache-plan.outputs.key }}
+          restore-keys: ${{ steps.cache-plan.outputs.restore-key }}
+      - name: Take in the restored build cache
+        if: steps.cache-restore.outcome == 'success'
+        continue-on-error: true
+        env:
+          CACHE_HIT: ${{ steps.cache-restore.outputs.cache-hit }}
+          MATCHED_KEY: ${{ steps.cache-restore.outputs.cache-matched-key }}
+          PART: ${{ matrix.part }}
+        run: node scripts/full-verification-cache.mjs adopt "$PART"
       - name: Install pinned dependencies
         run: corepack pnpm install --frozen-lockfile
       - name: Stage macOS native library
@@ -110,6 +138,97 @@ jobs:
       - name: Release the exact verification target lease
         if: always()
         run: sh scripts/manage-ci-cargo-target.sh release
+      - name: Check the room for the build cache
+        id: cache-room
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PART: ${{ matrix.part }}
+        run: node scripts/full-verification-cache.mjs room "$PART"
+      - name: Save the build cache
+        if: steps.cache-room.outputs.save == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/full-verification-build-cache
+          key: ${{ steps.cache-plan.outputs.key }}
+      - name: Report the build cache
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+          PART: ${{ matrix.part }}
+        run: node scripts/full-verification-cache.mjs report "$PART"
+
+  # A Mac job holds no token that can change the repository's Actions (#3630),
+  # so this job, which runs none of the repository's code, deletes a Mac part's
+  # older copies of the build cache once the part has restored what it needs.
+  # The part saves tonight's copy at its end, about an hour later.
+  cache-room:
+    name: Make room for the build cache
+    needs: macos-turn
+    if: github.event_name == 'schedule' && github.repository == 'hebbianai/dure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    # The night's outcome is its parts'.
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - name: Delete each Mac part's older copies once its restore is done
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARTS: app-core hmux-and-desktop
+          PREFIX: full-verification-
+          STEP: Restore the build cache
+          POLL_SECONDS: "20"
+          WAIT_MINUTES: "40"
+        run: |
+          set +e -o pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          started=$(gh api "$repo/actions/runs/$GITHUB_RUN_ID" | jq -r '.run_started_at // empty')
+          [ -n "$started" ] || { echo "The run could not be read; nothing deleted."; exit 0; }
+          pending=$PARTS
+          deadline=$((SECONDS + WAIT_MINUTES * 60))
+          while [ -n "$pending" ] && [ "$SECONDS" -lt "$deadline" ]; do
+            sleep "$POLL_SECONDS"
+            jobs=$(gh api "$repo/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100") || continue
+            left=""
+            for part in $pending; do
+              # The restore step's conclusion, once it has one.
+              state=$(printf '%s' "$jobs" | jq -r --arg job "Mac part ($part)" --arg step "$STEP" '
+                (first(.jobs[] | select(.name == $job)) // null) as $j
+                | if $j == null then "waiting" else
+                    ((first($j.steps[]? | select(.name == $step))) // null) as $s
+                    | if $s != null and $s.status == "completed" then $s.conclusion
+                      elif $j.status == "completed" then "never ran"
+                      else "waiting" end
+                  end') || state=waiting
+              case "$state" in
+                waiting) left="$left $part" ;;
+                success)
+                  # The part's copies saved before this run started, and no other key.
+                  ids=$(gh api "$repo/actions/caches?key=$PREFIX$part-&ref=$GITHUB_REF&per_page=100" |
+                    jq -r --arg prefix "$PREFIX$part-" --arg started "$started" '
+                      [.actions_caches[] | select((.key | startswith($prefix)) and
+                        ((.created_at | sub("\\.[0-9]+"; "") | fromdateiso8601) < ($started | fromdateiso8601))) | .id]
+                      | map(tostring) | join(" ")') ||
+                    { echo "$part: its copies could not be listed; nothing deleted."; continue; }
+                  [ -n "$ids" ] || echo "$part: no older copy."
+                  for id in $ids; do
+                    if gh api -X DELETE "$repo/actions/caches/$id" >/dev/null; then
+                      echo "$part: deleted copy $id."
+                    else
+                      echo "$part: copy $id could not be deleted."
+                    fi
+                  done ;;
+                *) echo "$part: the restore $state; nothing deleted." ;;
+              esac
+            done
+            pending=${left# }
+          done
+          [ -z "$pending" ] || echo "No restore finished in time for: $pending; nothing deleted for it."
 
   # The parts that need no Mac, with the Mac part's steps but those that are the
   # Mac's own, and the Linux runner's own one; scripts/full-verification.test.mjs
