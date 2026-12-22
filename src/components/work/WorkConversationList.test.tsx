@@ -281,9 +281,10 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		await waitFor(() => expect(listed.resume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "asked" })));
 		fireEvent.contextMenu(screen.getByText("done"));
 		const items = screen.getAllByRole("menuitem").map((item) => item.textContent?.trim());
-		// First among the row's own entries, after the agent menu's own.
-		expect(items.indexOf(t("common.resumeContinue"))).toBe(items.indexOf(t("workspace.pane.pin")) - 1);
-		fireEvent.click(screen.getAllByRole("menuitem")[items.indexOf(t("common.resumeContinue"))] as HTMLElement);
+		// It leads the whole menu, the agent's own entries included.
+		expect(items.slice(0, 2)).toEqual([t("common.resumeContinue"), t("common.agentRename.menu")]);
+		expect(items.filter((item) => item === t("common.resumeContinue"))).toHaveLength(1);
+		fireEvent.click(screen.getAllByRole("menuitem")[0] as HTMLElement);
 		await waitFor(() => expect(listed.resume).toHaveBeenLastCalledWith(expect.objectContaining({ id: "done" })));
 		expect(listed.resume).toHaveBeenCalledTimes(2);
 	});

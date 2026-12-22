@@ -56,7 +56,10 @@ export function TeamAgentNow({ listed }: { listed: TeamListedConversation }) {
 	const said =
 		now.kind === "responding" ? null : (
 			<>
-				<span className="shrink-0">{t(AGENT_STATUS_MARK[now.display].labelKey)}</span>
+				<span className="shrink-0">
+					{/* An ended session reads as its Work row says it (#3407). */}
+					{t(now.display === "exited" ? "work.conversations.notRunning" : AGENT_STATUS_MARK[now.display].labelKey)}
+				</span>
 				{now.kind === "waits" && <Quote message={now.reported} />}
 				{resume && (
 					<Button

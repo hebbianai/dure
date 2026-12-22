@@ -173,7 +173,7 @@ describe("TeamAgentNow", () => {
 	it("says the session ended, and never calls one it can't reach ended", () => {
 		runsHere("exited");
 		shows();
-		expect(line()).toBe(`${t("common.exited")}${t("common.resumeContinue")}`);
+		expect(line()).toBe(`${t("work.conversations.notRunning")}${t("common.resumeContinue")}`);
 		cleanup();
 		runsHere("unknown");
 		shows();
@@ -194,7 +194,7 @@ describe("TeamAgentNow", () => {
 		// One its workspace says ended has nothing here to resume.
 		cleanup();
 		shows({ ...helper, state: "offline" });
-		expect(line()).toBe(t("common.exited"));
+		expect(line()).toBe(t("work.conversations.notRunning"));
 	});
 
 	it("shows nothing while the agent rests, or for a person", () => {
@@ -213,7 +213,7 @@ describe("TeamAgentNow", () => {
 		expect(line()).toBe(t("agents.status.approvalRequired"));
 		cleanup();
 		shows({ ...helper, state: "offline" });
-		expect(line()).toBe(t("common.exited"));
+		expect(line()).toBe(t("work.conversations.notRunning"));
 		// A workspace that says nothing of it has not said it can't be reached.
 		cleanup();
 		shows(helper);

@@ -17,7 +17,8 @@ export interface WorkRowMenuEntry {
 export interface WorkRowMenuContext {
 	/** One of this app's agents: the rest of its menu applies to it. */
 	readonly appAgent: boolean;
-	/** Its agent isn't running, and Resume brings it back (#3407). */
+	/** Its agent isn't running, and Resume brings it back (#3407). The list
+	 * draws it first of all, before the agent's own entries. */
 	readonly resumable?: boolean;
 	/** The title offers the session ID. The list offers the conversation ID. */
 	readonly inHeader?: boolean;
