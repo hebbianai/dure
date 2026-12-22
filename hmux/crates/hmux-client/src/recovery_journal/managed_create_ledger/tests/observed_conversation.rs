@@ -186,11 +186,10 @@ fn drop_observation(root: &Path, n: u8) {
     let record_key = logical_key(identity.workspace_id(), identity.session_id());
     let (_lock_path, shard_path) = shard_paths(&directory, &record_key).unwrap();
     let mut shard = read_shard_or_default(&shard_path).unwrap();
-    shard
-        .records
-        .get_mut(&record_key)
-        .unwrap()
-        .observed_conversation_identity = None;
+    let record = shard.records.get_mut(&record_key).unwrap();
+    record.observed_conversation_identity = None;
+    record.observed_conversation_order = None;
+    record.prior_observed_conversations.clear();
     write_shard(&directory, &shard_path, &shard).unwrap();
 }
 
@@ -282,47 +281,148 @@ fn a_create_that_named_its_conversation_claims_no_other_first_observation() {
 }
 
 #[test]
-fn an_observed_session_claims_only_the_conversation_it_observed_first() {
+fn an_observed_session_replaces_its_claim_when_it_switches_conversations() {
     let root = secure_root();
     let first = conversation("first");
     let cleared = conversation("cleared");
-    let resumed = conversation("resumed");
+    let same_shard = neighbour_of(&cleared, "same-shard");
+    let held_by_other = conversation("held-by-other");
     let _fresh = prepare(root.path(), 1, None).unwrap();
+    let _other = prepare(root.path(), 2, Some(&held_by_other)).unwrap();
     assert_eq!(
         observe_first(root.path(), 1, &first),
         ConversationContinuationClaim::Claimed
     );
 
-    // `/clear`, and a later provider run that names another conversation
-    // first, leave the claim where the record keeps it.
+    // `/clear` or `/resume` replaces the session's observed claim, dropping
+    // the superseded one so the observed file stays bounded to at most one
+    // entry per running session.
     assert_eq!(
         continue_into(root.path(), 1, &cleared),
-        ConversationContinuationClaim::ClaimsAnother
+        ConversationContinuationClaim::Claimed
     );
+    assert_eq!(holder(root.path(), &first), None);
+    assert!(claims_in(&shard_files(root.path(), &first).observed).is_empty());
+    assert_eq!(holder(root.path(), &cleared).as_deref(), Some("session-1"));
     assert_eq!(
-        observe_first(root.path(), 1, &resumed),
-        ConversationContinuationClaim::ClaimsAnother
+        claims_in(&shard_files(root.path(), &cleared).observed).len(),
+        1
     );
-    for conversation in [&cleared, &resumed] {
-        assert_eq!(holder(root.path(), conversation), None);
-    }
-    assert_eq!(holder(root.path(), &first).as_deref(), Some("session-1"));
     assert_eq!(
         ledger_record(root.path(), &identity(1)).observed_conversation_identity,
-        Some(first),
-        "the record keeps the first observation"
+        Some(cleared.clone())
     );
 
-    // A continuation the record has no conversation for claims nothing.
-    let _unobserved = prepare(root.path(), 2, None).unwrap();
+    // Switching to another conversation in the same writer shard still leaves
+    // only one entry for the running session.
     assert_eq!(
-        continue_into(root.path(), 2, &conversation("unknown-predecessor")),
-        ConversationContinuationClaim::NotManaged
+        observe_first(root.path(), 1, &same_shard),
+        ConversationContinuationClaim::Claimed
+    );
+    assert_eq!(holder(root.path(), &cleared), None);
+    assert_eq!(
+        holder(root.path(), &same_shard).as_deref(),
+        Some("session-1")
+    );
+    let same_shard_claims = claims_in(&shard_files(root.path(), &same_shard).observed);
+    assert_eq!(same_shard_claims.len(), 1);
+    assert!(same_shard_claims.contains_key(&conversation_writer_key(&same_shard)));
+
+    // Switching to a conversation held by another live session is refused and
+    // keeps the current observed claim intact.
+    assert_eq!(
+        continue_into(root.path(), 1, &held_by_other),
+        ConversationContinuationClaim::HeldByAnother {
+            workspace_id: "workspace-2".into(),
+            session_id: "session-2".into(),
+        }
     );
     assert_eq!(
-        ledger_record(root.path(), &identity(2)).observed_conversation_identity,
-        None
+        holder(root.path(), &same_shard).as_deref(),
+        Some("session-1")
     );
+    assert_eq!(
+        ledger_record(root.path(), &identity(1)).observed_conversation_identity,
+        Some(same_shard)
+    );
+}
+
+#[test]
+fn a_fresh_session_that_resumes_a_stopped_agents_conversation_after_a_turn_holds_it() {
+    for via_continuation in [true, false] {
+        let root = secure_root();
+        let own = conversation("observer-own");
+        let taken = conversation("stopped-agents-conversation");
+
+        // 1. Agent `fresh` (session-1) claims conversation C and stops.
+        let fresh = prepare(root.path(), 1, Some(&taken)).unwrap();
+        abandon(fresh);
+
+        // 2. Fresh agent `observer` (session-2) runs a turn in its own
+        // conversation A.
+        let observer = prepare(root.path(), 2, None).unwrap();
+        assert_eq!(
+            observe_first(root.path(), 2, &own),
+            ConversationContinuationClaim::Claimed
+        );
+        assert_eq!(holder(root.path(), &own).as_deref(), Some("session-2"));
+
+        // 3. `observer` switches to conversation C (`/resume C`).
+        let claim_result = if via_continuation {
+            continue_into(root.path(), 2, &taken)
+        } else {
+            observe_first(root.path(), 2, &taken)
+        };
+        assert_eq!(claim_result, ConversationContinuationClaim::Claimed);
+
+        // 4. `observer` now holds C (and no longer holds A); restarting the
+        // older record of C is refused with the named writer conflict.
+        assert_eq!(holder(root.path(), &own), None);
+        assert!(claims_in(&shard_files(root.path(), &own).observed).is_empty());
+        assert_eq!(holder(root.path(), &taken).as_deref(), Some("session-2"));
+        assert_eq!(
+            writer_after(root.path(), &taken, 1).as_deref(),
+            Some("session-2")
+        );
+        let refused = prepare(root.path(), 3, Some(&taken)).err().unwrap();
+        assert_eq!(
+            refused.code(),
+            Some(MANAGED_CONVERSATION_WRITER_CONFLICT_CODE)
+        );
+        assert_eq!(conflict_owner(refused), "session-2");
+
+        // Stopping `observer` drops its observed claim cleanly.
+        abandon(observer);
+        assert!(claims_in(&shard_files(root.path(), &taken).observed).is_empty());
+    }
+}
+
+#[test]
+fn a_superseded_observed_claim_left_by_a_crash_is_released_and_pruned() {
+    let root = secure_root();
+    let first = conversation("crash-first");
+    let second = conversation("crash-second");
+    let _fresh = prepare(root.path(), 1, None).unwrap();
+    assert_eq!(
+        observe_first(root.path(), 1, &first),
+        ConversationContinuationClaim::Claimed
+    );
+    let first_files = shard_files(root.path(), &first);
+    let stale_first = fs::read(&first_files.observed).unwrap();
+
+    assert_eq!(
+        continue_into(root.path(), 1, &second),
+        ConversationContinuationClaim::Claimed
+    );
+    assert!(claims_in(&first_files.observed).is_empty());
+
+    // Simulate a crash after the record updated to `second` and before the
+    // superseded claim in `first`'s shard was removed.
+    fs::write(&first_files.observed, &stale_first).unwrap();
+    assert_eq!(holder(root.path(), &first), None);
+    let _new_writer = prepare(root.path(), 2, Some(&first)).unwrap();
+    assert_eq!(holder(root.path(), &first).as_deref(), Some("session-2"));
+    assert!(claims_in(&first_files.observed).is_empty());
 }
 
 #[test]
@@ -989,4 +1089,134 @@ fn a_move_into_the_observed_file_cut_short_still_refuses_a_second_writer() {
         let refused = prepare(root.path(), 3, Some(&observed)).err().unwrap();
         assert_eq!(conflict_owner(refused), "session-1");
     }
+}
+
+#[test]
+fn an_older_record_stays_ordered_after_a_fresh_agent_that_took_over_stops() {
+    let root = secure_root();
+    let conv = conversation("taken-over-then-stopped");
+
+    // 1. Agent R (session-1) claims conversation C and stops.
+    let older = prepare(root.path(), 1, Some(&conv)).unwrap();
+    abandon(older);
+
+    // 2. Fresh agent N (session-2) observes C.
+    let fresh = prepare(root.path(), 2, None).unwrap();
+    assert_eq!(
+        observe_first(root.path(), 2, &conv),
+        ConversationContinuationClaim::Claimed
+    );
+    let files = shard_files(root.path(), &conv);
+    assert_eq!(claims_in(&files.observed).len(), 1);
+    assert_eq!(
+        writer_after(root.path(), &conv, 1).as_deref(),
+        Some("session-2")
+    );
+    assert_eq!(writer_after(root.path(), &conv, 2), None);
+
+    // 3. N stops too; its live claim leaves the observed file so the file
+    // stays bounded to running sessions.
+    abandon(fresh);
+    assert!(claims_in(&files.observed).is_empty());
+    assert!(claims_in(&files.ordinary).is_empty());
+    assert_eq!(holder(root.path(), &conv), None);
+
+    // 4. Recovery reaching R still sees N after R, while resuming N itself is
+    // allowed because N was the latest writer of C.
+    assert_eq!(
+        writer_after(root.path(), &conv, 1).as_deref(),
+        Some("session-2")
+    );
+    assert_eq!(writer_after(root.path(), &conv, 2), None);
+
+    // Same when N is retired via `finalize_retirement_exact`.
+    let retired_root = secure_root();
+    let retired_conv = ProviderConversationIdentitySeed::new("codex", "retired-takeover").unwrap();
+    let older = prepare(retired_root.path(), 2, Some(&retired_conv)).unwrap();
+    abandon(older);
+    let stop = complete_generation(retired_root.path());
+    assert_eq!(
+        observe_first(retired_root.path(), 1, &retired_conv),
+        ConversationContinuationClaim::Claimed
+    );
+    checkpoint_retirement_exact(retired_root.path(), &stop).unwrap();
+    finalize_retirement_exact(retired_root.path(), &stop).unwrap();
+    let retired_files = shard_files(retired_root.path(), &retired_conv);
+    assert!(claims_in(&retired_files.observed).is_empty());
+    assert_eq!(
+        writer_after(retired_root.path(), &retired_conv, 2).as_deref(),
+        Some("session-1")
+    );
+    assert_eq!(writer_after(retired_root.path(), &retired_conv, 1), None);
+}
+
+#[test]
+fn two_stopped_fresh_agents_on_the_same_conversation_stay_ordered() {
+    let root = secure_root();
+    let conv = conversation("fresh-then-fresh");
+
+    let first = prepare(root.path(), 1, None).unwrap();
+    assert_eq!(
+        observe_first(root.path(), 1, &conv),
+        ConversationContinuationClaim::Claimed
+    );
+    abandon(first);
+    assert_eq!(writer_after(root.path(), &conv, 1), None);
+
+    let second = prepare(root.path(), 2, None).unwrap();
+    assert_eq!(
+        observe_first(root.path(), 2, &conv),
+        ConversationContinuationClaim::Claimed
+    );
+    abandon(second);
+
+    assert!(claims_in(&shard_files(root.path(), &conv).observed).is_empty());
+    assert_eq!(
+        writer_after(root.path(), &conv, 1).as_deref(),
+        Some("session-2")
+    );
+    assert_eq!(writer_after(root.path(), &conv, 2), None);
+}
+
+#[test]
+fn an_older_record_stays_ordered_after_a_fresh_agent_resumes_it_then_switches_and_stops() {
+    let root = secure_root();
+    let own = conversation("observer-initial");
+    let taken = conversation("older-record-conv");
+    let later = conversation("observer-later");
+
+    // Fresh N (session-2) starts BEFORE R (session-1) and runs its own
+    // conversation first.
+    let observer = prepare(root.path(), 2, None).unwrap();
+    assert_eq!(
+        observe_first(root.path(), 2, &own),
+        ConversationContinuationClaim::Claimed
+    );
+
+    // Older record R (session-1) claims `taken` and stops.
+    let older = prepare(root.path(), 1, Some(&taken)).unwrap();
+    abandon(older);
+
+    // N takes over `taken` via `/resume`, then switches to `later` and stops.
+    assert_eq!(
+        continue_into(root.path(), 2, &taken),
+        ConversationContinuationClaim::Claimed
+    );
+    assert_eq!(
+        continue_into(root.path(), 2, &later),
+        ConversationContinuationClaim::Claimed
+    );
+    abandon(observer);
+
+    // All observed files stay empty once N stops.
+    for conv in [&own, &taken, &later] {
+        assert!(claims_in(&shard_files(root.path(), conv).observed).is_empty());
+    }
+    // R is still ordered after N even though N was created before R, switched
+    // away to `later`, and stopped.
+    assert_eq!(
+        writer_after(root.path(), &taken, 1).as_deref(),
+        Some("session-2")
+    );
+    assert_eq!(writer_after(root.path(), &taken, 2), None);
 }

@@ -20,6 +20,17 @@ pub const BACKEND_RESPONSE_KIND: &str = "dure.backend.response";
 pub const BACKEND_ERROR_KIND: &str = "dure.backend.error";
 pub const PERSISTENT_CAPABILITY: &str = "backend.connection.persistent";
 
+/// What a backend serves one request a connection, closing the connection
+/// once it has answered: the value a person gives an agent's command
+/// (`team.personal_secret`, #2843). Its request asks for no persistence
+/// ([`serialize_request_alone`]) and goes on a connection of its own
+/// ([`exchange_alone`](crate::exchange_alone)).
+pub const SERVED_ALONE: [&str; 1] = ["team.personal_secret"];
+
+pub fn served_alone(operation: &str) -> bool {
+    SERVED_ALONE.contains(&operation)
+}
+
 pub const MAX_CLOCK_SKEW_MS: i64 = 60_000;
 pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -95,7 +106,40 @@ pub fn serialize_request(
     required_capabilities: &[&str],
     input_origin: Option<AgentInputOriginV1>,
 ) -> Result<Vec<u8>, DureBackendTransportError> {
-    let mut request = json!({
+    let mut request = request_of(selected, request_id, operation, body, required_capabilities);
+    request["connection"] = json!({ "mode": "persistent_v1" });
+    if let Some(origin) = input_origin {
+        request["inputOrigin"] = json!(origin);
+    }
+    framed(&request)
+}
+
+/// One request line for what the backend serves alone ([`SERVED_ALONE`]):
+/// it asks for no persistence, so `required_capabilities` names none.
+pub fn serialize_request_alone(
+    selected: &SelectedProfile,
+    request_id: &str,
+    operation: &str,
+    body: &Value,
+    required_capabilities: &[&str],
+) -> Result<Vec<u8>, DureBackendTransportError> {
+    framed(&request_of(
+        selected,
+        request_id,
+        operation,
+        body,
+        required_capabilities,
+    ))
+}
+
+fn request_of(
+    selected: &SelectedProfile,
+    request_id: &str,
+    operation: &str,
+    body: &Value,
+    required_capabilities: &[&str],
+) -> Value {
+    json!({
         "schemaVersion": 1,
         "apiVersion": BACKEND_PROTOCOL_API,
         "kind": BACKEND_REQUEST_KIND,
@@ -108,12 +152,11 @@ pub fn serialize_request(
             "requiredCapabilities": required_capabilities
         },
         "body": body,
-        "connection": { "mode": "persistent_v1" }
-    });
-    if let Some(origin) = input_origin {
-        request["inputOrigin"] = json!(origin);
-    }
-    let mut source = serde_json::to_vec(&request).map_err(|_| {
+    })
+}
+
+fn framed(request: &Value) -> Result<Vec<u8>, DureBackendTransportError> {
+    let mut source = serde_json::to_vec(request).map_err(|_| {
         DureBackendTransportError::new(
             "backend_transport_invalid_request",
             "the backend request could not be serialized",

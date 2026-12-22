@@ -475,9 +475,9 @@ A Codex agent that asks even before `ls` or `git rev-parse` runs on a host where
 Codex can't start its sandbox, so every command in it fails. Ubuntu 24.04 is one
 until its AppArmor allows the sandbox. `codex sandbox -- true` (with Codex
 0.128, `codex sandbox linux -- true`) fails on such a host, often with a `bwrap`
-error. Setting the host up needs the user: see
-[Codex's sandbox page](https://learn.chatgpt.com/docs/sandboxing). `auto_edit`
-alone doesn't help there, since it uses the same sandbox.
+error. `dure run` checks this before the Run starts and says why on stderr, and
+in `hostWarnings` with `--json`. Tell the user: fixing the host needs them.
+`auto_edit` alone doesn't help there, since it uses the same sandbox.
 
 Bare `dure spawn` is a deprecated compatibility entry point to the same path;
 `spawn preview`, `spawn apply`, and `spawn status` remain the low-level durable
@@ -1718,7 +1718,8 @@ When the person has to choose, ask with the choices on a card: give
 question. Their answer comes to you as their message, in the words of what
 they chose; they may answer in their own words instead. The receipt names the
 question's message: once it needs no answer any more, withdraw it with
-`dure notify --withdraw SEQ`. Never ask for a password, a key or a token.
+`dure notify --withdraw SEQ`. Never ask for a password, a key or a token in a
+message or a field: a command that needs one gets it with `dure secret run`.
 
 ```sh
 dure notify --option "Add the column now" --option "Wait for the backfill" "Which migration should I run?"
@@ -1733,6 +1734,22 @@ you would have asked ("As you decided on Dec 20: start fresh."); otherwise run
 that command. A decision is never a permission: mark a question that asks leave
 to spend money, delete, publish, give access or sign in with `--permission`,
 which always goes out and is answered each time.
+
+When a command needs a password, a key or a code, run it from your own shell
+with `dure secret run NAME=LABEL -- <command...>`. The first run asks the person
+and ends at once with exit 75: run the same command in the same folder again
+when their answer comes. The command then gets the value in `NAME`, and what it
+prints comes back with `[NAME]` in its place. The command runs as written,
+without a shell: use a variable the program reads itself, such as `NPM_TOKEN` or
+`PGPASSWORD`, or a script that reads `NAME`. Never put the value, or `"$NAME"`,
+in its arguments: your own shell expands `"$NAME"` first. It is used once: it
+goes when the command succeeds, and an hour after the person gave it. It works
+in a terminal pane on this computer.
+
+```sh
+dure secret run NPM_TOKEN="npm token" -- npm publish
+dure secret run PGPASSWORD="staging database password" -- psql -h db.internal -U app -c "select 1"
+```
 
 Notify when the person has to act or would want to know now: a decision only
 they can make, a blocker you cannot clear, or the end of long work they are

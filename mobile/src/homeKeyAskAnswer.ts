@@ -1,8 +1,9 @@
 /** Answering a server key that waits on the person, from home (#1787). */
 
+import { sendKeyAnswer } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import { type KeyAskAnswer, type KeyAskCard, keyAskKey } from "./homeKeyAsk";
-import { type HubKeyAnswerOutcome, keyAskCommands } from "./keyAskWire";
+import type { HubKeyAnswerOutcome } from "./keyAskWire";
 
 /** Home's latest answers, each under the card it answers (`keyAskKey`). */
 export type HomeKeyAskAnswers = Readonly<Record<string, KeyAskAnswer>>;
@@ -11,12 +12,10 @@ export interface HomeKeyAskPort {
 	answers(): HomeKeyAskAnswers;
 	update(answers: HomeKeyAskAnswers): void;
 	/**
-	 * `send` once the owner is checked, or undefined when the check did not
-	 * pass. An accept always checks the owner, whatever the approval setting;
-	 * a decline trusts nothing and follows the setting.
+	 * The sheet the answer passes. An accept always checks the owner, whatever
+	 * the approval setting; a decline trusts nothing and follows the setting.
 	 */
-	admit<T>(key: string, accept: boolean, send: () => Promise<T>): Promise<T | undefined>;
-	send: typeof keyAskCommands.hubSshKeyAnswer;
+	gate(accept: boolean): ApprovalGate;
 }
 
 /** What an outcome leaves on the card: `sent` takes it away, a problem says
@@ -65,9 +64,7 @@ export async function answerHomeKeyAsk(
 	let next: KeyAskAnswer | undefined;
 	let readAgain = false;
 	try {
-		const result = await port.admit(key, accept, () =>
-			port.send(card.hubId, card.ask, accept),
-		);
+		const result = await sendKeyAnswer(port.gate(accept), key, card.hubId, card.ask, accept);
 		if (result) {
 			next = keyAnswerAfter(result.outcome, accept);
 			readAgain = next?.state !== "failed" || result.outcome === "check_on_computer";
@@ -103,13 +100,7 @@ export function createHomeKeyAnswering(port: HomeKeyAnsweringPort) {
 					answers = next;
 					port.changed();
 				},
-				admit: (key, accept, send) => {
-					const gate = accept ? port.acceptGate() : port.approvalGate();
-					return new Promise((resolve, reject) => {
-						gate.answer(key, () => void send().then(resolve, reject), () => resolve(undefined));
-					});
-				},
-				send: keyAskCommands.hubSshKeyAnswer,
+				gate: (accept) => (accept ? port.acceptGate() : port.approvalGate()),
 			}).then((readAgain) => {
 				if (readAgain) port.readAgain();
 			});

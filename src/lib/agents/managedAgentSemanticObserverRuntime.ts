@@ -15,9 +15,13 @@ import {
 	semanticObserverFailureOutcome,
 	semanticObserverRetry,
 } from "@/lib/agents/managedAgentSemanticObserverRetry";
+import { isDecimalU64 } from "@/lib/decimalString";
 import { isHmuxSessionFailureError } from "@/lib/hmux/failure/sessionFailure";
 import { nextHmuxControlPlaneCensus } from "@/lib/hmux/identity/hmuxControlPlaneCensusRuntime";
-import type { HmuxSessionSummary } from "@/lib/ipc";
+import type {
+	HmuxProviderConversationIdentity,
+	HmuxSessionSummary,
+} from "@/lib/ipc";
 import { applyProjectedConversationIdentity } from "@/lib/sessions/managed/managedConversationIdentity";
 import type { SessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { managedLocalRuntimeLiveness } from "@/lib/terminal/hmuxManagedAttachConcurrency";
@@ -33,6 +37,7 @@ interface SemanticObservationTarget {
 
 interface ActiveSemanticObservation {
 	readonly key: string;
+	project(agents: readonly Agent[]): readonly Agent[];
 	retire(): void;
 }
 
@@ -137,6 +142,40 @@ function startSemanticObservation(
 	let cancelConfirmation: (() => void) | undefined;
 	let connection: ManagedAgentSemanticObserverConnection | undefined;
 	let runtimeObservation: SessionAgentRuntimeObservation | undefined;
+	let latestConversationIdentity: HmuxProviderConversationIdentity | undefined;
+	const projectConversationIdentity = (
+		agents: readonly Agent[],
+		identity: HmuxProviderConversationIdentity,
+	): readonly Agent[] =>
+		applyProjectedConversationIdentity(
+			agents,
+			identity,
+			target.binding.stopFence?.terminalEpoch ?? connection?.terminalEpoch,
+		);
+	const recordConversationIdentity = (
+		identity: HmuxProviderConversationIdentity,
+	) => {
+		if (!isDecimalU64(identity.revision, { nonZero: true })) return;
+		if (
+			!latestConversationIdentity ||
+			latestConversationIdentity.terminalEpoch !== identity.terminalEpoch
+		) {
+			latestConversationIdentity = identity;
+			return;
+		}
+		if (
+			latestConversationIdentity.conversationId !== identity.conversationId &&
+			(identity.source !== "provider_event" ||
+				BigInt(identity.revision) <= BigInt(latestConversationIdentity.revision))
+		) {
+			return;
+		}
+		if (
+			BigInt(identity.revision) >= BigInt(latestConversationIdentity.revision)
+		) {
+			latestConversationIdentity = identity;
+		}
+	};
 	const refresh = (evidence: string) => {
 		try {
 			refreshRuntimeProjection({
@@ -177,6 +216,7 @@ function startSemanticObservation(
 		if (!current()) return;
 		runtimeObservation?.dispose();
 		runtimeObservation = undefined;
+		latestConversationIdentity = undefined;
 		if (connectInFlight && !connection) {
 			disconnectPending = true;
 			return;
@@ -189,6 +229,7 @@ function startSemanticObservation(
 	const connect = async () => {
 		if (!current() || connectInFlight || connection) return;
 		connectInFlight = true;
+		latestConversationIdentity = undefined;
 		const attempt = useStore
 			.getState()
 			.beginSessionAgentRuntimeObservation(target.binding.sessionId);
@@ -218,12 +259,10 @@ function startSemanticObservation(
 					}
 				},
 				onConversationIdentity: (identity) => {
-					if (!current()) return;
+					if (!current() || runtimeObservation !== attempt) return;
+					recordConversationIdentity(identity);
 					useStore.setState((state) => {
-						const agents = applyProjectedConversationIdentity(
-							state.agents,
-							identity,
-						);
+						const agents = projectConversationIdentity(state.agents, identity);
 						return agents === state.agents ? {} : { agents: [...agents] };
 					});
 				},
@@ -298,6 +337,10 @@ function startSemanticObservation(
 
 	const observation: ActiveSemanticObservation = {
 		key: target.key,
+		project: (agents) =>
+			current() && latestConversationIdentity
+				? projectConversationIdentity(agents, latestConversationIdentity)
+				: agents,
 		retire: () => {
 			if (retired) return;
 			retired = true;
@@ -305,6 +348,7 @@ function startSemanticObservation(
 			cancelConfirmation = undefined;
 			runtimeObservation?.dispose();
 			runtimeObservation = undefined;
+			latestConversationIdentity = undefined;
 			if (reconnectTimer !== undefined) {
 				globalThis.clearTimeout(reconnectTimer);
 				reconnectTimer = undefined;
@@ -335,37 +379,67 @@ export function installManagedAgentSemanticObserverRuntime(
 	let disposed = false;
 	let remoteConfigRevision = 0;
 
+	let reconciling = false;
+	let reconcileAgain = false;
+
 	const reconcile = () => {
 		if (disposed) return;
-		const state = useStore.getState();
-		const targets = new Map(
-			state.agents.flatMap((agent) => {
-				const target = targetForAgent(
-					agent,
-					state.sshHosts,
-					remoteConfigRevision,
-					state.hmuxSessionMetadata,
-				);
-				return target ? [[agent.id, target] as const] : [];
-			}),
-		);
-		for (const [agentId, observation] of active) {
-			const target = targets.get(agentId);
-			if (target?.key === observation.key) continue;
-			observation.retire();
-			active.delete(agentId);
+		if (reconciling) {
+			reconcileAgain = true;
+			return;
 		}
-		for (const [agentId, target] of targets) {
-			if (active.has(agentId)) continue;
-			let observation: ActiveSemanticObservation;
-			observation = startSemanticObservation(
-				target,
-				client,
-				() => active.get(agentId) === observation,
-				refreshRuntimeProjection,
-				nextCensus,
-			);
-			active.set(agentId, observation);
+		reconciling = true;
+		try {
+			do {
+				reconcileAgain = false;
+				const state = useStore.getState();
+				const targets = new Map(
+					state.agents.flatMap((agent) => {
+						const target = targetForAgent(
+							agent,
+							state.sshHosts,
+							remoteConfigRevision,
+							state.hmuxSessionMetadata,
+						);
+						return target ? [[agent.id, target] as const] : [];
+					}),
+				);
+				for (const [agentId, observation] of active) {
+					const target = targets.get(agentId);
+					if (target?.key === observation.key) continue;
+					observation.retire();
+					active.delete(agentId);
+				}
+				for (const [agentId, target] of targets) {
+					if (active.has(agentId)) continue;
+					let observation: ActiveSemanticObservation;
+					observation = startSemanticObservation(
+						target,
+						client,
+						() => active.get(agentId) === observation,
+						refreshRuntimeProjection,
+						nextCensus,
+					);
+					active.set(agentId, observation);
+				}
+				// Re-apply live Host conversation identities if a rehydration or stale
+				// store write dropped them for an already-connected generation.
+				let projected: readonly Agent[] = state.agents;
+				for (const observation of active.values()) {
+					projected = observation.project(projected);
+				}
+				if (projected !== state.agents) {
+					useStore.setState((current) => {
+						let next: readonly Agent[] = current.agents;
+						for (const observation of active.values()) {
+							next = observation.project(next);
+						}
+						return next === current.agents ? {} : { agents: [...next] };
+					});
+				}
+			} while (reconcileAgain && !disposed);
+		} finally {
+			reconciling = false;
 		}
 	};
 	const unsubscribe = useStore.subscribe((state, previous) => {

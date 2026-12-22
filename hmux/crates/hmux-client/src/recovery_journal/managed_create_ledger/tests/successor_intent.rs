@@ -119,6 +119,8 @@ fn fill_create_shard_to_capacity(root: &Path, index: usize, workspace_id: &str) 
                 conversation_identity: None,
                 conversation_writer_released: false,
                 observed_conversation_identity: None,
+                observed_conversation_order: None,
+                prior_observed_conversations: Vec::new(),
                 canonical_rehost_recipe: None,
                 created_unix_ms: unix_time_ms(),
                 authority: None,
