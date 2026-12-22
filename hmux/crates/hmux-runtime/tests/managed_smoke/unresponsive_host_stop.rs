@@ -528,7 +528,7 @@ impl Drop for PublishedProcess {
 
 /// The pid a provider wrote to `path`, read once its line is complete.
 fn wait_for_published_pid(path: &std::path::Path) -> u32 {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if let Some(process_id) = fs::read_to_string(path).ok().and_then(|contents| {
             contents
@@ -629,7 +629,7 @@ impl LateStoppingProvider {
     /// stop's SIGSTOP is pending, or when the guard is dropped.
     fn release_late(&self, provider: &ProcessDescriptor) -> LateRelease {
         let process_id = provider.process_id;
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + STATE_WAIT;
         // Held means waiting on its spawned child, not a passing
         // uninterruptible read while python starts.
         while linux_process_stat(process_id).map(|stat| stat.state) != Some('D')

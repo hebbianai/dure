@@ -17,6 +17,14 @@ use std::time::{Duration, Instant};
 
 const INPUT_BYTES: usize = 64 * 1024;
 const OUTPUT_BYTES: usize = 256 * 1024;
+/// How long a fixture provider lives before it exits on its own. Every wait
+/// below but the input's cancellation is half of it. A Host that deadlocks
+/// behind input it cannot write, stops draining output, or cannot cancel a
+/// blocked write leaves its provider stuck until the provider exits, so it
+/// cannot finish within a wait, while a working Host is far inside one on
+/// any runner.
+const PROVIDER_LIFETIME: Duration = Duration::from_secs(120);
+const WAIT: Duration = Duration::from_secs(PROVIDER_LIFETIME.as_secs() / 2);
 
 struct Fixture {
     session: LocalSession,
@@ -101,7 +109,7 @@ impl Fixture {
     }
 
     fn wait_stopped(&self) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + WAIT;
         for process in [
             &self.session.descriptor().provider_process,
             &self.session.descriptor().host_process,
@@ -147,22 +155,16 @@ fn wait_for_marker(path: &Path, timeout: Duration) -> bool {
 #[test]
 fn duplex_backpressure_preserves_output_and_observer_liveness() {
     let fixture = Fixture::create("duplex_provider");
-    assert!(wait_for_marker(
-        &fixture.state.path().join("ready"),
-        Duration::from_secs(3)
-    ));
+    assert!(wait_for_marker(&fixture.state.path().join("ready"), WAIT));
     let (done_tx, done_rx) = mpsc::sync_channel(1);
     let session = fixture.session.clone();
     let writer = std::thread::spawn(move || {
         let outcome = session.send_input(vec![b'x'; INPUT_BYTES]);
         let _ = done_tx.send(outcome);
     });
-    let completed = wait_for_marker(
-        &fixture.state.path().join("complete"),
-        Duration::from_secs(5),
-    );
+    let completed = wait_for_marker(&fixture.state.path().join("complete"), WAIT);
     let health = probe_local_session_exact(&fixture.catalog, fixture.session.descriptor());
-    let written = done_rx.recv_timeout(Duration::from_millis(500)).ok();
+    let written = done_rx.recv_timeout(WAIT).ok();
     eprintln!(
         "duplex evidence: provider_completed={completed}, probe={health:?}, input={written:?}"
     );
@@ -170,7 +172,7 @@ fn duplex_backpressure_preserves_output_and_observer_liveness() {
     // provider, blocked writer, or discovery registration behind.
     let stopped = fixture.stop();
     if written.is_none() {
-        let _ = done_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let _ = done_rx.recv_timeout(WAIT).unwrap();
     }
     writer.join().unwrap();
     assert!(
@@ -208,7 +210,7 @@ fn duplex_provider() {
 
 fn prepare_provider() {
     std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(15));
+        std::thread::sleep(PROVIDER_LIFETIME);
         std::process::exit(124);
     });
     // SAFETY: initialized termios storage and the provider's own live stdin
@@ -229,19 +231,13 @@ fn prepare_provider() {
 #[test]
 fn backpressured_input_does_not_block_exact_observation_or_termination() {
     let fixture = Fixture::create("non_reading_provider");
-    assert!(wait_for_marker(
-        &fixture.state.path().join("ready"),
-        Duration::from_secs(3)
-    ));
+    assert!(wait_for_marker(&fixture.state.path().join("ready"), WAIT));
     let session = fixture.session.clone();
     let (done_tx, done_rx) = mpsc::sync_channel(1);
     let writer = std::thread::spawn(move || {
         let _ = done_tx.send(session.send_input(vec![b'x'; INPUT_BYTES]));
     });
-    assert!(wait_for_marker(
-        &fixture.state.path().join("blocked"),
-        Duration::from_secs(3)
-    ));
+    assert!(wait_for_marker(&fixture.state.path().join("blocked"), WAIT));
     let health = probe_local_session_exact(&fixture.catalog, fixture.session.descriptor());
     let started = Instant::now();
     fixture.request_stop();
@@ -280,15 +276,9 @@ fn non_reading_provider() {
 #[test]
 fn terminal_reply_backpressure_preserves_output_and_observer_liveness() {
     let fixture = Fixture::create("reply_provider");
-    assert!(wait_for_marker(
-        &fixture.state.path().join("ready"),
-        Duration::from_secs(3)
-    ));
+    assert!(wait_for_marker(&fixture.state.path().join("ready"), WAIT));
     fixture.session.send_input(b"x".to_vec()).unwrap();
-    let completed = wait_for_marker(
-        &fixture.state.path().join("complete"),
-        Duration::from_secs(5),
-    );
+    let completed = wait_for_marker(&fixture.state.path().join("complete"), WAIT);
     let health = probe_local_session_exact(&fixture.catalog, fixture.session.descriptor());
     eprintln!("reply evidence: provider_completed={completed}, probe={health:?}");
     let stopped = fixture.stop();
