@@ -6,7 +6,7 @@ import { showErrorToast, type ToastAction } from "@/lib/toast";
 import { openAgentPanelOnDesktop } from "@/lib/workspace/dock";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
-import { initialPopoutDesktopId } from "@/lib/workspace/window/windows";
+import { currentWindowRole } from "@/lib/workspace/window/windowRole";
 import { revealPaneInOwningWindow } from "@/lib/workspace/window/workspacePaneReveal";
 import { useStore } from "@/store";
 import type { Agent, Provider } from "@/types";
@@ -45,7 +45,10 @@ const defaultDeps: OpenLiveConversationWriterDeps = {
 		).find((pane) => pane.agentId === agentId),
 	revealPane: (desktopId, panelId) =>
 		revealPaneInOwningWindow(desktopId, panelId),
-	currentPopoutDesktopId: initialPopoutDesktopId,
+	currentPopoutDesktopId: () => {
+		const role = currentWindowRole();
+		return role.kind === "popout" ? role.desktopId : null;
+	},
 	openAgentPanelOnDesktop,
 };
 
