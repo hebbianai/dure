@@ -30,7 +30,7 @@ pub(crate) fn workspace_trusted(settings: &Path, workspace: &Path) -> Result<boo
 }
 
 /// Whether agy's settings list exactly this text.
-fn lists(settings: &Path, folder: &str) -> Result<bool, String> {
+pub(crate) fn lists(settings: &Path, folder: &str) -> Result<bool, String> {
     match read(settings)? {
         Some(document) => Ok(trusted_folders(&document)?.contains(&folder)),
         None if settings.is_symlink() => Err("agy settings are a link to nothing".into()),
@@ -360,6 +360,11 @@ pub(crate) fn trust_folder(settings: &Path, folder: &str) -> Result<bool, String
         }
         add_folder(document, folder)
     })
+}
+
+/// Takes out the person's answer for `folder` that Dure wrote.
+pub(crate) fn untrust_folder(settings: &Path, folder: &str) -> Result<bool, String> {
+    remove_folder(settings, folder, LOCK_WAIT)
 }
 
 fn settings_file(path: &Path) -> TrustFile<'_> {

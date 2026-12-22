@@ -22,12 +22,17 @@ mod conversation_projects;
 pub mod conversation_sharing;
 pub mod login_usage;
 mod trust_file;
+mod trust_grants;
 mod trust_ledger;
 #[cfg(test)]
 mod trust_project_tests;
 pub mod usage_check;
 
 pub use codex_sandbox::codex_sandboxed_by_settings;
+pub use trust_grants::{
+    FolderTrustGrant, TrustAnsweredOn, folder_trust_grants, grant_folder_trust,
+    take_back_folder_trust,
+};
 
 /// Where a provider records the folders a person trusted at its prompt,
 /// relative to its profile folder or home, and how to read that record.
@@ -37,6 +42,9 @@ struct WorkspaceTrustRecord {
     read: fn(&Path, &Path) -> Result<bool, String>,
     /// Adds a folder the person chose, given its canonical path.
     trust: fn(&Path, &str) -> Result<bool, String>,
+    /// Whether exactly this folder is recorded, and how to take that out.
+    lists: fn(&Path, &str) -> Result<bool, String>,
+    untrust: fn(&Path, &str) -> Result<bool, String>,
     /// How to carry a trusted repository's trust to one of its linked
     /// worktrees, for a provider that asks again in each.
     carry: Option<CarryRepositoryTrust>,
@@ -54,6 +62,8 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
         path: ".claude.json",
         read: claude_shared_state::workspace_trusted,
         trust: claude_shared_state::trust_folder,
+        lists: claude_shared_state::lists_folder,
+        untrust: claude_shared_state::untrust_folder,
         // Claude Code 2.1.354 looks up a worktree's repository itself.
         carry: None,
     },
@@ -62,6 +72,8 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
         path: ".gemini/antigravity-cli/settings.json",
         read: antigravity_trust::workspace_trusted,
         trust: antigravity_trust::trust_folder,
+        lists: antigravity_trust::lists,
+        untrust: antigravity_trust::untrust_folder,
         carry: Some(antigravity_trust::carry_repository_trust),
     },
 ];

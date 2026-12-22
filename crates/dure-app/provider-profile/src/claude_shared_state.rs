@@ -87,6 +87,31 @@ pub(crate) fn trust_folder(state: &Path, folder: &str) -> Result<bool, String> {
     })
 }
 
+/// Whether `state` holds an answer that trusts exactly `folder`.
+pub(crate) fn lists_folder(state: &Path, folder: &str) -> Result<bool, String> {
+    let source = read_source("folder-answer".into(), state.to_path_buf())?;
+    let answer = SharedKey::ProjectField(folder.into(), "hasTrustDialogAccepted".into());
+    Ok(source.state.get(&answer) == Some(&Value::Bool(true)))
+}
+
+/// Takes out the answer for exactly `folder` and leaves everything else Claude
+/// keeps about it. The other accounts drop it when their state next converges.
+pub(crate) fn untrust_folder(state: &Path, folder: &str) -> Result<bool, String> {
+    let file = crate::trust_file::TrustFile {
+        path: state,
+        name: "Claude settings",
+        max_bytes: MAX_BYTES,
+    };
+    file.edit(|document| {
+        Ok(document
+            .get_mut("projects")
+            .and_then(|projects| projects.get_mut(folder))
+            .and_then(Value::as_object_mut)
+            .and_then(|project| project.remove("hasTrustDialogAccepted"))
+            .is_some())
+    })
+}
+
 const PROJECT_FIELDS: &[&str] = &[
     "disabledMcpjsonServers",
     "enabledMcpjsonServers",

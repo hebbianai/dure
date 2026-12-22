@@ -12,9 +12,12 @@ use serde_json::Value;
 
 use super::read_settings_file;
 use crate::trust_file::{LOCK_WAIT, TrustFile};
+use crate::trust_grants::FolderTrustGrant;
 
 const MAX_LEDGER_BYTES: u64 = 4 * 1024 * 1024;
 const CLAIMS: &str = "entries";
+/// The person's answers in Dure. Missing until the first one.
+const GRANTS: &str = "grants";
 
 /// Longer than for settings: whoever holds the ledger may itself be waiting for
 /// those.
@@ -174,6 +177,31 @@ impl TrustLedger {
         Ok(marked)
     }
 
+    pub(crate) fn grants(&self) -> Result<Vec<FolderTrustGrant>, String> {
+        let Some((source, _)) = read_settings_file(&self.path)? else {
+            return Ok(Vec::new());
+        };
+        let document: Value = serde_json::from_slice(&source).map_err(|error| error.to_string())?;
+        parse_grants(&document)
+    }
+
+    pub(crate) fn add_grant(&self, grant: &FolderTrustGrant) -> Result<(), String> {
+        self.change_grants(|grants| grants.push(grant.clone()))
+    }
+
+    pub(crate) fn remove_grant(&self, grant: &FolderTrustGrant) -> Result<(), String> {
+        self.change_grants(|grants| grants.retain(|other| other != grant))
+    }
+
+    fn change_grants(&self, change: impl FnOnce(&mut Vec<FolderTrustGrant>)) -> Result<(), String> {
+        self.write(|document| {
+            let mut grants = parse_grants(document)?;
+            change(&mut grants);
+            document[GRANTS] = serde_json::to_value(grants).map_err(|error| error.to_string())?;
+            Ok(())
+        })
+    }
+
     /// Forgets every claim on this entry: the person made it theirs everywhere.
     pub(crate) fn release(&self, entry: &str) -> Result<(), String> {
         if self.claims()?.iter().any(|claim| claim.entry == entry) {
@@ -183,16 +211,17 @@ impl TrustLedger {
     }
 
     fn change(&self, change: impl FnOnce(&mut Vec<Claim>)) -> Result<(), String> {
-        let written = file(&self.path).edit_locked(
-            || {},
-            |document| {
-                let mut claims = parse(document)?;
-                change(&mut claims);
-                document[CLAIMS] =
-                    serde_json::to_value(claims).map_err(|error| error.to_string())?;
-                Ok(true)
-            },
-        )?;
+        self.write(|document| {
+            let mut claims = parse(document)?;
+            change(&mut claims);
+            document[CLAIMS] = serde_json::to_value(claims).map_err(|error| error.to_string())?;
+            Ok(())
+        })
+    }
+
+    fn write(&self, change: impl FnOnce(&mut Value) -> Result<(), String>) -> Result<(), String> {
+        let written =
+            file(&self.path).edit_locked(|| {}, |document| change(document).map(|()| true))?;
         written
             .then_some(())
             .ok_or_else(|| "the trust ledger is gone".into())
@@ -209,6 +238,13 @@ fn file(path: &Path) -> TrustFile<'_> {
         name: "Dure's trust ledger entries",
         max_bytes: MAX_LEDGER_BYTES,
     }
+}
+
+fn parse_grants(document: &Value) -> Result<Vec<FolderTrustGrant>, String> {
+    document.get(GRANTS).map_or(Ok(Vec::new()), |grants| {
+        Vec::deserialize(grants)
+            .map_err(|error| format!("the trust ledger's answers are unreadable: {error}"))
+    })
 }
 
 fn parse(document: &Value) -> Result<Vec<Claim>, String> {
