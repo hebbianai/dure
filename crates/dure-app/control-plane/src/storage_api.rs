@@ -340,15 +340,6 @@ async fn reclaim(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
         .root()
         .to_path_buf();
     let protected = protected_roots(&catalog);
-    let instance_paths: Vec<PathBuf> = if has_instances {
-        request
-            .instances
-            .iter()
-            .map(|instance| PathBuf::from(&instance.canonical_path))
-            .collect()
-    } else {
-        Vec::new()
-    };
     let outcomes = tokio::task::spawn_blocking(move || {
         if has_instances {
             request
@@ -366,17 +357,6 @@ async fn reclaim(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
     })
     .await
     .map_err(|_| "storage_reclaim_failed")?;
-    for (path, outcome) in instance_paths.iter().zip(&outcomes) {
-        if matches!(
-            outcome,
-            dure_git_checkout::GitCheckoutReclaimOutcome::Removed { .. }
-        ) {
-            let _ = state
-                .credential_profiles
-                .revoke_carried_repository_trust(path)
-                .await;
-        }
-    }
     Ok(json!({ "schemaVersion": SCHEMA_VERSION, "outcomes": outcomes }))
 }
 

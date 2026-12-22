@@ -48,8 +48,7 @@ pub async fn remove_git_checkout_instance<R: tauri::Runtime>(
             message: error.to_string(),
         },
     })?;
-    let canonical_path = instance.canonical_path.clone();
-    let receipt = tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         dure_git_checkout::remove_git_checkout_instance(&GitCheckoutRemovalRequestV1 {
             repository_path: repo,
             instance,
@@ -60,28 +59,8 @@ pub async fn remove_git_checkout_instance<R: tauri::Runtime>(
     .map_err(|error| GitCheckoutInstanceError {
         code: "worktree_remove_failed",
         message: error.to_string(),
-    })??;
-    revoke_carried_worktree_trust(std::path::Path::new(&canonical_path));
-    Ok(receipt)
+    })?
 }
-
-#[cfg(unix)]
-fn revoke_carried_worktree_trust(worktree: &std::path::Path) {
-    let Ok((dure_home, _)) = crate::app_home::app_root_resolution() else {
-        return;
-    };
-    if let Err(error) =
-        dure_provider_profile::revoke_carried_repository_trust(&dure_home, worktree)
-    {
-        eprintln!(
-            "[folder-trust] Failed to remove worktree trust for {}: {error}",
-            worktree.display()
-        );
-    }
-}
-
-#[cfg(not(unix))]
-fn revoke_carried_worktree_trust(_worktree: &std::path::Path) {}
 
 /// The linked worktrees the product created for one local project, each with
 /// whether it may be removed and why not. `protected_roots` are every local
@@ -124,14 +103,7 @@ pub fn reclaim_worktrees(
     let repository = std::path::Path::new(&repo);
     Ok(instances
         .iter()
-        .map(|instance| {
-            let outcome =
-                dure_git_checkout::reclaim_checkout(repository, instance, &protected_roots);
-            if matches!(outcome, GitCheckoutReclaimOutcome::Removed { .. }) {
-                revoke_carried_worktree_trust(std::path::Path::new(&instance.canonical_path));
-            }
-            outcome
-        })
+        .map(|instance| dure_git_checkout::reclaim_checkout(repository, instance, &protected_roots))
         .collect())
 }
 
