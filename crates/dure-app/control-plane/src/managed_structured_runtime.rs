@@ -4,11 +4,12 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dure_app::{
-    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentInteractionBindingV1,
-    AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeReplacementAuthorityV1, AgentRuntimeReplacementV1, AgentRuntimeTransitionRecordV1,
-    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore, AgentTimelineStore, DomainStore,
-    ProviderCredentialProfileStore, ProviderIdV1, WorkflowSessionGenerationV1,
+    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentIdV1,
+    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeReplacementAuthorityV1, AgentRuntimeReplacementV1,
+    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
+    AgentTimelineStore, DomainStore, ProviderCredentialProfileStore, ProviderIdV1,
+    WorkflowSessionGenerationV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use hmux_client::{
@@ -250,19 +251,7 @@ where
                     &binding,
                     request,
                 )?;
-                // A conversation alone is no launch: a start that failed or
-                // was cut off before it committed is retried as a new one.
-                let committed = self
-                    .store
-                    .agent_runtime_selection(&request.agent_id)
-                    .await
-                    .map_err(|_| unavailable())?
-                    .is_some();
-                let lookup = if committed {
-                    AccountLookup::Bound
-                } else {
-                    AccountLookup::Registered
-                };
+                let lookup = self.launch_lookup(&request.agent_id).await?;
                 (binding, lookup)
             }
             None => {
@@ -576,14 +565,33 @@ where
                     binding = self.rotate_failed_binding(&binding).await?;
                     record_replaced(&retired, cause);
                     mode = ManagedLaunchMode::Ensure;
-                    // The Agent ran on this binding: its next runtime keeps
-                    // the account the binding names.
+                    // A runtime replaced after its Agent's launch committed
+                    // keeps the account the binding names; a start that
+                    // never committed is still a new Agent's.
                     if let LaunchCredential::Found(lookup) = &mut credential {
-                        *lookup = AccountLookup::Bound;
+                        *lookup = self.launch_lookup(&binding.agent_id).await?;
                     }
                 }
             }
         }
+    }
+
+    /// The account lookup `agent_id`'s launch takes. A conversation alone is
+    /// no launch: an Agent whose launch committed keeps a forgotten account,
+    /// while a new one, or a start that failed or was cut off before it
+    /// committed, takes only a registered account (#3202).
+    async fn launch_lookup(&self, agent_id: &AgentIdV1) -> Result<AccountLookup, Error> {
+        let committed = self
+            .store
+            .agent_runtime_selection(agent_id)
+            .await
+            .map_err(|_| unavailable())?
+            .is_some();
+        Ok(if committed {
+            AccountLookup::Bound
+        } else {
+            AccountLookup::Registered
+        })
     }
 
     async fn is_active_transition_source(
