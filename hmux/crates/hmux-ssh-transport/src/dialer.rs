@@ -114,18 +114,19 @@ impl SshExecDialer {
             budget,
         };
         deadline.remaining("opening the SSH transport")?;
-        let shared = Arc::new(SessionShared::new(config.write_admission_timeout));
-        let (finished, connection) = on_shared_connection(&config, deadline, |connection| {
-            let finished =
-                connection.submit(deadline, "opening the SSH exec channel", |report| {
-                    ChannelKind::Exec(Box::new(ExecRequest {
-                        config: config.clone(),
-                        shared: Arc::clone(&shared),
-                        report,
-                    }))
-                })?;
-            Ok((finished, Arc::clone(connection)))
-        })?;
+        let (shared, finished, connection) =
+            on_shared_connection(&config, deadline, |connection| {
+                let shared = Arc::new(SessionShared::new(config.write_admission_timeout));
+                let finished =
+                    connection.submit(deadline, "opening the SSH exec channel", |report| {
+                        ChannelKind::Exec(Box::new(ExecRequest {
+                            config: config.clone(),
+                            shared: Arc::clone(&shared),
+                            report,
+                        }))
+                    })?;
+                Ok((shared, finished, Arc::clone(connection)))
+            })?;
         let session = SessionLifetime::owned_by(shared, PumpOwner::Task(finished));
         let halves = SshTransportHalves {
             reader: SshFrameReader::new(Arc::clone(&session)),

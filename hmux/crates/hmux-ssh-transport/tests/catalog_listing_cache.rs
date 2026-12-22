@@ -448,12 +448,21 @@ fn older_gateway_costs_one_exec_after_first_listing_and_new_connection_asks_newe
     let deadline = Instant::now() + TRANSACTION_TIMEOUT;
     let reconnected = loop {
         // Wait until the client observes the server's disconnect and opens a
-        // fresh SSH connection for the same config.
-        let sessions =
-            list_sessions_with_facts_over_ssh(config.clone(), TRANSACTION_TIMEOUT).unwrap();
-        let versions = fixture.state.take_requested_versions();
-        if fixture.state.connections_accepted() >= 3 {
-            break (sessions, versions);
+        // fresh SSH connection for the same config. An in-flight attempt that
+        // races the server's TCP teardown can fail before the client reconnects.
+        match list_sessions_with_facts_over_ssh(config.clone(), TRANSACTION_TIMEOUT) {
+            Ok(sessions) => {
+                let versions = fixture.state.take_requested_versions();
+                if fixture.state.connections_accepted() >= 3 {
+                    break (sessions, versions);
+                }
+            }
+            Err(error) if fixture.state.connections_accepted() >= 3 => {
+                panic!("listing failed after reconnecting: {error}");
+            }
+            Err(_) => {
+                let _ = fixture.state.take_requested_versions();
+            }
         }
         assert!(
             Instant::now() < deadline,
