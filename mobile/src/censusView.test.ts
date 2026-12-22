@@ -7,7 +7,7 @@
  * absences are the point of several of these tests.
  */
 
-import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
+import { AGENT_STATUS_MARK, agentStatusMarkData } from "@/lib/agents/agentStatusMark";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { RecentSource } from "@/lib/team/recentConversations";
@@ -869,6 +869,101 @@ describe("an agent that exited unexpectedly", () => {
     row.querySelector<HTMLButtonElement>(".work-row__open")?.click();
     expect(info).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "gone" }));
     expect(open).not.toHaveBeenCalled();
+  });
+});
+
+describe("a row whose agent isn't running (#3407)", () => {
+  /** The person's own words: the list names everyone in a conversation but
+   * its reader, so they are the words none of those it names wrote. */
+  const mine = (id: string, text: string, minutesAgo: number) =>
+    said(id, text, minutesAgo, {
+      newest: { seq: 4, atMs: NOW - minutesAgo * MINUTE, author: "prn-reader", text, files: 0 },
+    });
+  const exit = (id: string, code = "provider_exited") => ({
+    ready: false,
+    terminal_epoch: `epoch-${id}`,
+    failure: { code, terminal_epoch: `epoch-${id}`, occurred_unix_ms: String(NOW) },
+  });
+  const words = (screen: HTMLElement, id: string) => rowOf(screen, id)?.querySelector(".work-row__words")?.textContent;
+  /** A conversation's row by its agent's name: one whose computer can't be
+   * reached stands apart from its agent's, which that computer names no id for. */
+  const named = (screen: HTMLElement, name: string) =>
+    [...screen.querySelectorAll(".work-row")].find(
+      (row) => row.querySelector(".work-row__name")?.textContent === name && row.querySelector(".work-row__words"),
+    );
+  const wordsNamed = (screen: HTMLElement, name: string) => named(screen, name)?.querySelector(".work-row__words")?.textContent;
+  /** What a screen reader hears beside its name, where its words stay. */
+  const spoken = (row: Element | null | undefined) => row?.querySelector(".work-row__spoken")?.textContent;
+
+  it("says so in place of the person's message, and how it ended, as the desktop's row does", () => {
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([
+          agent("stopped", "exited", 9, { ready: false }),
+          agent("crashed", "exited", 9, exit("crashed")),
+          agent("signin", "exited", 9, exit("signin", "provider_exited_at_sign_in")),
+          agent("done", "exited", 9, exit("done")),
+          agent("works", "working", 1),
+          // Its last state still read working when its provider exited.
+          agent("midturn", "working", 1, { ...exit("midturn"), ready: true }),
+        ]),
+        said: inbox([
+          mine("stopped", "Rebase it, please.", 5),
+          mine("crashed", "Can you rerun the build?", 4),
+          mine("signin", "Try again.", 3),
+          said("done", "The export is done.", 6),
+          mine("works", "Go on.", 2),
+          mine("midturn", "Also update the docs.", 1),
+        ]),
+      }),
+      noActions,
+    );
+    expect(words(screen, "stopped")).toBe(t("work.row.notRunningMessageWaits"));
+    expect(words(screen, "crashed")).toBe(t("work.row.unexpectedExitMessageWaits"));
+    // Stopped at its sign-in screen: signing in again is what it needs.
+    expect(words(screen, "signin")).toBe(t("work.row.notRunningMessageWaits"));
+    // Its own last words stay, the summary the person comes back for.
+    expect(words(screen, "done")).toBe("The export is done.");
+    expect(spoken(rowOf(screen, "done"))).toBe(`, ${t("home.needsYou.unexpectedExit")}`);
+    expect(words(screen, "works")).toBe(t(AGENT_STATUS_MARK.working.labelKey));
+    expect(spoken(rowOf(screen, "works"))).toBeUndefined();
+    // The Host's record of the exit wins over the state it last read.
+    expect(words(screen, "midturn")).toBe(t("work.row.unexpectedExitMessageWaits"));
+    const mark = rowOf(screen, "midturn")?.querySelector(".agent-status-dot");
+    for (const [name, value] of Object.entries(agentStatusMarkData("exited"))) expect(mark?.getAttribute(name)).toBe(value);
+    // The person's message waits for the agent, not the agent for the person.
+    for (const id of ["stopped", "crashed", "signin", "done"])
+      expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(false);
+  });
+
+  it("says it can't reach its computer, unless the agent's words wait for the person", () => {
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([agent("asked", "waiting", 9), agent("rests", "waiting", 9), agent("asks", "waiting", 9)], false),
+        said: inbox([
+          mine("asked", "Ship it?", 4),
+          said("rests", "Done.", 5),
+          said("asks", "A or B?", 6, { unread: 1, lastReadSeq: 3 }),
+        ]).map((source) => ({ ...source, reachable: false })),
+      }),
+      noActions,
+    );
+    expect(wordsNamed(screen, "asked")).toBe(t("work.row.unreachableMessageWaits"));
+    expect(wordsNamed(screen, "rests")).toBe(t("work.row.unreachable"));
+    expect(wordsNamed(screen, "asks")).toBe("A or B?");
+    expect(spoken(named(screen, "asks"))).toBe(`, ${t("work.row.unreachable")}`);
+    // A computer that answers says nothing of it, nor does one that reports no
+    // state for its agent.
+    const reached = renderHomeScreen(
+      model({
+        ...onLaptop([agent("asked", "waiting", 9), agent("silent", "unknown", 9)]),
+        said: inbox([mine("asked", "Ship it?", 4), mine("silent", "Still there?", 3)]),
+      }),
+      noActions,
+    );
+    expect(words(reached, "asked")).toBe("Ship it?");
+    // Its state leads its words, as before: not known is not unreachable.
+    expect(words(reached, "silent")).toBe(`${t("agents.status.unknown")}Still there?`);
   });
 });
 
