@@ -3,8 +3,8 @@
  *
  * One form for every notice that floats over content it is unrelated to,
  * as on the desktop (owner call 2026-09-12 there; 2026-09-15 승연 here: "웹
- * 토스트 디자인이랑 통일"). It wears the menu's material — glass/menu under a
- * 15px blur, the menu hairline, shadow-menu, the 8px radius — and the tone
+ * 토스트 디자인이랑 통일"). It wears the row menu card's opaque surface with
+ * the menu hairline, shadow-menu and the 8px radius, and the tone
  * lives in the copy and the glyph, as shadcn draws it: a failure is
  * destructive with a 12px alert glyph and a close control, and stays until
  * it is closed; a plain report is foreground copy with no glyph, and the
