@@ -943,7 +943,6 @@ dependencies = [
  "mach2",
  "reqwest",
  "ring",
- "rustls",
  "security-framework",
  "serde",
  "serde_json",

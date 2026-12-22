@@ -54,9 +54,6 @@ libc = "0.2"
 # names, as the phone hub's own TLS already links it.
 ring = "0.17"
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "query", "stream"] }
-# The account usage check's HTTPS client, built as the phone hub's is
-# (#3202): its own TLS provider and the system's trust.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -68,6 +65,7 @@ tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "proc
 tracing = "0.1"
 # 0.27 bounds partial-read initialization for large provider/history frames.
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# The account usage check's HTTPS client, with the phone hub's TLS (#3202).
 ureq = { version = "3.5", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

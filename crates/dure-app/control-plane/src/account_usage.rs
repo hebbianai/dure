@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use dure_app::ProviderIdV1;
 use dure_provider_profile::usage_check::collector::{
-    AccountUsageReader, ProviderAccounts, UsageAccount, UsageHome, credential_key,
+    AccountUsageReader, MAX_PROFILES, ProviderAccounts, UsageAccount, UsageHome, credential_key,
 };
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -27,7 +27,7 @@ use claude_host::ClaudeUsage;
 pub(crate) const CAPABILITY: &str = "account_usage.collect.claude.v1";
 
 /// How often the backend looks again whether it is the authority, as the
-/// phone hub does, and reads its registry again: nothing tells it of a
+/// phone hub does, and lists its accounts again: nothing tells it of a
 /// change.
 const PACES: Paces = Paces {
     authority: Duration::from_secs(2),
@@ -64,21 +64,23 @@ impl UsageHome for BackendHome {
     }
 }
 
-/// The accounts a round reads: every account registered here, keyed by its
-/// ID as the app keys it, with its folder (`None` for one that is gone), and
-/// the person's own login in `home`.
+/// The accounts a round reads: each account folder, keyed by its name, and
+/// the person's own login in `home`. Whoever reads a reading finds it by the
+/// folder it names, under whatever ID it keeps the account (#2859), so a
+/// folder is read once however many IDs are registered for it, and an
+/// account the app lists is read whether or not it was ever registered.
 fn catalog_of<R: AccountUsageReader>(
-    registered: Vec<(String, Option<PathBuf>)>,
+    folders: Vec<(String, PathBuf)>,
     home: Option<&Path>,
 ) -> Catalog {
-    let mut catalog: Catalog = registered
+    let mut catalog: Catalog = folders
         .into_iter()
-        .map(|(credential_id, directory)| {
+        .map(|(name, directory)| {
             (
-                credential_key(Some(&credential_id)),
+                credential_key(Some(&name)),
                 UsageAccount {
-                    credential_id: Some(credential_id),
-                    directory,
+                    credential_id: Some(name),
+                    directory: Some(directory),
                 },
             )
         })
@@ -95,23 +97,26 @@ fn catalog_of<R: AccountUsageReader>(
     catalog
 }
 
-/// The registry's Claude accounts, or `None` when it can't be read: a
-/// catalog read as empty would drop every reading.
-async fn claude_catalog(state: &ServiceState) -> Option<Catalog> {
-    let provider = ProviderIdV1::new("claude").ok()?;
-    let registered = state
-        .credential_profiles
-        .registered_folders(&provider)
-        .await
-        .ok()?;
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    Some(catalog_of::<ClaudeUsage>(registered, home.as_deref()))
+/// The Claude accounts of this home, or `None` when they can't be listed:
+/// a catalog read as empty would drop every reading.
+async fn claude_catalog(state: Arc<ServiceState>) -> Option<Catalog> {
+    tokio::task::spawn_blocking(move || {
+        let provider = ProviderIdV1::new("claude").ok()?;
+        let folders = state
+            .credential_profiles
+            .account_folders(&provider, MAX_PROFILES - 1)?;
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        Some(catalog_of::<ClaudeUsage>(folders, home.as_deref()))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Checks the Claude accounts while this backend is the authority, until
 /// `closing` says to stop. Not among the tasks that are cut off: it is told to
-/// close and ends after the round under way, so a login renewal it began is
-/// never cut.
+/// close and ends once a login renewal under way has, so a renewal it began
+/// is never cut.
 pub(crate) async fn check_when_active(state: Arc<ServiceState>, closing: watch::Receiver<bool>) {
     if !checks() {
         return;
@@ -119,10 +124,7 @@ pub(crate) async fn check_when_active(state: Arc<ServiceState>, closing: watch::
     let accounts = ProviderAccounts::<ClaudeUsage>::new(Arc::new(BackendHome(state.home.clone())));
     follow(
         &accounts,
-        || {
-            let state = Arc::clone(&state);
-            async move { claude_catalog(&state).await }
-        },
+        || claude_catalog(Arc::clone(&state)),
         || state.is_mutation_authority(),
         closing,
         PACES,
@@ -131,10 +133,11 @@ pub(crate) async fn check_when_active(state: Arc<ServiceState>, closing: watch::
 }
 
 /// Runs `accounts`' schedule, checking while `current` says this backend is
-/// the authority and syncing the catalog first and then each
-/// `paces.catalog`. One look that says it is not changes nothing: it lets go
-/// on the second, as the phone hub does. Once `closing` says so it stops
-/// checking and returns after the round under way.
+/// the authority, from the catalog read as it starts and then each
+/// `paces.catalog` while it checks. One look that says it is not changes
+/// nothing: it lets go on the second, as the phone hub does. Once `closing`
+/// says so it stops checking, and returns once a renewal under way has
+/// ended; a read under way is dropped.
 async fn follow<R: AccountUsageReader, Read: Future<Output = Option<Catalog>>>(
     accounts: &ProviderAccounts<R>,
     catalog: impl Fn() -> Read,
@@ -154,7 +157,8 @@ async fn follow<R: AccountUsageReader, Read: Future<Output = Option<Catalog>>>(
         while !*closing.borrow_and_update() {
             let is_current = current();
             let starting = is_current && !accounts.checks_here();
-            if starting || synced_at.is_none_or(|at| at.elapsed() >= paces.catalog) {
+            let due = synced_at.is_none_or(|at| at.elapsed() >= paces.catalog);
+            if starting || (is_current && due) {
                 if let Some(catalog) = catalog().await {
                     let (changed, persisted) = accounts.sync(catalog);
                     if let Err(error) = persisted {
@@ -187,7 +191,7 @@ async fn follow<R: AccountUsageReader, Read: Future<Output = Option<Catalog>>>(
     accounts.check_here(false);
     tokio::select! {
         () = &mut run => {}
-        () = accounts.settled() => {}
+        () = accounts.renewal_ended() => {}
     }
 }
 

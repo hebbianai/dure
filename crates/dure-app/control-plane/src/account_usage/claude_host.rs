@@ -20,7 +20,7 @@ use dure_provider_profile::usage_check::{
 };
 use ureq::config::AutoHeaderValue;
 use ureq::http::HeaderValue;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::tls::RootCerts;
 
 use crate::provider_executable::{
     provider_environment, provider_executable_missing, resolve_provider_executable,
@@ -84,20 +84,17 @@ impl ClaudeUsageHost for BackendClaude {
     }
 }
 
-/// The backend's HTTPS client for the usage request, built as the phone
-/// hub's is: its own TLS provider, the system's trust, no redirect.
+/// The backend's HTTPS client for the usage request, with the phone hub's
+/// TLS: its own provider and the system's trust; no redirect.
 pub(crate) struct BackendHttp(ureq::Agent);
 
 impl BackendHttp {
     fn with_timeout(timeout: Duration) -> Self {
-        let tls = TlsConfig::builder()
-            .provider(TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .root_certs(RootCerts::PlatformVerifier)
-            .build();
         Self(
             ureq::Agent::config_builder()
-                .tls_config(tls)
+                .tls_config(dure_phone_hub::push::tls_config(
+                    RootCerts::PlatformVerifier,
+                ))
                 .timeout_global(Some(timeout))
                 .max_redirects(0)
                 // A redirect comes back as the answer, as the app's client

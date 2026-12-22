@@ -61,7 +61,9 @@ const READS_PER_CHECK: usize = 2;
 /// so an account nobody uses costs one start every few hours.
 const RENEWAL_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
 const MAX_CACHE_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_PROFILES: usize = 64;
+/// The most accounts of one provider a catalog holds, the person's own login
+/// among them.
+pub const MAX_PROFILES: usize = 64;
 const DEFAULT_CREDENTIAL_KEY: &str = "default";
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
@@ -337,6 +339,9 @@ pub struct ProviderAccounts<R: AccountUsageReader> {
     checks_here: watch::Sender<bool>,
     /// Where the readings are kept; `home` elsewhere is the person's home.
     dure_home: Arc<dyn UsageHome>,
+    /// Held while the provider's program renews a login: the one step of a
+    /// round that is never cut (see [`Self::renewal_ended`]).
+    renewal: AsyncMutex<()>,
 }
 
 impl<R: AccountUsageReader> ProviderAccounts<R> {
@@ -349,6 +354,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             unreachable: AtomicBool::new(false),
             checks_here: watch::Sender::new(true),
             dure_home,
+            renewal: AsyncMutex::new(()),
         }
     }
 
@@ -533,12 +539,13 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         *result
     }
 
-    /// Returns once the round under way, if any, has ended, its login renewal
-    /// included. A host that stops checking says [`Self::check_here`]`(false)`
-    /// first and keeps [`Self::run`] polled meanwhile: a round then stops
-    /// before its next account, and no other starts.
-    pub async fn settled(&self) {
-        drop(self.refresh.lock().await);
+    /// Returns once a login renewal under way, if any, has ended. A host that
+    /// stops checking says [`Self::check_here`]`(false)` first and keeps
+    /// [`Self::run`] polled meanwhile: a round then starts no renewal and
+    /// reads nothing after one, so dropping the run once this returns cuts a
+    /// read at most, never a renewal.
+    pub async fn renewal_ended(&self) {
+        drop(self.renewal.lock().await);
     }
 
     /// Check every account now and then on the schedule, for as long as the
@@ -658,6 +665,12 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         if R::login_in_use(home, account, directory).await {
             return read;
         }
+        // A host that stopped checking starts no renewal: it waits only for
+        // one under way.
+        let renewing = self.renewal.lock().await;
+        if !self.checks_here() {
+            return read;
+        }
         let started = LoginRenewal {
             requested_at,
             outcome: LoginRenewalOutcome::Started,
@@ -668,6 +681,11 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             return read;
         }
         let run = R::renew(context, renewal, directory).await;
+        drop(renewing);
+        // Nor does it read after one: the other host reads the account now.
+        if !self.checks_here() {
+            return read;
+        }
         let read = self
             .read_and_record(context, home, account, directory)
             .await;

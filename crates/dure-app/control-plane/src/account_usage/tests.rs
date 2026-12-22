@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use dure_provider_profile::usage_check::collector::{AccountUsageReader, UsageAccount};
+use dure_provider_profile::usage_check::collector::{AccountUsageReader, RenewalRun, UsageAccount};
 
 use super::*;
 
@@ -14,14 +14,19 @@ const FAST: Paces = Paces {
 };
 
 /// A reader that counts its reads in the account's folder, says it began
-/// one, and holds it while the folder has a `hold` file.
+/// one, and holds it while the folder has a `hold` file. While the folder
+/// has an `expired` file the login needs renewing: a renewal says it began,
+/// holds while the folder has `hold-renewal`, and then renews it.
 struct CountingUsage;
+
+const EXPIRED: &str = "counting_expired";
 
 impl AccountUsageReader for CountingUsage {
     const PROVIDER: &'static str = "counting";
     const CACHE_FILE_NAME: &'static str = "counting-usage-snapshots.json";
     const HOME_UNAVAILABLE: &'static str = "counting_home_unavailable";
     const CREDENTIAL_UNAVAILABLE: &'static str = "counting_credential_unavailable";
+    const RENEWABLE: Option<&'static str> = Some(EXPIRED);
     type Reading = u32;
     type Context = ();
     type Login = ();
@@ -49,12 +54,41 @@ impl AccountUsageReader for CountingUsage {
         }
         let reads = reads(directory) + 1;
         std::fs::write(directory.join("reads"), reads.to_string()).unwrap();
+        if directory.join("expired").exists() {
+            return Err(EXPIRED);
+        }
         Ok(reads)
+    }
+
+    async fn login_in_use(_home: &Path, _account: &UsageAccount, _directory: &Path) -> bool {
+        false
+    }
+
+    async fn prepare_renewal(
+        _home: &Path,
+        _account: &UsageAccount,
+        _directory: &Path,
+    ) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    async fn renew(_context: &(), _renewal: (), directory: &Path) -> RenewalRun {
+        std::fs::write(directory.join("renewing"), b"").unwrap();
+        while directory.join("hold-renewal").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        std::fs::remove_file(directory.join("expired")).unwrap();
+        std::fs::write(directory.join("renewed"), b"").unwrap();
+        RenewalRun::default()
     }
 }
 
 fn reads(directory: &Path) -> u32 {
     std::fs::read_to_string(directory.join("reads")).map_or(0, |reads| reads.parse().unwrap())
+}
+
+fn snapshot_file(root: &Path) -> PathBuf {
+    root.join("dure").join(CountingUsage::CACHE_FILE_NAME)
 }
 
 fn account(root: &Path, name: &str) -> (String, UsageAccount) {
@@ -90,33 +124,22 @@ fn a_build_checks_exactly_when_its_capability_list_says_so() {
     assert_eq!(checks(), cfg!(target_os = "linux"));
 }
 
+/// Each folder is an account under its own name, and the person's own
+/// login is one more.
 #[test]
-fn the_catalog_is_every_registered_account_and_the_persons_own_login() {
+fn the_catalog_is_every_account_folder_and_the_persons_own_login() {
     let catalog = catalog_of::<CountingUsage>(
-        vec![
-            (
-                "acc-work".into(),
-                Some(PathBuf::from("/accounts/claude-work")),
-            ),
-            ("acc-gone".into(), None),
-        ],
+        vec![("claude-work".into(), PathBuf::from("/accounts/claude-work"))],
         Some(Path::new("/home/person")),
     );
     assert_eq!(
         catalog,
         BTreeMap::from([
             (
-                credential_key(Some("acc-work")),
+                credential_key(Some("claude-work")),
                 UsageAccount {
-                    credential_id: Some("acc-work".into()),
+                    credential_id: Some("claude-work".into()),
                     directory: Some(PathBuf::from("/accounts/claude-work")),
-                },
-            ),
-            (
-                credential_key(Some("acc-gone")),
-                UsageAccount {
-                    credential_id: Some("acc-gone".into()),
-                    directory: None,
                 },
             ),
             (
@@ -132,7 +155,8 @@ fn the_catalog_is_every_registered_account_and_the_persons_own_login() {
     assert_eq!(homeless[&credential_key(None)].directory, None);
 }
 
-/// It checks only while it is the authority, and stops once it is not.
+/// It checks only while it is the authority, once as it starts, and stops
+/// once it is not; before, it writes nothing.
 #[tokio::test]
 async fn it_checks_only_while_this_backend_is_the_authority() {
     let root = tempfile::tempdir().unwrap();
@@ -146,9 +170,14 @@ async fn it_checks_only_while_this_backend_is_the_authority() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(reads(&directory), 0);
         assert!(!accounts.checks_here());
+        assert!(!snapshot_file(root.path()).exists());
         authority.store(true, Ordering::SeqCst);
         until("a read as the authority", || reads(&directory) == 1).await;
         assert!(accounts.checks_here());
+        // One round as it starts, not a second right after it.
+        tokio::time::sleep(FAST.catalog * 5).await;
+        assert_eq!(reads(&directory), 1);
+        assert!(snapshot_file(root.path()).exists());
         authority.store(false, Ordering::SeqCst);
         until("letting go", || !accounts.checks_here()).await;
         close.send_replace(true);
@@ -197,14 +226,49 @@ async fn one_look_that_it_is_not_the_authority_changes_nothing() {
     );
 }
 
-/// Told to close, it lets the round under way finish and starts no other.
+/// Told to close, it drops a read under way at once: the next host reads
+/// the account again.
 #[tokio::test]
-async fn closing_waits_for_the_round_under_way() {
+async fn closing_drops_a_read_under_way() {
     let root = tempfile::tempdir().unwrap();
     let accounts = accounts_in(root.path());
     let (key, work) = account(root.path(), "acc-work");
     let directory = work.directory.clone().unwrap();
     std::fs::write(directory.join("hold"), b"").unwrap();
+    let catalog = BTreeMap::from([(key, work)]);
+    let (close, closing) = watch::channel(false);
+    let test = async {
+        until("a read", || directory.join("started").exists()).await;
+        close.send_replace(true);
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            follow(
+                &accounts,
+                || std::future::ready(Some(catalog.clone())),
+                || true,
+                closing,
+                FAST,
+            ),
+            test,
+        )
+    })
+    .await
+    .expect("it waited for the read");
+    assert_eq!(reads(&directory), 0);
+    assert!(!accounts.checks_here());
+}
+
+/// Told to close, it lets a login renewal under way finish, and reads
+/// nothing after it.
+#[tokio::test]
+async fn closing_waits_for_a_renewal_under_way() {
+    let root = tempfile::tempdir().unwrap();
+    let accounts = accounts_in(root.path());
+    let (key, work) = account(root.path(), "acc-work");
+    let directory = work.directory.clone().unwrap();
+    std::fs::write(directory.join("expired"), b"").unwrap();
+    std::fs::write(directory.join("hold-renewal"), b"").unwrap();
     let catalog = BTreeMap::from([(key, work)]);
     let (close, closing) = watch::channel(false);
     let following = follow(
@@ -215,28 +279,29 @@ async fn closing_waits_for_the_round_under_way() {
         FAST,
     );
     tokio::pin!(following);
-    let started = async {
-        until("a read", || directory.join("started").exists()).await;
+    let renewing = async {
+        until("a renewal", || directory.join("renewing").exists()).await;
         close.send_replace(true);
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
     tokio::select! {
-        () = &mut following => panic!("it returned while a read was under way"),
-        () = started => {}
+        () = &mut following => panic!("it returned while a renewal was under way"),
+        () = renewing => {}
     }
-    std::fs::remove_file(directory.join("hold")).unwrap();
+    std::fs::remove_file(directory.join("hold-renewal")).unwrap();
     tokio::time::timeout(Duration::from_secs(10), following)
         .await
-        .expect("it never returned after the read ended");
+        .expect("it never returned after the renewal ended");
+    assert!(directory.join("renewed").exists());
+    // The read that found the login expired, and none after the renewal.
     assert_eq!(reads(&directory), 1);
     assert!(!accounts.checks_here());
 }
 
-/// A registry it can't read leaves the catalog as it was, readings
-/// included; an account registered later is checked without waiting out
-/// the schedule.
+/// Accounts it can't list leave the catalog as it was, readings included;
+/// an account added later is checked without waiting out the schedule.
 #[tokio::test]
-async fn the_catalog_follows_the_registry_and_survives_a_failed_read() {
+async fn the_catalog_follows_the_accounts_and_survives_a_failed_listing() {
     let root = tempfile::tempdir().unwrap();
     let accounts = accounts_in(root.path());
     let (work_key, work) = account(root.path(), "acc-work");
@@ -254,7 +319,7 @@ async fn the_catalog_follows_the_registry_and_survives_a_failed_read() {
                 .snapshots()
                 .iter()
                 .any(|snapshot| snapshot.credential_id.as_deref() == Some("acc-work")),
-            "a failed read of the registry dropped the account's reading"
+            "a failed listing dropped the account's reading"
         );
         *registry.lock().unwrap() = Some(BTreeMap::from([(work_key, work), (home_key, home)]));
         until("the new account's read", || reads(&home_directory) == 1).await;
