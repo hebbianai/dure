@@ -4018,7 +4018,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn directory_named_account_id_is_stable_and_never_takes_over_a_client_account() {
+    async fn directory_named_account_id_is_stable_and_shares_a_folder_a_client_registered() {
         let temporary = tempfile::tempdir().unwrap();
         let home = temporary.path();
         owner_directory_at(&home.join("accounts"));
@@ -4057,14 +4057,34 @@ mod tests {
             .unwrap();
         assert_eq!(adopted.credential_generation, first.credential_generation);
 
-        // A directory a client already registered keeps that client's ID.
-        registry
+        // The folder-named ID of a folder a client registered first becomes
+        // the folder's own ID, as after a forget: the store keeps no record of
+        // which ID held the folder before. The client's ID stays an alias of
+        // the same folder and generation.
+        let client = registry
             .register(request("codex-app", "acc-app-client"))
             .await
             .unwrap();
+        let folder_named = registry
+            .register(request("codex-app", "codex-app"))
+            .await
+            .unwrap();
+        assert_eq!(folder_named.reference_id, "codex-app");
+        assert_eq!(
+            folder_named.credential_generation,
+            client.credential_generation
+        );
         assert_eq!(
             registry
-                .register(request("codex-app", "codex-app"))
+                .register(request("codex-app", "acc-app-client"))
+                .await
+                .unwrap(),
+            client
+        );
+        // A folder-named ID never takes over another folder.
+        assert_eq!(
+            registry
+                .register(request("codex-work", "codex-app"))
                 .await
                 .unwrap_err(),
             ProviderCredentialProfileErrorV1::Conflict
