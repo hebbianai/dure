@@ -31,6 +31,30 @@ describe("a composer's reason line", () => {
 		expect(screen.queryByRole("status")).toBeNull();
 	});
 
+	it("shows no moving line in a hidden page, and counts anew once the page is seen", () => {
+		vi.useFakeTimers();
+		const hidden = vi.spyOn(document, "hidden", "get");
+		const page = (isHidden: boolean) => {
+			hidden.mockReturnValue(isHidden);
+			act(() => void document.dispatchEvent(new Event("visibilitychange")));
+		};
+		try {
+			render(<ChatComposerReason active>Sending…</ChatComposerReason>);
+			act(() => void vi.advanceTimersByTime(CHAT_COMPOSER_REASON_SHOW_MS - 1));
+			// The page hides just before the line was due: it does not come up there.
+			page(true);
+			act(() => void vi.advanceTimersByTime(CHAT_COMPOSER_REASON_SHOW_MS * 3));
+			expect(screen.queryByRole("status")).toBeNull();
+			page(false);
+			act(() => void vi.advanceTimersByTime(CHAT_COMPOSER_REASON_SHOW_MS - 1));
+			expect(screen.queryByRole("status")).toBeNull();
+			act(() => void vi.advanceTimersByTime(1));
+			expect(screen.getByRole("status").textContent).toBe("Sending…");
+		} finally {
+			hidden.mockRestore();
+		}
+	});
+
 	it("shows at once what a moving line turned into, and keeps a shown line as it starts to move", () => {
 		vi.useFakeTimers();
 		const line = render(<ChatComposerReason active>Sending…</ChatComposerReason>);

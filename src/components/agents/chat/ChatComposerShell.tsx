@@ -146,15 +146,19 @@ export function ChatComposerShell({
 }
 
 /** How long a line that moves waits before it shows. What is on its way is
- * most often there sooner, and a line shown for that moment only flashes. */
-export const CHAT_COMPOSER_REASON_SHOW_MS = 500;
+ * most often there sooner, and a line shown for that moment only flashes.
+ * A second: on a busy computer the quick message box was seen to stay up
+ * for more than half of one after a send that had already arrived. */
+export const CHAT_COMPOSER_REASON_SHOW_MS = 1_000;
 
 /** A composer's one quiet line in its control row: why it takes no message
  * now. It moves only while `active`, and one that comes up moving shows only
- * once it has lasted (`CHAT_COMPOSER_REASON_SHOW_MS`); a line that stands
- * shows at once, and one that is shown stays as its words change. A state is
- * read whole: it keeps its one-line width, so where the controls leave too
- * little room for all of it, it takes the next line and wraps only there. */
+ * once it has lasted (`CHAT_COMPOSER_REASON_SHOW_MS`) in a page somebody
+ * sees: in a hidden one it waits, and counts anew once the page is seen. A
+ * line that stands shows at once, and one that is shown stays as its words
+ * change. A state is read whole: it keeps its one-line width, so where the
+ * controls leave too little room for all of it, it takes the next line and
+ * wraps only there. */
 export function ChatComposerReason({
 	id,
 	active = false,
@@ -168,8 +172,17 @@ export function ChatComposerReason({
 	if (!shown && !active) setShown(true);
 	useEffect(() => {
 		if (shown) return;
-		const timer = setTimeout(() => setShown(true), CHAT_COMPOSER_REASON_SHOW_MS);
-		return () => clearTimeout(timer);
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const wait = () => {
+			clearTimeout(timer);
+			timer = document.hidden ? undefined : setTimeout(() => setShown(true), CHAT_COMPOSER_REASON_SHOW_MS);
+		};
+		wait();
+		document.addEventListener("visibilitychange", wait);
+		return () => {
+			clearTimeout(timer);
+			document.removeEventListener("visibilitychange", wait);
+		};
 	}, [shown]);
 	if (!shown) return null;
 	return (
