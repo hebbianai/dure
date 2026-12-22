@@ -19,7 +19,7 @@ use crate::hmux_session_inspection::{
     AgentBusyReason, HmuxSessionInspection, HmuxSessionInspectionFailure,
 };
 use crate::provider_credential_profile::{
-    PreparedProviderCredentialLaunchV1, ProviderCredentialProfileErrorV1,
+    AccountLookup, PreparedProviderCredentialLaunchV1, ProviderCredentialProfileErrorV1,
 };
 use crate::structured_provider_runtime::{
     StructuredProviderOpenRequestV1, StructuredProviderRuntimeErrorKindV1,

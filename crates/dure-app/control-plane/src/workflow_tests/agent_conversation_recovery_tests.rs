@@ -133,6 +133,17 @@ async fn codex_conversation_fixture(
 ) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
+    let (binding, attach_count) =
+        codex_conversation_on(&mut state, interaction_profile, execution_profile).await;
+    (root, state, binding, attach_count)
+}
+
+/// `codex_conversation_fixture` in `state`.
+async fn codex_conversation_on(
+    state: &mut ServiceState,
+    interaction_profile: AgentInteractionProfileV1,
+    execution_profile: AgentExecutionProfileV1,
+) -> (AgentInteractionBindingV1, Arc<AtomicUsize>) {
     let agent_id = AgentIdV1::new("agent-codex-recovery").unwrap();
     let provider_id = ProviderIdV1::new("codex").unwrap();
     state
@@ -182,7 +193,7 @@ async fn codex_conversation_fixture(
         )
         .unwrap();
     state.structured_runtimes = Arc::new(runtimes);
-    (root, state, binding, attach_count)
+    (binding, attach_count)
 }
 
 fn recovery_request(
@@ -614,9 +625,25 @@ pub(super) async fn headless_chat_fixture(
     Arc<RelaunchingRuntime>,
     Vec<tokio::task::JoinHandle<()>>,
 ) {
-    let (root, mut state, binding, _) =
+    let (root, state, binding, _) =
         selected_codex_recovery_fixture(AgentExecutionProfileV1::ProviderDefault).await;
-    let runtime = use_relaunching_runtime(&mut state, &binding, credential_unavailable);
+    let (state, runtime, loops) = run_headless_chat(state, &binding, credential_unavailable).await;
+    (root, state, binding, runtime, loops)
+}
+
+/// Serves `binding`'s Chat from a live `RelaunchingRuntime` with no client
+/// subscribed, with the backend's runtime recovery and conversation loops
+/// running.
+async fn run_headless_chat(
+    mut state: ServiceState,
+    binding: &AgentInteractionBindingV1,
+    credential_unavailable: bool,
+) -> (
+    Arc<ServiceState>,
+    Arc<RelaunchingRuntime>,
+    Vec<tokio::task::JoinHandle<()>>,
+) {
+    let runtime = use_relaunching_runtime(&mut state, binding, credential_unavailable);
     state
         .agent_conversation_runtimes
         .register(binding.clone(), runtime.commands.clone())
@@ -630,7 +657,7 @@ pub(super) async fn headless_chat_fixture(
     eventually(async || runtime.kept_live.load(Ordering::SeqCst) > 0)
         .await
         .expect("startup recovery never looked at the runtime");
-    (root, state, binding, runtime, loops)
+    (state, runtime, loops)
 }
 
 /// Serves the conversation's provider from a `RelaunchingRuntime` that has
@@ -1555,6 +1582,93 @@ async fn queued_input_wakes_a_hibernated_headless_chat() {
         "pick up where you left off",
     )
     .await;
+    for task in loops {
+        task.abort();
+    }
+}
+
+/// A hibernated Agent on an account the person forgot wakes on it, since a
+/// wake targets the Agent's own login (#3202). A switch there is another
+/// target and takes only a registered account.
+#[tokio::test]
+async fn a_hibernated_agent_wakes_on_its_forgotten_account() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let home = state.descriptor.database_path.parent().unwrap().to_owned();
+    for folder in [home.join("accounts"), home.join("accounts/codex-own")] {
+        fs::create_dir_all(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    write_provider_login(&home, "codex", Some("codex-own"), "personal-own", "plus");
+    let profile = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "codex".into(),
+                reference_id: "own".into(),
+                profile_directory_name: "codex-own".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let login = AgentExecutionProfileV1::CredentialReference {
+        reference_id: profile.reference_id,
+        credential_generation: Some(profile.credential_generation),
+    };
+    let (binding, _) = codex_conversation_on(
+        &mut state,
+        AgentInteractionProfileV1::StructuredProtocol,
+        login.clone(),
+    )
+    .await;
+    let (state, runtime, loops) = run_headless_chat(state, &binding, false).await;
+    let hibernation = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
+    let forgotten = state
+        .credential_profiles
+        .forget(
+            provider_credential_profile::ForgetProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "codex".into(),
+                reference_id: "own".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(forgotten.registered);
+
+    queue_input(&state, &binding, "pick up where you left off").await;
+
+    assert_woken_for(
+        &state,
+        &binding,
+        &runtime,
+        &hibernation,
+        "pick up where you left off",
+    )
+    .await;
+    let wake = state
+        .store
+        .agent_runtime_transition(&hibernation)
+        .await
+        .unwrap()
+        .unwrap()
+        .intent;
+    assert!(wake.keeps_source_login());
+    let mut switch = wake;
+    switch.source.execution_profile = AgentExecutionProfileV1::ProviderDefault;
+    assert!(!switch.keeps_source_login());
+    let refused = state
+        .credential_profiles
+        .prepare_for_launch_with_detail(&binding.provider_id, &login)
+        .await
+        .err()
+        .expect("a switch to a forgotten account is refused");
+    assert_eq!(
+        refused.error,
+        provider_credential_profile::ProviderCredentialProfileErrorV1::Unavailable
+    );
+    assert!(home.join("accounts/codex-own").is_dir());
     for task in loops {
         task.abort();
     }

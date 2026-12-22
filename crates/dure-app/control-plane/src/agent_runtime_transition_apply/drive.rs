@@ -23,12 +23,7 @@ pub(super) async fn drive_prepared(
             AgentRuntimeTransitionStateV1::Admitted => {
                 let prepared = match prepared_profile.take() {
                     Some(prepared) => prepared,
-                    None => state
-                        .credential_profiles
-                        .prepare_for_launch(
-                            transition.intent.target_provider_id(),
-                            &transition.intent.target_execution_profile,
-                        )
+                    None => prepare_target(state, &transition.intent)
                         .await
                         .map_err(|error| error.code().to_string())?,
                 };
@@ -61,15 +56,7 @@ pub(super) async fn drive_prepared(
                 }
                 let prepared_profile = match prepared_profile.take() {
                     Some(prepared) => Ok(prepared),
-                    None => {
-                        state
-                            .credential_profiles
-                            .prepare_for_launch(
-                                transition.intent.target_provider_id(),
-                                &transition.intent.target_execution_profile,
-                            )
-                            .await
-                    }
+                    None => prepare_target(state, &transition.intent).await,
                 };
                 let target = match prepared_profile {
                     Ok(prepared) => match account_conversations::share(state, &transition).await {
@@ -191,6 +178,29 @@ async fn reject_workspace_target(
     .await?;
     project_move::cleanup_rejected_target(state, &rejected).await?;
     Ok(TransitionDriveOutcome::RepairRequired)
+}
+
+/// The login a transition's target launches on. A wake or restart on the
+/// Agent's own binding keeps its account after the person forgot it
+/// (#3202); a switch target takes only a registered account.
+async fn prepare_target(
+    state: &ServiceState,
+    intent: &AgentRuntimeTransitionIntentV1,
+) -> Result<PreparedProviderCredentialLaunchV1, ProviderCredentialProfileErrorV1> {
+    let lookup = if intent.keeps_source_login() {
+        AccountLookup::Bound
+    } else {
+        AccountLookup::Registered
+    };
+    state
+        .credential_profiles
+        .prepare_for_launch_found(
+            intent.target_provider_id(),
+            &intent.target_execution_profile,
+            lookup,
+        )
+        .await
+        .map_err(|failure| failure.error)
 }
 
 fn credential_failure(error: ProviderCredentialProfileErrorV1) -> TargetStartFailure {
