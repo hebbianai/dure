@@ -129,7 +129,6 @@ export const work: Record<string, string> = {
 	"work.side.work.composerLabel": "发送到此会话",
 	"work.side.tab.team": "团队",
 	"work.side.tab.files": "文件",
-	"work.side.tab.review": "更改",
 	"work.review.open": "查看更改",
 	"work.review.files": "查看相对 {base} 的更改（{n} 个文件）",
 	"work.review.pickLine": "选择要引用的行",

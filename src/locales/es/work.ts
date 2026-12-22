@@ -129,7 +129,6 @@ export const work: Record<string, string> = {
 	"work.side.work.composerLabel": "Enviar a esta sesión",
 	"work.side.tab.team": "Equipo",
 	"work.side.tab.files": "Archivos",
-	"work.side.tab.review": "Cambios",
 	"work.review.open": "Revisar cambios",
 	"work.review.files": "Revisar cambios respecto a {base} ({n} archivos)",
 	"work.review.pickLine": "Selecciona una línea para citarla",

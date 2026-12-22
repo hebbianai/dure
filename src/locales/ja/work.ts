@@ -129,7 +129,6 @@ export const work: Record<string, string> = {
 	"work.side.work.composerLabel": "このセッションに送信",
 	"work.side.tab.team": "チーム",
 	"work.side.tab.files": "ファイル",
-	"work.side.tab.review": "変更",
 	"work.review.open": "変更を確認",
 	"work.review.files": "{base} からの変更を確認（{n} ファイル）",
 	"work.review.pickLine": "引用する行を選択",

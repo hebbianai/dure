@@ -130,7 +130,6 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.side.work.composerLabel": "Send to this session",
 	"work.side.tab.team": "Team",
 	"work.side.tab.files": "Files",
-	"work.side.tab.review": "Changes",
 	"work.review.open": "Review changes",
 	"work.review.files": "Review changes against {base} ({n})",
 	"work.review.pickLine": "Select a line to quote",

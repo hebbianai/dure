@@ -25,17 +25,17 @@ import { cn } from "@/lib/utils";
 import {
 	resolveWorkSideTab,
 	stepWorkSideTab,
+	type WorkSideHeaderTab,
 	type WorkSideTab,
 	workSideTabs,
 } from "@/lib/work/workSideState";
 import type { WorkSidePreviewTarget } from "@/lib/work/workSideStore";
 import type { Agent } from "@/types";
 
-const TAB_LABEL_KEY: Readonly<Record<WorkSideTab, string>> = {
+const TAB_LABEL_KEY: Readonly<Record<WorkSideHeaderTab, string>> = {
 	work: "work.side.tab.work",
 	team: "work.side.tab.team",
 	files: "work.side.tab.files",
-	review: "work.side.tab.review",
 	about: "work.side.tab.about",
 };
 
@@ -74,12 +74,13 @@ export function WorkSide({
 	onClose: () => void;
 }) {
 	const hasTeam = useAgentRelations().managedBy(agent.id).length > 0;
-	const available = workSideTabs({ hasTeam, hasReview: !!review });
+	const available = workSideTabs({ hasTeam });
+	const showingReview = remembered === "review" && Boolean(review);
 	const active = resolveWorkSideTab(remembered, available);
 	const baseId = useId();
-	const tabRefs = useRef<Partial<Record<WorkSideTab, HTMLButtonElement | null>>>(
-		{},
-	);
+	const tabRefs = useRef<
+		Partial<Record<WorkSideHeaderTab, HTMLButtonElement | null>>
+	>({});
 	const [workNativeView, setWorkNativeView] = useState<
 		NativeAgentViewV1 | undefined
 	>(() =>
@@ -129,8 +130,8 @@ export function WorkSide({
 		tabRefs.current[next]?.focus();
 	};
 
-	const tabId = (tab: WorkSideTab) => `${baseId}-tab-${tab}`;
-	const panelId = `${baseId}-panel-${active}`;
+	const tabId = (tab: WorkSideHeaderTab) => `${baseId}-tab-${tab}`;
+	const panelId = `${baseId}-panel-${showingReview ? "review" : active}`;
 
 	return (
 		<aside
@@ -146,8 +147,8 @@ export function WorkSide({
 					aria-label={t("work.side.tabsLabel")}
 					className="flex min-w-0 items-center gap-1 overflow-x-auto @max-sm/chat:gap-0.5"
 				>
-					{available.map((tab) => {
-						const selected = tab === active;
+					{available.map((tab, index) => {
+						const selected = !showingReview && tab === active;
 						return (
 							<button
 								key={tab}
@@ -159,7 +160,7 @@ export function WorkSide({
 								role="tab"
 								aria-selected={selected}
 								aria-controls={selected ? panelId : undefined}
-								tabIndex={selected ? 0 : -1}
+								tabIndex={selected || (showingReview && index === 0) ? 0 : -1}
 								onClick={() => selectTab(tab)}
 								onKeyDown={onTabKeyDown}
 								className={cn(
@@ -175,14 +176,14 @@ export function WorkSide({
 					})}
 				</div>
 				<div className="ml-auto flex shrink-0 items-center gap-1 @max-sm/chat:gap-0.5">
-					{active === "work" && (
+					{!showingReview && active === "work" && (
 						<WorkSideWorkActions
 							agent={agent}
 							nativeView={workNativeView}
 							transitioning={workTransitioning}
 							onSelectNativeView={setWorkNativeView}
 							onTransitioningChange={setWorkTransitioning}
-							reveal={available.length >= 5 ? 4 : 0}
+							reveal={0}
 						/>
 					)}
 					<IconButton title={t("common.close")} onClick={onClose}>
@@ -193,10 +194,13 @@ export function WorkSide({
 			<div
 				id={panelId}
 				role="tabpanel"
-				aria-labelledby={tabId(active)}
+				aria-labelledby={showingReview ? undefined : tabId(active)}
+				aria-label={showingReview ? t("work.review.open") : undefined}
 				className="flex min-h-0 flex-1 flex-col overflow-hidden"
 			>
-				{active === "work" ? (
+				{showingReview ? (
+					review
+				) : active === "work" ? (
 					<WorkSideWork
 						agent={agent}
 						nativeView={workNativeView}
@@ -213,8 +217,6 @@ export function WorkSide({
 								: undefined
 						}
 					/>
-				) : active === "review" ? (
-					review
 				) : active === "team" ? (
 					<WorkSideTeam agent={agent} />
 				) : active === "files" ? (
