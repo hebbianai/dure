@@ -4,13 +4,13 @@
 //! rewrites, deletes, or rebuilds data (purely additive single-transaction
 //! steps take no copy), and every subsequent step that needs a copy records
 //! the same file as its recovery point. Once the store opens cleanly at the
-//! current schema, only its newest [`KEPT_BACKUPS`] copies remain; the newest
-//! holds the store as the previous release left it.
+//! current schema, only the newest copy remains, and a running backend removes
+//! that one too once the upgrade that used it is [`BACKUP_KEPT_FOR`] old.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dure_app::{CURRENT_STORE_SCHEMA_VERSION, DomainStoreErrorV1};
 use sqlx::SqlitePool;
@@ -20,8 +20,8 @@ use crate::error::{map_sqlx, storage};
 #[cfg(test)]
 mod tests;
 
-/// How many backups of a store remain after it opens cleanly.
-const KEPT_BACKUPS: usize = 2;
+/// How long the newest backup outlives the upgrade that used it.
+const BACKUP_KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
 static BACKUP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -60,6 +60,17 @@ impl<'a> UpgradeBackup<'a> {
         self.copy = Some(copy.clone());
         Ok(copy)
     }
+
+    /// Starts the copy's [`BACKUP_KEPT_FOR`] now that the upgrade is through:
+    /// one resumed days after it began may have an old copy.
+    pub(super) fn finish(&self) {
+        if let Some(copy) = &self.copy {
+            let _ = std::fs::File::options()
+                .append(true)
+                .open(copy)
+                .and_then(|file| file.set_modified(SystemTime::now()));
+        }
+    }
 }
 
 async fn copy_store(
@@ -97,17 +108,46 @@ async fn copy_store(
     Ok(copy)
 }
 
-/// Removes all but the newest [`KEPT_BACKUPS`] backups of the store at
-/// `database_path`. Only called once the store is open at the current schema
-/// with no upgrade in progress, so none of them is a recovery point. Files
-/// not named as this store's backups are never touched. A backup that cannot
-/// be listed or removed stays until the next open.
+/// Removes all but the newest backup of the store at `database_path`. Only
+/// called once the store is open at the current schema with no upgrade in
+/// progress, so none of them is a recovery point. Files not named as this
+/// store's backups are never touched. A backup that cannot be listed or
+/// removed stays until the next open.
 pub(super) fn prune_backups(database_path: &Path) {
     let mut backups = store_backups(database_path);
     backups.sort_unstable_by(|left, right| right.cmp(left));
-    for backup in backups.into_iter().skip(KEPT_BACKUPS) {
+    for backup in backups.into_iter().skip(1) {
         let _ = std::fs::remove_file(backup.path);
     }
+}
+
+/// Removes the backups of the open store `pool` at `database_path` whose
+/// upgrade finished at least [`BACKUP_KEPT_FOR`] ago. Removes none while the
+/// store is at another schema or an upgrade is in progress: a newer release
+/// may be upgrading it, with one of them as its recovery point.
+pub(crate) async fn remove_spent_backups(
+    pool: &SqlitePool,
+    database_path: &Path,
+) -> Result<(), DomainStoreErrorV1> {
+    let metadata = super::read_pool_metadata(pool).await?;
+    if metadata.migration.is_some()
+        || metadata.schema_info.schema_version != CURRENT_STORE_SCHEMA_VERSION
+    {
+        return Ok(());
+    }
+    for backup in store_backups(database_path) {
+        let spent = std::fs::metadata(&backup.path)
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|finished| {
+                finished
+                    .elapsed()
+                    .is_ok_and(|elapsed| elapsed >= BACKUP_KEPT_FOR)
+            });
+        if spent {
+            let _ = std::fs::remove_file(backup.path);
+        }
+    }
+    Ok(())
 }
 
 /// Space used by one store's schema-upgrade backup files.
