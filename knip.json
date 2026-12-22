@@ -3,14 +3,20 @@
 	"workspaces": {
 		".": {
 			"entry": [
-				"src/designModeInjectEntry.ts",
+				"src/designModeInjectEntry.ts!",
+				"src/worktreeReleaseBootstrap.ts!",
 				"src/qa.ts",
 				"src/qa/**/*.{ts,tsx}",
 				"scripts/**/*.mjs",
 				"tools/media-capture/**/*.mjs"
 			],
 			"project": [
-				"src/**/*.{ts,tsx,css}",
+				"src/**/*.{ts,tsx,css}!",
+				"!src/test/**",
+				"!src/qa.ts",
+				"!src/qa/**",
+				"!src/components/terminal/structured/structuredTerminalTestHarness.tsx",
+				"!src/components/terminal/structured/structuredTerminalHarnessMocks.ts",
 				"scripts/**/*.mjs"
 			],
 			"paths": {
@@ -54,17 +60,18 @@
 		},
 		"cli": {
 			"entry": [
-				"lib/dure-cli-bootstrap.mjs",
-				"lib/dure-cli-channel-launcher.mjs",
-				"lib/github-read-client.mjs",
-				"lib/github-read-remote.mjs",
-				"lib/orchestration-client.mjs",
-				"lib/orchestration-lifecycle.mjs",
-				"lib/orchestration-mcp-server.mjs",
+				"lib/dure-cli-bootstrap.mjs!",
+				"lib/dure-cli-channel-launcher.mjs!",
+				"lib/github-read-client.mjs!",
+				"lib/github-read-remote.mjs!",
+				"lib/orchestration-client.mjs!",
+				"lib/orchestration-lifecycle.mjs!",
+				"lib/orchestration-mcp-server.mjs!",
 				"lib/**/*.test.mjs"
 			],
 			"project": [
-				"**/*.mjs"
+				"**/*.mjs!",
+				"!**/*.test.mjs"
 			],
 			"includeEntryExports": true
 		},
@@ -72,16 +79,21 @@
 			"entry": [
 				"qa/*.ts",
 				"qa/*.mjs",
-				"push-service/main.mjs",
+				"push-service/main.mjs!",
 				"push-service/verify-native.mjs"
 			],
 			"project": [
-				"src/**/*.ts",
+				"src/**/*.ts!",
+				"!src/testSetup.ts",
 				"qa/**/*.{ts,mjs}",
-				"push-service/**/*.mjs"
+				"push-service/**/*.mjs!"
 			]
 		},
 		"tools/media-capture/compositor/remotion": {
+			"entry": [
+				"render.mjs!",
+				"src/index.jsx!"
+			],
 			"ignoreDependencies": [
 				"react-dom"
 			]
