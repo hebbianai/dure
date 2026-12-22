@@ -657,6 +657,20 @@ def slimmed_events(native):
     yield slim_event(native, summarized or None)
 
 
+ENDED_BACKGROUND_TASK_STATUSES = frozenset(
+    ("completed", "failed", "error", "stopped", "killed", "cancelled", "canceled")
+)
+
+
+def background_tasks_settled(value):
+    return isinstance(value, list) and all(
+        isinstance(task, dict)
+        and isinstance(task.get("status"), str)
+        and task["status"].lower() in ENDED_BACKGROUND_TASK_STATUSES
+        for task in value
+    )
+
+
 def slim_event(native, tool_input):
     """The fields of an oversized event that the Claude hook rules read, with
     `tool_input` in place of the event's own."""
@@ -689,11 +703,12 @@ def slim_event(native, tool_input):
     if tool_input is not None:
         minimal["tool_input"] = tool_input
         minimal["tool_input_slimmed"] = True
-    # Preserve explicit empty registries. Everything else may become unknown,
+    # Preserve settled registries. Everything else may become unknown,
     # but reducing a large body must never manufacture quiescence.
-    for field in ("background_tasks", "session_crons"):
-        if native.get(field) == []:
-            minimal[field] = []
+    if background_tasks_settled(native.get("background_tasks")):
+        minimal["background_tasks"] = []
+    if native.get("session_crons") == []:
+        minimal["session_crons"] = []
     return minimal
 
 

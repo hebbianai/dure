@@ -219,7 +219,7 @@ fn an_oversized_permission_prompt_keeps_what_it_asks() {
 }
 
 #[test]
-fn oversized_stop_keeps_empty_registry_proof_but_never_invents_it() {
+fn oversized_stop_keeps_settled_registry_proof_but_never_invents_it() {
     let cases: Vec<Value> = serde_json::from_str(include_str!(
         "../../../../../scripts/qa/fixtures/claude-background-work.json"
     ))
@@ -229,17 +229,31 @@ fn oversized_stop_keeps_empty_registry_proof_but_never_invents_it() {
         input["last_assistant_message"] = "x".repeat(MAX_BODY_BYTES).into();
         let result = bounded_body(serde_json::to_vec(&input).unwrap()).unwrap();
         let result: Value = serde_json::from_slice(&result.body).unwrap();
-        for field in ["background_tasks", "session_crons"] {
-            let was_empty = input
-                .get(field)
-                .and_then(Value::as_array)
-                .is_some_and(Vec::is_empty);
-            let is_empty = result
-                .get(field)
-                .and_then(Value::as_array)
-                .is_some_and(Vec::is_empty);
-            assert_eq!(is_empty, was_empty, "{}: {field}", case["name"]);
-        }
+        let tasks_settled = dure_provider_hooks::claude::claude_background_tasks_settled(
+            input.get("background_tasks"),
+        );
+        let result_tasks_empty = result
+            .get("background_tasks")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty);
+        assert_eq!(
+            result_tasks_empty, tasks_settled,
+            "{}: background_tasks",
+            case["name"]
+        );
+        let crons_empty = input
+            .get("session_crons")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty);
+        let result_crons_empty = result
+            .get("session_crons")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty);
+        assert_eq!(
+            result_crons_empty, crons_empty,
+            "{}: session_crons",
+            case["name"]
+        );
         assert!(result.get("last_assistant_message").is_none());
     }
 }

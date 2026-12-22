@@ -236,16 +236,18 @@ fn bounded_body(raw: Vec<u8>) -> Result<Input, HookFailure> {
             minimal.insert("tool_input_slimmed".into(), Value::Bool(true));
         }
     }
-    // Empty registries are complete evidence. Nonempty or malformed values
+    // Settled registries are complete evidence. Active or malformed values
     // may degrade to unknown, but never to fabricated quiescence.
-    for field in ["background_tasks", "session_crons"] {
-        if object
-            .get(field)
-            .and_then(Value::as_array)
-            .is_some_and(Vec::is_empty)
-        {
-            minimal.insert(field.into(), Value::Array(Vec::new()));
-        }
+    if dure_provider_hooks::claude::claude_background_tasks_settled(object.get("background_tasks"))
+    {
+        minimal.insert("background_tasks".into(), Value::Array(Vec::new()));
+    }
+    if object
+        .get("session_crons")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
+    {
+        minimal.insert("session_crons".into(), Value::Array(Vec::new()));
     }
     let body = serde_json::to_vec(&minimal).map_err(|_| HookFailure::InvalidInput)?;
     if body.len() > MAX_BODY_BYTES {
