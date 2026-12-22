@@ -33,6 +33,12 @@ pub(crate) struct Completed {
     pub(crate) initial_prompt_digest: Option<dure_app::AgentSpawnPromptDigestV1>,
 }
 
+/// Whether a native CLI provider's transcript can be read to return a
+/// completed turn's final response automatically.
+pub(crate) fn native_provider_supports_auto_reply(provider_id: &str) -> bool {
+    dure_provider_profile::transcript::turn_parser(provider_id).is_some()
+}
+
 pub(crate) async fn read(
     state: &ServiceState,
     agent: &AgentIdV1,
@@ -58,6 +64,11 @@ pub(crate) async fn read(
     };
     match authority {
         dure_app::AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+            if !native_provider_supports_auto_reply(selection.provider_id.as_str()) {
+                return Err(BackendDispatchError::terminal(
+                    "agent_runtime_native_history_unsupported",
+                ));
+            }
             let inspection = if running {
                 let Some(inspection) =
                     super::inspect_terminal(state, &selection, &authority).await?
