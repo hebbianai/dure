@@ -51,6 +51,7 @@ mod agent_spawn_worktree;
 mod agent_start;
 mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
+use folder_questions::UntrustedFolder;
 mod agent_goal;
 mod agent_inbox;
 mod agent_recovery;
@@ -2507,10 +2508,22 @@ async fn show_agent_spawn(
     Ok(shown)
 }
 
+/// Applies a schedule's or a workflow's start, whose own record has no place
+/// for a wait yet: in a folder its provider doesn't trust it launches, and the
+/// provider asks in its own dialog.
 async fn apply_agent_spawn(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
     body: agent_spawn_apply::AgentSpawnApplyBody,
+) -> Result<Value, BackendDispatchError> {
+    apply_agent_spawn_in(state, authority, body, UntrustedFolder::Launch).await
+}
+
+async fn apply_agent_spawn_in(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    body: agent_spawn_apply::AgentSpawnApplyBody,
+    untrusted_folder: UntrustedFolder,
 ) -> Result<Value, BackendDispatchError> {
     // The request authority already fences this dispatch to the active service
     // generation. The persisted plan generation identifies its creator; it
@@ -2634,10 +2647,11 @@ async fn apply_agent_spawn(
             project_root: project.root().to_path_buf(),
             project_display_name: project.projection().display_name.clone(),
             workspace_acquirer: state.workspace_acquirer.as_ref(),
-            hold_untrusted_folder: state
-                .folder_questions
-                .hold(state, &receipt.operation_id)
-                .await?,
+            hold_untrusted_folder: untrusted_folder == UntrustedFolder::Ask
+                && state
+                    .folder_questions
+                    .hold(state, &receipt.operation_id)
+                    .await?,
             launch,
         })
     } else {
@@ -4517,7 +4531,8 @@ async fn dispatch_authorized(
             let body: agent_spawn_apply::AgentSpawnApplyBody =
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "agent_spawn_apply_request_invalid".to_string())?;
-            boxed_operation(|| apply_agent_spawn(state, &authority, body)).await
+            boxed_operation(|| apply_agent_spawn_in(state, &authority, body, UntrustedFolder::Ask))
+                .await
         }
         "agent_spawn.list" => {
             let body: agent_spawn_api::AgentSpawnListBody =

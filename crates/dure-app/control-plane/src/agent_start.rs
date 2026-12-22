@@ -311,7 +311,13 @@ pub(crate) async fn start(
         expected_last_sequence: receipt.last_sequence,
         prompt: Some(prompt),
     };
-    let mut result = crate::apply_agent_spawn(state, authority, apply).await?;
+    let mut result = crate::apply_agent_spawn_in(
+        state,
+        authority,
+        apply,
+        crate::folder_questions::UntrustedFolder::Ask,
+    )
+    .await?;
     result["place"] = place_projection(&receipt, project.root());
     result["conversation"] = json!({"conversation": conversation, "seq": seq});
     if let Some(project) = planned.get("presentationProject") {

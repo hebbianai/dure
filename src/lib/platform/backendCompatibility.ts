@@ -42,6 +42,8 @@ export const BACKEND_FEATURES = {
   /** Keys accepted in Dure, listed and taken back with their Host. */
   sshHostAcceptedKeys: "ssh.host-accepted-keys-v1",
   sshHostKeyAsks: "ssh.host-key-asks-v1",
+  /** The person's answers to whether a provider may trust a folder (#3460). */
+  folderTrustAnswers: "folder-trust.answers-v1",
   remoteGitCheckoutHelper: "git.remote-checkout-helper-v1",
 } as const;
 

@@ -27,6 +27,7 @@ pub enum TrustAnsweredOn {
 
 /// One answer that trusted a folder.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FolderTrustGrant {
     pub provider: String,
     /// The account's folder name, or none for the person's own login.

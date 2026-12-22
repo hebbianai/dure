@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dure_app::{
-    AgentSpawnJournalEventBodyV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
+    AgentIdV1, AgentSpawnJournalEventBodyV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
     AgentSpawnJournalStore, AgentSpawnRecoveryDirectiveV1, AgentSpawnTerminalOutcomeV1,
     HeldAgentStartV1, OperationIdV1,
 };
@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agent_change_feed::AgentChangeTopic;
+use crate::agent_spawn_parents::run_parents;
 use crate::agent_spawn_support::store_error;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply};
 
@@ -48,6 +49,15 @@ impl Default for FolderQuestions {
             ),
         }
     }
+}
+
+/// What a start does in a folder its provider doesn't trust.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum UntrustedFolder {
+    /// Waits for the person's answer, where an app can ask them.
+    Ask,
+    /// Launches, and the provider asks in its own dialog.
+    Launch,
 }
 
 impl FolderQuestions {
@@ -177,10 +187,18 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
             "account": account,
             "agentId": receipt.plan.agent_id,
             "agentName": request.agent_name,
+            // Who asked for this start: an Agent or its Session, or nobody
+            // where the person did.
+            "parent": parent(state, &receipt.plan.agent_id).await,
             "askedAtMs": start.held_at_ms,
         }));
     }
     Ok(json!({ "schemaVersion": 1, "questions": questions }))
+}
+
+async fn parent(state: &ServiceState, agent_id: &AgentIdV1) -> Option<Value> {
+    let read = run_parents(&state.store, [agent_id.clone()]).await.ok()?;
+    read.parents.first().map(|(_, parent)| parent.to_json())
 }
 
 #[derive(Deserialize)]
@@ -223,7 +241,7 @@ pub(crate) async fn settle(
             expected_last_sequence: receipt.last_sequence,
             prompt: start.prompt,
         };
-        return crate::apply_agent_spawn(state, authority, apply).await;
+        return crate::apply_agent_spawn_in(state, authority, apply, UntrustedFolder::Ask).await;
     }
     let _agent = state
         .agent_operations

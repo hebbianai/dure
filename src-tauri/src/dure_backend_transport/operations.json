@@ -81,6 +81,8 @@
 	"local": {
 		"agent_runtime.native_session.resolve.v1": "agent_runtime.native_session.resolve.v1",
 		"agent_spawn.cloud_environments": "agent_spawn.cloud.v1",
+		"agent_spawn.folder_question.settle": "agent_spawn.folder_questions.v1",
+		"agent_spawn.folder_questions": "agent_spawn.folder_questions.v1",
 		"client_link.consent.ask": "client_link.v1",
 		"client_link.consent.put": "client_link.v1",
 		"client_link.consent.remove": "client_link.v1",
