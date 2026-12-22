@@ -443,8 +443,40 @@ test("recovers lost publish and feed responses from exact committed readback", (
   expect(writes(value).filter((args) => args.includes("PUT"))).toHaveLength(1);
 });
 
+const feedWrites = (value) => writes(value).filter((args) => args.includes("PUT")).length;
 const feedReads = (value) =>
   curls(value).filter((args) => !args.includes("--output")).length;
+const metadataReads = (value) =>
+  value.calls().filter((args) => args[1]?.endsWith("/contents/beta/latest.json?ref=main")).length;
+
+test.each([false, true])(
+  "publish retries a stale contents API read without repeating the PUT (lost response: %s)",
+  (lostMetadataResponse) => {
+    const value = fixture();
+    success(stage(value));
+    value.change({ staleReadsAfterPut: 1, lostMetadataResponse });
+    success(value.run(script, "publish", "v0.2.29"));
+    expect(feedWrites(value)).toBe(1);
+    expect(metadataReads(value)).toBe(3); // Initial read, stale readback, committed feed.
+    expect(feedReads(value)).toBe(1);
+  },
+);
+
+test.each([
+  [false, "beta_metadata_readback_mismatch"],
+  [true, "HTTP 500"],
+])("publish with lost response %s reports %s when the contents API stays stale", (lostMetadataResponse, error) => {
+  const value = fixture();
+  success(stage(value));
+  value.change({ staleReadsAfterPut: true, lostMetadataResponse });
+  value.env.DURE_RELEASE_FEED_READBACK_WAIT_MS = "500";
+  const result = value.run(script, "publish", "v0.2.29");
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(error);
+  expect(feedWrites(value)).toBe(1);
+  expect(metadataReads(value)).toBeGreaterThan(2);
+  expect(feedReads(value)).toBe(0);
+});
 
 test("publish waits for the raw cache to serve the new feed within its bound", () => {
   const value = fixture();
@@ -1379,7 +1411,6 @@ function verifiedDraft(value) {
   success(verified);
   return fs.realpathSync(path.join(evidence(verified), "receipt.json"));
 }
-const feedWrites = (value) => writes(value).filter((args) => args.includes("PUT")).length;
 
 test("publish reuses an unchanged verify of the same draft and still checks every public file", () => {
   const value = fixture({ linux: true });
