@@ -5,10 +5,13 @@ import {
 	fireEvent,
 	render,
 	screen,
+	waitFor,
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
+import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
@@ -227,6 +230,27 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		).toBeNull();
 		expect(
 			screen.queryByText(t("work.conversation.nothingYet")),
+		).toBeNull();
+	});
+
+	it("shows the agent's terminal, without the composer, where its conversation has nothing to show yet", async () => {
+		mocks.read.mockResolvedValue({ ...transcript, finalResponse: null, entries: [] });
+		render(<WorkMain />);
+		const work = document.querySelector<HTMLElement>(
+			'[data-work-agent="d"]',
+		) as HTMLElement;
+		const [d] = useStore.getState().agents;
+		// The conversation was read, and the read came to nothing.
+		await waitFor(() =>
+			expect(
+				nativeTranscriptReads.snapshot(nativeAgentChatOwnerKey(d)),
+			).toBeDefined(),
+		);
+		expect(within(work).getByTestId("terminal").textContent).toBe("s-d");
+		expect(
+			within(work).queryByRole("textbox", {
+				name: t("agents.chat.composerLabel"),
+			}),
 		).toBeNull();
 	});
 
