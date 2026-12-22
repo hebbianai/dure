@@ -2949,3 +2949,38 @@ async fn a_replay_gap_during_handover_is_backfilled_from_the_claude_transcript_o
         .collect();
     assert_eq!(assistant_messages, vec![full_answer.to_owned()]);
 }
+
+#[test]
+fn context_usage_event_projects_as_provider_evidence() {
+    let commit = map_event(
+        &AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
+        &identity(),
+        &ClaudeDch1ProviderEvent {
+            sequence: 9,
+            kind: "context_usage".into(),
+            payload: json!({
+                "usedTokens": 84_000,
+                "capacityTokens": 200_000,
+                "model": "claude-opus-4-6"
+            }),
+        },
+        1_756_800_000_000,
+    )
+    .unwrap();
+    assert_eq!(commit.mutations.len(), 1);
+    let AgentTimelineMutationV1::Append { item } = &commit.mutations[0] else {
+        panic!("expected append mutation");
+    };
+    assert_eq!(
+        item.body,
+        AgentTimelineItemBodyV1::ProviderEvidence {
+            namespace: "provider.claude".into(),
+            kind: "context_usage".into(),
+            value: json!({
+                "usedTokens": 84_000,
+                "capacityTokens": 200_000,
+                "model": "claude-opus-4-6"
+            }),
+        }
+    );
+}

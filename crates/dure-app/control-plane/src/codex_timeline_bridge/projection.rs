@@ -172,6 +172,7 @@ pub(super) struct CodexTimelineProjection {
     /// stored before a turn's rows kept it.
     newest_provider_turn: Option<AgentProviderMessageIdV1>,
     conversation_title: Option<String>,
+    context_usage: Option<(u64, u64)>,
 }
 
 /// The most edits under way whose files are kept.
@@ -338,12 +339,37 @@ impl CodexTimelineProjection {
         true
     }
 
+    pub(super) fn adopt_context_usage(&mut self, used: u64, capacity: u64) -> bool {
+        if capacity == 0 || self.context_usage == Some((used, capacity)) {
+            return false;
+        }
+        self.context_usage = Some((used, capacity));
+        true
+    }
+
+    pub(super) fn clear_context_usage(&mut self) {
+        self.context_usage = None;
+    }
+
     pub(super) fn absorb_row(&mut self, row: &AgentTimelineRowV1) {
-        if let AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. } = &row.item.body
-            && kind == "conversation_title"
-            && let Some(title) = value.get("title").and_then(Value::as_str)
-        {
-            self.conversation_title = Some(title.to_owned());
+        if let AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. } = &row.item.body {
+            if kind == "conversation_title"
+                && let Some(title) = value.get("title").and_then(Value::as_str)
+            {
+                self.conversation_title = Some(title.to_owned());
+            } else if kind == "context_usage"
+                && let (Some(used), Some(capacity)) = (
+                    value.get("usedTokens").and_then(Value::as_u64),
+                    value
+                        .get("capacityTokens")
+                        .and_then(Value::as_u64)
+                        .filter(|&capacity| capacity > 0),
+                )
+            {
+                self.context_usage = Some((used, capacity));
+            } else if kind == dure_app::AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1 {
+                self.context_usage = None;
+            }
         }
         if let Some(client_message_id) = &row.item.client_message_id {
             self.client_messages
@@ -663,6 +689,27 @@ pub(super) fn full_limit_reset_ms(snapshot: &Value) -> Option<i64> {
         .filter(|seconds| *seconds > 0)
         .filter_map(|seconds| seconds.checked_mul(1_000))
         .max()
+}
+
+/// Authoritative single-request context window reading from Codex's
+/// `thread/tokenUsage/updated` notification: `tokenUsage.last` (never the
+/// cumulative `tokenUsage.total`) paired with `tokenUsage.modelContextWindow`.
+pub(super) fn codex_context_usage(params: &Value) -> Option<(u64, u64)> {
+    let usage = params.get("tokenUsage")?;
+    let capacity = usage
+        .get("modelContextWindow")
+        .and_then(Value::as_u64)
+        .filter(|&value| value > 0)?;
+    let last = usage.get("last")?;
+    let used = last
+        .get("totalTokens")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            let input = last.get("inputTokens").and_then(Value::as_u64)?;
+            let output = last.get("outputTokens").and_then(Value::as_u64)?;
+            input.checked_add(output)
+        })?;
+    Some((used, capacity))
 }
 
 pub(super) fn text_delta_method(kind: &AgentTimelineTextKindV1) -> &'static str {
@@ -1063,5 +1110,67 @@ mod turn_failure_reason_tests {
             });
             assert_eq!(turn_failure_reason(&turn), None, "{status}");
         }
+    }
+
+    #[test]
+    fn codex_context_usage_reads_last_window_and_never_cumulative_total() {
+        // Authoritative last.totalTokens + modelContextWindow.
+        assert_eq!(
+            codex_context_usage(&json!({
+                "threadId": "thread-1",
+                "tokenUsage": {
+                    "last": { "totalTokens": 45_000, "inputTokens": 43_000, "outputTokens": 2_000 },
+                    "total": { "totalTokens": 900_000, "inputTokens": 850_000, "outputTokens": 50_000 },
+                    "modelContextWindow": 200_000
+                }
+            })),
+            Some((45_000, 200_000))
+        );
+        // Sums last.inputTokens + last.outputTokens when totalTokens is absent.
+        assert_eq!(
+            codex_context_usage(&json!({
+                "threadId": "thread-1",
+                "tokenUsage": {
+                    "last": { "inputTokens": 18_000, "cachedInputTokens": 12_000, "outputTokens": 1_500 },
+                    "modelContextWindow": 128_000
+                }
+            })),
+            Some((19_500, 128_000))
+        );
+        // Rejects cumulative-only payloads and missing/zero capacity.
+        for invalid in [
+            json!({
+                "tokenUsage": {
+                    "total": { "totalTokens": 50_000 },
+                    "modelContextWindow": 200_000
+                }
+            }),
+            json!({
+                "tokenUsage": {
+                    "last": { "totalTokens": 50_000 },
+                    "modelContextWindow": 0
+                }
+            }),
+            json!({
+                "tokenUsage": {
+                    "last": { "totalTokens": 50_000 },
+                    "modelContextWindow": null
+                }
+            }),
+            json!({ "tokenUsage": {} }),
+        ] {
+            assert_eq!(codex_context_usage(&invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn context_usage_deduplicates_until_changed_or_compacted() {
+        let mut projection = CodexTimelineProjection::default();
+        assert!(projection.adopt_context_usage(42_000, 200_000));
+        assert!(!projection.adopt_context_usage(42_000, 200_000));
+        assert!(projection.adopt_context_usage(48_000, 200_000));
+        assert!(projection.adopt_context_usage(48_000, 400_000));
+        projection.clear_context_usage();
+        assert!(projection.adopt_context_usage(48_000, 400_000));
     }
 }

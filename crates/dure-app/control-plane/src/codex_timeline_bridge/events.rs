@@ -260,8 +260,31 @@ where
         let mut projection = self.timeline_projection.lock().await;
         let mut mutations = Vec::new();
         match method {
-            "thread/started" | "thread/status/changed" | "thread/tokenUsage/updated" => {
+            "thread/started" | "thread/status/changed" => {
                 return Ok(());
+            }
+            "thread/tokenUsage/updated" => {
+                if let Some((used_tokens, capacity_tokens)) = codex_context_usage(params)
+                    && projection.adopt_context_usage(used_tokens, capacity_tokens)
+                {
+                    mutations.push(AgentTimelineMutationV1::Append {
+                        item: self.item(
+                            &format!("context-usage:{used_tokens}:{capacity_tokens}"),
+                            AgentTimelineItemBodyV1::ProviderEvidence {
+                                namespace: "provider.codex".into(),
+                                kind: "context_usage".into(),
+                                value: json!({
+                                    "usedTokens": used_tokens,
+                                    "capacityTokens": capacity_tokens,
+                                }),
+                            },
+                            turn_id,
+                            client_message_id,
+                            None,
+                            observed_at_ms,
+                        )?,
+                    });
+                }
             }
             "thread/name/updated" => {
                 if let Some(title) = params
@@ -566,6 +589,7 @@ where
                             // Codex compacts by itself as a turn starts with
                             // more context than its limit; Chat never asks it
                             // to. The app-server keeps the summary to itself.
+                            projection.clear_context_usage();
                             let summary = AgentConversationSummaryV1 {
                                 markdown: String::new(),
                                 trigger: Some(AgentCompactionTriggerV1::Auto),

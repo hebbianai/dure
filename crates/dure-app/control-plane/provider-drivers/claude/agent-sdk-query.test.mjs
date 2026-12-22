@@ -3893,3 +3893,121 @@ test("an API auth status classifies as authentication_failed and other errors st
 		await controller.close();
 	}
 });
+
+test("context_usage combines main-thread single-request usage with authoritative modelUsage capacity", async () => {
+	const prepared = binding(3, null);
+	const observed = observations(prepared);
+	const mainAssistant = (id, usage, model = "claude-opus-4-6") => ({
+		message: {
+			content: [{ text: `reply-${id}`, type: "text" }],
+			id,
+			model,
+			role: "assistant",
+			usage,
+		},
+		parent_tool_use_id: null,
+		session_id: SESSION_ID,
+		type: "assistant",
+		uuid: `uuid-${id}`,
+	});
+	const subagentAssistant = {
+		message: {
+			content: [{ text: "subagent", type: "text" }],
+			id: "msg-sub",
+			model: "claude-haiku-4-5",
+			role: "assistant",
+			usage: { input_tokens: 999_999, output_tokens: 1 },
+		},
+		parent_tool_use_id: "toolu_subagent",
+		session_id: SESSION_ID,
+		type: "assistant",
+		uuid: "uuid-sub",
+	};
+	const controller = await createController(
+		prepared,
+		observed,
+		scriptedQuery(observed, {
+			assistantMessages: false,
+			beforeResult: [
+				mainAssistant("m1", {
+					input_tokens: 1_000,
+					cache_creation_input_tokens: 4_000,
+					cache_read_input_tokens: 40_000,
+					output_tokens: 500,
+				}),
+				subagentAssistant,
+			],
+			resultPatch: {
+				modelUsage: {
+					"claude-opus-4-6": {
+						inputTokens: 120_000,
+						outputTokens: 8_000,
+						contextWindow: 200_000,
+					},
+					"claude-haiku-4-5": {
+						inputTokens: 50_000,
+						outputTokens: 2_000,
+						contextWindow: 100_000,
+					},
+				},
+				num_turns: 3,
+				usage: { input_tokens: 120_000, output_tokens: 8_000 },
+			},
+		}),
+	);
+	await controller.startTurn({ clientMessageId: "ctx-turn-1", input: "go" });
+	const usageEvents = observed.events
+		.filter(({ kind }) => kind === "context_usage")
+		.map(({ payload }) => payload);
+	// Uses the main-thread assistant message's occupancy (1000+4000+40000+500 = 45500),
+	// never the subagent's or cumulative result.modelUsage totals.
+	assert.deepEqual(usageEvents, [
+		{
+			capacityTokens: 200_000,
+			model: "claude-opus-4-6",
+			usedTokens: 45_500,
+		},
+	]);
+	await controller.close();
+});
+
+test("context_usage does not emit stale pre-compaction usage when a turn ends at compact_boundary", async () => {
+	const prepared = binding(3, null);
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		scriptedQuery(observed, {
+			assistantMessages: false,
+			beforeResult: [
+				{
+					message: {
+						content: [{ text: "before", type: "text" }],
+						id: "msg-before",
+						model: "claude-opus-4-6",
+						role: "assistant",
+						usage: { input_tokens: 180_000, output_tokens: 2_000 },
+					},
+					parent_tool_use_id: null,
+					session_id: SESSION_ID,
+					type: "assistant",
+					uuid: "uuid-before",
+				},
+				...compactionMessages("manual", RECORDED_SUMMARY, { typed: true }),
+			],
+			resultPatch: {
+				modelUsage: {
+					"claude-opus-4-6": { contextWindow: 200_000 },
+				},
+				num_turns: 1,
+				usage: { input_tokens: 180_000, output_tokens: 2_000 },
+			},
+		}),
+	);
+	await controller.startTurn({ clientMessageId: "ctx-compact-1", input: "/compact" });
+	assert.deepEqual(
+		observed.events.filter(({ kind }) => kind === "context_usage"),
+		[],
+	);
+	await controller.close();
+});

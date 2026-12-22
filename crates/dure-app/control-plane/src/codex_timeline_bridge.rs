@@ -3597,4 +3597,131 @@ mod tests {
             Some(&json!([]))
         );
     }
+
+    #[tokio::test]
+    async fn thread_token_usage_updated_projects_context_usage_and_resets_on_compaction() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-main").await;
+        let socket_path = temporary.path().join("app.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            while socket.next().await.is_some() {}
+        });
+        let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+            .await
+            .unwrap();
+        let bridge = CodexTimelineBridge::new(
+            binding.clone(),
+            client,
+            "thread-main".into(),
+            PathBuf::new(),
+            None,
+            ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
+            Arc::clone(&service),
+        )
+        .await
+        .unwrap();
+        let notify = |sequence: u64, method: &'static str, params: Value| JsonRpcSocketIncomingV1 {
+            sequence,
+            method: method.into(),
+            id: None,
+            params,
+        };
+        // Foreign thread notifications are ignored.
+        bridge
+            .handle_incoming(notify(
+                1,
+                "thread/tokenUsage/updated",
+                json!({
+                    "threadId": "thread-other",
+                    "tokenUsage": {
+                        "last": { "totalTokens": 99_000 },
+                        "modelContextWindow": 200_000
+                    }
+                }),
+            ))
+            .await
+            .unwrap();
+        // Cumulative-only updates without `last` are ignored.
+        bridge
+            .handle_incoming(notify(
+                2,
+                "thread/tokenUsage/updated",
+                json!({
+                    "threadId": "thread-main",
+                    "tokenUsage": {
+                        "total": { "totalTokens": 500_000 },
+                        "modelContextWindow": 200_000
+                    }
+                }),
+            ))
+            .await
+            .unwrap();
+        // Authoritative reading is projected once, then deduplicated.
+        let reading = json!({
+            "threadId": "thread-main",
+            "tokenUsage": {
+                "last": { "totalTokens": 84_000 },
+                "total": { "totalTokens": 500_000 },
+                "modelContextWindow": 200_000
+            }
+        });
+        bridge
+            .handle_incoming(notify(3, "thread/tokenUsage/updated", reading.clone()))
+            .await
+            .unwrap();
+        bridge
+            .handle_incoming(notify(4, "thread/tokenUsage/updated", reading.clone()))
+            .await
+            .unwrap();
+        // Compaction clears dedup state so a post-compaction observation projects.
+        bridge
+            .handle_incoming(notify(
+                5,
+                "item/completed",
+                json!({
+                    "threadId": "thread-main",
+                    "item": { "id": "compact-1", "type": "contextCompaction" }
+                }),
+            ))
+            .await
+            .unwrap();
+        bridge
+            .handle_incoming(notify(
+                6,
+                "thread/tokenUsage/updated",
+                json!({
+                    "threadId": "thread-main",
+                    "tokenUsage": {
+                        "last": { "totalTokens": 18_000 },
+                        "modelContextWindow": 200_000
+                    }
+                }),
+            ))
+            .await
+            .unwrap();
+
+        let recorded = timeline_rows(&service, &binding)
+            .await
+            .into_iter()
+            .filter_map(|row| match row.item.body {
+                AgentTimelineItemBodyV1::ProviderEvidence {
+                    namespace,
+                    kind,
+                    value,
+                } if namespace == "provider.codex" && kind == "context_usage" => Some(value),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            recorded,
+            vec![
+                json!({ "usedTokens": 84_000, "capacityTokens": 200_000 }),
+                json!({ "usedTokens": 18_000, "capacityTokens": 200_000 }),
+            ]
+        );
+        drop(bridge);
+        server.abort();
+    }
 }

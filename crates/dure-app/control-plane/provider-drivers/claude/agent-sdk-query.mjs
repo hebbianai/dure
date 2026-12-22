@@ -602,6 +602,67 @@ function validateSpawnedProcess(value) {
 	return value;
 }
 
+function nonNegativeSafeInteger(value) {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+		? value
+		: null;
+}
+
+function positiveSafeInteger(value) {
+	return typeof value === "number" && Number.isSafeInteger(value) && value > 0
+		? value
+		: null;
+}
+
+/** Single-request context occupancy from an Anthropic Messages `usage` object.
+ * `input_tokens` excludes prompt-cache tokens, so occupancy sums non-cached
+ * input, cache reads, cache writes and output. */
+function claudeContextTokens(usage) {
+	if (!usage || typeof usage !== "object" || Array.isArray(usage)) return null;
+	const input = nonNegativeSafeInteger(usage.input_tokens);
+	const output = nonNegativeSafeInteger(usage.output_tokens);
+	const cacheRead =
+		usage.cache_read_input_tokens === undefined
+			? 0
+			: nonNegativeSafeInteger(usage.cache_read_input_tokens);
+	const cacheCreation =
+		usage.cache_creation_input_tokens === undefined
+			? 0
+			: nonNegativeSafeInteger(usage.cache_creation_input_tokens);
+	if (
+		input === null ||
+		output === null ||
+		cacheRead === null ||
+		cacheCreation === null
+	) {
+		return null;
+	}
+	const total = input + cacheRead + cacheCreation + output;
+	return Number.isSafeInteger(total) ? total : null;
+}
+
+/** Authoritative context window capacity reported in `result.modelUsage` for
+ * the conversation's main model. Never guesses when multiple models appear
+ * and none matches `preferredModel`. */
+function claudeResultContextWindow(modelUsage, preferredModel) {
+	if (!modelUsage || typeof modelUsage !== "object" || Array.isArray(modelUsage)) {
+		return null;
+	}
+	const entries = Object.entries(modelUsage).flatMap(([model, entry]) => {
+		if (!model || !entry || typeof entry !== "object" || Array.isArray(entry)) {
+			return [];
+		}
+		const capacityTokens = positiveSafeInteger(entry.contextWindow);
+		return capacityTokens !== null ? [{ model, capacityTokens }] : [];
+	});
+	if (entries.length === 0) return null;
+	if (preferredModel) {
+		const exact = entries.find(({ model }) => model === preferredModel);
+		if (exact) return exact;
+	}
+	return entries.length === 1 ? entries[0] : null;
+}
+
 function resultSummary(message, sdkUserMessageId, signals, usageLimitPrefixes) {
 	const isError = resultFailed(message);
 	const number = (value, reason) => {
@@ -807,6 +868,9 @@ export function createClaudeAgentSdkQueryFactory({
 		// failure it closes on.
 		let closing = null;
 		let initialized = false;
+		let sessionModel = null;
+		const modelContextWindows = new Map();
+		let lastEmittedContextUsage = null;
 		let providerSessionId = binding.providerSessionId;
 		let sdkQuery;
 		let spawnedProcess;
@@ -864,6 +928,7 @@ export function createClaudeAgentSdkQueryFactory({
 		const awaitLaterAnswer = (turn) => {
 			turn.finalAssistantTextBlock = null;
 			turn.lastAssistantError = undefined;
+			turn.lastMainAssistantUsage = undefined;
 		};
 		const rejectActiveTurn = (error) => {
 			if (!activeTurn) return;
@@ -1104,6 +1169,54 @@ export function createClaudeAgentSdkQueryFactory({
 				// Command evidence is advisory; it never fails the live stream.
 			}
 		};
+		const emitContextUsage = (usedTokens, capacityTokens, model) => {
+			if (terminalDelivered) return;
+			if (
+				nonNegativeSafeInteger(usedTokens) === null ||
+				positiveSafeInteger(capacityTokens) === null
+			) {
+				return;
+			}
+			const normalizedModel =
+				typeof model === "string" && model.trim().length > 0 ? model.trim() : null;
+			const payload = {
+				capacityTokens,
+				...(normalizedModel ? { model: normalizedModel } : {}),
+				usedTokens,
+			};
+			const key = JSON.stringify([usedTokens, capacityTokens, normalizedModel]);
+			if (lastEmittedContextUsage === key) return;
+			if (!fitsSharedClaudeSdkHostEvent("context_usage", payload)) return;
+			try {
+				emit("context_usage", payload);
+				lastEmittedContextUsage = key;
+			} catch {
+				// Context usage evidence is advisory; it never fails the live stream.
+			}
+		};
+		const observeResultContextUsage = (message, turn, numTurns) => {
+			const preferredModel = turn?.lastMainAssistantUsage?.model ?? sessionModel;
+			const windowReading = claudeResultContextWindow(message.modelUsage, preferredModel);
+			if (windowReading) {
+				modelContextWindows.set(windowReading.model, windowReading.capacityTokens);
+			}
+			const usedTokens =
+				turn?.lastMainAssistantUsage?.usedTokens ??
+				(numTurns === 1 && !turn?.compactedSinceUsage
+					? claudeContextTokens(message.usage)
+					: null);
+			const capacityTokens =
+				windowReading?.capacityTokens ??
+				(preferredModel ? modelContextWindows.get(preferredModel) : undefined) ??
+				null;
+			if (usedTokens !== null && capacityTokens !== null) {
+				emitContextUsage(
+					usedTokens,
+					capacityTokens,
+					windowReading?.model ?? preferredModel,
+				);
+			}
+		};
 		const handleMessage = (rawMessage) => {
 			const message = object(rawMessage, "message_invalid");
 			boundedString(message.type, "message_type_invalid");
@@ -1128,6 +1241,7 @@ export function createClaudeAgentSdkQueryFactory({
 					providerSessionId,
 				});
 				emit("provider_session_initialized", snapshot);
+				sessionModel = snapshot.model;
 				initialized = true;
 				// The provider owns which models and efforts exist; publish its
 				// catalog as durable evidence so pickers never depend on a local
@@ -1233,6 +1347,11 @@ export function createClaudeAgentSdkQueryFactory({
 			}
 			if (message.type === "system" && message.subtype === "compact_boundary") {
 				compaction = compactionTrigger(message.compact_metadata?.trigger) ?? null;
+				if (activeTurn) {
+					activeTurn.lastMainAssistantUsage = undefined;
+					activeTurn.compactedSinceUsage = true;
+				}
+				lastEmittedContextUsage = null;
 			}
 			if (
 				message.type === "user" &&
@@ -1301,6 +1420,24 @@ export function createClaudeAgentSdkQueryFactory({
 				if (activeTurn && parentToolUseId === null) {
 					activeTurn.lastAssistantError =
 						typeof message.error === "string" ? message.error : undefined;
+				}
+				if (parentToolUseId === null) {
+					const usedTokens = claudeContextTokens(providerMessage.usage);
+					if (usedTokens !== null) {
+						const model =
+							typeof providerMessage.model === "string" &&
+							providerMessage.model.trim().length > 0
+								? providerMessage.model.trim()
+								: sessionModel;
+						if (activeTurn) {
+							activeTurn.lastMainAssistantUsage = { model, usedTokens };
+							activeTurn.compactedSinceUsage = false;
+						}
+						const knownCapacity = model ? modelContextWindows.get(model) : undefined;
+						if (knownCapacity !== undefined) {
+							emitContextUsage(usedTokens, knownCapacity, model);
+						}
+					}
 				}
 				emit("assistant_message_completed", {
 					blockCount: providerMessage.content.length,
@@ -1403,6 +1540,7 @@ export function createClaudeAgentSdkQueryFactory({
 						});
 					}
 				}
+				observeResultContextUsage(message, turn, summary.numTurns);
 				if (turn.prompts.someWaiting()) {
 					// A steer that reached Claude after the turn's last tool
 					// boundary is answered in a turn Claude runs right after this
