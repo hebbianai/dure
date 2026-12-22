@@ -118,6 +118,10 @@ export function agentPlacement(agent) {
 export const placedOnHostOnly = (agent) => agent.interactionProfile?.kind !== "structured_protocol" &&
   agent.runtimeBinding?.source === "ssh" && agent.runtimeBinding.backendProfileId === undefined;
 
+/** The backend to name in a command for a listed Agent, if its entry names one. */
+export const agentNamedBackend = (agent) =>
+  (placedOnHostOnly(agent) ? undefined : agentPlacement(agent) ?? backendProfileId());
+
 /** Whether the app's Agent list can mean an Agent on this backend. An Agent
  * it places on none stays possible, since the backend confirms it. */
 export function agentMayRunOn(agent, backend) {

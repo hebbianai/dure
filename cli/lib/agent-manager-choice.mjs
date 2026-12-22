@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { APP_BACKEND_ID } from "./app-control-location.mjs";
-import { agentDisplayName, agentPlacement, backendProfileId } from "./client-registry.mjs";
+import { agentDisplayName, agentMayRunOn, agentNamedBackend, agentPlacement, backendProfileId } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
 import { exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
@@ -83,17 +83,33 @@ async function askedHere(backend, resolveAppBackend) {
  * Agent list, which names agents also while the app is closed, or by an
  * exact Agent ID, which the backend confirms. `listed` says whether that
  * list holds the Agent, which the Work view needs to show it; it is left
- * out when there is no list to ask. */
-function namedAgent(selector, registry, code) {
+ * out when there is no list to ask. `elsewhere` is the backend that list
+ * names for it, when that is another than `backend`, which may run it all
+ * the same: two profiles can reach one server. */
+function namedAgent(selector, registry, backend, code) {
   let agent;
   try {
     agent = registryAgent(selector, registry, { code, exactAgentId: true });
   } catch (error) {
     throw new AgentManagerError(error.code, error.message);
   }
+  const placed = agentNamedBackend(agent);
   return { agentId: agent.id, name: agentDisplayName(agent) ?? agent.id, project: agent.project,
     here: agentPlacement(agent) === APP_BACKEND_ID,
+    elsewhere: agentMayRunOn(agent, backend) || placed === backend.profile.id ? undefined : placed,
     ...(registry?.state === "available" ? { listed: registry.agents.includes(agent) } : {}) };
+}
+
+/** Why the backend selected can't move these Agents: which of them the app's
+ * Agent list places on another one, and what to run instead. */
+function agentsNotFound(agents) {
+  const code = "agent_manager_agent_not_found";
+  const placed = agents.find((agent) => agent.elsewhere);
+  if (!placed) return new AgentManagerError(code, REFUSALS[code]);
+  const { name, elsewhere } = placed;
+  return new AgentManagerError(code, `${name} runs on backend ${elsewhere}. ` +
+    (agents.every((agent) => agent.elsewhere === elsewhere) ? `Repeat the command with --backend ${elsewhere}.`
+      : "Move the agents of each backend in a command of their own, with --backend."));
 }
 
 /** The backend's receipt, checked against what was asked: every agent once,
@@ -127,22 +143,23 @@ function receiptAgents(result, agentIds, managerChoice) {
  */
 export async function collectAgentManagerChoice({ selectors, parent, runParent = false, registry, backend,
   resolveAppBackend, requestBackend }) {
+  const named = new Map();
   try {
-    const named = new Map();
     for (const selector of selectors) {
-      const agent = namedAgent(selector, registry, "agent");
+      const agent = namedAgent(selector, registry, backend, "agent");
       named.set(agent.agentId, agent);
     }
-    const manager = parent === undefined ? null : namedAgent(parent, registry, "manager");
+    const manager = parent === undefined ? null : namedAgent(parent, registry, backend, "manager");
     const here = await askedHere(backend, resolveAppBackend);
     const managerHere = here !== undefined && manager?.here === true;
-    if (managerHere && [...named.values()].some((agent) => agent.here)) {
-      throw new AgentManagerError("agent_manager_agent_not_found", REFUSALS.agent_manager_agent_not_found);
-    }
+    const moving = [...named.values()];
+    if (managerHere && moving.some((agent) => agent.here)) throw agentsNotFound(moving);
     // The Work view offers only a manager of the agents' own project; the
     // app's Agent list names the projects when it names both sides.
     if (!managerHere && manager?.project &&
-      [...named.values()].some((agent) => agent.project && agent.project !== manager.project)) {
+      moving.some((agent) => agent.project && agent.project !== manager.project)) {
+      // Projects differ between computers, so where the agents run comes first.
+      if (moving.some((agent) => agent.elsewhere)) throw agentsNotFound(moving);
       throw new AgentManagerError("manager_other_project",
         "The manager works in another project. An agent goes only under another agent of its project.");
     }
@@ -174,7 +191,8 @@ export async function collectAgentManagerChoice({ selectors, parent, runParent =
     };
   } catch (error) {
     if (!(error instanceof AgentManagerError)) throw error;
-    return { ok: false, error: error.failure };
+    const notFound = error.failure.code === "agent_manager_agent_not_found";
+    return { ok: false, error: (notFound ? agentsNotFound([...named.values()]) : error).failure };
   }
 }
 

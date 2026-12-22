@@ -243,13 +243,14 @@ while the app is closed and the app and the phone show it. The Work view places
 only agents the app lists: for a side the app's Agent list does not hold, such
 as an agent a schedule started, the command says so (`listed: false` in
 `--json`) and prints the `dure runs open` command that opens it in a Space.
-`dure runs show` prints who manages an agent now. The backend refuses
-the agent itself, a manager below it and a manager on another backend; a
-manager in another project is refused by the CLI when the app's Agent list names
-both. With `--backend SERVER`, a server's agent also goes under an agent of this
-computer (`agent_manager.servers.v1`): only this computer keeps that, and it
-only changes where the agent is listed. Its Run keeps the parent it was started
-with, which `dure wait --children` and child result Messages follow.
+`dure runs show` prints who manages an agent now. With `--backend SERVER`, a
+server's agent also goes under an agent of this computer
+(`agent_manager.servers.v1`): only this computer keeps that, and it only changes
+where the agent is listed. Any other manager on another backend is refused, as
+are the agent itself and a manager below it; on one backend, the CLI refuses a
+manager in another project when the app's Agent list names both. Its Run keeps
+the parent it was started with, which `dure wait --children` and child result
+Messages follow.
 
 `dure runs rename AGENT "NAME"` gives an agent a name in plain words, in any
 language and up to 60 characters. The backend keeps it (`agent_name.v1`), and
