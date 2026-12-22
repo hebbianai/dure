@@ -509,12 +509,7 @@ export class AgentChatSessionController {
 			...patch,
 			pendingQueueEdits: reuseStableRows(
 				this.snapshot.pendingQueueEdits,
-				this.pendingSubmissions
-					.filter((input) => input.kind === "edit")
-					.map((input) => ({
-						clientMessageId: input.request.clientMessageId,
-						preview: input.request.input.slice(0, 512),
-					})),
+				this.submissions.pendingQueueEdits,
 			),
 		};
 		if (shallow(this.snapshot, next)) return;

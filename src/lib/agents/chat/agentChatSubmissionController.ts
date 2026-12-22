@@ -136,6 +136,17 @@ export class AgentChatSubmissionController {
 	get pendingSubmissions(): AgentChatSubmission[] {
 		return [...this.pendingInputs.values()].map(({ input }) => input);
 	}
+	/** Local edits whose original input has not yet reached its draft. */
+	get pendingQueueEdits(): NonNullable<
+		AgentChatSessionSnapshot["pendingQueueEdits"]
+	> {
+		return this.pendingSubmissions
+			.filter((input) => input.kind === "edit")
+			.map((input) => ({
+				clientMessageId: input.request.clientMessageId,
+				preview: input.request.input.slice(0, 512),
+			}));
+	}
 	get retryableTurn(): AgentChatDeliverySubmission | undefined {
 		return this.pendingSubmissions.find(
 			(input): input is AgentChatDeliverySubmission => input.kind !== "edit",
