@@ -205,4 +205,22 @@ describe("dure wait --message on a tracked Chat input", () => {
     const observe = chatInputObserver({ ...tracking, backendId: "elsewhere" }, { requestBackend: c.f.requestBackend });
     await expect(observe({ backend: c.f.backend })).rejects.toThrow("Message receipt belongs to a different backend.");
   });
+
+  it("surfaces queue holdReason from inspect_input on queued receipts", async () => {
+    const c = conversation({ answers: { "agent_conversation.start_turn": refusal("agent_conversation_conflict") } });
+    const { tracking } = await trackedSend(c);
+    const baseRequest = c.f.requestBackend;
+    const holdReason = { kind: "active_turn", turnId: "turn-9" };
+    const requestBackend = async (profile, request, options) => {
+      const response = await baseRequest(profile, request, options);
+      if (request.operation === "agent_conversation.inspect_input") {
+        return { ...response, result: { ...response.result, holdReason } };
+      }
+      return response;
+    };
+    const observe = chatInputObserver(tracking, { requestBackend, now: c.now });
+    expect(await observe({ backend: c.f.backend })).toMatchObject({
+      receipt: { state: "queued", holdReason },
+    });
+  });
 });

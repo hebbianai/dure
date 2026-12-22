@@ -398,7 +398,7 @@ pub enum AgentPromptStateV1 {
 }
 
 mod prompt_take_up;
-pub use prompt_take_up::waiting_prompts;
+pub use prompt_take_up::{parse_prompt_state, waiting_prompts};
 
 mod conversation_summary;
 pub use conversation_summary::{

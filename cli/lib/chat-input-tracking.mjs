@@ -70,10 +70,17 @@ export async function sendTrackedChatInput({
  * under the first ones. */
 async function trackedInput(call, tracking) {
   for (const inputId of [tracking.messageIds.queued, tracking.messageIds.direct]) {
-    const found = (await call(INSPECT_INPUT, {
+    const answer = await call(INSPECT_INPUT, {
       schemaVersion: 1, interactionSessionId: tracking.interactionSessionId, clientMessageId: inputId,
-    }))?.input;
-    if (found) return { inputId, found };
+    });
+    if (answer?.input) {
+      return {
+        inputId,
+        found: answer.input,
+        holdReason: record(answer.holdReason) ? answer.holdReason : undefined,
+        takeUp: typeof answer.takeUp === "string" ? answer.takeUp : undefined,
+      };
+    }
   }
   return null;
 }
@@ -97,12 +104,14 @@ export function chatInputObserver(tracking, { requestBackend = performBackendPro
       throw Object.assign(new Error("The conversation has no input for this receipt: it was not stored and will not be delivered."),
         { code: MESSAGE_NOT_STORED });
     }
-    const { inputId, found } = tracked;
+    const { inputId, found, holdReason } = tracked;
     const { receipt } = found;
     const report = (state, details = {}) => ({ receipt: { kind: "chat_input", agentId: tracking.agentId,
       interactionSessionId: tracking.interactionSessionId, inputId, turnId: receipt?.intent?.turnId ?? null, state,
       ...details } });
-    if (found.kind === "queued" && receipt?.state === "queued") return report("queued");
+    if (found.kind === "queued" && receipt?.state === "queued") {
+      return report("queued", holdReason ? { holdReason } : {});
+    }
     if (found.kind === "queued" && receipt?.state === "canceled") return report("dropped", { reason: "queue_canceled" });
     if (found.kind === "turn" && receipt?.state === "failed") {
       return report("dropped", { reason: "provider_refused", detail: providerFailure(receipt.providerReceipt) });

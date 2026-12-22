@@ -1,11 +1,13 @@
 use dure_app::{
-    AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentIdV1, AgentInputOriginV1,
-    AgentInputReceiptV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
-    AgentInteractionSessionIdV1, AgentNoticeKindV1, AgentProviderRuntimeFenceV1,
-    AgentQueuedInputPageV1, AgentQueuedInputV1, AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1,
-    AgentQueuedTurnStore, AgentRuntimeSelectionV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
+    AGENT_PROMPT_STATE_EVIDENCE_KIND_V1, AgentCancelQueuedTurnV1, AgentClientMessageIdV1,
+    AgentEnqueuedTurnV1, AgentIdV1, AgentInputInspectionV1, AgentInputOriginV1,
+    AgentInputReceiptV1, AgentInputTakeUpV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
+    AgentInteractionSessionIdV1, AgentNoticeKindV1, AgentPromptStateV1,
+    AgentProviderRuntimeFenceV1, AgentQueueHoldReasonV1, AgentQueuedInputPageV1,
+    AgentQueuedInputV1, AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore,
+    AgentRuntimeSelectionV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
     AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTurnEffectReceiptV1, DomainStoreErrorV1,
-    DomainStoreFuture,
+    DomainStoreFuture, parse_prompt_state,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
@@ -353,6 +355,123 @@ pub(crate) async fn record_state_on(
     Ok(receipt)
 }
 
+/// The shared readiness gate between `prepare_queued_agent_turn`,
+/// `enqueue_agent_turn_with_hold_reason`, and `inspect_agent_input_details`:
+/// returns why the conversation cannot start a queued turn right now.
+async fn queue_dispatch_blocker_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+) -> Result<Option<AgentQueueHoldReasonV1>, DomainStoreErrorV1> {
+    if let Some(active) = active_turn_for_session(connection, binding).await? {
+        return Ok(Some(AgentQueueHoldReasonV1::ActiveTurn {
+            turn_id: active.turn_id,
+        }));
+    }
+    let pending = pending_for_runtime(
+        connection,
+        &binding.interaction_session_id,
+        &binding.runtime,
+    )
+    .await?;
+    if !pending.is_empty() {
+        return Ok(Some(AgentQueueHoldReasonV1::PendingInteraction {
+            count: pending.len() as u64,
+        }));
+    }
+    Ok(None)
+}
+
+async fn queue_hold_reason_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    message: &AgentClientMessageIdV1,
+) -> Result<Option<AgentQueueHoldReasonV1>, DomainStoreErrorV1> {
+    if let Some(blocker) = queue_dispatch_blocker_on(connection, binding).await? {
+        return Ok(Some(blocker));
+    }
+    let eligible = not_unconfirmed_fallback_sql(3);
+    let earlier: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM agent_queued_turns AS queued \
+         WHERE queued.interaction_session_id = ?1 \
+           AND queued.state = 'queued' \
+           AND queued.queued_sequence < ( \
+               SELECT queued_sequence FROM agent_queued_turns \
+               WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
+           ) \
+           AND {eligible}"
+    )))
+    .bind(binding.interaction_session_id.as_str())
+    .bind(message.as_str())
+    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_queued_turn_hold_reason", error))?;
+    Ok(
+        (earlier > 0).then_some(AgentQueueHoldReasonV1::EarlierQueuedInputs {
+            count: earlier as u64,
+        }),
+    )
+}
+
+async fn input_take_up_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    receipt: &AgentInputReceiptV1,
+) -> Result<Option<AgentInputTakeUpV1>, DomainStoreErrorV1> {
+    let delivered = match receipt {
+        AgentInputReceiptV1::Turn { .. } => true,
+        AgentInputReceiptV1::Queued { receipt } => {
+            receipt.state == AgentQueuedTurnStateV1::Dispatched
+        }
+    };
+    if !delivered {
+        return Ok(None);
+    }
+    let intent = receipt.intent();
+    let body_json: Option<String> = sqlx::query_scalar(
+        "SELECT body_json FROM agent_timeline_rows \
+         WHERE interaction_session_id = ?1 \
+           AND timeline_epoch = ?2 \
+           AND client_message_id = ?3 \
+           AND body_type = 'provider_evidence' \
+           AND json_extract(body_json, '$.kind') = ?4 \
+         ORDER BY sequence DESC LIMIT 1",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .bind(intent.client_message_id.as_str())
+    .bind(AGENT_PROMPT_STATE_EVIDENCE_KIND_V1)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_input_prompt_state", error))?;
+    let Some(body_json) = body_json else {
+        return Ok(Some(AgentInputTakeUpV1::Unknown));
+    };
+    let body: AgentTimelineItemBodyV1 = serde_json::from_str(&body_json)
+        .map_err(|error| serialization("prompt state evidence", error))?;
+    let state = match body {
+        AgentTimelineItemBodyV1::ProviderEvidence { value, .. } => parse_prompt_state(&value),
+        _ => None,
+    };
+    let take_up = match state {
+        Some(AgentPromptStateV1::Started) => AgentInputTakeUpV1::Started,
+        Some(AgentPromptStateV1::Canceled) => AgentInputTakeUpV1::Canceled,
+        Some(AgentPromptStateV1::Waiting) => {
+            // A prompt whose turn ended waits for nothing (matches `waiting_prompts`).
+            let turn_active = active_turn_for_session(connection, binding)
+                .await?
+                .is_some_and(|active| active.turn_id == intent.turn_id);
+            if turn_active {
+                AgentInputTakeUpV1::Waiting
+            } else {
+                AgentInputTakeUpV1::Unknown
+            }
+        }
+        None => AgentInputTakeUpV1::Unknown,
+    };
+    Ok(Some(take_up))
+}
+
 impl AgentQueuedTurnStore for SqliteDomainStore {
     fn prepare_queued_agent_steer<'a>(
         &'a self,
@@ -374,13 +493,26 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
         message: &'a AgentClientMessageIdV1,
     ) -> DomainStoreFuture<'a, Option<AgentInputReceiptV1>> {
         Box::pin(async move {
+            Ok(self
+                .inspect_agent_input_details(session, message)
+                .await?
+                .input)
+        })
+    }
+
+    fn inspect_agent_input_details<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        message: &'a AgentClientMessageIdV1,
+    ) -> DomainStoreFuture<'a, AgentInputInspectionV1> {
+        Box::pin(async move {
             let mut tx = self
                 .pool
                 .begin()
                 .await
                 .map_err(|error| map_sqlx("inspect_agent_input", error))?;
-            required_binding(&mut tx, session).await?;
-            let receipt = if let Some(mut receipt) = receipt_on(&mut tx, session, message).await? {
+            let binding = required_binding(&mut tx, session).await?;
+            let input = if let Some(mut receipt) = receipt_on(&mut tx, session, message).await? {
                 // Dure's notice that waits says what waits in it now.
                 if receipt.state == AgentQueuedTurnStateV1::Queued {
                     receipt.intent =
@@ -393,10 +525,26 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     .await?
                     .map(|receipt| AgentInputReceiptV1::Turn { receipt })
             };
+            let hold_reason = match &input {
+                Some(AgentInputReceiptV1::Queued { receipt })
+                    if receipt.state == AgentQueuedTurnStateV1::Queued =>
+                {
+                    queue_hold_reason_on(&mut tx, &binding, message).await?
+                }
+                _ => None,
+            };
+            let take_up = match &input {
+                Some(receipt) => input_take_up_on(&mut tx, &binding, receipt).await?,
+                None => None,
+            };
             tx.commit()
                 .await
                 .map_err(|error| map_sqlx("inspect_agent_input", error))?;
-            Ok(receipt)
+            Ok(AgentInputInspectionV1 {
+                input,
+                hold_reason,
+                take_up,
+            })
         })
     }
 
@@ -406,6 +554,20 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
         origin: Option<AgentInputOriginV1>,
         notice: Option<&'a dure_app::AgentNoticeV1>,
     ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1> {
+        Box::pin(async move {
+            Ok(self
+                .enqueue_agent_turn_with_hold_reason(intent, origin, notice)
+                .await?
+                .receipt)
+        })
+    }
+
+    fn enqueue_agent_turn_with_hold_reason<'a>(
+        &'a self,
+        intent: &'a AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        notice: Option<&'a dure_app::AgentNoticeV1>,
+    ) -> DomainStoreFuture<'a, AgentEnqueuedTurnV1> {
         Box::pin(async move {
             intent.validate()?;
             let mut tx = self
@@ -425,7 +587,19 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                         reason: "queued input key has different input".into(),
                     });
                 }
-                return Ok(receipt);
+                let hold_reason = if receipt.state == AgentQueuedTurnStateV1::Queued {
+                    let binding = required_binding(&mut tx, &intent.interaction_session_id).await?;
+                    queue_hold_reason_on(&mut tx, &binding, &intent.client_message_id).await?
+                } else {
+                    None
+                };
+                tx.commit()
+                    .await
+                    .map_err(|error| map_sqlx("enqueue_agent_turn", error))?;
+                return Ok(AgentEnqueuedTurnV1 {
+                    receipt,
+                    hold_reason,
+                });
             }
             let binding =
                 validate_current_runtime(&mut tx, &intent.interaction_session_id, &intent.runtime)
@@ -459,10 +633,15 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 )
                 .await?;
             }
+            let hold_reason =
+                queue_hold_reason_on(&mut tx, &binding, &intent.client_message_id).await?;
             tx.commit()
                 .await
                 .map_err(|error| map_sqlx("enqueue_agent_turn", error))?;
-            Ok(receipt)
+            Ok(AgentEnqueuedTurnV1 {
+                receipt,
+                hold_reason,
+            })
         })
     }
 
@@ -612,10 +791,9 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 .await
                 .map_err(|error| map_sqlx("prepare_queued_turn", error))?;
             let binding = validate_current_runtime(&mut tx, session, runtime).await?;
-            if active_turn_for_session(&mut tx, &binding).await?.is_some()
-                || !pending_for_runtime(&mut tx, session, runtime)
-                    .await?
-                    .is_empty()
+            if queue_dispatch_blocker_on(&mut tx, &binding)
+                .await?
+                .is_some()
             {
                 return Ok(None);
             }

@@ -149,4 +149,35 @@ describe("dure doctor", () => {
     if (notices.length === 0) expect(text.stdout).not.toContain("0.2.94");
     else expect(text.stdout).toContain(notices.map((notice) => `    claude 0.2.90 — ${notice}\n`).join(""));
   });
+
+  it("reports Codex hook trust as not verified with a run-once check command when installed", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-doctor-codex-trust-"));
+    roots.push(root);
+    const dureHome = path.join(root, ".dure");
+    fs.mkdirSync(dureHome, { recursive: true, mode: 0o700 });
+    mutateOrchestrationIntegrations({
+      action: "install",
+      approval: true,
+      provider: "codex",
+      homeDirectory: root,
+      dureHome,
+      global: true,
+      channel: "stable",
+      cliScriptPath: CLI,
+    });
+
+    const json = doctor(root, ["--json"]);
+    expect(json.status, json.stderr).toBe(0);
+    const dependency = JSON.parse(json.stdout).dependencies.find(
+      (candidate) => candidate.id === "orchestration-integration",
+    );
+    const codex = dependency.details.find((detail) => detail.provider === "codex");
+    expect(codex.status).toBe("current");
+    expect(codex.hookTrust).toBe("not_verified");
+    expect(codex.hookTrustNote).toContain("dure schedule run-once");
+
+    const text = doctor(root, []);
+    expect(text.status, text.stderr).toBe(0);
+    expect(text.stdout).toContain("codex — hook trust not verified:");
+  });
 });

@@ -289,6 +289,29 @@ describe("durable Run commands", () => {
     expect(lines).toContain("Pull request #9: opened 9h ago (https://github.com/example/app/pull/9)");
     expect(lines).toContain("Pull request #12: merged 2h ago, opened 5h ago (https://github.com/example/app/pull/12)");
   });
+  it("shows closed and reopened pull request states from current backends", async () => {
+    const f = fixture();
+    const now = Date.UTC(2026, 11, 6, 12);
+    f.page.runs[0] = { ...f.entry, pullRequests: [
+      { number: 15, url: "https://github.com/example/app/pull/15", state: "closed",
+        openedAtMs: now - 4 * 3_600_000, closedAtMs: now - 2 * 3_600_000 },
+    ] };
+    const closedList = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(formatRunsCommand(closedList, now).split("\n")[1]).toContain("\t#15 closed");
+    const closedShow = await collectRunsCommand({ ...f, opts: { rest: ["show", f.entry.name] } });
+    expect(formatRunsCommand(closedShow, now).split("\n"))
+      .toContain("Pull request #15: closed 2h ago, opened 4h ago (https://github.com/example/app/pull/15)");
+
+    f.page.runs[0] = { ...f.entry, pullRequests: [
+      { number: 15, url: "https://github.com/example/app/pull/15", state: "open",
+        openedAtMs: now - 4 * 3_600_000, closedAtMs: now - 2 * 3_600_000, reopenedAtMs: now - 3_600_000 },
+    ] };
+    const reopenedList = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(formatRunsCommand(reopenedList, now).split("\n")[1]).toContain("\t#15 open");
+    const reopenedShow = await collectRunsCommand({ ...f, opts: { rest: ["show", f.entry.name] } });
+    expect(formatRunsCommand(reopenedShow, now).split("\n"))
+      .toContain("Pull request #15: reopened 1h ago, closed 2h ago, opened 4h ago (https://github.com/example/app/pull/15)");
+  });
   it("prints a dash for a Run with no observed pull request and ignores malformed entries", async () => {
     const f = fixture();
     f.page.runs[0] = { ...f.entry, pullRequests: [{ number: "12", url: 1 }] };
@@ -301,6 +324,16 @@ describe("durable Run commands", () => {
   it("shows the backend's selected source without a registry", async () => {
     const f = fixture();
     expect(await collectRunsCommand(f)).toMatchObject({ ok: true, runtime: f.runtime });
+  });
+  it("shows an agent with a pending Hmux rehost as applying and omits a second Recover command", async () => {
+    const f = fixture();
+    f.runtime.pendingNativeRehost = { operationId: "rehost-op-42", state: "applying" };
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["show", f.entry.name] } });
+    expect(report).toMatchObject({ ok: true, runtime: { pendingNativeRehost: { operationId: "rehost-op-42", state: "applying" } } });
+    const text = formatRunsCommand(report);
+    expect(text).toContain(`${f.entry.name}: applying runtime selection`);
+    expect(text).toContain("Pending rehost: rehost-op-42 (applying)");
+    expect(text).not.toContain("Recover:");
   });
   it.each(["ambiguous", "partial"])("refuses %s selection before runtime or mutations", async (kind) => {
     const f = fixture();

@@ -397,7 +397,7 @@ async fn queued_input_runs_without_a_view_and_recovers_from_a_missed_notificatio
     let first = intent(1);
     let second = intent(2);
     // Admission predates the execution loop. No view or subscriber owns it.
-    for input in [&first, &second] {
+    for (index, input) in [&first, &second].into_iter().enumerate() {
         let response = request_over_test_connection(
             Arc::clone(&state),
             "agent_conversation.enqueue_turn",
@@ -407,6 +407,14 @@ async fn queued_input_runs_without_a_view_and_recovers_from_a_missed_notificatio
         .await;
         assert_eq!(response["kind"], BACKEND_RESPONSE_KIND, "{response}");
         assert_eq!(response["result"]["receipt"]["state"], "queued");
+        if index == 0 {
+            assert!(response["result"].get("holdReason").is_none());
+        } else {
+            assert_eq!(
+                response["result"]["holdReason"],
+                json!({ "kind": "earlier_queued_inputs", "count": 1 })
+            );
+        }
     }
     let read_queue = request_over_test_connection(Arc::clone(&state), "agent_conversation.read_queue", "agent_conversation.read_queue",
         json!({"schemaVersion": 1, "interactionSessionId": binding.interaction_session_id, "afterSequence": 0})).await;

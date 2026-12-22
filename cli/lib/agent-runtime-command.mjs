@@ -457,11 +457,15 @@ export function formatAgentRuntimeCommand(report, { registry } = {}) {
   }
   const profile = report.result.receipt?.authority?.interactionProfile;
   const wakeTarget = agentRuntimeWakeTarget(report.result);
+  const pendingRehost = report.result.state === "stable" && report.result.pendingNativeRehost?.state === "applying"
+    ? report.result.pendingNativeRehost
+    : null;
   const repair = agentRuntimeRepairTarget(report.result);
   const failure = agentRuntimeTargetFailure(report.result);
   const label = labelFor(report.agentId, report.agentName ?? report.result.projectionContext?.agent?.name);
   const lines = [
-    `${label}: ${wakeTarget ? "dormant" : report.result.state ?? "stable"}${profile ? ` (${profile})` : ""}`,
+    `${label}: ${wakeTarget ? "dormant" : pendingRehost ? "applying" : report.result.state ?? "stable"}${profile ? ` (${profile})` : ""}`,
+    ...(pendingRehost ? [`Pending rehost: ${pendingRehost.operationId} (applying)`] : []),
     ...(report.result.stage ? [`Stage: ${report.result.stage}`] : []),
     ...(report.result.closedBy ? [`Closed by: ${report.result.closedBy}`] : []),
     ...(report.result.operationId

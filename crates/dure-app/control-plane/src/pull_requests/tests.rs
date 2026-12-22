@@ -366,6 +366,13 @@ async fn default_branch_and_closed_runs_send_no_request() {
     assert_eq!(backend.forge.requests().len(), 2);
     assert!(backend.kinds("main").await.is_empty());
     assert!(backend.kinds("lib-main").await.is_empty());
+    assert_eq!(
+        backend.kinds("closed").await,
+        [
+            (PullRequestEventKindV1::Opened, 13),
+            (PullRequestEventKindV1::Closed, 13),
+        ]
+    );
 
     backend.wake(T0 + 2 * MINUTE).await;
     backend.wake(T0 + 30 * MINUTE).await;
@@ -374,6 +381,61 @@ async fn default_branch_and_closed_runs_send_no_request() {
         [
             (PathBuf::from("/app/.git"), vec!["agent/feature".to_owned()]),
             (PathBuf::from("/app/.git"), vec!["agent/feature".to_owned()]),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_closed_pull_request_records_pr_closed_and_reopened_when_observed_open_again() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("store.sqlite");
+    let runs = [branch_run("run", "/app/.git", "agent/fix", T0)];
+    let mut backend = Backend::new(CountedStore::open(&path, &runs).await);
+
+    // Two PRs on the same branch: #12 closes unmerged while #14 stays open,
+    // so the branch stays watched and later observes #12 reopening.
+    let mut closed_pr = pull_request(12, None);
+    closed_pr.state = "CLOSED".into();
+    closed_pr.closed_at = Some("2026-12-06T02:00:00Z".into());
+    let open_pr = pull_request(14, None);
+    backend
+        .forge
+        .pull_requests
+        .lock()
+        .unwrap()
+        .insert("agent/fix".into(), vec![closed_pr, open_pr.clone()]);
+
+    backend.wake(T0 + MINUTE).await;
+    assert_eq!(
+        backend.kinds("run").await,
+        [
+            (PullRequestEventKindV1::Opened, 12),
+            (PullRequestEventKindV1::Closed, 12),
+            (PullRequestEventKindV1::Opened, 14),
+        ]
+    );
+
+    // Restart backend on the same store, then reopen #12.
+    let forge = std::mem::take(&mut backend.forge);
+    backend.store.store.close().await;
+    let mut backend = Backend::new(CountedStore::open(&path, &runs).await);
+    backend.forge = forge;
+    backend
+        .forge
+        .pull_requests
+        .lock()
+        .unwrap()
+        .insert("agent/fix".into(), vec![pull_request(12, None), open_pr]);
+
+    backend.wake(T0 + 2 * MINUTE).await;
+    backend.wake(T0 + 3 * MINUTE).await;
+    assert_eq!(
+        backend.kinds("run").await,
+        [
+            (PullRequestEventKindV1::Opened, 12),
+            (PullRequestEventKindV1::Closed, 12),
+            (PullRequestEventKindV1::Opened, 14),
+            (PullRequestEventKindV1::Reopened, 12),
         ]
     );
 }

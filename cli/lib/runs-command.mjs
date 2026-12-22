@@ -69,7 +69,7 @@ for the agent.
 
 Lists durable Run records, including headless Runs and earlier app/Host generations.
 List and show add the pull requests the backend observed on each Run's own branch
-(opened, merged; pullRequests in --json) and name any repository it cannot ask.
+(open, closed, merged; pullRequests in --json) and name any repository it cannot ask.
 Show also prints the agent's manager when its backend keeps manager links: where a
 person put it, otherwise the parent its Run recorded (managerLink and manager in --json).
 For a Run that did not launch, show names the launch state, the stage and the error
@@ -671,10 +671,14 @@ function formatRun(report, reference, nowMs) {
   // Open, switch-account and resume act on the recorded runtime and are refused
   // without one. Its provider may still run, when only recording it failed.
   const hasRuntime = runtime.state !== "unmanaged";
+  const pendingRehost = runtime.state === "stable" && runtime.pendingNativeRehost?.state === "applying"
+    ? runtime.pendingNativeRehost
+    : null;
   return withAgentId([
     ...(hasRuntime ? [
       `${reference.name}: ${runtimeStateLabel(runtime)} runtime selection`,
       "Selection is durable metadata, not current process liveness.",
+      ...(pendingRehost ? [`Pending rehost: ${pendingRehost.operationId} (applying)`] : []),
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
     ...formatRunLaunch(report),
     ...(source ? [`Session: ${show(source.binding.sessionId)}`, `Workspace: ${show(source.runtimeWorkspaceId)}`] : []),
@@ -689,7 +693,7 @@ function formatRun(report, reference, nowMs) {
     ...(hasRuntime ? [
       `Open: ${runCommandLine(reference, "open")} --space <space-id>`,
       `Switch account: ${runCommandLine(reference, "switch-account")} --account <account>`,
-      `Recover: ${runCommandLine(reference, "resume")}`,
+      ...(pendingRehost ? [] : [`Recover: ${runCommandLine(reference, "resume")}`]),
     ] : []),
   ], reference);
 }

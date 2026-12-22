@@ -368,3 +368,147 @@ async fn input_inspection_reads_original_receipts_without_execution_or_mutation(
     ));
     reopened.close().await;
 }
+
+#[tokio::test]
+async fn queued_hold_reasons_match_dispatch_gate_and_inspect_reports_prompt_take_up() {
+    use dure_app::{
+        AGENT_PROMPT_STATE_EVIDENCE_KIND_V1, AgentInputTakeUpV1, AgentQueueHoldReasonV1,
+    };
+
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("hold-reason.sqlite")).await;
+    let first = queued_input(1);
+    let second = queued_input(2);
+
+    // No active turn or pending interaction: first queued input is ready (no hold reason),
+    // second queued input waits behind 1 earlier queued input.
+    let first_enqueued = store
+        .enqueue_agent_turn_with_hold_reason(&first, None, None)
+        .await
+        .unwrap();
+    assert_eq!(first_enqueued.hold_reason, None);
+    let second_enqueued = store
+        .enqueue_agent_turn_with_hold_reason(&second, None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        second_enqueued.hold_reason,
+        Some(AgentQueueHoldReasonV1::EarlierQueuedInputs { count: 1 })
+    );
+
+    // Start a turn: now inspecting the queued inputs reports ActiveTurn.
+    let running = start_turn();
+    store
+        .record_agent_turn_intent(&running, None)
+        .await
+        .unwrap();
+    let inspected_active = store
+        .inspect_agent_input_details(&first.interaction_session_id, &first.client_message_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        inspected_active.hold_reason,
+        Some(AgentQueueHoldReasonV1::ActiveTurn {
+            turn_id: running.turn_id.clone()
+        })
+    );
+    assert_eq!(inspected_active.take_up, None);
+
+    // Running turn with no prompt_state evidence reports takeUp: Unknown.
+    let running_initial = store
+        .inspect_agent_input_details(&running.interaction_session_id, &running.client_message_id)
+        .await
+        .unwrap();
+    assert_eq!(running_initial.take_up, Some(AgentInputTakeUpV1::Unknown));
+
+    // Publish prompt_state = waiting -> takeUp: Waiting while turn is active.
+    let prompt_state_mutation =
+        |item_id: &str, state: &str, at_ms: i64| AgentTimelineMutationV1::Append {
+            item: AgentTimelineItemDraftV1 {
+                item_id: AgentTimelineItemIdV1::new(item_id).unwrap(),
+                turn_id: Some(running.turn_id.clone()),
+                client_message_id: Some(running.client_message_id.clone()),
+                provider_message_id: None,
+                body: AgentTimelineItemBodyV1::ProviderEvidence {
+                    namespace: "provider.claude".into(),
+                    kind: AGENT_PROMPT_STATE_EVIDENCE_KIND_V1.into(),
+                    value: json!({ "state": state }),
+                },
+                created_at_ms: at_ms,
+            },
+        };
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![prompt_state_mutation("item-wait", "waiting", 120)],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .inspect_agent_input_details(
+                &running.interaction_session_id,
+                &running.client_message_id,
+            )
+            .await
+            .unwrap()
+            .take_up,
+        Some(AgentInputTakeUpV1::Waiting)
+    );
+
+    // Publish prompt_state = started -> takeUp: Started.
+    store
+        .apply_agent_provider_event(&provider_event(
+            2,
+            vec![prompt_state_mutation("item-start", "started", 130)],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .inspect_agent_input_details(
+                &running.interaction_session_id,
+                &running.client_message_id,
+            )
+            .await
+            .unwrap()
+            .take_up,
+        Some(AgentInputTakeUpV1::Started)
+    );
+
+    // Open a pending interaction and complete the turn: queued inputs are now held by PendingInteraction.
+    store
+        .apply_agent_provider_event(&provider_event(
+            3,
+            vec![
+                AgentTimelineMutationV1::PutPending {
+                    request: pending_request(),
+                },
+                AgentTimelineMutationV1::Append {
+                    item: AgentTimelineItemDraftV1 {
+                        item_id: AgentTimelineItemIdV1::new("item-done").unwrap(),
+                        turn_id: Some(running.turn_id.clone()),
+                        client_message_id: Some(running.client_message_id.clone()),
+                        provider_message_id: None,
+                        body: AgentTimelineItemBodyV1::Lifecycle {
+                            state: AgentTimelineLifecycleStateV1::TurnCompleted,
+                            detail: None,
+                        },
+                        created_at_ms: 150,
+                    },
+                },
+            ],
+        ))
+        .await
+        .unwrap();
+
+    let inspected_pending = store
+        .inspect_agent_input_details(&first.interaction_session_id, &first.client_message_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        inspected_pending.hold_reason,
+        Some(AgentQueueHoldReasonV1::PendingInteraction { count: 1 })
+    );
+    store.close().await;
+}

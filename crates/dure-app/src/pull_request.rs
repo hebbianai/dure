@@ -1,11 +1,11 @@
 //! Pull request facts Dure observed on the code host for the Runs it started.
 //!
 //! The backend's observer asks the host about the branch each Run was given
-//! and records what it saw as typed events: `pr.opened`, `pr.merged`. Each
-//! event is the host's own fact (`evidence: observed`), named for the Run and
-//! Agent whose branch it is. Its id is the kind plus the pull request's URL,
-//! so recording the same fact again, after a restart or a repeated answer,
-//! changes nothing.
+//! and records what it saw as typed events: `pr.opened`, `pr.closed`,
+//! `pr.reopened`, and `pr.merged`. Each event is the host's own fact
+//! (`evidence: observed`), named for the Run and Agent whose branch it is. Its
+//! id keeps the same fact from being recorded twice across restarts or
+//! repeated answers, while allowing distinct close/reopen cycles.
 
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +22,10 @@ const MAX_URL_BYTES: usize = 512;
 pub enum PullRequestEventKindV1 {
     #[serde(rename = "pr.opened")]
     Opened,
+    #[serde(rename = "pr.closed")]
+    Closed,
+    #[serde(rename = "pr.reopened")]
+    Reopened,
     #[serde(rename = "pr.merged")]
     Merged,
 }
@@ -31,9 +35,20 @@ impl PullRequestEventKindV1 {
     pub fn code(self) -> &'static str {
         match self {
             Self::Opened => "pr.opened",
+            Self::Closed => "pr.closed",
+            Self::Reopened => "pr.reopened",
             Self::Merged => "pr.merged",
         }
     }
+}
+
+/// Current state of a pull request, folded from its observed events.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullRequestStateV1 {
+    Open,
+    Closed,
+    Merged,
 }
 
 /// How Dure knows a fact. Every event here is the host's own answer.
@@ -90,7 +105,7 @@ impl PullRequestEventV1 {
     ) -> Self {
         Self {
             schema_version: PULL_REQUEST_EVENT_SCHEMA_VERSION_V1,
-            event_id: pull_request_event_id(kind, &pull_request.url),
+            event_id: pull_request_event_id_at(kind, &pull_request.url, occurred_at_ms),
             kind,
             evidence: PullRequestEvidenceV1::Observed,
             pull_request,
@@ -135,10 +150,12 @@ impl PullRequestEventV1 {
                 "must be 1 to 256 bytes without control characters",
             ));
         }
-        if self.event_id != pull_request_event_id(self.kind, &pull_request.url) {
+        if self.event_id
+            != pull_request_event_id_at(self.kind, &pull_request.url, self.occurred_at_ms)
+        {
             return Err(invalid(
                 "eventId",
-                "must be the kind and the pull request URL",
+                "must match the event kind, pull request URL, and transition time",
             ));
         }
         if self.occurred_at_ms < 0 || self.observed_at_ms < 0 {
@@ -148,10 +165,29 @@ impl PullRequestEventV1 {
     }
 }
 
-/// The id a fact is recorded under: one per kind and pull request.
+/// The id a once-per-PR fact (`pr.opened`, `pr.merged`) is recorded under.
 #[must_use]
 pub fn pull_request_event_id(kind: PullRequestEventKindV1, url: &str) -> String {
     format!("{}:{url}", kind.code())
+}
+
+/// The id a fact is recorded under: once per pull request for `pr.opened` and
+/// `pr.merged`, and once per transition time for repeatable `pr.closed` and
+/// `pr.reopened` events.
+#[must_use]
+pub fn pull_request_event_id_at(
+    kind: PullRequestEventKindV1,
+    url: &str,
+    occurred_at_ms: i64,
+) -> String {
+    match kind {
+        PullRequestEventKindV1::Opened | PullRequestEventKindV1::Merged => {
+            pull_request_event_id(kind, url)
+        }
+        PullRequestEventKindV1::Closed | PullRequestEventKindV1::Reopened => {
+            format!("{}:{url}@{occurred_at_ms}", kind.code())
+        }
+    }
 }
 
 /// An event with its place in the store's append order.
@@ -168,39 +204,94 @@ pub struct PullRequestEventRecordV1 {
 pub struct PullRequestFactV1 {
     pub number: u64,
     pub url: String,
+    pub state: PullRequestStateV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopened_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_at_ms: Option<i64>,
 }
 
-/// The pull requests these events name, by number, each with the time of
-/// every kind recorded for it.
+/// The pull requests these events name, by number, each with its current state
+/// and the time of every kind recorded for it.
 #[must_use]
 pub fn pull_request_facts<'a>(
     events: impl IntoIterator<Item = &'a PullRequestEventV1>,
 ) -> Vec<PullRequestFactV1> {
-    let mut facts: Vec<PullRequestFactV1> = Vec::new();
-    for event in events {
+    struct Folded {
+        fact: PullRequestFactV1,
+        latest_lifecycle: Option<(i64, usize, PullRequestEventKindV1)>,
+    }
+
+    let mut folded: Vec<Folded> = Vec::new();
+    for (order, event) in events.into_iter().enumerate() {
         let url = &event.pull_request.url;
-        let index = match facts.iter().position(|fact| &fact.url == url) {
+        let index = match folded.iter().position(|entry| &entry.fact.url == url) {
             Some(index) => index,
             None => {
-                facts.push(PullRequestFactV1 {
-                    number: event.pull_request.number,
-                    url: url.clone(),
-                    opened_at_ms: None,
-                    merged_at_ms: None,
+                folded.push(Folded {
+                    fact: PullRequestFactV1 {
+                        number: event.pull_request.number,
+                        url: url.clone(),
+                        state: PullRequestStateV1::Open,
+                        opened_at_ms: None,
+                        closed_at_ms: None,
+                        reopened_at_ms: None,
+                        merged_at_ms: None,
+                    },
+                    latest_lifecycle: None,
                 });
-                facts.len() - 1
+                folded.len() - 1
             }
         };
-        let time = match event.kind {
-            PullRequestEventKindV1::Opened => &mut facts[index].opened_at_ms,
-            PullRequestEventKindV1::Merged => &mut facts[index].merged_at_ms,
-        };
-        *time = Some(event.occurred_at_ms);
+        let entry = &mut folded[index];
+        match event.kind {
+            PullRequestEventKindV1::Opened => entry.fact.opened_at_ms = Some(event.occurred_at_ms),
+            PullRequestEventKindV1::Closed => {
+                entry.fact.closed_at_ms = Some(
+                    entry
+                        .fact
+                        .closed_at_ms
+                        .map_or(event.occurred_at_ms, |prev| prev.max(event.occurred_at_ms)),
+                );
+            }
+            PullRequestEventKindV1::Reopened => {
+                entry.fact.reopened_at_ms = Some(
+                    entry
+                        .fact
+                        .reopened_at_ms
+                        .map_or(event.occurred_at_ms, |prev| prev.max(event.occurred_at_ms)),
+                );
+            }
+            PullRequestEventKindV1::Merged => entry.fact.merged_at_ms = Some(event.occurred_at_ms),
+        }
+        let candidate = (event.occurred_at_ms, order, event.kind);
+        if entry
+            .latest_lifecycle
+            .is_none_or(|current| (candidate.0, candidate.1) >= (current.0, current.1))
+        {
+            entry.latest_lifecycle = Some(candidate);
+        }
     }
+    let mut facts: Vec<PullRequestFactV1> = folded
+        .into_iter()
+        .map(|mut entry| {
+            entry.fact.state = if entry.fact.merged_at_ms.is_some() {
+                PullRequestStateV1::Merged
+            } else if matches!(
+                entry.latest_lifecycle,
+                Some((_, _, PullRequestEventKindV1::Closed))
+            ) {
+                PullRequestStateV1::Closed
+            } else {
+                PullRequestStateV1::Open
+            };
+            entry.fact
+        })
+        .collect();
     facts.sort_by(|left, right| {
         left.number
             .cmp(&right.number)
@@ -380,16 +471,106 @@ mod tests {
                 PullRequestFactV1 {
                     number: 12,
                     url: "https://github.com/example/app/pull/12".into(),
+                    state: PullRequestStateV1::Merged,
                     opened_at_ms: Some(10),
+                    closed_at_ms: None,
+                    reopened_at_ms: None,
                     merged_at_ms: Some(20),
                 },
                 PullRequestFactV1 {
                     number: 20,
                     url: "https://github.com/example/app/pull/20".into(),
+                    state: PullRequestStateV1::Open,
                     opened_at_ms: Some(30),
+                    closed_at_ms: None,
+                    reopened_at_ms: None,
                     merged_at_ms: None,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn facts_track_closed_reopened_and_reclosed_transitions() {
+        let closed = [
+            PullRequestEventV1::observed(
+                PullRequestEventKindV1::Opened,
+                pull_request(12),
+                subject(),
+                10,
+                11,
+            ),
+            PullRequestEventV1::observed(
+                PullRequestEventKindV1::Closed,
+                pull_request(12),
+                subject(),
+                20,
+                21,
+            ),
+        ];
+        assert_eq!(
+            closed[1].event_id,
+            "pr.closed:https://github.com/example/app/pull/12@20"
+        );
+        closed[1].validate().unwrap();
+        assert_eq!(
+            pull_request_facts(&closed),
+            [PullRequestFactV1 {
+                number: 12,
+                url: "https://github.com/example/app/pull/12".into(),
+                state: PullRequestStateV1::Closed,
+                opened_at_ms: Some(10),
+                closed_at_ms: Some(20),
+                reopened_at_ms: None,
+                merged_at_ms: None,
+            }]
+        );
+
+        let mut reopened = closed.to_vec();
+        reopened.push(PullRequestEventV1::observed(
+            PullRequestEventKindV1::Reopened,
+            pull_request(12),
+            subject(),
+            30,
+            30,
+        ));
+        assert_eq!(
+            reopened[2].event_id,
+            "pr.reopened:https://github.com/example/app/pull/12@30"
+        );
+        reopened[2].validate().unwrap();
+        assert_eq!(
+            pull_request_facts(&reopened),
+            [PullRequestFactV1 {
+                number: 12,
+                url: "https://github.com/example/app/pull/12".into(),
+                state: PullRequestStateV1::Open,
+                opened_at_ms: Some(10),
+                closed_at_ms: Some(20),
+                reopened_at_ms: Some(30),
+                merged_at_ms: None,
+            }]
+        );
+
+        let mut reclosed = reopened;
+        reclosed.push(PullRequestEventV1::observed(
+            PullRequestEventKindV1::Closed,
+            pull_request(12),
+            subject(),
+            40,
+            41,
+        ));
+        assert_eq!(
+            pull_request_facts(&reclosed),
+            [PullRequestFactV1 {
+                number: 12,
+                url: "https://github.com/example/app/pull/12".into(),
+                state: PullRequestStateV1::Closed,
+                opened_at_ms: Some(10),
+                closed_at_ms: Some(40),
+                reopened_at_ms: Some(30),
+                merged_at_ms: None,
+            }]
         );
     }
 }

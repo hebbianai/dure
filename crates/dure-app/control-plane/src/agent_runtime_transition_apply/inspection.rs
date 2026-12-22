@@ -1,6 +1,13 @@
 use super::*;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PendingNativeRehostV1 {
+    pub(crate) operation_id: String,
+    pub(crate) state: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(
     tag = "state",
     rename_all = "snake_case",
@@ -39,6 +46,10 @@ pub(crate) enum AgentRuntimeInspectObservationV1 {
     Stable {
         schema_version: u16,
         receipt: Box<AgentRuntimeTransitionApplyReceiptV1>,
+        /// Present when Hmux's journal holds an unfinished managed rehost for
+        /// this native source (#349).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pending_native_rehost: Option<PendingNativeRehostV1>,
     },
 }
 
@@ -85,7 +96,41 @@ pub(crate) enum AgentRuntimeProjectionInspectObservationV1 {
         projection_context:
             Box<crate::agent_runtime_projection_context::AgentRuntimeProjectionContextV1>,
         receipt: Box<AgentRuntimeTransitionApplyReceiptV1>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pending_native_rehost: Option<PendingNativeRehostV1>,
     },
+}
+
+/// Checks Hmux's recovery journal for an unfinished managed rehost targeting
+/// this native source (#349). Read-only; never mutates or starts a rehost.
+pub(crate) async fn pending_native_rehost_for(
+    state: &ServiceState,
+    authority: &dure_app::AgentCheckpointBindingAuthorityV1,
+) -> Option<PendingNativeRehostV1> {
+    use hmux_client::recovery_journal::{
+        ManagedRehostResolutionLookup, resolve_managed_rehost_current,
+    };
+
+    let root = state.hmux_identity.discovery_root.clone();
+    let workspace = authority.runtime_workspace_id.clone();
+    let session = authority.binding.session_id.clone();
+    let lookup = tokio::task::spawn_blocking(move || {
+        resolve_managed_rehost_current(&root, &workspace, &session)
+    })
+    .await
+    .ok()?
+    .ok()?;
+    match lookup {
+        ManagedRehostResolutionLookup::RetryRequired { operation_id } => {
+            Some(PendingNativeRehostV1 {
+                operation_id,
+                state: "applying",
+            })
+        }
+        ManagedRehostResolutionLookup::NotFound | ManagedRehostResolutionLookup::Resolved(_) => {
+            None
+        }
+    }
 }
 
 /// Returns the committed runtime authority without probing or starting either
@@ -147,10 +192,19 @@ async fn inspect_observed(
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
             selection,
             authority,
-        } => Ok(AgentRuntimeInspectObservationV1::Stable {
-            schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
-            receipt: Box::new(stable_runtime_receipt(state, &selection, &authority).await?),
-        }),
+        } => {
+            let pending_native_rehost = match authority.as_ref() {
+                AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+                    pending_native_rehost_for(state, authority).await
+                }
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } => None,
+            };
+            Ok(AgentRuntimeInspectObservationV1::Stable {
+                schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+                receipt: Box::new(stable_runtime_receipt(state, &selection, &authority).await?),
+                pending_native_rehost,
+            })
+        }
     }
 }
 
@@ -241,6 +295,7 @@ async fn project_inspection(
         AgentRuntimeInspectObservationV1::Stable {
             schema_version,
             receipt,
+            pending_native_rehost,
         } => Ok(AgentRuntimeProjectionInspectObservationV1::Stable {
             schema_version,
             projection_context: Box::new(
@@ -252,6 +307,7 @@ async fn project_inspection(
                 .await?,
             ),
             receipt,
+            pending_native_rehost,
         }),
     }
 }

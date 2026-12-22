@@ -516,16 +516,31 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        let receipt = self
+        Ok(self
+            .enqueue_turn_with_hold_reason(intent, origin, notice)
+            .await?
+            .receipt)
+    }
+
+    pub(crate) async fn enqueue_turn_with_hold_reason(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        notice: Option<&dure_app::AgentNoticeV1>,
+    ) -> Result<dure_app::AgentEnqueuedTurnV1, AgentConversationErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
+        let enqueued = self
             .store
-            .enqueue_agent_turn_from(intent, origin, notice)
+            .enqueue_agent_turn_with_hold_reason(intent, origin, notice)
             .await?;
         self.publish_after_commit(
             intent.interaction_session_id.clone(),
-            receipt.timeline_cursor.clone(),
+            enqueued.receipt.timeline_cursor.clone(),
             vec![AgentConversationNotificationKindV1::Timeline],
         );
-        Ok(receipt)
+        Ok(enqueued)
     }
 
     pub(crate) async fn inspect_input(
@@ -535,9 +550,22 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
+        Ok(self.inspect_input_details(request).await?.input)
+    }
+
+    pub(crate) async fn inspect_input_details(
+        &self,
+        request: &dure_app::AgentInputReadRequestV1,
+    ) -> Result<dure_app::AgentInputInspectionV1, AgentConversationErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
         Ok(self
             .store
-            .inspect_agent_input(&request.interaction_session_id, &request.client_message_id)
+            .inspect_agent_input_details(
+                &request.interaction_session_id,
+                &request.client_message_id,
+            )
             .await?)
     }
 

@@ -162,6 +162,51 @@ pub enum AgentInputDeliveryV1 {
     Unconfirmed,
 }
 
+/// Why a queued input has not started a turn yet, computed from the same
+/// readiness gate `prepare_queued_agent_turn` enforces (#1135).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AgentQueueHoldReasonV1 {
+    #[serde(rename_all = "camelCase")]
+    ActiveTurn { turn_id: AgentTurnIdV1 },
+    #[serde(rename_all = "camelCase")]
+    PendingInteraction { count: u64 },
+    #[serde(rename_all = "camelCase")]
+    EarlierQueuedInputs { count: u64 },
+}
+
+/// Whether the provider has taken up a delivered prompt, read from the newest
+/// `prompt_state` evidence row for that client message ID (#1135).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentInputTakeUpV1 {
+    Waiting,
+    Started,
+    Canceled,
+    Unknown,
+}
+
+/// Enriched read of one input (`agent_conversation.inspect_input`): the kept
+/// receipt, why a queued input is still waiting, and whether the provider has
+/// taken up a delivered prompt (#1135).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentInputInspectionV1 {
+    pub input: Option<AgentInputReceiptV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_reason: Option<AgentQueueHoldReasonV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take_up: Option<AgentInputTakeUpV1>,
+}
+
+/// Outcome of `enqueue_agent_turn_with_hold_reason`: the durable queued-turn
+/// receipt and why it is currently held in the queue, if anything holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentEnqueuedTurnV1 {
+    pub receipt: AgentQueuedTurnRecordV1,
+    pub hold_reason: Option<AgentQueueHoldReasonV1>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentInputReadRequestV1 {
@@ -176,6 +221,12 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         session: &'a AgentInteractionSessionIdV1,
         message: &'a AgentClientMessageIdV1,
     ) -> DomainStoreFuture<'a, Option<AgentInputReceiptV1>>;
+
+    fn inspect_agent_input_details<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        message: &'a AgentClientMessageIdV1,
+    ) -> DomainStoreFuture<'a, AgentInputInspectionV1>;
 
     /// Queues input for a later turn. The person's own message (`origin`)
     /// is marked when it is queued, and counts as theirs once a turn takes
@@ -199,6 +250,15 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         origin: Option<AgentInputOriginV1>,
         notice: Option<&'a crate::AgentNoticeV1>,
     ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1>;
+
+    /// As [`Self::enqueue_agent_turn_from`], also reporting why the queued
+    /// input has not started a turn yet in the same transaction (#1135).
+    fn enqueue_agent_turn_with_hold_reason<'a>(
+        &'a self,
+        intent: &'a AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        notice: Option<&'a crate::AgentNoticeV1>,
+    ) -> DomainStoreFuture<'a, AgentEnqueuedTurnV1>;
 
     fn cancel_queued_agent_turn<'a>(
         &'a self,

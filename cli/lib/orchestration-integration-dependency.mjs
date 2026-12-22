@@ -25,6 +25,9 @@ function profileCatalogBytes(environment, homeDirectory) {
   }
 }
 
+const CODEX_HOOK_TRUST_NOTE =
+  'Codex hook trust is not verified until Codex runs once in this home (for example: codex exec "Reply ok" or dure schedule run-once <schedule-id>).';
+
 /**
  * `dure doctor`'s durable orchestration integration: each provider's installed
  * integration and the commands that change it. An integration older than
@@ -70,6 +73,9 @@ export function orchestrationIntegrationDependency({
           ? integrationCommand("refresh", integration.provider)
           : null,
       notices: isOlderReader(integration.version) ? notices : [],
+      ...(integration.provider === "codex" && integration.status === "current"
+        ? { hookTrust: "not_verified", hookTrustNote: CODEX_HOOK_TRUST_NOTE }
+        : {}),
     })),
   };
 }

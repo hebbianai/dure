@@ -29,6 +29,9 @@ export function environmentDoctorLines(report) {
     if (dep.id === "orchestration-integration") {
       for (const detail of dep.details) {
         for (const notice of detail.notices) lines.push(`    ${detail.provider} ${detail.version} — ${notice}`);
+        if (detail.hookTrust === "not_verified" && detail.hookTrustNote) {
+          lines.push(`    ${detail.provider} — hook trust not verified: ${detail.hookTrustNote}`);
+        }
       }
     }
     if (!dep.ok && dep.id === "backend-releases") {

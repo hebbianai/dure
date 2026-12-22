@@ -207,10 +207,14 @@ export function liveAgentsInCallerProject({ backend, requestBackend, environment
 }
 
 /** A runtime label for choosing between candidates, not proof of liveness.
- * A runtime that hibernated reads `dormant`, as dure runtime get says. */
+ * A runtime that hibernated reads `dormant`, and a stable native source whose
+ * Hmux journal holds an unfinished managed rehost reads `applying` (#349). */
 export function runtimeStateLabel(observation) {
   if (!observation?.state) return "unavailable";
   if (agentRuntimeWakeTarget(observation)) return "dormant";
+  if (observation.state === "stable" && observation.pendingNativeRehost?.state === "applying") {
+    return "applying";
+  }
   return ["closed", "transitioning"].includes(observation.state) && typeof observation.stage === "string"
     ? `${observation.state}:${observation.stage}` : observation.state;
 }

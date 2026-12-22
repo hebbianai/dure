@@ -365,3 +365,64 @@ async fn a_conversation_went_on_only_in_a_newer_binding_of_another_session() {
     assert!(!went_on_from("claude", CONVERSATION, &[MIDDLE, CURRENT]).await);
     assert!(went_on_from("claude", CONVERSATION, &[MIDDLE, OLDER]).await);
 }
+
+#[tokio::test]
+async fn runtime_inspection_reports_pending_hmux_rehost_as_applying() {
+    let (_root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    bind(&state, "agent-rehosting", OLDER, 10).await;
+    state
+        .store
+        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+            schema_version: dure_app::AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+            agent_id: AgentIdV1::new("agent-rehosting").unwrap(),
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            interaction_profile: AgentInteractionProfileV1::NativeCli,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+    let journal = state.hmux_identity.discovery_root.clone();
+
+    let inspect_request = |operation: &str| {
+        let mut wire = orchestration_backend_request(&state, operation, "", Value::Null);
+        wire.operation = operation.into();
+        wire.expected.required_capabilities = vec![operation.into()];
+        wire.body = json!({ "schemaVersion": 1, "agentId": "agent-rehosting" });
+        wire
+    };
+
+    // Before any pending Hmux rehost, inspection reports a plain stable runtime.
+    let stable = dispatch(&state, &inspect_request("agent_runtime.inspect"))
+        .await
+        .unwrap();
+    assert_eq!(stable["state"], "stable");
+    assert!(stable.get("pendingNativeRehost").is_none());
+
+    // Once Hmux holds a pending managed rehost for this native source, both
+    // inspect and projection.inspect report it as applying (#349).
+    strand(&journal, OLDER);
+    let expected_operation = pending_managed_rehost_operations(&journal)
+        .unwrap()
+        .into_iter()
+        .find(|op| op.source_session_id == OLDER.0)
+        .unwrap()
+        .operation_id;
+    for operation in ["agent_runtime.inspect", "agent_runtime.projection.inspect"] {
+        let observed = dispatch(&state, &inspect_request(operation)).await.unwrap();
+        assert_eq!(observed["state"], "stable", "{operation}");
+        assert_eq!(
+            observed["pendingNativeRehost"],
+            json!({
+                "operationId": expected_operation,
+                "state": "applying",
+            }),
+            "{operation}"
+        );
+    }
+}

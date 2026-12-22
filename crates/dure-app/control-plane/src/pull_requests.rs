@@ -352,10 +352,13 @@ impl PullRequestObserver {
                             &answer.repository,
                             watched,
                             pull_requests,
+                            &self.events,
                             now_ms,
                         ));
                         if derive::closed_unmerged(watched, pull_requests) {
                             self.learned.closed.insert(watched.newest().run.clone());
+                        } else {
+                            self.learned.closed.remove(&watched.newest().run);
                         }
                     }
                 }

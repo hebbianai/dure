@@ -9,7 +9,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dure_app::{BranchRunV1, OperationIdV1, PullRequestEventKindV1, PullRequestEventV1};
+use dure_app::{
+    BranchRunV1, OperationIdV1, PullRequestEventKindV1, PullRequestEventV1, PullRequestStateV1,
+    pull_request_facts,
+};
 
 /// A Run started this recently, or a pull request opened this recently,
 /// makes its repository active, and an active repository is asked more often.
@@ -84,11 +87,17 @@ pub(super) fn watches<'a>(
             .iter()
             .filter(|event| &event.subject.run == newest)
             .collect();
-        let merged = events_of_newest
+        let facts_of_newest = pull_request_facts(events_of_newest.iter().copied());
+        let merged = facts_of_newest
             .iter()
-            .any(|event| event.kind == PullRequestEventKindV1::Merged);
+            .any(|fact| fact.state == PullRequestStateV1::Merged);
+        let closed = !facts_of_newest.is_empty()
+            && facts_of_newest
+                .iter()
+                .all(|fact| fact.state == PullRequestStateV1::Closed);
         let seen = !events_of_newest.is_empty();
         if merged
+            || closed
             || learned.closed.contains(newest)
             || !(seen || watch.runs.iter().any(|run| exists(&run.checkout_path)))
         {
@@ -96,8 +105,10 @@ pub(super) fn watches<'a>(
         }
         let active = watch.newest().started_at_ms >= now_ms - ACTIVE_WINDOW_MS
             || events.iter().any(|event| {
-                event.kind == PullRequestEventKindV1::Opened
-                    && event.occurred_at_ms >= now_ms - ACTIVE_WINDOW_MS
+                matches!(
+                    event.kind,
+                    PullRequestEventKindV1::Opened | PullRequestEventKindV1::Reopened
+                ) && event.occurred_at_ms >= now_ms - ACTIVE_WINDOW_MS
                     && watch.runs.iter().any(|run| run.run == event.subject.run)
             });
         let repository = repositories

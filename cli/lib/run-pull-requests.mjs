@@ -1,8 +1,11 @@
 // The pull requests the backend observed for each Run, as `dure runs` prints
-// them. The backend records "opened" and "merged" as facts; it does not record
-// closing yet, so nothing here says a pull request is still open.
+// them. Current backends fold `pr.opened`, `pr.closed`, `pr.reopened` and
+// `pr.merged` into `state` (`open`, `closed`, `merged`); older backends omit
+// `state` and report only `openedAtMs` and `mergedAtMs`.
 
 import { ageAgo, repositoryDisplay } from "./phrases.mjs";
+
+const STATES = new Set(["open", "closed", "merged"]);
 
 /** Why a repository's pull requests are not observed now. */
 const UNOBSERVED = Object.freeze({
@@ -20,13 +23,18 @@ function pullRequestsOf(run) {
     : [];
 }
 
+function pullRequestStateLabel(entry) {
+  if (STATES.has(entry.state)) return entry.state;
+  return Number.isSafeInteger(entry.mergedAtMs) ? "merged" : "opened";
+}
+
 /** The Run's newest pull request as one listing cell, such as "#12 merged". */
 export function pullRequestCell(run) {
   const pullRequests = pullRequestsOf(run);
   const newest = pullRequests.at(-1);
   if (!newest) return "-";
   const more = pullRequests.length > 1 ? ` +${pullRequests.length - 1}` : "";
-  return `#${newest.number} ${Number.isSafeInteger(newest.mergedAtMs) ? "merged" : "opened"}${more}`;
+  return `#${newest.number} ${pullRequestStateLabel(newest)}${more}`;
 }
 
 /** One line per pull request of the Run, for `dure runs show`. */
@@ -34,6 +42,8 @@ export function pullRequestLines(run, nowMs) {
   return pullRequestsOf(run).map((entry) => {
     const facts = [
       ["merged", entry.mergedAtMs],
+      ["reopened", entry.reopenedAtMs],
+      ["closed", entry.closedAtMs],
       ["opened", entry.openedAtMs],
     ].filter(([, at]) => Number.isSafeInteger(at)).map(([fact, at]) => `${fact} ${ageAgo(nowMs - at)}`);
     return `Pull request #${entry.number}: ${facts.join(", ") || "observed"} (${entry.url})`;

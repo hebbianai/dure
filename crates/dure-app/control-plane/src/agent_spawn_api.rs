@@ -1105,6 +1105,7 @@ mod tests {
             serde_json::json!([{
                 "number": 12,
                 "url": "https://github.com/example/app/pull/12",
+                "state": "merged",
                 "openedAtMs": 100,
                 "mergedAtMs": 200
             }])

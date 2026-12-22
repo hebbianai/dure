@@ -808,8 +808,15 @@ where
     {
         let intent: AgentStartTurnIntentV1 = serde_json::from_value(body.clone())
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
-        let receipt = self.service.enqueue_turn(&intent, origin, None).await?;
-        Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
+        let enqueued = self
+            .service
+            .enqueue_turn_with_hold_reason(&intent, origin, None)
+            .await?;
+        let mut response = json!({ "schemaVersion": 1, "receipt": enqueued.receipt });
+        if let Some(hold_reason) = enqueued.hold_reason {
+            response["holdReason"] = json!(hold_reason);
+        }
+        Ok(response)
     }
 
     /// Queues input no running turn took. Its input ID is the idempotency key:
@@ -1048,7 +1055,15 @@ where
         if request.schema_version != 1 {
             return Err(AgentConversationApiErrorV1::RequestInvalid);
         }
-        Ok(json!({ "schemaVersion": 1, "input": self.service.inspect_input(&request).await? }))
+        let inspected = self.service.inspect_input_details(&request).await?;
+        let mut response = json!({ "schemaVersion": 1, "input": inspected.input });
+        if let Some(hold_reason) = inspected.hold_reason {
+            response["holdReason"] = json!(hold_reason);
+        }
+        if let Some(take_up) = inspected.take_up {
+            response["takeUp"] = json!(take_up);
+        }
+        Ok(response)
     }
 
     async fn read_queue(

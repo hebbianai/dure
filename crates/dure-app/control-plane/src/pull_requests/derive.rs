@@ -9,7 +9,7 @@
 
 use dure_app::{
     BranchRunV1, PullRequestEventKindV1, PullRequestEventSubjectV1, PullRequestEventV1,
-    PullRequestRefV1,
+    PullRequestRefV1, PullRequestStateV1, pull_request_facts,
 };
 use dure_source_control::forge::HeadPullRequest;
 
@@ -20,11 +20,13 @@ pub(super) fn events(
     repository: &str,
     watch: &BranchWatch,
     pull_requests: &[HeadPullRequest],
+    known_events: &[PullRequestEventV1],
     observed_at_ms: i64,
 ) -> Vec<PullRequestEventV1> {
     let Some(first_start) = watch.runs.first().map(|run| run.started_at_ms) else {
         return Vec::new();
     };
+    let known_facts = pull_request_facts(known_events.iter());
     let mut events = Vec::new();
     for pull_request in pull_requests {
         let (Some(opened_at), closed_at) = (
@@ -43,12 +45,29 @@ pub(super) fn events(
             url: pull_request.url.clone(),
             head_branch: watch.branch.clone(),
         };
+        let merged_at = time(pull_request.merged_at.as_ref());
+        let closed_unmerged_at = (pull_request.state == "CLOSED" && merged_at.is_none())
+            .then_some(closed_at)
+            .flatten();
+        let reopened_at = (pull_request.state == "OPEN")
+            .then(|| {
+                known_facts
+                    .iter()
+                    .find(|fact| fact.url == pull_request.url)
+                    .filter(|fact| fact.state == PullRequestStateV1::Closed)
+                    .map(|fact| {
+                        // Guard against clock skew where the host's closedAt is
+                        // slightly ahead of this backend's local clock.
+                        fact.closed_at_ms
+                            .map_or(observed_at_ms, |closed| observed_at_ms.max(closed))
+                    })
+            })
+            .flatten();
         let facts = [
             (PullRequestEventKindV1::Opened, Some(opened_at)),
-            (
-                PullRequestEventKindV1::Merged,
-                time(pull_request.merged_at.as_ref()),
-            ),
+            (PullRequestEventKindV1::Closed, closed_unmerged_at),
+            (PullRequestEventKindV1::Reopened, reopened_at),
+            (PullRequestEventKindV1::Merged, merged_at),
         ];
         for (kind, occurred_at) in facts {
             let Some(occurred_at) = occurred_at else {
@@ -173,10 +192,10 @@ mod tests {
         )];
 
         assert_eq!(
-            summary(&events("example/app", &watch, &open, 9)),
+            summary(&events("example/app", &watch, &open, &[], 9)),
             [("pr.opened", 12, "run", STARTED_MS + 3_600_000)]
         );
-        let late = events("example/app", &watch, &merged, 9);
+        let late = events("example/app", &watch, &merged, &[], 9);
         assert_eq!(
             summary(&late),
             [
@@ -186,6 +205,67 @@ mod tests {
         );
         assert!(late.iter().all(|event| event.observed_at_ms == 9));
         assert_eq!(late[0].pull_request.head_branch, "agent/fix");
+    }
+
+    #[test]
+    fn a_closed_then_reopened_pull_request_yields_closed_and_reopened_facts() {
+        let watch = watch(vec![branch_run(
+            "run",
+            "/app/.git",
+            "agent/fix",
+            STARTED_MS,
+        )]);
+        let closed_pr = [pull_request(
+            12,
+            "2026-12-06T01:00:00Z",
+            None,
+            Some("2026-12-06T02:00:00Z"),
+        )];
+        let closed_events = events(
+            "example/app",
+            &watch,
+            &closed_pr,
+            &[],
+            STARTED_MS + 7_300_000,
+        );
+        assert_eq!(
+            summary(&closed_events),
+            [
+                ("pr.opened", 12, "run", STARTED_MS + 3_600_000),
+                ("pr.closed", 12, "run", STARTED_MS + 7_200_000),
+            ]
+        );
+
+        let open_again = [pull_request(12, "2026-12-06T01:00:00Z", None, None)];
+        let reopened_events = events(
+            "example/app",
+            &watch,
+            &open_again,
+            &closed_events,
+            STARTED_MS + 9_000_000,
+        );
+        assert_eq!(
+            summary(&reopened_events),
+            [
+                ("pr.opened", 12, "run", STARTED_MS + 3_600_000),
+                ("pr.reopened", 12, "run", STARTED_MS + 9_000_000),
+            ]
+        );
+
+        // Once reopened is known, polling while still OPEN emits no second reopen.
+        let mut known = closed_events;
+        known.extend(reopened_events);
+        let steady = events(
+            "example/app",
+            &watch,
+            &open_again,
+            &known,
+            STARTED_MS + 10_000_000,
+        );
+        assert_eq!(
+            summary(&steady),
+            [("pr.opened", 12, "run", STARTED_MS + 3_600_000)]
+        );
     }
 
     #[test]
@@ -212,7 +292,7 @@ mod tests {
         ];
 
         assert_eq!(
-            summary(&events("example/app", &watch, &answer, 9)),
+            summary(&events("example/app", &watch, &answer, &[], 9)),
             [("pr.opened", 11, "run", STARTED_MS - 86_400_000)]
         );
     }
@@ -231,7 +311,7 @@ mod tests {
         )];
 
         assert_eq!(
-            summary(&events("example/app", &watch, &answer, 9)),
+            summary(&events("example/app", &watch, &answer, &[], 9)),
             [
                 ("pr.opened", 12, "first", STARTED_MS + 3_600_000),
                 ("pr.merged", 12, "second", STARTED_MS + 10_800_000),
@@ -255,6 +335,7 @@ mod tests {
                 "example/app",
                 &watch,
                 &[pull_request(12, "yesterday", None, None), foreign],
+                &[],
                 9
             )
             .is_empty()

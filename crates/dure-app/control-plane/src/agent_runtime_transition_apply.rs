@@ -41,6 +41,7 @@ pub(crate) use inspection::AgentRuntimeInspectObservationV1;
 use inspection::inspect_projection_locked;
 pub(crate) use inspection::{
     AgentRuntimeProjectionInspectObservationV1, inspect, inspect_projection,
+    pending_native_rehost_for,
 };
 pub(super) mod deferred;
 mod drive;

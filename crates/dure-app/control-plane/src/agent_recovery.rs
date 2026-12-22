@@ -1016,9 +1016,16 @@ async fn observe_native_failure(
         return Ok(NativeObservationV1::Unchanged);
     }
     // A Host that cannot answer shows no failure; the next wake looks again.
-    let Some((_, _, Ok(inspection))) = stable_native(state, agent_id).await? else {
+    let Some((_, authority, Ok(inspection))) = stable_native(state, agent_id).await? else {
         return Ok(NativeObservationV1::Nothing);
     };
+    if agent_runtime_transition_apply::pending_native_rehost_for(state, &authority)
+        .await
+        .is_some()
+    {
+        state.managed_rehost_recovery_wake.notify_one();
+        return Ok(NativeObservationV1::Nothing);
+    }
     let Some(attention_id) = inspection.attention_id() else {
         return Ok(NativeObservationV1::Nothing);
     };
