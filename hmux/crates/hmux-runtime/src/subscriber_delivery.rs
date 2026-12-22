@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
-#[cfg(feature = "terminal-state-stream")]
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,20 +21,16 @@ const QUEUE_PROJECTION_RESERVE_BYTES: usize = 8 * 1024;
 #[derive(Clone)]
 pub(crate) enum OutboundRecord {
     Json(Arc<FrameBody>),
-    #[cfg(feature = "terminal-state-stream")]
     TerminalState(Arc<[u8]>),
-    #[cfg(feature = "terminal-state-stream")]
     TerminalViewportBatch(Arc<TerminalViewportBatch>),
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[derive(Clone)]
 pub(crate) struct TerminalViewportBatch {
     terminal_epoch: Arc<str>,
     records: Arc<[Arc<[u8]>]>,
 }
 
-#[cfg(feature = "terminal-state-stream")]
 impl TerminalViewportBatch {
     fn new(terminal_epoch: Arc<str>, records: Arc<[Arc<[u8]>]>) -> Self {
         Self {
@@ -49,7 +44,6 @@ impl TerminalViewportBatch {
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 impl Deref for TerminalViewportBatch {
     type Target = [Arc<[u8]>];
 
@@ -62,12 +56,10 @@ impl fmt::Debug for OutboundRecord {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Json(body) => formatter.debug_tuple("Json").field(body).finish(),
-            #[cfg(feature = "terminal-state-stream")]
             Self::TerminalState(bytes) => formatter
                 .debug_struct("TerminalState")
                 .field("encoded_len", &bytes.len())
                 .finish(),
-            #[cfg(feature = "terminal-state-stream")]
             Self::TerminalViewportBatch(records) => formatter
                 .debug_struct("TerminalViewportBatch")
                 .field("record_count", &records.len())
@@ -84,14 +76,12 @@ pub(crate) type FrameQueue = BoundedQueue<OutboundRecord>;
 pub(crate) type FrameReceiver = QueueReceiver<OutboundRecord>;
 
 #[derive(Clone)]
-#[cfg(feature = "terminal-state-stream")]
 pub(crate) struct StructuredStateBatch {
     records: Arc<[Arc<[u8]>]>,
     accounted_bytes: usize,
     viewport_terminal_epoch: Option<Arc<str>>,
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum StructuredStateBatchError {
     Empty,
@@ -99,7 +89,6 @@ pub(crate) enum StructuredStateBatchError {
     ViewportQueueLimit { actual: usize, maximum: usize },
 }
 
-#[cfg(feature = "terminal-state-stream")]
 impl fmt::Display for StructuredStateBatchError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -117,10 +106,8 @@ impl fmt::Display for StructuredStateBatchError {
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 impl std::error::Error for StructuredStateBatchError {}
 
-#[cfg(feature = "terminal-state-stream")]
 impl StructuredStateBatch {
     pub(crate) fn new(records: Vec<Vec<u8>>) -> Result<Self, StructuredStateBatchError> {
         Self::new_inner(records, None)
@@ -309,16 +296,13 @@ pub(crate) struct SubscriberDelivery {
     diagnostics: RuntimeDiagnostics,
     projection: SnapshotProjection,
     terminal_delivery: TerminalDelivery,
-    #[cfg(feature = "terminal-state-stream")]
     terminal_base_protocol_minor: Option<u8>,
-    #[cfg(feature = "terminal-state-stream")]
     viewport_multipart: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TerminalDelivery {
     None,
-    #[cfg(feature = "terminal-state-stream")]
     Viewport,
 }
 
@@ -441,14 +425,11 @@ impl SubscriberDelivery {
             diagnostics,
             projection,
             terminal_delivery: TerminalDelivery::None,
-            #[cfg(feature = "terminal-state-stream")]
             terminal_base_protocol_minor: None,
-            #[cfg(feature = "terminal-state-stream")]
             viewport_multipart: false,
         })
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn new_viewport(
         queue: Arc<FrameQueue>,
         backpressure: Arc<AtomicBool>,
@@ -468,12 +449,10 @@ impl SubscriberDelivery {
         })
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn terminal_base_protocol_minor(&self) -> Option<u8> {
         self.terminal_base_protocol_minor
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn supports_viewport_multipart(&self) -> bool {
         self.viewport_multipart
     }
@@ -506,26 +485,11 @@ impl SubscriberDelivery {
     }
 
     fn accepts_agent_identity(&self) -> bool {
-        #[cfg(feature = "terminal-state-stream")]
-        {
-            self.terminal_delivery == TerminalDelivery::Viewport && self.projection.agent_identity
-        }
-        #[cfg(not(feature = "terminal-state-stream"))]
-        {
-            false
-        }
+        self.terminal_delivery == TerminalDelivery::Viewport && self.projection.agent_identity
     }
 
     fn accepts_working_directory(&self) -> bool {
-        #[cfg(feature = "terminal-state-stream")]
-        {
-            self.terminal_delivery == TerminalDelivery::Viewport
-                && self.projection.working_directory
-        }
-        #[cfg(not(feature = "terminal-state-stream"))]
-        {
-            false
-        }
+        self.terminal_delivery == TerminalDelivery::Viewport && self.projection.working_directory
     }
 
     pub(crate) fn deliver(&self, frame: &mut PreparedFrame) -> bool {
@@ -550,7 +514,6 @@ impl SubscriberDelivery {
         false
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn deliver_structured(&self, batch: &StructuredStateBatch) -> bool {
         if self.terminal_delivery == TerminalDelivery::None {
             return true;
@@ -564,7 +527,6 @@ impl SubscriberDelivery {
         false
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn deliver_viewport(&self, batch: &StructuredStateBatch) -> bool {
         if self.terminal_delivery != TerminalDelivery::Viewport {
             return true;
@@ -723,7 +685,6 @@ mod tests {
         )
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn viewport_delivery() -> Arc<SubscriberDelivery> {
         SubscriberDelivery::new_viewport(
             Arc::new(BoundedQueue::new(
@@ -739,7 +700,6 @@ mod tests {
         )
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn ordered_viewport_delivery() -> Arc<SubscriberDelivery> {
         SubscriberDelivery::new_viewport(
             Arc::new(BoundedQueue::new(
@@ -755,7 +715,6 @@ mod tests {
         )
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn viewport_frame(
         projection_revision: u64,
         title: &str,
@@ -823,7 +782,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn viewport_batch(
         terminal_epoch: &str,
         projection_revision: u64,
@@ -847,7 +805,6 @@ mod tests {
         StructuredStateBatch::new_viewport(records, terminal_epoch.into()).unwrap()
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn terminal_barrier_batch(event: bool) -> StructuredStateBatch {
         use terminal_state_protocol::{
             BellEvent, InputReceipt, InputWrittenToPty, TerminalEvent, TerminalStateRecord,
@@ -962,7 +919,6 @@ mod tests {
             !delivery(SnapshotProjection::new(false, false).with_agent_identity(true))
                 .accepts(&identity)
         );
-        #[cfg(feature = "terminal-state-stream")]
         assert!(
             SubscriberDelivery::new_viewport(
                 Arc::new(BoundedQueue::new(
@@ -997,7 +953,6 @@ mod tests {
             !delivery(SnapshotProjection::new(false, false).with_working_directory(true))
                 .accepts(&working_directory)
         );
-        #[cfg(feature = "terminal-state-stream")]
         {
             let viewport = |projection: SnapshotProjection| {
                 SubscriberDelivery::new_viewport(
@@ -1043,7 +998,6 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     #[test]
     fn viewport_delivery_retains_only_one_latest_complete_batch() {
         let delivery = viewport_delivery();
@@ -1066,7 +1020,6 @@ mod tests {
         assert!(delivery.queue().pop().is_none());
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     #[test]
     fn multipart_capability_keeps_every_existing_terminal_record_on_the_base_minor() {
         use std::sync::atomic::AtomicU64;
@@ -1135,7 +1088,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     #[test]
     fn prepared_viewport_gets_its_record_identity_only_at_ordered_enqueue() {
         use std::sync::atomic::AtomicU64;
@@ -1192,7 +1144,6 @@ mod tests {
         assert!(receipt_id < viewport_id);
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     #[test]
     fn maximum_viewport_batch_fits_atomic_queue_admission_and_oversize_is_typed() {
         use std::sync::atomic::AtomicU64;
@@ -1299,7 +1250,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     #[test]
     fn a_view_too_large_to_send_loses_links_then_colors_and_never_its_text() {
         use std::sync::atomic::AtomicU64;
@@ -1387,7 +1337,6 @@ mod tests {
         assert_eq!(detail(&sent(1_000, 500, 60_000, false)), (false, false));
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     #[test]
     fn viewport_delivery_preserves_nonreplaceable_terminal_records() {
         let delivery = viewport_delivery();
@@ -1403,7 +1352,6 @@ mod tests {
         assert!(delivery.queue().pop().is_none());
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     #[test]
     fn viewport_delivery_crosses_receipts_and_effects_but_not_lifecycle_barriers() {
         use hmux_host::local_protocol::Exit;

@@ -260,7 +260,7 @@ jobs:
           HMUX_GHOSTTY_VT_PROOF_PREFIX: ${{ runner.temp }}/windows-desktop-supply/ghostty-proof
         run: >-
           cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
-          --features terminal-state-stream --test windows_native_runtime session_files
+          --test windows_native_runtime session_files
 
   # Nothing else builds the Windows app on main, so a failed night opens an issue.
   report:

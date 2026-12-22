@@ -50,13 +50,12 @@ run cargo fmt --manifest-path hmux/Cargo.toml --all --check
 # `pnpm hmux:clippy`.
 run cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-host -- -D warnings
 run cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings
-run cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --all-targets -- -D warnings
 
 windows=x86_64-pc-windows-msvc
 if [ -d "$(rustc --print target-libdir --target "$windows")" ]; then
   # `pnpm hmux:windows`: the Windows Hmux runtime, which no macOS or Linux build
   # compiles.
-  run cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --target x86_64-pc-windows-msvc -- -D warnings
+  run cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --target x86_64-pc-windows-msvc -- -D warnings
   # `pnpm desktop:windows`: the Windows desktop app saves dropped and pasted
   # files with it.
   run cargo clippy --locked --manifest-path src-tauri/Cargo.toml -p dure-private-files --target x86_64-pc-windows-msvc -- -D warnings

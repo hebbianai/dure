@@ -53,7 +53,6 @@ pub(super) fn admit(
         .stopping
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .map_err(|_| OperationReceiptReason::HostExiting)?;
-    #[cfg(feature = "terminal-state-stream")]
     state.agent_prompt_admission.notify();
     drop(host);
     state

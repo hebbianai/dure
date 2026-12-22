@@ -333,7 +333,6 @@ fn standalone_create_during_full_gc_does_not_wait_for_unrelated_admission() {
     assert_create_during_maintenance(false, false, true);
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn standalone_create_completes_before_prepared_cold_sweep() {
     use hmux_host::local_discovery::DiscoveryGcProcessStatus;

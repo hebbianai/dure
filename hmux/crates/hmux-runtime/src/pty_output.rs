@@ -1,7 +1,6 @@
 use std::sync::MutexGuard;
 
 use hmux_host::terminal_replay::IngestedTerminalOutput;
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::terminal_replay::ProgramStatusRead;
 use hmux_local_platform::transport::fd::SelfPipe;
 
@@ -10,7 +9,6 @@ use super::*;
 /// How many reads an input's settle applies to a program that keeps writing.
 /// One read takes everything readable, so a settle normally ends at its
 /// second read.
-#[cfg(feature = "terminal-state-stream")]
 const MAX_SETTLE_READS: usize = 16;
 
 pub(super) fn output_loop(state: Arc<ServerState>) {
@@ -76,7 +74,6 @@ pub(super) fn output_loop(state: Arc<ServerState>) {
 /// The caller holds the input frame, so what the reads leave to report goes
 /// to `reports`, which report once the caller lets the frame go; see
 /// `OutputReport`.
-#[cfg(feature = "terminal-state-stream")]
 pub(super) fn settle_pty_output<'a>(
     state: &'a ServerState,
     mut pty_io: MutexGuard<'a, pty_io::PtyIo>,
@@ -138,7 +135,6 @@ fn read_pty_output<'a>(
         }
         Err(_) => return OutputRead::Closed,
     };
-    #[cfg(feature = "terminal-state-stream")]
     let observed_at = Instant::now();
     if state.terminal_mutation_stopped.load(Ordering::Acquire) {
         return OutputRead::Discarded;
@@ -173,7 +169,6 @@ fn read_pty_output<'a>(
                 .store(true, Ordering::Release);
             return OutputRead::MutationStopped(MutationStop {
                 output_sequence: host.current_output_seq(),
-                #[cfg(feature = "terminal-state-stream")]
                 cause: error.to_string(),
             });
         }
@@ -194,7 +189,6 @@ fn read_pty_output<'a>(
     }
     OutputRead::Applied(Box::new(OutputPublication {
         ingested,
-        #[cfg(feature = "terminal-state-stream")]
         observed_at,
         publish_order,
     }))
@@ -204,7 +198,6 @@ fn read_pty_output<'a>(
 /// released.
 struct OutputPublication<'a> {
     ingested: IngestedTerminalOutput,
-    #[cfg(feature = "terminal-state-stream")]
     observed_at: Instant,
     publish_order: MutexGuard<'a, ()>,
 }
@@ -217,13 +210,10 @@ impl OutputPublication<'_> {
     fn publish(self: Box<Self>, state: &ServerState, reports: &mut OutputReports<'_>) {
         let Self {
             ingested,
-            #[cfg(feature = "terminal-state-stream")]
             observed_at,
             publish_order,
         } = *self;
-        #[cfg(feature = "terminal-state-stream")]
         let output_sequence = ingested.delta.output_seq;
-        #[cfg(feature = "terminal-state-stream")]
         if ingested.terminal_event_overflow {
             eprintln!("hmux-runtime: terminal event budget exhausted; dropped the oversized event");
         }
@@ -232,19 +222,15 @@ impl OutputPublication<'_> {
         if let Some(runtime_state) = ingested.agent_runtime_state {
             state.broadcast_ordered(FrameBody::AgentRuntimeState(runtime_state));
         }
-        #[cfg(feature = "terminal-state-stream")]
         let mut terminal_publication_failed = false;
-        #[cfg(feature = "terminal-state-stream")]
         for record in ingested.terminal_records {
             terminal_publication_failed |= !state.broadcast_terminal_record_ordered(record);
         }
-        #[cfg(feature = "terminal-state-stream")]
         let viewport_publication_failed = ingested.presentation_degradation.is_none()
             && !state
                 .viewport_publication
                 .mark_output_dirty(output_sequence, observed_at);
         drop(publish_order);
-        #[cfg(feature = "terminal-state-stream")]
         {
             // A write waiting for the person's terminal looks again.
             if ingested.program_records_changed {
@@ -267,8 +253,6 @@ impl OutputPublication<'_> {
                 }));
             }
         }
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let _ = reports;
     }
 }
 
@@ -300,7 +284,6 @@ impl Drop for OutputReports<'_> {
     fn drop(&mut self) {
         for report in self.reports.drain(..) {
             match report {
-                #[cfg(feature = "terminal-state-stream")]
                 OutputReport::Degraded(degradation) => degradation.report(self.state),
                 OutputReport::MutationStopped(stop) => stop.report(self.state),
             }
@@ -314,19 +297,16 @@ impl Drop for OutputReports<'_> {
 /// (`complete_termination_barrier`). So a read applied under an input frame
 /// reports only after that frame is released, never under it.
 enum OutputReport {
-    #[cfg(feature = "terminal-state-stream")]
     Degraded(OutputDegradation),
     MutationStopped(MutationStop),
 }
 
-#[cfg(feature = "terminal-state-stream")]
 struct OutputDegradation {
     output_sequence: u64,
     history: Option<TerminalReplayError>,
     viewport: Option<ViewportFailure>,
 }
 
-#[cfg(feature = "terminal-state-stream")]
 enum ViewportFailure {
     /// A terminal event could not be published.
     EventPublication,
@@ -336,7 +316,6 @@ enum ViewportFailure {
     Publication,
 }
 
-#[cfg(feature = "terminal-state-stream")]
 impl OutputDegradation {
     fn report(self, state: &ServerState) {
         let output_sequence = self.output_sequence;
@@ -399,7 +378,6 @@ impl OutputDegradation {
 struct MutationStop {
     output_sequence: u64,
     /// Why, for the viewport attachments it retires.
-    #[cfg(feature = "terminal-state-stream")]
     cause: String,
 }
 
@@ -412,7 +390,6 @@ impl MutationStop {
                 self.output_sequence,
             ),
         );
-        #[cfg(feature = "terminal-state-stream")]
         {
             let retired = state.retire_terminal_viewport_attachments(
                 &format!("the terminal mutation authority stopped: {}", self.cause),

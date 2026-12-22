@@ -9,7 +9,6 @@ use hmux_client::recovery_journal::managed_create_ledger::{
     ManagedCreateLedgerState, ManagedStartingGeneration, ManagedStartingProviderContainment,
 };
 use hmux_client::recovery_journal::{managed_create_ledger, request_fingerprint};
-#[cfg(feature = "terminal-state-stream")]
 use hmux_client::{
     AGENT_PROMPT_WHILE_WORKING_CAPABILITY, CreatedManagedSession,
     PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, ProviderConversationIdentity, SessionFence,
@@ -33,11 +32,9 @@ use hmux_runtime_contract::{
 };
 use std::collections::BTreeMap;
 use std::fs;
-#[cfg(feature = "terminal-state-stream")]
 use std::io::{BufRead, Write};
 use std::mem::size_of;
 use std::process::{Command, Stdio};
-#[cfg(feature = "terminal-state-stream")]
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE, STILL_ACTIVE};
@@ -53,14 +50,10 @@ const READY_MARKER: &[u8] = b"WINDOWS_PROVIDER_READY";
 const INPUT_MARKER: &[u8] = b"WINDOWS_PROVIDER_ECHO:hello-from-controller";
 const WINDOWS_FIXTURE_STATE_DIR_ENV: &str = "WINDOWS_NATIVE_TEST_STATE_DIR";
 const ATOMIC_JOB_EXIT_MARKER_ENV: &str = "HMUX_RUNTIME_TEST_CONPTY_ATOMIC_JOB_EXIT_MARKER";
-#[cfg(feature = "terminal-state-stream")]
 const AGENT_PROMPT_CAPTURE_FILE: &str = "received-prompt.txt";
-#[cfg(feature = "terminal-state-stream")]
 const AGENT_PROMPT_POST_WAIT_MARKER_ENV: &str = "HMUX_RUNTIME_TEST_AGENT_PROMPT_POST_WAIT_MARKER";
-#[cfg(feature = "terminal-state-stream")]
 const AGENT_PROMPT_POST_WAIT_RELEASE_ENV: &str = "HMUX_RUNTIME_TEST_AGENT_PROMPT_POST_WAIT_RELEASE";
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as a direct Codex-shaped ConPTY provider fixture"]
 fn process_observed_agent_prompt_fixture_provider() {
@@ -690,7 +683,6 @@ fn managed_windows_native_runtime_is_idempotent_attachable_and_stoppable() {
     );
 }
 
-#[cfg(feature = "terminal-state-stream")]
 struct WindowsAgentPromptFixture {
     _state: tempfile::TempDir,
     created: CreatedManagedSession,
@@ -701,13 +693,11 @@ struct WindowsAgentPromptFixture {
     runtime: &'static str,
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn windows_agent_prompt_capture_command(line: &str) -> String {
     let capture = format!("%{WINDOWS_FIXTURE_STATE_DIR_ENV}%\\{AGENT_PROMPT_CAPTURE_FILE}");
     format!("echo {line}>>\"{capture}\"")
 }
 
-#[cfg(feature = "terminal-state-stream")]
 impl WindowsAgentPromptFixture {
     fn new(label: &str) -> Self {
         Self::with_command(label, tempfile::tempdir().unwrap(), windows_shell_command())
@@ -873,7 +863,6 @@ impl WindowsAgentPromptFixture {
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn shell_wrapped_provider_uses_the_rolling_fresh_prompt_wire_shape_on_windows() {
     let fixture = WindowsAgentPromptFixture::new("shell-wrapped-fresh");
@@ -914,7 +903,6 @@ fn shell_wrapped_provider_uses_the_rolling_fresh_prompt_wire_shape_on_windows() 
     fixture.stop("shell-wrapped-fresh");
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn process_observed_fresh_agent_prompt_writes_once_on_native_windows() {
     let fixture = WindowsAgentPromptFixture::process_observed("process-observed-fresh");
@@ -997,7 +985,6 @@ fn process_observed_fresh_agent_prompt_writes_once_on_native_windows() {
     fixture.stop("process-observed-fresh");
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn concurrent_managed_fresh_agent_prompts_produce_one_windows_conpty_write() {
     let fixture = WindowsAgentPromptFixture::new("atomic-fresh-agent-prompt");
@@ -1066,7 +1053,6 @@ fn concurrent_managed_fresh_agent_prompts_produce_one_windows_conpty_write() {
     fixture.stop("atomic-fresh-agent-prompt");
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn existing_conversation_agent_prompt_requires_exact_idle_identity_and_rearms_on_windows() {
     let fixture = WindowsAgentPromptFixture::new("existing-conversation");
@@ -1191,7 +1177,6 @@ fn existing_conversation_agent_prompt_requires_exact_idle_identity_and_rearms_on
     fixture.stop("existing-conversation");
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched with an isolated post-wait pause by the parent regression test"]
 fn fresh_agent_prompt_timeout_stays_not_written_after_runtime_becomes_ready_fixture() {
@@ -1259,7 +1244,6 @@ fn fresh_agent_prompt_timeout_stays_not_written_after_runtime_becomes_ready_fixt
     fixture.stop("post-wait-runtime-change");
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn fresh_agent_prompt_timeout_stays_not_written_after_runtime_becomes_ready() {
     let state = tempfile::tempdir().unwrap();

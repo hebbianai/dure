@@ -21,15 +21,12 @@ mod provider_exit_diagnostic;
 #[path = "managed_smoke/resumed_review.rs"]
 mod resumed_review;
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/background_work.rs"]
 mod background_work;
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/choice_card.rs"]
 mod choice_card;
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/interrupt_request.rs"]
 mod interrupt_request;
 
@@ -45,31 +42,25 @@ mod fresh_host;
 #[path = "managed_smoke/start_report.rs"]
 mod start_report;
 
-#[cfg(all(feature = "terminal-state-stream", debug_assertions))]
+#[cfg(debug_assertions)]
 #[path = "managed_smoke/program_dialog.rs"]
 mod program_dialog;
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/brief_submit.rs"]
 mod brief_submit;
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/held_fresh_prompt.rs"]
 mod held_fresh_prompt;
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/person_enter.rs"]
 mod person_enter;
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/own_enter_wait.rs"]
 mod own_enter_wait;
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/provider_limit.rs"]
 mod provider_limit;
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/first_run_prompt.rs"]
 mod first_run_prompt;
 
@@ -94,7 +85,6 @@ use hmux_client::{
     inspect_local_sessions_exact_isolated, prepare_managed_attach_receipt,
     probe_local_process_generation,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_client::{
     CreatedManagedSession, TerminalIntentReceipt, TerminalSurfaceAccess, TerminalSurfaceAttachment,
     TerminalSurfaceEvent,
@@ -108,7 +98,6 @@ use hmux_host::local_protocol::{
     MANAGED_PROVIDER_STOP_CAPABILITY, ManagedProviderStop, ManagedProviderStopConversationFence,
     ManagedProviderStopReceiptState,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_runtime_contract::TERMINAL_STATE_BASE_PROTOCOL_MINOR;
 use hmux_runtime_contract::{
     MANAGED_CONVERSATION_WRITER_CONFLICT_CODE, MANAGED_CREATE_BROKER_SUBCOMMAND,
@@ -129,7 +118,6 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
-#[cfg(feature = "terminal-state-stream")]
 use terminal_state_protocol::{
     FocusInputIntent, InputIntent, TerminalStateRecord, encode_record_for_minor, input_intent,
     input_receipt, terminal_state_record,
@@ -754,7 +742,6 @@ fn managed_rehost_is_confirmed_exact_and_replays_one_replacement() {
     ));
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn managed_rehost_launches_the_successor_at_the_current_checkpoint_geometry() {
     let state = tempfile::tempdir().unwrap();
@@ -846,7 +833,6 @@ fn managed_rehost_launches_the_successor_at_the_current_checkpoint_geometry() {
         .unwrap();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn managed_create_predecessor_launches_at_the_checkpoint_geometry() {
     let state = tempfile::tempdir().unwrap();
@@ -1086,7 +1072,6 @@ fn managed_rehost_fresh_ready_source_replays_one_conversationless_replacement() 
 }
 
 #[test]
-#[cfg(feature = "terminal-state-stream")]
 fn managed_rehost_keeps_the_source_tail_scrollable_after_redraw_and_retry() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
@@ -3134,7 +3119,6 @@ fn managed_rehost_ignores_missing_optional_presentation_after_intent_is_journale
         .unwrap();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn managed_rehost_ignores_an_unrestorable_optional_presentation() {
     let state = tempfile::tempdir().unwrap();
@@ -5005,7 +4989,6 @@ fn quiescent_managed_stop_accepts_current_output_snapshot_after_waiting_redraw()
     assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the structured runtime crossing smoke"]
 fn runtime_crossing_fixture_provider() {
@@ -5018,7 +5001,6 @@ fn runtime_crossing_fixture_provider() {
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn structured_input_receipt_crosses_a_live_runtime_projection() {
     fn read_runtime_projection(
@@ -5198,7 +5180,6 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
     assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
 }
 
-#[cfg(feature = "terminal-state-stream")]
 struct UnixAgentPromptFixture {
     _state: tempfile::TempDir,
     created: CreatedManagedSession,
@@ -5209,7 +5190,6 @@ struct UnixAgentPromptFixture {
     runtime: std::path::PathBuf,
 }
 
-#[cfg(feature = "terminal-state-stream")]
 impl UnixAgentPromptFixture {
     fn new(label: &str) -> Self {
         Self::with_provider_script(
@@ -5426,7 +5406,6 @@ impl UnixAgentPromptFixture {
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn stale_generation_cannot_open_an_agent_prompt_mutation_surface() {
     let fixture = UnixAgentPromptFixture::new("stale-generation");
@@ -5451,7 +5430,6 @@ fn stale_generation_cannot_open_an_agent_prompt_mutation_surface() {
 /// A provider whose program asks for `ls` once `$1.open` appears and keeps its
 /// dialog, writes the first key it gets to `$1`, and draws a menu over it once
 /// `$1.menu` appears, or asks for `make` instead once `$1.next` does.
-#[cfg(feature = "terminal-state-stream")]
 const APPROVAL_DIALOG_PROVIDER: &str = r#"stty raw -echo
      rule() { printf "$1%.0s" $(seq 80); }
      await() { while [ ! -e "$1" ]; do sleep 0.02; done; }
@@ -5465,7 +5443,6 @@ const APPROVAL_DIALOG_PROVIDER: &str = r#"stty raw -echo
      printf '\033[2J\033[HAPPROVAL_ANSWER:%s\r\n' "$answer"; exec sleep 30"#;
 
 /// A managed agent that waits at the dialog of its `ls` approval.
-#[cfg(feature = "terminal-state-stream")]
 fn awaiting_approval(name: &str) -> (UnixAgentPromptFixture, String) {
     let fixture = UnixAgentPromptFixture::with_provider_script(name, APPROVAL_DIALOG_PROVIDER);
     let conversation_id = "conversation-approval";
@@ -5519,7 +5496,6 @@ fn awaiting_approval(name: &str) -> (UnixAgentPromptFixture, String) {
     (fixture, attention_id)
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn answer_approval(
     fixture: &UnixAgentPromptFixture,
     attention_id: &str,
@@ -5544,7 +5520,6 @@ fn answer_approval(
 /// through the person's input authority: the provider receives the offered
 /// choice's keys once, and the Host's attention fence refuses a second answer
 /// because key input has reached the PTY since the approval was raised.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn a_pending_approval_is_answered_once_from_outside_the_terminal() {
     let (fixture, attention_id) = awaiting_approval("approval-answer");
@@ -5591,7 +5566,6 @@ fn a_pending_approval_is_answered_once_from_outside_the_terminal() {
 
 /// An answer is for the dialog its approval names. While anything else is on
 /// the terminal, every answer is refused and the provider receives no key.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn an_answer_is_only_for_the_dialog_it_names() {
     for (over_it, shown) in [("next", "NEXT_DIALOG"), ("menu", "SELECT_MODEL")] {
@@ -5620,7 +5594,6 @@ fn an_answer_is_only_for_the_dialog_it_names() {
 /// A provider whose program asks which database once `$1.open` appears, in
 /// the question dialog Claude Code draws, named `QUESTION_DIALOG_NAME`, and
 /// writes the first key it gets to `$1`.
-#[cfg(feature = "terminal-state-stream")]
 const QUESTION_DIALOG_PROVIDER: &str = r#"stty raw -echo
      rule() { printf "$1%.0s" $(seq 80); }
      while [ ! -e "$1.open" ]; do sleep 0.02; done
@@ -5633,11 +5606,9 @@ const QUESTION_DIALOG_PROVIDER: &str = r#"stty raw -echo
      printf '\033[2J\033[HQUESTION_ANSWER:%s\r\n' "$answer"; exec sleep 30"#;
 
 /// The name of that dialog.
-#[cfg(feature = "terminal-state-stream")]
 const QUESTION_DIALOG_NAME: &str = "answer: Which database? (PostgreSQL · SQLite)";
 
 /// A managed agent that waits at the dialog of its question.
-#[cfg(feature = "terminal-state-stream")]
 fn awaiting_question(name: &str) -> (UnixAgentPromptFixture, String) {
     let fixture = UnixAgentPromptFixture::with_provider_script(name, QUESTION_DIALOG_PROVIDER);
     let conversation_id = "conversation-question";
@@ -5694,7 +5665,6 @@ fn awaiting_question(name: &str) -> (UnixAgentPromptFixture, String) {
 /// An option the question does not offer is refused with nothing written,
 /// and a second answer is refused because key input has reached the PTY since
 /// the question was raised (#1730).
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn a_pending_question_is_answered_once_from_outside_the_terminal() {
     let (fixture, attention_id) = awaiting_question("question-answer");
@@ -5724,19 +5694,16 @@ fn a_pending_question_is_answered_once_from_outside_the_terminal() {
     fixture.stop("question-answer");
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn concurrent_managed_fresh_agent_prompts_produce_one_compound_pty_write() {
     concurrent_fresh_agent_prompts(Some("conversation-atomic-fresh"));
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn identityless_managed_fresh_agent_prompts_produce_one_compound_pty_write() {
     concurrent_fresh_agent_prompts(None);
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn concurrent_fresh_agent_prompts(conversation_id: Option<&str>) {
     let fixture = UnixAgentPromptFixture::new("atomic-fresh");
     let first = fixture.surface();
@@ -5818,7 +5785,6 @@ fn concurrent_fresh_agent_prompts(conversation_id: Option<&str>) {
     fixture.stop("atomic-fresh");
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn settled_identified_completion_wakes_a_pending_fresh_prompt() {
     let fixture = UnixAgentPromptFixture::new("settled-completion-wake");
@@ -5853,7 +5819,6 @@ fn settled_identified_completion_wakes_a_pending_fresh_prompt() {
     fixture.stop("settled-completion-wake");
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn provider_exit_classifies_a_pending_prompt_as_host_exiting() {
     let fixture = UnixAgentPromptFixture::with_provider_script("provider-exit", "sleep 2");
@@ -5874,7 +5839,6 @@ fn provider_exit_classifies_a_pending_prompt_as_host_exiting() {
     assert!(!fixture.received_prompt.exists());
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn existing_conversation_agent_prompt_requires_exact_idle_identity_and_rearms() {
     let fixture = UnixAgentPromptFixture::new("existing-conversation");
@@ -5991,7 +5955,6 @@ fn existing_conversation_agent_prompt_requires_exact_idle_identity_and_rearms() 
 /// An idle agent's wake prompt must never merge into a person's half-typed
 /// line. The refusal names that draft, so the sender knows the agent reads
 /// its inbox once the person submits, not that the provider runtime changed.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn existing_conversation_agent_prompt_names_an_unsubmitted_person_draft() {
     let fixture = UnixAgentPromptFixture::new("existing-draft");
@@ -6050,7 +6013,6 @@ fn existing_conversation_agent_prompt_names_an_unsubmitted_person_draft() {
 /// A question or approval prompt the provider reports is the person's to
 /// answer. Draft-guarded automation waits for it like it waits for a typed
 /// draft, so an agent's report is never submitted as the prompt's answer.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn draft_guarded_command_input_waits_for_an_open_provider_prompt() {
     let fixture = UnixAgentPromptFixture::new("open-prompt");
@@ -6138,7 +6100,6 @@ fn draft_guarded_command_input_waits_for_an_open_provider_prompt() {
     fixture.stop("open-prompt");
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn quiescent_managed_stop_ignores_structured_focus_control_input() {
     let state = tempfile::tempdir().unwrap();
@@ -6309,7 +6270,7 @@ fn quiescent_managed_stop_ignores_structured_focus_control_input() {
 
         let stop = stopper.stop(
             exact_managed_stop_request(
-                &format!("focus-control-quiescent-stop-{attempt}"),
+                format!("focus-control-quiescent-stop-{attempt}"),
                 created.session().descriptor(),
             )
             .with_expected_quiescence(quiescence)
@@ -6713,7 +6674,6 @@ fn run_faulted_managed_create(
     response
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn run_managed_create_with_omitted_capabilities(
     discovery_root: &std::path::Path,
     cwd: &std::path::Path,
@@ -8358,7 +8318,6 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
 }
 
 #[test]
-#[cfg(feature = "terminal-state-stream")]
 fn structured_semantics_follow_output_that_does_not_change_the_viewport() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
@@ -8583,7 +8542,6 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
     };
     let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
         .with_discovery_root(&discovery_root);
-    #[cfg(feature = "terminal-state-stream")]
     let mut live_surface = {
         let mut connection = session
             .connect_with_options(TerminalSurfaceAttachment::connection_options(
@@ -8612,7 +8570,6 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
             .unwrap(),
         AgentStateReportOutcome::Applied
     );
-    #[cfg(feature = "terminal-state-stream")]
     {
         let live_identity = loop {
             match live_surface.read_delivery_record().unwrap() {
@@ -8666,7 +8623,6 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
         "identity-only report must not fabricate runtime activity"
     );
 
-    #[cfg(feature = "terminal-state-stream")]
     {
         let connection = session
             .connect_with_options(TerminalSurfaceAttachment::connection_options(
@@ -9366,7 +9322,6 @@ fn wait_for_receipts(
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn wait_for_resize_receipt(controller: &mut hmux_client::LocalSessionController, resize_id: &str) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -9385,7 +9340,6 @@ fn wait_for_resize_receipt(controller: &mut hmux_client::LocalSessionController,
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn wait_for_presentation_dimensions(
     discovery_root: &std::path::Path,
     descriptor: &hmux_client::SessionDescriptor,

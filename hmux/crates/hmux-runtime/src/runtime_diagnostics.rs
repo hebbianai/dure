@@ -91,7 +91,6 @@ pub(crate) enum RuntimeDiagnosticEvent {
     SubscriberBackpressure,
     ProviderExit,
     TerminalResizeFailed,
-    #[cfg(feature = "terminal-state-stream")]
     TerminalHistoryDegraded,
     TerminalPresentationDegraded,
     PresentationCheckpointDegraded,

@@ -80,8 +80,8 @@ describe("Windows desktop build gate", () => {
     expect(packageJson.scripts["app:windows:verify"]).toContain(
       "sh scripts/build-hmux-product-runtime.sh x86_64-pc-windows-msvc",
     );
-    expect(packageJson.scripts["app:windows:verify"]).toContain(
-      "--features hmux-runtime/terminal-state-stream",
+    expect(packageJson.scripts["app:windows:verify"]).not.toContain(
+      "terminal-state-stream",
     );
     expect(packageJson.scripts["app:windows:verify"]).toContain(
       "cargo +1.85.0 clippy --locked --manifest-path hmux/Cargo.toml",

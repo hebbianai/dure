@@ -413,9 +413,7 @@ describe("immutable Hmux installation", { timeout: 20_000 }, () => {
     const arguments_ = sourceInstallBuildFixture(temporaryDirectory());
 
     expect(arguments_).toContain("--package hmux-runtime");
-    expect(arguments_).toContain(
-      "--features hmux-runtime/terminal-state-stream",
-    );
+    expect(arguments_).not.toContain("terminal-state-stream");
   });
 
   test("refuses a feature-dark runtime from the explicit artifact reuse path", () => {

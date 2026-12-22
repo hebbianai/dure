@@ -1,9 +1,4 @@
-#![cfg(all(
-    unix,
-    feature = "terminal-state-stream",
-    debug_assertions,
-    target_pointer_width = "64"
-))]
+#![cfg(all(unix, debug_assertions, target_pointer_width = "64"))]
 
 //! A Host that panics must leave evidence a later operator can read. Before
 //! the panic hook existed, a Host's stderr was a null device unless an

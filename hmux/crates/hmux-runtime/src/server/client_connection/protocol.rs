@@ -8,7 +8,6 @@ use hmux_host::local_protocol::{
     ReconnectCursor, ReplayGap, RetryPosture, ScreenSnapshot, ScreenSnapshotProfile, SessionFence,
     WireFrame,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::local_transport::FrameWriter;
 use hmux_host::local_transport::TransportInterrupt;
 use hmux_host::session_host::SessionHost;
@@ -120,7 +119,6 @@ pub(crate) fn send_body(
     Ok(())
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn send_terminal_state(writer: &SharedFrameWriter, encoded: &[u8]) -> Result<()> {
     let mut writer = writer
         .lock()
@@ -128,7 +126,6 @@ fn send_terminal_state(writer: &SharedFrameWriter, encoded: &[u8]) -> Result<()>
     write_terminal_state(&mut **writer, encoded)
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn write_terminal_state(writer: &mut dyn FrameWriter, encoded: &[u8]) -> Result<()> {
     if encoded.len() > terminal_state_protocol::MAX_ENVELOPE_BYTES {
         return Err("structured terminal record exceeds its bounded envelope".into());
@@ -142,7 +139,6 @@ fn write_terminal_state(writer: &mut dyn FrameWriter, encoded: &[u8]) -> Result<
     Ok(())
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn send_terminal_state_batch(writer: &SharedFrameWriter, records: &[Arc<[u8]>]) -> Result<()> {
     let mut writer = writer
         .lock()
@@ -174,9 +170,7 @@ pub(crate) fn run_subscriber_outbound(
                 send_body(&codec, writer, frame_id, body.as_ref().clone()),
                 1,
             ),
-            #[cfg(feature = "terminal-state-stream")]
             OutboundRecord::TerminalState(bytes) => (send_terminal_state(writer, &bytes), 1),
-            #[cfg(feature = "terminal-state-stream")]
             OutboundRecord::TerminalViewportBatch(records) => (
                 send_terminal_state_batch(writer, &records),
                 u64::try_from(records.len()).unwrap_or(u64::MAX),

@@ -14,30 +14,24 @@ pub(crate) enum ControllerInputEffect {
     DraftCapable,
     /// Backspace: erases the character before the cursor and cannot insert
     /// text. The Host counts it against the characters it wrote.
-    #[cfg(feature = "terminal-state-stream")]
     ErasesCharacter,
     /// A keypress that moves the cursor into the line or erases a word. It
     /// changes an existing draft in a way the Host cannot count, but cannot
     /// create one.
-    #[cfg(feature = "terminal-state-stream")]
     EditsDraft,
     /// A keypress that deletes forward, switches a mode or interrupts, but
     /// cannot insert text. It neither creates nor clears a draft, and a
     /// person still waits for its echo as for typing.
-    #[cfg(feature = "terminal-state-stream")]
     NonInsertingKey,
     /// Right: it moves a cursor at the end of the line nowhere, but may
     /// accept a suggestion the line editor draws after it, which the Host
     /// sees on its screen.
-    #[cfg(feature = "terminal-state-stream")]
     MayAcceptSuggestion,
     /// A bare Escape. It cannot insert text, and during a provider-reported
     /// working turn it may be a person interrupting that turn, which Claude
     /// Code reports through no hook.
-    #[cfg(feature = "terminal-state-stream")]
     RequestsInterrupt,
     /// Terminal control traffic such as focus and pointer reports.
-    #[cfg(feature = "terminal-state-stream")]
     ControlOnly,
 }
 
@@ -63,13 +57,6 @@ pub(crate) enum DraftFold {
     /// nothing.
     MayAcceptSuggestion,
     /// Consume fresh-prompt authority only: terminal control traffic.
-    #[cfg_attr(
-        not(feature = "terminal-state-stream"),
-        expect(
-            dead_code,
-            reason = "only ControlOnly, a terminal-state-stream effect, folds this way"
-        )
-    )]
     WriteOnly,
 }
 
@@ -78,17 +65,11 @@ impl ControllerInputEffect {
     pub(crate) fn draft_fold(self) -> DraftFold {
         match self {
             Self::DraftCapable => DraftFold::Bytes,
-            #[cfg(feature = "terminal-state-stream")]
             Self::ErasesCharacter => DraftFold::Edit(ControllerDraftEdit::Erased(1)),
-            #[cfg(feature = "terminal-state-stream")]
             Self::EditsDraft => DraftFold::Edit(ControllerDraftEdit::EditedUncounted),
-            #[cfg(feature = "terminal-state-stream")]
             Self::RequestsInterrupt => DraftFold::InterruptRequest,
-            #[cfg(feature = "terminal-state-stream")]
             Self::NonInsertingKey => DraftFold::NonInsertingKey,
-            #[cfg(feature = "terminal-state-stream")]
             Self::MayAcceptSuggestion => DraftFold::MayAcceptSuggestion,
-            #[cfg(feature = "terminal-state-stream")]
             Self::ControlOnly => DraftFold::WriteOnly,
         }
     }
@@ -97,18 +78,14 @@ impl ControllerInputEffect {
     /// typed text or submit does; terminal control traffic cannot.
     #[must_use]
     pub(crate) fn may_answer_attention(self) -> bool {
-        #[cfg(feature = "terminal-state-stream")]
-        if self == Self::ControlOnly {
-            return false;
-        }
-        true
+        self != Self::ControlOnly
     }
 
     /// Whether a person waits for this write's echo, so the next output is
     /// published without the projection throttle. Only the Unix Host
     /// throttles its viewport projection; the Windows Host publishes every
     /// output as it arrives.
-    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    #[cfg(unix)]
     #[must_use]
     pub(crate) fn awaits_echo(self) -> bool {
         match self {
@@ -125,7 +102,6 @@ impl ControllerInputEffect {
     /// Parses one already-validated structured intent into its Host-side draft
     /// effect. Resize has no PTY-input effect and is therefore not representable
     /// by the return value.
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn from_non_resize_structured(
         intent: &terminal_state_protocol::input_intent::Intent,
     ) -> Option<Self> {
@@ -162,11 +138,8 @@ impl ControllerInputEffect {
 
 /// `KeyInputIntent::modifiers` bits. Caps lock (bit 4) and num lock (bit 5)
 /// do not change the keys classified here.
-#[cfg(feature = "terminal-state-stream")]
 const SHIFT: u32 = 1;
-#[cfg(feature = "terminal-state-stream")]
 const CONTROL: u32 = 1 << 2;
-#[cfg(feature = "terminal-state-stream")]
 const CHORD: u32 = 0x0f;
 
 /// The effect of a structured key that can never put text into a line
@@ -180,7 +153,6 @@ const CHORD: u32 = 0x0f;
 /// because line editors bind them to word commands and yanks. Tab completes,
 /// Up/Down and PageUp/PageDown can recall history, and other Ctrl letters can
 /// yank, paste or accept a search, so they stay too.
-#[cfg(feature = "terminal-state-stream")]
 fn non_inserting_key_effect(
     key: &terminal_state_protocol::KeyInputIntent,
 ) -> Option<ControllerInputEffect> {
@@ -215,7 +187,6 @@ fn non_inserting_key_effect(
 }
 
 /// Exact DOM names "F1" through "F24", without a sign or leading zero.
-#[cfg(feature = "terminal-state-stream")]
 fn is_function_key(name: &str) -> bool {
     name.strip_prefix('F')
         .and_then(|number| {
@@ -227,7 +198,7 @@ fn is_function_key(name: &str) -> bool {
         .is_some_and(|number| (1..=24).contains(&number))
 }
 
-#[cfg(all(test, feature = "terminal-state-stream"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use terminal_state_protocol::{

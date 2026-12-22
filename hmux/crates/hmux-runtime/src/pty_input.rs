@@ -18,17 +18,13 @@ pub(crate) struct InputApplication {
     /// Bounded failure-class token behind a catch-all wire reason; `None`
     /// whenever the wire reason already names the exact cause.
     pub(crate) detail: Option<String>,
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) input_baseline_output_sequence: Option<u64>,
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) admitted_agent_runtime_revision: Option<u64>,
     /// This write's prompt is now held for its start, and its writer must
     /// start (`held_fresh_prompt`).
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) hold_started: bool,
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[derive(Clone, Copy)]
 pub(crate) struct InputTimingCorrelation {
     pub(crate) client_id: u64,
@@ -36,8 +32,7 @@ pub(crate) struct InputTimingCorrelation {
 }
 
 /// Applies both legacy JSON and structured input through one PTY mutation
-/// authority. This module is intentionally release-dark capable: control-only
-/// and legacy clients still write input when terminal-state-stream is absent.
+/// authority.
 ///
 /// A write that waits for the Host (an agent prompt, a draft-guarded write)
 /// waits outside the PTY writer, then takes the input frame, settles the
@@ -52,22 +47,18 @@ pub(crate) fn apply_pty_input(
     input_effect: ControllerInputEffect,
     admission: InputAdmission,
     requested_controller_generation: Option<u64>,
-    #[cfg(feature = "terminal-state-stream")] timing_correlation: Option<InputTimingCorrelation>,
-    #[cfg(not(feature = "terminal-state-stream"))] _timing_correlation: Option<()>,
+    timing_correlation: Option<InputTimingCorrelation>,
     sender_left: Option<&mut dyn FnMut() -> bool>,
 ) -> Result<InputApplication> {
     // A person at one of the Host's panes: its program is inspected at the
     // first step while they are.
     state.inspection_pace.saw_input(std::time::Instant::now());
-    #[cfg(feature = "terminal-state-stream")]
     let started = std::time::Instant::now();
-    #[cfg(feature = "terminal-state-stream")]
     let _fresh_prompt_write = admission.agent_prompt().and_then(|(target, _)| {
         state
             .agent_prompt_admission
             .fresh_prompt_write(&state.host, &state.fence, target)
     });
-    #[cfg(feature = "terminal-state-stream")]
     let (place, mut sender_left) = if admission.waits_in_line() {
         (
             Some(state.agent_prompt_admission.take_place()?),
@@ -76,10 +67,7 @@ pub(crate) fn apply_pty_input(
     } else {
         (None, None)
     };
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let _ = sender_left;
     loop {
-        #[cfg(feature = "terminal-state-stream")]
         if let Some(refused) = wait_for_host_admission(
             state,
             &admission,
@@ -92,7 +80,6 @@ pub(crate) fn apply_pty_input(
         // What the settle degraded is reported when `output_reports` drops,
         // after `apply_serialized_input` released the input frame (see
         // `OutputReport`), even if it panics.
-        #[cfg(feature = "terminal-state-stream")]
         let mut output_reports = super::pty_output::OutputReports::new(state);
         let applied = apply_serialized_input(
             state,
@@ -100,12 +87,9 @@ pub(crate) fn apply_pty_input(
             input_effect,
             &admission,
             requested_controller_generation,
-            #[cfg(feature = "terminal-state-stream")]
             timing_correlation,
-            #[cfg(feature = "terminal-state-stream")]
             &mut output_reports,
         );
-        #[cfg(feature = "terminal-state-stream")]
         drop(output_reports);
         if let Some(application) = applied? {
             return Ok(application);
@@ -114,7 +98,6 @@ pub(crate) fn apply_pty_input(
         // refuses as a wait that ran out, so the wait never runs past the
         // sender's budget. A pass that found the write admitted still writes,
         // even when that pass itself ends after the budget.
-        #[cfg(feature = "terminal-state-stream")]
         if admission
             .remaining_host_wait(started.elapsed())
             .is_none()
@@ -145,7 +128,6 @@ pub(crate) fn host_exiting(state: &ServerState) -> bool {
 /// wait only spares a sender an early refusal while a person finishes typing
 /// or answering. A write with a `place` in line waits for those before it
 /// too, and gives up once its sender left.
-#[cfg(feature = "terminal-state-stream")]
 fn wait_for_host_admission(
     state: &ServerState,
     admission: &InputAdmission,
@@ -194,7 +176,6 @@ fn wait_for_host_admission(
 /// the prompts an unsubmitted draft now holds published. A fresh prompt
 /// whose sender asked for the hold, and whose start still converges, is held
 /// instead (`held_fresh_prompt`).
-#[cfg(feature = "terminal-state-stream")]
 fn refuse_wait(
     state: &ServerState,
     admission: &InputAdmission,
@@ -227,7 +208,6 @@ fn refuse_wait(
 /// wait ran out with its start still converging. `None` refuses the write as
 /// any other wait that did not end ready: no hold was asked for, the start
 /// ended, or another prompt is held.
-#[cfg(feature = "terminal-state-stream")]
 fn hold_for_start(
     state: &ServerState,
     host: &mut hmux_host::session_host::SessionHost,
@@ -263,10 +243,8 @@ fn apply_serialized_input(
     input_effect: ControllerInputEffect,
     admission: &InputAdmission,
     requested_controller_generation: Option<u64>,
-    #[cfg(feature = "terminal-state-stream")] timing_correlation: Option<InputTimingCorrelation>,
-    #[cfg(feature = "terminal-state-stream")] output_reports: &mut super::pty_output::OutputReports<
-        '_,
-    >,
+    timing_correlation: Option<InputTimingCorrelation>,
+    output_reports: &mut super::pty_output::OutputReports<'_>,
 ) -> Result<Option<InputApplication>> {
     let _input = state.pty_input_serial.lock("input frame");
     let mut prepared: Option<PreparedInput<'_>> = None;
@@ -279,7 +257,6 @@ fn apply_serialized_input(
         // Read under the PTY I/O lock, which keeps output from being applied
         // between this read and the decision. The Host lock follows it here
         // as everywhere on the input path.
-        #[cfg(feature = "terminal-state-stream")]
         let settled = admission.settles_before_write(before_first_byte, || {
             state
                 .host
@@ -291,9 +268,7 @@ fn apply_serialized_input(
         // Only a settled read lets keys keep a fresh brief's authority as a
         // dialog's answer, and an approval's answer go out while the provider
         // writes.
-        #[cfg_attr(not(feature = "terminal-state-stream"), allow(unused_mut))]
         let mut read = ProgramStatusRead::Unsettled;
-        #[cfg(feature = "terminal-state-stream")]
         if settled {
             (writer, read) = super::pty_output::settle_pty_output(state, writer, output_reports);
         }
@@ -315,7 +290,6 @@ fn apply_serialized_input(
                 detail,
             )));
         }
-        #[cfg(feature = "terminal-state-stream")]
         if settled
             && matches!(
                 admission.host_readiness(&host, &state.fence),
@@ -382,7 +356,6 @@ fn apply_serialized_input(
                 PtyWriteOutcome::nonblocking(bytes.len(), writer.write_input(bytes))
             })
         };
-        #[cfg(feature = "terminal-state-stream")]
         state.agent_prompt_admission.notify();
         let (transaction, runtime_state) = match step {
             Ok(InputStep::Pending(runtime_state)) => (None, runtime_state),
@@ -399,12 +372,10 @@ fn apply_serialized_input(
                 )));
             }
         };
-        #[cfg(feature = "terminal-state-stream")]
         let input_baseline_output_sequence = transaction
             .as_ref()
             .filter(|transaction| transaction.outcome.is_written())
             .map(|_| host.current_output_seq());
-        #[cfg(feature = "terminal-state-stream")]
         if let Some(baseline) = input_baseline_output_sequence
             .filter(|_| input_effect.awaits_echo() && prepared.bytes_written() > 0)
         {
@@ -418,11 +389,8 @@ fn apply_serialized_input(
             controller_generation,
             outcome: transaction.outcome,
             detail: None,
-            #[cfg(feature = "terminal-state-stream")]
             input_baseline_output_sequence,
-            #[cfg(feature = "terminal-state-stream")]
             admitted_agent_runtime_revision: transaction.admitted_agent_runtime_revision,
-            #[cfg(feature = "terminal-state-stream")]
             hold_started: false,
         });
         if let Some(runtime_state) = runtime_state {
@@ -484,17 +452,12 @@ fn failure_projection(
     outcome: InputTransactionOutcome,
     detail: Option<String>,
 ) -> InputApplication {
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let _ = prepared;
     InputApplication {
         controller_generation,
         outcome,
         detail,
-        #[cfg(feature = "terminal-state-stream")]
         input_baseline_output_sequence: None,
-        #[cfg(feature = "terminal-state-stream")]
         admitted_agent_runtime_revision: prepared.and_then(PreparedInput::admitted_revision),
-        #[cfg(feature = "terminal-state-stream")]
         hold_started: false,
     }
 }

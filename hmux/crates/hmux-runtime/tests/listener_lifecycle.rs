@@ -1,9 +1,4 @@
-#![cfg(all(
-    unix,
-    feature = "terminal-state-stream",
-    debug_assertions,
-    target_pointer_width = "64"
-))]
+#![cfg(all(unix, debug_assertions, target_pointer_width = "64"))]
 
 use std::fs;
 use std::io::Read;

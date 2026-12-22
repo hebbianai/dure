@@ -1518,9 +1518,9 @@ describe("public CI workflow wiring", () => {
     const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows", "desktop:windows"]
       .flatMap((name) => packageScripts[name].split(" && "))
       .map((command) => command.replace(/^(?:node scripts\/run-hmux-tests\.mjs --|env -u HMUX_GHOSTTY_VT_PROOF_PREFIX) /, ""));
-    // The core that ships is linted for Linux and for Windows, the Windows one
-    // without the Mac's proof that the macOS job exports.
-    expect(gate.filter((command) => command.includes("--features terminal-state-stream"))).toHaveLength(2);
+    // The runtime has one configuration, linted for Linux and for Windows,
+    // the Windows one without the Mac's proof that the macOS job exports.
+    expect(gate.filter((command) => command.includes("terminal-state-stream"))).toHaveLength(0);
     expect(packageScripts["hmux:windows"]).toMatch(/^env -u HMUX_GHOSTTY_VT_PROOF_PREFIX cargo clippy .*--target x86_64-pc-windows-msvc /);
     expect(packageScripts["verify:push:desktop"]).toContain("pnpm desktop:windows");
     const desktop = packageScripts["verify:push:desktop"].split(" && ").find((command) => command.startsWith("cargo clippy"));

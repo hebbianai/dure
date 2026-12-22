@@ -277,7 +277,7 @@ test("the public download retries transient server errors such as a 504", () => 
 });
 
 test.each([
-  ["build-hmux-product-runtime.sh", ["--features", "hmux-runtime/terminal-state-stream"]],
+  ["build-hmux-product-runtime.sh", []],
   ["with-hmux-build-environment.sh", []],
 ])("%s materializes the build environment without changing its consumer's features", (wrapper, features) => {
   const root = temporaryDirectory();
