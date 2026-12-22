@@ -112,6 +112,11 @@ export interface QuickPromptPort {
 	/** What only Dure can do for the agent now, in the composer's words: the
 	 * box shows that one line with a button that opens Dure on the agent. */
 	inDure?: string;
+	/** Only the agent's pane does it (one of Dure's own commands, which
+	 * Work's column does not run): the button opens Dure on that pane. Else
+	 * on the agent's row in Work, which answers what it waits for and shows
+	 * what ended. */
+	inDurePane?: true;
 	/** A send is on its way, from here or from another of its surfaces. */
 	sending: boolean;
 	/** The composer's Send, of its draft as it is now. Nothing where it took

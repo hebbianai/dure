@@ -33,7 +33,12 @@ import type {
 	QuickMessageState,
 	QuickOpening,
 } from "@/lib/quickMessage/quickMessageProtocol";
-import { followQuickTargets, openNewAgent, readQuickTargets } from "@/lib/quickMessage/quickMessageWork";
+import {
+	followQuickTargets,
+	openAgentPane,
+	openNewAgent,
+	readQuickTargets,
+} from "@/lib/quickMessage/quickMessageWork";
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { type DraftPlace, draftAt, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { sendComposerDraft } from "@/lib/team/composerSend";
@@ -72,6 +77,10 @@ interface QuickMessageHostDeps {
 	/** Brings this window forward and opens a row in Work; done once it is
 	 * in front. */
 	openRow?: typeof openWorkRow;
+	/** Brings this window forward and shows the agent's pane, a new one where
+	 * it has none; done once it is in front. Says whether there was a pane
+	 * to show or a place to open one. */
+	openPane?: (agentId: string) => Promise<boolean>;
 	/** Brings this window forward and opens Work's New box; done once it is
 	 * in front. */
 	newAgent?: () => Promise<void>;
@@ -95,6 +104,7 @@ export function installQuickMessageHost({
 	clientOf = (profile) => directConversations().workspaceOf(profile)?.client,
 	sendFirst = sendWriteFirstDraft,
 	openRow = openWorkRow,
+	openPane = openAgentPane,
 	newAgent = openNewAgent,
 	defer = (run) => setTimeout(run, 0),
 	host = crypto.randomUUID(),
@@ -138,6 +148,15 @@ export function installQuickMessageHost({
 	let wanted: string | undefined;
 	/** The showing that Send was pressed in (`sendPrompt`). */
 	let wantedIn: QuickOpening | undefined;
+	/** The words of the chosen recipient's draft that the box's own words
+	 * stand on, as far as this window knows: what the last state told the
+	 * box, or what the box's own last write left there. */
+	let known: { id: string; text: string } | undefined;
+	/** The first state that tells the box of words in that draft which the box
+	 * did not write: its composer returned a send to the draft, or the person
+	 * typed in Dure. What the box typed on a state before this one, it typed
+	 * without them (`typedBefore`). */
+	let foreign = 0;
 	/** What the box says of a post the device keeps, by recipient. */
 	const kept = new Map<string, TeamNotice>();
 	const ids = new WeakMap<TeamDraftFile | DroppedFilePayload, string>();
@@ -194,6 +213,42 @@ export function installQuickMessageHost({
 	/** The agent's draft is on its way between this window and another: its
 	 * composer takes no edit of it, and so neither does the box. */
 	const promptMoving = (prompt: QuickPromptAgent) => useStore.getState().chatDraftMoves[prompt.agentId] !== undefined;
+
+	/** The words of a recipient's draft, where its composer or Work keeps
+	 * them. */
+	const textOf = (target: QuickTarget) => {
+		if (target.prompt) return promptDraft(target.prompt).text;
+		return target.place ? draftAt(useComposerDrafts.getState(), target.place).body : undefined;
+	};
+	/** Takes the chosen recipient's words as they stand, which the state
+	 * numbered `told` tells the box. Where they are not what the box's words
+	 * stand on, another wrote them, and that state is the first to say so.
+	 * Another recipient's words are no change of this one's. */
+	const stands = (target: QuickTarget | undefined, told: number) => {
+		const text = target && textOf(target);
+		if (!target || text === undefined) {
+			known = undefined;
+			return;
+		}
+		const { id } = target.recipient;
+		if (known?.id === id && known.text !== text) foreign = told;
+		known = { id, text };
+	};
+	/** The box's own words went into the draft: what stands there is its. */
+	const wrote = (target: QuickTarget) => {
+		const text = textOf(target);
+		known = text === undefined ? undefined : { id: target.recipient.id, text };
+	};
+	/** Whether the box typed its words on a state (`on`) from before another
+	 * last changed the words of the draft: written, they would take that
+	 * change away, as words a send returned to the draft, which are kept
+	 * nowhere else by then. A change no state has told the box yet goes with
+	 * the next one. The box's own writes are no such change, however many
+	 * arrive on one state while it types. */
+	const typedBefore = (target: QuickTarget, on: number) => {
+		stands(target, rev + 1);
+		return on < foreign;
+	};
 
 	const view = (target: QuickTarget) => {
 		if (target.prompt) {
@@ -260,6 +315,7 @@ export function installQuickMessageHost({
 		if (signature === sent) return;
 		sent = signature;
 		rev += 1;
+		stands(target, rev);
 		publishing = true;
 		try {
 			await publish({ ...state, rev });
@@ -316,6 +372,8 @@ export function installQuickMessageHost({
 		useQuickPrompt.getState().want(undefined);
 		stood = undefined;
 		wanted = undefined;
+		// Shown again, the box takes the draft as it stands then.
+		known = undefined;
 	};
 	const hideBox = async () => {
 		close();
@@ -511,11 +569,23 @@ export function installQuickMessageHost({
 			case "write":
 			case "send": {
 				const prompt = shownPrompt(intent.to);
+				const here = prompt ? undefined : shown(intent.to);
+				const theirs = prompt?.target ?? here?.target;
+				// Typed without words another put in the draft since: none of it is
+				// written or sent. The edit is answered, and the box takes the
+				// draft as it stands.
+				if (theirs && typedBefore(theirs, intent.on.rev)) {
+					behind = false;
+					edit(intent);
+					sync();
+					return;
+				}
 				if (prompt) {
 					behind = false;
 					const written =
 						promptDraft(prompt.prompt).text === intent.body ||
 						changePrompt(prompt, (draft) => ({ ...draft, text: intent.body }));
+					if (written) wrote(prompt.target);
 					edit(intent);
 					// What goes is what the draft holds: nothing of the box's, where
 					// the draft could not take its words. Where the composer has not
@@ -530,9 +600,9 @@ export function installQuickMessageHost({
 					sync();
 					return;
 				}
-				const here = shown(intent.to);
 				if (here && !draftAt(useComposerDrafts.getState(), here.place).sending) {
 					change(here.place, () => ({ body: intent.body }));
+					wrote(here.target);
 				}
 				// Words for one the box no longer writes to have nobody to be kept
 				// for. A draft on its way stays as it is, and the box follows it.
@@ -581,14 +651,16 @@ export function installQuickMessageHost({
 			case "openInDure": {
 				const target = read(last).find((each) => each.recipient.id === intent.id);
 				if (!target) return;
-				void handOver(
-					() =>
-						openRow({
-							key: target.recipient.id,
-							...(target.conversation ? { place: target.conversation } : {}),
-						}),
-					"could not open the agent in Work",
-				);
+				// What its composer says only the agent's pane does is opened
+				// there; all else in Work, as is an agent with nowhere for a pane.
+				const pane = target.prompt && portOf(target)?.inDurePane ? target.prompt.agentId : undefined;
+				void handOver(async () => {
+					if (pane !== undefined && (await openPane(pane))) return;
+					await openRow({
+						key: target.recipient.id,
+						...(target.conversation ? { place: target.conversation } : {}),
+					});
+				}, "could not open the agent in Dure");
 				return;
 			}
 			case "newAgent":

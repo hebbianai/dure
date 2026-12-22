@@ -153,14 +153,18 @@ describe("what a Chat agent's composer says to the quick message box", () => {
 		expect(quickChatSays(composer({ providerExited: true }, { waitsFor: "Read file", command: "/clear" }))).toEqual(exited);
 	});
 
-	it("turns Send off for one of Dure's own commands, names it, and shows the way to Dure", () => {
+	it("turns Send off for one of Dure's own commands, names it, and shows the way to the agent's pane in Dure, which alone runs it", () => {
 		for (const command of ["/clear", "/model"]) {
 			expect(quickChatSays(composer({}, { command }))).toEqual({
 				held: "",
 				sending: false,
 				inDure: t("app.quickMessage.commandInDure", { command }),
+				inDurePane: true,
 			});
 		}
+		// Every other way to Dure leads to the agent's row in Work.
+		expect(quickChatSays(composer({}, { waitsFor: "Read file" }))).not.toHaveProperty("inDurePane");
+		expect(quickChatSays(composer({ providerExited: true }))).not.toHaveProperty("inDurePane");
 		// Over what the agent waits for: it is what the person is doing now.
 		expect(quickChatSays(composer({}, { command: "/clear", waitsFor: "Read file" })).inDure).toBe(
 			t("app.quickMessage.commandInDure", { command: "/clear" }),

@@ -5,6 +5,7 @@ import { presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
 import { chatAttachmentTarget } from "@/lib/agents/chat/chatAttachmentTarget";
 import { conversationPlace } from "@/lib/agents/chat/conversationPresentationState";
 import { nativeConversationRecord } from "@/lib/agents/nativeConversationView";
+import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { requestQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchActivation";
 import { t } from "@/lib/i18n";
 import { type QuickTarget, quickTargets } from "@/lib/quickMessage/quickMessageModel";
@@ -125,6 +126,14 @@ export function followQuickTargets(changed: () => void): () => void {
 	return () => {
 		for (const stop of stops) stop();
 	};
+}
+
+/** The agent's pane, in this window brought forward: the pane it has, or a
+ * new one in the Space shown. Says whether there was one to show or a
+ * place to open one. */
+export async function openAgentPane(agentId: string): Promise<boolean> {
+	await bringWindowForward();
+	return revealAgent(agentId);
 }
 
 /** Work's New box, in this window brought forward. */

@@ -142,6 +142,7 @@ function rig({ defer = (run: () => void) => void setTimeout(run, 0) } = {}) {
 		clientOf: () => "client-1",
 		sendFirst: vi.fn(async () => ({ taken: true, kept: false })),
 		openRow: vi.fn(async () => {}),
+		openPane: vi.fn(async () => true),
 		newAgent: vi.fn(async () => {}),
 		defer,
 		host: "host-1",
@@ -807,6 +808,191 @@ describe("installQuickMessageHost", () => {
 		await host.tell({ kind: "send", seq: 5, to: codex.recipient.id, body: "Ship it" });
 		chatComposer.answer("sent");
 		await vi.waitFor(() => expect(host.deps.hide).toHaveBeenCalledOnce());
+	});
+
+	it("opens Dure on the agent's pane for what its composer says only the pane does, and on its row in Work for all else, or where it has no pane to show", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const chatComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		// One of Dure's own commands: Work's column runs none, its pane does.
+		chatComposer.say({ held: "", inDure: "/clear runs in Dure", inDurePane: true });
+		await host.flush();
+		// The box hears of the line alone: where it leads is this window's.
+		expect(host.last().draft).toEqual({ body: "", files: [], sending: false, held: "", inDure: "/clear runs in Dure" });
+		await host.tell({ kind: "openInDure", id: codex.recipient.id });
+		expect(host.deps.openPane).toHaveBeenCalledWith("agent-codex");
+		expect(host.deps.openRow).not.toHaveBeenCalled();
+		expect(host.deps.hide).toHaveBeenCalledOnce();
+
+		// A request that waits, an exit, a load that failed, a send kept
+		// unconfirmed: Work answers and shows those.
+		await host.tell({ kind: "opened" });
+		chatComposer.say({ inDure: "Permission required" });
+		await host.flush();
+		await host.tell({ kind: "openInDure", id: codex.recipient.id });
+		expect(host.deps.openPane).toHaveBeenCalledOnce();
+		expect(host.deps.openRow).toHaveBeenCalledWith({ key: codex.recipient.id });
+		expect(host.deps.hide).toHaveBeenCalledTimes(2);
+
+		// Nowhere for a pane: its row in Work, as before, and the box hides.
+		host.deps.openPane.mockResolvedValueOnce(false);
+		await host.tell({ kind: "opened" });
+		chatComposer.say({ held: "", inDure: "/model runs in Dure", inDurePane: true });
+		await host.flush();
+		await host.tell({ kind: "openInDure", id: codex.recipient.id });
+		expect(host.deps.openPane).toHaveBeenCalledTimes(2);
+		expect(host.deps.openRow).toHaveBeenCalledTimes(2);
+		expect(host.deps.hide).toHaveBeenCalledTimes(3);
+	});
+
+	it("writes nothing the box typed before another put words in an agent's draft: those words stay, the edit is answered, and the box takes the draft as it stands", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		const box = boxOver(host);
+		await host.tell(box.shown());
+		await host.tell(box.choose(codex.recipient.id));
+		codexComposer.say();
+		await host.flush();
+		expect(box.shows()).toEqual({ to: codex.recipient.id, body: "" });
+		// The person types. Before those words reach this window, the agent's
+		// composer returns a send to the draft, which keeps them nowhere else
+		// by then (useChatComposerSend, the provider's exit).
+		const typed = box.write("typed");
+		useStore.getState().updateChatDraft(CODEX_DRAFT, (draft) => ({ ...draft, text: `kept\n${draft.text}` }));
+		await host.tell(typed);
+		expect(codexDraft().text).toBe("kept\n");
+		expect(codexComposer.edited).not.toHaveBeenCalled();
+		expect(host.last()).toMatchObject({ draft: { body: "kept\n" }, applied: { from: "box-1", seq: typed.seq } });
+		expect(box.shows()).toEqual({ to: codex.recipient.id, body: "kept\n" });
+
+		// The same where the box was told of them while its words were on their
+		// way: it had typed on, and takes no state until its edit is answered.
+		const late = box.write("kept\nand typed on");
+		useStore.getState().updateChatDraft(CODEX_DRAFT, (draft) => ({ ...draft, text: `more\n${draft.text}` }));
+		await host.flush();
+		expect(host.last().draft?.body).toBe("more\nkept\n");
+		expect(late.on.rev).toBeLessThan(host.last().rev);
+		await host.tell(late);
+		expect(codexDraft().text).toBe("more\nkept\n");
+		expect(host.last().applied).toEqual({ from: "box-1", seq: late.seq });
+		expect(box.shows()).toEqual({ to: codex.recipient.id, body: "more\nkept\n" });
+
+		// Typed on the draft as it stands, the box's words are written.
+		await host.tell(box.write("more\nkept\ntyped"));
+		expect(codexDraft().text).toBe("more\nkept\ntyped");
+		expect(codexComposer.edited).toHaveBeenCalledOnce();
+		expect(box.shows()).toEqual({ to: codex.recipient.id, body: "more\nkept\ntyped" });
+	});
+
+	it("writes each of the box's own words typed fast on one state, though this window told it newer ones meanwhile", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		codexComposer.say();
+		await host.flush();
+		// The box types on: each write is done on the state its words were
+		// taken from, and this window tells a new state after each of them.
+		const on = { host: "host-1", rev: host.last().rev };
+		let seq = 1;
+		for (const body of ["S", "Sh", "Ship"]) {
+			seq += 1;
+			await host.tell({ kind: "write", seq, to: codex.recipient.id, body, on });
+			expect(codexDraft().text).toBe(body);
+			expect(host.last()).toMatchObject({ draft: { body }, applied: { from: "box-1", seq } });
+			expect(host.last().rev).toBeGreaterThan(on.rev);
+		}
+		// So is a Send of them, which its composer is asked for once.
+		await host.tell({ kind: "send", seq: 5, to: codex.recipient.id, body: "Ship it", on });
+		expect(codexDraft().text).toBe("Ship it");
+		expect(codexComposer.submit).toHaveBeenCalledOnce();
+	});
+
+	it("sends nothing for a Send of words typed before another put words in the draft, an agent's own or a conversation's", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		codexComposer.say();
+		await host.flush();
+		const before = { host: "host-1", rev: host.last().rev };
+		useStore.getState().updateChatDraft(CODEX_DRAFT, (draft) => ({ ...draft, text: `kept\n${draft.text}` }));
+		await host.flush();
+		await host.tell({ kind: "send", seq: 2, to: codex.recipient.id, body: "Ship it", on: before });
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		expect(codexDraft().text).toBe("kept\n");
+		expect(host.last()).toMatchObject({
+			draft: { body: "kept\n", sending: false },
+			applied: { from: "box-1", seq: 2 },
+		});
+		// A Send of the draft the box was shown goes.
+		await host.tell({ kind: "send", seq: 3, to: codex.recipient.id, body: "kept\nShip it" });
+		expect(codexDraft().text).toBe("kept\nShip it");
+		expect(codexComposer.submit).toHaveBeenCalledOnce();
+		codexComposer.answer(undefined);
+		await host.flush();
+
+		// A conversation's draft, which Work's box keeps: typed there meanwhile.
+		await host.tell({ kind: "choose", seq: 4, id: lead.recipient.id });
+		const shown = { host: "host-1", rev: host.last().rev };
+		useComposerDrafts.getState().change(LEAD_PLACE, () => ({ body: "Typed in Work" }));
+		await host.tell({ kind: "write", seq: 5, to: lead.recipient.id, body: "Typed in the box", on: shown });
+		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("Typed in Work");
+		expect(host.last()).toMatchObject({ draft: { body: "Typed in Work" }, applied: { from: "box-1", seq: 5 } });
+		await host.tell({ kind: "send", seq: 6, to: lead.recipient.id, body: "Typed in the box", on: shown });
+		expect(host.post).not.toHaveBeenCalled();
+		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("Typed in Work");
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 6 });
+		await host.tell({ kind: "send", seq: 7, to: lead.recipient.id, body: "Typed in Work, and the box" });
+		await vi.waitFor(() => expect(host.post).toHaveBeenCalledOnce());
+	});
+
+	it("takes neither another recipient's words nor a new showing for words another put in the draft: what is typed after To changed and back, or once shown again, is written, and a Send typed before a change of it still sends nothing", async () => {
+		useComposerDrafts.getState().change(LEAD_PLACE, () => ({ body: "For the lead" }));
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		const box = boxOver(host);
+		await host.tell(box.shown());
+		await host.tell(box.choose(codex.recipient.id));
+		codexComposer.say();
+		await host.tell(box.write("For Codex"));
+		// To changes, and back: the words shown change, and nobody wrote any.
+		await host.tell(box.choose(lead.recipient.id));
+		expect(box.shows()).toEqual({ to: lead.recipient.id, body: "For the lead" });
+		await host.tell(box.write("For the lead, more"));
+		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("For the lead, more");
+		await host.tell(box.choose(codex.recipient.id));
+		codexComposer.say();
+		await host.flush();
+		expect(box.shows()).toEqual({ to: codex.recipient.id, body: "For Codex" });
+		await host.tell(box.write("For Codex, more"));
+		expect(codexDraft().text).toBe("For Codex, more");
+		// Words put there now are another's, as before To changed.
+		const enter = box.send();
+		useStore.getState().updateChatDraft(CODEX_DRAFT, (draft) => ({ ...draft, text: `kept\n${draft.text}` }));
+		await host.tell(enter);
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		expect(codexDraft().text).toBe("kept\nFor Codex, more");
+		expect(box.shows()).toEqual({ to: codex.recipient.id, body: "kept\nFor Codex, more" });
+
+		// Hidden, the draft changes in Dure. Shown again, the box takes it as
+		// it stands, and what the person types on that is written.
+		await host.tell({ kind: "closed" });
+		useStore.getState().updateChatDraft(CODEX_DRAFT, (draft) => ({ ...draft, text: "Typed in Dure" }));
+		await host.tell(box.shown());
+		codexComposer.say();
+		await host.flush();
+		expect(box.shows()).toEqual({ to: codex.recipient.id, body: "Typed in Dure" });
+		await host.tell(box.write("Typed in Dure, and the box"));
+		expect(codexDraft().text).toBe("Typed in Dure, and the box");
+		await host.tell(box.send());
+		expect(codexComposer.submit).toHaveBeenCalledOnce();
 	});
 
 	it("takes no edit of a draft on its way between windows and says so, the box's late words dropped and no Send of them made", async () => {

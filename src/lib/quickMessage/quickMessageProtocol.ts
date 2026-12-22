@@ -137,7 +137,9 @@ export interface QuickStateRef {
  * done, so nothing lands in another's draft. `on` is the state the box had
  * taken its words from when it was done: what was done on a state from
  * before the box was last shown, or on another main window's, was done to
- * what the box still showed of then, and changes no draft. `opening`
+ * what the box still showed of then, and changes no draft. Nor do words
+ * typed on a state from before another than the box changed the draft's
+ * words: written, they would take that change away. `opening`
  * counts the box's showings: it says that it opened once more while a
  * showing goes unanswered, with the same number. */
 export type QuickMessageIntent = { from: string; on: QuickStateRef } & (

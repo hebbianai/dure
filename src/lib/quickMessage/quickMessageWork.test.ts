@@ -28,6 +28,19 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => {
 	};
 });
 
+/** What bringing an agent's pane forward did, in order. */
+const forward = vi.hoisted(() => ({ did: [] as string[], revealed: true }));
+vi.mock("@/lib/workspace/window/bringWindowForward", () => ({
+	bringWindowForward: async () => void forward.did.push("window forward"),
+}));
+vi.mock("@/lib/agents/nextUpNavigation", async (original) => ({
+	...(await original<object>()),
+	revealAgent: (agentId: string) => {
+		forward.did.push(`pane of ${agentId}`);
+		return forward.revealed;
+	},
+}));
+
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentPinKey } from "@/lib/agents/agentPin";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -37,7 +50,7 @@ import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat"
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import { useQuickPrompt } from "@/lib/quickMessage/quickMessagePrompt";
-import { followQuickTargets, readQuickTargets } from "@/lib/quickMessage/quickMessageWork";
+import { followQuickTargets, openAgentPane, readQuickTargets } from "@/lib/quickMessage/quickMessageWork";
 import { draftPlace } from "@/lib/team/composerDrafts";
 import { conversationKey } from "@/lib/team/teamModel";
 import { useWorkListChoices } from "@/lib/work/workListStore";
@@ -445,5 +458,19 @@ describe("a Chat agent among the quick message box's recipients (#3098)", () => 
 		expect(chattyTarget()?.recipient.kind).toBe("prompt");
 		stop();
 		expect(told(() => chattyIs("exited"))).toBe(false);
+	});
+});
+
+describe("an agent's pane, opened from the quick message box (#3098)", () => {
+	it("brings this window forward first, then shows the agent's pane, and says whether there was a place for one", async () => {
+		forward.did = [];
+		expect(await openAgentPane("chatty")).toBe(true);
+		expect(forward.did).toEqual(["window forward", "pane of chatty"]);
+		forward.revealed = false;
+		try {
+			expect(await openAgentPane("gone")).toBe(false);
+		} finally {
+			forward.revealed = true;
+		}
 	});
 });

@@ -145,8 +145,9 @@ export function mirrorOn(mirror: QuickMirror): QuickStateRef {
  * it applied the box's last edit; until then they stay as typed. Then the
  * box shows the draft as the main window holds it, also where that draft
  * took none of the box's last words (a send of it on its way, a draft
- * between windows): words typed before the box saw that are dropped, so
- * nothing typed over an older draft is written later over what it became.
+ * between windows, words another put there since the state they were typed
+ * on): words typed before the box saw that are dropped, so nothing typed
+ * over an older draft is written later over what it became.
  * Only words whose recipient is gone stay, with nobody chosen. */
 export function mirrorState(mirror: QuickMirror, state: QuickMessageState): QuickMirrorVerdict | undefined {
 	if (state.host === mirror.host && state.rev <= mirror.rev) return undefined;

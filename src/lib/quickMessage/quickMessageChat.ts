@@ -44,7 +44,7 @@ export interface QuickChatComposer {
 
 /** What the port says of Send: `held` while the composer takes no message,
  * with its words; `inDure`, the line of what only Dure can do; `sending`. */
-type QuickChatSays = Pick<QuickPromptPort, "held" | "unread" | "inDure" | "sending">;
+type QuickChatSays = Pick<QuickPromptPort, "held" | "unread" | "inDure" | "inDurePane" | "sending">;
 
 /** Send is off for now, and the composer has no words for it here. One
  * place gives such a state its line: a draft on its way between windows has
@@ -114,9 +114,10 @@ export function quickChatSays(composer: QuickChatComposer): QuickChatSays {
 			return exited();
 	}
 	// Send is open, or closed only for an empty draft, which the box sees
-	// itself. One of Dure's own commands runs on the agent's pane alone.
+	// itself. One of Dure's own commands runs on the agent's pane alone: the
+	// way to Dure leads there, not to Work's column, which runs neither.
 	if (composer.command !== undefined) {
-		return dureActs(t("app.quickMessage.commandInDure", { command: composer.command }));
+		return { ...dureActs(t("app.quickMessage.commandInDure", { command: composer.command })), inDurePane: true };
 	}
 	return { sending: false, ...(composer.waitsFor ? { inDure: composer.waitsFor } : {}) };
 }

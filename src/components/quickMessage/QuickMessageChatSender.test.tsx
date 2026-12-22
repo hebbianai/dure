@@ -13,7 +13,10 @@ import { t } from "@/lib/i18n";
 import type { AgentConversationInvalidationV1, DureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
+import { installQuickMessageHost } from "@/lib/quickMessage/quickMessageHost";
+import type { QuickTarget } from "@/lib/quickMessage/quickMessageModel";
 import { type QuickPromptPort, quickChatPromptAgent, useQuickPrompt } from "@/lib/quickMessage/quickMessagePrompt";
+import type { QuickMessageAsk, QuickMessageIntent, QuickMessageState } from "@/lib/quickMessage/quickMessageProtocol";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { windowChatViews } from "@/lib/team/chatViews";
 import { cloudProvider } from "@/lib/work/cloudPlace";
@@ -299,12 +302,58 @@ function stage(more: (chat: Chat) => Partial<AgentTimelinePageV1> = () => ({}), 
 	return { chat, ...there, view };
 }
 
+/** The hosts a test started, stopped after it. */
+const hosts: (() => void)[] = [];
+/** This window's own host of the box (quickMessageHost.ts) over the sender
+ * it runs: `tell` is the box's side, `states` what the box was told. The
+ * agent is the box's one recipient. */
+function hostOver(chat: Chat) {
+	const target = agentSessionWindowTarget(chat.agent);
+	if (target?.kind !== "chat") throw new Error("Not a Chat agent");
+	const recipient: QuickTarget = {
+		recipient: { id: chat.row, name: chat.agent.name, waits: false, kind: "prompt", files: true },
+		profile: "local",
+		agentId: chat.agent.id,
+		prompt: quickChatPromptAgent(chat.agent, target.profile, true),
+	};
+	const states: QuickMessageState[] = [];
+	let heard: (intent: QuickMessageIntent) => void = () => {};
+	const hide = vi.fn(async () => {});
+	hosts.push(
+		installQuickMessageHost({
+			available: () => true,
+			publish: async (state) => void states.push(state),
+			onIntent: async (listener) => {
+				heard = listener;
+				return () => {};
+			},
+			hide,
+			read: () => [recipient],
+			follow: () => () => {},
+			host: "host-1",
+		}),
+	);
+	const last = () => states[states.length - 1];
+	return {
+		hide,
+		last,
+		/** The box says `ask`, done on the state numbered `on`: the last it was
+		 * told, unless the person did it on an earlier one. */
+		tell: (ask: QuickMessageAsk, on = last()?.rev ?? 0) =>
+			act(async () => {
+				heard({ ...ask, from: "box-1", on: { host: "host-1", rev: on } });
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}),
+	};
+}
+
 beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.launch.mockReturnValue(undefined);
 	mocks.saveFiles.mockResolvedValue(["/saved/notes.txt"]);
 });
 afterEach(() => {
+	for (const stop of hosts.splice(0)) stop();
 	cleanup();
 	mocks.client = undefined;
 	useQuickPrompt.setState(useQuickPrompt.getInitialState(), true);
@@ -470,6 +519,8 @@ describe("QuickMessageChatSender", () => {
 		want(chat);
 		await composer();
 		expect(says()).toMatchObject({ held: undefined, inDure: "Read file", sending: false });
+		// Work answers it: the way to Dure leads to the agent's row there.
+		expect(port()?.inDurePane).toBeUndefined();
 		write(chat, "Use the other file");
 		expect(await sendBy((port() as QuickPromptPort).submit)).toBe("sent");
 		expect(deliverInput).toHaveBeenCalledOnce();
@@ -503,6 +554,7 @@ describe("QuickMessageChatSender", () => {
 		const page = chat.page();
 		await changed(withRows(page, exitRow(2)));
 		await waitFor(() => expect(says()).toMatchObject({ held: "", inDure: t("agents.chat.providerExited") }));
+		expect(port()?.inDurePane).toBeUndefined();
 		expect(port()?.row).toBe(chat.row);
 		expect(await sendBy((port() as QuickPromptPort).submit)).toBeUndefined();
 		expect(deliverInput).not.toHaveBeenCalled();
@@ -542,6 +594,8 @@ describe("QuickMessageChatSender", () => {
 				inDure: t("app.quickMessage.commandInDure", { command }),
 				failure: undefined,
 			});
+			// Only the agent's pane runs it: the way to Dure leads there.
+			expect(port()?.inDurePane).toBe(true);
 			expect(await sendBy(submit)).toBeUndefined();
 			expect(deliverInput).not.toHaveBeenCalled();
 			expect(draftText(chat)).toBe(command);
@@ -551,6 +605,7 @@ describe("QuickMessageChatSender", () => {
 		// Other words: Send is back by itself.
 		write(chat, "clear the cache");
 		expect(says()).toMatchObject({ held: undefined, inDure: undefined });
+		expect(port()?.inDurePane).toBeUndefined();
 		expect(await sendBy(submit)).toBe("sent");
 		expect(deliverInput).toHaveBeenCalledOnce();
 	});
@@ -670,6 +725,75 @@ describe("QuickMessageChatSender", () => {
 		await changed(withRows(chat.page(), exitRow(2)));
 		await waitFor(() => expect(says()).toMatchObject({ held: "", inDure: t("agents.chat.providerExited") }));
 		visibility.mockRestore();
+	});
+
+	it("sends what the box asks this window's host for, by the composer's own send, and the box hides only once the session took it", async () => {
+		const { chat, deliverInput, delivered } = stage();
+		const host = hostOver(chat);
+		await host.tell({ kind: "opened", opening: 1 });
+		await host.tell({ kind: "choose", seq: 1, id: chat.row });
+		await composer();
+		await waitFor(() => expect(host.last()).toMatchObject({ chosen: chat.row, draft: { body: "", sending: false } }));
+		expect(host.last()?.draft).not.toHaveProperty("held");
+		// One of Dure's own commands, typed and entered at once: the host asks,
+		// and the composer sends none.
+		await host.tell({ kind: "send", seq: 2, to: chat.row, body: "/clear" });
+		await waitFor(() =>
+			expect(host.last()?.draft).toMatchObject({
+				body: "/clear",
+				sending: false,
+				held: "",
+				inDure: t("app.quickMessage.commandInDure", { command: "/clear" }),
+			}),
+		);
+		expect(host.last()?.draft).not.toHaveProperty("failure");
+		expect(deliverInput).not.toHaveBeenCalled();
+		expect(host.hide).not.toHaveBeenCalled();
+		// Other words: Send comes back by itself, as the box is told.
+		await host.tell({ kind: "write", seq: 3, to: chat.row, body: "Ship it" });
+		await waitFor(() => expect(host.last()?.draft).toMatchObject({ body: "Ship it", sending: false }));
+		expect(host.last()?.draft).not.toHaveProperty("held");
+		expect(host.last()?.draft).not.toHaveProperty("inDure");
+		// Sent once, and the box hides.
+		await host.tell({ kind: "send", seq: 4, to: chat.row, body: "Ship it" });
+		await waitFor(() => expect(host.hide).toHaveBeenCalledOnce());
+		expect(deliverInput).toHaveBeenCalledOnce();
+		expect(delivered()).toContain("Ship it");
+		expect(draftText(chat)).toBe("");
+	});
+
+	it("keeps the words its composer returns to the draft once the provider exited, though words the box typed before were on their way", async () => {
+		const { chat, deliverInput, changed } = stage();
+		// The backend's answer names no delivery: the session keeps the send.
+		deliverInput.mockResolvedValue("lost" as never);
+		const host = hostOver(chat);
+		await host.tell({ kind: "opened", opening: 1 });
+		await host.tell({ kind: "choose", seq: 1, id: chat.row });
+		await composer();
+		await host.tell({ kind: "send", seq: 2, to: chat.row, body: "Ship it" });
+		await waitFor(() =>
+			expect(host.last()?.draft).toMatchObject({
+				body: "",
+				held: "",
+				inDure: t("ipc.agentConversation.deliveryUnconfirmed"),
+			}),
+		);
+		expect(host.hide).not.toHaveBeenCalled();
+		// The box shows an empty field, and the person types in it.
+		const typedOn = host.last()?.rev ?? 0;
+		// The provider exits: the composer returns the kept send to the draft,
+		// and the session keeps it nowhere else from then.
+		await changed(withRows(chat.page(), exitRow(2)));
+		await waitFor(() => expect(draftText(chat)).toBe("Ship it"));
+		// The box's words, typed before it was told, reach this window now.
+		await host.tell({ kind: "write", seq: 3, to: chat.row, body: "typed" }, typedOn);
+		expect(draftText(chat)).toBe("Ship it");
+		await waitFor(() =>
+			expect(host.last()).toMatchObject({
+				draft: { body: "Ship it", held: "", inDure: t("agents.chat.providerExited") },
+				applied: { from: "box-1", seq: 3 },
+			}),
+		);
 	});
 
 	// Nothing the composer's send runs marks an agent read today. This guards

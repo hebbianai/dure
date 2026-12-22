@@ -102,19 +102,20 @@ export function QuickMessageChatSender({
 		return commandNotice ? { message: commandNotice } : undefined;
 	}, [attachmentError?.message, attachmentError?.detail, attachmentError?.cause, attachmentError?.atMs, commandNotice]);
 
-	const { held, unread, inDure, sending } = says;
+	const { held, unread, inDure, inDurePane, sending } = says;
 	useEffect(() => {
 		useQuickPrompt.getState().hand({
 			row,
 			...(held === undefined ? {} : { held }),
 			...(unread ? { unread: true as const } : {}),
 			...(inDure === undefined ? {} : { inDure }),
+			...(inDurePane ? { inDurePane } : {}),
 			failure,
 			sending,
 			submit,
 			edited,
 		});
-	}, [row, held, unread, inDure, failure, sending, submit, edited]);
+	}, [row, held, unread, inDure, inDurePane, failure, sending, submit, edited]);
 	useQuickPromptPortReturned(row);
 	return null;
 }
