@@ -22,7 +22,10 @@
 //! separated by `:`, or put each at
 //! `artifacts/qa/older-hmux/<version>/hmux-runtime`, then run
 //! `cargo test -p hmux-client --lib -- older_runtimes --ignored`.
-#![cfg(unix)]
+//!
+//! It drives runtimes on this computer, so a build without `local-runtime`,
+//! as the phone's is, leaves it out.
+#![cfg(all(unix, feature = "local-runtime"))]
 
 use super::*;
 use crate::{
