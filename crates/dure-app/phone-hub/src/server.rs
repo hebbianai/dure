@@ -122,6 +122,10 @@ pub(super) struct ServedHub<'a> {
     /// The side that holds this box's agents' mutes. Without it only the
     /// screen changes one.
     pub agent_mutes: Option<&'a dyn super::agent_mute::AgentMutes>,
+    /// The side that stops and removes this box's own agents on the backend.
+    pub agent_removals: Option<&'a dyn super::agent_remove::AgentRemovals>,
+    /// The desktop screen side of agent removal.
+    pub agent_remove_sink: Option<&'a super::agent_remove::AgentRemoveSink>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub conversations: Option<&'a dyn conversation::ConversationSink>,
     /// The side that reads and drives a chat-owned agent's conversation.
@@ -230,6 +234,8 @@ pub struct HubServices {
     /// The side that keeps this box's agents' read marks.
     pub(crate) agent_reads: Option<Arc<dyn super::agent_read::AgentReads>>,
     pub(crate) agent_mutes: Option<Arc<dyn super::agent_mute::AgentMutes>>,
+    pub(crate) agent_removals: Option<Arc<dyn super::agent_remove::AgentRemovals>>,
+    pub(crate) agent_remove_sink: Option<Arc<super::agent_remove::AgentRemoveSink>>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub(crate) conversations: Option<Arc<dyn conversation::ConversationSink>>,
     /// The side that reads and drives a chat-owned agent's conversation.
@@ -289,6 +295,8 @@ impl HubServices {
             agent_settings: None,
             agent_reads: None,
             agent_mutes: None,
+            agent_removals: None,
+            agent_remove_sink: None,
             conversations: None,
             agent_chats: None,
             personal: None,
@@ -337,6 +345,8 @@ impl HubServices {
             agent_settings: self.agent_settings.as_deref(),
             agent_reads: self.agent_reads.as_deref(),
             agent_mutes: self.agent_mutes.as_deref(),
+            agent_removals: self.agent_removals.as_deref(),
+            agent_remove_sink: self.agent_remove_sink.as_deref(),
             conversations: self.conversations.as_deref(),
             agent_chats: self.agent_chats.as_deref(),
             personal: self.personal.as_ref(),
@@ -478,6 +488,27 @@ impl HubServices {
         self
     }
 
+    /// Stop and remove this box's own agents on its backend (`RemoveAgentV1`).
+    #[must_use]
+    pub fn removing_agents(
+        mut self,
+        removals: Arc<dyn super::agent_remove::AgentRemovals>,
+    ) -> Self {
+        self.agent_removals = Some(removals);
+        self
+    }
+
+    /// Ask the desktop screen to stop and remove an Agent before falling back
+    /// to the local backend (`RemoveAgentV1`).
+    #[must_use]
+    pub fn removing_agents_on_screen(
+        mut self,
+        sink: Arc<super::agent_remove::AgentRemoveSink>,
+    ) -> Self {
+        self.agent_remove_sink = Some(sink);
+        self
+    }
+
     /// Ask the screen behind `link` every kind only it answers (#1246):
     /// source control, patches, launches, accounts and settings. `offer` is
     /// the launch offer that screen published. A kind no
@@ -513,6 +544,9 @@ impl HubServices {
         >::new(link())))
         .changing_agent_settings(Arc::new(ScreenSink::<
             dure_hub_protocol::agent_setting::HubAgentSettingResult,
+        >::new(link())))
+        .removing_agents_on_screen(Arc::new(ScreenSink::<
+            dure_hub_protocol::agent_remove::HubAgentRemoveResult,
         >::new(link())))
     }
 

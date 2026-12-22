@@ -92,6 +92,8 @@ export interface AgentChatViewOptions {
   readonly copyText: CopyText;
   /** Opens a page in the system browser, and says so when it can't. */
   readonly openLink: (url: string) => void;
+  /** Optional destructive removal action offered beside recovery actions on failed turns. */
+  readonly onRemove?: () => void;
   /**
    * Be told when the conversation changes (`ipc.hubAgentChatWatch`): resolves
    * with the function that stops the watch. Absent where the computer cannot
@@ -135,19 +137,29 @@ const RECOVERY_LABELS: Record<AgentChatRecovery["kind"], string> = {
  * sentence first, the provider's own words quieter beneath it, and what the
  * phone can do about it.
  */
-function failureRow(failure: AgentChatTurnFailure, recover: (recovery: AgentChatRecovery) => void): HTMLElement {
+function failureRow(
+  failure: AgentChatTurnFailure,
+  recover: (recovery: AgentChatRecovery) => void,
+  onRemove?: () => void,
+): HTMLElement {
   const block = element("div", "agent-chat__failure");
   block.append(element("p", "agent-chat__failure-sentence", t(failure.copy)));
   if (failure.detail) {
     block.append(withMessageLang(element("p", "agent-chat__failure-detail", failure.detail), failure.detail));
   }
-  if (failure.recoveries.length > 0) {
+  if (failure.recoveries.length > 0 || onRemove) {
     const actions = element("div", "agent-chat__failure-actions");
     for (const recovery of failure.recoveries) {
       const button = element("button", "chat__meta-action", t(RECOVERY_LABELS[recovery.kind]));
       button.type = "button";
       button.addEventListener("click", () => recover(recovery));
       actions.append(button);
+    }
+    if (onRemove) {
+      const removeButton = element("button", "chat__meta-action chat__meta-action--destructive", t("agentRemove.action"));
+      removeButton.type = "button";
+      removeButton.addEventListener("click", () => onRemove());
+      actions.append(removeButton);
     }
     block.append(actions);
   }
@@ -160,10 +172,11 @@ interface ItemRowContext {
   readonly opened: Set<string>;
   readonly failure?: AgentChatTurnFailure;
   readonly recover: (recovery: AgentChatRecovery) => void;
+  readonly onRemove?: () => void;
 }
 
 function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefined {
-  const { copyText, opened, failure, recover } = context;
+  const { copyText, opened, failure, recover, onRemove } = context;
   const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure]), draw });
   switch (item.kind) {
     case "message": {
@@ -187,7 +200,7 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
     }
     case "status":
       return row(() =>
-        failure ? failureRow(failure, recover) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
+        failure ? failureRow(failure, recover, onRemove) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
       );
     case "error":
       return row(() => element("p", "agent-chat__error-row", item.message));
@@ -295,6 +308,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
             recover: (recovery) => {
               if (sequence !== undefined) recover(sequence, recovery);
             },
+            ...(options.onRemove && !quiet ? { onRemove: options.onRemove } : {}),
           });
           return row ? [row] : [];
         }),

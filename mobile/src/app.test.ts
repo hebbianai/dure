@@ -35,6 +35,8 @@ let pairOfflineError: unknown;
 let rejectNextAccountSwitch = false;
 /** Why the computer refuses the next agent setting; undefined applies it. */
 let refuseNextAgentSetting: string | undefined;
+/** Why the computer refuses the next agent removal; undefined removes it. */
+let refuseNextAgentRemove: string | undefined;
 /** The computer answers an applied setting before its catalog carries it:
  * the change lands after the next catalog read. */
 let catalogLagsAgentSetting = false;
@@ -588,6 +590,18 @@ vi.mock("@tauri-apps/api/core", () => ({
         if (catalogLagsAgentSetting) lateCatalog = publish;
         else publish();
         return Promise.resolve({ applied: true, detail: null, code: null });
+      }
+      case "hub_remove_agent": {
+        if (refuseNextAgentRemove !== undefined) {
+          const code = refuseNextAgentRemove;
+          refuseNextAgentRemove = undefined;
+          return Promise.resolve({ removed: false, detail: null, code });
+        }
+        const { agentId } = args.input as { agentId: string; actionId: string };
+        hubCatalogSessions = hubCatalogSessions?.filter(
+          (session) => session.presentation?.agentId !== agentId,
+        );
+        return Promise.resolve({ removed: true, detail: null, code: null });
       }
       case "hub_switch_session_account":
         if (rejectNextAccountSwitch) {
@@ -6991,6 +7005,49 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(catalogReads()).toBe(before + 2);
     expect(root.querySelector(".session-row__muted")).not.toBeNull();
     expect(await menuLabels()).toContain(t("agentSetting.notifications.unmute"));
+  });
+
+  it("deletes a removable agent from the row menu after confirmation", async () => {
+    pairedLaptop();
+    hubCatalogSessions = [{
+      ...remoteSession(),
+      session_id: "hub-removable",
+      session_name: "broken-worker",
+      workspace_id: "agent-ide",
+      provider_id: "claude-code",
+      launch_program: null,
+      box_id: "this-laptop",
+      box_label: "맥북",
+      presentation: { kind: "agent", agentId: "agent-dead-1", removable: true },
+    }];
+    const root = await openAllSessions();
+    const row = () =>
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) =>
+        node.textContent?.includes("broken-worker"),
+      );
+
+    await holdRow(row());
+    await settle();
+    const removeItem = [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")]
+      .find((item) => item.textContent === t("agentRemove.action"));
+    expect(removeItem).toBeDefined();
+    removeItem?.click();
+    await settle();
+
+    // Confirmation dialog opens before any hub request is sent.
+    expect(root.querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(invocations.some((entry) => entry.command === "hub_remove_agent")).toBe(false);
+
+    pick(root, ".confirm-dialog__button--confirm").click();
+    await settle();
+
+    const removeCall = invocations.find((entry) => entry.command === "hub_remove_agent");
+    expect(removeCall?.args).toMatchObject({
+      id: HUB_ID,
+      input: { agentId: "agent-dead-1" },
+    });
+    expect(root.querySelector(".toast--neutral")?.textContent).toBe(t("agentRemove.done"));
+    expect(row()).toBeUndefined();
   });
 
   it("shows why the last attach was refused until a controlling attach succeeds", async () => {

@@ -11,8 +11,8 @@ use super::journal::{
 use super::{
     ClaudeStructuredRecordedFailureV1, ClaudeStructuredRuntimeErrorV1,
     ClaudeStructuredRuntimeManager, PreparedClaudeRuntime, map_query_retirement_error,
-    predecessor_binding, relay_generation_is_absent, runtime_directory_for_query,
-    runtime_query_identity,
+    predecessor_binding, relay_generation_is_absent, runtime_directory_exists,
+    runtime_directory_for_query, runtime_query_identity,
 };
 use crate::claude_conversation_host::{
     ClaudeConversationAttachEffectV1, ClaudeConversationHostErrorV1,
@@ -350,6 +350,28 @@ where
             && previous.retirement_authority().is_none())
     }
 
+    fn previous_target_is_inactive(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        source_identity: &ClaudeDch1QueryIdentity,
+        previous_target: &ClaudeDch1QueryIdentity,
+    ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+        let previous_directory = runtime_directory_for_query(
+            &self.configuration,
+            &binding.interaction_session_id,
+            previous_target,
+        )?;
+        if !runtime_directory_exists(&previous_directory)? {
+            return Ok(true);
+        }
+        let previous = read_journal(&previous_directory)?;
+        Ok(matches!(
+            previous.state(),
+            ClaudeRuntimeLaunchStateV1::Failed | ClaudeRuntimeLaunchStateV1::Stopped
+        ) && previous.query_identity() == *previous_target
+            && previous.provider_predecessor() == Some(source_identity))
+    }
+
     pub(super) async fn retire_query_before_stop(
         &self,
         binding: &AgentInteractionBindingV1,
@@ -418,6 +440,18 @@ where
         if authority.phase == ClaudeDch1ProviderRetirementPhase::Retired
             && authority.allowed_target.as_ref() != allowed_target
         {
+            if let (Some(previous_target), None) =
+                (authority.allowed_target.as_ref(), allowed_target)
+            {
+                // Terminal stop with no successor: if the earlier replacement
+                // target never created a runtime directory or already reached a
+                // terminal state, no live successor is fenced by this
+                // retirement and stop cleanup can release it cleanly.
+                if self.previous_target_is_inactive(binding, &authority.source, previous_target)? {
+                    return Ok(());
+                }
+                return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            }
             if authority.allowed_target.is_some() || allowed_target.is_none() {
                 return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
             }

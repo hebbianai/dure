@@ -627,6 +627,28 @@ pub fn send_agent_setting(
         .map_err(|error| HubClientError::Protocol(error.to_string()))
 }
 
+/// Stop and remove an agent on the paired computer while preserving its
+/// workspace and conversation history (`RemoveAgentV1`).
+///
+/// # Errors
+/// When the pin is unusable, the computer is unreachable, or it answers in a
+/// version this build does not read.
+pub fn send_agent_remove(
+    endpoint: &str,
+    relay: Option<(&str, &str)>,
+    pinned_fingerprint: &str,
+    token: &str,
+    request: HubRequest,
+) -> Result<dure_hub_protocol::agent_remove::HubAgentRemoveResult, HubClientError> {
+    if !fingerprint::is_fingerprint(pinned_fingerprint) {
+        return Err(HubClientError::UnusablePin);
+    }
+    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
+    let _ack = handshake_for(&mut tls, token, request)?;
+    dure_hub_protocol::agent_remove::read(&mut tls)
+        .map_err(|error| HubClientError::Protocol(error.to_string()))
+}
+
 /// Raise an agent's read mark on the paired computer (`MarkAgentReadV1`,
 /// #2056). A mark only rises, so a retry changes nothing.
 ///

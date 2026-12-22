@@ -61,13 +61,8 @@ import {
   retryKeepsPress,
 } from "./accountSwitch";
 import { type AccountSheetStage, renderAccountSheet } from "./accountSwitchView";
-import {
-  type AgentSettingAction,
-  agentSettingActions,
-  agentSettingMenuItem,
-  agentSettingRefusalText,
-  agentSettingShown,
-} from "./agentSettings";
+import { type AgentSettingAction, agentSettingActions, agentSettingMenuItem, executeAgentSetting } from "./agentSettings";
+import { type RemovableAgent, type RemoveConfirmState, executeAgentRemove, removeAgentMenuItem, renderRemoveAgentConfirm } from "./agentRemove";
 import { describePairingError, pairedNotice } from "./pairingCopy";
 import { forgetEverything } from "./phoneForget";
 import {
@@ -544,6 +539,7 @@ interface State {
    * session, and its answer must still be readable afterwards.
    */
   accountSheet?: AccountSheet;
+  removeConfirm?: RemoveConfirmState;
   /**
    * The last refused attach per session, as this phone saw it.
    *
@@ -830,6 +826,7 @@ export function startApp(root: HTMLElement): () => void {
   /** The chat-only screen's chat: a chat-owned agent's, or an ended one's. */
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
     agent: (id) => home.agentWay(id, actionsOpenSession), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
+    removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
     asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
       open: actionsOpenSession, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer) } });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
@@ -1061,7 +1058,7 @@ export function startApp(root: HTMLElement): () => void {
 
   const listBeside = () => Boolean(view.querySelector(".workspace__list")?.getClientRects().length);
   const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" || listBeside()) && !state.computersSheet &&
-    !state.rowMenu && !state.rowInfo && !state.accountSheet && !state.workSearch && !state.opening &&
+    !state.rowMenu && !state.rowInfo && !state.accountSheet && !state.removeConfirm && !state.workSearch && !state.opening &&
     document.visibilityState !== "hidden";
   /**
    * Put what home lists into the state and redraw the list where it shows. A
@@ -1506,6 +1503,11 @@ export function startApp(root: HTMLElement): () => void {
         const sheet = accountSheetView(state.accountSheet);
         if (sheet) view.append(sheet);
       }
+    }
+    if (state.removeConfirm) {
+      const target = state.removeConfirm;
+      const cancel = nativeBack.bind(() => { if (!state.removeConfirm?.busy) setState({ removeConfirm: undefined }); });
+      view.append(renderRemoveAgentConfirm(target, { cancel, confirm: () => void removeAgent(target) }));
     }
     if (state.workSearch && (state.screen.kind === "home" || state.screen.kind === "sessions"))
       nativeBack.bind(() => setState({ workSearch: undefined }));
@@ -2107,6 +2109,9 @@ export function startApp(root: HTMLElement): () => void {
       // list bare in between.
       run: () => setState({ rowMenu: undefined, rowInfo: { sessionId: row.sessionId } }),
     });
+    const removeItem = removeAgentMenuItem(Object.values(state.hubSessions), row.sessionId, row.title,
+      (target) => setState({ rowMenu: undefined, removeConfirm: target }));
+    if (removeItem) items.push(removeItem);
     return renderSessionRowMenu(
       {
         anchor: open.anchor,
@@ -2272,33 +2277,19 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
-  /**
-   * Ask the computer to apply one setting, such as a mute. The row's state
-   * comes from the catalog, so it is read again whatever the answer: a
-   * refusal for a silent screen, or a lost answer, may still have applied it.
-   */
-  async function changeAgentSetting(action: AgentSettingAction): Promise<void> {
-    let applied = false;
-    let refusal: string | undefined;
-    try {
-      const answer = await ipc.hubSetAgentSetting(action.hubId, action.agentId, action.setting);
-      applied = answer.applied;
-      if (applied) report(action.done);
-      else refusal = agentSettingRefusalText(answer.code);
-    } catch (error) {
-      refusal = describeError(error);
-    }
-    try {
-      await readHubs({ fresh: true });
-      // The computer answers just before it republishes its catalog; when
-      // this read came first, the next one carries the change.
-      if (applied && !agentSettingShown(Object.values(state.hubSessions), action)) await readHubs({ fresh: true });
-    } finally {
-      // A read clears the banner, its own place for a failure, so the
-      // refusal is shown once the reads are done.
-      if (refusal !== undefined) setState({ banner: refusal });
-    }
-  }
+  const changeAgentSetting = (action: AgentSettingAction) => executeAgentSetting(action, {
+    apply: ipc.hubSetAgentSetting, describeError, report, refresh: () => readHubs({ fresh: true }),
+    hubs: () => Object.values(state.hubSessions), onRefusal: (banner) => setState({ banner }),
+  });
+
+  const removeAgent = (target: RemovableAgent) => {
+    if (state.removeConfirm?.busy) return Promise.resolve();
+    setState({ removeConfirm: { ...target, busy: true } });
+    return executeAgentRemove(target, newActionId(), {
+      describeError, report, refresh: () => readHubs({ fresh: true }), onRefusal: (banner) => setState({ banner }),
+      finish: (removed) => setState({ removeConfirm: undefined, ...(removed && (state.screen.kind === "agent-chat" || state.screen.kind === "terminal") && state.screen.session.session_id === target.sessionId ? { screen: { kind: "home" } } : {}) }),
+    });
+  };
 
   /** Remember why this session's attach was refused, for its info sheet. */
   function noteAttachFailure(sessionId: string, detail: string | undefined): void {

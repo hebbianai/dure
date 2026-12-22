@@ -1287,6 +1287,19 @@ describe("the chat of a chat-owned agent", () => {
     expect(container.querySelector(".agent-chat__failure-actions")).toBeNull();
   });
 
+  it("offers a Delete agent button on a failed turn when onRemove is provided", async () => {
+    const onRemove = vi.fn();
+    const { container } = open({
+      fetch: vi.fn(async () => answer(overloaded())),
+      onRemove,
+    });
+    await flush();
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__failure-actions button")];
+    expect(buttons.map((b) => b.textContent)).toEqual([t("chat.retry"), t("agentRemove.action")]);
+    buttons[1]?.click();
+    expect(onRemove).toHaveBeenCalledTimes(1);
+  });
+
   it("says a failure in the phone's language", async () => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
     try {

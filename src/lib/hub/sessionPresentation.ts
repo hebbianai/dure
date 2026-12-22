@@ -113,6 +113,9 @@ export interface SessionPresentation
 	 * know the mark, where the backend keeps none, and from older desktops:
 	 * the phone then goes by its own record. */
 	readonly read?: AgentResultRead;
+	/** Whether this computer accepts `RemoveAgentV1` for this row's agent.
+	 * Absent from older computers; an older phone ignores it. */
+	readonly removable?: boolean;
 }
 
 /** The Agent a row shows and who manages it, as the relation owner says. */
@@ -138,6 +141,9 @@ type PresentationRow = SpacesFacetSource & {
 	readonly switchingAccount?: boolean;
 	readonly hostWait?: AgentHostWait;
 	readonly read?: AgentResultRead;
+	/** Whether this computer accepts `RemoveAgentV1` for this row's agent.
+	 * Absent from older computers; an older phone ignores it. */
+	readonly removable?: boolean;
 };
 
 /** Whether the phone may change each kind on the row's Agent: only where

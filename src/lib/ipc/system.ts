@@ -13,6 +13,7 @@ import {
 	readHubHostState,
 } from "@/lib/hub/hostState";
 import type { HubTerminalWidthSnapshot } from "@/lib/hub/terminalWidthStore";
+import type { HubAgentRemoveReply } from "@/lib/hub/agentRemoveWire";
 import type { HubAgentSettingReply } from "@/lib/hub/agentSettingWire";
 import type { HubFileDiffReply, RemoteFileDiff } from "@/lib/hub/fileDiffBridge";
 import type { HubGitStatusReply, RemoteGitStatus } from "@/lib/hub/gitStatusBridge";
@@ -672,6 +673,12 @@ export const hubAgentSettingResult = (
 	requestId: string,
 	result: HubAgentSettingReply,
 ) => invoke<boolean>("hub_agent_setting_result", { requestId, result });
+
+/** The answer to a phone's agent removal request. */
+export const hubAgentRemoveResult = (
+	requestId: string,
+	result: HubAgentRemoveReply,
+) => invoke<boolean>("hub_agent_remove_result", { requestId, result });
 
 /**
  * 폰이 물은 "이 세션이 뭘 바꿨나" 에 대한 답.

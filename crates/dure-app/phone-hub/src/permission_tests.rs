@@ -7,6 +7,7 @@ use super::*;
 use crate::agent_chat::{AgentChatSink, BackendFailure, ChatAction, ChatChanges};
 use crate::agent_mute::AgentMutes;
 use crate::agent_read::{AgentReads, Marks};
+use crate::agent_remove::AgentRemovals;
 use crate::conversation::{
     ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
     TranscriptRequest,
@@ -22,6 +23,7 @@ use dure_hub_protocol::agent_chat::{
     AgentChatAnswer, AgentChatRefusal, HubAgentChatActionResult, HubAgentChatTimelineResult,
 };
 use dure_hub_protocol::agent_read::HubAgentReadResult;
+use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
 use dure_hub_protocol::agent_setting::{AgentSetting, HubAgentSettingResult};
 use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
 use dure_hub_protocol::conversation::{
@@ -111,6 +113,7 @@ kinds! {
     AgentApprovalAnswerV1 => Write,
     SshKeyAnswerV1 => Write,
     SetAgentSettingV1 => Write,
+    RemoveAgentV1 => Write,
     MarkAgentReadV1 => Write,
     NoticeV1 => Read,
     RedeemOfferV1 => NotAPhones,
@@ -155,6 +158,7 @@ asks_the_screen! {
     crate::start_agent::StartAgentRequest => HubStartAgentResult, HubStartAgentResult::refused_with_code("no", "no");
     crate::session_account::SessionAccountRequest => HubSessionAccountResult, HubSessionAccountResult::refused("no", "no");
     crate::agent_setting::AgentSettingRequest => HubAgentSettingResult, HubAgentSettingResult::applied();
+    crate::agent_remove::AgentRemoveRequest => HubAgentRemoveResult, HubAgentRemoveResult::removed();
 }
 
 impl ConversationSink for Sides {
@@ -290,6 +294,21 @@ impl AgentMutes for Sides {
         (agent_id == OWN).then(|| {
             self.write(agent_id, permission);
             HubAgentSettingResult::applied()
+        })
+    }
+}
+
+impl AgentRemovals for Sides {
+    fn remove(
+        &self,
+        agent_id: &str,
+        _: &str,
+        _: Duration,
+        permission: &PhonePermission,
+    ) -> Option<HubAgentRemoveResult> {
+        (agent_id == OWN).then(|| {
+            self.write(agent_id, permission);
+            HubAgentRemoveResult::removed()
         })
     }
 }
@@ -515,6 +534,13 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             &[],
         ),
         with(
+            HubRequest::RemoveAgentV1 {
+                agent_id: id("agent"),
+                action_id: id("remove-1"),
+            },
+            &[],
+        ),
+        with(
             HubRequest::MarkAgentReadV1 {
                 agent_id: id("agent"),
                 terminal_epoch: id("terminal"),
@@ -575,6 +601,8 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             .switching_accounts(sides.clone())
             .marking_reads(sides.clone())
             .changing_agent_settings(sides.clone())
+            .removing_agents_on_screen(sides.clone())
+            .removing_agents(sides.clone())
             .holding_mutes(sides.clone())
             .serving_agent_chats(sides.clone())
             .serving_personal(sides.clone())
