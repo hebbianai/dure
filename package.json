@@ -68,6 +68,7 @@
     "verify:push:mobile-rust": "node scripts/run-with-build-storage.mjs mobile -- corepack pnpm verify:push:mobile-rust:implementation",
     "verify:push:mobile-rust:implementation": "cargo fmt --manifest-path mobile/src-tauri/Cargo.toml --all --check && cargo test --locked --manifest-path mobile/src-tauri/Cargo.toml --all-targets && cargo clippy --locked --manifest-path mobile/src-tauri/Cargo.toml --all-targets -- -D warnings",
     "mobile-rust:ios": "cargo check --locked --manifest-path mobile/src-tauri/Cargo.toml --target aarch64-apple-ios",
+    "mobile-rust:android": "node scripts/mobile-rust-android.mjs",
     "gate:scope": "node scripts/gate-scope.mjs",
     "verify:changed": "node scripts/verify-changed.mjs",
     "verify:frontend": "node scripts/run-with-build-storage.mjs frontend -- corepack pnpm verify:frontend:implementation",
