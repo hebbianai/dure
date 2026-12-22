@@ -222,8 +222,8 @@ where
     }
 
     /// The Agent's binding, made when it has none, and how its launch finds
-    /// its account: an Agent already bound keeps a forgotten account, and a
-    /// new one takes only a registered account.
+    /// its account: an Agent whose launch committed keeps a forgotten
+    /// account, and a new one takes only a registered account.
     async fn ensure_binding(
         &self,
         request: &StructuredProviderOpenRequestV1,
@@ -250,7 +250,20 @@ where
                     &binding,
                     request,
                 )?;
-                (binding, AccountLookup::Bound)
+                // A conversation alone is no launch: a start that failed or
+                // was cut off before it committed is retried as a new one.
+                let committed = self
+                    .store
+                    .agent_runtime_selection(&request.agent_id)
+                    .await
+                    .map_err(|_| unavailable())?
+                    .is_some();
+                let lookup = if committed {
+                    AccountLookup::Bound
+                } else {
+                    AccountLookup::Registered
+                };
+                (binding, lookup)
             }
             None => {
                 let binding =
@@ -496,7 +509,7 @@ where
             .credential_profiles
             .prepare_for_launch_found(provider_id, execution_profile, lookup)
             .await
-            .map_err(|failure| map_credential_error(failure.error))?;
+            .map_err(|failure| map_credential_error(failure.error).with_detail(failure.detail))?;
         let expected_home = prepared
             .resolved()
             .map(|profile| profile.directory().to_path_buf());

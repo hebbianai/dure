@@ -1411,6 +1411,18 @@ where
         selection: &AgentRuntimeSelectionV1,
         binding: &AgentInteractionBindingV1,
     ) -> Result<AgentInteractionBindingV1, ClaudeStructuredRuntimeErrorV1> {
+        self.attach_existing_with_detail(selection, binding)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    /// `attach_existing`, keeping what an unavailable account lacked so the
+    /// refusal can say which account to add again.
+    pub(crate) async fn attach_existing_with_detail(
+        &self,
+        selection: &AgentRuntimeSelectionV1,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<AgentInteractionBindingV1, ClaudeStructuredReplacementFailureV1> {
         self.attach_existing_found(selection, binding, AccountLookup::Bound)
             .await
     }
@@ -1422,7 +1434,7 @@ where
         selection: &AgentRuntimeSelectionV1,
         binding: &AgentInteractionBindingV1,
         lookup: AccountLookup,
-    ) -> Result<AgentInteractionBindingV1, ClaudeStructuredRuntimeErrorV1> {
+    ) -> Result<AgentInteractionBindingV1, ClaudeStructuredReplacementFailureV1> {
         selection
             .validate()
             .map_err(|_| ClaudeStructuredRuntimeErrorV1::RequestInvalid)?;
@@ -1434,7 +1446,7 @@ where
         if selection.interaction_profile != AgentInteractionProfileV1::StructuredProtocol
             || selection.provider_id.as_str() != CLAUDE_PROVIDER_ID
         {
-            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
         }
 
         let context = self
@@ -1442,7 +1454,7 @@ where
             .await?
             .ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
         if !context.binding.same_runtime_authority(binding) {
-            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
         }
         let authoritative_binding = context.binding.clone();
         let launch_options = ClaudeStructuredLaunchOptionsV1::from_selection(selection);
@@ -1462,7 +1474,7 @@ where
                 || existing.cwd != context.cwd
                 || existing.launch_options != launch_options
             {
-                return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+                return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
             }
             if self
                 .host
@@ -1508,7 +1520,7 @@ where
                     self.complete_failed_runtime_cleanup(&context.cwd, &mut prepared)
                         .await?;
                 }
-                return Err(recorded_failure_error(&failure));
+                return Err(recorded_failure_error(&failure).into());
             }
             ClaudeRuntimeLaunchStateV1::Attached => {}
             ClaudeRuntimeLaunchStateV1::Prepared
@@ -1543,7 +1555,10 @@ where
                 lookup,
             )
             .await
-            .map_err(|failure| map_credential_error(failure.error))?;
+            .map_err(|failure| ClaudeStructuredReplacementFailureV1 {
+                detail: failure.detail,
+                ..ClaudeStructuredReplacementFailureV1::from(map_credential_error(failure.error))
+            })?;
         let environment = prepared_claude_environment(
             &self.configuration.environment,
             &prepared_profile.environment(),
@@ -1569,7 +1584,7 @@ where
             Err(error) => {
                 self.record_host_attach_failure(&context.cwd, &mut prepared, &error)
                     .await?;
-                return Err(ClaudeStructuredRuntimeErrorV1::HostAttachFailed);
+                return Err(ClaudeStructuredRuntimeErrorV1::HostAttachFailed.into());
             }
         };
         let attached_binding = attachment.binding;
@@ -1579,7 +1594,7 @@ where
             || attachment.identity.runtime_generation != attached_binding.runtime.runtime_generation
             || attachment.identity.query_epoch != attached_binding.runtime.provider_epoch
         {
-            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
         }
         tell_reattached_relay(conversation_observer.as_ref(), &attached_binding);
         let receipt = ClaudeStructuredLaunchReceiptV1 {
@@ -1633,11 +1648,10 @@ where
         context: ClaudeRuntimeContext,
         launch_options: ClaudeStructuredLaunchOptionsV1,
         lookup: AccountLookup,
-    ) -> Result<AgentInteractionBindingV1, ClaudeStructuredRuntimeErrorV1> {
+    ) -> Result<AgentInteractionBindingV1, ClaudeStructuredReplacementFailureV1> {
         let receipt = self
             .launch_context(context, launch_options, LaunchCredential::Found(lookup))
-            .await
-            .map_err(|failure| failure.error)?;
+            .await?;
         let replacement = self
             .conversation_service
             .binding(&receipt.interaction_session_id)
@@ -1647,7 +1661,7 @@ where
         if replacement.runtime.runtime_generation != receipt.runtime_generation
             || replacement.runtime.provider_epoch != receipt.query_epoch
         {
-            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
         }
         Ok(replacement)
     }
@@ -2057,9 +2071,17 @@ where
             .binding_for_agent(&request.agent_id)
             .await
             .map_err(map_conversation_error)?;
-        // An Agent already bound keeps a forgotten account; a new one takes
-        // only a registered account.
-        let lookup = if existing_binding.is_some() {
+        // An Agent whose launch committed keeps a forgotten account. A new
+        // one, or a start that failed or was cut off before it committed,
+        // takes only a registered account.
+        let committed = existing_binding.is_some()
+            && self
+                .store
+                .agent_runtime_selection(&request.agent_id)
+                .await
+                .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?
+                .is_some();
+        let lookup = if committed {
             AccountLookup::Bound
         } else {
             AccountLookup::Registered
@@ -2154,15 +2176,18 @@ where
                         runtime_generation: attached.runtime.runtime_generation,
                         query_epoch: attached.runtime.provider_epoch,
                     },
-                    Err(
-                        ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired
-                        | ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired
-                        | ClaudeStructuredRuntimeErrorV1::RuntimeLaunchRequired,
-                    ) => {
+                    Err(failure)
+                        if matches!(
+                            failure.error,
+                            ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired
+                                | ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired
+                                | ClaudeStructuredRuntimeErrorV1::RuntimeLaunchRequired
+                        ) =>
+                    {
                         self.launch_with_options(launch_request, launch_options, lookup)
                             .await?
                     }
-                    Err(error) => return Err(error.into()),
+                    Err(failure) => return Err(failure),
                 },
                 None => {
                     self.launch_with_options(launch_request, launch_options, lookup)
