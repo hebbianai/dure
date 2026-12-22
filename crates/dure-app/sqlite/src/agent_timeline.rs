@@ -26,6 +26,7 @@ use sqlx::{Row, SqliteConnection, SqlitePool};
 use crate::agent_runtime_close::{ensure_open_on, ensure_runtime_binding_write_on};
 use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, serialization, storage};
 use crate::records::agent_from_row;
+use crate::tool_call_input::{clear_running_copy_on, is_same_item};
 use crate::write_receipts::outlived_its_receipt;
 
 /// Indexed lifecycle metadata stays derived from the authoritative timeline payload.
@@ -2189,7 +2190,7 @@ pub(crate) async fn append_item_on(
     .map_err(|error| map_sqlx("read_agent_timeline_item", error))?
     {
         let existing = timeline_row_from_row(row)?;
-        if existing.item == *item && existing.cursor.epoch == binding.timeline_epoch {
+        if is_same_item(&existing.item, item) && existing.cursor.epoch == binding.timeline_epoch {
             return Ok(false);
         }
         return Err(identity_conflict(
@@ -2230,6 +2231,7 @@ pub(crate) async fn append_item_on(
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("append_agent_timeline_item", error))?;
+    clear_running_copy_on(connection, binding, &item.body, sequence).await?;
     Ok(true)
 }
 
