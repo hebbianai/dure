@@ -150,7 +150,10 @@ function NewComposer({
 				files: typeof next === "function" ? next([...files]) : next,
 			})),
 		scope: NEW_AGENT_DRAFT,
-		onError: setError,
+		onError: (message) => {
+			setCause(undefined);
+			setError(message);
+		},
 		onReadyToSubmit: () => void submit(),
 		keep: (payload, file) => ({
 			...payload,

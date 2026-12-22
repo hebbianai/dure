@@ -50,7 +50,9 @@ describe("the sentence of a failed step", () => {
 		expect(worktree("worktree_git_failed", "fatal: disk full")).toBe(
 			`${t("agents.startFailure.worktree")} fatal: disk full`,
 		);
-		expect(worktree("worktree_git_failed", "x".repeat(201))).toBe(t("agents.startFailure.worktree"));
+		for (const long of ["x".repeat(201), "fatal: x; cleanup incomplete: worktree_git_failed: y"]) {
+			expect(worktree("worktree_git_failed", long)).toBe(t("agents.startFailure.worktree"));
+		}
 	});
 
 	it("doesn't speak of a worktree where the start makes none", () => {

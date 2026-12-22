@@ -407,6 +407,28 @@ describe("Dure Agent Run transport", () => {
 		});
 	});
 
+	it("doesn't call a start failed that the backend is still working on", async () => {
+		const fixture = createAgentRunBackendFixture();
+		const transport = createDureAgentRunTransport({
+			// Every apply answers with the previewed receipt: still going on.
+			invokeCommand: async (command, arguments_) => {
+				const response = await fixture.invokeCommand(command, arguments_);
+				const receipt = (response as { result?: { receipt?: Record<string, unknown> } })?.result?.receipt;
+				if ((arguments_ as { operation: string }).operation === "agent_spawn.apply" && receipt) {
+					receipt.state = "applying";
+					receipt.completed = [];
+					receipt.recovery = { kind: "continue", stage: "worktree", next_attempt: 1 };
+				}
+				return response;
+			},
+		});
+
+		await expect(transport.run(request, routeAuthority)).rejects.toMatchObject({
+			message: t("work.new.startPending"),
+			details: { retry: "same_intent" },
+		});
+	});
+
 	it("consumes the existing durable receipt when the same action is retried", async () => {
 		const fixture = createAgentRunBackendFixture();
 		const operations: string[] = [];

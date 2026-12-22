@@ -296,6 +296,34 @@ describe("New's shared start adapter", () => {
 			fixture.request.mock.calls[0],
 		);
 	});
+	it("doesn't say that a cloud agent's program failed on this computer", async () => {
+		const cloud = { kind: "cloud" as const, environmentId: "ws~asenvcfg_qa" };
+		const executionProfile = {
+			kind: "credential_reference",
+			reference_id: "codex-personal",
+			credential_generation: "credential-1",
+		};
+		fixture.credential.mockResolvedValueOnce(executionProfile);
+		fixture.request.mockResolvedValueOnce(
+			response({
+				state: "retry_required",
+				recovery: {
+					kind: "retry_required",
+					stage: "structured_launch",
+					error_code: "cloud_runtime_unsupported",
+				},
+				plan: {
+					...response().result.receipt.plan,
+					request: { agentName: "review", providerId: "codex", worktree: cloud, executionProfile },
+					launch: { interactionProfile: "structured_protocol" },
+				},
+			}),
+		);
+		await expect(startNewAgent(request({ cloud, folderPath: "/repo", accountId: "codex-personal" }))).rejects.toMatchObject({
+			code: "agent_run_stage_failed",
+			details: { sentence: t("agents.startFailure.general") },
+		});
+	});
 	it("rejects a receipt from another backend without opening a conversation", async () => {
 		fixture.request.mockResolvedValue(
 			response({

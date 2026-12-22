@@ -44,8 +44,11 @@ const NOT_CONNECTED: ReadonlySet<string> = new Set([
 	"agent_spawn_native_binding_failed",
 	"agent_spawn_runtime_selection_failed",
 ]);
-/** A longer reason of Git's is several of its lines joined into one. */
+/** A longer reason of Git's is several of its lines joined into one, and one
+ *  that goes on about the cleanup holds a code (`with_cleanup_problem`). */
 const MAX_GIT_REASON = 200;
+const shortGitReason = (detail: string | undefined): detail is string =>
+	detail !== undefined && detail.length <= MAX_GIT_REASON && !detail.includes("cleanup incomplete: ");
 
 /** The sentences for a backend's codes whose detail is one English line,
  *  written by claude-runtime-provision.mjs, and the facts to take from it. */
@@ -110,7 +113,7 @@ function worktreeSentence({ errorCode, detail, branch }: StartStepFailure): stri
 	if (errorCode === "workspace_git_timeout") return t("agents.startFailure.gitTimeout");
 	if (NOT_A_REPOSITORY.has(errorCode)) return t("agents.startFailure.notRepository");
 	const said = t("agents.startFailure.worktree");
-	return errorCode === "worktree_git_failed" && detail && detail.length <= MAX_GIT_REASON
+	return errorCode === "worktree_git_failed" && shortGitReason(detail)
 		? `${said} ${detail}`
 		: said;
 }

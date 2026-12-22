@@ -1078,10 +1078,12 @@ function runReceiptError(
 		receipt.recovery.errorCode ??
 		receipt.terminalCode ??
 		`agent_spawn_${receipt.state}`;
+	const unresolved = canContinueRun(receipt);
 	return new DureAgentRunError(
 		code,
-		t("agents.startFailure.general"),
-		canContinueRun(receipt)
+		// The backend has not said that it failed: it may still be starting.
+		t(unresolved ? "work.new.startPending" : "agents.startFailure.general"),
+		unresolved
 			? sameIntentRetryDetails(request, preview, state)
 			: { operationId: preview.operationId, ...state },
 	);

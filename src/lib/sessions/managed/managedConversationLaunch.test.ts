@@ -58,6 +58,8 @@ vi.mock("@/lib/agents/agentRuntimeProjectionRecovery", () => ({
 		mocks.inspectStructuredProjectionContext,
 }));
 
+import { t } from "@/lib/i18n";
+import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
 import {
 	launchManagedConversationPane,
@@ -890,6 +892,18 @@ describe("managed conversation history launch", () => {
 		);
 		expect(broken).toContain("/opt/homebrew/bin/codex");
 		expect(broken).toContain("resolves through a broken symlink");
+	});
+
+	it("says a failed start in words, without its class or code", () => {
+		const message = managedConversationLaunchFailureMessage(
+			new DureAgentRunError("agent_run_stage_failed", "general", {
+				stage: "structured_launch",
+				errorCode: "agent_runtime_workspace_unavailable",
+				providerId: "claude",
+			}),
+		);
+
+		expect(message).toBe(t("agents.startFailure.folderGone"));
 	});
 
 	it("explains where a background-presented conversation remains recoverable", () => {
