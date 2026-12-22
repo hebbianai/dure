@@ -178,8 +178,8 @@ function header(model: SessionModel, actions: SessionActions): HTMLElement {
   text.append(element("h1", "session__title", sessionTitle(model.session)));
   const details = element("div", "session__details");
   details.append(sessionStateMark(model));
-  // First, as the line is cut at its end: why the agent stopped and until
-  // when is what the person opened it for.
+  // First: why the agent stopped and until when is what the person opened
+  // it for.
   const limit =
     model.limitResetsAtMs === undefined
       ? undefined
