@@ -630,7 +630,7 @@ async fn a_result_left_for_a_computer_says_that_the_child_asks_about_code_mode()
     let path = state
         .hmux_identity
         .discovery_root
-        .join(format!("session-{}.json", authority.session_id));
+        .join(format!("session-{}.json", authority.binding.session_id));
     let mut report: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     report["agentRuntimeState"]["input_reason"] = json!("first_run_prompt");
