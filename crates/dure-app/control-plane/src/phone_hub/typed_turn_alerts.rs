@@ -307,23 +307,45 @@ impl Worker {
     }
 
     async fn on_reading(&mut self, agent_id: AgentIdV1, epoch: String, turns: u64) {
-        let previous = self.seen.insert(agent_id.clone(), (epoch.clone(), turns));
-        let advanced = match previous {
-            None => false,
+        self.on_reading_with(agent_id, epoch, turns, |state, id| async move {
+            turn::read(&state, &id).await.ok().flatten()
+        })
+        .await;
+    }
+
+    async fn on_reading_with<F, Fut>(
+        &mut self,
+        agent_id: AgentIdV1,
+        epoch: String,
+        turns: u64,
+        read_turn: F,
+    ) where
+        F: FnOnce(Arc<ServiceState>, AgentIdV1) -> Fut,
+        Fut: std::future::Future<Output = Option<turn::Completed>>,
+    {
+        let advanced = match self.seen.get(&agent_id) {
+            None => {
+                // First observation in this process: seed baseline without alerting old turns.
+                self.seen.insert(agent_id, (epoch, turns));
+                return;
+            }
             Some((prev_epoch, prev_turns)) => {
-                (prev_epoch == epoch && turns > prev_turns) || (prev_epoch != epoch && turns > 0)
+                (*prev_epoch == epoch && turns > *prev_turns) || (*prev_epoch != epoch && turns > 0)
             }
         };
         if !advanced {
+            self.seen.insert(agent_id, (epoch, turns));
             return;
         }
         let Some(state) = self.state.upgrade() else {
             return;
         };
-        let Ok(Some(completed)) = turn::read(&state, &agent_id).await else {
+        let Some(completed) = read_turn(Arc::clone(&state), agent_id.clone()).await else {
+            // Keep the prior seen count so a later Host reading retries the transient miss.
             return;
         };
         let _ = alert_if_due(&state, &mut self.alerted, &agent_id, &completed).await;
+        self.seen.insert(agent_id, (epoch, turns));
     }
 }
 
@@ -550,5 +572,62 @@ mod tests {
         reader.settled().await;
         // First look seeds turn_completed_count=1 without alerting an old turn.
         assert!(feed.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn retries_completed_turn_read_before_advancing_seen_count() {
+        let mut hosts = FakeHosts::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        hosts.state.phone_hub.enable_notices_for_test(dir.path());
+        let agent_id = hosts.add("worker-retry", OTHER).await;
+        let state = Arc::new(hosts.state);
+        let (_subscriber, mut feed) = state.phone_hub.notices.join().unwrap();
+        let mut worker = Worker {
+            state: Arc::downgrade(&state),
+            behind: Arc::new(AtomicBool::new(false)),
+            seen: HashMap::new(),
+            listed: BTreeSet::new(),
+            alerted: AlertedStore::open(dir.path().join(ALERTED_FILE)),
+        };
+
+        // Initial baseline at turn 0.
+        worker
+            .on_reading_with(agent_id.clone(), "epoch-1".into(), 0, |_, _| async {
+                panic!("initial seed must not read completed turns");
+            })
+            .await;
+
+        // First observation of turn 1 hits a transient read miss -> seen stays at 0.
+        worker
+            .on_reading_with(agent_id.clone(), "epoch-1".into(), 1, |_, _| async { None })
+            .await;
+        assert_eq!(worker.seen.get(&agent_id), Some(&("epoch-1".into(), 0)));
+        assert!(feed.try_recv().is_err());
+
+        // Subsequent reading at turn 1 retries, alerts once, and advances seen to 1.
+        let completed = sample_turn(
+            "native:claude:conv1:prompt-retry",
+            vec![Input {
+                client_message_id: None,
+                origin: InputOrigin::Unattributed,
+                taken: true,
+            }],
+            Some("Recovered answer."),
+        );
+        worker
+            .on_reading_with(agent_id.clone(), "epoch-1".into(), 1, move |_, _| async move {
+                Some(completed)
+            })
+            .await;
+        assert_eq!(worker.seen.get(&agent_id), Some(&("epoch-1".into(), 1)));
+        let event = feed.try_recv().expect("retried read should emit alert");
+        assert_eq!(event.text, "Recovered answer.");
+
+        // Next reading at turn 1 does not re-read once seen advanced.
+        worker
+            .on_reading_with(agent_id.clone(), "epoch-1".into(), 1, |_, _| async {
+                panic!("already-evaluated turn must not be read again");
+            })
+            .await;
     }
 }
