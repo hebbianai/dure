@@ -5,7 +5,7 @@ import { t } from "@/lib/i18n";
 import { backendIsGoneHere, quickDispatchFailureCode, quickDispatchFailureMessage } from "./quickDispatchFailure";
 
 const refused = (detail: unknown, errorCode = "claude_conversation_runtime_no_room") =>
-	Object.assign(new Error("The agent could not start — step failed (code). Try again."), {
+	Object.assign(new Error("general"), {
 		code: "agent_run_stage_failed",
 		details: { errorCode, detail },
 	});
@@ -35,14 +35,14 @@ describe("what a person reads about a start that failed", () => {
 		expect(quickDispatchFailureMessage(changed("Claude's program was changed."), null)).toBe(
 			"Claude's program was changed.",
 		);
-		expect(quickDispatchFailureMessage(changed(undefined), null)).toMatch(/^The agent could not start/);
+		expect(quickDispatchFailureMessage(changed(undefined), null)).toBe(t("agents.startFailure.general"));
 	});
 
 	it("is the backend's own line where that says it in other words", () => {
 		const full = "Claude's chat runtime needs 308 MB in this host's home, and it is full.";
 
 		expect(quickDispatchFailureMessage(refused(full), "build-box")).toBe(full);
-		expect(quickDispatchFailureMessage(refused(undefined), null)).toMatch(/^The agent could not start/);
+		expect(quickDispatchFailureMessage(refused(undefined), null)).toBe(t("agents.startFailure.general"));
 	});
 
 	it("names the computer that gave no answer, to the start or to what became of it", () => {
@@ -93,10 +93,10 @@ describe("what a person reads about a start that failed", () => {
 		expect(quickDispatchFailureMessage(gone, "build-box")).toBe(t("agents.hostBackend.gone", { host: "build-box" }));
 	});
 
-	it("is the failure's own message otherwise", () => {
-		expect(quickDispatchFailureMessage(refused(ROOM, "claude_conversation_host_attach_failed"), null)).toMatch(
-			/^The agent could not start/,
-		);
+	it("is the general sentence where only a code came, and the failure's own message otherwise", () => {
+		const bare = Object.assign(new Error("agent_spawn_store_busy"), { code: "agent_spawn_store_busy" });
+		expect(quickDispatchFailureMessage(bare, null)).toBe(t("agents.startFailure.general"));
+		expect(quickDispatchFailureMessage(refused(ROOM, "claude_conversation_host_attach_failed"), null)).toBe(t("agents.startFailure.general"));
 		expect(quickDispatchFailureMessage("boom", null)).toBe("boom");
 	});
 

@@ -15,8 +15,8 @@ use dure_team::conversation::{Message, Range, dm_parties};
 use dure_team::decision::{Decision, MAX_DECISIONS};
 use dure_team::home::{HomeChange, act, outgoing};
 use dure_team::host::{
-    Among, Caller, Command, Host, IdSource, Refusal, Reply, Served, serve_command,
-    serve_held_command,
+    Among, AskTo, Caller, Command, Host, IdSource, MAX_OPEN_ASKS, Refusal, Reply, Served,
+    serve_command, serve_held_command,
 };
 use dure_team::id::{AgentRef, AttachmentId, ClientId, HomeId, PrincipalId, ResourceId};
 
@@ -446,6 +446,38 @@ impl Opened {
                 "first note settlement refused: {why:?}"
             ))),
         }
+    }
+
+    /// Withdraws the open questions of `agent`, which this backend removed:
+    /// it never reads an answer, and no command of it fetches a value any
+    /// more (#2843). Each is withdrawn as the agent would withdraw it, and
+    /// says so as any question; one the host keeps as it is stays so.
+    pub(crate) async fn withdraw_questions(
+        &self,
+        home: &HomeId,
+        agent: AgentRef,
+    ) -> Result<(), PersonalError> {
+        let (at, person, of) = (home.clone(), self.person.clone(), agent.clone());
+        let open = self
+            .look(move |facts| {
+                let principal = facts.agent_principal(&at, &of)?;
+                let conversation = facts.dm_between(&dm_parties(&person, &principal))?;
+                let open = facts.open_asks(&conversation, MAX_OPEN_ASKS);
+                Some((conversation, open))
+            })
+            .await?;
+        let Some((conversation, open)) = open else {
+            return Ok(());
+        };
+        for seq in open {
+            let command = Command::SetAsk {
+                conversation: conversation.clone(),
+                seq,
+                to: AskTo::Withdrawn,
+            };
+            self.run(home, Who::Agent(agent.clone()), command).await?;
+        }
+        Ok(())
     }
 
     /// The names this backend last knew `agents` by, of those it kept one

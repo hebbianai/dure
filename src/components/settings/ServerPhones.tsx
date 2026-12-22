@@ -7,7 +7,7 @@
 import { Server } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { KeepWhole } from "@/components/common/KeepWhole";
-import { FailureLine } from "@/components/settings/FailureLine";
+import { FailureLine } from "@/components/common/FailureLine";
 import { DeviceRow } from "@/components/settings/PairedDeviceList";
 import type {
 	ServerPhonesRow,

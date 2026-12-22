@@ -202,6 +202,9 @@ fn terminal_turns(epoch: &str, inspection: &HmuxSessionInspection) -> AgentTurns
 pub(crate) struct Route {
     counted: BTreeMap<AgentRef, (String, u64)>,
     reply_scanned: bool,
+    /// Whether this route withdrew what removed agents left open
+    /// ([`super::personal_ops::withdraw_left_open`]).
+    removed_swept: bool,
     replying: BTreeSet<AgentRef>,
     /// The last of the busy agents the last pass took up, while more follow.
     busy_after: Option<AgentRef>,
@@ -518,6 +521,15 @@ pub(crate) async fn pass(
     let home = HomeId::new(state.scope_id.as_str())
         .map_err(|_| PersonalError::Unavailable("this backend has no home id".to_string()))?;
     route.discover_replies(opened, &home).await?;
+    // Once as hosting begins; a failure is tried again when it next begins.
+    if !std::mem::replace(&mut route.removed_swept, true)
+        && let Err(error) = super::personal_ops::withdraw_left_open(state, opened, &home).await
+    {
+        eprintln!(
+            "[team-personal] Could not withdraw what removed agents ask: {}",
+            error.code
+        );
+    }
     // After a wake, an agent that runs again without a word of it gets what
     // waits for it in this pass, ahead of the page it would fill.
     if std::mem::take(&mut route.recheck) {

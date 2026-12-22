@@ -12,6 +12,7 @@ import {
 import { folderName } from "./folderBrowser";
 import { t } from "./i18n";
 import type { FolderBrowserOutcome } from "./ipc";
+import { newAgentTrouble, type NewTrouble } from "./newAgentTrouble";
 import {
 	changedRunSettings,
 	currentLead,
@@ -92,7 +93,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 	let loading = false;
 	let generation = 0;
 	let failure: NewFailure | undefined;
-	let notice: string | undefined;
+	let notice: string | NewTrouble | undefined;
+	let detailsOpen = false;
 	let unreadable = false;
 	let nameEditing = false;
 	/** The provider is still to be preselected for this New on its computer. */
@@ -307,8 +309,10 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			loading ||
 			!defaulted("providerId");
 		feedback.replaceChildren();
+		const trouble = typeof notice === "object" ? notice : undefined;
 		const text =
-			notice ??
+			trouble?.next ??
+			(typeof notice === "string" ? notice : undefined) ??
 			failure?.message ??
 			kept.attempt?.refusal?.message ??
 			(busy
@@ -320,7 +324,25 @@ export function createNewAgentView(ports: NewAgentPorts) {
 						: loading
 							? t("new.loading")
 							: undefined);
+		if (trouble?.said) feedback.append(element("p", undefined, trouble.said));
 		if (text) feedback.append(element("p", undefined, text));
+		if (trouble?.details) {
+			const details = element("details", "new-agent__details");
+			const summary = element("summary", undefined, t("new.errorDetails"));
+			summary.append(
+				" ",
+				glyph(iconChevronRight, 12, "new-agent__details-chevron"),
+			);
+			details.append(
+				summary,
+				element("pre", undefined, trouble.details),
+			);
+			details.open = detailsOpen;
+			details.addEventListener("toggle", () => {
+				detailsOpen = details.open;
+			});
+			feedback.append(details);
+		}
 		if (!busy && (frozen() || !hub?.reachable)) {
 			feedback.append(
 				button(
@@ -361,7 +383,10 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					kept = { ...kept, attempt: { ...attempt, result: answer.result } };
 					save();
 				}
-				notice = t("new.runBlocked");
+				notice =
+					"result" in answer && answer.result.receipt
+						? newAgentTrouble(answer.result.receipt, computer()?.label ?? "")
+						: t("new.runBlocked");
 			}
 		} catch {
 			notice = t("new.unknown");
@@ -486,7 +511,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		notice = undefined;
 		failure = undefined;
 		try {
-			if (!kept.attempt)
+			if (!kept.attempt) {
+				detailsOpen = false;
 				kept = {
 					...kept,
 					attempt: freezeNew(
@@ -494,6 +520,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 						newActionId(),
 					),
 				};
+			}
 			if (!save()) {
 				redraw();
 				return;
@@ -540,7 +567,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					const receipt = answer.result.receipt;
 					notice =
 						receipt && !["applying", "ready_to_succeed"].includes(receipt.state)
-							? `${t("new.runBlocked")} ${receipt.recovery?.error_detail ?? receipt.recovery?.error_code ?? receipt.terminalCode ?? ""}`.trim()
+							? newAgentTrouble(receipt, computer()?.label ?? "")
 							: t("new.pending");
 				}
 			}

@@ -20,7 +20,9 @@ import {
 	ProviderExplicitResumeUnsupportedError,
 	providerSupportsExplicitResume,
 } from "@/lib/agents/providers";
+import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import { t } from "@/lib/i18n";
+import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntime";
 import { isDureProviderConversationRefV1 } from "@/lib/ipc/dureProtocolIdentity";
 import {
@@ -202,6 +204,8 @@ export function managedConversationLaunchFailureMessage(
 		if (detail) return message ? `${detail}\n${message}` : detail;
 		return error.message;
 	}
+	// Only a local agent's conversation starts here.
+	if (error instanceof DureAgentRunError) return quickDispatchFailureMessage(error, null);
 	if (!(error instanceof ManagedRecoveryRefusedError)) return String(error);
 	return t("sessions.launch.recoveryRefused", {
 		reason: error.message,

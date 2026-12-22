@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { StartNewAgent } from "@/lib/work/startNewAgent";
+import { NewAgentNotStarted, type StartNewAgent } from "@/lib/work/startNewAgent";
 import { keepNewAgentAttempt } from "@/lib/work/newAgentAttempt";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
@@ -58,7 +58,10 @@ vi.mock("./WorkNewRunLine", () => ({
 		checking?: boolean;
 	}) => <span>{checking ? t("common.checking") : error}</span>,
 }));
-vi.mock("./WorkNewRecovery", () => ({ WorkNewRecovery: () => null }));
+vi.mock("./WorkNewRecovery", () => ({
+	WorkNewRecovery: ({ failure }: { failure?: { text: string; details: string } }) =>
+		failure ? <p data-testid="failure">{`${failure.text}|${failure.details}`}</p> : null,
+}));
 vi.mock("./useWorkConversations", () => ({ useRowName: () => "Cedar lead" }));
 vi.mock("@/lib/work/startNewAgent", () => ({
 	startNewAgent: vi.fn(),
@@ -115,6 +118,36 @@ const result = {
 };
 
 describe("New's shared conversation box", () => {
+	it("says a failed start in words, for the chosen server, without its code", async () => {
+		const failed = Object.assign(new Error("general"), {
+			code: "agent_run_stage_failed",
+			details: { stage: "structured_launch", errorCode: "claude_conversation_host_attach_failed", providerId: "claude" },
+		});
+		render(<WorkNewComposer launch={vi.fn(async () => Promise.reject(failed))} />);
+		write("Look at the cache");
+		await act(async () => {
+			fireEvent.submit(box().closest("form")!);
+		});
+		expect(screen.getByTestId("failure").textContent).toBe(
+			`${t("agents.startFailure.chatHere", { provider: "Claude Code" })}|structured_launch\nclaude_conversation_host_attach_failed`,
+		);
+	});
+	it("doesn't put the last start's code beside a file it can't take", async () => {
+		const refused = Object.assign(new Error("a_code"), { code: "a_code" });
+		const launch = vi.fn(async () => Promise.reject(Object.assign(new NewAgentNotStarted(refused), { cause: refused })));
+		const { container } = render(<WorkNewComposer launch={launch} />);
+		write("Look at the cache");
+		await act(async () => {
+			fireEvent.submit(box().closest("form")!);
+		});
+		expect(screen.getByTestId("failure").textContent).toContain("a_code");
+		const file = new File(["x"], "big.txt");
+		Object.defineProperty(file, "size", { value: 1024 ** 3 });
+		await act(async () => {
+			fireEvent.change(container.querySelector("input[type=file]")!, { target: { files: [file] } });
+		});
+		await vi.waitFor(() => expect(screen.queryByTestId("failure")).toBeNull());
+	});
 	it("explains Claude’s checkout and sends only the cloud destination", async () => {
 		const choices = useWorkNewStore.getState().choices!;
 		useWorkNewStore.setState({

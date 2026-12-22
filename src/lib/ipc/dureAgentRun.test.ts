@@ -393,16 +393,39 @@ describe("Dure Agent Run transport", () => {
 			},
 		});
 
-		// The evidence rides in the details AND in the message: the OS dialog
-		// that reports a failed start shows the message alone.
+		// The step, the code and the evidence ride in the details; the message
+		// is for a person (#2635).
 		await expect(transport.run(request, routeAuthority)).rejects.toMatchObject({
 			code: "agent_run_stage_failed",
-			message: expect.stringContaining("capability_boundary_mismatch"),
+			message: t("agents.startFailure.general"),
 			details: {
+				providerId: request.providerId,
 				stage: "structured_launch",
 				errorCode: "claude_conversation_host_attach_failed",
 				detail: "host_exited_before_ready: capability_boundary_mismatch",
 			},
+		});
+	});
+
+	it("doesn't call a start failed that the backend is still working on", async () => {
+		const fixture = createAgentRunBackendFixture();
+		const transport = createDureAgentRunTransport({
+			// Every apply answers with the previewed receipt: still going on.
+			invokeCommand: async (command, arguments_) => {
+				const response = await fixture.invokeCommand(command, arguments_);
+				const receipt = (response as { result?: { receipt?: Record<string, unknown> } })?.result?.receipt;
+				if ((arguments_ as { operation: string }).operation === "agent_spawn.apply" && receipt) {
+					receipt.state = "applying";
+					receipt.completed = [];
+					receipt.recovery = { kind: "continue", stage: "worktree", next_attempt: 1 };
+				}
+				return response;
+			},
+		});
+
+		await expect(transport.run(request, routeAuthority)).rejects.toMatchObject({
+			message: t("work.new.startPending"),
+			details: { retry: "same_intent" },
 		});
 	});
 

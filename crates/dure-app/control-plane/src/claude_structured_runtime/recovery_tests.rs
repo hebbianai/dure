@@ -476,8 +476,67 @@ async fn attached_finalize_retry_keeps_the_exact_binding_while_its_relay_is_live
     assert_eq!(host.host_launch_count().unwrap(), 0);
 }
 
-#[tokio::test]
-async fn retired_exact_crash_replay_parks_the_published_generation_without_rotation() {
+/// A relay session whose processes have exited and which Hmux doesn't know.
+fn dead_relay(files: &ClaudeRuntimeFiles, workspace_id: &str) -> SessionDescriptor {
+    let mut exited = Command::new("/usr/bin/true").spawn().unwrap();
+    let dead_process_id = exited.id();
+    assert!(exited.wait().unwrap().success());
+    SessionDescriptor {
+        schema_version: 1,
+        session_id: files.relay_session_id.clone(),
+        session_name: None,
+        workspace_id: workspace_id.into(),
+        session_class: SessionClass::Managed,
+        lifecycle: SessionLifecycle::Ready,
+        provider_id: CLAUDE_PROVIDER_ID.into(),
+        runtime_host: None,
+        worktree_alias: None,
+        branch: None,
+        launch_program: None,
+        runner_principal: "dead-runner".into(),
+        runner_instance: "dead-instance".into(),
+        channel_epoch: "1".into(),
+        host_instance_id: "dead-host".into(),
+        terminal_epoch: "dead-terminal".into(),
+        output_seq: "0".into(),
+        host_build_version: "dead-build".into(),
+        supported_protocol: VersionRange {
+            minimum: ProtocolVersion { major: 1, minor: 0 },
+            maximum: ProtocolVersion { major: 1, minor: 0 },
+        },
+        capabilities: Vec::new(),
+        retirement_policy: None,
+        host_process: ProcessDescriptor {
+            process_id: dead_process_id,
+            start_marker: format!("{dead_process_id}-1"),
+        },
+        provider_process: ProcessDescriptor {
+            process_id: dead_process_id,
+            start_marker: format!("{dead_process_id}-1"),
+        },
+        endpoint: EndpointDescriptor {
+            kind: EndpointKind::UnixSocket,
+            address: files.endpoint.to_string_lossy().into_owned(),
+        },
+        created_unix_ms: "1".into(),
+        lifecycle_changed_unix_ms: "1".into(),
+        exit: None,
+        failure: None,
+    }
+}
+
+/// A manager on an empty store whose Hmux refuses every request.
+struct RefusedHmuxFixture {
+    root: tempfile::TempDir,
+    manager: ClaudeStructuredRuntimeManager<SqliteDomainStore>,
+    conversation_service: Arc<AgentConversationService<SqliteDomainStore>>,
+    binding: AgentInteractionBindingV1,
+    selection: AgentRuntimeSelectionV1,
+    workspace_id: WorkspaceIdV1,
+    workspace: PathBuf,
+}
+
+async fn refused_hmux_fixture() -> RefusedHmuxFixture {
     let root = tempfile::Builder::new()
         .prefix("dcrt-")
         .tempdir_in("/tmp")
@@ -642,6 +701,29 @@ async fn retired_exact_crash_replay_parks_the_published_generation_without_rotat
         host,
         Arc::clone(&store),
     );
+    RefusedHmuxFixture {
+        root,
+        manager,
+        conversation_service,
+        binding,
+        selection,
+        workspace_id,
+        workspace,
+    }
+}
+
+#[tokio::test]
+async fn retired_exact_crash_replay_parks_the_published_generation_without_rotation() {
+    let RefusedHmuxFixture {
+        root,
+        manager,
+        conversation_service,
+        binding,
+        selection,
+        workspace_id,
+        workspace,
+    } = refused_hmux_fixture().await;
+    let hmux_requests = root.path().join("fake-hmux-runtime.requests");
     let mut source = manager
         .create_runtime(&binding, workspace_id.as_str(), &workspace, None)
         .unwrap();
@@ -670,7 +752,7 @@ async fn retired_exact_crash_replay_parks_the_published_generation_without_rotat
         Some(binding.clone()),
         "automatic recovery cannot rotate a cleanup-complete failed generation"
     );
-    assert!(!fake_runtime_file(".requests").exists());
+    assert!(!hmux_requests.exists());
 
     let replay = manager
         .attach_existing(&selection, &binding)
@@ -687,13 +769,50 @@ async fn retired_exact_crash_replay_parks_the_published_generation_without_rotat
             .unwrap(),
         Some(binding.clone())
     );
-    assert!(!fake_runtime_file(".requests").exists());
+    assert!(!hmux_requests.exists());
     let retired = read_journal(&source_directory).unwrap();
     assert_eq!(retired.state(), ClaudeRuntimeLaunchStateV1::Failed);
     assert_eq!(
         retired.failure(),
         Some(&ClaudeStructuredRecordedFailureV1::ManagedCreateRetiredExact)
     );
+}
+
+#[tokio::test]
+async fn failed_launch_cleanup_finishes_for_a_relay_proven_gone() {
+    let RefusedHmuxFixture {
+        root,
+        manager,
+        binding,
+        selection,
+        workspace_id,
+        workspace,
+        ..
+    } = refused_hmux_fixture().await;
+    let mut failed = manager
+        .create_runtime(&binding, workspace_id.as_str(), &workspace, None)
+        .unwrap();
+    // Crash cut: the failure was published, but its cleanup didn't finish, and
+    // Hmux no longer knows the relay that failed.
+    failed
+        .journal
+        .relay_ready(dead_relay(&failed.files, workspace_id.as_str()));
+    failed
+        .journal
+        .failure_cleanup_pending(ClaudeStructuredRecordedFailureV1::RelayReadiness);
+    write_journal(&failed.files.runtime_directory, &failed.journal).unwrap();
+
+    let recovery = manager
+        .attach_existing(&selection, &binding)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        recovery,
+        ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired
+    );
+    let cleaned = read_journal(&failed.files.runtime_directory).unwrap();
+    assert_eq!(cleaned.state(), ClaudeRuntimeLaunchStateV1::Failed);
+    assert!(root.path().join("fake-hmux-runtime.requests").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -872,6 +991,21 @@ async fn failed_published_target_parks_until_the_next_explicit_open() {
         bound_at_ms: 4,
     };
     store.upsert_session_binding(&native_binding).await.unwrap();
+    let native_authority = AgentCheckpointBindingAuthorityV1 {
+        schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+        binding: native_binding.clone(),
+        runtime_workspace_id: workspace_id.as_str().into(),
+        runner_principal: "runner-failed-attach".into(),
+        runner_instance: "runner-instance-failed-attach".into(),
+        channel_epoch: "1".into(),
+        host_instance_id: "host-failed-attach".into(),
+        terminal_epoch: "terminal-failed-attach".into(),
+        updated_at_ms: 4,
+    };
+    store
+        .upsert_agent_checkpoint_binding_authority(&native_authority)
+        .await
+        .unwrap();
     let native_selection = AgentRuntimeSelectionV1 {
         schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
         agent_id: agent_id.clone(),
@@ -898,17 +1032,7 @@ async fn failed_published_target_parks_until_the_next_explicit_open() {
             idempotency_key: "native-to-structured-failed-attach-key".into(),
             source: native_selection,
             source_authority: AgentRuntimeBindingAuthorityV1::NativeCli {
-                authority: AgentCheckpointBindingAuthorityV1 {
-                    schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
-                    binding: native_binding.clone(),
-                    runtime_workspace_id: workspace_id.as_str().into(),
-                    runner_principal: "runner-failed-attach".into(),
-                    runner_instance: "runner-instance-failed-attach".into(),
-                    channel_epoch: "1".into(),
-                    host_instance_id: "host-failed-attach".into(),
-                    terminal_epoch: "terminal-failed-attach".into(),
-                    updated_at_ms: 4,
-                },
+                authority: native_authority,
             },
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::resume(
@@ -1101,53 +1225,13 @@ async fn failed_published_target_parks_until_the_next_explicit_open() {
     let mut dead_source = manager
         .create_runtime(&binding, workspace_id.as_str(), &workspace, None)
         .unwrap();
-    let mut exited = Command::new("/usr/bin/true").spawn().unwrap();
-    let dead_process_id = exited.id();
-    assert!(exited.wait().unwrap().success());
-    dead_source.journal.relay_ready(SessionDescriptor {
-        schema_version: 1,
-        session_id: dead_source.files.relay_session_id.clone(),
-        session_name: None,
-        workspace_id: workspace_id.as_str().into(),
-        session_class: SessionClass::Managed,
-        lifecycle: SessionLifecycle::Ready,
-        provider_id: CLAUDE_PROVIDER_ID.into(),
-        runtime_host: None,
-        worktree_alias: None,
-        branch: None,
-        launch_program: None,
-        runner_principal: "dead-runner".into(),
-        runner_instance: "dead-instance".into(),
-        channel_epoch: "1".into(),
-        host_instance_id: "dead-host".into(),
-        terminal_epoch: "dead-terminal".into(),
-        output_seq: "0".into(),
-        host_build_version: "dead-build".into(),
-        supported_protocol: VersionRange {
-            minimum: ProtocolVersion { major: 1, minor: 0 },
-            maximum: ProtocolVersion { major: 1, minor: 0 },
-        },
-        capabilities: Vec::new(),
-        retirement_policy: None,
-        host_process: ProcessDescriptor {
-            process_id: dead_process_id,
-            start_marker: format!("{dead_process_id}-1"),
-        },
-        provider_process: ProcessDescriptor {
-            process_id: dead_process_id,
-            start_marker: format!("{dead_process_id}-1"),
-        },
-        endpoint: EndpointDescriptor {
-            kind: EndpointKind::UnixSocket,
-            address: dead_source.files.endpoint.to_string_lossy().into_owned(),
-        },
-        created_unix_ms: "1".into(),
-        lifecycle_changed_unix_ms: "1".into(),
-        exit: None,
-        failure: None,
-    });
+    dead_source
+        .journal
+        .relay_ready(dead_relay(&dead_source.files, workspace_id.as_str()));
     // This fixture never bound a provider Query. RelayReady is the exact
     // crash cut; an Attached journal now requires provider retirement proof.
+    // The relay consumed its capability before it died.
+    fs::remove_file(&dead_source.files.capability_file).unwrap();
     write_journal(&dead_source.files.runtime_directory, &dead_source.journal).unwrap();
     let provider_process_ids = || {
         fs::read_to_string(&provider_start_log)
@@ -1201,7 +1285,7 @@ async fn failed_published_target_parks_until_the_next_explicit_open() {
     assert_eq!(failed_journal["failure"]["kind"], "host_attach");
     assert_eq!(
         failed_journal["failure"]["reason"],
-        "bind_remote_internal_error"
+        "bind_remote_internal_error_claude_code_process_exited_with_code_86"
     );
     let failed_provider_processes = provider_process_ids();
     let failed_runtime_directory_count = fs::read_dir(&relay_state_root).unwrap().count();
@@ -1506,51 +1590,15 @@ async fn dead_attached_query_retires_by_absence_proof() {
     let mut dead_source = manager
         .create_runtime(&binding, workspace_id.as_str(), &workspace, None)
         .unwrap();
-    let mut exited = Command::new("/usr/bin/true").spawn().unwrap();
-    let dead_process_id = exited.id();
-    assert!(exited.wait().unwrap().success());
-    dead_source.journal.relay_ready(SessionDescriptor {
-        schema_version: 1,
-        session_id: dead_source.files.relay_session_id.clone(),
-        session_name: None,
-        workspace_id: workspace_id.as_str().into(),
-        session_class: SessionClass::Managed,
-        lifecycle: SessionLifecycle::Ready,
-        provider_id: CLAUDE_PROVIDER_ID.into(),
-        runtime_host: None,
-        worktree_alias: None,
-        branch: None,
-        launch_program: None,
-        runner_principal: "dead-runner".into(),
-        runner_instance: "dead-instance".into(),
-        channel_epoch: "1".into(),
-        host_instance_id: "dead-host".into(),
-        terminal_epoch: "dead-terminal".into(),
-        output_seq: "0".into(),
-        host_build_version: "dead-build".into(),
-        supported_protocol: VersionRange {
-            minimum: ProtocolVersion { major: 1, minor: 0 },
-            maximum: ProtocolVersion { major: 1, minor: 0 },
-        },
-        capabilities: Vec::new(),
-        retirement_policy: None,
-        host_process: ProcessDescriptor {
-            process_id: dead_process_id,
-            start_marker: format!("{dead_process_id}-1"),
-        },
-        provider_process: ProcessDescriptor {
-            process_id: dead_process_id,
-            start_marker: format!("{dead_process_id}-1"),
-        },
-        endpoint: EndpointDescriptor {
-            kind: EndpointKind::UnixSocket,
-            address: dead_source.files.endpoint.to_string_lossy().into_owned(),
-        },
-        created_unix_ms: "1".into(),
-        lifecycle_changed_unix_ms: "1".into(),
-        exit: None,
-        failure: None,
-    });
+    dead_source
+        .journal
+        .relay_ready(dead_relay(&dead_source.files, workspace_id.as_str()));
+    let dead_process_id = dead_source
+        .journal
+        .descriptor()
+        .unwrap()
+        .host_process
+        .process_id;
     dead_source.journal.attached(dead_process_id);
     write_journal(&dead_source.files.runtime_directory, &dead_source.journal).unwrap();
 

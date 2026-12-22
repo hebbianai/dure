@@ -1190,3 +1190,231 @@ fn a_changed_refresh_starts_after_a_cut_retirement_left_a_successor() {
     assert_ne!(target.host_instance_id, started.host_instance_id);
     fixture.release(&target);
 }
+
+/// The same launch with a provider that starts and exits at once. Each run
+/// adds a line to the returned file.
+fn with_exiting_provider(
+    fixture: &RefreshFixture,
+    request: &ManagedCreateRequest,
+) -> (ManagedCreateRequest, std::path::PathBuf) {
+    let runs = fixture.state.path().join("exiting-provider-runs");
+    let mut request = serde_json::to_value(request).unwrap();
+    request["command"] = serde_json::json!([
+        "/bin/sh",
+        "-c",
+        format!("echo run >> '{}'; exit 127", runs.display()),
+    ]);
+    (serde_json::from_value(request).unwrap(), runs)
+}
+
+/// The launch is cut before it can see its Host Ready, so only the provider's
+/// own exit is on record: what a launch that polls too late finds.
+fn assert_next_refresh_replaces_an_exited_target(name: &'static str, corrected: bool) {
+    let fixture = RefreshFixture::new(name);
+    let source = fixture.source();
+    let (exiting, runs) = with_exiting_provider(&fixture, &fixture.request);
+    let cut = refresh_broker(
+        &fixture,
+        &exiting,
+        &[(
+            "HMUX_TEST_MANAGED_CREATE_FAULT",
+            "after_host_launch_packet_write".as_ref(),
+        )],
+    );
+    assert!(cut.is_none(), "the target launch was not cut: {cut:?}");
+    fixture.wait_for_exited(&source);
+    let exited = replacement_root(&exiting);
+    wait_for_unfinished_launch_to_exit(&fixture.discovery_root, &exited);
+
+    if !corrected {
+        // The same request runs the provider once more, as a new generation.
+        let again = fixture.creator().replace_current_and_advance(exiting);
+        assert!(
+            !matches!(&again, Err(error) if error.to_string().contains("explicit Resume")),
+            "the exited target still blocks Refresh: {again:?}"
+        );
+        assert_eq!(fs::read_to_string(&runs).unwrap(), "run\nrun\n");
+    }
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the corrected Refresh must start"),
+    );
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    assert_ne!(target.session_id, exited.session_id());
+    fixture.release(&target);
+}
+
+#[test]
+fn a_corrected_refresh_replaces_a_target_that_exited_before_it_was_seen_ready() {
+    assert_next_refresh_replaces_an_exited_target("exited-target-corrected", true);
+}
+
+#[test]
+fn the_same_refresh_replaces_a_target_that_exited_before_it_was_seen_ready() {
+    assert_next_refresh_replaces_an_exited_target("exited-target-same", false);
+}
+
+/// The agent's own first launch ended the same way. Refresh starts it.
+#[test]
+fn a_refresh_replaces_a_source_that_exited_before_it_was_seen_ready() {
+    assert_refresh_replaces_an_exited_source("exited-source", false);
+}
+
+/// The first Refresh was cut after it archived the source's exit and before
+/// the create ledger settled it. The source must not keep its conversation.
+#[test]
+fn a_refresh_after_a_cut_one_replaces_a_source_that_exited_before_it_was_seen_ready() {
+    assert_refresh_replaces_an_exited_source("exited-source-cut", true);
+}
+
+fn assert_refresh_replaces_an_exited_source(name: &'static str, cut_settling: bool) {
+    let fixture = RefreshFixture::new(name);
+    let (exiting, _) = with_exiting_provider(&fixture, &fixture.request);
+    run_crashing_managed_create(
+        &fixture.discovery_root,
+        &fixture.cwd,
+        &exiting,
+        "after_host_launch_packet_write",
+    );
+    let source = ManagedCreateReconcileRequest::new(
+        exiting.idempotency_key(),
+        exiting.session_id(),
+        exiting.workspace_id(),
+    )
+    .unwrap();
+    wait_for_unfinished_launch_to_exit(&fixture.discovery_root, &source);
+    if cut_settling {
+        let cut = refresh_broker(
+            &fixture,
+            &fixture.request,
+            &[(
+                "HMUX_TEST_MANAGED_CREATE_FAULT",
+                "after_checkpointed_starting_retirement_before_create_ledger_transition".as_ref(),
+            )],
+        );
+        assert!(cut.is_none(), "the first Refresh was not cut: {cut:?}");
+    }
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("Refresh must start an agent whose first launch exited"),
+    );
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    fixture.release(&target);
+}
+
+/// A retry of the create itself never runs the provider a second time.
+#[test]
+fn a_create_retry_never_reruns_a_provider_that_exited_before_it_was_seen_ready() {
+    let fixture = RefreshFixture::new("exited-create-retry");
+    let (exiting, runs) = with_exiting_provider(&fixture, &fixture.request);
+    run_crashing_managed_create(
+        &fixture.discovery_root,
+        &fixture.cwd,
+        &exiting,
+        "after_host_launch_packet_write",
+    );
+    let identity = ManagedCreateReconcileRequest::new(
+        exiting.idempotency_key(),
+        exiting.session_id(),
+        exiting.workspace_id(),
+    )
+    .unwrap();
+    wait_for_unfinished_launch_to_exit(&fixture.discovery_root, &identity);
+
+    for _ in 0..2 {
+        let error = fixture
+            .creator()
+            .create(exiting.clone())
+            .expect_err("the create already ran its provider");
+        assert_eq!(error.code(), hmux_client::MANAGED_CREATE_RETIRED_EXACT_CODE);
+    }
+    assert_eq!(fs::read_to_string(&runs).unwrap(), "run\n");
+}
+
+/// A replaced agent exited, and the successor that the same request started
+/// exited too, seen Ready or not. The next, corrected Refresh must pass the
+/// exited successor instead of staying bound to its launch.
+fn assert_corrected_refresh_passes_an_exited_successor(
+    name: &'static str,
+    seen_ready: bool,
+    cut_settling: bool,
+) {
+    let fixture = RefreshFixture::new(name);
+    let hold_open = fixture.state.path().join("hold-open");
+    fixture.source();
+    let first = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the first Refresh must start"),
+    );
+    fs::remove_file(&hold_open).unwrap();
+    fixture.wait_for_exited(&first);
+    if seen_ready {
+        fs::write(&hold_open, b"1").unwrap();
+        let successor = advanced(
+            fixture
+                .creator()
+                .replace_current_and_advance(fixture.request.clone())
+                .expect("the second Refresh must start a successor"),
+        );
+        fs::remove_file(&hold_open).unwrap();
+        fixture.wait_for_exited(&successor);
+    } else {
+        let cut = refresh_broker(
+            &fixture,
+            &fixture.request,
+            &[(
+                "HMUX_TEST_MANAGED_CREATE_FAULT",
+                "after_host_launch_packet_write".as_ref(),
+            )],
+        );
+        assert!(cut.is_none(), "the successor launch was not cut: {cut:?}");
+        let successor = chain_tip(&fixture, &replacement_root(&fixture.request));
+        assert_ne!(successor, replacement_root(&fixture.request));
+        wait_for_unfinished_launch_to_exit(&fixture.discovery_root, &successor);
+    }
+    fs::write(&hold_open, b"1").unwrap();
+    let corrected = with_another_permission_mode(&fixture.request);
+    if cut_settling {
+        let cut = refresh_broker(
+            &fixture,
+            &corrected,
+            &[(
+                "HMUX_TEST_MANAGED_STOP_FAULT",
+                "after_create_ledger_retirement_checkpoint".as_ref(),
+            )],
+        );
+        assert!(cut.is_none(), "the corrected Refresh was not cut: {cut:?}");
+    }
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(corrected)
+            .expect("the corrected Refresh must start"),
+    );
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    fixture.release(&target);
+}
+
+#[test]
+fn a_corrected_refresh_passes_a_successor_that_got_ready_and_exited() {
+    assert_corrected_refresh_passes_an_exited_successor("exited-successor-ready", true, false);
+}
+
+/// The first corrected Refresh was cut while it retired that successor.
+#[test]
+fn a_corrected_refresh_after_a_cut_one_passes_a_successor_that_got_ready_and_exited() {
+    assert_corrected_refresh_passes_an_exited_successor("exited-successor-cut", true, true);
+}
+
+#[test]
+fn a_corrected_refresh_passes_a_successor_that_exited_before_it_was_seen_ready() {
+    assert_corrected_refresh_passes_an_exited_successor("exited-successor-unseen", false, false);
+}
