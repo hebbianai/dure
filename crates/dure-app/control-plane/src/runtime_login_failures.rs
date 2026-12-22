@@ -281,7 +281,10 @@ mod tests {
         // A registration clears it, and says whose it was once.
         failures.registered(&failed.interaction_session_id);
         assert_eq!(failures.of(&failed), None);
-        assert_eq!(failures.take_cleared(), [failed.agent_id.clone()]);
+        assert_eq!(
+            failures.take_cleared(),
+            std::slice::from_ref(&failed.agent_id)
+        );
         assert!(failures.take_cleared().is_empty());
         failures.registered(&failed.interaction_session_id);
         assert!(failures.take_cleared().is_empty());

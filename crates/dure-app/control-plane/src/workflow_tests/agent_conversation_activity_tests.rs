@@ -1035,7 +1035,7 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
     // Its readers are told, though nothing else they read changed.
     assert_eq!(
         state.agent_conversation_runtimes.take_cleared_logins(),
-        [binding.agent_id.clone()]
+        std::slice::from_ref(&binding.agent_id)
     );
 }
 

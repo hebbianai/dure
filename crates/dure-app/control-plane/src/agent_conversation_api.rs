@@ -1585,7 +1585,10 @@ mod tests {
             .register(binding.clone(), Arc::new(FakeCommands))
             .unwrap();
         assert_eq!(registry.login_failure(&binding), None);
-        assert_eq!(registry.take_cleared_logins(), [binding.agent_id.clone()]);
+        assert_eq!(
+            registry.take_cleared_logins(),
+            std::slice::from_ref(&binding.agent_id)
+        );
         assert!(!registry.keep_login_failure(&binding, "codex_app_server_credential_stale"));
         assert_eq!(registry.login_failure(&binding), None);
         // Registering again clears nothing more.
