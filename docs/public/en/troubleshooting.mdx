@@ -56,7 +56,7 @@ Dure's backend keeps a small log of what it could otherwise tell nobody:
 - an account whose settings files could not be written, with the step and the system's error number
 - Chat and Agent background work that failed or stopped, unstored messages when a Chat ended, answers kept as shown when a provider's record differed, skipped Host passes, and unfinished session moves that recovered or were retired
 - provider integrations or worktree folder trust that could not be written, backend files (such as run records or logs) that failed, browsers that may still run, and pull request reads that failed
-- each answer a paired phone gave to an approval or a question, by the ID of the phone, the session and the request, and whether it was typed into the terminal
+- each answer a paired phone gave to the approval or question of an Agent in a terminal, by the ID of the phone, the session and the request, and whether it was typed into the terminal
 - phones that could not be served or alerted, team stores that failed, and messages between you and your Agents in Work that could not be handed on, with the step that failed and, where there is one, a fixed code or the system's error number
 
 `dure backend status` names the file, `~/.dure/backend/logs/backend.log`; for a server, run the command there.

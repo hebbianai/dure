@@ -102,7 +102,8 @@ export function createChatAnswers(
 	) => {
 		if (to(attentionId)?.state === "sending") return;
 		const named = key(attentionId);
-		last = { key: named, attentionId, state: "sending" };
+		const sending = { key: named, attentionId, state: "sending" } as const;
+		last = sending;
 		changed();
 		let next: ApprovalAnswer | undefined;
 		try {
@@ -116,7 +117,8 @@ export function createChatAnswers(
 		} catch {
 			next = { attentionId, state: "failed", problem: "chat.approval.failed" };
 		}
-		if (disposed) return;
+		// The person may have answered the next request meanwhile.
+		if (disposed || last !== sending) return;
 		last = next && { ...next, key: named };
 		changed();
 	};

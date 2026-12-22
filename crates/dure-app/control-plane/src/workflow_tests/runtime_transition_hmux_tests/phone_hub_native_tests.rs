@@ -231,6 +231,10 @@ exec cat > "$typed"
 #[ignore = "requires isolated real Hmux; run pnpm test:hmux-phone-hub-native"]
 async fn phone_hub_answers_a_question_once_from_real_hmux_with_no_app() {
     use dure_hub_protocol::conversation::ConversationRefusal;
+    use dure_phone_hub::conversation::{
+        ConversationSink, LocalConversations, QuestionAnswerRequest,
+    };
+    use dure_phone_hub::permission::PhonePermission;
     let hosted = hosted(|root| {
         format!(
             r#"#!/bin/sh
@@ -312,6 +316,31 @@ exec cat > "$typed"
             "{refused:?}"
         );
     }
+    let catalog = OnlyCatalog(hmux.discovery.clone());
+    let removed = tokio::task::spawn_blocking({
+        let request = QuestionAnswerRequest {
+            workspace_id: entry.workspace_id.clone(),
+            session_id: entry.session_id.clone(),
+            expected_terminal_epoch: entry.terminal_epoch.clone(),
+            attention_id: attention_id.clone(),
+            question: "Which database?".into(),
+            option: "SQLite".into(),
+        };
+        move || {
+            LocalConversations::new(
+                Arc::new(catalog),
+                dure_agent_transcripts::TranscriptLocations::from_environment(),
+            )
+            .question_answer(request, &PhonePermission::told_by(|| false))
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        removed.code,
+        Some(ConversationRefusal::UnsupportedRuntime),
+        "a phone removed after its answer was taken in: {removed:?}"
+    );
     assert_eq!(fs::read(&typed).unwrap_or_default(), b"");
 
     let (one, other) = tokio::join!(
@@ -573,6 +602,23 @@ async fn an_ended_sessions_record_is_the_binding_of_its_exact_generation() {
 /// that runs the fixture `script` writes (given the test's root) as a Claude
 /// agent on [`CONVERSATION`], and a phone paired with that hub through a
 /// real relay.
+/// This box's sessions, for a question put to its conversations directly.
+struct OnlyCatalog(PathBuf);
+
+impl dure_phone_hub::host::LocalBox for OnlyCatalog {
+    fn catalog(&self) -> Result<hmux_client::LocalSessionCatalog, hmux_client::ClientError> {
+        Ok(hmux_client::LocalSessionCatalog::new(&self.0))
+    }
+
+    fn census(&self, _: Duration) -> Result<Vec<hmux_client::SessionDescriptor>, String> {
+        Ok(Vec::new())
+    }
+
+    fn process_started_unix_ms(&self, _: u32) -> Option<u64> {
+        None
+    }
+}
+
 struct Hosted {
     _state: Arc<ServiceState>,
     hmux: RealHmux,
