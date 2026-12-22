@@ -2785,7 +2785,8 @@ impl AgentSpawnProviderStatePreparer for RepositoryTrustPreparer {
         folder: &'a Path,
     ) -> WorkspaceTrustFuture<'a> {
         self.from_accounts.lock().unwrap().push(folder.into());
-        Box::pin(async { Ok(false) })
+        // The launch goes on without it.
+        Box::pin(async { Err("workspace_trust_unavailable".to_string()) })
     }
 
     fn carry_repository_trust<'a>(

@@ -263,6 +263,7 @@ type AccountTrustCarry = (Option<PathBuf>, PathBuf);
 struct CountingProfilePreparer {
     attempts: Arc<AtomicUsize>,
     carried: Arc<StdMutex<Vec<AccountTrustCarry>>>,
+    launcher: FakeLauncher,
     delegate: provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer,
 }
 
@@ -289,7 +290,9 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer
     ) -> Result<bool, &'static str> {
         let carry = (directory.map(Path::to_path_buf), folder.to_path_buf());
         self.carried.lock().unwrap().push(carry);
-        Ok(false)
+        assert!(self.launcher.requests().is_empty(), "before the launch");
+        // The launch goes on without it.
+        Err("workspace_trust_unavailable")
     }
 }
 
@@ -3452,6 +3455,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
             Arc::clone(&state.store),
             Arc::new(CountingProfilePreparer {
                 carried: Arc::clone(&carried),
+                launcher: launcher.clone(),
                 attempts: Arc::clone(&preparation_attempts),
                 delegate:
                     provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer::new(
@@ -3532,7 +3536,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
             Some(profile_directory.canonicalize().unwrap()),
             launch_folder
         )],
-        "the account switched to takes on the trust before its launch"
+        "the account switched to takes on the trust"
     );
     let applied_value = serde_json::to_value(&applied).unwrap();
     assert_eq!(

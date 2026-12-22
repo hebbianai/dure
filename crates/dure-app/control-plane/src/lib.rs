@@ -2996,6 +2996,16 @@ async fn delegate_once(
             .await
             .map_err(workflow_store_error)?;
         drop(binding_guard);
+        // The worker runs on the person's own login, also when the coordinator
+        // doesn't. Where the trust can't be carried, the provider asks.
+        let _ = state
+            .credential_profiles
+            .carry_account_trust(
+                &launch.provider_id,
+                &AgentExecutionProfileV1::ProviderDefault,
+                Path::new(&launch.working_directory),
+            )
+            .await;
         let launched = match workflow_launch::launch_independent(
             state,
             launch.clone(),

@@ -251,6 +251,21 @@ fn a_worktrees_trust_goes_on_every_account_it_was_carried_to() {
     assert_eq!(trusted(&spare), json!([]));
 }
 
+/// Dure can't tell whose answer it was once both are in one list, so it goes
+/// with the worktree there. The person's own list keeps theirs.
+#[test]
+fn a_persons_answer_for_a_worktree_stays_where_they_gave_it() {
+    let homes = Homes::new();
+    let worktree = homes.worktree();
+    let [own, _, spare] = homes.agy(&[&homes.project, &worktree], &[]);
+    let before = read(&own);
+    assert_eq!(homes.on_spare("antigravity", &worktree), Ok(true));
+    std::fs::remove_dir_all(&worktree).unwrap();
+    prune_worktree_trust(&homes.home.join(".dure")).unwrap();
+    assert_eq!(read(&own), before);
+    assert_eq!(trusted(&spare), json!([]));
+}
+
 #[test]
 fn dures_own_entry_counts_only_while_the_repository_is_trusted() {
     let homes = Homes::new();
