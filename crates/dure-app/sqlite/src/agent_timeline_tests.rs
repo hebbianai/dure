@@ -40,6 +40,8 @@ mod queue;
 mod recovery;
 #[path = "remote_message_notice_tests.rs"]
 mod remote_message_notices;
+#[path = "write_receipt_tests.rs"]
+mod write_receipts;
 
 #[tokio::test]
 async fn canceled_effect_completion_rolls_back_before_reusing_its_connection() {

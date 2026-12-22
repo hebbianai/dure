@@ -1,12 +1,10 @@
-import { reportManagedHook } from "./managed-hook-report.mjs";
+import { managedFence, managedStateReport, reportManagedHook } from "./managed-hook-report.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";
-const fenceKeys = ["workspace_id", "session_id", "runner_principal", "runner_instance",
-  "channel_epoch", "host_instance_id", "terminal_epoch"];
 
 function persistedConversation(input) {
   if (typeof input.transcript_path !== "string" || !isAbsolute(input.transcript_path)) return;
@@ -84,8 +82,8 @@ function modelEvidence(input, fence, directory) {
 }
 
 export function normalizeGeminiReport(input, environment, directory) {
-  const fence = Object.fromEntries(fenceKeys.map((key) => [key, environment[`HMUX_${key.toUpperCase()}`]]));
-  if (fenceKeys.some((key) => typeof fence[key] !== "string" || !fence[key])) return;
+  const fence = managedFence(environment);
+  if (!fence) return;
   if (!input || typeof input.session_id !== "string"
     || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/iu.test(input.session_id)
     || typeof input.timestamp !== "string" || !Number.isFinite(Date.parse(input.timestamp))) return;
@@ -124,15 +122,11 @@ export function normalizeGeminiReport(input, environment, directory) {
   const id = createHash("sha256").update(JSON.stringify([
     input.session_id, input.hook_event_name, input.timestamp,
   ])).digest("hex");
-  return {
-    schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
-    report: {
-      request_id: id, identity_only: false, activity, attention, turn_completed: completed,
-      ...(activity === "working" ? { working_ttl_ms: "86400000" } : {}),
-      ...(completed ? { turn_completion_id: model.completionId } : {}),
-      conversation_identity: { provider_id: "gemini", conversation_id: input.session_id },
-    },
-  };
+  return managedStateReport(fence, {
+    request_id: id, activity, attention, turn_completed: completed,
+    ...(completed ? { turn_completion_id: model.completionId } : {}),
+    conversation_identity: { provider_id: "gemini", conversation_id: input.session_id },
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {

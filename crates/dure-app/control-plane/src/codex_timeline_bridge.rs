@@ -782,8 +782,8 @@ mod tests {
     use crate::hmux_session_inspection::AgentBusyReason;
     use crate::json_rpc_socket_client::JsonRpcSocketIncoming;
     use crate::timeline_bridge_test_support::{
-        conversation_fixture, newest_page, replace_runtime_during_a_turn, session_starts,
-        told_activity, told_failure, turn_ends,
+        conversation_fixture, newest_page, outlive_the_first_receipt,
+        replace_runtime_during_a_turn, session_starts, told_activity, told_failure, turn_ends,
     };
 
     /// A bridge `binding`'s runtime attaches to a Codex app server on
@@ -856,6 +856,30 @@ mod tests {
         .await
         .unwrap();
         (bridge, incoming, server)
+    }
+
+    /// The bridge numbers its events from the committed cursor, so it goes on
+    /// after receipts were removed, and an event replayed without one is
+    /// neither written nor refused.
+    #[tokio::test]
+    async fn a_reattach_goes_on_after_the_oldest_receipts_are_gone() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let first = outlive_the_first_receipt(&temporary, &service, &binding).await;
+        let (bridge, _incoming, _server) =
+            refusing_codex(&temporary.path().join("codex.sock"), &service, &binding).await;
+
+        let replayed = service.commit_provider_event(&first).await.unwrap();
+        bridge.record_session_ready(None).await.unwrap();
+
+        assert!(replayed.duplicate);
+        assert_eq!(session_starts(&newest_page(&service, &binding).await), 1);
+        let cursor = service
+            .provider_cursor(&binding.interaction_session_id, &binding.runtime)
+            .await
+            .unwrap();
+        assert!(
+            cursor.committed_through_sequence > replayed.provider_cursor.committed_through_sequence
+        );
     }
 
     /// A Codex Chat agent whose session ended inside a turn reads waiting,

@@ -37,7 +37,7 @@ const talk = (conversation: string) => ({
 
 describe("the conversation on screen", () => {
 	const open = (agent: () => { works?: true } = () => ({})) =>
-		createChatOnlyScreens({ copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent, talking: vi.fn() });
+		createChatOnlyScreens({ copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent, talking: vi.fn(), approvalGate: vi.fn() });
 	const show = (screens: ReturnType<typeof open>, conversation: string) => {
 		screens.render(talk(conversation), vi.fn());
 		screens.sync(talk(conversation));
@@ -115,6 +115,7 @@ describe("the conversation on screen", () => {
 			holdBack: vi.fn(),
 			agent: () => ({}),
 			talking: vi.fn(),
+			approvalGate: vi.fn(),
 			asks,
 		});
 		show(screens, "cnv-1");

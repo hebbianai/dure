@@ -9,7 +9,7 @@ use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use super::*;
 use crate::timeline_bridge_test_support::{
-    ConversationService, conversation_fixture, newest_page, turn_ends,
+    ConversationService, conversation_fixture, newest_page, outlive_the_first_receipt, turn_ends,
 };
 
 const SESSION: &str = "acp-session-1";
@@ -894,6 +894,44 @@ async fn a_turn_the_agent_never_received_asks_to_send_it_again() {
     assert!(said(&page).contains(
         &"Error provider_error: The agent never received this message. Send it again.".into()
     ));
+}
+
+/// The journal numbers its events from the committed cursor, so a turn runs
+/// after receipts were removed, and an event replayed without one is neither
+/// written nor refused.
+#[tokio::test]
+async fn a_turn_runs_after_the_oldest_receipts_are_gone() {
+    let (temporary, service, binding) = conversation_fixture("antigravity", SESSION).await;
+    let first = outlive_the_first_receipt(&temporary, &service, &binding).await;
+    let (acp, attached) = attach_again(
+        &temporary,
+        &service,
+        &binding,
+        "agent.sock",
+        Agent::in_mode("default"),
+        settings(ProviderPermissionModeV1::Default),
+    )
+    .await;
+    let attached = attached.unwrap();
+
+    assert!(
+        service
+            .commit_provider_event(&first)
+            .await
+            .unwrap()
+            .duplicate
+    );
+    send(&service, &binding, &attached, 1).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    acp.update(reply("m1", "Done"));
+    acp.end_prompt(json!({"result": {"stopReason": "end_turn"}}))
+        .await;
+
+    let page = until(&service, &binding, |page| {
+        turn_ends(page) == ["TurnCompleted"]
+    })
+    .await;
+    assert_eq!(said(&page), ["User: Prompt 1", "Assistant: Done"]);
 }
 
 /// An ACP agent's `usage_update` projects into durable `context_usage` evidence

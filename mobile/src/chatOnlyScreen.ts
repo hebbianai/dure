@@ -12,6 +12,8 @@ import { type RecentListRow, recentAgent, recentKey } from "@/lib/team/recentCon
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
 import { recoveryText } from "./agentRowText";
+import { sendChatAction } from "./approvalAnswers";
+import type { ApprovalGate } from "./approvalGate";
 import { CHAT_TRANSCRIPT_LIMIT } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createEndedChatView } from "./endedChatView";
@@ -111,7 +113,8 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
     const target = { boxId: source.boxId, agentId: session.session_id };
     return createAgentChatView({
       fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),
-      act: (action) => ipc.hubAgentChatAction(source.id, target, action),
+      act: (action) =>
+        sendChatAction(deps.approvalGate, { hubId: source.id, target, terminalEpoch: session.terminal_epoch }, action),
       copyText: deps.copyText,
       openLink: deps.openLink,
       watch: offers.chat_watch === true ? (onNotice) => ipc.hubAgentChatWatch(source.id, target, onNotice) : undefined,
@@ -142,6 +145,8 @@ interface ChatOnlyDeps {
   /** What the card above a conversation's box reads and acts through: what
    * its agent asks the person now (`talkAsk.ts`). */
   readonly asks?: TalkAskApp;
+  /** The approval sheet a chat-owned agent's permission answer passes. */
+  readonly approvalGate: () => ApprovalGate;
 }
 
 /**
