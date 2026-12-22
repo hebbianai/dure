@@ -619,6 +619,16 @@ async fn publish_and_commit_restart(
     operation_id: &OperationIdV1,
     target_authority: &AgentCheckpointBindingAuthorityV1,
 ) {
+    publish_restart_target(state, operation_id, target_authority).await;
+    commit_restart(state, operation_id, target_authority).await;
+}
+
+/// The target runs under its published binding; the inbox is still the source's.
+async fn publish_restart_target(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+    target_authority: &AgentCheckpointBindingAuthorityV1,
+) {
     let target_identity = dure_app::agent_runtime_native_launch_identity_v1(operation_id);
     state
         .store
@@ -643,6 +653,13 @@ async fn publish_and_commit_restart(
         .await
         .unwrap();
     crate::agent_runtime_changes::announce(state, &target_authority.binding.agent_id).await;
+}
+
+async fn commit_restart(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+    target_authority: &AgentCheckpointBindingAuthorityV1,
+) {
     state
         .store
         .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
@@ -780,7 +797,29 @@ async fn session_start_context_lookup_waits_for_pending_restart_rebind() {
         "context lookup should wait for the pending restart to commit and rebind"
     );
 
-    publish_and_commit_restart(&state, &operation_id, &target_authority).await;
+    // The published target has no inbox until the commit rebinds it.
+    publish_restart_target(&state, &operation_id, &target_authority).await;
+    assert!(
+        state
+            .store
+            .has_pending_native_transition_for_session(&target_session)
+            .await
+            .unwrap(),
+        "a started target is pending until its restart commits"
+    );
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(
+        !hook.is_finished(),
+        "context lookup should wait between the target's start and the commit"
+    );
+    commit_restart(&state, &operation_id, &target_authority).await;
+    assert!(
+        !state
+            .store
+            .has_pending_native_transition_for_session(&target_session)
+            .await
+            .unwrap()
+    );
 
     let context = hook
         .await
