@@ -19,6 +19,8 @@ keeps its stricter options-before-text rule). A separate own option after the
 text is refused with exit 2 if it would become message words, including after
 `--`. Quote it inside the message to send it as words:
 `dure notify --json -- "use --json here"`.
+`dure send NAME --help` prints the usage and sends nothing. A message that is only
+a flag-shaped word goes after `--`: `dure send NAME -- --version`.
 
 ## Browser tasks
 

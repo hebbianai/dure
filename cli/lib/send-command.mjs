@@ -1,4 +1,4 @@
-import { classifyMessageArgs, misplacedMessageOption } from "./message-arguments.mjs";
+import { classifyMessageArgs, isHelpFlag, misplacedMessageOption } from "./message-arguments.mjs";
 import {
   INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, matchingAgents, qualifiedAgentName,
 } from "./client-registry.mjs";
@@ -71,7 +71,7 @@ Options:
                          first 6 or more characters of it
   --window-label LABEL   Select the app window for terminal input or a Chat draft
   --idempotency-key KEY   Reuse a key for the same message in a Chat or through the app broker
-  -h, --help             Show this help before specifying a recipient
+  -h, --help             Show this help and send nothing, also after the recipient
   --                     Stop parsing options
 
 The recipient may be an agent name, project/name, Agent ID (such as the sender an inbox
@@ -114,6 +114,7 @@ it names Agents the app's list records on the same conversation and Agents with 
 names; it does not show whether any of them runs now.
 Options may follow the message before --. After --, a separate own option
 following message text is refused; put options before -- or quote them inside the message.
+A message that is only a flag-shaped word, such as --version, is refused unless it follows --.
 Choose exactly one text source. Newlines and whitespace in file/stdin are preserved.
 Enter is sent by default; use --no-enter to insert without submitting.
 Terminal input never merges into text the user has typed but not submitted: text and
@@ -566,14 +567,12 @@ async function senderName(scope) {
 }
 
 export async function runSendCommand(args, dependencies) {
-  if (args[0] === "--help" || args[0] === "-h") {
-    process.stdout.write(SEND_HELP);
-    return;
-  }
   try {
-    checkMessageArgs(args, {
+    const asked = checkMessageArgs(args, {
       leadingPositionals: args[0] === "--to-client" && args[1] === "--parent" ? 0 : 1,
+      help: true, loneFlag: true,
     });
+    if (asked === "help") return void process.stdout.write(SEND_HELP);
     return await sendCommand(args, dependencies);
   } catch (error) {
     // The option parser says whether JSON was asked for, as it does for a
@@ -586,11 +585,17 @@ export async function runSendCommand(args, dependencies) {
   }
 }
 
+const MESSAGE_ARGS_REFUSAL = {
+  error: misplacedMessageOption,
+  lone_flag: (token) => `${token} is not an option of dure send. To send it as the message, put it after --. Nothing was sent.`,
+};
+
+/** What the message arguments ask for: "ok" or "help". Any other outcome is refused. */
 function checkMessageArgs(args, settings) {
-  const classified = classifyMessageArgs(args, { options: SEND_OPTIONS, ...settings });
-  if (classified.outcome === "error") {
-    throw Object.assign(invalidSendArguments(misplacedMessageOption(classified.token)), { exitCode: 2 });
-  }
+  const { outcome, token } = classifyMessageArgs(args, { options: SEND_OPTIONS, ...settings });
+  const refusal = MESSAGE_ARGS_REFUSAL[outcome];
+  if (refusal) throw Object.assign(invalidSendArguments(refusal(token)), { exitCode: 2 });
+  return outcome;
 }
 
 /** `args` without a message to a computer's own flags, when it is one. */
@@ -856,7 +861,7 @@ async function runSendToClient({ toClient, clientId, remaining }, { parseOptions
  * it never submits a person's draft unless --ignore-draft says so, and never
  * answers a prompt or dialog meant for them where the Host guards it. */
 export async function runEnterCommand(args, { parseOptions, loadRegistry, resolveAgent, send, fail }) {
-  if (args[0] === "--help" || args[0] === "-h") {
+  if (args.some(isHelpFlag)) {
     process.stdout.write(ENTER_HELP);
     return;
   }
