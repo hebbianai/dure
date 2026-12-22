@@ -1160,6 +1160,34 @@ fn remote_managed_rehost_recipe(
         .map_err(|error| format!("remote_hmux_managed_rehost_invalid: {error}"))
 }
 
+/// The replacement launch an SSH rehost sends, with the questions its features
+/// ask once, for the remote Host to read the account's answer by.
+fn remote_managed_rehost_replacement(
+    request: &RemoteHmuxManagedRehostCommand,
+    launch_reference: Option<String>,
+    provider_state_environment: ProviderStateEnvironment,
+    recipe: ManagedRehostRecipe,
+) -> Result<ManagedRehostReplacement, String> {
+    ManagedRehostReplacement::new(
+        &request.provider_id,
+        request.permission_mode,
+        &request.cwd,
+        request.initial_rows,
+        request.initial_columns,
+        request.terminal_environment.clone(),
+        launch_reference,
+        provider_state_environment,
+        recipe,
+    )
+    .and_then(|replacement| {
+        replacement.with_first_run_prompts(crate::launch_features::first_run_prompts(
+            &request.provider_id,
+            &request.launch_features,
+        ))
+    })
+    .map_err(|error| format!("remote_hmux_managed_rehost_invalid: {error}"))
+}
+
 fn remote_managed_create_request(
     request: &RemoteHmuxManagedCreateCommand,
     command: Vec<String>,
@@ -1669,27 +1697,11 @@ pub(crate) async fn remote_hmux_managed_rehost(
     let reconcile_ssh = build_config(&request.target)?;
     let rehost_ssh = build_config(&request.target)?;
     let account_ssh = request.target.ssh_options();
-    let operation_id = request.operation_id;
-    let source_session_id = request.source_session_id;
-    let source_workspace_id = request.source_workspace_id;
-    let source_fence = request.source_fence;
-    let provider_id = request.provider_id;
-    let conversation_id = request.conversation_id;
-    let expected_target_build_id = request.expected_target_build_id;
-    let permission_mode = request.permission_mode;
-    let cwd = request.cwd;
-    let initial_rows = request.initial_rows;
-    let initial_columns = request.initial_columns;
-    let terminal_environment = request.terminal_environment;
-    let target_credential_id = request.target_credential_id;
-    let target_credential_profile_directory = request.target_credential_profile_directory;
-    let bridge_nonce = request.bridge_nonce;
-    let launch_features = request.launch_features;
     tauri::async_runtime::spawn_blocking(move || {
         let reconcile = ManagedRehostReconcileRequest::by_operation_identity(
-            &operation_id,
-            &source_session_id,
-            &source_workspace_id,
+            &request.operation_id,
+            &request.source_session_id,
+            &request.source_workspace_id,
         )
         .map_err(|error| format!("remote_hmux_managed_rehost_invalid: {error}"))?;
         let provisioned = crate::remote_hmux_install::ensure(&app, &account_ssh)?;
@@ -1707,71 +1719,63 @@ pub(crate) async fn remote_hmux_managed_rehost(
             },
             || {
                 let channel_epoch =
-                    source_fence.channel_epoch.parse::<u64>().map_err(|_| {
+                    request.source_fence.channel_epoch.parse::<u64>().map_err(|_| {
                         "remote_hmux_managed_rehost_invalid: channel epoch is not an unsigned integer"
                             .to_string()
                     })?;
                 let provider_state_environment = prepare_remote_provider_state_environment(
                     &account_ssh,
-                    &provider_id,
-                    target_credential_id.as_deref(),
-                    target_credential_profile_directory.as_deref(),
+                    &request.provider_id,
+                    request.target_credential_id.as_deref(),
+                    request.target_credential_profile_directory.as_deref(),
                 )?;
                 // A rehost replays the reviewed plan without launch options,
                 // with the Agent's launch features.
                 let mut launch_settings = serde_json::Map::new();
                 merge_launch_feature_settings(
                     &mut launch_settings,
-                    &provider_id,
-                    &launch_features,
+                    &request.provider_id,
+                    &request.launch_features,
                 )?;
                 // A rehost runs no setup command.
                 let integration = crate::remote_provider_runtime::ensure(
                     &account_ssh,
-                    &provider_id,
+                    &request.provider_id,
                     provisioned.runtime(),
-                    &cwd,
+                    &request.cwd,
                     &provider_state_environment,
                     crate::remote_provider_runtime::ProviderStart::InWorkingDirectory,
                     launch_settings,
                 )?;
                 let github_directory = crate::remote_github::prepare(
-                    &account_ssh, provisioned.runtime().home(), &cwd,
+                    &account_ssh, provisioned.runtime().home(), &request.cwd,
                 );
                 let launch_reference = remote_profile_launch_reference(
-                    &provider_id,
-                    target_credential_id.as_deref(),
-                    target_credential_profile_directory.as_deref(),
+                    &request.provider_id,
+                    request.target_credential_id.as_deref(),
+                    request.target_credential_profile_directory.as_deref(),
                 )?;
                 let recipe = remote_managed_rehost_recipe(
-                    &provider_id,
-                    permission_mode,
+                    &request.provider_id,
+                    request.permission_mode,
                     launch_reference.clone(),
                     integration.as_ref(),
                     github_directory.as_deref(),
                 )?;
-                let replacement = ManagedRehostReplacement::new(
-                    &provider_id,
-                    permission_mode,
-                    &cwd,
-                    initial_rows,
-                    initial_columns,
-                    terminal_environment,
+                let replacement = remote_managed_rehost_replacement(
+                    &request,
                     launch_reference,
                     provider_state_environment,
                     recipe,
-                )
-                .and_then(|replacement| {
-                    replacement.with_first_run_prompts(crate::launch_features::first_run_prompts(
-                        &provider_id,
-                        &launch_features,
-                    ))
-                })
-                .map_err(|error| format!("remote_hmux_managed_rehost_invalid: {error}"))?;
-                let replacement = if conversation_id.is_none() {
-                    let plan = remote_managed_launch_plan(&provider_id, permission_mode, None)?;
+                )?;
+                let replacement = if request.conversation_id.is_none() {
+                    let plan = remote_managed_launch_plan(
+                        &request.provider_id,
+                        request.permission_mode,
+                        None,
+                    )?;
                     let command = crate::remote_provider_runtime::launch_command(
-                        &provider_id,
+                        &request.provider_id,
                         plan,
                         integration.as_ref(),
                         github_directory.as_deref(),
@@ -1783,24 +1787,24 @@ pub(crate) async fn remote_hmux_managed_rehost(
                     replacement
                 };
                 let rehost = ManagedRehostRequest::new(
-                    &operation_id,
-                    &source_session_id,
-                    &source_workspace_id,
-                    &source_fence.runner_principal,
-                    &source_fence.runner_instance,
+                    &request.operation_id,
+                    &request.source_session_id,
+                    &request.source_workspace_id,
+                    &request.source_fence.runner_principal,
+                    &request.source_fence.runner_instance,
                     channel_epoch,
-                    &source_fence.host_instance_id,
-                    &source_fence.terminal_epoch,
+                    &request.source_fence.host_instance_id,
+                    &request.source_fence.terminal_epoch,
                     true,
                 )
-                .and_then(|rehost| rehost.with_expected_provider_id(&provider_id))
-                .and_then(|rehost| match conversation_id {
+                .and_then(|rehost| rehost.with_expected_provider_id(&request.provider_id))
+                .and_then(|rehost| match request.conversation_id.as_deref() {
                     Some(conversation_id) => rehost.with_expected_conversation_id(conversation_id),
                     None => Ok(rehost),
                 })
                 .and_then(|rehost| rehost.with_replacement(replacement))
                 .map_err(|error| format!("remote_hmux_managed_rehost_invalid: {error}"))?;
-                let rehost = match expected_target_build_id {
+                let rehost = match request.expected_target_build_id.as_deref() {
                     Some(build_id) => rehost
                         .with_expected_target_build_id(build_id)
                         .map_err(|error| {
@@ -1818,7 +1822,7 @@ pub(crate) async fn remote_hmux_managed_rehost(
                     .map_err(|error| format!("{}: {error}", error.code()))
             },
         )?;
-        resolve_remote_managed_rehost_receipt(receipt, bridge_nonce)
+        resolve_remote_managed_rehost_receipt(receipt, request.bridge_nonce)
     })
     .await
     .map_err(|error| format!("remote_hmux_managed_rehost_task_failed: {error}"))?
@@ -2414,6 +2418,32 @@ mod tests {
         assert_eq!(request.expected_target_build_id.as_deref(), Some("build-1"));
         assert_eq!(request.launch_features.len(), 1);
         assert!(request.source_guard().unwrap().is_some());
+        // The remote Host reads the account's answer where Claude runs.
+        for (provider_id, prompts) in [
+            ("claude", vec!["experimental_code_mode".to_owned()]),
+            ("codex", Vec::new()),
+        ] {
+            let mut value = vector.clone();
+            value["providerId"] = serde_json::json!(provider_id);
+            value["launchFeatures"] = serde_json::json!(["experimental_code_mode"]);
+            let request = serde_json::from_value::<RemoteHmuxManagedRehostCommand>(value).unwrap();
+            let recipe = remote_managed_rehost_recipe(
+                provider_id,
+                request.permission_mode,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let replacement = remote_managed_rehost_replacement(
+                &request,
+                None,
+                ProviderStateEnvironment::default(),
+                recipe,
+            )
+            .unwrap();
+            assert_eq!(replacement.first_run_prompts(), Some(prompts.as_slice()));
+        }
         for nested in [false, true] {
             let mut extra = vector.clone();
             let object = if nested { &mut extra["target"] } else { &mut extra };

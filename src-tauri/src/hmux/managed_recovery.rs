@@ -291,7 +291,7 @@ fn admission_request(
         recipe,
     )
     .and_then(|replacement| {
-        replacement.with_first_run_prompts(crate::launch_features::first_run_prompts(
+        replacement.with_first_run_prompts(crate::launch_features::local_first_run_prompts(
             provider_id,
             &launch.launch_features,
         ))
