@@ -51,6 +51,8 @@ pub(crate) fn workspace_trusted(settings: &Path, workspace: &Path) -> Result<boo
 /// Both are compared as agy compares them, by the entry's text. A link that
 /// was trusted may lead to another repository by now, so it gives no trust.
 ///
+/// The worktree must lie inside the repository's main folder.
+///
 /// Only that entry is added. A settings file that is not the user's own
 /// regular file under one name, or that changes meanwhile, is left as it is.
 pub(crate) fn carry_repository_trust(
@@ -99,11 +101,17 @@ fn carry_with_hook(
     let mut document: Value = serde_json::from_slice(source).map_err(|error| error.to_string())?;
     let trusted = trusted_folders(&document)?;
     let (repository, worktree) = (resolved(repository)?, resolved(worktree)?);
+    let inside = worktree.starts_with(&repository);
     let [Some(repository), Some(worktree)] = [repository.to_str(), worktree.to_str()] else {
         return Err("a folder's path is not valid Unicode".into());
     };
     if trusted.contains(&worktree) || !trusted.contains(&repository) {
         return Ok(false);
+    }
+    // The entry outlives the worktree. Inside the trusted folder, whatever comes
+    // to its path later is still in a folder the person trusted.
+    if !inside {
+        return Err("the worktree is outside the repository's main folder".into());
     }
     if let Some(entries) = document
         .get_mut(TRUSTED_FOLDERS)
@@ -325,6 +333,29 @@ mod tests {
         std::fs::remove_file(&home.settings).unwrap();
         assert_eq!(home.carry(), Ok(false));
         assert_eq!(home.files(), 0, "no record is made where agy has none");
+    }
+
+    #[test]
+    fn a_worktree_outside_the_repository_is_not_recorded() {
+        let home = Home::trusting_the_repository();
+        let before = home.text();
+        // The first one's path starts with the same text as the repository's.
+        for outside in ["project-other", "beside"] {
+            let worktree = home.repository.with_file_name(outside);
+            std::fs::create_dir(&worktree).unwrap();
+            // A link inside the repository doesn't bring it in.
+            let link = home.repository.join(outside);
+            std::os::unix::fs::symlink(&worktree, &link).unwrap();
+            for named in [&worktree, &link] {
+                assert_eq!(
+                    carry_repository_trust(&home.settings, &home.repository, named),
+                    Err("the worktree is outside the repository's main folder".into()),
+                    "{}",
+                    named.display()
+                );
+            }
+        }
+        assert_eq!(home.text(), before);
     }
 
     #[test]
