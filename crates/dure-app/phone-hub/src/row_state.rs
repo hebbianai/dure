@@ -298,7 +298,9 @@ fn host_wait(reading: &Reading) -> Option<HostWait> {
         return None;
     }
     match reading.input_reason {
-        // The question is a dialog in that terminal as well.
+        // `terminalDialog` stands for both reasons: Claude's one-time question
+        // is a dialog in that terminal as well, answered there and not with a
+        // reply.
         Some(AgentInputReason::TerminalDialog | AgentInputReason::FirstRunPrompt) => {
             Some(HostWait::TerminalDialog)
         }

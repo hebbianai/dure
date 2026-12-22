@@ -289,9 +289,9 @@ pub struct SessionPresentation {
     pub switching_account: Option<bool>,
     /// The agent waits on a dialog its program shows in its terminal, which
     /// its provider never asked about (the Host's `input_required` with the
-    /// reason `terminal_dialog` or `first_run_prompt`). It is answered in
-    /// that terminal, not with a reply. Absent from older desktops; an older
-    /// phone shows the plain input wait.
+    /// reason `terminal_dialog`). It is answered in that terminal, not with
+    /// a reply. Absent from older desktops; an older phone shows the plain
+    /// input wait.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_dialog: Option<bool>,
     /// How many messages unsent text at the agent's prompt holds, while the
