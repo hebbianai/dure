@@ -32,7 +32,10 @@
  *   two of three chosen, with Send; `fields`, one filled in; `chosen` and
  *   `filled`, as the computer settled them; `choice-update`, a computer too old
  *   to take them; `choice-server`, a server's; `choice-refused`, one refused
- *   whole, with what was chosen kept; `withdrawn`, which the agent took back.
+ *   whole, with what was chosen kept; `withdrawn`, which the agent took back;
+ * - `secret`: an agent's command asks for a password, key or code, which is
+ *   given on the computer (#3487); `secret-long`, one with a long name;
+ *   `secret-given`, once it was given.
  *
  * `&works` has the agent work now.
  */
@@ -68,6 +71,7 @@ const places: Record<string, string> = {
 	receipts: "Work computer",
 	delivery: "Laptop",
 	unconfirmed: "Laptop",
+	"secret-long": "design-studio-mac-mini-second-floor",
 };
 const computer = places[scene] ?? "MacBook Pro";
 const agentName = scene === "receipts" ? "phone-layout" : "login-fix";
@@ -132,7 +136,20 @@ const settledAs = (response: object, words: string, value: object) => {
 	const asked = posing(response, "answered", { settledBy: seq + 4 });
 	return [...asked, said("me", 1, words, { answers: { seq, value } })];
 };
+/** An agent's command that asks for a secret, as its computer tells a phone. */
+const secret = (state: string) => [
+	me(52, "Publish the package when the checks pass."),
+	agent(3, "Asks for a password, key or code for one command. Give it in Dure's Work screen on this computer.", {
+		ask: { response: { kind: "secret" }, state },
+	}),
+];
 const ASKED: Record<string, () => object[]> = {
+	secret: () => secret("open"),
+	"secret-long": () => secret("open"),
+	"secret-given": () => {
+		const asked = secret("answered");
+		return [...asked, said("me", 1, "npm token: given, once", { answers: { seq, value: { kind: "secret", given: true } } })];
+	},
 	choice: () => posing(choices(1)),
 	"choice-several": () => posing(choices(2)),
 	fields: () => posing(form),

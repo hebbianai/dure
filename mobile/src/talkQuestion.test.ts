@@ -325,5 +325,35 @@ describe("talkQuestion", () => {
 		const cards = host.querySelectorAll(".talk-question");
 		expect(cards).toHaveLength(1);
 		expect(cards[0]!.textContent).toBe(t("team.question.newerDure"));
+		expect(cards[0]!.querySelector("button, input")).toBeNull();
+	});
+
+	it.each([
+		["a computer that takes answers", undefined],
+		["an older computer", { why: "talk.question.update" }],
+	])("says where a password, key or code is given, with nothing to press or type, on %s", async (_, unanswered) => {
+		query.mockResolvedValue(page(asking({ kind: "secret" })));
+		await open({ computer: "design-studio-mac-mini", unanswered: () => unanswered });
+		expect(card().textContent).toBe(t("talk.question.giveOn", { computer: "design-studio-mac-mini" }));
+		expect(card().querySelector("button, input")).toBeNull();
+		// The computer's name is one word of the line, which wraps between words.
+		const words = [...card().querySelectorAll(".talk-question__word")].map((each) => each.textContent);
+		expect(words.filter((word) => word?.includes("design-studio-mac-mini"))).toHaveLength(1);
+	});
+
+	it("says no more where to give a secret once it is settled", async () => {
+		const answer = mine(3, "npm token: given, once", { answers: { seq: 2, value: { kind: "secret", given: true } } });
+		query.mockResolvedValue(page(asking({ kind: "secret" }), answer));
+		await open();
+		expect(note()).toBe(t("talk.question.giveOn", { computer: "Laptop" }));
+		query.mockResolvedValue(page(asking({ kind: "secret" }, "answered"), answer));
+		view!.told();
+		await settle();
+		expect(card().textContent).toBe("");
+		expect(host.textContent).toContain("npm token: given, once");
+		query.mockResolvedValue(page(asking({ kind: "secret" }, "withdrawn")));
+		view!.told();
+		await settle();
+		expect(note()).toBe(t("team.question.withdrawn"));
 	});
 });

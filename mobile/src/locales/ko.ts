@@ -409,6 +409,7 @@ export const ko: Record<string, string> = {
   "talk.refused.arrived": "앞서 보낸 메시지는 전달되었습니다. 확인한 뒤 이 메시지를 보내세요.",
   "talk.refused.tooLong": "메시지가 너무 깁니다.",
   "talk.refused.other": "{computer}에서 메시지를 받지 않았습니다.",
+  "talk.question.giveOn": "{computer}의 작업에서 주세요",
   "talk.question.update": "여기서 답하려면 {computer}의 Dure를 업데이트하세요.",
   "talk.question.server": "{computer}의 질문에는 아직 이 휴대폰에서 답할 수 없습니다.",
   "talk.question.unreachable": "{computer}에 연결할 수 없어 답을 보내지 못했습니다.",

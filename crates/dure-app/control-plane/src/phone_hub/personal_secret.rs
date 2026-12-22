@@ -39,7 +39,7 @@ use hmux_client::ProcessDescriptor;
 use tokio::net::UnixStream;
 
 use dure_app::DomainStore as _;
-use dure_team::ask::{AskResponse, Question};
+use dure_team::ask::{AskResponse, AskState, Question};
 use dure_team::id::{AgentRef, ClientId, ResourceId};
 use serde::de::{Deserializer, Visitor};
 use serde::{Deserialize, de};
@@ -858,8 +858,18 @@ pub(crate) fn wipe_json(value: &mut Value) {
     }
 }
 
-/// Takes each secret's card out of what is sent to a client that can't
-/// draw it: a phone (#2843). The message's own words stay.
+/// What a phone is sent of a secret's card: that it is one, and where it
+/// stands, so that the phone can say where it is given (#3487). Made anew
+/// from these two alone, so nothing else a card holds, now or later, goes
+/// with them. None for a state this build does not know.
+fn card_for_phone(card: &Value) -> Option<Value> {
+    let state = AskState::deserialize(card.get("state")?).ok()?;
+    (state != AskState::Unknown)
+        .then(|| json!({ "response": { "kind": "secret" }, "state": state }))
+}
+
+/// Puts [`card_for_phone`] in place of each secret's card in what is sent to
+/// a phone, which gives no value (#2843). The message's own words stay.
 pub(super) fn without_secret_cards(value: &mut Value) {
     match value {
         Value::Object(fields) => {
@@ -867,8 +877,8 @@ pub(super) fn without_secret_cards(value: &mut Value) {
                 .get("ask")
                 .and_then(|ask| ask.pointer("/response/kind"))
                 .is_some_and(|kind| kind == "secret");
-            if secret {
-                fields.remove("ask");
+            if secret && let Some(card) = fields.remove("ask") {
+                fields.extend(card_for_phone(&card).map(|card| ("ask".to_owned(), card)));
             }
             fields.values_mut().for_each(without_secret_cards);
         }
@@ -1097,17 +1107,57 @@ mod tests {
         assert_eq!(secret.0.len(), "tok-3141-marker".len());
     }
 
-    #[test]
-    fn a_phone_reads_a_secrets_message_without_its_card() {
-        let mut page = json!({"items": [
-            {"seq": 4, "body": "Asks for a password", "ask": {"response": {"kind": "secret",
-             "label": "npm token", "name": "NPM_TOKEN", "command": "npm publish", "folder": "/w"},
-             "state": "open"}},
-            {"seq": 5, "body": "Which?", "ask": {"response": {"kind": "select"}, "state": "open"}},
-        ]});
+    /// A secret's message as a phone is sent it, its card in `state` and
+    /// with all a card may hold.
+    fn on_a_phone(state: &str, more: &Value) -> Value {
+        let mut card = json!({
+            "response": {"kind": "secret", "label": "npm token", "name": "NPM_TOKEN",
+                         "command": "npm publish", "folder": "/w"},
+            "state": state, "settledBy": 6, "settledAtMs": 7, "otherwise": "I go on.",
+            "byMs": 8, "permission": true, "project": "/w/.git",
+        });
+        for (field, value) in more.as_object().unwrap() {
+            card[field] = value.clone();
+            card["response"][field] = value.clone();
+        }
+        let mut page = json!({"items": [{"seq": 4, "body": "Asks for a password", "ask": card}]});
         without_secret_cards(&mut page);
-        assert_eq!(page["items"][0].get("ask"), None);
-        assert_eq!(page["items"][0]["body"], "Asks for a password");
-        assert_eq!(page["items"][1]["ask"]["response"]["kind"], "select");
+        page["items"][0].clone()
+    }
+
+    #[test]
+    fn a_phone_reads_of_a_secrets_card_that_it_is_one_and_its_state() {
+        for state in ["open", "answered", "withdrawn", "passed"] {
+            assert_eq!(
+                on_a_phone(state, &json!({})),
+                json!({"seq": 4, "body": "Asks for a password",
+                       "ask": {"response": {"kind": "secret"}, "state": state}})
+            );
+        }
+    }
+
+    #[test]
+    fn a_field_a_secrets_card_gets_later_does_not_reach_a_phone() {
+        assert_eq!(
+            on_a_phone("open", &json!({"hint": "starts with npm_"}))["ask"],
+            json!({"response": {"kind": "secret"}, "state": "open"})
+        );
+    }
+
+    #[test]
+    fn a_secrets_card_in_a_state_this_build_does_not_know_goes_to_no_phone() {
+        assert_eq!(
+            on_a_phone("reopened", &json!({})),
+            json!({"seq": 4, "body": "Asks for a password"})
+        );
+    }
+
+    #[test]
+    fn a_phone_reads_any_other_question_whole() {
+        let page = json!({"items": [{"seq": 5, "body": "Which?",
+            "ask": {"response": {"kind": "select", "options": []}, "state": "open"}}]});
+        let mut sent = page.clone();
+        without_secret_cards(&mut sent);
+        assert_eq!(sent, page);
     }
 }
