@@ -62,6 +62,17 @@ describe.each(Object.entries(surfaces))("a right-click on a link of %s", (_name,
 	});
 });
 
+it.each([
+	["words", `[the notes](${FIRST})`, FIRST],
+	["another address", `[${SECOND}](${FIRST})`, FIRST],
+	["its own address", FIRST, null],
+])("says where a link goes unless its text does: %s", (_text, markdown, shown) => {
+	render(<SafeMarkdown markdown={markdown} onOpenExternal={() => {}} />);
+	fireEvent.keyDown(screen.getByRole("button"), { key: "F10", shiftKey: true });
+	const label = screen.getByRole("menu").querySelector('[data-slot="context-menu-label"]');
+	expect(label?.textContent ?? null).toBe(shown);
+});
+
 it("leaves a link to a file to the menu around it", () => {
 	render(<SafeMarkdown markdown="[notes](notes.md)" fileLinks={() => () => {}} />);
 	fireEvent.contextMenu(screen.getByText("notes"));
