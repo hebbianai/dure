@@ -200,24 +200,17 @@ export function observedContextUsage({
 	if (summarizedAfter) return { status: "stale", reason: "summarized" };
 
 	const readingModel = reading.model ?? priorModel(rows, readingIndex);
-	if (
-		newerStartedModel !== null &&
-		(readingModel === null || newerStartedModel !== readingModel)
-	) {
-		return { status: "stale", reason: "model_changed" };
-	}
-	if (
-		newerSessionModel !== null &&
-		readingModel !== null &&
-		newerSessionModel !== readingModel
-	) {
-		return { status: "stale", reason: "model_changed" };
-	}
-	if (
-		newerRanModel !== null &&
-		readingModel !== null &&
-		newerRanModel !== readingModel
-	) {
+	const modelChanged =
+		(newerStartedModel !== null &&
+			(readingModel === null || newerStartedModel !== readingModel)) ||
+		(newerSessionModel !== null &&
+			readingModel !== null &&
+			newerSessionModel !== readingModel) ||
+		(newerRanModel !== null &&
+			readingModel !== null &&
+			newerRanModel !== readingModel);
+	if (modelChanged) {
+		// Not a refusal: model_changed
 		return { status: "stale", reason: "model_changed" };
 	}
 
