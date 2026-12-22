@@ -236,3 +236,103 @@ fn a_send_during_the_question_follows_a_brief_its_sender_still_waits_with() {
     assert_the_brief_then_the_send(&fixture, sender, &send_finished);
     fixture.stop("first-run-send-waiting");
 }
+
+/// A move or recovery that turns Code Mode on: the source asked nothing, so
+/// the replacement launch's own list is what raises the wait on the new Host.
+#[test]
+fn a_replacement_that_turns_the_feature_on_waits_on_the_person() {
+    const CONVERSATION: &str = "conversation-first-run-move";
+    let account = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let discovery_root = state.path().join("discovery");
+    let marker = state.path().join("moved");
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let provider = account.path().join("claude");
+    fs::write(&provider, questioning_provider()).unwrap();
+    let created = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+        .with_discovery_root(&discovery_root)
+        .create(
+            ManagedCreateRequest::new(
+                "first-run-move-create",
+                "first-run-move-source",
+                "first-run-move-workspace",
+                "claude",
+                PermissionMode::Default,
+                &cwd,
+                vec!["/bin/sh".into(), "-c".into(), "sleep 60".into()],
+                24,
+                80,
+            )
+            .unwrap()
+            .with_required_managed_stop_request_version(
+                hmux_client::MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
+            )
+            .unwrap()
+            .with_conversation_identity(
+                ProviderConversationIdentitySeed::new("claude", CONVERSATION).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let source = created.session().descriptor().clone();
+
+    let replacement = ManagedRehostReplacement::new(
+        "claude",
+        PermissionMode::Default,
+        &cwd,
+        24,
+        80,
+        TerminalEnvironment::default(),
+        None,
+        ProviderStateEnvironment::new(BTreeMap::from([(
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            account.path().to_string_lossy().into_owned(),
+        )]))
+        .unwrap(),
+        ManagedRehostRecipe::new(
+            vec![
+                "/bin/sh".into(),
+                provider.to_string_lossy().into_owned(),
+                marker.to_string_lossy().into_owned(),
+                MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
+            ],
+            None,
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .with_first_run_prompts(vec!["experimental_code_mode".into()])
+    .unwrap();
+    let receipt = ManagedSessionRehoster::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
+        .with_discovery_root(&discovery_root)
+        .rehost(
+            exact_managed_rehost_request("first-run-move", &source, true)
+                .with_expected_provider_id("claude")
+                .unwrap()
+                .with_expected_conversation_id(CONVERSATION)
+                .unwrap()
+                .with_replacement(replacement)
+                .unwrap(),
+        )
+        .unwrap();
+
+    let moved = LocalSessionCatalog::new(&discovery_root)
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|descriptor| descriptor.session_id == receipt.replacement_receipt().session_id())
+        .unwrap();
+    // No runtime state until an inspection has found the program.
+    let raised = || {
+        observe(&discovery_root, &moved)
+            .agent_runtime_state
+            .as_ref()
+            .is_some_and(|runtime| (runtime.attention, runtime.input_reason) == RAISED)
+    };
+    let deadline = Instant::now() + GRACE + Duration::from_secs(8);
+    while !raised() {
+        assert!(Instant::now() < deadline, "the new Host never raised it");
+        thread::sleep(Duration::from_millis(100));
+    }
+    stop_ready_managed_test_sessions(&discovery_root, &cwd);
+}
