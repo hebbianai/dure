@@ -3675,7 +3675,9 @@ mod tests {
             .handle_incoming(notify(4, "thread/tokenUsage/updated", reading.clone()))
             .await
             .unwrap();
-        // Compaction clears dedup state so a post-compaction observation projects.
+        // Compaction clears dedup state so a post-compaction observation projects,
+        // even when it happens to report the same (usedTokens, capacityTokens) again
+        // in the same millisecond.
         bridge
             .handle_incoming(notify(
                 5,
@@ -3688,8 +3690,12 @@ mod tests {
             .await
             .unwrap();
         bridge
+            .handle_incoming(notify(6, "thread/tokenUsage/updated", reading.clone()))
+            .await
+            .unwrap();
+        bridge
             .handle_incoming(notify(
-                6,
+                7,
                 "thread/tokenUsage/updated",
                 json!({
                     "threadId": "thread-main",
@@ -3710,15 +3716,35 @@ mod tests {
                     namespace,
                     kind,
                     value,
-                } if namespace == "provider.codex" && kind == "context_usage" => Some(value),
+                } if namespace == "provider.codex" && kind == "context_usage" => {
+                    Some(("context_usage", value))
+                }
+                AgentTimelineItemBodyV1::ProviderEvidence {
+                    namespace, kind, ..
+                } if namespace == "provider.codex"
+                    && kind == dure_app::AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1 =>
+                {
+                    Some(("conversation_summary", Value::Null))
+                }
                 _ => None,
             })
             .collect::<Vec<_>>();
         assert_eq!(
             recorded,
             vec![
-                json!({ "usedTokens": 84_000, "capacityTokens": 200_000 }),
-                json!({ "usedTokens": 18_000, "capacityTokens": 200_000 }),
+                (
+                    "context_usage",
+                    json!({ "usedTokens": 84_000, "capacityTokens": 200_000 })
+                ),
+                ("conversation_summary", Value::Null),
+                (
+                    "context_usage",
+                    json!({ "usedTokens": 84_000, "capacityTokens": 200_000 })
+                ),
+                (
+                    "context_usage",
+                    json!({ "usedTokens": 18_000, "capacityTokens": 200_000 })
+                ),
             ]
         );
         drop(bridge);
