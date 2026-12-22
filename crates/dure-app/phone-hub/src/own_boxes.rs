@@ -121,6 +121,7 @@ impl Unreached {
             Self::Revoked => "revoked",
             Self::Route => "route",
             Self::OtherHostKey => "other_host_key",
+            // Not a refusal: login_refused
             Self::LoginRefused => "login_refused",
             Self::Unreachable => "unreachable",
             Self::Failed(code) => code,
