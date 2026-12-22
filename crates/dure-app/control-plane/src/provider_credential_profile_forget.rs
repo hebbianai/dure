@@ -26,10 +26,9 @@ use super::{
 pub(crate) const FORGET_OPERATION: &str = "provider_credential_profile.forget";
 
 /// No account folder carries the generation an Agent on a forgotten account
-/// was bound with.
+/// was bound with, or more than one does, so none of them is known to be the
+/// Agent's. Its message says which.
 pub(crate) const FORGOTTEN: &str = "provider_credential_profile_forgotten";
-/// More than one does, so none of them is known to be the Agent's.
-pub(crate) const FORGOTTEN_AMBIGUOUS: &str = "provider_credential_profile_forgotten_ambiguous";
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -74,15 +73,14 @@ enum MarkedFolders {
 }
 
 fn forgotten_failure(
-    code: &str,
     provider_id: &ProviderIdV1,
     reference_id: &str,
     found: &str,
 ) -> ProviderCredentialLaunchFailureV1 {
     ProviderCredentialLaunchFailureV1::unavailable(format!(
-        "{code}: {provider} account {reference_id} was forgotten on this backend, and {found} \
-         as the one this agent runs on; add the account again, or move the agent to another \
-         account",
+        "{FORGOTTEN}: {provider} account {reference_id} was forgotten on this backend, and \
+         {found} as the one this agent runs on; add the account again, or move the agent to \
+         another account",
         provider = provider_id.as_str()
     ))
 }
@@ -173,11 +171,23 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         reference_id: &str,
         generation: &str,
     ) -> Result<ObservedRegistration, ProviderCredentialLaunchFailureV1> {
-        let (name, observation) = match self.marked_folders(provider_id, reference_id, generation) {
+        let folders = self.marked_folders(provider_id, reference_id, generation);
+        self.observe_forgotten(provider_id, reference_id, generation, folders)
+            .await
+    }
+
+    /// `inspect_forgotten` with the folders found marked.
+    async fn observe_forgotten(
+        &self,
+        provider_id: &ProviderIdV1,
+        reference_id: &str,
+        generation: &str,
+        folders: MarkedFolders,
+    ) -> Result<ObservedRegistration, ProviderCredentialLaunchFailureV1> {
+        let (name, observation) = match folders {
             MarkedFolders::One { name, observation } => (name, observation),
             MarkedFolders::None => {
                 return Err(forgotten_failure(
-                    FORGOTTEN,
                     provider_id,
                     reference_id,
                     "no account folder here is marked",
@@ -185,7 +195,6 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
             }
             MarkedFolders::Several => {
                 return Err(forgotten_failure(
-                    FORGOTTEN_AMBIGUOUS,
                     provider_id,
                     reference_id,
                     "more than one account folder here is marked",
@@ -249,14 +258,13 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         {
             return Ok(None);
         }
-        match self
-            .inspect_forgotten(provider_id, reference_id, generation)
-            .await
-        {
-            Ok(found) => Ok(Some(found.directory.canonical_path)),
-            Err(failure) if failure.check_code() == FORGOTTEN => Ok(None),
-            Err(failure) => Err(failure),
+        let folders = self.marked_folders(provider_id, reference_id, generation);
+        if matches!(folders, MarkedFolders::None) {
+            return Ok(None);
         }
+        self.observe_forgotten(provider_id, reference_id, generation, folders)
+            .await
+            .map(|found| Some(found.directory.canonical_path))
     }
 }
 

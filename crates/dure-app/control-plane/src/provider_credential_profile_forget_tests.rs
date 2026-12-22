@@ -20,7 +20,6 @@ use super::super::{
 use super::*;
 
 const NOW_MS: i64 = 2_000_000_000_000;
-const ADVICE: &str = "add the account again, or move the agent to another account";
 
 fn claude() -> ProviderIdV1 {
     ProviderIdV1::new("claude").unwrap()
@@ -309,12 +308,14 @@ async fn two_folders_with_one_generation_are_refused() {
 
     let refusal = bound_refusal(&registry, &profile).await;
     assert_eq!(refusal.error, ProviderCredentialProfileErrorV1::Unavailable);
-    assert_eq!(refusal.check_code(), FORGOTTEN_AMBIGUOUS);
-    assert!(
-        refusal.check_message().is_some_and(|message| message
-            .starts_with("claude account acc-work was forgotten on this backend")
-            && message.ends_with(ADVICE)),
-        "{refusal:?}"
+    assert_eq!(refusal.check_code(), FORGOTTEN);
+    assert_eq!(
+        refusal.check_message(),
+        Some(
+            "claude account acc-work was forgotten on this backend, and more than one account \
+             folder here is marked as the one this agent runs on; add the account again, or move \
+             the agent to another account"
+        )
     );
     assert!(!refusal.detail.as_deref().unwrap().contains("claude-work"));
     assert_eq!(
@@ -326,9 +327,8 @@ async fn two_folders_with_one_generation_are_refused() {
         registry
             .forgotten_folder(&claude(), &bound(&profile))
             .await
-            .unwrap_err()
-            .check_code(),
-        FORGOTTEN_AMBIGUOUS
+            .unwrap_err(),
+        refusal
     );
 }
 
@@ -343,11 +343,13 @@ async fn a_folder_without_the_marker_is_refused() {
     let refusal = bound_refusal(&registry, &profile).await;
     assert_eq!(refusal.error, ProviderCredentialProfileErrorV1::Unavailable);
     assert_eq!(refusal.check_code(), FORGOTTEN);
-    assert!(
-        refusal
-            .check_message()
-            .is_some_and(|message| message.ends_with(ADVICE)),
-        "{refusal:?}"
+    assert_eq!(
+        refusal.check_message(),
+        Some(
+            "claude account acc-work was forgotten on this backend, and no account folder here \
+             is marked as the one this agent runs on; add the account again, or move the agent \
+             to another account"
+        )
     );
     // A start, a switch and a move name the refusal as it is.
     assert!(
