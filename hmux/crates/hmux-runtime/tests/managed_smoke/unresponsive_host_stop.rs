@@ -3,7 +3,9 @@
 //! listening at its endpoint. A fenced stop does so only once its provider is
 //! provably gone.
 use super::*;
-use crate::published_process::{PublishedProcess, detaching_provider, python3};
+#[cfg(target_os = "linux")]
+use crate::published_process::python3;
+use crate::published_process::{PublishedProcess, detaching_provider};
 use hmux_client::ManagedStopProviderNotGone;
 use hmux_host::local_protocol::{FrameBody as HostFrameBody, FrameCodec, FrameLimits};
 use std::io::ErrorKind;
