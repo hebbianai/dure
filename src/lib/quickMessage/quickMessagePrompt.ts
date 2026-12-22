@@ -17,6 +17,7 @@ import {
 	nativeAgentChatOwnerKey,
 	nativeAgentChatRefreshCursor,
 } from "@/lib/agents/chat/nativeAgentChat";
+import { nativeAgentChatComposerReason, nativeAgentChatComposerState } from "@/lib/agents/chat/nativeAgentComposer";
 import type { NativeAgentPromptSent } from "@/lib/agents/chat/nativeAgentDraft";
 import type { LiveNativeConversationRecordV1 } from "@/lib/agents/nativeConversationView";
 import { type DroppedFilePayload, draftFileBytes, draftFilesToAdd } from "@/lib/files/externalFileDrop";
@@ -75,6 +76,9 @@ export interface QuickPromptPort {
 	 * none for it, or has not read the conversation yet. Absent while Send is
 	 * open. */
 	held?: string;
+	/** It has not read the conversation, or read nothing of it to show: it
+	 * says nothing yet of whether it takes a prompt. */
+	unread?: true;
 	/** What it says of a send, or of files, that failed. */
 	failure?: QuickFailure;
 	/** A send is on its way, from here or from another of its surfaces. */
@@ -127,14 +131,34 @@ export function quickPromptDraftAt(
 	return drafts[identity.agentId]?.[agentChatDraftKey(identity)] ?? EMPTY_CHAT_DRAFT;
 }
 
+/** The composer's own words for an agent it can't send to now: what it
+ * says of a conversation with no runtime it knows. */
+export function quickPromptUnavailable(): string {
+	const composer = nativeAgentChatComposerState({ runtime: undefined, state: "unknown", sending: false, pending: [] });
+	return nativeAgentChatComposerReason(composer)?.text ?? "";
+}
+
+/** Whether nothing says yet that the agent takes a prompt: its composer
+ * does not run, or has not read the conversation. */
+export function quickPromptSilent(port: QuickPromptPort | undefined): boolean {
+	return !port || port.unread === true;
+}
+
 /** The agent's draft as the box shows it, with what its composer says of
- * Send. Until the composer runs, Send is off without words: nothing says
- * yet that it takes a prompt. */
+ * Send. While nothing says yet that it takes a prompt (`quickPromptSilent`),
+ * Send is off without words, for the moment that takes. Not where the box
+ * `lost` a composer that had said: one that is gone, or reads the
+ * conversation of a terminal started again. Send is off then in the
+ * composer's words for an agent it can't send to. */
 export function quickPromptDraft(
 	draft: AgentChatDraft,
-	{ fileId, port }: { fileId(file: DroppedFilePayload): string; port: QuickPromptPort | undefined },
+	{
+		fileId,
+		port,
+		lost = false,
+	}: { fileId(file: DroppedFilePayload): string; port: QuickPromptPort | undefined; lost?: boolean },
 ): QuickDraft {
-	const held = port ? port.held : "";
+	const held = lost ? quickPromptUnavailable() : port ? port.held : "";
 	return {
 		body: draft.text,
 		files: draft.attachments.map((file) => ({

@@ -196,6 +196,8 @@ describe("QuickMessagePromptSender", () => {
 		wantAgent();
 		expect((await composer()).held).toBeUndefined();
 		expect(port()).toMatchObject({ row: ROW, sending: false });
+		// Read, it says so no longer that nothing says yet whether it sends.
+		expect(port()?.unread).toBeUndefined();
 		expect(container.innerHTML).toBe("");
 		// It keeps the conversation's state as any surface that shows it does.
 		expect(nativeTranscriptReads.snapshot(OWNER)).toBeDefined();
@@ -390,6 +392,7 @@ describe("QuickMessagePromptSender", () => {
 		// The Host's report of the session is gone for a moment (a reconnect).
 		act(() => useStore.setState({ sessionAgentRuntimeState: {} }));
 		expect(port()).toMatchObject({ row: ROW, held: t("agents.nativeChat.reason.unavailable"), sending: false });
+		expect(port()?.unread).toBeUndefined();
 		expect(port()?.failure).toBeUndefined();
 		expect(await sendBy((port() as NonNullable<ReturnType<typeof port>>).submit)).toBeUndefined();
 		expect(mocks.send).not.toHaveBeenCalled();
@@ -412,7 +415,7 @@ describe("QuickMessagePromptSender", () => {
 		const read = useQuickPrompt.getState().wanted?.read as string;
 		await waitFor(() => expect(useQuickPrompt.getState().none).toEqual({ [ROW]: read }));
 		// Send stays off, without words, for the moment the list takes to say so.
-		expect(port()?.held).toBe("");
+		expect(port()).toMatchObject({ held: "", unread: true });
 	});
 
 	it("does not take a failure an earlier read left behind for what Work shows now", async () => {
@@ -426,12 +429,13 @@ describe("QuickMessagePromptSender", () => {
 		render(<QuickMessagePromptSender />);
 		wantAgent();
 		await waitFor(() => expect(port()).toBeDefined());
-		// The read it asked for has not answered: Send is off, and nothing is
-		// said of what Work shows.
-		expect(port()?.held).toBe("");
+		// The read it asked for has not answered: Send is off, it says that
+		// nothing says yet whether it sends, and nothing of what Work shows.
+		expect(port()).toMatchObject({ held: "", unread: true });
 		expect(useQuickPrompt.getState().none).toEqual({});
 		await now.answer(history());
 		expect((await composer()).held).toBeUndefined();
+		expect(port()?.unread).toBeUndefined();
 		expect(useQuickPrompt.getState().none).toEqual({});
 		release();
 	});

@@ -7,6 +7,7 @@ import type { QuickMessageState, QuickRecipient } from "@/lib/quickMessage/quick
 import {
 	answerQuickWindow,
 	lastQuickKind,
+	quickAskedOn,
 	quickAsks,
 	quickBoxRun,
 	quickWindow,
@@ -162,6 +163,69 @@ describe("the quick message box's window (#3098)", () => {
 			{ kind: "choose", seq: 2, id: lead.id },
 			{ kind: "write", seq: 3, to: lead.id, body: "Unsaid" },
 		]);
+		// Asked on the new one's state, which showed that it is new.
+		expect(quickAskedOn()).toEqual(["host-2:1", "host-2:1"]);
+	});
+
+	it("takes no words and no Send on what the last showing left, until the main window answers this showing with the draft as it is now", async () => {
+		await show(state({ draft: { body: "old box words", files: [], sending: false } }));
+		const send = () => screen.getByRole("button", { name: t("agents.chat.send") });
+		expect(send()).toHaveProperty("disabled", false);
+		await becomes("hidden");
+		await becomes("visible");
+		// What it showed when it was hidden, for the moment the answer takes.
+		expect(field()).toHaveProperty("value", "old box words");
+		expect(field()).toHaveProperty("readOnly", true);
+		expect(send()).toHaveProperty("disabled", true);
+		expect(screen.getByRole("button", { name: t("team.composer.attach") })).toHaveProperty("disabled", true);
+		// Keys on their way to it are not typed onto the old words, and Enter
+		// sends none of them.
+		fireEvent.change(field(), { target: { value: "old box words!" } });
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([]);
+		expect(field()).toHaveProperty("value", "old box words");
+		// The draft was changed in the main window while the box was hidden.
+		await answerQuickWindow(state({ draft: { body: "new words", files: [], sending: false } }));
+		expect(field()).toHaveProperty("value", "new words");
+		expect(field()).toHaveProperty("readOnly", false);
+		expect(screen.getByRole("button", { name: t("team.composer.attach") })).toHaveProperty("disabled", false);
+		fireEvent.change(field(), { target: { value: "new words!" } });
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "send", seq: 2, to: lead.id, body: "new words!" }]);
+	});
+
+	it("shows this showing's draft also where the main window never answered the last words of the showing before", async () => {
+		await show(state());
+		fireEvent.change(field(), { target: { value: "Half a thought" } });
+		await becomes("hidden");
+		expect(quickAsks()).toEqual([{ kind: "write", seq: 1, to: lead.id, body: "Half a thought" }]);
+		await becomes("visible");
+		expect(field()).toHaveProperty("value", "Half a thought");
+		// It answers the showing, and names no edit of the box.
+		await answerQuickWindow(state({ draft: { body: "Written in Work since", files: [], sending: false } }));
+		expect(field()).toHaveProperty("value", "Written in Work since");
+		expect(field()).toHaveProperty("readOnly", false);
+	});
+
+	it("says, with what the person does, the state its words were taken from: not one it only heard while they typed", async () => {
+		vi.useFakeTimers();
+		await show(state({ rev: 4 }));
+		fireEvent.change(field(), { target: { value: "Ship" } });
+		// Heard while the words wait to go: another's change of the draft.
+		await answerQuickWindow(state({ rev: 5, draft: { body: "From Work", files: [], sending: false } }));
+		await wait(150);
+		expect(quickAsks()).toEqual([{ kind: "write", seq: 1, to: lead.id, body: "Ship" }]);
+		expect(quickAskedOn()).toEqual([4]);
+		// Answered, the words are the main window's, and the next are typed on them.
+		await answerQuickWindow(
+			state({ rev: 6, draft: { body: "Ship", files: [], sending: false }, applied: { from: quickBoxRun(), seq: 1 } }),
+		);
+		fireEvent.change(field(), { target: { value: "Ship it" } });
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAskedOn()).toEqual([4, 6]);
 	});
 
 	it("closes on a press in the room around the box, its words given to the main window first", async () => {

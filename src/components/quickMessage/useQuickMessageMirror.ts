@@ -5,6 +5,7 @@ import {
 	mirrorDetach,
 	mirrorSend,
 	mirrorSending,
+	mirrorShown,
 	mirrorState,
 	mirrorWrite,
 	type QuickMirror,
@@ -26,6 +27,9 @@ export interface QuickMessageSession {
 	state: QuickMessageState | undefined;
 	/** The mirror now, between renders. */
 	latest(): QuickMirror;
+	/** The box is shown again: what it holds is what the last showing left,
+	 * and takes no words until the main window answers. */
+	shown(): void;
 	/** Takes a state the main window sent, unless it is older than one taken. */
 	receive(state: QuickMessageState): void;
 	/** Whether the words shown are on their way, between renders. */
@@ -95,6 +99,7 @@ export function useQuickMessageMirror({
 		mirror,
 		state,
 		latest: () => latest.current,
+		shown: () => update(mirrorShown(latest.current)),
 		receive,
 		sending: () => mirrorSending(latest.current, taken.current),
 		write: (body) => {

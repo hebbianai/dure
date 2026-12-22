@@ -6,15 +6,11 @@ import { useNativeAgentTranscriptPage } from "@/components/agents/useNativeAgent
 import { useQuickPromptAgent } from "@/components/quickMessage/useQuickPromptAgent";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
-import {
-	nativeAgentChatComposerReason,
-	nativeAgentChatComposerState,
-	nativeAgentChatRest,
-} from "@/lib/agents/chat/nativeAgentComposer";
+import { nativeAgentChatRest } from "@/lib/agents/chat/nativeAgentComposer";
 import type { NativeAgentPromptSent } from "@/lib/agents/chat/nativeAgentDraft";
 import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
 import { type LiveNativeConversationRecordV1, nativeConversationRecord } from "@/lib/agents/nativeConversationView";
-import { quickPromptRead, useQuickPrompt } from "@/lib/quickMessage/quickMessagePrompt";
+import { quickPromptRead, quickPromptUnavailable, useQuickPrompt } from "@/lib/quickMessage/quickMessagePrompt";
 import type { QuickFailure } from "@/lib/quickMessage/quickMessageProtocol";
 import { workPromptAway, workPromptRecord, workPromptShown } from "@/lib/work/workRowBox";
 import type { Agent } from "@/types";
@@ -82,9 +78,7 @@ const NOTHING = () => undefined;
  * takes no prompt, in the words the composer has for an agent that is not
  * running, and the draft stays to be written. */
 function AwayPromptSender({ row, sending }: { row: string; sending: boolean }) {
-	// The composer's own state for a conversation with no runtime it knows.
-	const composer = nativeAgentChatComposerState({ runtime: undefined, state: "unknown", sending: false, pending: [] });
-	const held = nativeAgentChatComposerReason(composer)?.text ?? "";
+	const held = quickPromptUnavailable();
 	useEffect(() => {
 		useQuickPrompt.getState().hand({ row, held, sending, submit: NOT_SENT, edited: NOTHING });
 	}, [row, held, sending]);
@@ -191,9 +185,12 @@ function LivePromptSender({
 			...(error.over ? { over: true as const } : {}),
 		};
 	}, [attachmentError, error?.message, error?.detail, error?.cause, error?.atMs, error?.over]);
+	const unread = composerShown !== true;
 	useEffect(() => {
-		useQuickPrompt.getState().hand({ row, held, failure, sending, submit, edited });
-	}, [row, held, failure, sending, submit, edited]);
+		useQuickPrompt
+			.getState()
+			.hand({ row, held, ...(unread ? { unread: true as const } : {}), failure, sending, submit, edited });
+	}, [row, held, unread, failure, sending, submit, edited]);
 	usePortReturned(row);
 	useEffect(
 		() => () => {

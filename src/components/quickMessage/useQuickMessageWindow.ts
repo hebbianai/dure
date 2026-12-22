@@ -9,7 +9,8 @@ import {
 } from "@/lib/ipc/quickMessage";
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { type QuickFocusEvent, quickFocus, quickFocusAfter } from "@/lib/quickMessage/quickMessageFocus";
-import type { QuickMessageAsk, QuickMessageIntent } from "@/lib/quickMessage/quickMessageProtocol";
+import { mirrorOn } from "@/lib/quickMessage/quickMessageMirror";
+import type { QuickMessageAsk, QuickMessageIntent, QuickStateRef } from "@/lib/quickMessage/quickMessageProtocol";
 import { readSavedSettings } from "@/lib/quickMessage/quickMessageSettings";
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { subscribeCurrentWindowFocus } from "@/lib/workspace/window/currentWindowFocus";
@@ -26,9 +27,11 @@ const ANSWER_MS = 2_000;
 const OTHER_PROGRAMS_KEY_MS = 200;
 
 /** The quick message box's window (#3098) and the main window, joined: what
- * the box says goes in order, a shown box asks until it is answered, and a
- * hidden box says nothing more after it said it closed. It closes when its
- * window loses the focus, as on Esc (quickMessageFocus.ts). */
+ * the box says goes in order, with the state its words were taken from; a
+ * shown box asks until it is answered, and until then takes no words: it
+ * shows what the last showing left. A hidden box says nothing more after it
+ * said it closed. It closes when its window loses the focus, as on Esc
+ * (quickMessageFocus.ts). */
 export function useQuickMessageWindow(me: string): {
 	session: QuickMessageSession;
 	/** Counts the times the box was shown: each takes the focus. */
@@ -45,13 +48,15 @@ export function useQuickMessageWindow(me: string): {
 		return next.hide;
 	}, []);
 	const told = useRef(Promise.resolve());
+	/** The state the box's words were taken from, as its mirror has it now. */
+	const wordsOn = useRef((): QuickStateRef => ({ host: "", rev: 0 }));
 	const say = useCallback(
 		(ask: QuickMessageAsk) => {
 			if (hidden.current && ask.kind !== "closed") return;
 			// The main window brings Dure forward, which takes the focus, then
 			// hides the box: the box does not hide itself as well.
 			if (ask.kind === "openInDure" || ask.kind === "newAgent") step({ kind: "handOver" });
-			const intent = { ...ask, from: me } as QuickMessageIntent;
+			const intent = { ...ask, from: me, on: wordsOn.current() } as QuickMessageIntent;
 			told.current = told.current
 				.then(() => quickMessageTell(intent))
 				.catch((error) => console.warn("[quick-message] could not tell the main window", error));
@@ -90,6 +95,7 @@ export function useQuickMessageWindow(me: string): {
 	});
 	const now = useRef(session);
 	now.current = session;
+	wordsOn.current = () => mirrorOn(session.latest());
 
 	const [shown, setShown] = useState(0);
 	const [opening, setOpening] = useState(false);
@@ -119,6 +125,7 @@ export function useQuickMessageWindow(me: string): {
 		const open = () => {
 			hidden.current = false;
 			step({ kind: "shown" });
+			now.current.shown();
 			heard.current = undefined;
 			setShown((count) => count + 1);
 			void readSavedSettings().catch(() => {});

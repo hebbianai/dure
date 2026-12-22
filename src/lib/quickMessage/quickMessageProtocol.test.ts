@@ -24,6 +24,9 @@ const state: QuickMessageState = {
 	applied: { from: "box-1", seq: 7 },
 };
 
+/** The state the box's words were taken from when it said something. */
+const ON = { host: "host-1", rev: 3 };
+
 describe("readQuickMessageState", () => {
 	it("reads a state as it was sent", () => {
 		expect(readQuickMessageState(JSON.parse(JSON.stringify(state)))).toEqual(state);
@@ -89,23 +92,24 @@ describe("readQuickMessageState", () => {
 
 describe("readQuickMessageIntent", () => {
 	it.each<QuickMessageIntent>([
-		{ from: "box-1", kind: "opened" },
-		{ from: "box-1", kind: "closed" },
-		{ from: "box-1", kind: "choose", seq: 1, id: "local\nlead" },
-		{ from: "box-1", kind: "write", seq: 2, to: "local\nlead", body: "Ship" },
-		{ from: "box-1", kind: "send", seq: 3, to: "local\nlead", body: "Ship it" },
+		{ from: "box-1", on: ON, kind: "opened" },
+		{ from: "box-1", on: ON, kind: "closed" },
+		{ from: "box-1", on: ON, kind: "choose", seq: 1, id: "local\nlead" },
+		{ from: "box-1", on: ON, kind: "write", seq: 2, to: "local\nlead", body: "Ship" },
+		{ from: "box-1", on: ON, kind: "send", seq: 3, to: "local\nlead", body: "Ship it" },
 		{
 			from: "box-1",
+			on: ON,
 			kind: "attach",
 			seq: 4,
 			to: "local\nlead",
 			files: [{ id: "box-1:4:0", fileName: "a.txt", mediaType: "text/plain", bytes: 4, dataB64: "dGVzdA==" }],
 		},
-		{ from: "box-1", kind: "detach", to: "local\nlead", id: "file-1" },
-		{ from: "box-1", kind: "unquote", to: "local\nlead" },
-		{ from: "box-1", kind: "dismiss", to: "local\nlead" },
-		{ from: "box-1", kind: "openInDure", id: "local\nray" },
-		{ from: "box-1", kind: "newAgent" },
+		{ from: "box-1", on: ON, kind: "detach", to: "local\nlead", id: "file-1" },
+		{ from: "box-1", on: ON, kind: "unquote", to: "local\nlead" },
+		{ from: "box-1", on: ON, kind: "dismiss", to: "local\nlead" },
+		{ from: "box-1", on: ON, kind: "openInDure", id: "local\nray" },
+		{ from: "box-1", on: ON, kind: "newAgent" },
 	])("reads $kind as it was sent", (intent) => {
 		expect(readQuickMessageIntent(JSON.parse(JSON.stringify(intent)))).toEqual(intent);
 	});
@@ -113,13 +117,14 @@ describe("readQuickMessageIntent", () => {
 	it("drops what does not read", () => {
 		for (const bad of [
 			undefined,
-			{ kind: "opened" },
-			{ from: "box-1", kind: "send", seq: 1, to: "local\nlead" },
-			{ from: "box-1", kind: "write", seq: 1.5, to: "local\nlead", body: "" },
-			{ from: "box-1", kind: "attach", to: "local\nlead", files: [{ fileName: "a.txt" }] },
+			{ on: ON, kind: "opened" },
+			{ from: "box-1", on: ON, kind: "send", seq: 1, to: "local\nlead" },
+			{ from: "box-1", on: ON, kind: "write", seq: 1.5, to: "local\nlead", body: "" },
+			{ from: "box-1", on: ON, kind: "attach", to: "local\nlead", files: [{ fileName: "a.txt" }] },
 			// A file the box names no id for, or an attach it did not number.
 			{
 				from: "box-1",
+				on: ON,
 				kind: "attach",
 				seq: 4,
 				to: "local\nlead",
@@ -127,11 +132,16 @@ describe("readQuickMessageIntent", () => {
 			},
 			{
 				from: "box-1",
+				on: ON,
 				kind: "attach",
 				to: "local\nlead",
 				files: [{ id: "box-1:4:0", fileName: "a.txt", mediaType: "text/plain", bytes: 4, dataB64: "dGVzdA==" }],
 			},
-			{ from: "box-1", kind: "post" },
+			{ from: "box-1", on: ON, kind: "post" },
+			// One that does not say which state it was done on, or not a whole one.
+			{ from: "box-1", kind: "write", seq: 2, to: "local\nlead", body: "Ship" },
+			{ from: "box-1", on: { host: "host-1" }, kind: "write", seq: 2, to: "local\nlead", body: "Ship" },
+			{ from: "box-1", on: { rev: 3 }, kind: "opened" },
 		]) {
 			expect(readQuickMessageIntent(bad)).toBeUndefined();
 		}

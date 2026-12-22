@@ -84,12 +84,20 @@ export function quickBoxRun(): string {
 	return quickWindow.told[0]?.from ?? "";
 }
 
-/** What the box asked, without its run, leaving out that it opened or
- * closed. */
+/** What the box asked, without its run and the state it asked on, leaving
+ * out that it opened or closed. */
 export function quickAsks(): QuickMessageAsk[] {
 	return quickWindow.told
 		.filter((intent) => intent.kind !== "opened" && intent.kind !== "closed")
-		.map(({ from: _from, ...ask }) => ask as QuickMessageAsk);
+		.map(({ from: _from, on: _on, ...ask }) => ask as QuickMessageAsk);
+}
+
+/** The state each thing the box asked was done on, in order: its number,
+ * or its run and number where the run is not `host-1`. */
+export function quickAskedOn(): (number | string)[] {
+	return quickWindow.told
+		.filter((intent) => intent.kind !== "opened" && intent.kind !== "closed")
+		.map(({ on }) => (on.host === "host-1" ? on.rev : `${on.host}:${on.rev}`));
 }
 
 /** The last thing the box told the main window. */

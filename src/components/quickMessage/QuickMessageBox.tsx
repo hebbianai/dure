@@ -16,7 +16,7 @@ import type { QuickMessageSession } from "@/components/quickMessage/useQuickMess
 import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
-import { mirrorFiles, mirrorSending, mirrorWaits } from "@/lib/quickMessage/quickMessageMirror";
+import { mirrorFiles, mirrorSending, mirrorStale, mirrorWaits } from "@/lib/quickMessage/quickMessageMirror";
 import type { QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
 import { composingKey } from "@/lib/ui/imeComposition";
 
@@ -63,8 +63,10 @@ export function QuickMessageBox({
 	// and so does whom they go to.
 	const locked = mirrorSending(mirror, state);
 	// The agent's own composer takes no edit of its draft for now: neither
-	// does the box, of its words or its files. Another can still be chosen.
-	const fixed = locked || draft?.readOnly === true;
+	// does the box, of its words or its files. Nor is what the last showing
+	// left the person's to change, until the main window answers this one.
+	// Another can still be chosen.
+	const fixed = locked || mirrorStale(mirror) || draft?.readOnly === true;
 	const readOnly = !state || !recipient || mirrorWaits(mirror) || sending || fixed;
 	const chips: QuickChip[] = mirrorFiles(mirror, draft?.files ?? []);
 	const pickerShown = state !== undefined && !locked && (picking || mirror.to === null);
@@ -211,7 +213,7 @@ export function QuickMessageBox({
 							<QuickMessageQuote
 								quote={quote}
 								onGo={() => session.tell({ kind: "openInDure", id: to })}
-								onDrop={locked ? undefined : () => session.tell({ kind: "unquote", to })}
+								onDrop={fixed ? undefined : () => session.tell({ kind: "unquote", to })}
 							/>
 						)}
 						<ChatComposerAttachments attachments={chips} onRemove={fixed ? undefined : attachments.remove} />

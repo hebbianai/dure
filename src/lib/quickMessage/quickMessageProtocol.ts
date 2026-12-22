@@ -107,10 +107,19 @@ export interface QuickFileAdded {
 	dataB64: string;
 }
 
+/** One state of the main window: its run, and the state's number. */
+export interface QuickStateRef {
+	host: string;
+	rev: number;
+}
+
 /** What the person did in the box. `from` names the box's run; `seq` counts
  * its edits, in order; `to` is the recipient the box showed when it was
- * done, so nothing lands in another's draft. */
-export type QuickMessageIntent = { from: string } & (
+ * done, so nothing lands in another's draft. `on` is the state the box had
+ * taken its words from when it was done: what was done on a state from
+ * before the box was last shown, or on another main window's, was done to
+ * what the box still showed of then, and changes no draft. */
+export type QuickMessageIntent = { from: string; on: QuickStateRef } & (
 	| { kind: "opened" }
 	| { kind: "closed" }
 	| { kind: "choose"; seq: number; id: string }
@@ -124,9 +133,9 @@ export type QuickMessageIntent = { from: string } & (
 	| { kind: "newAgent" }
 );
 
-type WithoutFrom<Intent> = Intent extends unknown ? Omit<Intent, "from"> : never;
-/** What the box asks, before it names its run. */
-export type QuickMessageAsk = WithoutFrom<QuickMessageIntent>;
+type Unnamed<Intent> = Intent extends unknown ? Omit<Intent, "from" | "on"> : never;
+/** What the box asks, before it names its run and the state it asks on. */
+export type QuickMessageAsk = Unnamed<QuickMessageIntent>;
 
 type Fields = Record<string, unknown>;
 
@@ -263,32 +272,39 @@ function readAdded(value: unknown): QuickFileAdded | undefined {
 export function readQuickMessageIntent(value: unknown): QuickMessageIntent | undefined {
 	const intent = fields(value);
 	if (!intent || !text(intent.from) || !text(intent.kind)) return undefined;
+	const seen = fields(intent.on);
+	if (!seen || !text(seen.host) || !count(seen.rev)) return undefined;
 	const { from } = intent;
+	const on = { host: seen.host, rev: seen.rev };
 	switch (intent.kind) {
 		case "opened":
 		case "closed":
 		case "newAgent":
-			return { from, kind: intent.kind };
+			return { from, on, kind: intent.kind };
 		case "choose":
-			return count(intent.seq) && text(intent.id) ? { from, kind: "choose", seq: intent.seq, id: intent.id } : undefined;
+			return count(intent.seq) && text(intent.id)
+				? { from, on, kind: "choose", seq: intent.seq, id: intent.id }
+				: undefined;
 		case "write":
 		case "send":
 			return count(intent.seq) && text(intent.to) && text(intent.body)
-				? { from, kind: intent.kind, seq: intent.seq, to: intent.to, body: intent.body }
+				? { from, on, kind: intent.kind, seq: intent.seq, to: intent.to, body: intent.body }
 				: undefined;
 		case "attach": {
 			const files = every(intent.files, readAdded);
 			return count(intent.seq) && text(intent.to) && files
-				? { from, kind: "attach", seq: intent.seq, to: intent.to, files }
+				? { from, on, kind: "attach", seq: intent.seq, to: intent.to, files }
 				: undefined;
 		}
 		case "detach":
-			return text(intent.to) && text(intent.id) ? { from, kind: "detach", to: intent.to, id: intent.id } : undefined;
+			return text(intent.to) && text(intent.id)
+				? { from, on, kind: "detach", to: intent.to, id: intent.id }
+				: undefined;
 		case "unquote":
 		case "dismiss":
-			return text(intent.to) ? { from, kind: intent.kind, to: intent.to } : undefined;
+			return text(intent.to) ? { from, on, kind: intent.kind, to: intent.to } : undefined;
 		case "openInDure":
-			return text(intent.id) ? { from, kind: "openInDure", id: intent.id } : undefined;
+			return text(intent.id) ? { from, on, kind: "openInDure", id: intent.id } : undefined;
 		default:
 			return undefined;
 	}
