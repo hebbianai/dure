@@ -514,10 +514,17 @@ mod tests {
             &own_executable(),
         )
         .await;
+        assert!(proven.is_some());
         let (answer, from_proven) = exchange(&socket, "{}\n", proven.as_ref(), 64 * 1024)
             .await
             .unwrap();
-        assert!(from_proven);
+        // On Linux the kernel names the listener, so the answer is the proven
+        // backend's. On macOS it names whoever last used the other end, and an
+        // older backend, with no Hosts to wait on, closes the connection as
+        // soon as it has answered: then it proves nothing, as
+        // `an_answer_whose_sender_had_gone_when_it_was_read_hands_over_nothing`
+        // shows (#2862). Either way it hands over nothing.
+        assert_eq!(from_proven, cfg!(target_os = "linux"));
         assert_eq!(hosts_in(&answer), Vec::new());
         assert_eq!(hosts_in(b"{\"kind\": \"dure.backend.error\"}"), Vec::new());
         assert_eq!(hosts_in(b"not json"), Vec::new());
