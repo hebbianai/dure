@@ -957,6 +957,11 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
         "value": {"error": "unknown", "status": 400, "requiredRuntimeVersion": "2.1.290"},
     });
     let rows = vec![
+        of_prompt(
+            3,
+            "message-a",
+            json!({"type": "lifecycle", "state": "turn_started", "detail": null}),
+        ),
         of_prompt(4, "message-a", said("user", "Fix the build")),
         of_prompt(5, "message-a", cause),
         of_prompt(
@@ -1030,6 +1035,27 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
             user_input: Some("Fix the build".to_string()),
         })
     );
+
+    // Once the agent had begun, or while the turn's start is above the page,
+    // the failure is named without the message, so no phone offers to send it
+    // again: that would repeat what the agent did (#1230).
+    let mut begun = rows.clone();
+    begun[2]["item"]["body"] = said("assistant", "I'll look at the build first.");
+    for rows in [begun, rows[1..].to_vec()] {
+        let timeline = shown(read(
+            &chats(&backend_with_rows(rows, Some("item-7"))),
+            "agent-1",
+            None,
+            None,
+        ));
+        assert_eq!(
+            timeline.latest_failure,
+            Some(AgentChatLatestFailure {
+                sequence: 7,
+                user_input: None,
+            })
+        );
+    }
 
     // A latest failure whose row is not on the page is not named.
     let timeline = shown(read(

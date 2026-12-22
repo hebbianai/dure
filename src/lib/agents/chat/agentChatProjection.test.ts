@@ -12,6 +12,7 @@ import {
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
 import { observedConversationActivity } from "@/lib/agents/chat/observedRuntimeFacts";
+import resendVectors from "../../../../crates/dure-app/testdata/failed-turn-resend-v1.json";
 
 function page(sequence = 1): AgentTimelinePageV1 {
 	return {
@@ -1512,5 +1513,18 @@ describe("turn failure reason projection", () => {
 		expect(
 			turn?.kind === "turn" && turn.rows.map(({ timeline }) => timeline.item.itemId),
 		).toEqual(["item-4"]);
+	});
+});
+
+describe("a failed turn sent again", () => {
+	it.each(resendVectors.cases)("follows the shared vectors: $case", (vector) => {
+		const rows = vector.rows as unknown as AgentTimelineRowV1[];
+		const failure = projectAgentChatTranscript(rows).flatMap((block) =>
+			block.kind === "turn" && block.failure ? [block.failure] : [],
+		);
+		expect(failure).toHaveLength(1);
+		expect(failure[0]?.recoveries.includes("retry")).toBe(
+			vector.onlyItsMessage,
+		);
 	});
 });
