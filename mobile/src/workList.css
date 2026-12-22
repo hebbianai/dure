@@ -471,12 +471,6 @@
   margin-top: 2px;
 }
 
-.work-approval .needs-you__action--aside {
-  padding: 0 8px;
-  background: none;
-  color: var(--muted-foreground);
-}
-
 /* A server key that waits, above the rows. */
 /* ── The foot ────────────────────────────────────────────────────────────── */
 

@@ -22,6 +22,13 @@ vi.mock("@tauri-apps/api/app", () => ({
 	},
 }));
 
+/** The owner's sheet, on by default (#3572). */
+const biometric = vi.hoisted(() => ({ authenticate: vi.fn(async () => undefined) }));
+vi.mock("@tauri-apps/plugin-biometric", () => ({
+	checkStatus: async () => ({ isAvailable: true, biometryType: 2 }),
+	authenticate: biometric.authenticate,
+}));
+
 import { recentKey } from "@/lib/team/recentConversations";
 import { startApp } from "./app";
 import { t } from "./i18n";
@@ -343,6 +350,7 @@ describe("an alert about what an agent asks", () => {
 	beforeEach(() => {
 		localStorage.clear();
 		native.invoke.mockReset();
+		biometric.authenticate.mockClear();
 		root = document.createElement("div");
 		document.body.replaceChildren(root);
 	});
@@ -366,6 +374,7 @@ describe("an alert about what an agent asks", () => {
 		await vi.waitFor(() =>
 			expect(kept.approved).toEqual([expect.objectContaining({ attentionId: "attention-7", choice: "approve" })]),
 		);
+		expect(biometric.authenticate).toHaveBeenCalledTimes(1);
 		await vi.waitFor(() => expect(asked()?.hidden).toBe(true));
 		expect(asked()?.children).toHaveLength(0);
 		expect(root.querySelector(".talk")).not.toBeNull();

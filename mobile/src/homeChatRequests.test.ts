@@ -5,6 +5,7 @@ vi.mock("./ipc", () => ({ ipc: native }));
 
 import type { AgentChatPending } from "./agentChatPendingWire";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
+import { allowRefusals } from "./allowRefusals";
 import { createApprovalGate } from "./approvalGate";
 import { createHomeChatRequests, type HomeChatRequestsPort } from "./homeChatRequests";
 import { homeRows, needsYou } from "./homeProjection";
@@ -299,6 +300,68 @@ describe("createHomeChatRequests", () => {
 		).toBe(true);
 		expect(confirm).not.toHaveBeenCalled();
 		expect(act).toHaveBeenCalledTimes(1);
+		requests.dispose();
+	});
+
+	it("keeps the refusal of Allow, sends no further Allow, and still sends Deny (#3560)", async () => {
+		const read = vi.fn(async () => timeline([{ ...permission, request_id: "req-refused" }]));
+		const act = vi.fn(
+			async (): Promise<AgentChatActionAnswer> => ({
+				state: "refused",
+				code: "rejected",
+				reason: "answer_on_computer",
+			}),
+		);
+		let gateOutcome: "passed" | "cancelled" = "passed";
+		const requests = requestsWith({
+			read,
+			act,
+			approvalGate: () =>
+				createApprovalGate({
+					enabled: () => true,
+					confirm: async () => gateOutcome,
+					refused: () => {},
+				}),
+			changed: vi.fn(),
+			readAgain: vi.fn(),
+			actionId: () => "act-1",
+		});
+
+		const sessions = [session("chat-1", "blocked")];
+		requests.observe(cardsFor(sessions));
+		await flush();
+		const [card] = cardsFor(sessions, requests.pending());
+		const key = needsYouKey(card);
+
+		expect(await requests.answer(card, "req-refused", { kind: "permission", allow: true, shown: { scope: "once" } })).toBe(
+			false,
+		);
+		await flush();
+		expect(requests.answers()[key]).toMatchObject({
+			requestId: "req-refused",
+			state: "failed",
+			problem: { key: "agentChat.refused.answerOnComputer" },
+		});
+
+		const refusals = allowRefusals({ hubId: "qa-hub", agentId: "chat-1", terminalEpoch: "epoch-chat-1" });
+		expect(refusals.of("req-refused")?.key).toBe("agentChat.refused.answerOnComputer");
+
+		// A second Allow attempt for the same request is blocked locally.
+		expect(await requests.answer(card, "req-refused", { kind: "permission", allow: true, shown: { scope: "once" } })).toBe(
+			false,
+		);
+		expect(act).toHaveBeenCalledTimes(1);
+
+		// Cancelling the approval sheet on Deny keeps the refusal.
+		gateOutcome = "cancelled";
+		expect(await requests.answer(card, "req-refused", { kind: "permission", allow: false })).toBe(false);
+		expect(refusals.of("req-refused")).toBeDefined();
+
+		// Deny still goes through when confirmed.
+		gateOutcome = "passed";
+		act.mockResolvedValueOnce({ state: "done" });
+		expect(await requests.answer(card, "req-refused", { kind: "permission", allow: false })).toBe(true);
+		expect(act).toHaveBeenCalledTimes(2);
 		requests.dispose();
 	});
 });

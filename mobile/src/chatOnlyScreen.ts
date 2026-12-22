@@ -12,6 +12,7 @@ import { type RecentListRow, recentAgent, recentKey } from "@/lib/team/recentCon
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
 import { recoveryText } from "./agentRowText";
+import { allowRefusals } from "./allowRefusals";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import { CHAT_TRANSCRIPT_LIMIT } from "./chat";
@@ -111,10 +112,12 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
   const offers = session as Partial<HubProbeSession>;
   if (offers.agent_chat === true) {
     const target = { boxId: source.boxId, agentId: session.session_id };
+    const terminalEpoch = session.terminal_epoch;
     return createAgentChatView({
+      refusals: allowRefusals({ hubId: source.id, agentId: target.agentId, terminalEpoch }),
       fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),
       act: (action) =>
-        sendChatAction(deps.approvalGate, { hubId: source.id, target, terminalEpoch: session.terminal_epoch }, action),
+        sendChatAction(deps.approvalGate, { hubId: source.id, target, terminalEpoch }, action),
       copyText: deps.copyText,
       openLink: deps.openLink,
       watch: offers.chat_watch === true ? (onNotice) => ipc.hubAgentChatWatch(source.id, target, onNotice) : undefined,

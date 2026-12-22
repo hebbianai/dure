@@ -12,11 +12,13 @@ import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { type AgentChatNotice, actionError, actionNotice, questionAnswers } from "./agentChat";
 import { showsFilesOutside } from "./agentChatFiles";
 import type { AgentChatAnswer, AgentChatPending, AgentChatQuestion } from "./agentChatPendingWire";
+import { element, withMessageLang } from "./dom";
 import { t } from "./i18n";
 import type { AgentChatAction, AgentChatActionAnswer } from "./ipc";
 
 type AgentChatPermission = Extract<AgentChatPending, { kind: "permission" }>;
 type AgentChatQuestionPending = Extract<AgentChatPending, { kind: "question" }>;
+type AgentChatQuestionOption = AgentChatQuestion["options"][number];
 
 /** What allowing a permission request is called, by how long it holds. */
 const ALLOW_LABELS: ReadonlyMap<string, string> = new Map([
@@ -65,6 +67,47 @@ export function permissionTitle(rules: PermissionRules, hasFiles: boolean): stri
 	return rules.toolName
 		? t("agentChat.permission.named", { tool: rules.toolName })
 		: t(hasFiles ? "agentChat.permission.files" : "agentChat.permission.unnamed");
+}
+
+/** Whether Allow is offered for a permission request: the whole-request rules
+ * hold and the computer has not refused Allow for this request (#3560). */
+export function canAllowPermission(rules: PermissionRules, refusedOnComputer: boolean): boolean {
+	return rules.allowable && rules.allowLabel !== undefined && !refusedOnComputer;
+}
+
+/** The option's trimmed description, or `undefined` when it carries none. */
+export function optionDescription(option: AgentChatQuestionOption): string | undefined {
+	const text = option.description?.trim();
+	return text ? text : undefined;
+}
+
+/** Whether any option in `options` carries a description to show under its label. */
+export function hasOptionDescriptions(options: readonly AgentChatQuestionOption[]): boolean {
+	return options.some((option) => optionDescription(option) !== undefined);
+}
+
+/**
+ * One option button of a question card, shared by the chat's own card and
+ * Needs you cards (#3560). When the option carries a description, it is drawn
+ * whole under the label inside the button so it is readable without hover.
+ */
+export function questionOptionButton(
+	option: AgentChatQuestionOption,
+	prefix: "agent-chat" | "needs-you",
+): HTMLButtonElement {
+	const description = optionDescription(option);
+	if (!description) {
+		const button = withMessageLang(element("button", `${prefix}__option`, option.label), option.label);
+		button.type = "button";
+		return button;
+	}
+	const button = element("button", `${prefix}__option ${prefix}__option--described`);
+	button.type = "button";
+	button.append(
+		withMessageLang(element("span", `${prefix}__option-label`, option.label), option.label),
+		withMessageLang(element("span", `${prefix}__option-description`, description), description),
+	);
+	return button;
 }
 
 /** The `AgentChatAnswer` payload for allowing or denying a permission request. */
@@ -155,7 +198,12 @@ export type AgentChatAnswerOutcome =
 	| { readonly state: "done" }
 	/** The owner approval sheet was cancelled or did not pass; nothing was sent. */
 	| { readonly state: "cancelled" }
-	| { readonly state: "failed"; readonly notice: AgentChatNotice };
+	| {
+			readonly state: "failed";
+			readonly notice: AgentChatNotice;
+			/** The computer refused Allow from this phone (`answer_on_computer`, #3560). */
+			readonly answerOnComputer?: true;
+	  };
 
 export interface SendAgentChatAnswerPort {
 	/** `undefined`: the approval sheet did not pass, so nothing was sent
@@ -175,7 +223,12 @@ export async function sendAgentChatAnswer(
 		if (result === undefined) return { state: "cancelled" };
 		const notice = actionNotice("answer", result);
 		if (result.state === "done" && !notice) return { state: "done" };
-		return { state: "failed", notice: notice ?? actionError("answer") };
+		const answerOnComputer = result.state === "refused" && result.reason === "answer_on_computer";
+		return {
+			state: "failed",
+			notice: notice ?? actionError("answer"),
+			...(answerOnComputer ? { answerOnComputer: true as const } : {}),
+		};
 	} catch {
 		return { state: "failed", notice: actionError("answer") };
 	}

@@ -29,6 +29,7 @@ import {
 	waitParts,
 	waitShown,
 	waitsOnApproval,
+	wireCardOpen,
 } from "./workWaits";
 import "./workList.css";
 
@@ -109,6 +110,8 @@ export function renderTalkAsk(
 	}
 	const item = element("li", "needs-you__card talk-ask");
 	item.dataset.request = needsYouKey(card);
+	const openCard = () => opens.open(source);
+	wireCardOpen(item, openCard);
 	const line = element("div", "needs-you__line");
 	const ask = element("p", "needs-you__ask");
 	ask.append(...drawParts(waitParts(card)));
@@ -118,7 +121,7 @@ export function renderTalkAsk(
 		opens.openLabel ?? t("home.needsYou.open"),
 	);
 	open.type = "button";
-	open.addEventListener("click", () => opens.open(source));
+	open.addEventListener("click", openCard);
 	line.append(ask, open);
 	item.append(line);
 	return item;
