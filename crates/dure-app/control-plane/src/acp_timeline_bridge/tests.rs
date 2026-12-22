@@ -433,6 +433,64 @@ async fn a_turn_streams_thinking_replies_tools_and_plans_until_its_prompt_is_ans
     assert!(!activity.working && !activity.attention_required);
 }
 
+#[tokio::test]
+async fn long_tool_titles_use_tool_summary_or_clip_within_the_contract_bound() {
+    let (_temporary, service, binding, acp, attached) =
+        attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
+    let attached = attached.unwrap();
+
+    send(&service, &binding, &attached, 1).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    let huge_command = format!("python3 -c 'print(\"{}\")'", "가".repeat(500));
+    acp.update(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "t-summary",
+        "title": huge_command,
+        "status": "completed",
+        "rawInput": {
+            "CommandLine": huge_command,
+            "toolSummary": "Inspect SQLite timeline"
+        }
+    }));
+    let huge_title_only = format!("echo \"{}\"\nsecond line", "x".repeat(1200));
+    acp.update(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "t-clipped",
+        "title": huge_title_only,
+        "status": "completed",
+        "rawInput": {
+            "CommandLine": huge_title_only
+        }
+    }));
+    acp.end_prompt(json!({"result": {"stopReason": "end_turn"}}))
+        .await;
+
+    let page = until(&service, &binding, |page| {
+        turn_ends(page) == ["TurnCompleted"]
+    })
+    .await;
+    let tools: Vec<_> = page
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Tool {
+                tool_call_id,
+                name,
+                input,
+                ..
+            } => Some((tool_call_id.as_str(), name.as_str(), input.is_some())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tools.len(), 2, "{tools:?}");
+    assert_eq!(tools[0], ("t-summary", "Inspect SQLite timeline", true));
+    assert_eq!(tools[1].0, "t-clipped");
+    assert!(tools[1].1.len() <= dure_app::MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1);
+    assert!(tools[1].1.ends_with('…'));
+    assert!(!tools[1].1.contains('\n'));
+    assert!(tools[1].2);
+}
+
 /// Stop asks the agent to cancel, and its answer ends the turn as stopped.
 /// A turn the agent fails ends with its own words and the reason.
 #[tokio::test]
