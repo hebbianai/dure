@@ -99,6 +99,18 @@ pub(crate) trait AgentSpawnProviderStatePreparer: Send + Sync {
         Box::pin(async { Err("workspace_trust_unavailable".to_string()) })
     }
 
+    /// Carries the person's trust in `folder` from their other accounts to the
+    /// one this launch uses, where the provider would ask again. Says whether
+    /// it recorded anything.
+    fn carry_account_trust<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+        _folder: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Carries the provider's recorded trust in a repository to `worktree`,
     /// which Dure made in it, where the provider would ask again. Says
     /// whether it recorded anything.
@@ -151,6 +163,20 @@ impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<Sqlit
             provider_id,
             execution_profile,
             worktree,
+        ))
+    }
+
+    fn carry_account_trust<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        execution_profile: &'a AgentExecutionProfileV1,
+        folder: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        Box::pin(ProviderCredentialProfileRegistry::carry_account_trust(
+            self,
+            provider_id,
+            execution_profile,
+            folder,
         ))
     }
 }
@@ -746,6 +772,13 @@ async fn execute_prepared_stage(
                     &receipt.plan.request.execution_profile,
                 )
                 .await?;
+            let _ = provider_state_preparer
+                .carry_account_trust(
+                    &receipt.plan.request.provider_id,
+                    &receipt.plan.request.execution_profile,
+                    Path::new(workspace_root),
+                )
+                .await;
             // Only a worktree Dure made takes on its repository's trust. When
             // it cannot, the provider asks as before, which the gate names.
             if matches!(
