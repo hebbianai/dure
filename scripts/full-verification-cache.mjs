@@ -20,12 +20,14 @@
 //
 // The Mac jobs hold no token that can change the repository's Actions, so they
 // delete no copy. The workflow's Linux job deletes a part's older copies once
-// that part's restore has finished, and the part saves about an hour later. A
-// missing or unreadable copy, or a lookup that fails, means a clean build or no
-// save, never a failed night.
+// that part's restore has finished, and the part saves about an hour later.
+// The merge queue's cleanup (`removeReplacedCopies` in lib/main-caches.mjs)
+// also removes a copy that a newer one of the same week replaced; both keep a
+// part's newest copy. A missing or unreadable copy, or a lookup that fails,
+// means a clean build or no save, never a failed night.
 //
 //   node scripts/full-verification-cache.mjs plan|adopt|room|report <part>
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -42,13 +44,14 @@ export const STAGING = "full-verification-build-cache";
 const MiB = 1024 ** 2;
 // What other workflows may save while a part saves, kept free under the limit.
 export const MARGIN_BYTES = 256 * MiB;
-// The room kept for a part earlier in line until its copy of the night is
-// saved: about app-core's copy, with a quarter to spare.
+// The least room kept for a part earlier in line until its copy of the night
+// is saved, when no copy of its own says more.
 export const HELD_BYTES = 1280 * MiB;
 // GitHub's limit is in GB, read here as 10^9 bytes, the smaller reading.
 const GB = 1e9;
 const DEFAULT_LIMIT_GB = 10;
 const LOOKUP_MS = 15_000;
+const PACK_MS = 10 * 60_000;
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const mib = (bytes) => `${Math.round(bytes / MiB).toLocaleString("en-US")} MiB`;
@@ -105,6 +108,10 @@ export function dependencyNames(lockTexts) {
 
 const PROFILE = new Set(["build", ".fingerprint", "deps"]);
 const remove = (file) => fs.rmSync(file, { recursive: true, force: true });
+const directories = (folder) =>
+  fs.existsSync(folder) ? fs.readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isDirectory()) : [];
+// `libserde-1a2b3c.rlib`, `serde-1a2b3c.d`, `.fingerprint/serde-1a2b3c`.
+const named = (names, built) => names.has(built) || (built.lastIndexOf("-") > 0 && names.has(built.slice(0, built.lastIndexOf("-"))));
 
 /**
  * Keeps in a Cargo target only the builds named in `names`, in each profile
@@ -117,15 +124,24 @@ export function prune(target, names, depth = 0) {
     if (!entry.isDirectory()) {
       if (entry.name !== "CACHEDIR.TAG") remove(file);
     } else if ([...PROFILE].some((name) => fs.existsSync(path.join(file, name)))) {
+      // A library can have a name of its own (`utf-8` builds `libutf8`); a
+      // dependency's fingerprint names it (`.fingerprint/utf-8-1a2b3c/lib-utf8`).
+      const kept = new Set(names);
+      const fingerprints = path.join(file, ".fingerprint");
+      for (const unit of directories(fingerprints).filter(({ name }) => named(names, name))) {
+        for (const stamp of fs.readdirSync(path.join(fingerprints, unit.name))) {
+          const library = /^lib-(.+?)(\.json)?$/.exec(stamp)?.[1];
+          if (library) kept.add(library).add(`lib${library}`);
+        }
+      }
       for (const part of fs.readdirSync(file, { withFileTypes: true })) {
         const folder = path.join(file, part.name);
         if (!part.isDirectory() || !PROFILE.has(part.name)) {
           remove(folder);
           continue;
         }
-        // `libserde-1a2b3c.rlib`, `serde-1a2b3c.d`, `.fingerprint/serde-1a2b3c`.
         for (const built of fs.readdirSync(folder)) {
-          if (!names.has(built) && !names.has(built.slice(0, built.lastIndexOf("-")))) remove(path.join(folder, built));
+          if (!named(kept, built)) remove(path.join(folder, built));
         }
       }
     } else if (depth === 0) {
@@ -155,15 +171,40 @@ export function folderSize(folder) {
   return total;
 }
 
-/** About what the folder's archive takes, packed as actions/cache packs it. */
-export function archiveSize(folder, { spawn = spawnSync } = {}) {
-  const packed = spawn(
-    "bash",
-    ["-o", "pipefail", "-c", 'tar -cf - -C "$1" . | zstd -T0 --long=30 -q -c | wc -c', "bash", folder],
-    { encoding: "utf8", timeout: 10 * 60_000 },
-  );
-  const bytes = packed.status === 0 ? Number.parseInt(packed.stdout.trim(), 10) : Number.NaN;
-  // Without zstd, the folder's own size, which is more than its archive.
+/**
+ * The bytes of the folder's archive, packed as actions/cache packs it (zstd
+ * without its long mode), or NaN. A pack that runs out of time is stopped with
+ * its whole process group.
+ */
+export function packedSize(folder, { timeoutMs = PACK_MS } = {}) {
+  return new Promise((resolve) => {
+    let out = "";
+    const child = spawn("bash", ["-o", "pipefail", "-c", 'tar -cf - -C "$1" . | zstd -T0 -q -c | wc -c', "bash", folder], {
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const timer = setTimeout(() => {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {}
+    }, timeoutMs);
+    child.stdout.on("data", (chunk) => {
+      out += chunk;
+    });
+    child.on("error", () => {
+      clearTimeout(timer);
+      resolve(Number.NaN);
+    });
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      resolve(status === 0 ? Number.parseInt(out.trim(), 10) : Number.NaN);
+    });
+  });
+}
+
+/** About what the folder's archive takes; without zstd, the folder's own size, which is more. */
+export async function archiveSize(folder, { pack = packedSize } = {}) {
+  const bytes = await pack(folder);
   return bytes > 0 ? bytes : folderSize(folder);
 }
 
@@ -181,46 +222,69 @@ async function api(environment, route, { method = "GET", fetch = globalThis.fetc
   return response.json();
 }
 
-/** The nightly's copies on this ref. */
-const listCopies = (environment, fetch) =>
-  api(environment, `/actions/caches?key=${CACHE_PREFIX}-&ref=${encodeURIComponent(environment.GITHUB_REF)}&per_page=100`, { fetch }).then(
-    ({ actions_caches: caches }) => caches.filter(({ key }) => key.startsWith(`${CACHE_PREFIX}-`)),
-  );
+/** Every cache of the repository, on every ref. The list is current; the usage figure lags by minutes. */
+async function listCaches(environment, fetch) {
+  const caches = [];
+  for (let page = 1; page <= 20; page++) {
+    const { total_count: total, actions_caches: listed } = await api(environment, `/actions/caches?per_page=100&page=${page}`, { fetch });
+    if (!Number.isInteger(total) || !Array.isArray(listed)) throw new Error("the cache list answered without its caches");
+    for (const { key, ref, size_in_bytes: size } of listed) {
+      if (typeof key !== "string" || !Number.isFinite(size) || size < 0) throw new Error("the cache list answered a cache without its size");
+      caches.push({ key, ref, size });
+    }
+    if (caches.length >= total) return caches;
+    if (listed.length === 0) throw new Error("the cache list changed while it was read");
+  }
+  throw new Error("the cache list has more than 2,000 caches");
+}
 
-/** The repository's cache limit and use, and the nightly's copies; `{ error }` if they could not be read. */
+/** The repository's cache limit and use, and the nightly's copies on this ref; `{ error }` if they could not be read. */
 export async function readBudget(environment, { fetch = globalThis.fetch } = {}) {
   try {
-    const [usage, copies, limitGb] = await Promise.all([
-      api(environment, "/actions/cache/usage", { fetch }),
-      listCopies(environment, fetch),
+    const [caches, limitGb] = await Promise.all([
+      listCaches(environment, fetch),
       // Without the limit's own answer, GitHub's default, the smaller one.
       api(environment, "/actions/cache/storage-limit", { fetch }).then(
         ({ max_cache_size_gb: gb }) => (Number.isFinite(gb) && gb > 0 ? gb : DEFAULT_LIMIT_GB),
         () => DEFAULT_LIMIT_GB,
       ),
     ]);
-    return { limitBytes: limitGb * GB, usageBytes: usage.active_caches_size_in_bytes, keys: copies.map(({ key }) => key) };
+    return {
+      limitBytes: limitGb * GB,
+      usageBytes: caches.reduce((total, { size }) => total + size, 0),
+      copies: caches.filter(({ key, ref }) => ref === environment.GITHUB_REF && key.startsWith(`${CACHE_PREFIX}-`)),
+    };
   } catch (error) {
     return { error: message(error) };
   }
 }
 
-/** Whether `part` saves its copy of tonight, of `size` bytes, and why. */
-export function roomDecision({ part, key, size, budget, byHand }) {
+/** The bytes of the largest copy each part earlier in line than `part` has. */
+export function aheadSizes(part, budget) {
+  const ahead = CACHED_PARTS.slice(0, CACHED_PARTS.indexOf(part));
+  return Object.fromEntries(
+    ahead.map((name) => [name, Math.max(0, ...(budget.copies ?? []).filter(({ key }) => key.startsWith(`${CACHE_PREFIX}-${name}-`)).map(({ size }) => size))]),
+  );
+}
+
+/**
+ * Whether `part` saves its copy of tonight, of `size` bytes, and why, with the
+ * bytes it had free when that depended on the room. `ahead` is what each part
+ * earlier in line took before tonight.
+ */
+export function roomDecision({ part, key, size, budget, byHand, ahead = {} }) {
   if (budget.error) return { save: false, reason: `No copy saved: the room under the cache limit could not be read (${budget.error})` };
-  if (budget.keys.includes(key)) return { save: false, reason: "No copy saved: tonight's copy is saved already" };
+  const keys = budget.copies.map((copy) => copy.key);
+  if (keys.includes(key)) return { save: false, reason: "No copy saved: tonight's copy is saved already" };
   // A part earlier in line keeps its room until its copy of the night is saved.
   const own = `${CACHE_PREFIX}-${part}-`;
-  const waiting = CACHED_PARTS.slice(0, CACHED_PARTS.indexOf(part)).filter(
-    (name) => !budget.keys.includes(`${CACHE_PREFIX}-${name}-${key.slice(own.length)}`),
-  );
-  const free = budget.limitBytes - budget.usageBytes - MARGIN_BYTES - waiting.length * HELD_BYTES;
-  const room = `${mib(Math.max(0, free))} free under the ${budget.limitBytes / GB} GB limit${
-    waiting.length > 0 ? `, after ${mib(waiting.length * HELD_BYTES)} kept for ${waiting.join(" and ")}` : ""
-  }`;
-  if (byHand) return { save: false, reason: `No copy saved: a run started by hand saves none. Tonight's would take ${mib(size)}, with ${room}` };
-  if (size > free) return { save: false, reason: `Skipped for room: tonight's copy takes ${mib(size)}, with ${room}` };
-  return { save: true, reason: room };
+  const waiting = CACHED_PARTS.slice(0, CACHED_PARTS.indexOf(part)).filter((name) => !keys.includes(`${CACHE_PREFIX}-${name}-${key.slice(own.length)}`));
+  const held = waiting.reduce((total, name) => total + Math.max(HELD_BYTES, ahead[name] ?? 0), 0);
+  const free = budget.limitBytes - budget.usageBytes - MARGIN_BYTES - held;
+  const room = `${mib(Math.max(0, free))} free under the ${budget.limitBytes / GB} GB limit${held > 0 ? `, after ${mib(held)} kept for ${waiting.join(" and ")}` : ""}`;
+  if (byHand) return { save: false, free, reason: `No copy saved: a run started by hand saves none. Tonight's would take ${mib(size)}, with ${room}` };
+  if (size > free) return { save: false, free, reason: `Skipped for room: tonight's copy takes ${mib(size)}, with ${room}` };
+  return { save: true, free, reason: room };
 }
 
 /** The line the part's summary gets. */
@@ -229,8 +293,8 @@ export function reportLine({ state, jobStatus, saved }) {
   const kept =
     state.save === true
       ? saved
-        ? `Saved tonight's copy, ${mib(saved.size_in_bytes)}; there was ${state.room}`
-        : "The save of tonight's copy did not finish, so the next night builds clean"
+        ? `Saved tonight's copy, ${mib(saved.size)}; there was ${state.room}`
+        : "The save of tonight's copy did not finish"
       : (state.room ?? (jobStatus === "success" ? "No copy saved: the cache step failed" : "No copy saved: the part did not pass"));
   return `**Build cache:** ${used}. ${kept}.`;
 }
@@ -240,10 +304,19 @@ function output(values, environment) {
   fs.appendFileSync(environment.GITHUB_OUTPUT, Object.entries(values).map(([name, value]) => `${name}=${value ?? ""}\n`).join(""));
 }
 
+const SUNDAY_LINE = "Not restored: the Sunday night run builds without the cache";
+
 export async function run(
   command,
   part,
-  { environment = process.env, now = new Date(), fetch = globalThis.fetch, cwd = repository, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {},
+  {
+    environment = process.env,
+    now = new Date(),
+    fetch = globalThis.fetch,
+    cwd = repository,
+    pack = packedSize,
+    pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  } = {},
 ) {
   const temp = environment.RUNNER_TEMP ?? "";
   if (!path.isAbsolute(temp)) throw new Error("RUNNER_TEMP must be an absolute path");
@@ -261,19 +334,32 @@ export async function run(
         target: leasedTarget(environment),
         now,
       });
-      const restore = !cleanNight({ event: environment.GITHUB_EVENT_NAME, now });
-      record({ ...keys, restore, ...(restore ? {} : { used: "Not restored: the Sunday night run builds without the cache" }) });
-      output({ restore, key: keys.key, "restore-key": keys.restoreKey }, environment);
+      const clean = cleanNight({ event: environment.GITHUB_EVENT_NAME, now });
+      // Before the Linux job deletes the older copies, what the parts earlier
+      // in line took.
+      const budget = await readBudget(environment, { fetch });
+      record({ ...keys, clean, ahead: budget.error ? {} : aheadSizes(part, budget), ...(clean ? { used: SUNDAY_LINE } : {}) });
+      // The Sunday run still runs the restore step, with a key no copy has, so
+      // that the Linux job deletes the older copies once it has finished.
+      output(
+        {
+          restore: true,
+          key: keys.key,
+          "restore-from": clean ? `${CACHE_PREFIX}-${part}-clean-${environment.GITHUB_RUN_ID}-${environment.GITHUB_RUN_ATTEMPT}` : keys.key,
+          "restore-key": clean ? "" : keys.restoreKey,
+        },
+        environment,
+      );
     } catch (error) {
-      record({ restore: false, used: `Not used: the cache could not be planned (${message(error)})` });
+      record({ used: `Not used: the cache could not be planned (${message(error)})` });
       output({ restore: false }, environment);
     }
   } else if (command === "adopt") {
     // After the restore step: what it found, if anything, goes into the target.
     try {
-      if (!environment.MATCHED_KEY) {
+      if (state.clean || !environment.MATCHED_KEY) {
         remove(staging);
-        record({ used: "Not used: no copy yet this week for this part, toolchain and workflow, so a clean build" });
+        if (!state.clean) record({ used: "Not used: no copy yet this week for this part, toolchain and workflow, so a clean build" });
       } else {
         moveContents(staging, leasedTarget(environment));
         record({
@@ -291,12 +377,20 @@ export async function run(
       prune(target, dependencyNames(trackedLockfiles(cwd).map(({ text }) => text)));
       remove(staging);
       moveContents(target, staging);
-      const choice = { part, key: state.key, budget: await readBudget(environment, { fetch }), byHand: environment.GITHUB_EVENT_NAME !== "schedule" };
-      // The archive is smaller than the folder, so a folder that fits needs no
-      // packing before the save packs it.
-      const size = folderSize(staging);
-      const fits = roomDecision({ ...choice, size, byHand: false }).save;
-      decision = roomDecision({ ...choice, size: fits && !choice.byHand ? size : archiveSize(staging) });
+      const choice = {
+        part,
+        key: state.key,
+        budget: await readBudget(environment, { fetch }),
+        byHand: environment.GITHUB_EVENT_NAME !== "schedule",
+        ahead: state.ahead,
+      };
+      // The archive is smaller than the folder: it is packed to measure only
+      // when the folder alone does not fit, or for a run by hand, which says
+      // what it would take.
+      const folder = folderSize(staging);
+      const plain = roomDecision({ ...choice, size: folder, byHand: false });
+      const measure = plain.free !== undefined && (choice.byHand || !plain.save);
+      decision = roomDecision({ ...choice, size: measure ? await archiveSize(staging, { pack }) : folder });
     } catch (error) {
       decision = { save: false, reason: `No copy saved: ${message(error)}` };
     }
@@ -308,7 +402,7 @@ export async function run(
       // The save step warns rather than fails; the copy's listing says.
       for (let attempt = 0; attempt < 2 && !saved; attempt++) {
         if (attempt > 0) await pause(5000);
-        saved = await listCopies(environment, fetch).then((copies) => copies.find(({ key }) => key === state.key), () => null);
+        saved = (await readBudget(environment, { fetch })).copies?.find(({ key }) => key === state.key) ?? null;
       }
     }
     const line = reportLine({ state, jobStatus: environment.JOB_STATUS, saved });

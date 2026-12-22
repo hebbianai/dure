@@ -379,10 +379,11 @@ describe("the nightly full verification of main", () => {
     expect(step("Restore the build cache")).toMatchObject({
       if: "steps.cache-plan.outputs.restore == 'true'",
       uses: expect.stringMatching(/^actions\/cache\/restore@[0-9a-f]{40}$/),
-      with: { path: folder, key: "${{ steps.cache-plan.outputs.key }}", "restore-keys": "${{ steps.cache-plan.outputs.restore-key }}" },
+      with: { path: folder, key: "${{ steps.cache-plan.outputs.restore-from }}", "restore-keys": "${{ steps.cache-plan.outputs.restore-key }}" },
     });
-    // The Linux job reads the restore step's conclusion, so it has no continue-on-error.
-    expect(step("Restore the build cache")).not.toHaveProperty("continue-on-error");
+    // The Linux job waits for the take-in, which runs only after a restore that succeeded.
+    expect(step("Take in the restored build cache").if).toBe("steps.cache-restore.outcome == 'success'");
+    expect(nightly.jobs["cache-room"].steps[0].env.STEP).toBe("Take in the restored build cache");
     expect(step("Save the build cache")).toMatchObject({
       if: "steps.cache-room.outputs.save == 'true'",
       uses: expect.stringMatching(/^actions\/cache\/save@[0-9a-f]{40}$/),
@@ -392,8 +393,20 @@ describe("the nightly full verification of main", () => {
     expect(step("Check the room for the build cache")).not.toHaveProperty("if");
     expect(step("Report the build cache").if).toBe("always()");
     // A cache step never fails a night.
-    for (const name of cacheSteps.filter((name) => name !== "Restore the build cache")) {
-      expect(step(name)["continue-on-error"]).toBe(true);
+    for (const name of cacheSteps) expect(step(name)["continue-on-error"], name).toBe(true);
+    // The script's steps, each with the part, and a token only where it reads the cache list.
+    const script = { "Plan the build cache": "plan", "Take in the restored build cache": "adopt", "Check the room for the build cache": "room", "Report the build cache": "report" };
+    for (const [name, command] of Object.entries(script)) {
+      expect(step(name).run, name).toBe(`node scripts/full-verification-cache.mjs ${command} "$PART"`);
+      expect(step(name).env.PART, name).toBe("${{ matrix.part }}");
+      expect(Object.keys(step(name).env).sort(), name).toEqual(
+        {
+          plan: ["GH_TOKEN", "PART"],
+          adopt: ["CACHE_HIT", "MATCHED_KEY", "PART"],
+          room: ["GH_TOKEN", "PART"],
+          report: ["GH_TOKEN", "JOB_STATUS", "PART"],
+        }[command],
+      );
     }
   });
 
@@ -417,7 +430,8 @@ describe("the nightly full verification of main", () => {
 
   it("deletes a part's older copies in a job that runs none of the repository's code", () => {
     const job = nightly.jobs["cache-room"];
-    expect(job).toMatchObject({ needs: "macos-turn", "continue-on-error": true, "runs-on": "ubuntu-24.04", permissions: { actions: "write" } });
+    expect(job).toMatchObject({ needs: "macos-turn", "continue-on-error": true, "runs-on": "ubuntu-24.04" });
+    expect(job.permissions).toEqual({ actions: "write" });
     expect(job.steps).toHaveLength(1);
     expect(job.steps[0]).not.toHaveProperty("uses");
     expect(job.steps[0].run).not.toMatch(/scripts\/|node |pnpm|cargo|checkout/);

@@ -11,6 +11,7 @@ import {
   HELD_BYTES,
   MARGIN_BYTES,
   STAGING,
+  aheadSizes,
   archiveSize,
   cacheKeys,
   cleanNight,
@@ -18,6 +19,7 @@ import {
   folderSize,
   leasedTarget,
   moveContents,
+  packedSize,
   prune,
   readBudget,
   reportLine,
@@ -44,6 +46,8 @@ const appLock = (overrides = {}) =>
     { name: "dure-control-plane", version: overrides.own ?? "0.3.20" },
     { name: "proc-macro2", version: "1.0.92", source: REGISTRY },
     { name: "serde", version: overrides.serde ?? "1.0.228", source: REGISTRY },
+    // Its library is `debug_unreachable`.
+    { name: "new_debug_unreachable", version: "1.0.6", source: REGISTRY },
   ]);
 
 const folders = [];
@@ -131,6 +135,10 @@ describe("what a copy keeps", () => {
       "debug/deps/proc_macro2-1a2b3c.d",
       "debug/deps/libserde-7a8b9c.rmeta",
       "aarch64-apple-ios/debug/deps/libserde-0f0f0f.rmeta",
+      "debug/.fingerprint/new_debug_unreachable-9a9a9a/lib-debug_unreachable",
+      "debug/.fingerprint/new_debug_unreachable-9a9a9a/lib-debug_unreachable.json",
+      "debug/deps/libdebug_unreachable-9a9a9a.rlib",
+      "debug/deps/debug_unreachable-9a9a9a.d",
     ];
     const removed = [
       ".rustc_info.json",
@@ -143,6 +151,9 @@ describe("what a copy keeps", () => {
       "debug/deps/libdure_control_plane-2b3c4d.rlib",
       "debug/build/dure-control-plane-5e6f7a/out/x",
       "aarch64-apple-ios/debug/deps/libhmux_client-3c4d5e.rmeta",
+      // A library named as a dependency's, in a profile without its fingerprint.
+      "aarch64-apple-ios/debug/deps/libdebug_unreachable-1b1b1b.rmeta",
+      "debug/deps/nohash",
       "tmp/scratch/file",
     ];
     for (const file of [...kept, ...removed]) write(path.join(target, file), "x");
@@ -155,7 +166,15 @@ describe("what a copy keeps", () => {
 
   it("names a dependency as cargo names its builds", () => {
     const names = dependencyNames([appLock()]);
-    expect([...names].sort()).toEqual(["libproc_macro2", "libserde", "proc-macro2", "proc_macro2", "serde"]);
+    expect([...names].sort()).toEqual([
+      "libnew_debug_unreachable",
+      "libproc_macro2",
+      "libserde",
+      "new_debug_unreachable",
+      "proc-macro2",
+      "proc_macro2",
+      "serde",
+    ]);
   });
 
   it("moves a copy between its own folder and the target, leaving the target folder itself", () => {
@@ -170,27 +189,27 @@ describe("what a copy keeps", () => {
     expect(fs.statSync(to).mode & 0o777).toBe(0o700);
   });
 
-  it("measures the packed copy, or the folder when it can't be packed", () => {
+  it("measures the packed copy, or the folder when it can't be packed", async () => {
     const folder = scratch();
     write(path.join(folder, "debug/deps/libserde-1.rlib"), "x".repeat(4096));
-    expect(archiveSize(folder, { spawn: () => ({ status: 0, stdout: " 812\n" }) })).toBe(812);
-    expect(archiveSize(folder, { spawn: () => ({ status: 127, stdout: "" }) })).toBe(4096);
+    expect(await archiveSize(folder, { pack: async () => 812 })).toBe(812);
+    expect(await archiveSize(folder, { pack: async () => Number.NaN })).toBe(4096);
     expect(folderSize(folder)).toBe(4096);
-    // As the Mac runs it.
-    const packed = archiveSize(folder);
-    expect(packed).toBeGreaterThan(0);
-    expect(packed).toBeLessThanOrEqual(4096);
+    // As the Mac runs it, where zstd is.
+    const packed = await packedSize(folder);
+    if (spawnSync("zstd", ["--version"]).status === 0) expect(packed).toBeLessThan(4096);
+    else expect(packed).toBeNaN();
   });
 });
 
 describe("whether a part saves its copy", () => {
   const key = (part) => `${CACHE_PREFIX}-${part}-aaaaaaaaaaaa-${RUST}-w20261220-bbbbbbbbbbbb`;
-  const budget = (usageGb, keys = []) => ({ limitBytes: 15 * GB, usageBytes: usageGb * GB, keys });
+  const budget = (usageGb, keys = []) => ({ limitBytes: 15 * GB, usageBytes: usageGb * GB, copies: keys.map((name) => ({ key: name, size: MiB })) });
   const decide = (part, size, changes = {}) => roomDecision({ part, key: key(part), size, budget: budget(9), byHand: false, ...changes });
 
   it("saves when the copy fits under the limit beside every other cache", () => {
     const free = 6 * GB - MARGIN_BYTES;
-    expect(decide("app-core", free)).toEqual({ save: true, reason: expect.stringContaining("free under the 15 GB limit") });
+    expect(decide("app-core", free)).toEqual({ save: true, free, reason: expect.stringContaining("free under the 15 GB limit") });
     expect(decide("app-core", free + 1)).toMatchObject({ save: false, reason: expect.stringMatching(/^Skipped for room: tonight's copy takes/) });
   });
 
@@ -199,11 +218,27 @@ describe("whether a part saves its copy", () => {
     expect(decide("hmux-and-desktop", free - HELD_BYTES)).toMatchObject({ save: true, reason: expect.stringContaining("kept for app-core") });
     expect(decide("hmux-and-desktop", free - HELD_BYTES + 1)).toMatchObject({ save: false, reason: expect.stringContaining("kept for app-core") });
     const saved = budget(9, [key("app-core")]);
-    expect(decide("hmux-and-desktop", free, { budget: saved })).toEqual({ save: true, reason: expect.not.stringContaining("kept for") });
+    expect(decide("hmux-and-desktop", free, { budget: saved })).toMatchObject({ save: true, reason: expect.not.stringContaining("kept for") });
+  });
+
+  it("keeps for app-core as much as its last copy took, when that is more than the least it keeps", () => {
+    const free = 6 * GB - MARGIN_BYTES;
+    const ahead = aheadSizes("hmux-and-desktop", {
+      copies: [
+        { key: `${CACHE_PREFIX}-app-core-old-1`, size: 2000 * MiB },
+        { key: `${CACHE_PREFIX}-app-core-old-2`, size: 1500 * MiB },
+        { key: `${CACHE_PREFIX}-hmux-and-desktop-old`, size: 9000 * MiB },
+      ],
+    });
+    expect(ahead).toEqual({ "app-core": 2000 * MiB });
+    expect(aheadSizes("app-core", { copies: [] })).toEqual({});
+    expect(decide("hmux-and-desktop", free - 2000 * MiB, { ahead }).save).toBe(true);
+    expect(decide("hmux-and-desktop", free - 2000 * MiB + 1, { ahead }).save).toBe(false);
+    expect(decide("hmux-and-desktop", free - HELD_BYTES, { ahead: { "app-core": 10 } }).save).toBe(true);
   });
 
   it("saves nothing from a run started by hand, and says what it would take", () => {
-    expect(decide("app-core", 812 * MiB, { byHand: true })).toEqual({
+    expect(decide("app-core", 812 * MiB, { byHand: true })).toMatchObject({
       save: false,
       reason: expect.stringMatching(/^No copy saved: a run started by hand saves none\. Tonight's would take 812 MiB, with /),
     });
@@ -217,26 +252,42 @@ describe("whether a part saves its copy", () => {
     expect(decide("app-core", 1, { budget: budget(9, [key("app-core")]) })).toEqual({ save: false, reason: "No copy saved: tonight's copy is saved already" });
   });
 
-  it("reads the limit, taking GitHub's default when the limit's own answer is missing", async () => {
+  it("adds up every cache of every ref, page by page, and takes GitHub's default limit without the limit's answer", async () => {
     const environment = { GITHUB_REPOSITORY: "hebbianai/dure", GITHUB_REF: "refs/heads/main", GH_TOKEN: "t" };
-    const answers = (limit) => async (url) => {
-      const route = new URL(url).pathname + new URL(url).search;
-      if (route.endsWith("/actions/cache/usage")) return Response.json({ active_caches_size_in_bytes: 9 * GB });
-      if (route.endsWith("/actions/cache/storage-limit")) return limit;
-      expect(route).toBe("/repos/hebbianai/dure/actions/caches?key=full-verification-&ref=refs%2Fheads%2Fmain&per_page=100");
-      return Response.json({ actions_caches: [{ key: key("app-core") }, { key: "full-verification" }] });
+    const caches = [
+      { key: key("app-core"), ref: "refs/heads/main", size_in_bytes: 4 * GB },
+      { key: key("app-core"), ref: "refs/heads/other", size_in_bytes: 2 * GB },
+      { key: "v0-rust-desktop-Darwin-arm64-1", ref: "refs/heads/main", size_in_bytes: 2 * GB },
+      { key: "full-verification", ref: "refs/heads/main", size_in_bytes: 1 * GB },
+    ];
+    const answers = (limit, pages = { 1: caches.slice(0, 3), 2: caches.slice(3) }, total = caches.length) => async (url) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname.endsWith("/actions/cache/storage-limit")) return limit;
+      expect(pathname).toBe("/repos/hebbianai/dure/actions/caches");
+      expect(searchParams.get("per_page")).toBe("100");
+      return Response.json({ total_count: total, actions_caches: pages[searchParams.get("page")] ?? [] });
     };
-    expect(await readBudget(environment, { fetch: answers(Response.json({ max_cache_size_gb: 15 })) })).toEqual(budget(9, [key("app-core")]));
+    expect(await readBudget(environment, { fetch: answers(Response.json({ max_cache_size_gb: 15 })) })).toEqual({
+      limitBytes: 15 * GB,
+      usageBytes: 9 * GB,
+      copies: [{ key: key("app-core"), ref: "refs/heads/main", size: 4 * GB }],
+    });
     expect(await readBudget(environment, { fetch: answers(new Response("", { status: 403 })) })).toMatchObject({ limitBytes: 10 * GB });
+    // A list that can't be read whole, or a cache without its size, gives no room.
+    expect(await readBudget(environment, { fetch: answers(Response.json({}), { 1: caches.slice(0, 3) }) })).toEqual({
+      error: "the cache list changed while it was read",
+    });
+    const unsized = { 1: [{ key: "v0-rust-x", ref: "refs/heads/main" }] };
+    expect(await readBudget(environment, { fetch: answers(Response.json({}), unsized, 1) })).toEqual({ error: "the cache list answered a cache without its size" });
     const down = async () => new Response("", { status: 503 });
-    expect(await readBudget(environment, { fetch: down })).toEqual({ error: "GET /actions/cache/usage answered 503" });
+    expect(await readBudget(environment, { fetch: down })).toEqual({ error: "GET /actions/caches?per_page=100&page=1 answered 503" });
   });
 });
 
 describe("the part's summary line", () => {
   it("says whether the copy was used, and whether tonight's was saved, skipped for room or not saved", () => {
     const used = "Used the week's newest copy; cargo rebuilt what changed since";
-    expect(reportLine({ state: { used, save: true, room: "5,000 MiB free under the 15 GB limit" }, saved: { size_in_bytes: 812 * MiB } })).toBe(
+    expect(reportLine({ state: { used, save: true, room: "5,000 MiB free under the 15 GB limit" }, saved: { size: 812 * MiB } })).toBe(
       `**Build cache:** ${used}. Saved tonight's copy, 812 MiB; there was 5,000 MiB free under the 15 GB limit.`,
     );
     expect(reportLine({ state: { used, save: true, room: "x" }, saved: null })).toContain("The save of tonight's copy did not finish");
@@ -266,18 +317,26 @@ describe("a night of a Mac part", () => {
       GITHUB_EVENT_NAME: event,
       GITHUB_REPOSITORY: "hebbianai/dure",
       GITHUB_REF: "refs/heads/main",
+      GITHUB_RUN_ID: "7",
+      GITHUB_RUN_ATTEMPT: "1",
       GITHUB_OUTPUT: path.join(temp, "output"),
       GITHUB_STEP_SUMMARY: path.join(temp, "summary"),
       GH_TOKEN: "t",
     };
+    // Another workflow's caches take 9 GB.
+    const others = [{ key: "v0-rust-desktop-Darwin-arm64-1", ref: "refs/heads/main", size_in_bytes: 9 * GB }];
     const fetch = async (url) => {
-      const route = new URL(url).pathname;
-      if (route.endsWith("/usage")) return Response.json({ active_caches_size_in_bytes: 9 * GB });
-      if (route.endsWith("/storage-limit")) return Response.json({ max_cache_size_gb: 15 });
-      return Response.json({ actions_caches: listed });
+      if (new URL(url).pathname.endsWith("/storage-limit")) return Response.json({ max_cache_size_gb: 15 });
+      const caches = [...others, ...listed];
+      return Response.json({ total_count: caches.length, actions_caches: caches });
+    };
+    const packed = [];
+    const pack = async (folder) => {
+      packed.push(folder);
+      return Number.NaN;
     };
     const step = (command, extra = {}) =>
-      run(command, "app-core", { environment: { ...environment, ...extra }, now, fetch, cwd, pause: async () => {} });
+      run(command, "app-core", { environment: { ...environment, ...extra }, now, fetch, cwd, pack, pause: async () => {} });
     const outputs = () =>
       Object.fromEntries(
         fs
@@ -287,14 +346,15 @@ describe("a night of a Mac part", () => {
           .map((line) => line.split(/=(.*)/s).slice(0, 2)),
       );
     const summary = () => fs.readFileSync(environment.GITHUB_STEP_SUMMARY, "utf8").trim();
-    return { step, outputs, summary, target, staging: path.join(temp, STAGING), listed };
+    return { step, outputs, summary, target, staging: path.join(temp, STAGING), listed, packed };
   };
 
   it("takes in the week's newest copy, builds, and saves the dependencies' builds", async () => {
-    const { step, outputs, summary, target, staging, listed } = night();
+    const { step, outputs, summary, target, staging, listed, packed } = night();
     await step("plan");
-    const { restore, key, "restore-key": restoreKey } = outputs();
+    const { restore, key, "restore-from": from, "restore-key": restoreKey } = outputs();
     expect(restore).toBe("true");
+    expect(from).toBe(key);
     expect(key.startsWith(restoreKey)).toBe(true);
     // What the restore step put in the copy's folder.
     write(path.join(staging, "debug/deps/libserde-1.rlib"), "restored");
@@ -306,22 +366,31 @@ describe("a night of a Mac part", () => {
     await step("room");
     expect(outputs().save).toBe("true");
     expect(tree(staging)).toEqual(["debug/deps/libproc_macro2-3.rlib", "debug/deps/libserde-1.rlib"]);
-    listed.push({ key, size_in_bytes: 2 * MiB });
+    // A folder that fits is not packed twice.
+    expect(packed).toEqual([]);
+    listed.push({ key, ref: "refs/heads/main", size_in_bytes: 2 * MiB });
     await step("report", { JOB_STATUS: "success" });
     expect(summary()).toMatch(
       /^\*\*Build cache:\*\* Used the week's newest copy; cargo rebuilt what changed since\. Saved tonight's copy, 2 MiB; there was [\d,]+ MiB free under the 15 GB limit\.$/,
     );
   });
 
-  it("builds clean on the Sunday night run and still saves the week's first copy", async () => {
-    const { step, outputs, summary, target } = night({ now: SUNDAY });
+  it("builds clean on the Sunday night run, with a restore that can find no copy, and still saves the week's first copy", async () => {
+    const { step, outputs, summary, target, staging } = night({ now: SUNDAY });
     await step("plan");
-    expect(outputs()).toMatchObject({ restore: "false", key: expect.stringContaining("-w20261227-") });
+    expect(outputs()).toEqual({
+      restore: "true",
+      key: expect.stringMatching(new RegExp(`^${CACHE_PREFIX}-app-core-[0-9a-f]{12}-${RUST}-w20261227-[0-9a-f]{12}$`)),
+      "restore-from": `${CACHE_PREFIX}-app-core-clean-7-1`,
+      "restore-key": "",
+    });
+    await step("adopt", { CACHE_HIT: "false", MATCHED_KEY: "" });
+    expect(fs.existsSync(staging)).toBe(false);
     write(path.join(target, "debug/deps/libserde-1.rlib"), "built");
     await step("room");
     expect(outputs().save).toBe("true");
     await step("report", { JOB_STATUS: "success" });
-    expect(summary()).toMatch(/^\*\*Build cache:\*\* Not restored: the Sunday night run builds without the cache\. The save of tonight's copy did not finish/);
+    expect(summary()).toBe("**Build cache:** Not restored: the Sunday night run builds without the cache. The save of tonight's copy did not finish.");
   });
 
   it("says a part that found no copy built clean, and that a part that failed saved nothing", async () => {
@@ -333,6 +402,19 @@ describe("a night of a Mac part", () => {
     await step("report", { JOB_STATUS: "failure" });
     expect(summary()).toBe(
       "**Build cache:** Not used: no copy yet this week for this part, toolchain and workflow, so a clean build. No copy saved: the part did not pass.",
+    );
+  });
+
+  it("measures a run by hand's copy, keeps it, and says what it would take", async () => {
+    const { step, outputs, summary, target, packed, staging } = night({ event: "workflow_dispatch" });
+    await step("plan");
+    write(path.join(target, "debug/deps/libserde-1.rlib"), "x".repeat(2 * MiB));
+    await step("room");
+    expect(outputs().save).toBe("false");
+    expect(packed).toEqual([staging]);
+    await step("report", { JOB_STATUS: "success" });
+    expect(summary()).toMatch(
+      /^\*\*Build cache:\*\* Not used: the cache step failed\. No copy saved: a run started by hand saves none\. Tonight's would take 2 MiB, with [\d,]+ MiB free under the 15 GB limit\.$/,
     );
   });
 
@@ -357,17 +439,20 @@ describe("the job that deletes a part's older copies", () => {
     jobs: Object.entries(steps).map(([part, [jobStatus, restore]]) => ({
       name: `Mac part (${part})`,
       status: jobStatus,
-      steps: restore ? [{ name: "Checkout", status: "completed", conclusion: "success" }, { name: "Restore the build cache", ...restore }] : [],
+      steps: restore ? [{ name: "Restore the build cache", status: "completed", conclusion: "success" }, { name: "Take in the restored build cache", ...restore }] : [],
     })),
   });
+  const copy = (part, workflow, week) => `${CACHE_PREFIX}-${part}-${workflow}-${RUST}-w${week}-0123456789ab`;
   const caches = [
-    { id: 1, key: `${CACHE_PREFIX}-app-core-old-w20261213-aaa`, created_at: "2026-12-14T15:40:12.123Z" },
-    { id: 2, key: `${CACHE_PREFIX}-app-core-old-w20261220-bbb`, created_at: "2026-12-21T15:41:00.5Z" },
-    { id: 3, key: `${CACHE_PREFIX}-hmux-and-desktop-old-w20261220-ccc`, created_at: "2026-12-21T15:30:00Z" },
-    // Saved after this run started, and keys of other workflows.
-    { id: 4, key: `${CACHE_PREFIX}-app-core-new-w20261220-ddd`, created_at: "2026-12-22T15:50:00Z" },
+    { id: 1, key: copy("app-core", "a".repeat(12), "20261213"), created_at: "2026-12-14T15:40:12.123Z" },
+    { id: 2, key: copy("app-core", "b".repeat(12), "20261220"), created_at: "2026-12-21T15:41:00.5Z" },
+    { id: 3, key: copy("hmux-and-desktop", "c".repeat(12), "20261220"), created_at: "2026-12-21T15:30:00Z" },
+    // Saved after this run started, the keys of other workflows, and of a part
+    // whose name starts with another's.
+    { id: 4, key: copy("app-core", "d".repeat(12), "20261220"), created_at: "2026-12-22T15:50:00Z" },
     { id: 5, key: "v0-rust-app-core-Darwin-arm64-eee", created_at: "2026-12-20T10:00:00Z" },
-    { id: 6, key: `${CACHE_PREFIX}-app-corex-fff`, created_at: "2026-12-20T10:00:00Z" },
+    { id: 6, key: copy("app-core-lints", "e".repeat(12), "20261220"), created_at: "2026-12-20T10:00:00Z" },
+    { id: 7, key: `${CACHE_PREFIX}-app-core-clean-7-1`, created_at: "2026-12-20T10:00:00Z" },
   ];
   const poll = (answers, environment = {}, failing = []) => {
     const root = scratch();
@@ -423,7 +508,7 @@ else process.stdout.write(JSON.stringify(scenario.run));
     expect(stdout).toContain("app-core: deleted copy 1.");
   });
 
-  it("deletes nothing for a part whose restore was skipped, failed or never ran", () => {
+  it("deletes nothing for a part whose take-in was skipped, failed or never ran", () => {
     const { status, stdout, deleted } = poll([
       jobsAnswer({
         "app-core": ["in_progress", { status: "completed", conclusion: "skipped" }],
@@ -432,11 +517,11 @@ else process.stdout.write(JSON.stringify(scenario.run));
     ]);
     expect(status).toBe(0);
     expect(deleted).toEqual([]);
-    expect(stdout).toContain("app-core: the restore skipped; nothing deleted.");
-    expect(stdout).toContain("hmux-and-desktop: the restore failure; nothing deleted.");
+    expect(stdout).toContain("app-core: no restore to take in (skipped); nothing deleted.");
+    expect(stdout).toContain("hmux-and-desktop: no restore to take in (failure); nothing deleted.");
     const ended = poll([jobsAnswer({ "app-core": ["completed"], "hmux-and-desktop": ["completed"] })]);
     expect(ended.deleted).toEqual([]);
-    expect(ended.stdout).toContain("app-core: the restore never ran; nothing deleted.");
+    expect(ended.stdout).toContain("app-core: no restore to take in (never ran); nothing deleted.");
   });
 
   it("gives up after its wait, and a give-up fails nothing", () => {

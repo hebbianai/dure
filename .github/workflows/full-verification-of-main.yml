@@ -96,17 +96,20 @@ jobs:
         id: cache-plan
         continue-on-error: true
         env:
+          GH_TOKEN: ${{ github.token }}
           PART: ${{ matrix.part }}
         run: node scripts/full-verification-cache.mjs plan "$PART"
-      # The `cache-room` job waits for this step's name.
       - name: Restore the build cache
         id: cache-restore
         if: steps.cache-plan.outputs.restore == 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/full-verification-build-cache
-          key: ${{ steps.cache-plan.outputs.key }}
+          key: ${{ steps.cache-plan.outputs.restore-from }}
           restore-keys: ${{ steps.cache-plan.outputs.restore-key }}
+      # It runs once the restore has succeeded, and the `cache-room` job waits
+      # for it by its name.
       - name: Take in the restored build cache
         if: steps.cache-restore.outcome == 'success'
         continue-on-error: true
@@ -163,8 +166,10 @@ jobs:
 
   # A Mac job holds no token that can change the repository's Actions (#3630),
   # so this job, which runs none of the repository's code, deletes a Mac part's
-  # older copies of the build cache once the part has restored what it needs.
-  # The part saves tonight's copy at its end, about an hour later.
+  # older copies of the build cache once the part has restored what it needs:
+  # once "Take in the restored build cache", which runs only after a restore
+  # that succeeded, has finished. The part saves tonight's copy at its end,
+  # about an hour later.
   cache-room:
     name: Make room for the build cache
     needs: macos-turn
@@ -181,7 +186,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PARTS: app-core hmux-and-desktop
           PREFIX: full-verification-
-          STEP: Restore the build cache
+          STEP: Take in the restored build cache
           POLL_SECONDS: "20"
           WAIT_MINUTES: "40"
         run: |
@@ -196,7 +201,7 @@ jobs:
             jobs=$(gh api "$repo/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100") || continue
             left=""
             for part in $pending; do
-              # The restore step's conclusion, once it has one.
+              # The step's conclusion, once it has one.
               state=$(printf '%s' "$jobs" | jq -r --arg job "Mac part ($part)" --arg step "$STEP" '
                 (first(.jobs[] | select(.name == $job)) // null) as $j
                 | if $j == null then "waiting" else
@@ -208,10 +213,11 @@ jobs:
               case "$state" in
                 waiting) left="$left $part" ;;
                 success)
-                  # The part's copies saved before this run started, and no other key.
+                  # The part's copies saved before this run started, and no other key:
+                  # the part's name is followed by the workflow file's hash.
                   ids=$(gh api "$repo/actions/caches?key=$PREFIX$part-&ref=$GITHUB_REF&per_page=100" |
-                    jq -r --arg prefix "$PREFIX$part-" --arg started "$started" '
-                      [.actions_caches[] | select((.key | startswith($prefix)) and
+                    jq -r --arg prefix "^$PREFIX$part-[0-9a-f]{12}-" --arg started "$started" '
+                      [.actions_caches[] | select((.key | test($prefix)) and
                         ((.created_at | sub("\\.[0-9]+"; "") | fromdateiso8601) < ($started | fromdateiso8601))) | .id]
                       | map(tostring) | join(" ")') ||
                     { echo "$part: its copies could not be listed; nothing deleted."; continue; }
@@ -223,7 +229,7 @@ jobs:
                       echo "$part: copy $id could not be deleted."
                     fi
                   done ;;
-                *) echo "$part: the restore $state; nothing deleted." ;;
+                *) echo "$part: no restore to take in ($state); nothing deleted." ;;
               esac
             done
             pending=${left# }
