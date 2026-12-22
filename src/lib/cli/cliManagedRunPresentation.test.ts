@@ -3,8 +3,10 @@ import { rereadRunOnConflict } from "@/lib/agents/runRuntimeReread";
 import {
 	type CliManagedRunPresentationDependencies,
 	handleCliManagedRunPresentation,
+	inspectManagedRunPresentationBinding,
 	presentManagedRun,
 } from "@/lib/cli/cliManagedRunPresentation";
+import * as exactInspection from "@/lib/hmux/identity/exactHmuxSessionInspection";
 import {
 	CliManagedRunPresentationError,
 	type CliManagedRunPresentationRequest,
@@ -1251,5 +1253,39 @@ describe("backend-owned Run successor presentation", () => {
 		expect(fixture.readState().agents).toMatchObject([
 			{ id: request.agentId, sessionId: backendSession },
 		]);
+	});
+});
+
+describe("inspectManagedRunPresentationBinding", () => {
+	it("distinguishes exited local sessions from unavailable or mismatched generations", async () => {
+		const sessionBase = {
+			sessionId: request.sessionId,
+			workspaceId: request.workspaceId,
+			sessionClass: "managed" as const,
+			stopFence: request.generation,
+		};
+		const spy = vi.spyOn(exactInspection, "inspectHmuxSessionExact");
+		try {
+			spy.mockResolvedValueOnce({ ...sessionBase, lifecycle: "exited" } as never);
+			await expect(
+				inspectManagedRunPresentationBinding(request, state()),
+			).rejects.toMatchObject({ code: "managed_session_exited" });
+
+			spy.mockResolvedValueOnce({ ...sessionBase, lifecycle: "unavailable" } as never);
+			await expect(
+				inspectManagedRunPresentationBinding(request, state()),
+			).rejects.toMatchObject({ code: "managed_session_identity_mismatch" });
+
+			spy.mockResolvedValueOnce({
+				...sessionBase,
+				lifecycle: "exited",
+				stopFence: { ...request.generation, terminalEpoch: "other-epoch" },
+			} as never);
+			await expect(
+				inspectManagedRunPresentationBinding(request, state()),
+			).rejects.toMatchObject({ code: "managed_session_generation_mismatch" });
+		} finally {
+			spy.mockRestore();
+		}
 	});
 });

@@ -321,6 +321,8 @@ describe("Dure Agent runtime client", () => {
 				agentId: "agent-1",
 				operationId: "runtime-close-1",
 				stage: "stopped",
+				closedBy: "runtime_stop",
+				providerConversationRef: "conversation-closed-1",
 				source,
 				projectionContext: projectionContext(),
 			},
@@ -333,8 +335,67 @@ describe("Dure Agent runtime client", () => {
 			),
 		).resolves.toMatchObject({
 			state: "closed",
-			source: { selectionRevision: 7, interactionProfile: "native_cli" },
+			stage: "stopped",
+			closedBy: "runtime_stop",
+			providerConversationRef: "conversation-closed-1",
+			source: {
+				selectionRevision: 7,
+				interactionProfile: "native_cli",
+				executionProfile: source.executionProfile,
+			},
 		});
+	});
+
+	it("preserves agent_removal close ownership and rejects malformed closed fields", async () => {
+		const envelopeSource = envelope();
+		const baseResult = {
+			state: "closed",
+			schemaVersion: 1,
+			agentId: "agent-1",
+			operationId: "runtime-close-1",
+			stage: "stopped",
+			source: {
+				selectionRevision: 7,
+				interactionProfile: "native_cli",
+				launchSelection: { permissionMode: "default" },
+			},
+			projectionContext: projectionContext(),
+		};
+		const invokeRemoval = vi.fn().mockResolvedValue({
+			...envelopeSource,
+			result: { ...baseResult, closedBy: "agent_removal" },
+		});
+		await expect(
+			createDureAgentRuntimeClient({ invokeCommand: invokeRemoval }).inspectExact(
+				"agent-1",
+				envelopeSource.routeAuthority,
+			),
+		).resolves.toMatchObject({
+			state: "closed",
+			closedBy: "agent_removal",
+		});
+
+		for (const bad of [
+			{ ...baseResult, closedBy: "unknown_owner" },
+			{ ...baseResult, providerConversationRef: "   " },
+			{
+				...baseResult,
+				source: { ...baseResult.source, executionProfile: { kind: "bogus" } },
+			},
+		]) {
+			const invokeBad = vi.fn().mockResolvedValue({
+				...envelopeSource,
+				result: bad,
+			});
+			await expect(
+				createDureAgentRuntimeClient({ invokeCommand: invokeBad }).inspectExact(
+					"agent-1",
+					envelopeSource.routeAuthority,
+				),
+			).rejects.toMatchObject({
+				code: "agent_runtime_transition_response_invalid",
+			});
+		}
 	});
 
 	it("rejects incomplete or cross-domain Stable projection identity", async () => {
