@@ -46,12 +46,11 @@ function repository() {
 }
 
 /** Builds that write labelled bytes where the real scripts write binaries. */
-function supply(root, output, calls = []) {
+function supply(root, output, calls = [], host = { platform: "darwin", arch: "arm64" }) {
   return supplyLinuxDesktop({
     root,
     output,
-    platform: "darwin",
-    arch: "arm64",
+    ...host,
     environment: { PATH: process.env.PATH, CARGO_BUILD_TARGET: "inherited-target" },
     execute(command, args, options) {
       calls.push({
@@ -94,11 +93,14 @@ function stage(root, output, arch = "arm64", calls = []) {
   });
 }
 
-test("supply builds every Linux binary on the macOS host and records the source and digests", () => {
+test.each([
+  ["a Mac with Apple silicon", { platform: "darwin", arch: "arm64" }],
+  ["Linux x86_64", { platform: "linux", arch: "x64" }],
+])("supply builds every Linux binary on %s and records the source and digests", (_name, host) => {
   const { parent, root } = repository();
   const output = path.join(parent, "supply");
   const calls = [];
-  supply(root, output, calls);
+  supply(root, output, calls, host);
   expect(calls).toEqual([
     // Ghostty's proof builder is a host tool: it never sees a cross target.
     ...targets.map((target) => ({ command: `node scripts/ensure-ghostty-vt-proof.mjs --target ${target}`, target: null, triples: null })),
@@ -116,8 +118,10 @@ test("supply builds every Linux binary on the macOS host and records the source 
     "remote-git-checkout-helper/x86_64-unknown-linux-musl/dure-git-checkout-helper",
     ...targets.flatMap((target) => [`sidecars/${target}/hmux`, `sidecars/${target}/hmux-runtime`]).sort(),
   ].sort());
-  expect(() => supplyLinuxDesktop({ root, output: path.join(parent, "other"), platform: "linux", arch: "x64" }))
-    .toThrow(/^Only a Mac with Apple silicon builds the Linux desktop supply, and this host is Linux x86_64\.\nOn Linux, .*DURE_LINUX_SUPPLY_DIR=/);
+  expect(() => supplyLinuxDesktop({ root, output: path.join(parent, "other"), platform: "linux", arch: "arm64" }))
+    .toThrow(/^Only a Mac with Apple silicon or a Linux x86_64 computer builds the Linux desktop supply, and this host is Linux arm64\.\nOn Linux, .*DURE_LINUX_SUPPLY_DIR=/);
+  expect(() => supplyLinuxDesktop({ root, output: path.join(parent, "other"), platform: "win32", arch: "x64" }))
+    .toThrow(/^Only a Mac with Apple silicon or a Linux x86_64 computer builds the Linux desktop supply, and this host is Windows x86_64\.\n/);
 });
 
 test.each([["arm64", "aarch64"], ["x64", "x86_64"]])(

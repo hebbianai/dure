@@ -9,7 +9,8 @@
 // request runs plan in a few lanes, one at a time in each: the others wait for
 // their turn in the job's concurrency group, without a machine. So while the run
 // at the front of a lane gives way, the runs behind it add no job to GitHub's
-// line, and only one machine per lane waits.
+// line, and only one machine per lane waits. linux-desktop.yml runs it too, in a
+// job of its own without a lane, before a pull request's packages build.
 //
 // It gives way while a job of main or release work (hosted-macos-turn.mjs says
 // which runs are) has waited a minute or more for a hosted machine other than a
@@ -134,7 +135,7 @@ export const gaveUp = (result) => result.because === "limit" && result.heldBy.le
 export function giveWaySummary(result) {
   const lines = ["### Giving way to merges and releases", ""];
   if (result.heldBy.length > 0) {
-    lines.push("At the front of its lane, this run gave way to:", "");
+    lines.push("This run gave way to:", "");
     for (const { run, reason } of result.heldBy) {
       lines.push(`- ${run.name} run [${run.id}](${run.html_url}) (${run.event} on \`${run.head_branch}\`) ${reason}`);
     }

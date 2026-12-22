@@ -443,7 +443,7 @@ describe("public CI required result admission", () => {
 
 describe("a pull request that closes (#2866)", () => {
   // GitHub leaves a pull request's runs going when it merges or closes; they
-  // would still take their turn for hosted macOS runners. A run started by the
+  // would still take their turn for hosted runners. A run started by the
   // close joins the pull request's concurrency group, which cancels the one still
   // going, and itself runs no job.
   const pullRequestWorkflows = ["public-repository.yml", "windows-desktop.yml", "linux-desktop.yml"].map((file) => [

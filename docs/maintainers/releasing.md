@@ -558,11 +558,12 @@ builds them itself under that id.
 How the packages are made:
 
 1. `linux-packages` calls [linux-desktop-build.yml](../../.github/workflows/linux-desktop-build.yml)
-   with the version-only tag commit. On a GitHub-hosted `macos-15` runner,
-   `scripts/linux-desktop-supply.mjs supply` cross-builds the Hmux sidecars,
-   the Linux SSH host runtimes and the remote checkout helper for both
-   architectures: they compile C code with the pinned Ghostty Zig toolchain,
-   which only runs on macOS ARM64. Meanwhile the macOS build's SSH lane
+   with the version-only tag commit. On a GitHub-hosted `ubuntu-24.04`
+   runner, `scripts/linux-desktop-supply.mjs supply` cross-builds the Hmux
+   sidecars, the Linux SSH host runtimes and the remote checkout helper for
+   both architectures: they compile C code with the pinned Ghostty Zig
+   toolchain, whose Linux x86_64 build gives both Linux musl proofs the bytes a
+   Mac gives them, which the proof script pins. Meanwhile the macOS build's SSH lane
    builds the macOS SSH host programs, then waits for this supply's artifact
    and stages its Linux SSH host runtimes and checkout helper. The built
    macOS app, and each finished AppImage and Debian package, are checked to
