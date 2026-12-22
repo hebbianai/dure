@@ -160,7 +160,9 @@ async fn follow<R: AccountUsageReader, Read: Future<Output = Option<Catalog>>>(
                     if let Err(error) = persisted {
                         eprintln!("[account-usage] Could not keep the readings: {error}");
                     }
-                    if changed {
+                    // A host that starts checking checks at once: a wake now
+                    // would run a second round right after that one.
+                    if changed && accounts.checks_here() {
                         accounts.wake();
                     }
                 }

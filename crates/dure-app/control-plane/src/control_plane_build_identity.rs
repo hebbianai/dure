@@ -184,6 +184,11 @@ mod tests {
     #[test]
     fn a_manifest_lists_no_more_than_the_advertised_limit() {
         let mut manifest: serde_json::Value = serde_json::from_str(SOURCE).unwrap();
+        // The shared list alone: a platform's names count on top of it.
+        manifest["identity"]
+            .as_object_mut()
+            .unwrap()
+            .remove("platformCapabilities");
         let listing = |count: usize| {
             (0..count)
                 .map(|index| format!("capability.{index}"))
