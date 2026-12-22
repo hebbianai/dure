@@ -600,6 +600,10 @@ pub struct TerminalReplay {
     /// The turns a report began; see `completes_unannounced_turn`.
     begun_turns: causal_reports::RecentTurns,
     provider_conversation_identity: Option<ProviderConversationIdentityProjection>,
+    /// Highest causal source sequence accepted for a conversation identity
+    /// report, including idle announcements (`causal_identity_matches`) that
+    /// leave `report_causality` untouched.
+    conversation_identity_sequence: Option<u64>,
     process_load: Option<ProcessLoadObservation>,
     recovered_presentation: Option<RecoveredPresentation>,
     recovered_history_boundary: Option<RecoveredHistoryBoundary>,
@@ -1005,6 +1009,7 @@ impl TerminalReplay {
             prompts_queued: false,
             begun_turns: Default::default(),
             provider_conversation_identity: None,
+            conversation_identity_sequence: None,
             process_load: None,
             recovered_presentation: None,
             recovered_history_boundary: None,
@@ -2114,19 +2119,44 @@ impl TerminalReplay {
         let reported_conversation_identity = conversation_identity.is_some();
         let observation_matches =
             self.agent_state_report_observation_matches(report.expected_observation.as_ref());
+        let exited = self
+            .agent_runtime_state
+            .as_ref()
+            .is_some_and(|current| current.lifecycle == AgentRuntimeLifecycle::Exited);
         if !observation_matches || !self.causal_report_matches(&report)? {
+            let identity_sequence = (observation_matches
+                && !exited
+                && conversation_identity.is_some()
+                && self.causal_identity_matches(&report))
+            .then(|| report.causality.as_ref().map(|incoming| incoming.sequence))
+            .flatten();
             let fold = if observation_matches {
                 self.fold_overtaken_report(report, now)?
             } else {
                 AgentStateReportFold::NoOp
             };
-            return Ok((
-                fold,
-                reported_conversation_identity
-                    .then(|| self.provider_conversation_identity.clone())
-                    .flatten(),
-                false,
-            ));
+            let (conversation_projection, identity_changed) = if let (
+                Some(sequence),
+                Some(identity),
+            ) =
+                (identity_sequence, conversation_identity)
+            {
+                let changed = self.observe_provider_conversation_identity(identity)?;
+                self.conversation_identity_sequence =
+                    self.conversation_identity_sequence.max(Some(sequence));
+                (
+                    self.provider_conversation_identity.clone(),
+                    changed.is_some(),
+                )
+            } else {
+                (
+                    reported_conversation_identity
+                        .then(|| self.provider_conversation_identity.clone())
+                        .flatten(),
+                    false,
+                )
+            };
+            return Ok((fold, conversation_projection, identity_changed));
         }
         if report
             .turn_completion_id
@@ -2165,11 +2195,17 @@ impl TerminalReplay {
         // state fold. Snapshot the bounded identity index with the projections
         // so a late failure cannot leave a partial duplicate-suppression write.
         let previous_conversation_identity = self.provider_conversation_identity.clone();
+        let previous_conversation_identity_sequence = self.conversation_identity_sequence;
         let result = (|| {
             let changed_conversation_projection = conversation_identity
                 .map(|identity| self.observe_provider_conversation_identity(identity))
                 .transpose()?
                 .flatten();
+            if reported_conversation_identity && let Some(incoming) = &report.causality {
+                self.conversation_identity_sequence = self
+                    .conversation_identity_sequence
+                    .max(Some(incoming.sequence));
+            }
             let conversation_projection = reported_conversation_identity
                 .then(|| self.provider_conversation_identity.clone())
                 .flatten();
@@ -2202,6 +2238,7 @@ impl TerminalReplay {
             self.begun_turns = previous_begun_turns;
             self.sign_in_confirmation = previous_sign_in_confirmation;
             self.provider_conversation_identity = previous_conversation_identity;
+            self.conversation_identity_sequence = previous_conversation_identity_sequence;
         }
         result
     }
