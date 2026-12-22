@@ -10,11 +10,19 @@ mod tests;
 
 use super::*;
 use hmux_client::{
-    AgentStateReportOutcome, ManagedAgentStateReporter, ManagedAttachRequest, SessionFence,
+    AgentStateReportOutcome, LocalSessionCatalog, ManagedAgentStateReporter, ManagedAttachRequest,
+    SessionFence,
 };
 use lifecycle::Lifecycle;
 use std::sync::Arc;
 use tokio::{sync::Mutex, task::JoinSet};
+
+/// How long fresh-server readiness waits for a starting Host to publish
+/// `Ready` and accept its first report, matching Hmux's Host start timeout
+/// (#3457, #3483).
+const READINESS_REPORT_TIMEOUT: Duration = Duration::from_secs(20);
+const READINESS_REPORT_POLL: Duration = Duration::from_millis(25);
+const READINESS_REPORT_MAX_POLL: Duration = Duration::from_millis(250);
 
 struct Options {
     runtime: PathBuf,
@@ -26,6 +34,9 @@ struct ManagedLifecycle {
     guidance: Option<String>,
     resume_permissions: Option<Value>,
     reporter: ManagedAgentStateReporter,
+    discovery_root: Option<PathBuf>,
+    readiness_timeout: Duration,
+    host_ready: bool,
     request: ManagedAttachRequest,
     fence: SessionFence,
     diagnostics: Option<diagnostics::Diagnostics>,
@@ -250,8 +261,9 @@ pub async fn run_from_arguments(
         crate::primary_checkout::PRIMARY_CHECKOUT_QUERY_TIMEOUT,
     )
     .await;
+    let discovery_root = std::env::var_os("HMUX_DISCOVERY_ROOT").map(PathBuf::from);
     let mut reporter = ManagedAgentStateReporter::new(&options.runtime, &cwd);
-    if let Some(root) = std::env::var_os("HMUX_DISCOVERY_ROOT") {
+    if let Some(root) = &discovery_root {
         reporter = reporter.with_discovery_root(root);
     }
     let directory = tempfile::Builder::new()
@@ -299,6 +311,9 @@ pub async fn run_from_arguments(
                 guidance,
                 resume_permissions,
                 reporter,
+                discovery_root,
+                readiness_timeout: READINESS_REPORT_TIMEOUT,
+                host_ready: false,
                 request,
                 fence,
                 diagnostics,
@@ -607,13 +622,50 @@ impl ManagedLifecycle {
         evidence: &Value,
         report: hmux_client::AgentStateReport,
     ) -> Result<bool, CodexConnectionDriverError> {
+        let requires_readiness =
+            report.conversation_identity.is_none() && !self.projection.hook_review_is_unsettled();
+        // Ordered admission cannot let a delayed old turn overwrite a newer
+        // event. No backend request or second app-server participates.
+        let (available, outcome) = if requires_readiness && !self.host_ready {
+            self.publish_readiness(&report).await
+        } else {
+            self.publish_once(&report).await
+        };
+        if let Some(diagnostics) = &mut self.diagnostics {
+            let _ = diagnostics.record(evidence, Some(&report), &self.fence, &outcome);
+        }
+        if available {
+            self.host_ready = true;
+            self.projection.admitted(&report);
+            // A successful identity-only report did not repair runtime state.
+            if !report.identity_only && self.recovery.take().is_some() {
+                self.recovery_changed.notify_waiters();
+            }
+        } else if requires_readiness {
+            // Do not forward fresh-server readiness when Host input tracking
+            // could not be established. No native turn has been submitted yet.
+            // A question about hooks is the person's to answer: it must not go
+            // down with the driver, and recovery tells the Host about it.
+            return Err(CodexConnectionDriverError::new(
+                "native_readiness_unavailable",
+            ));
+        } else if self.recovery.is_none() {
+            let delay = Duration::from_secs(1);
+            self.recovery = Some(Recovery {
+                after: Instant::now() + delay,
+                delay,
+            });
+            self.recovery_changed.notify_waiters();
+        }
+        Ok(available)
+    }
+
+    async fn publish_once(&self, report: &hmux_client::AgentStateReport) -> (bool, String) {
         let reporter = self.reporter.clone();
         let request = self.request.clone();
         let fence = self.fence.clone();
         let admitted = report.clone();
-        // Ordered admission cannot let a delayed old turn overwrite a newer
-        // event. No backend request or second app-server participates.
-        let (available, outcome) = match tokio::task::spawn_blocking(move || {
+        match tokio::task::spawn_blocking(move || {
             reporter.report_agent_state_for_fence(request, admitted, fence)
         })
         .await
@@ -635,34 +687,98 @@ impl ManagedLifecycle {
                 (false, error.code().to_owned())
             }
             Err(_) => (false, "report_worker_unavailable".into()),
-        };
-        if let Some(diagnostics) = &mut self.diagnostics {
-            let _ = diagnostics.record(evidence, Some(&report), &self.fence, &outcome);
         }
-        if available {
-            self.projection.admitted(&report);
-            // A successful identity-only report did not repair runtime state.
-            if !report.identity_only && self.recovery.take().is_some() {
-                self.recovery_changed.notify_waiters();
+    }
+
+    /// Waits while this Host generation is still publishing `Ready`, then
+    /// retries transient startup refusals or `DroppedExited` answers before
+    /// failing fresh-server readiness (#3457, #3483).
+    async fn publish_readiness(&self, report: &hmux_client::AgentStateReport) -> (bool, String) {
+        let deadline = Instant::now() + self.readiness_timeout;
+        let mut delay = READINESS_REPORT_POLL;
+        loop {
+            self.wait_for_host_start(deadline).await;
+            let reporter = self.reporter.clone();
+            let request = self.request.clone();
+            let fence = self.fence.clone();
+            let admitted = report.clone();
+            match tokio::task::spawn_blocking(move || {
+                reporter.report_agent_state_for_fence(request, admitted, fence)
+            })
+            .await
+            {
+                Ok(Ok(
+                    outcome @ (AgentStateReportOutcome::Applied | AgentStateReportOutcome::NoOp),
+                )) => return (true, format!("{outcome:?}")),
+                Ok(Ok(outcome)) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if readiness_report_is_retryable(&Ok(outcome)) && !remaining.is_zero() {
+                        tokio::time::sleep(delay.min(remaining)).await;
+                        delay = (delay * 2).min(READINESS_REPORT_MAX_POLL);
+                        continue;
+                    }
+                    return (false, format!("{outcome:?}"));
+                }
+                Ok(Err(error)) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if readiness_report_is_retryable(&Err(&error)) && !remaining.is_zero() {
+                        tokio::time::sleep(delay.min(remaining)).await;
+                        delay = (delay * 2).min(READINESS_REPORT_MAX_POLL);
+                        continue;
+                    }
+                    if self.recovery.is_none() {
+                        eprintln!(
+                            "[codex native lifecycle] report unavailable: {}",
+                            error.code()
+                        );
+                    }
+                    return (false, error.code().to_owned());
+                }
+                Err(_) => return (false, "report_worker_unavailable".into()),
             }
-        } else if report.conversation_identity.is_none()
-            && !self.projection.hook_review_is_unsettled()
-        {
-            // Do not forward fresh-server readiness when Host input tracking
-            // could not be established. No native turn has been submitted yet.
-            // A question about hooks is the person's to answer: it must not go
-            // down with the driver, and recovery tells the Host about it.
-            return Err(CodexConnectionDriverError::new(
-                "native_readiness_unavailable",
-            ));
-        } else if self.recovery.is_none() {
-            let delay = Duration::from_secs(1);
-            self.recovery = Some(Recovery {
-                after: Instant::now() + delay,
-                delay,
-            });
-            self.recovery_changed.notify_waiters();
         }
-        Ok(available)
+    }
+
+    async fn wait_for_host_start(&self, deadline: Instant) {
+        loop {
+            let discovery_root = self.discovery_root.clone();
+            let fence = self.fence.clone();
+            let starting = tokio::task::spawn_blocking(move || {
+                let catalog = match discovery_root {
+                    Some(root) => Ok(LocalSessionCatalog::new(root)),
+                    None => LocalSessionCatalog::from_environment(),
+                };
+                catalog
+                    .and_then(|catalog| catalog.generation_is_starting(&fence))
+                    .unwrap_or(false)
+            })
+            .await
+            .unwrap_or(false);
+            if !starting {
+                return;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return;
+            }
+            tokio::time::sleep(READINESS_REPORT_POLL.min(remaining)).await;
+        }
+    }
+}
+
+fn readiness_report_is_retryable(
+    outcome: &Result<AgentStateReportOutcome, &hmux_client::ClientError>,
+) -> bool {
+    match outcome {
+        Ok(AgentStateReportOutcome::DroppedExited) => true,
+        Ok(AgentStateReportOutcome::Applied | AgentStateReportOutcome::NoOp) => false,
+        Err(error) => matches!(
+            error.code(),
+            "hmux_managed_attach_refused"
+                | "hmux_agent_state_report_source_mismatch"
+                | "hmux_endpoint_unavailable"
+                | "hmux_session_not_found"
+                | "hmux_agent_state_report_receipt_timeout"
+        ),
     }
 }
