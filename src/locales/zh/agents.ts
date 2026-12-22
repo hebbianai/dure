@@ -200,7 +200,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.queuedMore": "加载更多",
 	"agents.chat.editingWorkMessage": "正在编辑你在工作中发送的消息",
 	"agents.chat.takeBackNeedsEmptyInput":
-		"请先发送或清空正在输入的内容，再把消息移回这里。",
+		"请先发送或清空正在输入的内容，然后再次点按“编辑”。",
 	"agents.chat.queuedEdit": "移回输入框",
 	"agents.chat.queuedEditPending": "待完成的编辑",
 	"agents.chat.error.queuedEditBackendChanged":

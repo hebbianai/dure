@@ -199,7 +199,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.queuedMore": "Load more",
 	"agents.chat.editingWorkMessage": "Editing your message from Work",
 	"agents.chat.takeBackNeedsEmptyInput":
-		"Send or clear what you are writing first, then move the message back here.",
+		"Send or clear what you're writing first, then press Edit again.",
 	"agents.chat.queuedEdit": "Move back into the input",
 	"agents.chat.queuedEditPending": "Pending edit",
 	"agents.chat.error.queuedEditBackendChanged":

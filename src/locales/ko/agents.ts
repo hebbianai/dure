@@ -199,7 +199,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.queuedMore": "더 보기",
 	"agents.chat.editingWorkMessage": "작업에서 보낸 메시지 편집 중",
 	"agents.chat.takeBackNeedsEmptyInput":
-		"쓰고 있는 내용을 먼저 보내거나 지운 다음 메시지를 다시 가져오세요.",
+		"쓰고 있는 내용을 먼저 보내거나 지운 다음 편집을 다시 누르세요.",
 	"agents.chat.queuedEdit": "입력창으로 되돌리기",
 	"agents.chat.queuedEditPending": "복원할 메시지",
 	"agents.chat.error.queuedEditBackendChanged":

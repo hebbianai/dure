@@ -200,7 +200,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.queuedMore": "さらに表示",
 	"agents.chat.editingWorkMessage": "作業で送ったメッセージを編集中",
 	"agents.chat.takeBackNeedsEmptyInput":
-		"入力中の内容を先に送信するか消してから、メッセージを戻してください。",
+		"入力中の内容を先に送信するか消してから、もう一度「編集」を押してください。",
 	"agents.chat.queuedEdit": "入力欄に戻す",
 	"agents.chat.queuedEditPending": "編集中のメッセージ",
 	"agents.chat.error.queuedEditBackendChanged":

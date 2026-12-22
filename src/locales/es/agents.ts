@@ -199,7 +199,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.queuedMore": "Cargar más",
 	"agents.chat.editingWorkMessage": "Editando tu mensaje enviado en Trabajo",
 	"agents.chat.takeBackNeedsEmptyInput":
-		"Primero envía o borra lo que estás escribiendo y luego devuelve el mensaje aquí.",
+		"Primero envía o borra lo que estás escribiendo y luego vuelve a pulsar Editar.",
 	"agents.chat.queuedEdit": "Devolver a la entrada",
 	"agents.chat.queuedEditPending": "Edición pendiente",
 	"agents.chat.error.queuedEditBackendChanged":
