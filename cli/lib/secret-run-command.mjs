@@ -1,6 +1,6 @@
 // `dure secret run` (#2843): an agent runs a command that needs a password,
 // key or code, and the person gives it in Dure's Work screen. The command
-// gets it in one environment variable; the agent never reads it.
+// gets it in one environment variable, and only the command gets it.
 //
 // The first run asks and ends: nothing waits for the person. Once the person
 // gave it, the same command in the same folder runs with it, and what it
@@ -26,7 +26,7 @@ const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 export const SECRET_HELP = `dure secret run NAME=LABEL [--] <command> [arguments...]
 
 Runs a command with a password, key or code the person gives it, in the
-environment variable NAME. The agent never reads it.
+environment variable NAME. Only the command gets it.
 
   The first run asks: the person sees LABEL, the command and the folder in
   Dure's Work screen on this computer, and the run ends at once. Run the

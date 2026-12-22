@@ -4272,6 +4272,11 @@ async fn dispatch_authorized(
         })
         .await;
     }
+    // Served on this computer's socket alone (`handle_connection`), where the
+    // caller's process is known; every other way it is refused by name.
+    if request.operation == phone_hub::personal_secret::OPERATION {
+        return Err(phone_hub::personal_secret::elsewhere());
+    }
     if let Some(result) = boxed_operation(|| {
         child_result_notices::serve(
             state,
