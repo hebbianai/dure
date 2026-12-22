@@ -1,0 +1,243 @@
+/**
+ * Pending requests of waiting chat-owned agents on Home / Work (#2471).
+ *
+ * Reads the timeline (`limit: 1`) only for chat-owned agents that currently
+ * wait for an approval or an answer, and answers them in place through the
+ * shared `sendAgentChatAnswer` module — passing permission answers through the
+ * same Face ID approval gate as terminal approvals.
+ */
+
+import { newActionId } from "./actionId";
+import { type ChatRequestAnswer, sendAgentChatAnswer } from "./agentChatPending";
+import type { AgentChatAnswer, AgentChatPending } from "./agentChatPendingWire";
+import type { ApprovalGate } from "./approvalGate";
+import { isCommandError } from "./commandError";
+import type { NeedsYouCard } from "./homeProjection";
+import type { ipc } from "./ipc";
+import { needsYouKey, rowRequestKey } from "./workWaits";
+
+export type { ChatRequestAnswer };
+
+/** Pending requests read for waiting chat-owned agents, keyed by `HomeRow.row.key`. */
+export type HomeChatPending = Readonly<Record<string, readonly AgentChatPending[]>>;
+
+/** Latest answers to chat-owned agent requests, keyed by `needsYouKey`. */
+export type HomeChatAnswers = Readonly<Record<string, ChatRequestAnswer>>;
+
+/** Refusals where asking again on the next poll is useful. */
+const RETRYABLE_REFUSALS: ReadonlySet<string> = new Set(["unavailable", "probe_timeout"]);
+
+/** Errors that mean this computer cannot serve chat timelines at all. */
+const PERMANENT_ERRORS: ReadonlySet<string> = new Set([
+	"agent_chat_desktop_outdated",
+	"conversation_version_unsupported",
+]);
+
+type WaitingChatCard = NeedsYouCard & {
+	readonly view: NeedsYouCard["view"] & {
+		readonly row: NeedsYouCard["view"]["row"] & {
+			readonly source: Extract<NeedsYouCard["view"]["row"]["source"], { kind: "hub" }>;
+		};
+	};
+};
+
+function isWaitingChatCard(card: NeedsYouCard): card is WaitingChatCard {
+	const { source } = card.view.row;
+	return (
+		source.kind === "hub" &&
+		source.reachable &&
+		source.session.agent_chat === true &&
+		(card.status.kind === "approval" || card.status.kind === "input")
+	);
+}
+
+function observedOf(card: WaitingChatCard): string {
+	const { source } = card.view.row;
+	return JSON.stringify([
+		source.hubId,
+		source.session.box_id,
+		source.session.session_id,
+		source.session.terminal_epoch,
+		card.status.kind,
+		card.view.activityAt ?? null,
+	]);
+}
+
+interface Entry {
+	card: WaitingChatCard;
+	observed: string;
+	/** Catalog snapshot for which a definitive read landed. */
+	settled?: string;
+	pending: readonly AgentChatPending[];
+	reading: boolean;
+	/** A fresh read was requested while one was already in flight. */
+	again: boolean;
+}
+
+export interface HomeChatRequestsPort {
+	readonly read: typeof ipc.hubAgentChatTimeline;
+	readonly act: typeof ipc.hubAgentChatAction;
+	readonly approvalGate: () => ApprovalGate;
+	readonly changed: () => void;
+	readonly readAgain: () => void;
+	readonly actionId?: () => string;
+}
+
+export interface HomeChatRequests {
+	/** Observe the current Needs you cards; fetches timelines only for waiting Chat agents. */
+	observe(cards: readonly NeedsYouCard[]): void;
+	pending(): HomeChatPending;
+	answers(): HomeChatAnswers;
+	answer(card: NeedsYouCard, requestId: string, value: AgentChatAnswer): Promise<boolean>;
+	dispose(): void;
+}
+
+export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequests {
+	const entries = new Map<string, Entry>();
+	let answers: HomeChatAnswers = {};
+	const actionId = port.actionId ?? newActionId;
+	let disposed = false;
+
+	const pending = (): HomeChatPending => {
+		const out: Record<string, readonly AgentChatPending[]> = {};
+		for (const [key, entry] of entries) {
+			if (entry.pending.length > 0) out[key] = entry.pending;
+		}
+		return out;
+	};
+
+	const hasSentAnswer = (card: WaitingChatCard, list: readonly AgentChatPending[]): boolean =>
+		list.some((item) => {
+			const current = answers[rowRequestKey(card.view.row, item.request_id)];
+			return current?.requestId === item.request_id && current.state === "sent";
+		});
+
+	function read(rowKey: string, entry: Entry): void {
+		const { source } = entry.card.view.row;
+		const asked = entry.observed;
+		entry.reading = true;
+		const target = { boxId: source.session.box_id, agentId: source.session.session_id };
+		void port.read(source.hubId, target, undefined, 1).then(
+			(result) => {
+				if (disposed || entries.get(rowKey) !== entry) return;
+				entry.reading = false;
+				if (result.outcome === "timeline" && result.timeline) {
+					const next = result.timeline.pending;
+					// If we already answered the only pending request and the catalog has not
+					// refreshed yet, keep the answered entry so the bare card does not flash back.
+					const keepAnswered = next.length === 0 && entry.observed === asked && hasSentAnswer(entry.card, entry.pending);
+					if (!keepAnswered) {
+						const changed = JSON.stringify(entry.pending) !== JSON.stringify(next);
+						entry.pending = next;
+						entry.settled = next.length > 0 ? asked : undefined;
+						if (changed) port.changed();
+					} else {
+						entry.settled = asked;
+					}
+				} else if (result.outcome === "refused" && !RETRYABLE_REFUSALS.has(result.code ?? "")) {
+					entry.settled = asked;
+				}
+				if (entry.again || (entry.observed !== asked && entry.settled !== entry.observed)) {
+					entry.again = false;
+					read(rowKey, entry);
+				}
+			},
+			(error) => {
+				if (disposed || entries.get(rowKey) !== entry) return;
+				entry.reading = false;
+				const code = isCommandError(error) ? error.code : "";
+				if (PERMANENT_ERRORS.has(code)) entry.settled = asked;
+				if (entry.again) {
+					entry.again = false;
+					read(rowKey, entry);
+				}
+			},
+		);
+	}
+
+	return {
+		observe(cards) {
+			if (disposed) return;
+			const waiting = cards.filter(isWaitingChatCard);
+			const active = new Set(waiting.map((card) => card.view.row.key));
+			for (const [rowKey] of entries) {
+				if (!active.has(rowKey)) entries.delete(rowKey);
+			}
+			for (const card of waiting) {
+				const rowKey = card.view.row.key;
+				const observed = observedOf(card);
+				const existing = entries.get(rowKey);
+				if (!existing) {
+					const entry: Entry = { card, observed, pending: [], reading: false, again: false };
+					entries.set(rowKey, entry);
+					read(rowKey, entry);
+				} else {
+					existing.card = card;
+					existing.observed = observed;
+					if (!existing.reading && existing.settled !== observed) read(rowKey, existing);
+				}
+			}
+		},
+
+		pending,
+		answers: () => answers,
+
+		async answer(card, requestId, value) {
+			const { source } = card.view.row;
+			if (source.kind !== "hub" || source.session.agent_chat !== true) return false;
+			if (
+				value.kind === "permission" &&
+				value.allow &&
+				!(
+					card.chatRequest?.kind === "permission" &&
+					card.chatRequest.pending.request_id === requestId &&
+					card.chatRequest.rules.allowable
+				)
+			) {
+				return false;
+			}
+			const key = needsYouKey(card);
+			if (answers[key]?.state === "sending") return false;
+			const settle = (next: ChatRequestAnswer | undefined) => {
+				const { [key]: _old, ...others } = answers;
+				answers = next ? { ...others, [key]: next } : others;
+				if (!disposed) port.changed();
+			};
+			settle({ requestId, state: "sending" });
+			const target = { boxId: source.session.box_id, agentId: source.session.session_id };
+			const outcome = await sendAgentChatAnswer(requestId, value, {
+				act: (action) => port.act(source.hubId, target, action),
+				actionId,
+				admitPermission: (_id, send) =>
+					new Promise((resolve, reject) => {
+						port
+							.approvalGate()
+							.answer(key, () => void send().then(resolve, reject), () => resolve(undefined));
+					}),
+			});
+			if (disposed) return false;
+			if (outcome.state === "cancelled") {
+				settle(undefined);
+				return false;
+			}
+			if (outcome.state === "failed") {
+				settle({ requestId, state: "failed", problem: outcome.notice });
+				return false;
+			}
+			settle({ requestId, state: "sent" });
+			port.readAgain();
+			const entry = entries.get(card.view.row.key);
+			if (entry) {
+				entry.settled = undefined;
+				if (entry.reading) entry.again = true;
+				else read(card.view.row.key, entry);
+			}
+			return true;
+		},
+
+		dispose() {
+			disposed = true;
+			entries.clear();
+		},
+	};
+}

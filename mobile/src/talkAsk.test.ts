@@ -66,7 +66,11 @@ function talk(id: string): TeamRecentConversation {
 	} as TeamRecentConversation;
 }
 
-function listOf(sessions: HubProbeSession[], talks: string[]): WorkList {
+function listOf(
+	sessions: HubProbeSession[],
+	talks: string[],
+	chatPending?: CensusModel["chatPending"],
+): WorkList {
 	const hub: HubSessions = { hubId: "qa-hub", hubLabel: "QA Mac", reachable: true, sessions };
 	const said: RecentSource = { id: "qa-hub", label: "QA Mac", reachable: true, readAtMs: now, rows: talks.map(talk) };
 	const model: CensusModel = {
@@ -77,6 +81,7 @@ function listOf(sessions: HubProbeSession[], talks: string[]): WorkList {
 		emptyMessage: "",
 		layout: { desktop_order: [], placements: {} },
 		said: [said],
+		...(chatPending ? { chatPending } : {}),
 	};
 	return projectWork(model).list;
 }
@@ -201,5 +206,61 @@ describe("the card above the box (#3113)", () => {
 		node?.querySelector("button")?.click();
 		expect(act.openTerminal).toHaveBeenCalledWith(card.view.row.source);
 		expect(act.answerApproval).not.toHaveBeenCalled();
+	});
+
+	it("renders a chat-owned agent's approval and single-choice question inline above the box (#2471)", () => {
+		const chatApproval = agent("chat-a", "blocked", { agent_chat: true, approval_answer: false });
+		const chatQuestion = agent("chat-q", "input", { agent_chat: true, approval_answer: false });
+		const keyOf = (id: string) => rowKey(listOf([agent(id, "blocked", { agent_chat: true })], [id]), id);
+		const list = listOf(
+			[chatApproval, chatQuestion],
+			["chat-a", "chat-q"],
+			{
+				[keyOf("chat-a")]: [
+					{ request_id: "req-a", kind: "permission", tool_name: "Bash", summary: "pnpm build", whole: true },
+				],
+				[keyOf("chat-q")]: [
+					{
+						request_id: "req-q",
+						kind: "question",
+						questions: [
+							{
+								id: "env",
+								question: "Which environment?",
+								options: [{ label: "Staging" }, { label: "Production" }],
+								multi_select: false,
+								allow_other: false,
+								is_secret: false,
+							},
+						],
+					},
+				],
+			},
+		);
+		const act = { ...actions(), answerChat: vi.fn<NonNullable<WaitActions["answerChat"]>>() };
+
+		const approvalCard = talkAsk(list, talkKey("chat-a"))!;
+		const approvalNode = renderTalkAsk(approvalCard, {}, act);
+		expect(approvalNode?.textContent).toContain("pnpm build");
+		expect(buttons(approvalNode)).toEqual([
+			t("home.needsYou.open"),
+			t("agentChat.permission.deny"),
+			t("agentChat.permission.allow"),
+		]);
+		expect(
+			renderTalkAsk(approvalCard, {}, act, {
+				[needsYouKey(approvalCard)]: { requestId: "req-a", state: "sent" },
+			}),
+		).toBeUndefined();
+
+		const questionCard = talkAsk(list, talkKey("chat-q"))!;
+		const questionNode = renderTalkAsk(questionCard, {}, act);
+		expect(questionNode?.textContent).toContain("Which environment?");
+		expect(buttons(questionNode)).toEqual(["Staging", "Production", t("home.needsYou.open")]);
+		expect(
+			renderTalkAsk(questionCard, {}, act, {
+				[needsYouKey(questionCard)]: { requestId: "req-q", state: "sent" },
+			}),
+		).toBeUndefined();
 	});
 });

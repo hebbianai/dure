@@ -12,6 +12,7 @@ import { type RecentListRow, recentAgent, recentKey } from "@/lib/team/recentCon
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
 import { recoveryText } from "./agentRowText";
+import type { ApprovalGate } from "./approvalGate";
 import { CHAT_TRANSCRIPT_LIMIT } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createEndedChatView } from "./endedChatView";
@@ -109,12 +110,23 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
   const offers = session as Partial<HubProbeSession>;
   if (offers.agent_chat === true) {
     const target = { boxId: source.boxId, agentId: session.session_id };
+    const gate = deps.approvalGate;
     return createAgentChatView({
       fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),
       act: (action) => ipc.hubAgentChatAction(source.id, target, action),
       copyText: deps.copyText,
       openLink: deps.openLink,
       watch: offers.chat_watch === true ? (onNotice) => ipc.hubAgentChatWatch(source.id, target, onNotice) : undefined,
+      ...(gate
+        ? {
+            admitPermission: (requestId, send) => {
+              const key = JSON.stringify([source.id, session.session_id, session.terminal_epoch, requestId]);
+              return new Promise((resolve, reject) => {
+                gate().answer(key, () => void send().then(resolve, reject), () => resolve(undefined));
+              });
+            },
+          }
+        : {}),
     });
   }
   const target = { boxId: source.boxId, workspaceId: session.workspace_id, sessionId: session.session_id };
@@ -142,6 +154,8 @@ interface ChatOnlyDeps {
   /** What the card above a conversation's box reads and acts through: what
    * its agent asks the person now (`talkAsk.ts`). */
   readonly asks?: TalkAskApp;
+  /** Face ID approval gate for permission answers in chat-owned agents. */
+  readonly approvalGate?: () => ApprovalGate;
 }
 
 /**
