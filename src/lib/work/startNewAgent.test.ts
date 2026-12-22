@@ -306,18 +306,14 @@ describe("New's shared start adapter", () => {
 				error_detail: "waiting for the person to answer in Dure whether to trust /work/cedar",
 			},
 		};
-		const answered = (patch: Record<string, unknown> = {}) => ({
-			...response(patch),
-			result: { schemaVersion: 1, ...response(patch).result },
-		});
 
 		it("waits for the person's answer and then opens the conversation, starting once", async () => {
 			vi.useFakeTimers();
 			try {
 				fixture.request.mockResolvedValueOnce(response(waiting));
 				fixture.status
-					.mockResolvedValueOnce(answered(waiting))
-					.mockResolvedValueOnce(answered());
+					.mockResolvedValueOnce(response(waiting))
+					.mockResolvedValueOnce(response());
 				const started = startNewAgent(request());
 				await vi.advanceTimersByTimeAsync(1_600);
 				expect(fixture.open).not.toHaveBeenCalled();
@@ -334,7 +330,7 @@ describe("New's shared start adapter", () => {
 			try {
 				fixture.request.mockResolvedValueOnce(response(waiting));
 				fixture.status.mockResolvedValueOnce(
-					answered({ state: "failed", terminalCode: "agent_spawn_folder_not_trusted" }),
+					response({ state: "failed", terminalCode: "agent_spawn_folder_not_trusted" }),
 				);
 				const ended = expect(startNewAgent(request())).rejects.toThrow(
 					t("agents.startFailure.folderNotTrusted"),

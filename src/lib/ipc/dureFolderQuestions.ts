@@ -15,7 +15,6 @@ import {
 import type { DureBackendFeedSubscriptionV1 } from "@/lib/ipc/dureBackendFeed";
 import { asRecord } from "@/lib/payloadGuards";
 
-const LOCAL = "local";
 /** Why a start that waits hasn't launched. */
 const FOLDER_TRUST_WAITING = "agent_spawn_waiting_for_folder_trust";
 /** Why a start ended when the person answered Don't trust. */
@@ -46,7 +45,7 @@ export interface FolderTrustGrant extends FolderTrustScope {
 }
 
 const request = createDureBackendRequester({
-	profileId: LOCAL,
+	profileId: "local",
 	invalidResponseCode: "agent_folder_questions_response_invalid",
 	invalidResponseMessage: "ipc.dureRun.invalidResponse",
 	backendChangedCode: "agent_folder_questions_backend_changed",

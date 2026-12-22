@@ -22,7 +22,7 @@ const EFFECTS: Record<string, string> = {
  *  before Trust, so a key pressed for something else can't trust a folder; nor
  *  can a press that began while the card was new. Mount it anew, by its
  *  operation, for each question. */
-export function FolderQuestionCard({
+function FolderQuestionCard({
 	question,
 	waiting,
 }: {

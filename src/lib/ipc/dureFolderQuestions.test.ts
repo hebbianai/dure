@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 /** Every source file under `folder` whose text matches `pattern`. */
 function naming(folder: string, pattern: RegExp): string[] {
 	return readdirSync(folder, { recursive: true, encoding: "utf8" })
-		.map((file) => join(folder, file).replaceAll("\\", "/"))
+		.map((file) => join(folder, file).replace(/\\/gu, "/"))
 		.filter((file) => /\.(ts|tsx|mjs|json|rs)$/u.test(file) && !/\.test\./u.test(file))
 		.filter((file) => pattern.test(readFileSync(file, "utf8")))
 		.sort();

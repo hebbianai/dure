@@ -149,7 +149,7 @@ async fn a_start_in_an_untrusted_folder_waits_until_the_folder_is_trusted() {
     assert!(changes.queued().is_some(), "the app hears it is answered");
     assert!(state.store.held_agent_starts().await.unwrap().is_empty());
     let gone = settle(&state, &asked[0], "go_on").await.unwrap_err();
-    assert_eq!(gone.code, "agent_spawn_folder_question_gone");
+    assert_eq!(gone.code, "agent_spawn_operation_not_found");
 }
 
 #[tokio::test]

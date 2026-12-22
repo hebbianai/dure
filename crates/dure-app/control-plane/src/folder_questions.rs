@@ -143,9 +143,9 @@ struct ListBody {
 /// answer it. The prompt stays here.
 pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, String> {
     let body: ListBody = serde_json::from_value(body.clone())
-        .map_err(|_| "agent_spawn_folder_questions_invalid".to_string())?;
+        .map_err(|_| "agent_spawn_request_invalid".to_string())?;
     if body.schema_version != 1 {
-        return Err("agent_spawn_folder_questions_invalid".into());
+        return Err("agent_spawn_request_invalid".into());
     }
     let mut questions = Vec::new();
     for start in state.store.held_agent_starts().await.map_err(store_error)? {
@@ -225,13 +225,13 @@ pub(crate) async fn settle(
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     let body: SettleBody = serde_json::from_value(body.clone())
-        .map_err(|_| "agent_spawn_folder_question_invalid".to_string())?;
+        .map_err(|_| "agent_spawn_request_invalid".to_string())?;
     if body.schema_version != 1 {
-        return Err("agent_spawn_folder_question_invalid".into());
+        return Err("agent_spawn_request_invalid".into());
     }
     let start = held(state, &body.operation_id)
         .await?
-        .ok_or_else(|| "agent_spawn_folder_question_gone".to_string())?;
+        .ok_or_else(|| "agent_spawn_operation_not_found".to_string())?;
     let receipt = waiting_receipt(state, &body.operation_id).await?;
     if body.outcome == Outcome::GoOn {
         let apply = agent_spawn_apply::AgentSpawnApplyBody {
@@ -272,5 +272,5 @@ async fn waiting_receipt(
         .await
         .map_err(store_error)?
         .filter(waits)
-        .ok_or_else(|| "agent_spawn_folder_question_gone".to_string())
+        .ok_or_else(|| "agent_spawn_operation_not_found".to_string())
 }

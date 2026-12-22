@@ -56,9 +56,7 @@ pub(crate) async fn folder_trust_give<R: tauri::Runtime>(
     main_window_only(&window, "folder_trust_give")?;
     let at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|since| u64::try_from(since.as_millis()).ok())
-        .ok_or("folder_trust_clock_unavailable")?;
+        .map_or(0, |since| since.as_millis() as u64);
     let grant = FolderTrustGrant {
         provider: question.provider,
         account: question.account,
