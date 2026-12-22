@@ -1,4 +1,4 @@
-import { isRuntimeRoomRefusal } from "./quickDispatchFailure";
+import { startAgainCanHelp } from "@/lib/agents/startStepFailure";
 import {
 	canRetryQuickDispatchFailure,
 	type QuickDispatchIntentV1,
@@ -62,7 +62,7 @@ export const quickDispatchFailures = (
 					{
 						key: `${intentId}:${failure.atMs}`,
 						message: failure.message,
-						retry: canRetryQuickDispatchFailure(failure) && !isRuntimeRoomRefusal(failure.code),
+						retry: canRetryQuickDispatchFailure(failure) && startAgainCanHelp(failure.code),
 					},
 				]
 			: [],
