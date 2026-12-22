@@ -15,10 +15,14 @@ import { useWorkStarts } from "@/components/work/useWorkStarts";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { t } from "@/lib/i18n";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { saidUnreachable } from "@/lib/platform/backendStatus";
+import { waitsForPerson } from "@/lib/team/recentConversations";
 import { dayLabel } from "@/lib/team/teamTime";
 import { showErrorToast } from "@/lib/toast";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
+import { rowAgentNow } from "@/lib/work/agentNow";
 import { rowMarkState } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { workShortIds } from "@/lib/work/workIdentity";
@@ -129,25 +133,38 @@ export function WorkConversationList({ className }: { className?: string }) {
 	);
 }
 
+/** The newest words are the person's own. */
+function newestIsMine(row: WorkRow): boolean {
+	const newest = row.direct?.newest;
+	return newest !== undefined && row.direct?.with.some((each) => each.kind === "person" && each.principal === newest.author) === true;
+}
+
 /** The newest words, "You: …" when they are the person's own. */
 function rowWords(row: WorkRow): string | undefined {
 	const newest = row.direct?.newest;
 	if (!newest) return undefined;
-	const mine = row.direct?.with.some((each) => each.kind === "person" && each.principal === newest.author);
-	return mine ? t("work.conversations.yours", { text: newest.text }) : newest.text;
+	return newestIsMine(row) ? t("work.conversations.yours", { text: newest.text }) : newest.text;
 }
 
-/** In place of the newest words while the row's agent works and nothing
- * waits for the person: what the line under its conversation says of it
- * (`useAppAgentNow`), in whole minutes. */
-function useWorkingWords(row: WorkRow): string | undefined {
-	const newest = row.direct?.newest;
-	const mine = newest && row.direct?.with.some((each) => each.kind === "person" && each.principal === newest.author);
-	const now = useAppAgentNow(row.waits ? undefined : row.agent?.id, mine ? newest.atMs : undefined);
-	const working = now?.kind === "responding" ? now : undefined;
-	const time = useWorkedFor(working?.sinceMs);
-	if (!working) return undefined;
-	const word = t(working.unconfirmed ? "agents.progress.unconfirmed" : AGENT_STATUS_MARK[working.display].labelKey);
+/** In place of the newest words: what the line under the row's conversation
+ * says of its agent (`useAppAgentNow`), as `rowAgentNow` picks it, with
+ * whether Settings → Backends says its backend reaches nothing, and a
+ * working one's time in whole minutes. */
+function useAgentWords(row: WorkRow, markedUnread: boolean): string | undefined {
+	const mine = newestIsMine(row);
+	const wordsWait = markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
+	const unreachable = useBackendCompatibilityStore(saidUnreachable(row.agent?.profile));
+	const now = rowAgentNow(useAppAgentNow(row.agent?.id, mine ? row.direct?.newest.atMs : undefined), {
+		mine,
+		wordsWait,
+		unreachable,
+	});
+	const time = useWorkedFor(now?.kind === "responding" ? now.sinceMs : undefined);
+	if (!now) return undefined;
+	if (now.kind === "unreached") return t("work.conversations.unreachable");
+	if (now.kind === "notRunning")
+		return t(now.messageWaits ? "work.conversations.notRunningMessageWaits" : "work.conversations.notRunning");
+	const word = t(now.unconfirmed ? "agents.progress.unconfirmed" : AGENT_STATUS_MARK[now.display].labelKey);
 	return time ? `${word} · ${time}` : word;
 }
 
@@ -176,7 +193,7 @@ function WorkConversationRow({
 	const name = useRowName(row);
 	const opens = useOpenBesideRow(row, onSelect);
 	const session = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
-	const words = useWorkingWords(row) ?? rowWords(row);
+	const words = useAgentWords(row, markedUnread) ?? rowWords(row);
 	const files = row.direct?.newest.files ?? 0;
 	const unread = Math.max(row.direct?.unread ?? 0, markedUnread ? 1 : 0);
 	const waits = row.waits || markedUnread;

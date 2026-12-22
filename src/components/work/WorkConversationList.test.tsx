@@ -8,6 +8,8 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import type { BackendStatus } from "@/lib/platform/backendStatus";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { compactDuration } from "@/lib/ui/moment";
 import { useStore } from "@/store";
@@ -166,6 +168,92 @@ describe("a Work row whose agent works (#2651)", () => {
 		listed.rows = [agentRow("elsewhere", 0, "working")];
 		render(<WorkConversationList />);
 		expect(words("elsewhere")).toBe("elsewhere says");
+	});
+});
+
+describe("a Work row whose agent isn't running (#3407)", () => {
+	afterEach(() => useBackendCompatibilityStore.setState({ backends: [] }));
+	/** The row's words, under its name. */
+	const words = (key: string) => screen.getByText(key).closest("button")?.querySelector(".text-meta.flex-1")?.textContent;
+	/** The person wrote last. */
+	const mine: Partial<DirectConversation> = {
+		with: [
+			{ principal: "agent", kind: "agent", agentId: "x", name: "x" },
+			{ principal: "me", kind: "person", name: "Me" },
+		] as DirectConversation["with"],
+		newest: { seq: 4, atMs: 1_000, author: "me", text: "do it", files: 0 },
+	};
+	/** The app runs these rows' agents, each in `state`, on this computer
+	 * unless a `profile` names a server. */
+	function rows(
+		entries: readonly [key: string, state: AgentDisplayState, unread: number, extra?: Partial<DirectConversation>, profile?: string][],
+	) {
+		useStore.setState({
+			agents: entries.map(([key]) => agentFixture({ id: key, sessionId: `session-${key}` })),
+			agentActivity: {},
+			sessionActivity: {},
+			sessionAgentRuntimeState: {},
+			sessionAgentRuntimeObservers: {},
+		});
+		listed.rows = entries.map(([key, state, unread, extra, profile]) => {
+			const made = agentRow(key, unread, state);
+			return {
+				...made,
+				agent: { ...(made.agent as NonNullable<WorkRow["agent"]>), profile: profile ?? "local" },
+				direct: { ...made.direct, ...extra } as DirectConversation,
+			};
+		});
+	}
+	/** Settings → Backends says the server of profile `profileId` is `kind`. */
+	const server = (profileId: string, kind: "unreachable" | "gone" | "notPinned" | "current") =>
+		({ profileId, remote: true, kind }) as unknown as BackendStatus;
+
+	it("says it isn't running in place of its newest words, and that the person's message waits for it", () => {
+		rows([
+			["asked", "exited", 0, mine],
+			["read", "exited", 0],
+		]);
+		render(<WorkConversationList />);
+		expect(words("asked")).toBe(t("work.conversations.notRunningMessageWaits"));
+		expect(words("read")).toBe(t("work.conversations.notRunning"));
+	});
+
+	it("says a server can't be reached where Settings says so, and never calls its agent ended", () => {
+		useBackendCompatibilityStore.setState({
+			backends: [server("studio", "unreachable"), server("gone", "gone"), server("unpinned", "notPinned"), server("up", "current")],
+		});
+		rows([
+			["away", "unknown", 0, mine, "studio"],
+			["away-gone", "unknown", 0, undefined, "gone"],
+			["away-unpinned", "unknown", 0, undefined, "unpinned"],
+			// Not seen yet: its server answers, or it runs on this computer.
+			["unseen", "unknown", 0, mine, "up"],
+			["unseen-here", "unknown", 0],
+		]);
+		render(<WorkConversationList />);
+		for (const key of ["away", "away-gone", "away-unpinned"]) {
+			expect(words(key)).toBe(t("work.conversations.unreachable"));
+		}
+		expect(words("unseen")).toBe(t("work.conversations.yours", { text: "do it" }));
+		expect(words("unseen-here")).toBe("unseen-here says");
+	});
+
+	it("keeps the agent's own words while they wait for the person", () => {
+		useBackendCompatibilityStore.setState({ backends: [server("studio", "unreachable")] });
+		rows([
+			["unread", "exited", 1],
+			["asks", "exited", 0, { asking: 1 }],
+			["unread-away", "unknown", 2, undefined, "studio"],
+		]);
+		render(<WorkConversationList />);
+		for (const key of ["unread", "asks", "unread-away"]) expect(words(key)).toBe(`${key} says`);
+	});
+
+	it("says nothing of an agent this app doesn't run", () => {
+		useStore.setState({ agents: [] });
+		listed.rows = [{ ...agentRow("elsewhere", 0, "exited"), direct: { ...row("elsewhere", 0).direct, ...mine } as DirectConversation }];
+		render(<WorkConversationList />);
+		expect(words("elsewhere")).toBe(t("work.conversations.yours", { text: "do it" }));
 	});
 });
 

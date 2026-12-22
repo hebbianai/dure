@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { currentLang, setLang } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { resolveAgentState } from "@/lib/agents/agentStateModel";
-import { agentNow, unansweredSinceMs, workedFor } from "./agentNow";
+import { agentNow, rowAgentNow, unansweredSinceMs, workedFor } from "./agentNow";
 
 const running = (programStatus: HmuxAgentRuntimeState["programStatus"]) => ({
 	lifecycle: "running" as const,
@@ -108,6 +108,45 @@ describe("agentNow", () => {
 		expect(agentNow("exited")).toEqual({ kind: "away", display: "exited" });
 		expect(agentNow("unknown")).toEqual({ kind: "away", display: "unknown" });
 		expect(agentNow("waiting")).toBeUndefined();
+	});
+});
+
+describe("rowAgentNow (#3407)", () => {
+	const idle = { mine: false, wordsWait: false, unreachable: false };
+
+	it("says a session ended, and that the person's message waits when theirs are the newest words", () => {
+		expect(rowAgentNow(agentNow("exited"), idle)).toEqual({ kind: "notRunning", messageWaits: false });
+		expect(rowAgentNow(agentNow("exited"), { ...idle, mine: true })).toEqual({ kind: "notRunning", messageWaits: true });
+		// Earlier words of the agent's unread, the person's own are the newest.
+		expect(rowAgentNow(agentNow("exited"), { ...idle, mine: true, wordsWait: true })).toEqual({
+			kind: "notRunning",
+			messageWaits: true,
+		});
+		// An exit its Host reported stays one while its backend is away.
+		expect(rowAgentNow(agentNow("exited"), { ...idle, unreachable: true })).toEqual({ kind: "notRunning", messageWaits: false });
+	});
+
+	it("says its computer can't be reached only where its backend is said to reach nothing, and never calls it ended", () => {
+		expect(rowAgentNow(agentNow("unknown"), { ...idle, unreachable: true })).toEqual({ kind: "unreached" });
+		expect(rowAgentNow(agentNow("unknown"), { ...idle, mine: true, unreachable: true })).toEqual({ kind: "unreached" });
+		// A session this window hasn't seen yet reads unknown too.
+		expect(rowAgentNow(agentNow("unknown"), idle)).toBeUndefined();
+		expect(rowAgentNow(agentNow("unknown"), { ...idle, mine: true })).toBeUndefined();
+	});
+
+	it("keeps the agent's words while they wait for the person, whatever its session does", () => {
+		for (const display of ["exited", "unknown", "working"] as const) {
+			expect(rowAgentNow(agentNow(display), { ...idle, wordsWait: true, unreachable: true })).toBeUndefined();
+		}
+	});
+
+	it("says a working agent works, and nothing for a wait its mark names, a turn at rest or an agent this app doesn't run", () => {
+		expect(rowAgentNow(agentNow("working", { askedAtMs: 1_000 }), idle)).toEqual({ kind: "responding", display: "working", sinceMs: 1_000 });
+		for (const display of ["blocked", "input", "error", "signedOut", "waiting"] as const) {
+			expect(rowAgentNow(agentNow(display), idle)).toBeUndefined();
+		}
+		expect(rowAgentNow(null, idle)).toBeUndefined();
+		expect(rowAgentNow(undefined, { ...idle, mine: true })).toBeUndefined();
 	});
 });
 
