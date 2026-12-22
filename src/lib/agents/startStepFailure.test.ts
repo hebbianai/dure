@@ -92,6 +92,9 @@ it("keeps the step, the code and the evidence for a report", () => {
 
 	expect(startStepFailure(cause)).toMatchObject({ stage: "worktree", errorCode: "worktree_git_failed" });
 	expect(startFailureDetails(cause)).toBe("worktree\nworktree_git_failed\nfatal: x");
-	expect(startFailureDetails(Object.assign(new Error("words"), { code: "lost" }))).toBe("lost");
+	for (const message of ["lost", t("agents.startFailure.general")]) {
+		expect(startFailureDetails(Object.assign(new Error(message), { code: "lost" }))).toBe("lost");
+	}
+	expect(startFailureDetails(Object.assign(new Error("words"), { code: "lost" }))).toBeUndefined();
 	expect(startFailureDetails(new Error("words"))).toBeUndefined();
 });

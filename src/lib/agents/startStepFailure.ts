@@ -140,12 +140,14 @@ export function startStepSentence(step: StartStepFailure, hostName: string | nul
 	return t("agents.startFailure.general");
 }
 
-/** The step, the code and the evidence of a failed start, for a report. */
+/** The step, the code and the evidence of a failed step, for a report; the code
+ *  alone of a failure that says nothing else. Undefined for a failure with words
+ *  of its own, which may come with help, such as an install guide. */
 export function startFailureDetails(cause: unknown): string | undefined {
+	const step = startStepFailure(cause);
+	if (step) return [step.stage, step.errorCode, step.detail].filter(Boolean).join("\n");
 	const error = asRecord(cause);
 	if (typeof error?.code !== "string") return undefined;
-	const details = asRecord(error.details);
-	return [details?.stage, details?.errorCode ?? error.code, details?.detail]
-		.filter((line) => typeof line === "string" && line)
-		.join("\n");
+	const wordless = error.message === error.code || error.message === t("agents.startFailure.general");
+	return wordless ? error.code : undefined;
 }

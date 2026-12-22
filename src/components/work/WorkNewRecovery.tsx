@@ -23,7 +23,8 @@ export function WorkNewRecovery({
 }: {
 	state: ReturnType<typeof useWorkNew>;
 	cause: unknown;
-	/** The start that just failed, in words, with its code for a report. */
+	/** The failed step of the last start, in words, with its code for a report.
+	 *  It needs none of the help a `cause` can get. */
 	failure?: { text: string; details: string };
 	busy: boolean;
 	onBusyChange(busy: boolean): void;
@@ -33,15 +34,14 @@ export function WorkNewRecovery({
 	const host = state.hosts.find((host) => host.id === state.choices.hostId);
 	return (
 		<div className="space-y-2 px-1 text-meta">
-			{failure && (
-				<div role="status">
+			{failure ? (
+				<div role="status" className="pb-2">
 					<FailureLine
 						text={<QuickDispatchFailureText text={failure.text} />}
 						details={failure.details}
 					/>
 				</div>
-			)}
-			{cause !== undefined && (
+			) : cause !== undefined && (
 				<LaunchFailureHelp
 					failure={{
 						cause,

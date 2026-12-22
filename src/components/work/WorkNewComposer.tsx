@@ -67,7 +67,8 @@ function launchErrorText(cause: unknown, hostName: string | null): string {
 	if (cause instanceof ProviderPreflightError) {
 		return preflightDisplay(cause.preflight).detail ?? cause.message;
 	}
-	return quickDispatchFailureMessage(cause, hostName);
+	if (startFailureDetails(cause)) return quickDispatchFailureMessage(cause, hostName);
+	return cause instanceof Error ? cause.message : String(cause);
 }
 
 export function WorkNewComposer(props: {

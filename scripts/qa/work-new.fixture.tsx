@@ -11,7 +11,7 @@ import { setLang, t } from "@/lib/i18n";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene") ?? "project";
-const provider = new URLSearchParams(location.search).get("provider") === "claude" ? "claude" : "codex";
+const provider = new URLSearchParams(location.search).get("provider") === "claude" || scene === "failed" ? "claude" : "codex";
 const accountId = provider + "-personal";
 const narrow = scene === "narrow";
 if (scene === "cloud") setLang("en");
@@ -54,7 +54,7 @@ useStore.setState((state) => ({ projects: scene === "empty" ? [] : [project], ag
   uiPrefs: { ...state.uiPrefs, defaultProvider: provider },
 }));
 useWorkNewStore.setState({ open: true, choices: { projectId: scene === "empty" ? null : project.id, hostId: null,
-  provider, accountId, model: null, effort: null, permission: "inherit", name: null, reportsTo: null,
+  provider, accountId: scene === "failed" ? null : accountId, model: null, effort: null, permission: "inherit", name: null, reportsTo: null,
 } });
 useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ body: scene === "empty" ? "" : "Review the cache and explain why the refresh is slow." }));
 createRoot(document.getElementById("root")!).render(
