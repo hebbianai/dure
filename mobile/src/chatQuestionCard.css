@@ -1,5 +1,5 @@
-/* The question the agent waits on, on the approval card's surface. A long one
- * scrolls over the way to the terminal, which stays in reach. */
+/* The question the agent waits on, on the approval card's surface. One too long
+ * for the card scrolls over the way to the terminal, which stays in reach. */
 .chat-question {
   flex: none;
   display: flex;
@@ -75,6 +75,12 @@
 }
 
 .chat-question__other {
+  color: var(--muted-foreground);
+}
+
+.chat-question__more {
+  flex: none;
+  margin: 10px 0 0;
   color: var(--muted-foreground);
 }
 

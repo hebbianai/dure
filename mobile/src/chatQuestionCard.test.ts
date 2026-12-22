@@ -34,6 +34,7 @@ const waiting = (over: Partial<AgentRuntimeState> = {}): AgentRuntimeState => ({
 const controllers: { dispose(): void }[] = [];
 afterEach(() => {
 	for (const controller of controllers.splice(0)) controller.dispose();
+	vi.unstubAllGlobals();
 });
 
 function open() {
@@ -89,6 +90,45 @@ describe("the question a terminal agent asks", () => {
 		expect(texts("h3")).toEqual([database.question, checks.question, words.question]);
 		expect(texts(".chat-question__hint")).toEqual([t("chat.question.selectAny")]);
 		expect(texts("ol")).toHaveLength(2);
+	});
+
+	it("shows the first question whole and counts the rest where they do not fit, until they do", () => {
+		const resized: (() => void)[] = [];
+		vi.stubGlobal("ResizeObserver", class {
+			constructor(callback: () => void) {
+				resized.push(callback);
+			}
+			observe() {}
+			disconnect() {}
+		});
+		const { controller, card } = open();
+		const scroll = card.querySelector<HTMLElement>(".chat-question__scroll")!;
+		const more = card.querySelector<HTMLElement>(".chat-question__more")!;
+		const sections = () => [...scroll.children] as HTMLElement[];
+		let height = 150;
+		Object.defineProperty(scroll, "clientHeight", { get: () => height });
+		Object.defineProperty(scroll, "scrollHeight", { get: () => 100 * sections().filter((each) => !each.hidden).length });
+		const ask = (questions: AgentQuestionRequest["questions"], attentionId: string) =>
+			controller.observe(waiting({ attentionId, questionRequest: { questions } }));
+		const [first] = DATABASE.questions;
+		const second = { question: "Deploy now?", options: [{ label: "Yes" }] };
+		const third = { question: "Which region?", options: [{ label: "Seoul" }] };
+		ask([first, second, third], "attention-1");
+		expect(sections().map((each) => each.hidden)).toEqual([false, true, true]);
+		expect(more.hidden).toBe(false);
+		expect(more.textContent).toBe(t("chat.question.more.other", { n: 2 }));
+		height = 300;
+		for (const callback of resized) callback();
+		expect(sections().map((each) => each.hidden)).toEqual([false, false, false]);
+		expect(more.hidden).toBe(true);
+		height = 150;
+		ask([first, second], "attention-2");
+		expect(more.textContent).toBe(t("chat.question.more.one"));
+		// One question that is too long scrolls: nothing else is left out.
+		height = 50;
+		ask([first], "attention-3");
+		expect(sections().map((each) => each.hidden)).toEqual([false]);
+		expect(more.hidden).toBe(true);
 	});
 
 	it("stays as it is while the same question waits, and leaves with it", () => {

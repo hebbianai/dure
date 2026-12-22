@@ -677,6 +677,8 @@ export const en: Record<string, string> = {
   "chat.question.title": "The agent asks a question",
   "chat.question.inTerminal": "Answer this question in the terminal.",
   "chat.question.ownWords": "Type something else",
+  "chat.question.more.one": "1 more question",
+  "chat.question.more.other": "{n} more questions",
   "chat.question.selectAny": "Select all that apply",
   "chat.approval.title": "Allow {tool}?",
   "chat.approval.approve": "Allow once",

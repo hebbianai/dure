@@ -331,6 +331,8 @@ export const ko: Record<string, string> = {
   "chat.question.title": "에이전트가 질문합니다",
   "chat.question.inTerminal": "이 질문은 터미널에서 답하세요.",
   "chat.question.ownWords": "직접 입력하기",
+  "chat.question.more.one": "질문 1개 더",
+  "chat.question.more.other": "질문 {n}개 더",
   "chat.question.selectAny": "해당하는 것을 모두 고르세요",
   "chat.approval.title": "{tool} 사용을 허용할까요?",
   "chat.approval.approve": "이번만 허용",
