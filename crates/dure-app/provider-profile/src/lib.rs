@@ -21,6 +21,10 @@ mod conversation_files;
 mod conversation_projects;
 pub mod conversation_sharing;
 pub mod login_usage;
+mod trust_file;
+mod trust_ledger;
+#[cfg(test)]
+mod trust_project_tests;
 pub mod usage_check;
 
 pub use codex_sandbox::codex_sandboxed_by_settings;
@@ -31,13 +35,15 @@ struct WorkspaceTrustRecord {
     provider: &'static str,
     path: &'static str,
     read: fn(&Path, &Path) -> Result<bool, String>,
+    /// Adds a folder the person chose, given its canonical path.
+    trust: fn(&Path, &str) -> Result<bool, String>,
     /// How to carry a trusted repository's trust to one of its linked
     /// worktrees, for a provider that asks again in each.
     carry: Option<CarryRepositoryTrust>,
 }
 
-/// Takes the record, the repository's main folder and the worktree.
-type CarryRepositoryTrust = fn(&Path, &Path, &Path) -> Result<bool, String>;
+/// Takes the record, Dure's home, the repository's main folder and the worktree.
+type CarryRepositoryTrust = fn(&Path, &Path, &Path, &Path) -> Result<bool, String>;
 
 /// Claude's project trust, read with the same bounded, owned-file reader as
 /// managed profile preparation, and Antigravity's `trustedWorkspaces`.
@@ -46,6 +52,7 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
         provider: "claude",
         path: ".claude.json",
         read: claude_shared_state::workspace_trusted,
+        trust: claude_shared_state::trust_folder,
         // Claude Code 2.1.354 looks up a worktree's repository itself.
         carry: None,
     },
@@ -53,6 +60,7 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
         provider: "antigravity",
         path: ".gemini/antigravity-cli/settings.json",
         read: antigravity_trust::workspace_trusted,
+        trust: antigravity_trust::trust_folder,
         carry: Some(antigravity_trust::carry_repository_trust),
     },
 ];
@@ -78,6 +86,60 @@ pub fn workspace_trusted(
         .map(|record| (record.read)(&root.join(record.path), workspace))
 }
 
+/// Records `folder` as trusted by each provider above, in the person's own
+/// home and in every account's. `folder` is a canonical path the person chose.
+/// A home where the provider has no record yet gets none.
+///
+/// A record that can't be written is left as it is and named in the error; the
+/// others are still written.
+pub fn trust_project(dure_home: &Path, platform_home: &Path, folder: &Path) -> Result<(), String> {
+    let platform_home = platform_home
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", platform_home.display()))?;
+    let folder = folder
+        .to_str()
+        .ok_or("the folder's path is not valid Unicode")?;
+    let account_root = dure_home.join("accounts");
+    let accounts: Vec<PathBuf> = match std::fs::read_dir(&account_root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        entries => entries
+            .and_then(|entries| entries.map(|entry| Ok(entry?.path())).collect())
+            .map_err(|error| format!("accounts: {error}"))?,
+    };
+    let mut refused = Vec::new();
+    for record in WORKSPACE_TRUST_RECORDS {
+        // Everyone who writes Claude's records takes this lock.
+        let _claude = if record.provider == "claude" && !accounts.is_empty() {
+            match claude_shared_state::lock(&account_root) {
+                Ok(lock) => Some(lock),
+                Err(error) => {
+                    refused.push(error);
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let prefix = format!("{}-", record.provider);
+        let own = accounts.iter().filter(|directory| {
+            directory
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+        });
+        for home in std::iter::once(&platform_home).chain(own) {
+            let file = home.join(record.path);
+            if let Err(error) = (record.trust)(&file, folder) {
+                refused.push(format!("{}: {error}", file.display()));
+            }
+        }
+    }
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(refused.join("; "))
+    }
+}
+
 /// Whether `provider` asks about each worktree of a repository it trusts.
 pub fn asks_in_each_worktree(provider: &str) -> bool {
     WORKSPACE_TRUST_RECORDS
@@ -89,10 +151,12 @@ pub fn asks_in_each_worktree(provider: &str) -> bool {
 /// provider already trusts `repository` there, the main folder of the
 /// repository that `worktree` is linked to. Says whether it wrote; an error
 /// says why the record was left as it is. The trust is always the person's
-/// own answer: a repository the record does not name gives none.
+/// own answer: a repository the record does not name gives none. Dure's home
+/// keeps which entries are Dure's, for `prune_worktree_trust`.
 pub fn carry_repository_trust(
     provider: &str,
     root: &Path,
+    dure_home: &Path,
     repository: &Path,
     worktree: &Path,
 ) -> Result<bool, String> {
@@ -101,10 +165,18 @@ pub fn carry_repository_trust(
         .find(|record| record.provider == provider)
         .and_then(|record| Some((record, record.carry?)))
         .map_or(Ok(false), |(record, carry)| {
-            carry(&root.join(record.path), repository, worktree)
+            carry(&root.join(record.path), dure_home, repository, worktree)
                 .map_err(|error| format!("{}: {error}", record.path))
         })
 }
+
+/// Takes back the trust Dure carried to worktrees that are gone or replaced.
+/// Never an entry the person made. An entry that can't be taken back is named in
+/// the error and tried again the next time.
+pub fn prune_worktree_trust(dure_home: &Path) -> Result<(), String> {
+    antigravity_trust::prune_worktree_trust(dure_home)
+}
+
 mod codex_approvals;
 #[cfg(test)]
 mod codex_config_tests;

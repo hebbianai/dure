@@ -52,10 +52,10 @@ describe("Run presentation project resolution", () => {
 });
 
 it("every view of a Run registers its project the same way, and as no person's choice", async () => {
-	const ensureProjectForRun = vi.fn(async () => project);
-	const ensureProjectForPath = vi.fn();
+	const ensureProjectForPath = vi.fn(async () => project);
+	const addLocalProject = vi.fn();
 	const before = useStore.getState();
-	useStore.setState({ ensureProjectForRun, ensureProjectForPath });
+	useStore.setState({ ensureProjectForPath, addLocalProject });
 	try {
 		for (const { ensureProject } of [
 			backgroundManagedRunPresentationDependencies,
@@ -66,12 +66,12 @@ it("every view of a Run registers its project the same way, and as no person's c
 		}
 	} finally {
 		useStore.setState({
-			ensureProjectForRun: before.ensureProjectForRun,
 			ensureProjectForPath: before.ensureProjectForPath,
+			addLocalProject: before.addLocalProject,
 		});
 	}
-	expect(ensureProjectForRun.mock.calls).toEqual(
+	expect(ensureProjectForPath.mock.calls).toEqual(
 		Array(3).fill(["/repo/run", "host"]),
 	);
-	expect(ensureProjectForPath).not.toHaveBeenCalled();
+	expect(addLocalProject).not.toHaveBeenCalled();
 });

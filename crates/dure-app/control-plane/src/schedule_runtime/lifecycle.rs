@@ -6,9 +6,10 @@
 use std::path::PathBuf;
 
 use dure_app::{
-    AgentIdV1, AgentInteractionProfileV1, AgentRuntimeCloseStateV1, AgentRuntimeTransitionStore,
-    AgentSpawnJournalReceiptV1, AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1, DomainStore,
-    GitCheckoutRegistrationV1, GitCheckoutRemovalPolicyV1, GitCheckoutRemovalRequestV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentInteractionProfileV1, AgentRuntimeCloseStateV1,
+    AgentRuntimeTransitionStore, AgentSpawnJournalReceiptV1, AgentSpawnJournalStore,
+    AgentSpawnWorktreePolicyV1, DomainStore, GitCheckoutRegistrationV1, GitCheckoutRemovalPolicyV1,
+    GitCheckoutRemovalRequestV1, ProviderIdV1,
 };
 use dure_git_checkout::{
     GitCheckoutInstanceError, GitCheckoutRemovalOperation, capture_git_checkout_registration,
@@ -200,10 +201,12 @@ pub(crate) async fn remove_checkout_if_disposable(
         return false;
     }
     let operation = operation.clone();
-    matches!(
+    let removed = matches!(
         tokio::task::spawn_blocking(move || remove_registered(&registration, &operation)).await,
         Ok(Ok(()))
-    )
+    );
+    state.credential_profiles.prune_worktree_trust().await;
+    removed
 }
 
 fn remove_registered(
@@ -251,6 +254,7 @@ pub(crate) async fn restore_checkout_for_wake(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     transition: &OperationIdV1,
+    (provider, execution_profile): (&ProviderIdV1, &AgentExecutionProfileV1),
 ) -> Result<(), String> {
     const UNAVAILABLE: &str = "agent_runtime_workspace_unavailable";
     let Some(operation) = state
@@ -288,11 +292,16 @@ pub(crate) async fn restore_checkout_for_wake(
     })
     .await
     .map_err(|failure| failure.code)?;
-    if restored == checkout {
-        Ok(())
-    } else {
-        Err(UNAVAILABLE.to_owned())
+    if restored != checkout {
+        return Err(UNAVAILABLE.to_owned());
     }
+    // The trust went with the old folder. When this one can't take it on, the
+    // provider asks, as at a first start.
+    let _ = state
+        .credential_profiles
+        .carry_repository_trust(provider, execution_profile, &checkout)
+        .await;
+    Ok(())
 }
 
 fn short_digest(value: &str) -> String {

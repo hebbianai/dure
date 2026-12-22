@@ -204,6 +204,22 @@ describe("a right-click on a message", () => {
 		expect(screen.queryByRole("menu")).toBeNull();
 	});
 
+	it("is the link's on a link in it, also from inside the link's open menu", () => {
+		const row = show(message({ author: "mina", body: "See [the notes](https://example.com/notes)." }));
+		fireEvent.contextMenu(screen.getByRole("button", { name: "the notes" }));
+		expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+			t("common.openLink"),
+			t("common.copyLink"),
+		]);
+		fireEvent.contextMenu(menuItem(t("common.copyLink")) as HTMLElement);
+		expect(menuItem(t("team.message.edit"))).toBeNull();
+		fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+		// Beside it, the message's own.
+		fireEvent.contextMenu(row);
+		expect(menuItem(t("team.message.edit"))).not.toBeNull();
+		expect(menuItem(t("common.copyLink"))).toBeNull();
+	});
+
 	it("is the system's on words the person selected", () => {
 		const row = show(message());
 		const selection = {
@@ -224,6 +240,32 @@ describe("a right-click on a message", () => {
 		fireEvent.contextMenu(row);
 		expect(screen.queryByRole("menu")).not.toBeNull();
 		expect(selection.removeAllRanges).not.toHaveBeenCalled();
+		read.mockRestore();
+	});
+
+	it("tells selected words from the link's menu drawn over them, and from a key press after", () => {
+		show(message({ body: "See [the notes](https://example.com/notes)." }));
+		const link = screen.getByRole("button", { name: "the notes" });
+		const selection = {
+			isCollapsed: false,
+			rangeCount: 1,
+			getRangeAt: () => ({ getClientRects: () => [{ left: 0, top: 0, right: 100, bottom: 20 }] }),
+			toString: () => "See the notes",
+			removeAllRanges: vi.fn(),
+		};
+		const read = vi.spyOn(document, "getSelection").mockReturnValue(selection as unknown as Selection);
+		// On the words: the system's menu.
+		fireEvent.pointerDown(link, { button: 2, clientX: 10, clientY: 10 });
+		expect(fireEvent.contextMenu(link)).toBe(true);
+		expect(screen.queryByRole("menu")).toBeNull();
+		// That press is over: a key opens the link's menu.
+		fireEvent.keyDown(link, { key: "F10", shiftKey: true });
+		const copy = menuItem(t("common.copyLink")) as HTMLElement;
+		expect(copy).not.toBeNull();
+		// Neither the system's menu nor the message's opens from inside it.
+		fireEvent.pointerDown(copy, { button: 2, clientX: 10, clientY: 10 });
+		expect(fireEvent.contextMenu(copy)).toBe(false);
+		expect(menuItem(t("common.copy"))).toBeNull();
 		read.mockRestore();
 	});
 

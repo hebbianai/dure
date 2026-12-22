@@ -20,6 +20,7 @@ pub const AGENT_TIMELINE_SCHEMA_VERSION_V1: u16 = 1;
 pub const MAX_AGENT_TIMELINE_PAGE_ITEMS_V1: usize = 128;
 pub const MAX_AGENT_TIMELINE_EVENT_MUTATIONS_V1: usize = 64;
 pub const MAX_AGENT_TIMELINE_LIVE_TEXT_HEADS_V1: usize = 64;
+pub const MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1: usize = 512;
 pub const MAX_AGENT_TIMELINE_TEXT_BYTES_V1: usize = 256 * 1024;
 pub const MAX_AGENT_TIMELINE_JSON_BYTES_V1: usize = 128 * 1024;
 pub const MAX_AGENT_PENDING_REQUESTS_V1: usize = 32;
@@ -715,7 +716,7 @@ impl AgentTimelineItemBodyV1 {
                 ..
             } => {
                 validate_token("tool.toolCallId", tool_call_id)?;
-                bounded_text("tool.name", name)?;
+                bounded_tool_name("tool.name", name)?;
                 bounded_optional_json("tool.input", input.as_ref())?;
                 bounded_optional_json("tool.output", output.as_ref())?;
             }
@@ -776,6 +777,17 @@ impl AgentTimelineItemBodyV1 {
         fitted.unwrap_or(self)
     }
 
+    /// Normalizes a legacy `Tool` row persisted before `tool.name` was bounded
+    /// to [`MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1`], so older databases remain
+    /// readable without losing tool calls or requiring manual edits.
+    pub fn normalize_legacy_tool_name(&mut self) {
+        if let Self::Tool { name, .. } = self
+            && (name.is_empty() || name.len() > MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1)
+        {
+            *name = normalize_agent_timeline_tool_name(name);
+        }
+    }
+
     /// The smaller forms `fitted` tries, largest first.
     fn smaller_forms(&self) -> Box<dyn Iterator<Item = Self> + '_> {
         match self {
@@ -786,22 +798,29 @@ impl AgentTimelineItemBodyV1 {
                 input,
                 output,
             } => {
-                let tool = |input: Option<&Value>, output: Option<&Value>| Self::Tool {
+                let normalized_name = if !name.contains('\0')
+                    && (name.is_empty() || name.len() > MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1)
+                {
+                    Some(normalize_agent_timeline_tool_name(name))
+                } else {
+                    None
+                };
+                let effective_name = normalized_name.as_deref().unwrap_or(name).to_owned();
+                let tool = move |input: Option<&Value>, output: Option<&Value>| Self::Tool {
                     tool_call_id: tool_call_id.clone(),
-                    name: name.clone(),
+                    name: effective_name.clone(),
                     state: state.clone(),
                     input: input.cloned(),
                     output: output.cloned(),
                 };
-                Box::new(
-                    [
-                        (None, output.as_ref()),
-                        (input.as_ref(), None),
-                        (None, None),
-                    ]
-                    .into_iter()
-                    .map(move |(input, output)| tool(input, output)),
-                )
+                let mut forms = Vec::with_capacity(4);
+                if normalized_name.is_some() {
+                    forms.push(tool(input.as_ref(), output.as_ref()));
+                }
+                forms.push(tool(None, output.as_ref()));
+                forms.push(tool(input.as_ref(), None));
+                forms.push(tool(None, None));
+                Box::new(forms.into_iter())
             }
             Self::Message { role, markdown } => {
                 Box::new(clipped_texts(markdown).map(|markdown| Self::Message {
@@ -1798,6 +1817,44 @@ fn bounded_text(field: &'static str, value: &str) -> Result<(), DomainStoreError
     Ok(())
 }
 
+fn bounded_tool_name(field: &'static str, value: &str) -> Result<(), DomainStoreErrorV1> {
+    if value.is_empty()
+        || value.len() > MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1
+        || value.contains('\0')
+    {
+        return invalid(
+            field,
+            "must be non-empty, within 512 bytes, and free of NUL bytes",
+        );
+    }
+    Ok(())
+}
+
+/// Reduces a provider-supplied tool title to a single-line, non-empty label
+/// within [`MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1`] on a UTF-8 char boundary.
+pub fn normalize_agent_timeline_tool_name(raw: &str) -> String {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("Tool");
+    let cleaned: String = first_line.chars().filter(|ch| *ch != '\0').collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return "Tool".to_string();
+    }
+    if trimmed.len() <= MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1 {
+        return trimmed.to_string();
+    }
+    let ellipsis = '…';
+    let max_prefix = MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1 - ellipsis.len_utf8();
+    let mut end = max_prefix.min(trimmed.len());
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{ellipsis}", &trimmed[..end])
+}
+
 fn bounded_optional_json(
     field: &'static str,
     value: Option<&Value>,
@@ -2006,6 +2063,35 @@ mod tests {
         };
         let fits = tool(Some("small"), Some("small"));
         assert_eq!(fits.clone().fitted(), fits);
+        // An oversized multiline tool name clips to 512 bytes while preserving
+        // both input and output payloads.
+        let long_name = format!("python3 -c '\n{}\n'", "한".repeat(400));
+        let mut oversized_name_tool = AgentTimelineItemBodyV1::Tool {
+            tool_call_id: "call-long".into(),
+            name: long_name.clone(),
+            state: AgentTimelineToolStateV1::Completed,
+            input: Some(Value::from("small-in")),
+            output: Some(Value::from("small-out")),
+        };
+        assert!(oversized_name_tool.validate().is_err());
+        let fitted_tool = oversized_name_tool.clone().fitted();
+        fitted_tool.validate().unwrap();
+        let AgentTimelineItemBodyV1::Tool {
+            name: fitted_name,
+            input: fitted_input,
+            output: fitted_output,
+            ..
+        } = fitted_tool
+        else {
+            panic!("expected tool body");
+        };
+        assert!(fitted_name.len() <= MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1);
+        assert!(!fitted_name.contains('\n'));
+        assert_eq!(fitted_input, Some(Value::from("small-in")));
+        assert_eq!(fitted_output, Some(Value::from("small-out")));
+
+        oversized_name_tool.normalize_legacy_tool_name();
+        oversized_name_tool.validate().unwrap();
         // A tool keeps its call and drops its input, then its output, then
         // both, also when each fits alone but not together.
         for (body, expected) in [

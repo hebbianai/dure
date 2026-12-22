@@ -13,6 +13,7 @@ import {
 	readHubHostState,
 } from "@/lib/hub/hostState";
 import type { HubTerminalWidthSnapshot } from "@/lib/hub/terminalWidthStore";
+import type { HubAgentRemoveReply } from "@/lib/hub/agentRemoveWire";
 import type { HubAgentSettingReply } from "@/lib/hub/agentSettingWire";
 import type { HubFileDiffReply, RemoteFileDiff } from "@/lib/hub/fileDiffBridge";
 import type { HubGitStatusReply, RemoteGitStatus } from "@/lib/hub/gitStatusBridge";
@@ -40,12 +41,10 @@ export const routeSessionFiles = (request: {
 	opts?: SshConnectOpts;
 }) => invoke<string[]>("route_session_files", request);
 
-/** 이 워크스페이스를 Codex 신뢰 목록에 넣는다(이미 있으면 false).
- *  세션 시작 전에 해둬야 첫 화면 trust modal이 뜨지 않는다 — modal이 떠 있으면
- *  보낸 텍스트는 버려지고 Enter는 modal이 먹는다 (hebbian-frontend-onzg). */
-
-export const codexTrustWorkspace = (path: string) =>
-	invoke<boolean>("codex_trust_workspace", { path });
+/** Record a folder the person chose in the app as trusted by each provider, so
+ * an agent started there gets to work without the provider's own question. */
+export const trustProjectFolder = (path: string) =>
+	invoke<void>("trust_project_folder", { path });
 
 /** provider별 배선 상태 — 읽기 전용 프로브(백엔드가 mutate-to-probe 금지 계약). */
 export interface CodexOverlayWiring {
@@ -672,6 +671,12 @@ export const hubAgentSettingResult = (
 	requestId: string,
 	result: HubAgentSettingReply,
 ) => invoke<boolean>("hub_agent_setting_result", { requestId, result });
+
+/** The answer to a phone's agent removal request. */
+export const hubAgentRemoveResult = (
+	requestId: string,
+	result: HubAgentRemoveReply,
+) => invoke<boolean>("hub_agent_remove_result", { requestId, result });
 
 /**
  * 폰이 물은 "이 세션이 뭘 바꿨나" 에 대한 답.

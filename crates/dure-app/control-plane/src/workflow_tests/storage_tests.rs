@@ -301,3 +301,43 @@ async fn a_worktree_in_use_names_the_agents_that_hold_it() {
     )
     .unwrap();
 }
+
+#[tokio::test]
+async fn reclaiming_a_worktree_takes_back_only_the_trust_dure_added() {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let folder = crate::workspace_git::tests::repository().await;
+    let repository = folder.path().canonicalize().unwrap();
+    register_project(
+        &state.projects_catalog_path,
+        "app".into(),
+        "app".into(),
+        repository.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+    let trust = worktree_trust::agy_trusting(&mut state, root.path(), &repository);
+    let worktree = finished_worktree(&repository, "trusted");
+    trust.carry(&state, &worktree).await;
+
+    let state = Arc::new(state);
+    let inspected = storage_request(&state, "storage.inspect", json!({ "schemaVersion": 1 })).await;
+    let checkouts = &inspected["result"]["repositories"][0]["storage"]["checkouts"];
+    let instance = checkouts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|checkout| &checkout["reclaim"]["instance"])
+        .find(|instance| instance["canonicalPath"] == worktree.to_str().unwrap())
+        .unwrap();
+    let reclaimed = storage_request(
+        &state,
+        "storage.reclaim",
+        json!({ "schemaVersion": 1, "projectId": "app", "instances": [instance] }),
+    )
+    .await;
+    assert_eq!(
+        reclaimed["result"]["outcomes"][0]["outcome"], "removed",
+        "{reclaimed}"
+    );
+    trust.assert_as_before();
+}

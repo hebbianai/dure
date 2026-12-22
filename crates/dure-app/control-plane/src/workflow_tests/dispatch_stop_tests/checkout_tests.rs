@@ -12,6 +12,8 @@ async fn registered_checkout_retires_its_own_user_before_removal() {
     let seed =
         seed_dispatch_stop(&state, &root, SpawnWorkspaceOwnership::RegisteredDureOwned).await;
     let stop_count = install_runtime(&mut state, seed.provider_id.clone(), None);
+    let trust = worktree_trust::agy_trusting(&mut state, root.path(), &seed.repository);
+    trust.carry(&state, &seed.checkout).await;
     let preview = preview_stop(&state, "registered-remove", &seed.spawn_operation_id)
         .await
         .unwrap();
@@ -26,6 +28,7 @@ async fn registered_checkout_retires_its_own_user_before_removal() {
     assert_eq!(applied["receipt"]["state"]["status"], "succeeded");
     assert_eq!(stop_count.load(Ordering::SeqCst), 1);
     assert!(!seed.checkout.exists());
+    trust.assert_as_before();
 }
 
 #[tokio::test]

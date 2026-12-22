@@ -621,6 +621,10 @@ h2.chat__heading {
   font: 500 calc(12 * var(--type))/1.3334 var(--font-ui);
 }
 
+.chat__meta-action--destructive {
+  color: var(--destructive);
+}
+
 /* Edit and Cancel on a queued message wrap as one pair, right-aligned with
    the caption, never one without the other. */
 .chat__meta-links {

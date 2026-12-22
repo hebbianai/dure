@@ -306,9 +306,21 @@ mod tests {
         ));
     }
 
+    /// A hello that cannot start before its deadline is not written at all.
+    /// The peer makes room only after the deadline has passed by its own
+    /// clock, so a writer that honours the deadline gives up on any runner,
+    /// however slow: it checks the deadline again after every wait, before it
+    /// writes. A writer that waited on past its deadline would get the room
+    /// and write its frame after the fill.
     #[test]
     fn a_blocked_hello_write_stops_at_its_absolute_deadline() {
-        let (mut stream, _peer) = UnixStream::pair().unwrap();
+        use std::io::Read;
+
+        /// How long after the writer's deadline its peer makes room, which
+        /// leaves a writer that checked the deadline just before it time to
+        /// reach its write.
+        const ROOM_AFTER_DEADLINE: Duration = Duration::from_millis(50);
+        let (mut stream, mut peer) = UnixStream::pair().unwrap();
         socket2::SockRef::from(&stream)
             .set_send_buffer_size(4_096)
             .unwrap();
@@ -323,20 +335,30 @@ mod tests {
         }
         stream.set_nonblocking(false).unwrap();
 
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let reader = std::thread::spawn(move || {
+            let room_at = deadline + ROOM_AFTER_DEADLINE;
+            while Instant::now() < room_at {
+                std::thread::sleep(room_at.saturating_duration_since(Instant::now()));
+            }
+            let mut received = Vec::new();
+            peer.read_to_end(&mut received).unwrap();
+            received
+        });
         let mut writer = UnixSocketFrameWriter::new(stream);
-        let started = Instant::now();
         let error = writer
-            .write_frame_before(b"hello", Some(started + Duration::from_millis(50)))
+            .write_frame_before(b"hello", Some(deadline))
             .unwrap_err();
+        drop(writer);
+        let received = reader.join().unwrap();
 
         assert!(
             matches!(&error, TransportError::WriteNotStarted),
             "unexpected error: {error:?}"
         );
         assert!(
-            started.elapsed() < Duration::from_millis(250),
-            "deadline write exceeded its scheduling tolerance: {:?}",
-            started.elapsed()
+            received.iter().all(|byte| *byte == 0),
+            "the hello was written after its deadline"
         );
     }
 

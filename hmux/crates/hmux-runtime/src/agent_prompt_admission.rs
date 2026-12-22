@@ -335,15 +335,18 @@ mod tests {
     }
 
     /// Readiness that comes with time alone, and no wake, is seen well
-    /// before the deadline.
+    /// before the deadline: the wait looks again every `RECHECK_AFTER`. A
+    /// wait that looked again only when woken would return at its deadline,
+    /// a minute later, however fast the runner.
     #[test]
     fn readiness_that_lapses_with_no_wake_is_seen_before_the_deadline() {
+        const TIMEOUT: Duration = Duration::from_secs(60);
         let signal = AgentPromptAdmissionSignal::default();
         let started = Instant::now();
         let ready_at = started + RECHECK_AFTER;
         assert_eq!(
             signal
-                .wait(Duration::from_secs(60), None, || {
+                .wait(TIMEOUT, None, || {
                     Ok(if Instant::now() >= ready_at {
                         AgentPromptAdmission::Eligible
                     } else {
@@ -353,7 +356,7 @@ mod tests {
                 .unwrap(),
             AgentPromptWaitOutcome::Ready
         );
-        assert!(started.elapsed() < RECHECK_AFTER * 4);
+        assert!(started.elapsed() < TIMEOUT / 2);
     }
 
     /// Two prompts that wait for the person's Enter go in in the order they

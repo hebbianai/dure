@@ -377,6 +377,34 @@ export function parseAgentTimelineCursorV1(
 		: undefined;
 }
 
+function parseToolName(value: unknown): string | undefined {
+	if (!boundedText(value, MAX_TEXT_BYTES, false) || value.includes("\0")) {
+		return undefined;
+	}
+	if (encoder.encode(value).byteLength <= MAX_TOKEN_BYTES) {
+		return value;
+	}
+	const firstLine =
+		value
+			.split(/\r?\n/)
+			.map((line) => line.trim())
+			.find((line) => line.length > 0) ?? "Tool";
+	if (encoder.encode(firstLine).byteLength <= MAX_TOKEN_BYTES) {
+		return firstLine;
+	}
+	const ellipsis = "…";
+	const maxPrefixBytes = MAX_TOKEN_BYTES - encoder.encode(ellipsis).byteLength;
+	let out = "";
+	let bytes = 0;
+	for (const char of firstLine) {
+		const charBytes = encoder.encode(char).byteLength;
+		if (bytes + charBytes > maxPrefixBytes) break;
+		out += char;
+		bytes += charBytes;
+	}
+	return `${out}${ellipsis}`;
+}
+
 function parseTimelineBody(
 	value: unknown,
 ): AgentTimelineItemBodyV1 | undefined {
@@ -466,6 +494,7 @@ function parseTimelineBody(
 				candidate.input === null || boundedJson(candidate.input);
 			const outputValid =
 				candidate.output === null || boundedJson(candidate.output);
+			const name = parseToolName(candidate.name);
 			return hasOnlyKeys(candidate, [
 				"type",
 				"tool_call_id",
@@ -475,7 +504,7 @@ function parseTimelineBody(
 				"output",
 			]) &&
 				token(candidate.tool_call_id) &&
-				boundedText(candidate.name, MAX_TOKEN_BYTES, false) &&
+				name !== undefined &&
 				["running", "completed", "failed", "canceled"].includes(
 					String(candidate.state),
 				) &&
@@ -484,7 +513,7 @@ function parseTimelineBody(
 				? {
 						type: "tool",
 						toolCallId: candidate.tool_call_id,
-						name: candidate.name,
+						name,
 						state: candidate.state as AgentTimelineToolStateV1,
 						input: candidate.input,
 						output: candidate.output,

@@ -647,6 +647,18 @@ pub enum HubRequest {
         agent_id: String,
         setting: crate::agent_setting::AgentSetting,
     },
+    /// Stop and remove one Agent on this computer while preserving its
+    /// workspace and conversation history (`agent_remove.rs`).
+    ///
+    /// A write, so a variant of its own. Answered with an
+    /// `agent_remove::HubAgentRemoveResult`. The phone sends it only for rows
+    /// where `presentation.removable` is true; an older computer never sets it
+    /// and reads this request as [`Self::Unsupported`].
+    RemoveAgentV1 {
+        agent_id: String,
+        /// Per-press idempotency key so retries converge on the same removal.
+        action_id: String,
+    },
     /// The person read the results of one of the hub's own agents on the
     /// phone: its read mark in the turn count `terminal_epoch` rises to
     /// `read_through` on the agent's backend (`agent_read.rs`, #2056).
@@ -2025,5 +2037,18 @@ mod tests {
                 request
             );
         }
+    }
+
+    #[test]
+    fn remove_agent_round_trips_within_the_greeting_bound() {
+        let request = HubRequest::RemoveAgentV1 {
+            agent_id: "agent-dead-1".to_string(),
+            action_id: "remove-1".to_string(),
+        };
+        let framed = encode_phone_hello_for("token-1", request.clone()).expect("fits the bound");
+        assert_eq!(
+            read_hello(&mut framed.as_slice()).expect("reads").request,
+            request
+        );
     }
 }
