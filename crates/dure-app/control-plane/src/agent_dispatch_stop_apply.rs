@@ -248,11 +248,12 @@ pub(super) async fn drive_locked(
         .await
         .map_err(store_error)?
         .ok_or_else(|| retry("agent_dispatch_stop_runtime_unavailable"))?;
-    let (transition, _agent_guard) = checkout::drive(state, stop, &child, agent_guard).await?;
+    let driven = checkout::drive(state, stop, &child, agent_guard).await;
     // A stop keeps no removal of its own: its Agent reads as removed once
-    // its close stopped, and what it asks the person goes now (#2843). The
-    // stop goes on whatever this comes to.
+    // its close stopped, even when what follows failed, and what it asks the
+    // person goes now (#2843). The stop goes on whatever this comes to.
     let _ = crate::phone_hub::personal_ops::withdraw_removed(state, stop.plan().agent_id()).await;
+    let (transition, _agent_guard) = driven?;
     let child_updated_at_ms = match &transition {
         AgentDispatchStopTerminalTransitionV1::Preserved { runtime_close }
         | AgentDispatchStopTerminalTransitionV1::Succeeded { runtime_close, .. }

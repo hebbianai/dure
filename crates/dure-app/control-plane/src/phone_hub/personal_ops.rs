@@ -504,11 +504,21 @@ pub(crate) async fn withdraw_left_open(
         let Ok(agent_id) = AgentIdV1::new(agent.as_str()) else {
             continue;
         };
-        if removed(state, &agent_id).await? {
-            opened
+        // One that can't be read or withdrawn now is passed over, not the rest.
+        let withdrawn = match removed(state, &agent_id).await {
+            Ok(true) => opened
                 .withdraw_questions(home, agent)
                 .await
-                .map_err(personal_error)?;
+                .map_err(personal_error),
+            Ok(false) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = withdrawn {
+            eprintln!(
+                "[team-personal] Could not withdraw what agent {} asks: {}",
+                agent_id.as_str(),
+                error.code
+            );
         }
     }
     Ok(())
