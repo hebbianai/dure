@@ -6,8 +6,9 @@
 // an SSH Host with a long name; `several` three at once; `list` one while other
 // agents are in the list, its line closed; `room` one refused for want of room;
 // `changed` one refused because Claude's program there was changed, and
-// `changed-here` the same on this computer; `late` one that failed after minutes, beside the next start. `?lang=ko` reads
-// it in Korean.
+// `changed-here` the same on this computer; `chat` one whose chat program didn't
+// start; `branch` one whose branch is open in another worktree; `late` one that
+// failed after minutes, beside the next start. `?lang=ko` reads it in Korean.
 import { createRoot } from "react-dom/client";
 import { QuickDispatchNotices } from "@/components/agents/quickDispatch/QuickDispatchNotices";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
@@ -62,9 +63,9 @@ async function fail(over: Partial<NewQuickDispatchIntent>, cause: unknown, code:
 	await failQuickDispatchIntent(intentId, { code, message, atMs: Date.now() });
 }
 
-/** A start that a backend refused with `code`, and `detail` as its one line. */
-const refuse = (over: Partial<NewQuickDispatchIntent>, code: string, detail: string) =>
-	fail(over, Object.assign(new Error(code), { details: { errorCode: code, detail } }), code);
+/** A start that a backend refused with `code`, and `step` as what it said of it. */
+const refuse = (over: Partial<NewQuickDispatchIntent>, code: string, step: Record<string, string>) =>
+	fail(over, Object.assign(new Error(code), { code: "agent_run_stage_failed", details: { errorCode: code, ...step } }), code);
 
 // As claude-runtime-provision.mjs words it.
 const changedProgram = (home: string, target: string) =>
@@ -85,10 +86,21 @@ const SCENES: Record<string, () => Promise<unknown>> = {
 		refuse(
 			onServer,
 			"claude_conversation_runtime_no_room",
-			"Claude's chat runtime needs 308 MB in this host's home, and 205 MB is free.",
+			{ detail: "Claude's chat runtime needs 308 MB in this host's home, and 205 MB is free." },
 		),
-	changed: () => refuse(onServer, "claude_conversation_runtime_changed", changedProgram("/home/dev", "linux-x64-gnu")),
-	"changed-here": () => refuse({}, "claude_conversation_runtime_changed", changedProgram("/Users/kim", "darwin-arm64")),
+	changed: () => refuse(onServer, "claude_conversation_runtime_changed", { detail: changedProgram("/home/dev", "linux-x64-gnu") }),
+	"changed-here": () => refuse({}, "claude_conversation_runtime_changed", { detail: changedProgram("/Users/kim", "darwin-arm64") }),
+	chat: () =>
+		refuse(onServer, "claude_conversation_host_attach_failed", {
+			stage: "structured_launch",
+			providerId: "claude",
+			detail: "host_exited_before_ready",
+		}),
+	branch: () =>
+		refuse({}, "workspace_branch_already_checked_out", {
+			stage: "worktree",
+			branch: "agent/keep-the-sidebar-width-after-a-restart",
+		}),
 	late: async () => {
 		const code = "agent_run_outcome_unknown";
 		// As src/lib/ipc/dureAgentRun.ts throws it when the server goes away.

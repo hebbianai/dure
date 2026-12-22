@@ -29,6 +29,7 @@ import {
 	supportsCanonicalAddAgentRun,
 } from "@/lib/agents/addAgentCanonicalRun";
 import { addAgent } from "@/lib/agents/agentRegistration";
+import { startStepFailure, startStepSentence } from "@/lib/agents/startStepFailure";
 import { t } from "@/lib/i18n";
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import { ensureProviderLaunchDefaultsProjection } from "@/lib/settings/providerLaunchDefaults";
@@ -238,9 +239,13 @@ export function useRepositoryQuickAdd(
 					throw cause;
 				}
 			} catch (cause) {
+				const step = startStepFailure(cause);
 				await showSshFailureToast(
 					cause,
-					(e) => t("spaces.repository.startFailed", { e }),
+					(e) =>
+						step
+							? startStepSentence(step, targetHost(target)?.name ?? null)
+							: t("spaces.repository.startFailed", { e }),
 					paneId ? { paneId } : undefined,
 				);
 			}

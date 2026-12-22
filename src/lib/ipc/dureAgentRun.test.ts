@@ -393,12 +393,13 @@ describe("Dure Agent Run transport", () => {
 			},
 		});
 
-		// The evidence rides in the details AND in the message: the OS dialog
-		// that reports a failed start shows the message alone.
+		// The step, the code and the evidence ride in the details; the message
+		// is for a person (#2635).
 		await expect(transport.run(request, routeAuthority)).rejects.toMatchObject({
 			code: "agent_run_stage_failed",
-			message: expect.stringContaining("capability_boundary_mismatch"),
+			message: t("agents.startFailure.general"),
 			details: {
+				providerId: request.providerId,
 				stage: "structured_launch",
 				errorCode: "claude_conversation_host_attach_failed",
 				detail: "host_exited_before_ready: capability_boundary_mismatch",

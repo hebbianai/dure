@@ -1,4 +1,5 @@
 import { LaunchFailureHelp } from "@/components/agents/addAgent/LaunchFailureHelp";
+import { FailureLine } from "@/components/common/FailureLine";
 import { Button } from "@/components/ui/button";
 import { QuickDispatchFailureText } from "@/components/agents/quickDispatch/QuickDispatchFailureText";
 import { providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
@@ -15,12 +16,15 @@ import type { useWorkNew } from "./useWorkNew";
 export function WorkNewRecovery({
 	state,
 	cause,
+	failure,
 	busy,
 	onBusyChange,
 	onError,
 }: {
 	state: ReturnType<typeof useWorkNew>;
 	cause: unknown;
+	/** The start that just failed, in words, with its code for a report. */
+	failure?: { text: string; details: string };
 	busy: boolean;
 	onBusyChange(busy: boolean): void;
 	onError(cause: unknown): void;
@@ -29,6 +33,14 @@ export function WorkNewRecovery({
 	const host = state.hosts.find((host) => host.id === state.choices.hostId);
 	return (
 		<div className="space-y-2 px-1 text-meta">
+			{failure && (
+				<div role="status">
+					<FailureLine
+						text={<QuickDispatchFailureText text={failure.text} />}
+						details={failure.details}
+					/>
+				</div>
+			)}
 			{cause !== undefined && (
 				<LaunchFailureHelp
 					failure={{
@@ -61,8 +73,9 @@ export function WorkNewRecovery({
 				.map((intent) => (
 					<div key={intent.intentId} className="flex items-center gap-2">
 						<span className="min-w-0 flex-1">
-							<QuickDispatchFailureText
-								text={intent.failure?.message ?? t("common.failed")}
+							<FailureLine
+								text={<QuickDispatchFailureText text={intent.failure?.message ?? t("common.failed")} />}
+								details={intent.failure?.code ?? intent.intentId}
 							/>
 						</span>
 						{canRetryQuickDispatchFailure(intent.failure) && (

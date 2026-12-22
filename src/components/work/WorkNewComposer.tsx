@@ -51,6 +51,8 @@ import {
 	type StartNewAgent,
 	type StartedNewAgent,
 } from "@/lib/work/startNewAgent";
+import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
+import { startFailureDetails } from "@/lib/agents/startStepFailure";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useNewAgentName } from "./useNewAgentName";
 import { useWorkNew } from "./useWorkNew";
@@ -60,11 +62,12 @@ import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { inspectLocalProject } from "@/lib/spaces/projectAdd";
 import { useRowName } from "./useWorkConversations";
 
-function launchErrorText(cause: unknown): string {
+/** `hostName` is the server the start was for, null for this computer. */
+function launchErrorText(cause: unknown, hostName: string | null): string {
 	if (cause instanceof ProviderPreflightError) {
 		return preflightDisplay(cause.preflight).detail ?? cause.message;
 	}
-	return cause instanceof Error ? cause.message : String(cause);
+	return quickDispatchFailureMessage(cause, hostName);
 }
 
 export function WorkNewComposer(props: {
@@ -109,6 +112,10 @@ function NewComposer({
 		useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => patch);
 	const [cause, setCause] = useState<unknown>();
 	const [error, setError] = useState<string>();
+	// A failed start stands above the box, where its details have room.
+	const failureDetails = startFailureDetails(cause);
+	const hostName =
+		state.hosts.find((host) => host.id === state.choices?.hostId)?.name ?? null;
 	const [checking, setChecking] = useState(false);
 	const checked = useRef<string | undefined>(undefined);
 	const shown = state.attempt ?? draft;
@@ -210,7 +217,7 @@ function NewComposer({
 			const unwrapped =
 				cause instanceof NewAgentNotStarted ? cause.cause : cause;
 			setCause(unwrapped);
-			setError(launchErrorText(unwrapped));
+			setError(launchErrorText(unwrapped, hostName));
 			changeDraft({ sending: false });
 		} finally {
 			setChecking(false);
@@ -248,6 +255,7 @@ function NewComposer({
 			state.close();
 			useWorkConversationStore.getState().select(lead.key);
 		} catch (cause) {
+			setCause(undefined);
 			setError(cause instanceof Error ? cause.message : String(cause));
 			changeDraft({ sending: false });
 		}
@@ -308,11 +316,12 @@ function NewComposer({
 						<WorkNewRecovery
 							state={state}
 							cause={cause}
+							failure={failureDetails && error ? { text: error, details: failureDetails } : undefined}
 							busy={draft.sending}
 							onBusyChange={(sending) => changeDraft({ sending })}
 							onError={(cause) => {
 								setCause(cause);
-								setError(launchErrorText(cause));
+								setError(launchErrorText(cause, hostName));
 							}}
 						/>
 						{state.lead && (
@@ -481,7 +490,9 @@ function NewComposer({
 														(host) => host.id === state.choices.hostId,
 													)?.name ?? "",
 											})
-										: error
+										: failureDetails
+											? undefined
+											: error
 							}
 							onFolder={() => setFolderOpen(true)}
 						/>
