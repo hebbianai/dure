@@ -560,6 +560,35 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             .is_none_or(|attempted_at| now.saturating_sub(attempted_at) > CHECKED_WITHIN.as_secs())
     }
 
+    /// How long the readings in the file still hold, when the last check of
+    /// every account here read it less than a round ago. A host that starts,
+    /// or checks here again after the other host checked, goes on from them
+    /// and checks once the oldest is a round old, instead of checking every
+    /// account again at once (#3202). `None`, to check now, when an account
+    /// has no such reading: never read, a round old, or its last check
+    /// failed.
+    fn readings_hold_for(&self, now: u64) -> Option<Duration> {
+        let mut inner = self.inner.lock().unwrap();
+        self.load_if_needed(&mut inner);
+        let oldest = inner
+            .accounts
+            .keys()
+            .map(|key| {
+                inner
+                    .snapshots
+                    .get(key)
+                    .filter(|snapshot| snapshot.error.is_none())
+                    .and_then(|snapshot| snapshot.attempted_at)
+            })
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .min()?;
+        let left = POLL_INTERVAL
+            .as_secs()
+            .saturating_sub(now.saturating_sub(oldest));
+        (left > 0).then(|| Duration::from_secs(left))
+    }
+
     /// Check every account now. A refresh requested while one is running
     /// shares that collection's result instead of starting another. A host
     /// that defers checks nothing: its readings are the other host's.
@@ -588,20 +617,38 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     }
 
     /// Check every account now and then on the schedule, for as long as the
-    /// host runs. `providers` holds every provider's signals, this one's
-    /// included.
+    /// host runs, the first time once the readings in the file are a round
+    /// old ([`Self::readings_hold_for`]). `providers` holds every provider's
+    /// signals, this one's included.
     pub async fn run(&self, providers: &[&ScheduleSignals]) {
         let mut schedule = Schedule::default();
         let mut read = true;
         let mut checks_here = self.checks_here.subscribe();
+        // As it starts, and each time it checks here again, it goes on from
+        // the readings in the file.
+        let mut from_file = true;
         loop {
             // A host that defers waits, taking in the wakes meant for its
             // rounds: none is left to start a second round right after the
             // one it runs when it checks here again.
             while !self.checks_here() {
+                from_file = true;
                 tokio::select! {
                     _ = checks_here.changed() => {}
                     _ = self.signals.wake.notified() => {}
+                }
+            }
+            if std::mem::take(&mut from_file)
+                && let Some(hold) = self.readings_hold_for(now_secs())
+            {
+                // A changed catalog wakes it to check now.
+                tokio::select! {
+                    _ = tokio::time::sleep(hold) => {}
+                    _ = self.signals.wake.notified() => {}
+                    _ = checks_here.changed() => {
+                        from_file = true;
+                        continue;
+                    }
                 }
             }
             let round = self.refresh().await;

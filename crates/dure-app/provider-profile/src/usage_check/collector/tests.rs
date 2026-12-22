@@ -1224,11 +1224,12 @@ async fn run_for(run: &mut std::pin::Pin<&mut impl Future<Output = ()>>, period:
     }
 }
 
-/// A schedule that defers runs no round and a refresh checks nothing; each
-/// time it checks here again it checks at once, without waiting out its
-/// interval, and saying it checks here once more checks nothing.
+/// A schedule that defers runs no round and a refresh checks nothing. Each
+/// time it checks here again it goes on from the file's readings: it checks
+/// at once only when they are a round old, and saying it checks here once
+/// more checks nothing.
 #[tokio::test]
-async fn a_schedule_that_defers_runs_no_round_and_checks_at_once_when_it_checks_here_again() {
+async fn a_schedule_that_defers_runs_no_round_and_checks_here_again_from_the_files_readings() {
     let root = tempfile::tempdir().unwrap();
     let (accounts, directories) = counting_accounts(root.path(), &["counting-a"]);
     accounts.check_here(false);
@@ -1254,9 +1255,57 @@ async fn a_schedule_that_defers_runs_no_round_and_checks_at_once_when_it_checks_
     accounts.check_here(false);
     run_for(&mut run, Duration::from_millis(200)).await;
     assert_eq!(reads(&directories), [1]);
-    // Its next round was a scheduled interval away.
+    // The reading is a moment old: the round it holds for is a round away.
+    accounts.check_here(true);
+    run_for(&mut run, Duration::from_millis(200)).await;
+    assert_eq!(reads(&directories), [1]);
+
+    // The other host checked last a round ago.
+    let account = UsageAccount {
+        credential_id: Some("counting-a".into()),
+        directory: Some(directories[0].clone()),
+    };
+    let round_ago = now_secs() - POLL_INTERVAL.as_secs();
+    accounts.record_result(&account, round_ago, Ok(GatedReading::default()));
+    accounts.check_here(false);
     accounts.check_here(true);
     run_until(&mut run, || reads(&directories) == [2]).await;
+}
+
+/// The file's readings hold until the oldest is a round old, while the
+/// last check of every account read it; an account never read, or whose
+/// last check failed, is checked now.
+#[test]
+fn the_files_readings_hold_until_the_oldest_is_a_round_old() {
+    let root = tempfile::tempdir().unwrap();
+    let (accounts, directories) = counting_accounts(root.path(), &["counting-a", "counting-b"]);
+    let account = |index: usize| UsageAccount {
+        credential_id: Some(["counting-a", "counting-b"][index].into()),
+        directory: Some(directories[index].clone()),
+    };
+    let now = 100_000;
+    let read_at = |index: usize, at: u64| {
+        accounts.record_result(&account(index), at, Ok(GatedReading::default()));
+    };
+    assert_eq!(accounts.readings_hold_for(now), None);
+    read_at(0, now - 60);
+    assert_eq!(accounts.readings_hold_for(now), None, "b was never read");
+    read_at(1, now - 300);
+    assert_eq!(
+        accounts.readings_hold_for(now),
+        Some(POLL_INTERVAL - Duration::from_secs(300))
+    );
+    accounts.record_result(&account(1), now - 30, Err("counting_usage_unavailable"));
+    assert_eq!(
+        accounts.readings_hold_for(now),
+        None,
+        "b's last check failed"
+    );
+    read_at(1, now - POLL_INTERVAL.as_secs());
+    assert_eq!(accounts.readings_hold_for(now), None, "b is a round old");
+    // A catalog without accounts has nothing to hold for.
+    accounts.sync(BTreeMap::new()).1.unwrap();
+    assert_eq!(accounts.readings_hold_for(now), None);
 }
 
 /// A round under way when its host begins to defer reads no further account.
