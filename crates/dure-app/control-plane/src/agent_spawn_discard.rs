@@ -11,16 +11,13 @@ use dure_app::{
 use dure_app_sqlite::SqliteDomainStore;
 use dure_git_checkout::release_git_checkout_registration;
 use hmux_client::ManagedCreateReconcileRequest;
-use hmux_client::recovery_journal::managed_create_ledger::{
-    ManagedCreateReconcileLedgerState, ManagedCreateSuccessorChainResolution, reconcile_identity,
-    resolve_successor_chain,
-};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::agent_spawn_apply::{append, launch_key, prepare_stage};
 use crate::agent_spawn_support::store_error;
+use crate::managed_launch_left::{LaunchLeft, left_by};
 use crate::{
     BackendDispatchError, BackendFailureDispositionV1, BackendRequestAuthority, ServiceState,
     agent_start, structured_provider_runtime_error,
@@ -88,7 +85,7 @@ async fn run(
 
 fn has_runtime() -> BackendDispatchError {
     BackendDispatchError::terminal(HAS_RUNTIME)
-        .with_message("This agent has a session, or may have one, so it can't be discarded.")
+        .with_message("This agent has a session that its start didn't record. Start it again to go on with it, then remove it.")
 }
 
 /// A launch records its agent's runtime last, so one that failed or was cut
@@ -109,24 +106,12 @@ async fn nothing_runs(
         receipt.plan.workspace_id.as_str(),
     )
     .map_err(|_| has_runtime())?;
-    let root = state.hmux_identity.discovery_root.clone();
-    let absent = tokio::task::spawn_blocking(move || {
-        Ok::<_, String>(match reconcile_identity(&root, &launch)? {
-            ManagedCreateReconcileLedgerState::NotFound => true,
-            // A retry of the launch may have started a successor under
-            // another Session.
-            ManagedCreateReconcileLedgerState::AbandonedBeforeCompletion
-            | ManagedCreateReconcileLedgerState::Retired => matches!(
-                resolve_successor_chain(&root, &launch)?,
-                ManagedCreateSuccessorChainResolution::TerminalWithoutSuccessor { .. }
-            ),
-            _ => false,
-        })
-    })
-    .await
-    .map_err(|_| unreadable())?
-    .map_err(|_| unreadable())?;
-    absent.then_some(()).ok_or_else(has_runtime)
+    let hmux = &state.hmux_identity;
+    match left_by(&hmux.runtime_executable_path, &hmux.discovery_root, launch).await {
+        LaunchLeft::Nothing => Ok(()),
+        LaunchLeft::Session => Err(has_runtime()),
+        LaunchLeft::Unknown => Err(unreadable()),
+    }
 }
 
 /// A Chat's conversation is recorded before its provider starts, so an agent
@@ -154,6 +139,7 @@ async fn stop_unrecorded_chat(
 
 fn unreadable() -> BackendDispatchError {
     BackendDispatchError::from("agent_spawn_discard_runtime_unreadable")
+        .with_message("Dure can't tell yet whether this agent's session runs. Try again.")
         .with_disposition(BackendFailureDispositionV1::RetrySame)
 }
 

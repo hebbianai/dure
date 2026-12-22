@@ -99,6 +99,7 @@ pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
 #[cfg(test)]
 mod managed_create_recovery_test_support;
+mod managed_launch_left;
 mod managed_provider_connection;
 mod managed_rehost_preflight;
 pub mod slow_statement_log;

@@ -173,7 +173,7 @@ const DISCARDABLE_LAUNCHES = new Set(["applying", "inspect_before_retry", "retry
 
 /** Ends a Run whose agent never got a runtime, or says why its removal is a
  * stop: `{ discarded }`, `{ outdated: true }` for a backend that can't
- * discard, or `{}` when the backend finds a runtime. */
+ * discard, or `{ unrecorded }`, the refusal of one that finds a session. */
 async function discardRun(run, backend, requestBackend) {
   if (!DISCARDABLE_LAUNCHES.has(run.launchState)) return {};
   let receipt;
@@ -185,13 +185,25 @@ async function discardRun(run, backend, requestBackend) {
     receipt = response.result?.receipt;
   } catch (error) {
     if (CAPABILITY_MISSING.has(error?.code)) return { outdated: true };
-    if (error?.details?.code === "agent_spawn_discard_runtime_present") return {};
+    if (error?.details?.code === "agent_spawn_discard_runtime_present") return { unrecorded: error };
     throw error;
   }
   if (receipt?.operationId !== run.operationId || receipt.plan?.agentId !== run.agentId || receipt.state !== "failed") {
     throw invalidStopReceipt();
   }
   return { discarded: { operationId: run.operationId, launchState: receipt.state } };
+}
+
+const NOTHING_TO_STOP = new Set(["agent_dispatch_stop_runtime_not_found", "agent_dispatch_stop_ownership_unsupported"]);
+
+/** Why a Run whose agent has no recorded runtime stays, when its stop can only
+ * say that there is nothing to stop. */
+function removalFailure(failure, { outdated, unrecorded }, profile) {
+  if (!NOTHING_TO_STOP.has(failure.remoteCode)) return failure;
+  if (unrecorded) return backendRequestFailure(unrecorded, profile);
+  if (!outdated) return failure;
+  return { ...failure, message: `${failure.message}. This backend can't remove an agent that never started. ` +
+    `${backendUpdateAdvice(profile)}.` };
 }
 
 /** The app's answer, naming the backend that has no Run record for the
@@ -213,7 +225,7 @@ export async function collectRunRecordRemoval({
   let backend;
   let agent;
   let receipt;
-  let outdated;
+  let undiscarded = {};
   try {
     backend = await resolveBackend();
     if (!backend?.profile || backend.error) {
@@ -229,7 +241,7 @@ export async function collectRunRecordRemoval({
     agent = { id: run.agentId, name: run.name };
     const { discarded, ...left } = await discardRun(run, backend, requestBackend);
     if (discarded) return { ok: true, discarded, agent };
-    outdated = left.outdated;
+    undiscarded = left;
     const request = async (operation, body) => {
       const response = await requestBackend(backend.profile, {
         requestId: randomUUID(), operation, requiredCapabilities: [operation], body,
@@ -288,8 +300,7 @@ export async function collectRunRecordRemoval({
       : backendRequestFailure(error, backend?.profile);
     return {
       ok: false,
-      error: outdated && failure.remoteCode === "agent_dispatch_stop_runtime_not_found" ? { ...failure, message: `${failure.message}. This backend can't remove an agent that ` +
-        `never started. ${backendUpdateAdvice(backend.profile)}.` } : failure,
+      error: removalFailure(failure, undiscarded, backend?.profile),
       ...(receipt ? { dispatchStop: receipt } : {}),
       ...(agent ? { agent } : {}),
     };

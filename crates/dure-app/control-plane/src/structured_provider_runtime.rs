@@ -981,13 +981,9 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
             if self.cloud_run(&binding.agent_id).await?.is_some() {
                 return self.stop_cloud(binding).await.map(drop);
             }
-            self.stop(
-                &binding.interaction_session_id,
-                &binding.runtime.runtime_generation,
-            )
-            .await
-            .map(drop)
-            .map_err(claude_error)
+            ClaudeStructuredRuntimeManager::stop_unrecorded(self, binding)
+                .await
+                .map_err(claude_error)
         })
     }
 }

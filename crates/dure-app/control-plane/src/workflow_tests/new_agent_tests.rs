@@ -53,24 +53,34 @@ fn install_codex_chat(
     state: &mut ServiceState,
     script: &str,
 ) -> Arc<Conversations> {
+    let dir = root.path().canonicalize().unwrap();
+    serve_codex_chat(&dir, None, &dir, state, script)
+}
+
+fn serve_codex_chat(
+    dir: &Path,
+    hmux_runtime: Option<&Path>,
+    discovery: &Path,
+    state: &mut ServiceState,
+    script: &str,
+) -> Arc<Conversations> {
     use crate::managed_structured_runtime::{
         ManagedProviderExecutable, ManagedProviderKind, ManagedStructuredRuntimeConfiguration,
         ManagedStructuredRuntimeManager,
     };
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = root.path().canonicalize().unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
     let cli = dir.join("codex");
     crate::fixture_executable::write_fixture_executable(&cli, script);
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         "generation-1",
         ManagedProviderExecutable::new(ManagedProviderKind::Codex, &cli),
         &cli,
-        &cli,
-        &dir,
-        &dir,
-        &dir,
+        hmux_runtime.unwrap_or(&cli),
+        discovery,
+        dir,
+        dir,
     )
     .unwrap();
     let service = Arc::new(Conversations::new(state.store.clone()));
@@ -1092,4 +1102,59 @@ async fn a_run_whose_provider_started_unrecorded_is_not_discarded() {
     let refused = discard(&state, &json!(run.operation_id)).await.unwrap_err();
     assert_eq!(refused.code, agent_spawn_discard::HAS_RUNTIME);
     assert_eq!(recorded(&state, "unrecorded").await, retried);
+}
+
+/// A launch that Hmux really began leaves its record unfinished, and a retry
+/// leaves another for its successor. Both are settled by a discard (#3532).
+#[tokio::test]
+#[ignore = "requires isolated real Hmux; run pnpm test:hmux-failed-start"]
+async fn a_start_whose_host_failed_twice_is_discarded_with_real_hmux() {
+    let (root, mut state, _, _) = backend().await;
+    let provider = root.path().canonicalize().unwrap().join("codex");
+    // It passes every check before the launch, and nothing can run it.
+    let broken = "#!/nonexistent/interpreter\n";
+    crate::fixture_executable::write_fixture_executable(&provider, broken);
+    state.agent_providers = Arc::new(crate::provider_extension::test_agent_provider_registry(
+        provider.to_str().unwrap(),
+    ));
+    let hmux = real_hmux::RealHmux::install(root, &mut state);
+    let recorded_launches = || fs::read_dir(&hmux.discovery).unwrap().count();
+
+    let terminal = note("terminal", json!({"kind":"no_project"}));
+    for _ in 0..2 {
+        let sent = start(&state, terminal.clone()).await.unwrap();
+        assert_eq!(sent["receipt"]["state"], "retry_required", "{sent}");
+        assert_eq!(
+            sent["receipt"]["recovery"]["stage"], "runtime_launch",
+            "{sent}"
+        );
+    }
+    assert!(recorded_launches() > 0, "the launch must reach Hmux");
+    let run = recorded(&state, "terminal").await;
+    let ended = discard(&state, &json!(run.operation_id)).await.unwrap();
+    assert_eq!(ended["receipt"]["state"], "failed", "{ended}");
+    assert!(!is_here(&state, &run).await);
+
+    state.agent_providers =
+        Arc::new(crate::provider_extension::test_codex_structured_agent_provider_registry());
+    let runtime = state.hmux_identity.runtime_executable_path.clone();
+    let chats = hmux.root.canonicalize().unwrap().join("chats");
+    fs::create_dir(&chats).unwrap();
+    serve_codex_chat(&chats, Some(&runtime), &hmux.discovery, &mut state, broken);
+    let mut chat = note("chat", json!({"kind":"no_project"}));
+    chat.as_object_mut()
+        .unwrap()
+        .remove("interactionPreference");
+    for _ in 0..2 {
+        let sent = start(&state, chat.clone()).await.unwrap();
+        assert_eq!(sent["receipt"]["state"], "retry_required", "{sent}");
+        assert_eq!(
+            sent["receipt"]["recovery"]["stage"], "structured_launch",
+            "{sent}"
+        );
+    }
+    let run = recorded(&state, "chat").await;
+    let ended = discard(&state, &json!(run.operation_id)).await.unwrap();
+    assert_eq!(ended["receipt"]["state"], "failed", "{ended}");
+    assert!(!is_here(&state, &run).await);
 }
