@@ -418,68 +418,25 @@ pub(crate) fn detach_session(
 ///
 /// The Host captures it in the attach transaction, but it rides beside the
 /// viewport seed rather than among its records, so without this the chat
-/// would not know whether the agent is idle until the state next changed.
-/// Only the fields the screen reads are written; an absent attention id is
-/// absent, as on the wire, because the screen refuses a null one. Of the
-/// program's own status only its state is read.
+/// would not know whether the agent is idle, or what it asks, until the state
+/// next changed. It carries all the live record does; an absent attention id
+/// is absent, as on the wire.
 fn initial_runtime_record(
     state: &hmux_client::AgentRuntimeStateDescriptor,
 ) -> Result<Vec<u8>, CommandError> {
-    #[derive(Serialize)]
-    struct ProgramStatus {
-        state: hmux_client::ProgramStatusState,
-    }
-    #[derive(Serialize)]
-    struct Payload<'a> {
-        terminal_epoch: &'a str,
-        revision: &'a str,
-        lifecycle: hmux_client::AgentRuntimeLifecycle,
-        activity: hmux_client::AgentRuntimeActivity,
-        attention: hmux_client::AgentRuntimeAttention,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        attention_id: Option<&'a str>,
-        turn_completed_count: &'a str,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
-        background_work: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        approval_request: Option<&'a hmux_client::AgentApprovalRequest>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        program_status: Option<ProgramStatus>,
-    }
-    #[derive(Serialize)]
-    struct Body<'a> {
-        kind: &'static str,
-        payload: Payload<'a>,
-    }
-    #[derive(Serialize)]
-    struct Record<'a> {
-        kind: &'static str,
-        body: Body<'a>,
-    }
-    serde_json::to_vec(&Record {
-        kind: "control",
-        body: Body {
-            kind: "agent_runtime_state",
-            payload: Payload {
-                terminal_epoch: &state.terminal_epoch,
-                revision: &state.revision,
-                lifecycle: state.lifecycle,
-                activity: state.activity,
-                attention: state.attention,
-                attention_id: state.attention_id.as_deref(),
-                turn_completed_count: &state.turn_completed_count,
-                background_work: state.background_work,
-                approval_request: state.approval_request.as_deref(),
-                program_status: state.program_status.as_ref().map(|status| ProgramStatus {
-                    state: status.state,
-                }),
-            },
-        },
-    })
-    .map_err(|error| CommandError {
+    let encoded = |error: serde_json::Error| CommandError {
         code: "terminal_record_encode_failed".to_string(),
         message: error.to_string(),
-    })
+    };
+    let mut payload = serde_json::to_value(state).map_err(encoded)?;
+    if let Some(fields) = payload.as_object_mut() {
+        fields.retain(|_, value| !value.is_null());
+    }
+    serde_json::to_vec(&serde_json::json!({
+        "kind": "control",
+        "body": { "kind": "agent_runtime_state", "payload": payload },
+    }))
+    .map_err(encoded)
 }
 
 #[cfg(test)]
@@ -616,6 +573,54 @@ mod tests {
             assert_eq!(
                 synthetic["body"]["payload"]["program_status"]["state"],
                 live["body"]["payload"]["program_status"]["state"]
+            );
+        }
+    }
+
+    /// An alert's tap opens the agent while it already waits, so the first
+    /// record says all the live one does: the question it asks, its sign-in,
+    /// a dialog the Host saw, the messages unsent text holds.
+    #[test]
+    fn the_initial_runtime_state_carries_every_wait_the_live_record_does() {
+        let question = Some(Box::new(hmux_client::AgentQuestionRequest {
+            questions: vec![hmux_client::AgentQuestion {
+                header: "Database".into(),
+                question: "Which database?".into(),
+                options: vec![hmux_client::AgentQuestionOption {
+                    label: "SQLite".into(),
+                    description: "One file".into(),
+                }],
+                multi_select: false,
+                other_answer: true,
+            }],
+            dialog: None,
+            drawing: None,
+            dialog_name: Some("answer: Which database? (SQLite)".into()),
+        }));
+        let waits = serde_json::json!({
+            "attention": "input_required",
+            "question_request": question,
+            "startup_gate": "login",
+            "input_reason": "held_prompts",
+            "held_prompts": { "count": "2", "since_unix_ms": "7" },
+        });
+        let waiting = |record: &serde_json::Value| {
+            let mut payload = record["body"]["payload"].clone();
+            for (field, value) in waits.as_object().unwrap() {
+                payload[field] = value.clone();
+            }
+            payload
+        };
+        let idle = live_record(Some("attention-1"));
+        let descriptor: hmux_client::AgentRuntimeStateDescriptor =
+            serde_json::from_value(waiting(&idle)).unwrap();
+        let first: serde_json::Value =
+            serde_json::from_slice(&initial_runtime_record(&descriptor).unwrap()).unwrap();
+        for field in waits.as_object().unwrap().keys() {
+            assert_eq!(
+                first["body"]["payload"].get(field),
+                waiting(&idle).get(field),
+                "{field}"
             );
         }
     }
