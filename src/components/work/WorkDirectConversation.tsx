@@ -510,12 +510,15 @@ function DirectTimeline({
 	const focusRequested = compose?.organization === place.organization && compose.conversation === place.conversation;
 	const focusHandled = useCallback(() => useWorkConversationStore.getState().composerFocused(conversationOf(key)), [key]);
 	const started = useWorkNewStore((state) => state.started);
-	const startedHere = started?.profile === profile && started.conversation === conversationOf(key).conversation;
 	const [latest, setLatest] = useState(true);
 	const told = useTellChatView({ ...conversationOf(key), latest });
 	const readMark = useReadingMark(listed, told);
 	useEffect(() => actions.show(key), [actions, key]);
 	const messages = snapshot.messages.get(key);
+	const startedHere =
+		started?.profile === profile &&
+		started.conversation === conversationOf(key).conversation &&
+		!(messages ?? []).some((message) => message.seq > started.seq);
 	const waiting = hasDeliveryWait(messages ?? []) || hasUnansweredReceipt(messages ?? []);
 	useEffect(() => {
 		if (!waiting || !actions.refreshMessages) return;
