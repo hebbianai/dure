@@ -66,6 +66,10 @@ pub(crate) use workspace::{
     RuntimeWorkspaceError, WORKSPACE_UNAVAILABLE, is_workspace_unavailable, runtime_workspace,
 };
 
+/// Fixed diagnostic code recorded on `repair_required` when a started target's
+/// commit is refused for a deterministic reason that retrying cannot change.
+pub(crate) const COMMIT_REFUSED_CODE: &str = "agent_runtime_transition_commit_failed";
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AgentRuntimeTransitionApplyBodyV1 {
@@ -722,6 +726,7 @@ async fn start_structured_target(
         .await
         .map_err(TargetStartFailure::retryable)?;
     }
+    native::retire_native_replacement_target(state, transition).await?;
     let request = StructuredProviderOpenRequestV1 {
         agent_id: transition.intent.source.agent_id.clone(),
         execution_profile: transition.intent.target_execution_profile.clone(),
@@ -805,11 +810,26 @@ fn structured_target_failure(error: StructuredProviderRuntimeErrorV1) -> TargetS
     }
 }
 
-async fn advance(
+enum AdvanceError {
+    Clock(String),
+    Store(DomainStoreErrorV1),
+}
+
+impl AdvanceError {
+    fn into_code(self) -> String {
+        match self {
+            Self::Clock(code) => code,
+            Self::Store(error) => store_error(error),
+        }
+    }
+}
+
+async fn advance_transition(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
     advance: AgentRuntimeTransitionAdvanceV1,
-) -> Result<AgentRuntimeTransitionRecordV1, String> {
+) -> Result<AgentRuntimeTransitionRecordV1, AdvanceError> {
+    let advanced_at_ms = clock_at_least(transition.updated_at_ms).map_err(AdvanceError::Clock)?;
     let advanced = state
         .store
         .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
@@ -817,10 +837,10 @@ async fn advance(
             operation_id: transition.intent.operation_id.clone(),
             expected_journal_revision: transition.journal_revision,
             advance,
-            advanced_at_ms: clock_at_least(transition.updated_at_ms)?,
+            advanced_at_ms,
         })
         .await
-        .map_err(store_error)?;
+        .map_err(AdvanceError::Store)?;
     if !matches!(
         advanced.state,
         AgentRuntimeTransitionStateV1::Admitted | AgentRuntimeTransitionStateV1::SourceStopped
@@ -829,6 +849,16 @@ async fn advance(
     }
     crate::agent_runtime_changes::announce(state, &transition.intent.source.agent_id).await;
     Ok(advanced)
+}
+
+async fn advance(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    advance: AgentRuntimeTransitionAdvanceV1,
+) -> Result<AgentRuntimeTransitionRecordV1, String> {
+    advance_transition(state, transition, advance)
+        .await
+        .map_err(AdvanceError::into_code)
 }
 
 /// End the conversation handoffs this backend's switches no longer need: one

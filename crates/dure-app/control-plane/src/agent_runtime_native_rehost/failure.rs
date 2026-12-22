@@ -42,6 +42,10 @@ impl Stage {
         )
     }
 
+    pub(super) fn conflict(self, cause: impl Into<String>) -> BackendDispatchError {
+        self.annotate(conflict(), cause)
+    }
+
     pub(super) fn store_error(self, error: DomainStoreErrorV1) -> BackendDispatchError {
         let detail = error.to_string();
         let cause = match &error {
