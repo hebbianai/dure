@@ -5,10 +5,15 @@ name: Hosted macOS turn
 # checks on main, its merge queue or a release tag) passes at once, except that
 # a merge queue entry lets a release that asks for runners go first. Every other
 # run stands in one line, oldest first, until neither that work nor the run in
-# front of it waits for a hosted macOS runner. scripts/hosted-macos-turn.mjs
-# decides all of it.
+# front of it waits for a hosted macOS runner. A run after the merge waits in a
+# line of its own and can stop without a turn: `stop` then says why, and its
+# hosted macOS jobs don't start. scripts/hosted-macos-turn.mjs decides all of it.
 on:
   workflow_call:
+    outputs:
+      stop:
+        description: "\"failed\" or \"gave-way\" when a run after the merge stopped waiting without a turn"
+        value: ${{ jobs.wait.outputs.stop }}
 
 permissions:
   contents: read
@@ -51,7 +56,8 @@ jobs:
     # waits on a runner, at the front of the line, and up to 100 more queue behind
     # it without one, in the order they came (#1379). Every calling workflow
     # shares the line, so one run at a time gets its turn. A merge queue entry
-    # that lets the release go first waits in a line of its own.
+    # that lets the release go first waits in a line of its own, and so does a
+    # run after the merge.
     concurrency:
       group: hosted-macos-${{ needs.check.outputs.line }}
       queue: max
@@ -59,6 +65,8 @@ jobs:
       actions: read
       contents: read
       pull-requests: read # the switch label
+    outputs:
+      stop: ${{ steps.turn.outputs.stop }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,6 +77,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Wait at the front of the line
+        id: turn
         env:
           GH_TOKEN: ${{ github.token }}
           ASKED_AT: ${{ needs.check.outputs.asked-at }}

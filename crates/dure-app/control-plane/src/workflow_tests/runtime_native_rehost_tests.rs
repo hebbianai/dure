@@ -1,9 +1,11 @@
 use super::*;
 
+mod commit_refusal_tests;
 mod limit_stop_tests;
 mod publication_observation_tests;
 mod recorded_rehost_fixture;
 mod resume_publication_failure_tests;
+mod target_registration_fold_tests;
 
 use crate::agent_change_feed::AgentChangeEvent;
 use recorded_rehost_fixture::{

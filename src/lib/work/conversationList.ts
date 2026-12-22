@@ -3,6 +3,7 @@
 import { compareRecentActivity } from "@/lib/agents/agentIdle";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
+import { agentManagerCandidateDetails } from "@/lib/agents/relations/agentManagerOptions";
 import { matchesSpacesQuery, normalizeSpacesQuery } from "@/lib/spaces/spacesSearch";
 import { waitsForPerson } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
@@ -13,7 +14,8 @@ export interface ListAgent {
 	id: string;
 	/** The backend that runs it, as a direct conversation's source names it. */
 	profile: string;
-	pinned?: boolean;
+	/** The person pinned it: its place among the pinned ones, from 0. */
+	pinned?: number;
 	/** It has a manager. */
 	managed: boolean;
 	/** The row (`agentKey`) of the agent that manages it. That one may run on
@@ -82,7 +84,7 @@ export function agentKey(profile: string, agentId: string): string {
 
 /** The agent a direct conversation is with, by its id on the
  * conversation's backend. */
-function partyAgentId(direct: ListDirect): string | undefined {
+export function partyAgentId(direct: ListDirect): string | undefined {
 	return direct.with.find((party) => party.kind === "agent" && party.agentId)?.agentId;
 }
 
@@ -120,7 +122,8 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 	const leftOut: WorkConversationRow<A, D>[] = [];
 	for (const agent of agents) {
 		const direct = byAgent.get(agentKey(agent.profile, agent.id));
-		const into = agent.pinned || agent.session !== "ended" || direct || agent.needsPerson ? rows : leftOut;
+		const into =
+			agent.pinned !== undefined || agent.session !== "ended" || direct || agent.needsPerson ? rows : leftOut;
 		into.push(row(agentKey(agent.profile, agent.id), agent, direct));
 	}
 	// The same key as when the app lists its agent: a row stays the one
@@ -180,9 +183,10 @@ function placedAt(row: WorkConversationRow): number | undefined {
 }
 
 /** The conversation the person just started (`startedKey`) comes before
- * all. Pinned rows come next. Within each group, what waits comes before
- * the newest words, a new agent among them by
- * when it was made. Among those that said nothing yet and whose making
+ * all. Then what waits, then the newest words, a new agent among them by
+ * when it was made. A pin doesn't move a row here: the pinned ones get
+ * their own group (`organizeWorkRows`), after what waits. Among those that
+ * said nothing yet and whose making
  * wasn't recorded: a session that goes on before one this app can't reach,
  * then agents that lead others, then the one active last. The sort is
  * stable, so the rest keep the order the agents started in. */
@@ -191,7 +195,6 @@ function compareRows(a: WorkConversationRow, b: WorkConversationRow, startedKey?
 	const other = placedAt(b);
 	return (
 		Number(b.key === startedKey) - Number(a.key === startedKey) ||
-		Number(b.agent?.pinned === true) - Number(a.agent?.pinned === true) ||
 		Number(b.waits) - Number(a.waits) ||
 		Number(at === undefined) - Number(other === undefined) ||
 		(other ?? 0) - (at ?? 0) ||
@@ -257,4 +260,57 @@ export function shownWorkRow<R extends WorkConversationRow>(
 	}
 	const row = every.find((each) => each.key === chosen) ?? rows[0];
 	return { ...(row ? { row } : {}), waiting: false };
+}
+
+/** A row as told apart from the others by what it reads. */
+export interface NamedWorkRow {
+	key: string;
+	name: string;
+	/** What the person calls the computer it runs on. */
+	computer: string;
+	/** Where one of the app's agents works: its launch slug, branch and
+	 * checkout. */
+	agent?: { name: string; branch: string; worktreePath: string };
+}
+
+/** What each row says after its name, by row key, so that no two rows read
+ * the same where something tells them apart: the computer, only where
+ * another row of the same name runs on another computer; then, among those
+ * that still read alike, where the agent works, as the manager menu tells
+ * candidates of one title apart (agentManagerCandidateDetails). A row that
+ * needs nothing more has no entry. */
+export function workRowDetails(
+	rows: readonly NamedWorkRow[],
+): ReadonlyMap<string, readonly string[]> {
+	const details = new Map<string, string[]>();
+	for (const group of groupsOf(rows, (row) => row.name)) {
+		if (new Set(group.map((row) => row.computer)).size < 2) continue;
+		for (const row of group) details.set(row.key, [row.computer]);
+	}
+	const reads = (row: NamedWorkRow) => JSON.stringify([row.name, ...(details.get(row.key) ?? [])]);
+	for (const group of groupsOf(rows, reads)) {
+		const where = agentManagerCandidateDetails(
+			group.flatMap(({ key, agent }) =>
+				agent
+					? [{ id: key, title: "", name: agent.name, branch: agent.branch, worktreePath: agent.worktreePath }]
+					: [],
+			),
+		);
+		for (const [key, detail] of where) {
+			if (detail.kind === "where") details.set(key, [...(details.get(key) ?? []), detail.text]);
+		}
+	}
+	return details;
+}
+
+/** The groups of two or more rows that `by` names alike, in list order. */
+function groupsOf(rows: readonly NamedWorkRow[], by: (row: NamedWorkRow) => string): NamedWorkRow[][] {
+	const groups = new Map<string, NamedWorkRow[]>();
+	for (const row of rows) {
+		const key = by(row);
+		const group = groups.get(key);
+		if (group) group.push(row);
+		else groups.set(key, [row]);
+	}
+	return [...groups.values()].filter((group) => group.length > 1);
 }

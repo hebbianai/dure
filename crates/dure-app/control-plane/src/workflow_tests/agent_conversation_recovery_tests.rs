@@ -475,7 +475,9 @@ impl RelaunchingRuntime {
                 },
                 target_execution_profile: binding.execution_profile.clone(),
                 provider_conversation_ref: binding.provider_conversation_ref.clone(),
-                replaced_at_ms: binding.updated_at_ms + 1,
+                // Now, as a real relaunch is: a turn it cuts off is told of
+                // for an hour after (#3099).
+                replaced_at_ms: crate::now_ms().unwrap(),
                 target_provider_id: None,
             })
             .await
@@ -1274,8 +1276,9 @@ async fn provider_ends(state: &ServiceState, binding: &AgentInteractionBindingV1
 /// A provider that ends in the middle of a turn takes no ending with it
 /// (#2583). With nothing queued, the conversation loop asks runtime recovery
 /// for a relaunch all the same: the relaunch closes the turn as cut off, and
-/// the next message finds a provider. Before, the turn read as running until
-/// the person wrote again.
+/// the relaunched provider is told so once, so it goes on (#3099). Before,
+/// the turn read as running until the person wrote again, and then the agent
+/// waited for them.
 #[tokio::test]
 async fn a_turn_whose_provider_ended_is_cut_off_and_relaunched_without_a_message() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
@@ -1306,8 +1309,53 @@ async fn a_turn_whose_provider_ended_is_cut_off_and_relaunched_without_a_message
         crate::timeline_bridge_test_support::turn_ends(&page),
         ["TurnFailed runtime_replaced"]
     );
-    assert!(page.active_turn.is_none());
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+    // Told once, in a turn of its own.
+    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+        .await
+        .expect("the relaunched provider was never told its turn was cut off");
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let inputs = runtime.commands.inputs.lock().unwrap().clone();
+    assert_eq!(
+        inputs,
+        [
+            "Your last turn was cut off before it finished: Dure restarted this conversation's \
+          runtime, and commands that turn started have ended. Check what already happened \
+          before you repeat a step that changes something. Continue where you left off."
+        ]
+    );
+    let page = crate::timeline_bridge_test_support::newest_page(
+        state.agent_conversations.service(),
+        &current,
+    )
+    .await;
+    assert!(
+        page.active_turn
+            .is_some_and(|turn| turn.client_message_id.as_str().starts_with("cut-turn-")),
+        "the notice runs as a turn of its own"
+    );
+    for task in loops {
+        task.abort();
+    }
+}
+
+/// A message the person queued after a cut turn is what the relaunched
+/// provider takes: the agent is not told of the cut as well (#3099).
+#[tokio::test]
+async fn a_message_queued_after_a_cut_turn_runs_in_place_of_its_notice() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+
+    provider_ends(&state, &binding, true).await;
+    queue_input(&state, &binding, "go on with the tests").await;
+
+    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+        .await
+        .expect("the queued message never reached a relaunched provider");
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(
+        *runtime.commands.inputs.lock().unwrap(),
+        ["go on with the tests"]
+    );
     for task in loops {
         task.abort();
     }
@@ -1366,6 +1414,72 @@ async fn a_refused_relaunch_is_asked_again_once_its_hold_ends() {
         ["continue the work"]
     );
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 2);
+    for task in loops {
+        task.abort();
+    }
+}
+
+/// Input that waits for a runtime recovery could not reattach on its own
+/// login read as working in `dure ls`, the app and the phone, though nothing
+/// would take it until someone signs in again (#2662). Recovery keeps that
+/// failure, so the conversation reads as waiting on an error, and so does
+/// `dure wait`; nothing is settled by it. Signed in again, the next attach
+/// starts that input.
+#[tokio::test]
+async fn input_behind_a_login_recovery_could_not_reattach_on_waits_on_it_until_signed_in() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(true).await;
+    relaunch_is_refused_while_input_waits(&state, &binding, &runtime).await;
+    let read = async || {
+        crate::agent_conversation_activity::observe(
+            &state.store,
+            &state.agent_conversation_runtimes,
+            &binding.agent_id,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    };
+    eventually(async || read().await.attention == "error")
+        .await
+        .expect("the input that waits for the login never read as waiting on it");
+    let waiting = read().await;
+    assert_eq!(
+        (
+            waiting.activity,
+            waiting.attention_id,
+            waiting.reason_code.as_deref()
+        ),
+        (
+            "waiting",
+            Some(format!(
+                "login:{}:message-after-exit",
+                binding.runtime.runtime_generation
+            )),
+            Some("relaunching_runtime_credential_unavailable")
+        )
+    );
+    let observed = crate::agent_conversation_outcome::observe_agent(&state, &binding.agent_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            &observed["activity"],
+            &observed["attention"],
+            &observed["quiescent"]
+        ),
+        (&json!("waiting"), &json!("error"), &json!(false))
+    );
+
+    runtime.sign_in();
+    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+        .await
+        .expect("the waiting input never started once signed in again");
+    assert_eq!(
+        *runtime.commands.inputs.lock().unwrap(),
+        ["continue the work"]
+    );
+    let working = read().await;
+    assert_eq!((working.attention, working.reason_code), ("none", None));
     for task in loops {
         task.abort();
     }

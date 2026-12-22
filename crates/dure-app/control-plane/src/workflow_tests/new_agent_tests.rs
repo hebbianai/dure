@@ -86,7 +86,13 @@ async fn a_registered_project_uses_run_and_keeps_the_persons_first_note_once() {
         .await
         .unwrap();
     assert_eq!(kept[0]["author"], json!(opened.person));
-    assert!(opened.pending(&home, None, 20).await.unwrap().is_empty());
+    assert!(
+        opened
+            .pending(&home, None, 20, Default::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -192,7 +198,11 @@ async fn restart_after_preparation_reuses_the_plan_and_keeps_one_message() {
         .await
         .unwrap();
     assert!(
-        opened.pending(&home, None, 20).await.unwrap().is_empty(),
+        opened
+            .pending(&home, None, 20, Default::default())
+            .await
+            .unwrap()
+            .is_empty(),
         "the personal route cannot double-deliver the launch note"
     );
     drop(opened);
@@ -457,7 +467,13 @@ async fn restart_after_launch_before_note_delivery_resumes_one_message_without_a
     let (opened, home) = crate::phone_hub::personal_ops::opened(&state, None)
         .await
         .unwrap();
-    assert!(opened.pending(&home, None, 20).await.unwrap().is_empty());
+    assert!(
+        opened
+            .pending(&home, None, 20, Default::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
     drop(opened);
     state.phone_hub.shutdown().await;
     state.descriptor.generation = "restarted-generation".into();
@@ -528,6 +544,53 @@ async fn released_plan_reader_accepts_legacy_and_new_without_new_persisted_field
             );
         }
     }
+}
+
+#[tokio::test]
+async fn new_and_run_cannot_launch_remote_cloud_with_only_the_shipped_writers() {
+    use dure_app::AgentSpawnJournalStore;
+    let (_root, state, launcher, deliverer) = backend().await;
+    let repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let place = json!({"kind":"cloud","environmentId":"project_a"});
+    let mut wire = orchestration_backend_request(&state, "remote-cloud", "", Value::Null);
+    for (operation, key, body) in [
+        (
+            agent_start::OPERATION,
+            "remote-new",
+            json!({
+                "schemaVersion":1,"idempotencyKey":"remote-new","note":"Check this",
+                "place":{"kind":"project","projectId":"child-result-project"},
+                "providerId":"antigravity","worktree":place
+            }),
+        ),
+        (
+            "agent_spawn.preview",
+            "remote-run",
+            json!({
+                "schemaVersion":1,"idempotencyKey":"remote-run","agentName":"remote-run",
+                "projectId":"child-result-project","providerId":"antigravity","worktree":place,
+                "promptDigest":dure_app::AgentSpawnPromptDigestV1::sha256("Check this")
+            }),
+        ),
+    ] {
+        wire.operation = operation.into();
+        wire.expected.required_capabilities = vec!["agent_spawn.cloud.v1".into()];
+        wire.body = body;
+        assert_eq!(
+            dispatch(&state, &wire).await.unwrap_err().code,
+            "cloud_runtime_unsupported"
+        );
+        assert!(
+            state
+                .store
+                .agent_spawn_receipt_by_idempotency_key(key)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(launcher.requests().is_empty() && deliverer.requests().is_empty());
+    assert!(!repository.path().join(".worktrees").exists());
 }
 
 #[tokio::test]

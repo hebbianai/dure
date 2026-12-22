@@ -16,8 +16,8 @@ use dure_app::{
     AgentSpawnStageEvidenceV1, AgentSpawnStageInputsV1, AgentSpawnStageV1,
     AgentSpawnStartupGateKindV1, AgentSpawnStartupGateV1, AgentSpawnTerminalOutcomeV1,
     AgentSpawnWorktreePolicyV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, AgentTurnIdV1,
-    DomainStore, OperationEventIdV1, OperationIdV1, ProviderIdV1, ProviderLaunchFeatureIdV1,
-    SessionBindingRecordV1, WorkflowPromptActivityObservationRequestV1,
+    DomainStore, DomainStoreErrorV1, OperationEventIdV1, OperationIdV1, ProviderIdV1,
+    ProviderLaunchFeatureIdV1, SessionBindingRecordV1, WorkflowPromptActivityObservationRequestV1,
     WorkflowPromptActivityObserver, WorkflowPromptActivityStateV1, WorkflowPromptDeliverer,
     WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
     WorkflowSessionLaunchReceiptV1, WorkflowSessionLaunchRequestV1,
@@ -98,6 +98,18 @@ pub(crate) trait AgentSpawnProviderStatePreparer: Send + Sync {
     ) -> WorkspaceTrustFuture<'a> {
         Box::pin(async { Err("workspace_trust_unavailable".to_string()) })
     }
+
+    /// Carries the provider's recorded trust in a repository to `worktree`,
+    /// which Dure made in it, where the provider would ask again. Says
+    /// whether it recorded anything.
+    fn carry_repository_trust<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+        _worktree: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        Box::pin(async { Ok(false) })
+    }
 }
 
 impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<SqliteDomainStore> {
@@ -125,6 +137,20 @@ impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<Sqlit
             provider_id,
             execution_profile,
             workspace,
+        ))
+    }
+
+    fn carry_repository_trust<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        execution_profile: &'a AgentExecutionProfileV1,
+        worktree: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        Box::pin(ProviderCredentialProfileRegistry::carry_repository_trust(
+            self,
+            provider_id,
+            execution_profile,
+            worktree,
         ))
     }
 }
@@ -720,6 +746,20 @@ async fn execute_prepared_stage(
                     &receipt.plan.request.execution_profile,
                 )
                 .await?;
+            // Only a worktree Dure made takes on its repository's trust. When
+            // it cannot, the provider asks as before, which the gate names.
+            if matches!(
+                receipt.plan.request.worktree,
+                AgentSpawnWorktreePolicyV1::Dedicated { .. }
+            ) {
+                let _ = provider_state_preparer
+                    .carry_repository_trust(
+                        &receipt.plan.request.provider_id,
+                        &receipt.plan.request.execution_profile,
+                        Path::new(workspace_root),
+                    )
+                    .await;
+            }
             // Behind a gate the provider reads nothing until the person
             // answers, so a prompt the launch command carries is queued, not
             // accepted; the receipt says so instead of claiming delivery.
@@ -740,6 +780,9 @@ async fn execute_prepared_stage(
                         launch_idempotency_key,
                         session,
                     } = launch_receipt;
+                    // The agent's own Host, for who may fetch what the
+                    // person gives its commands (#2843).
+                    launcher.give_started_host(receipt.plan.agent_id.as_str(), &session);
                     // The provider is already running. Its session-start hook
                     // opens the Session's durable inbox only once an Agent
                     // binds the Session, so the binding is recorded before
@@ -1216,8 +1259,7 @@ async fn persist_native_runtime_selection(
             Some(reference_id.clone())
         }
     };
-    let existing = store
-        .agent_checkpoint_binding_authority(&receipt.plan.agent_id)
+    let existing = read_existing_checkpoint_binding_authority(store, &receipt.plan.agent_id)
         .await
         .map_err(|error| binding_failed(error.to_string()))?;
     let exact = existing.as_ref().is_some_and(|authority| {
@@ -1291,6 +1333,69 @@ async fn persist_native_runtime_selection(
             )
         })?;
     Ok(())
+}
+
+const BINDING_READ_BUSY_RETRY_DELAY: Duration = Duration::from_millis(25);
+
+/// Reads the Agent's existing checkpoint binding after a native provider has
+/// already started. On a transient store `Busy` error, performs one bounded
+/// fresh read so the running session can still be bound without relaunching
+/// the provider or resending its prompt (#2884).
+async fn read_existing_checkpoint_binding_authority(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+) -> Result<Option<AgentCheckpointBindingAuthorityV1>, DomainStoreErrorV1> {
+    match read_checkpoint_binding_authority_once(store, agent_id).await {
+        Err(DomainStoreErrorV1::Busy { .. }) => {
+            tokio::time::sleep(BINDING_READ_BUSY_RETRY_DELAY).await;
+            read_checkpoint_binding_authority_once(store, agent_id).await
+        }
+        other => other,
+    }
+}
+
+async fn read_checkpoint_binding_authority_once(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+) -> Result<Option<AgentCheckpointBindingAuthorityV1>, DomainStoreErrorV1> {
+    #[cfg(test)]
+    if binding_read_fault::take_busy(agent_id.as_str()) {
+        return Err(DomainStoreErrorV1::Busy {
+            operation: "read_checkpoint_binding_authority",
+        });
+    }
+    store.agent_checkpoint_binding_authority(agent_id).await
+}
+
+#[cfg(test)]
+mod binding_read_fault {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    static REMAINING_BUSY_READS: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+    pub(super) fn inject_busy(agent_id: &str, count: usize) {
+        REMAINING_BUSY_READS
+            .lock()
+            .unwrap()
+            .insert(agent_id.to_owned(), count);
+    }
+
+    pub(super) fn take_busy(agent_id: &str) -> bool {
+        let mut map = REMAINING_BUSY_READS.lock().unwrap();
+        let Some(remaining) = map.get_mut(agent_id) else {
+            return false;
+        };
+        if *remaining == 0 {
+            map.remove(agent_id);
+            return false;
+        }
+        *remaining -= 1;
+        if *remaining == 0 {
+            map.remove(agent_id);
+        }
+        true
+    }
 }
 
 async fn persist_structured_runtime_selection(

@@ -87,6 +87,9 @@ export function NativeAgentChatComposer({
 	launchSelection,
 	onOpenLaunchPane,
 	onContinueInTerminal,
+	placeholder,
+	ariaLabel,
+	hideRequestCards = false,
 }: {
 	agent: Agent;
 	runtime: HmuxAgentRuntimeState;
@@ -110,6 +113,15 @@ export function NativeAgentChatComposer({
 	/** Shows the terminal itself, for what the conversation cannot answer;
 	 * absent where no terminal can be shown from here. */
 	onContinueInTerminal?: () => void;
+	/** Optional placeholder override, used where the composer sits beside
+	 * another conversation box. */
+	placeholder?: string;
+	/** Optional accessible name override so assistive technology distinguishes
+	 * this box from an adjacent conversation box even after text is typed. */
+	ariaLabel?: string;
+	/** Suppresses the inline request card when the host surface pins that same
+	 * answerable card at the top of the panel. */
+	hideRequestCards?: boolean;
 }) {
 	const reasonId = useId();
 	const terminalEpoch = runtime.terminalEpoch;
@@ -293,11 +305,13 @@ export function NativeAgentChatComposer({
 			onSubmit={() => void submit()}
 			notices={
 				<>
-					<NativeAgentRequestCards
-						requests={requests}
-						onContinueInTerminal={onContinueInTerminal}
-						className="mb-2"
-					/>
+					{!hideRequestCards && (
+						<NativeAgentRequestCards
+							requests={requests}
+							onContinueInTerminal={onContinueInTerminal}
+							className="mb-2"
+						/>
+					)}
 					{notices}
 					{error && (
 						<ChatAlert
@@ -354,6 +368,8 @@ export function NativeAgentChatComposer({
 			input={{
 				...attachments.inputProps,
 				value: draft,
+				...(placeholder ? { placeholder } : {}),
+				...(ariaLabel ? { "aria-label": ariaLabel } : {}),
 				onValueChange: (value) => {
 					setAttachmentError(undefined);
 					chatDraft.setText(value);

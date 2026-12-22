@@ -12,6 +12,7 @@ import {
 } from "@/lib/agents/managedAgentSemanticObserverRuntime";
 import { installProviderConversationMetadataRuntime } from "@/lib/agents/providerConversationMetadataRuntime";
 import { installUnlistedManagerListing } from "@/lib/agents/unlistedManagerListing";
+import { installWorkAgentListing } from "@/lib/work/workAgentListing";
 import { hmux, volumeSpace } from "@/lib/ipc";
 import {
 	type DiscoveryStateGcReport,
@@ -49,6 +50,7 @@ interface MainWindowGlobalServices {
 	installConversationContinuation(): () => void;
 	installManagerLinkSync(): () => void;
 	installUnlistedManagers(): () => void;
+	installWorkAgents(): () => void;
 	installDiscoveryStateGc(): () => void;
 	installLowDiskWorktrees(): () => void;
 	reconcileCanonicalStops(): Promise<unknown>;
@@ -73,6 +75,7 @@ const defaultServices: MainWindowGlobalServices = {
 		installConversationContinuationRuntime(),
 	installManagerLinkSync: () => installAgentManagerLinkSync(),
 	installUnlistedManagers: () => installUnlistedManagerListing(),
+	installWorkAgents: () => installWorkAgentListing(),
 	installDiscoveryStateGc: () =>
 		installDiscoveryStateGcService({
 			runGc: (mode) => hmux.localStateGc<DiscoveryStateGcReport>(mode),
@@ -118,6 +121,7 @@ export function startMainWindowGlobalServices(
 		own(services.installConversationContinuation());
 		own(services.installManagerLinkSync());
 		own(services.installUnlistedManagers());
+		own(services.installWorkAgents());
 		own(services.installDiscoveryStateGc());
 		own(services.installLowDiskWorktrees());
 		void services.reconcileProjects();

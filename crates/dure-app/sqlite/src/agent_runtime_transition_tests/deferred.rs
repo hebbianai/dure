@@ -459,7 +459,7 @@ async fn structured_startup_selection_cannot_bypass_deferred_target() {
 }
 
 #[tokio::test]
-async fn deferred_wake_keeps_existing_repair_and_successor_fences() {
+async fn deferred_wake_keeps_existing_successor_fences() {
     let root = TempDir::new().unwrap();
     let store = initialized_store(&database_path(&root)).await;
     stopped_deferred(&store).await;
@@ -478,25 +478,7 @@ async fn deferred_wake_keeps_existing_repair_and_successor_fences() {
         replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
     };
     store
-        .advance_agent_runtime_transition(&advance(&plan.operation_id, 3, failed.clone(), 140))
-        .await
-        .unwrap();
-    let repair = AgentRuntimeTransitionRepairRequestV1 {
-        schema_version: 1,
-        operation_id: plan.operation_id.clone(),
-        expected_journal_revision: 4,
-        repair_operation_id: OperationIdV1::new("repair-1").unwrap(),
-        repaired_at_ms: 150,
-    };
-    assert!(matches!(
-        store
-            .authorize_agent_runtime_transition_repair(&repair)
-            .await
-            .unwrap(),
-        AgentRuntimeTransitionEffectAuthorizationV1::Authorized(_)
-    ));
-    store
-        .advance_agent_runtime_transition(&advance(&plan.operation_id, 5, failed, 160))
+        .advance_agent_runtime_transition(&advance(&plan.operation_id, 3, failed, 140))
         .await
         .unwrap();
     let mut successor = plan.clone();
@@ -508,7 +490,7 @@ async fn deferred_wake_keeps_existing_repair_and_successor_fences() {
         .supersede_agent_runtime_transition(&AgentRuntimeTransitionSupersedeRequestV1 {
             schema_version: 1,
             operation_id: plan.operation_id.clone(),
-            expected_journal_revision: 6,
+            expected_journal_revision: 4,
             successor_intent: successor,
             superseded_at_ms: 170,
         })

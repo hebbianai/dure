@@ -1,7 +1,18 @@
 import { t } from "@/lib/i18n";
-import { createDureBackendRequester } from "@/lib/ipc/dureBackend";
+import backendIdentity from "../../../cli/lib/control-plane-build-identity.json";
+import {
+	CLOUD_ENVIRONMENTS,
+	cloudChoices,
+	type CloudChoices,
+} from "../../../cli/lib/contracts/cloud-environments.mjs";
+import {
+	createDureBackendRequester,
+	dureBackendCapabilityMissing,
+} from "@/lib/ipc/dureBackend";
 import type { Provider } from "@/types";
 import { validCloudEnvironment } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
+
+export type { CloudChoices };
 
 // The saved ID is opaque. Its scope, when present, belongs to the ID.
 interface CloudProvider {
@@ -10,13 +21,43 @@ interface CloudProvider {
 	review(): string;
 	checkoutRequired?(): string;
 	environments?: { setup: string; settings: string };
+	externalSetup?: { url: string; label(): string };
+	requiresProject?: boolean;
+	writerCapability?: string;
 	validId(id: string): boolean;
 	failure(code: string): string | undefined;
 }
 
 const adapters: Partial<Record<Provider, CloudProvider>> = {
+	antigravity: {
+		name: "Antigravity Remote",
+		reviewIn: "Antigravity",
+		review: () => t("work.cloud.remoteReview"),
+		checkoutRequired: () => t("work.cloud.remoteFolder"),
+		requiresProject: true,
+		writerCapability: "agent_spawn.cloud_antigravity.v1",
+		validId: (id) => validCloudEnvironment("antigravity", id),
+		failure(code) {
+			switch (code) {
+				case "cloud_remote_login":
+					return t("work.cloud.remoteLogin");
+				case "cloud_environment_invalid":
+					return t("work.cloud.remoteId");
+				case "cloud_remote_cli":
+					return t("work.cloud.remoteInstall");
+				case "cloud_owner_required":
+					return t("work.cloud.remote.waiting_owner");
+				case "agent_conversation_turn_unconfirmed":
+					return t("work.cloud.remote.unconfirmed");
+			}
+		},
+	},
 	claude: {
 		name: "Claude Cloud",
+		externalSetup: {
+			url: "https://claude.ai/code",
+			label: () => t("work.cloud.claudeSetup"),
+		},
 		review: () => t("work.cloud.claudeReview"),
 		checkoutRequired: () => t("work.cloud.claudeCheckout"),
 		reviewIn: "Claude",
@@ -79,6 +120,20 @@ export function cloudProvider(provider: Provider) {
 	return adapters[provider];
 }
 
+// Readers still recognize an existing Run when this build cannot start one.
+export function cloudWriter(
+	provider: Provider,
+	capabilities: readonly string[] = backendIdentity.identity.capabilities,
+) {
+	const adapter = cloudProvider(provider);
+	if (
+		adapter?.writerCapability &&
+		!capabilities.includes(adapter.writerCapability)
+	)
+		return;
+	return adapter;
+}
+
 export interface CloudPlace {
 	kind: "cloud";
 	environmentId?: string;
@@ -89,9 +144,15 @@ export function cloudProblem(
 	place: CloudPlace | undefined,
 	fileCount: number,
 	hasFolder: boolean,
+	accountId?: string | null,
 ) {
 	if (!place) return;
 	const cloud = cloudProvider(provider);
+	if (cloud?.requiresProject) {
+		if (!accountId) return t("work.cloud.remoteLogin");
+		if (!place.environmentId || !cloud.validId(place.environmentId))
+			return t("work.cloud.remoteId");
+	}
 	if (
 		!cloud ||
 		(place.environmentId !== undefined && !cloud.validId(place.environmentId))
@@ -109,18 +170,13 @@ export function sameCloudPlace(value: unknown, place?: CloudPlace) {
 	);
 }
 
-export interface RecentEnvironment {
-	id: string;
-	project: string;
-	at: number;
-}
-
-/** Optional local history. A backend without this read still accepts pasted IDs. */
-export async function recentCloudEnvironments(
+/** Local to this computer. An older backend still supplies recent choices. */
+export async function readCloudEnvironments(
 	provider: Provider,
 	referenceId: string,
 	credentialGeneration: string,
-): Promise<RecentEnvironment[]> {
+	path?: string,
+): Promise<CloudChoices> {
 	try {
 		const request = createDureBackendRequester({
 			profileId: "local",
@@ -131,26 +187,22 @@ export async function recentCloudEnvironments(
 			requestFailedCode: "agent_run_transport_failed",
 			requestFailedMessage: "ipc.dureRun.requestFailed",
 		});
-		const response = await request("agent_spawn.cloud_environments", {
+		const body = {
 			schemaVersion: 1,
 			providerId: provider,
 			referenceId,
 			credentialGeneration,
+		};
+		const place = path ? { kind: "folder", path } : { kind: "no_project" };
+		const response = await request("agent_spawn.cloud_environments", {
+			...body,
+			place,
+		}).catch((error) => {
+			if (!dureBackendCapabilityMissing(error, CLOUD_ENVIRONMENTS)) throw error;
+			return request("agent_spawn.cloud_environments", body);
 		});
-		const entries = response.result.environments;
-		if (!Array.isArray(entries)) return [];
-		return entries
-			.slice(0, 10)
-			.filter(
-				(entry) =>
-					entry &&
-					typeof entry.id === "string" &&
-					cloudProvider(provider)?.validId(entry.id) &&
-					typeof entry.project === "string" &&
-					Number.isSafeInteger(entry.at) &&
-					Number.isFinite(new Date(entry.at).getTime()),
-			);
+		return cloudChoices(provider, response.result);
 	} catch {
-		return [];
+		return { recent: [] };
 	}
 }

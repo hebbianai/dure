@@ -5,10 +5,12 @@ import {
   backendProfileAddCommand, backendProfilesForSshHost, loadBackendProfiles, selectBackendProfile,
 } from "./backend-profiles.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
+import { backendRefusalCode, validTransportToken } from "./backend-transport-error.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
+import { projectRootRefusal } from "./project-root-refusal.mjs";
 
 function shellWord(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -154,7 +156,18 @@ export async function clientProjectBackendGuidance(registration, {
       ? registeredGuidance(backendProfileId, confirmed.project.id, confirmed.root, "created")
       : registeredGuidance(backendProfileId, suggestedId, project.path, "created");
   } catch (error) {
-    return { ...guidance, state, reason: typeof error?.code === "string" ? error.code : "backend_unavailable" };
+    const remoteCode = backendRefusalCode(error) ??
+      (error?.code === "backend_transport_remote_error" && validTransportToken(error?.details?.code)
+        ? error.details.code
+        : undefined);
+    const reason = remoteCode ?? (typeof error?.code === "string" ? error.code : "backend_unavailable");
+    const refusal = projectRootRefusal(remoteCode);
+    return {
+      ...guidance,
+      state,
+      reason,
+      ...(refusal ? { message: refusal.message } : {}),
+    };
   }
 }
 
@@ -172,6 +185,7 @@ export function formatClientProjectBackendGuidance(backend) {
     : backend.state === "unregistered"
       ? "Backend project is not registered."
       : `Backend registration could not be checked; inspect dure projects list ${backendFlag} on ${location} first.`;
+  const advice = typeof backend.message === "string" && backend.message ? `\n${backend.message}` : "";
   const hint = backend.registration === "not_requested" && backend.state === "unregistered"
     ? "\nOr rerun client project add with --register-backend to do both in one step."
     : "";
@@ -180,5 +194,5 @@ export function formatClientProjectBackendGuidance(backend) {
     : backend.profileAddCommand
       ? `\nTo use this SSH host as a backend from here, create its backend profile:\n  ${backend.profileAddCommand}`
       : "";
-  return `\n${status}\nOn ${location}, register the folder for dure run and schedules:\n  ${backend.registerCommand}${hint}\nUse the project with dure run --project PROJECT ${backendFlag} or dure schedule create --project PROJECT ${backendFlag} on ${location}.${profile}`;
+  return `\n${status}${advice}\nOn ${location}, register the folder for dure run and schedules:\n  ${backend.registerCommand}${hint}\nUse the project with dure run --project PROJECT ${backendFlag} or dure schedule create --project PROJECT ${backendFlag} on ${location}.${profile}`;
 }

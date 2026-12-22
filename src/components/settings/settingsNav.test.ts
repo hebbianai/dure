@@ -46,7 +46,9 @@ describe("Settings by subject", () => {
       ["notifications", "settings.notifications.event.agentMessage.title"],
       ["mobile", "settings.mobilePairing.title"],
       ["updates", "agents.update.auto.title"],
+      ["updates", "settings.general.appUpdates.betaTitle"],
       ["macos", "settings.macosPerms.usb.label"],
+      ["shortcuts", "app.quickMessage.title"],
       ...allShortcuts().map(s => ["shortcuts", s.command]),
     ]) {
       const results = filterSettingsNavigation(nav, t(label)).flatMap(g => g.items);

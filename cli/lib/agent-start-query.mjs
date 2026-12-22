@@ -1,13 +1,46 @@
+import { KNOWN_CONTROL_PLANE_CAPABILITIES } from "./control-plane-contract.mjs";
+import { validEnvironmentName } from "./contracts/cloud-environments.mjs";
+import { validCloudEnvironment } from "./contracts/agent-spawn-worktree.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeysWithOptional } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
+
+const REMOTE_WRITER = "agent_spawn.cloud_antigravity.v1";
+// Whether this build ships the writer at all: the start may go to a backend
+// on another platform.
+const supportsRemote = KNOWN_CONTROL_PLANE_CAPABILITIES.includes(REMOTE_WRITER);
+
+export function cloudRunProblem(providerId, opts) {
+  if (providerId === "antigravity") {
+    if (!validCloudEnvironment(providerId, opts.environmentId)) return "Pass the exact remote project ID to --env.";
+    if (!opts.account) return "Choose the remote project’s login with --account.";
+    if (!supportsRemote) return "This build cannot start a remote terminal cloud agent.";
+  } else if (providerId === "claude") {
+    if (opts.environmentId !== undefined) return "--env selects a Codex Cloud environment. Omit it for Claude.";
+  } else if (providerId === "codex") {
+    if (opts.environmentId !== undefined && !validEnvironmentName(opts.environmentId)) {
+      return "Pass an environment name or the complete published environment ID to --env.";
+    }
+  } else {
+    return "--cloud supports Codex and Claude. Use --provider codex or --provider claude.";
+  }
+  if (opts.worktreeSpecified || opts.setupCommand !== undefined || opts.runtime === "terminal" ||
+      opts.sendDelivery !== undefined || opts.permissionOverride !== undefined || opts.skipPermissions ||
+      opts.model !== undefined || opts.effort !== undefined) {
+    return "Cloud agents use chat. Remove worktree, setup, permission, model, effort, terminal and inbox options.";
+  }
+}
 
 export function startSupport(profile, worktree, providerId) {
   const required = worktree.kind === "cloud"
     ? ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"]
     : ["agent_spawn.start.v1"];
   if (worktree.kind === "cloud" && providerId === "claude") required.push("agent_spawn.cloud_claude.v1");
-  if (required.every((capability) => profile.expected?.capabilities?.includes(capability))) return { required };
+  const remote = worktree.kind === "cloud" && providerId === "antigravity";
+  if (remote) required.push(REMOTE_WRITER);
+  if ((!remote || supportsRemote) && required.every((capability) => profile.expected?.capabilities?.includes(capability))) {
+    return { required };
+  }
   return { unsupported: {
     code: "agent_spawn_start_unsupported",
     details: {
@@ -19,13 +52,17 @@ export function startSupport(profile, worktree, providerId) {
   } };
 }
 
+export function startPlace({ projectId, projectPath, implicitProject }) {
+  return projectId !== undefined ? { kind: "project", projectId }
+    : projectPath !== undefined ? { kind: implicitProject ? "current_directory" : "registered_path", path: projectPath }
+      : { kind: "no_project" };
+}
+
 export function startRequest(request, { prompt, implicitProject, agentNameSupplied, prepareOnly }) {
   const { projectId, projectPath, agentName, agentNameSupplied: _supplied,
     promptDigest: _digest, includePresentationProject: _presentation, ...settings } = request;
   return { ...settings, note: prompt, prepareOnly,
-    place: projectId !== undefined ? { kind: "project", projectId }
-      : projectPath !== undefined ? { kind: implicitProject ? "current_directory" : "registered_path", path: projectPath }
-        : { kind: "no_project" },
+    place: startPlace({ projectId, projectPath, implicitProject }),
     ...(agentNameSupplied ? { name: agentName } : {}),
   };
 }

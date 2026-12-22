@@ -18,8 +18,11 @@ import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
 import { personalCommands } from "./personalCommands";
 import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
+import { isServer, placeOf } from "./personalPlaces";
 import { type RemoteSession, sessionTitle } from "./sessions";
+import { type TalkAskApp, talkAskCard } from "./talkAsk";
 import { seenPictures } from "./talkFiles";
+import type { QuestionDraft } from "./talkQuestion";
 import { createTalkView } from "./talkView";
 
 /** The computer's row a chat-only screen opened from. */
@@ -40,6 +43,8 @@ interface ChatOnlyController {
   setVisible(visible: boolean): void;
   /** Its computer told of a change in what agents said to the person. */
   told?(): void;
+  /** What its agent asks the person may have changed. */
+  asked?(): void;
   /** Whether the agent of its conversation works now. */
   agentWorks?(works: boolean): void;
   /** Settles once what it sends went, or didn't. None: nothing is on its way. */
@@ -47,10 +52,29 @@ interface ChatOnlyController {
   dispose(): void;
 }
 
-function talkOf({ source, row }: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
+/** What the person did on questions' cards, by conversation, while the app runs. */
+const questionDrafts = new Map<string, Map<number, QuestionDraft>>();
+
+function talkOf(talk: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
+  const { source, row } = talk;
+  const asks = deps.asks;
+  const { hubId } = placeOf(source.id);
+  const drafts = questionDrafts.get(talk.key) ?? new Map<number, QuestionDraft>();
+  questionDrafts.set(talk.key, drafts);
   return createTalkView({
     row,
     computer: source.label,
+    files: !isServer(source.id),
+    // This computer's app passes no answer to a server's question on yet
+    // (`server_workspace.rs`, #2825). A computer is answered once its listing
+    // says it takes them, and not before it listed.
+    unanswered: () => {
+      if (isServer(source.id)) return { why: "talk.question.server" };
+      const hub = asks?.listing().hubs.find((listed) => listed.hubId === hubId);
+      if (!hub) return {};
+      return hub.personalAnswers ? undefined : { why: "talk.question.update" };
+    },
+    questionDrafts: drafts,
     query: (query) => personalCommands.hubPersonalQuery(source.id, query),
     command: (command) => personalCommands.hubPersonalCommand(source.id, command),
     kept: keptTalk(localStorage, source.id, row.conversation),
@@ -63,6 +87,7 @@ function talkOf({ source, row }: RecentListRow, deps: ChatOnlyDeps): ChatOnlyCon
     showFile: personalCommands.showReceivedFile,
     pictures: seenPictures,
     holdBack: deps.holdBack,
+    ...(asks ? { asks: () => talkAskCard(asks, talk) } : {}),
   });
 }
 
@@ -103,6 +128,9 @@ interface ChatOnlyDeps {
   ) => { readonly project?: string; readonly open?: () => void; readonly works?: true };
   /** A conversation with an agent of this computer is open, or none. */
   readonly talking: (hubId: string | undefined) => void;
+  /** What the card above a conversation's box reads and acts through: what
+   * its agent asks the person now (`talkAsk.ts`). */
+  readonly asks?: TalkAskApp;
 }
 
 /**
@@ -138,7 +166,8 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     chat.dispose();
   };
   return {
-    render(screen: ChatOnlyScreen, back: () => void): HTMLElement {
+    /** `waiting`: what waits on the Work list `back` opens (`waitingElsewhere`). */
+    render(screen: ChatOnlyScreen, back: () => void, waiting = 0): HTMLElement {
       const key = keyOf(screen);
       if (kept?.key !== key) {
         letGo();
@@ -151,7 +180,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       const mount = (container: HTMLElement) => chat.mount(container);
       if (!("talk" in screen)) {
         return renderAgentChatScreen(
-          { title: sessionTitle(screen.session), machine: screen.source.label },
+          { title: sessionTitle(screen.session), machine: screen.source.label, waiting },
           { back, chat: mount },
         );
       }
@@ -163,6 +192,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
         {
           title: party?.name ?? t("talk.agent"),
           machine: [agent?.project, source.label].filter(Boolean).join(" · "),
+          waiting,
         },
         { back, chat: mount, ...(agent?.open ? { work: agent.open } : {}) },
       );
@@ -186,6 +216,9 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     sync(screen: ChatOnlyScreen | undefined, visible = true): void {
       if (!screen || kept?.key !== keyOf(screen)) letGo();
       kept?.chat.setVisible(visible);
+      // A render follows each listing its computers send and each answer
+      // given: what the agent asks is drawn from them.
+      kept?.chat.asked?.();
     },
     dispose(): void {
       letGo();

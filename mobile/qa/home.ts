@@ -7,7 +7,7 @@ import {
 import { keyAskKey } from "../src/homeKeyAsk";
 import { needsYouKey } from "../src/workWaits";
 import type { HubKeyAsk } from "../src/keyAskWire";
-import { homeRows, markedAgentId, nextHomeRests } from "../src/homeProjection";
+import { homeRows, markedAgentId } from "../src/homeProjection";
 import { savePhoneUpdateDismissal } from "../src/phoneUpdate";
 import { preserveHomeScroll } from "../src/homeScroll";
 import { attachPullToRefresh } from "../src/pullToRefresh";
@@ -180,10 +180,8 @@ let model: CensusModel = {
 	unread: { awaiting: [], outdated },
 	said: talksFixture(
 		(query.get("talks") ?? "none") as TalksScenario,
-		homeRows(listing, Date.now()).rows.flatMap((row) => markedAgentId(row) ?? []),
+		homeRows(listing).rows.flatMap((row) => markedAgentId(row) ?? []),
 	),
-	// As a phone that has just read this listing once.
-	rests: nextHomeRests(new Map(), listing, Date.now()),
 };
 const root = document.getElementById("home-qa")!;
 function draw(): void {

@@ -11,13 +11,23 @@
 // waiting runs changes neither the runners nor the API requests this takes.
 //
 // The wait can only delay checks. It never fails them: it ends after a limit, and
-// the hosted macOS jobs then start.
+// the hosted macOS jobs then start. A run after the merge (after-merge.yml)
+// stands in a line of its own, so that it can see while it waits that one of its
+// own jobs failed, or that a newer push's run waits behind it; it then stops,
+// and its hosted macOS jobs don't start (afterMergeStop, #2866).
 import { appendFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { formatDuration, latestRunJobs } from "./lib/ci-queue-wait.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
 import { repositoryHasLabel } from "./lib/github-labels.mjs";
-import { decideQueueTurn, decideTurn, lastMove, releaseAsksFirst, releaseNeed } from "./lib/hosted-macos-line.mjs";
+import {
+  afterMergeStop,
+  decideQueueTurn,
+  decideTurn,
+  lastMove,
+  releaseAsksFirst,
+  releaseNeed,
+} from "./lib/hosted-macos-line.mjs";
 import { MERGE_QUEUE_BRANCH_PREFIX } from "./lib/main-merge-queue.mjs";
 import { isReleaseTag } from "./lib/public-release-contract.mjs";
 
@@ -35,6 +45,7 @@ const UNFINISHED_RUN_STATUSES = new Set(["pending", ...STARTED_RUN_STATUSES]);
 const RELEASE_WORKFLOW = ".github/workflows/release.yml";
 const PUBLIC_WORKFLOW = ".github/workflows/public-repository.yml";
 const TURN_WORKFLOW = ".github/workflows/hosted-macos-turn.yml";
+export const AFTER_MERGE_WORKFLOW = ".github/workflows/after-merge.yml";
 // The only main and release work: the release itself, and the public checks on
 // main, on what its merge queue is about to put there (#1598), and on the
 // release's exact tag. Everything else waits its turn:
@@ -59,6 +70,11 @@ export const LINE_LIMIT = 80;
 // A merge queue entry that lets a release go first waits in a line of its own,
 // named after its run (#2866).
 export const QUEUE_LINE_PREFIX = "release-first-";
+// A run after the merge waits in a line of its own, named after its run: in the
+// shared line it would wait without a runner, where nothing it does can see
+// that it should stop. after-merge.yml runs one at a time, so this holds at
+// most one Linux job.
+export const AFTER_MERGE_LINE_PREFIX = "after-merge-";
 export const RECHECK_MS = 2 * 60_000;
 // Every workflow run of the repository shares GITHUB_TOKEN's hourly API budget
 // (5,000 requests here). Below this many, a check reads nothing and leaves the
@@ -161,6 +177,26 @@ export function readState({ api, repository, runId, switchedOff = false }) {
   return { release, main, movedAt: lastMove({ runs: [...dispatches, ...landings], main }), ahead };
 }
 
+/**
+ * What afterMergeStop reads besides the times, each when it asks: this run's own
+ * jobs, the newer push runs of after-merge.yml that wait behind it, and when the
+ * newest of its runs that passed ended. Throws when GitHub can't be read or
+ * fewer than API_RESERVE requests remain this hour.
+ */
+export function readAfterMerge({ api, repository, runId }) {
+  reader({ api, repository });
+  const runs = (query) => {
+    const listing = api(`repos/${repository}/actions/workflows/after-merge.yml/runs?${query}`)?.workflow_runs;
+    if (!Array.isArray(listing)) throw new Error(`the listing of the runs after the merge (${query}) is incomplete`);
+    return listing;
+  };
+  return {
+    jobs: () => latestRunJobs(api, repository, runId),
+    newer: () => runs("event=push&status=pending&per_page=10").filter((run) => Number(run.id) > Number(runId)),
+    lastPassedAt: () => Date.parse(runs("branch=main&status=success&per_page=1")[0]?.updated_at ?? ""),
+  };
+}
+
 const describe = ({ run, reason }) =>
   run ? `${run.name} run ${run.id} (${run.event} on ${run.head_branch}) ${reason}` : reason;
 
@@ -168,14 +204,18 @@ const describe = ({ run, reason }) =>
  * Asks `decide` (decideTurn, or decideQueueTurn for a merge queue entry) until
  * the run may start, with `readSwitch()` for whether the rule is switched off and
  * `read(switchedOff)` for what else GitHub knows. `askedAt` is when the run
- * asked. Resolves with why it starts, the time since it asked and the last
- * reason of each run it waited for; it never rejects.
+ * asked. `stop(now)` (afterMergeStop for a run after the merge) can end the
+ * wait without a turn, also when the turn has come; a look at it that fails
+ * changes nothing else. Resolves with why it starts, or `stopped`, the time
+ * since it asked and the last reason of each run it waited for; it never
+ * rejects.
  */
 export async function waitForTurn({
   readSwitch,
   read,
   askedAt,
   decide = decideTurn,
+  stop = () => null,
   recheckMs = RECHECK_MS,
   now = Date.now,
   sleep = delay,
@@ -196,6 +236,13 @@ export async function waitForTurn({
       problemSince ??= times.now;
       decision = decide({ ...times, switchedOff, problem: messageOf(error), problemSince });
     }
+    let stopped = null;
+    try {
+      stopped = stop(times.now);
+    } catch (error) {
+      log(`Could not read whether this run stops waiting: ${messageOf(error)}`);
+    }
+    if (stopped) return { stopped, because: stopped.stop, waitedMs: now() - askedAt, heldBy: [...heldBy.values()] };
     if (decision.start) return { because: decision.because, waitedMs: now() - askedAt, heldBy: [...heldBy.values()] };
     if (decision.run) heldBy.set(decision.run.id, decision);
     log(`${describe(decision)}; checking again in ${formatDuration(recheckMs)}.`);
@@ -217,8 +264,18 @@ export function turnWarning({ because }) {
   return ENDED_BY_LIMIT[because] ? `${ENDED_BY_LIMIT[because]} Its hosted macOS jobs start now.` : null;
 }
 
+const STOPPED = Object.freeze({
+  failed: ({ jobs }) =>
+    `Stopped waiting: this run's own checks did not pass (${jobs.join(", ")}). Its hosted macOS jobs don't run, so its result and its report come now; the next run after the merge checks the same commits. To check this commit again, re-run all its jobs: a rerun of the failed jobs alone leaves the hosted macOS jobs skipped.`,
+  "gave-way": ({ run }) =>
+    `Gave way to run [${run.id}](${run.html_url}), which waits behind this one and checks every commit since the last run that passed. This run is cancelled and reports nothing.`,
+});
+
 /** The step summary in Markdown. */
 export function turnSummary(result) {
+  if (result.stopped) {
+    return `### Hosted macOS turn\n\nAfter ${formatDuration(result.waitedMs)} in line: ${STOPPED[result.stopped.stop](result.stopped)}\n`;
+  }
   const lines = ["### Hosted macOS turn", "", `The turn came ${formatDuration(result.waitedMs)} after this run asked for it.`, ""];
   if (result.heldBy.length > 0) {
     lines.push("At the front of the line it waited for:", "");
@@ -239,6 +296,11 @@ const MODES = Object.freeze({
     // Without it main and release work can't be told apart, so the jobs start.
     if (!workflow || workflow === TURN_WORKFLOW) {
       console.log(`::warning::The calling workflow is unknown (${process.env.GITHUB_WORKFLOW_REF ?? "unset"}), so the hosted macOS jobs start now.`);
+      return;
+    }
+    if (workflow === AFTER_MERGE_WORKFLOW) {
+      console.log("This run after the merge waits for its turn in a line of its own.");
+      appendFileSync(process.env.GITHUB_OUTPUT, `line=${AFTER_MERGE_LINE_PREFIX}${process.env.GITHUB_RUN_ID || Date.now()}\nasked-at=${Date.now()}\n`);
       return;
     }
     if (isMainOrReleaseWork({ event, workflow, refName })) {
@@ -277,12 +339,18 @@ const MODES = Object.freeze({
     const askedAt = Number(process.env.ASKED_AT || Number.NaN);
     if (!Number.isFinite(askedAt)) throw new Error("ASKED_AT must be the time the first job reported");
     const queueEntry = event === "merge_group" && isMainOrReleaseWork({ event, workflow, refName });
+    const runId = process.env.GITHUB_RUN_ID;
+    const afterMerge = workflow === AFTER_MERGE_WORKFLOW;
+    const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
     const result = await waitForTurn({
       readSwitch: () => isSwitchedOff({ api: gitHubApi, repository }),
       read: queueEntry
         ? () => readRelease({ api: gitHubApi, repository })
-        : (switchedOff) => readState({ api: gitHubApi, repository, runId: process.env.GITHUB_RUN_ID, switchedOff }),
+        : (switchedOff) => readState({ api: gitHubApi, repository, runId, switchedOff }),
       decide: queueEntry ? decideQueueTurn : decideTurn,
+      ...(afterMerge
+        ? { stop: (now) => afterMergeStop({ now, askedAt, event, attempt, ...readAfterMerge({ api: gitHubApi, repository, runId }) }) }
+        : {}),
       askedAt,
     });
     const summary = turnSummary(result);
@@ -290,6 +358,9 @@ const MODES = Object.freeze({
     const warning = turnWarning(result);
     if (warning) console.log(`::warning::${warning}`);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+    // The public checks skip their hosted macOS jobs for either, and cancel the
+    // run that gave way.
+    if (result.stopped) appendFileSync(process.env.GITHUB_OUTPUT, `stop=${result.stopped.stop}\n`);
   },
 });
 

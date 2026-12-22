@@ -1,0 +1,153 @@
+// The quick message box's words (#3098): typed here at once, kept by the
+// main window. The box shows what the person types without waiting for the
+// main window, and takes the main window's words only once it has applied
+// every edit the box sent: an older echo never takes back what was typed
+// since.
+import type { QuickMessageAsk, QuickMessageState } from "@/lib/quickMessage/quickMessageProtocol";
+
+/** A file the box added that the main window has not answered for yet:
+ * shown at once, by the box's own id, which the main window keeps. */
+export interface QuickMirrorFile {
+	id: string;
+	fileName: string;
+	mediaType: string;
+	bytes: number;
+	/** The attach that brought it. */
+	seq: number;
+}
+
+export interface QuickMirror {
+	/** This run of the box. */
+	me: string;
+	/** The box's last edit, counted from one; none sent yet is 0. */
+	seq: number;
+	/** The choice or the Send the main window has not applied yet: until it
+	 * has, the words shown are not the recipient's, or are on their way. */
+	awaits: { seq: number; for: "choice" | "send" } | null;
+	/** The run of the main window last heard, and its last state's number. */
+	host?: string;
+	rev: number;
+	/** The recipient shown, and the words. */
+	to: string | null;
+	body: string;
+	files: QuickMirrorFile[];
+}
+
+/** What the box takes of a state: its mirror, and what it tells the main
+ * window again. */
+export interface QuickMirrorVerdict {
+	mirror: QuickMirror;
+	asks: QuickMessageAsk[];
+}
+
+export function quickMirror(me: string): QuickMirror {
+	return { me, seq: 0, awaits: null, rev: 0, to: null, body: "", files: [] };
+}
+
+/** The box once `state` came, or undefined when the state is no newer than
+ * one taken from the same main window: then none of it is shown. The words
+ * and the recipient follow the main window's only once it applied the box's
+ * last edit; until then they stay as typed. */
+export function mirrorState(mirror: QuickMirror, state: QuickMessageState): QuickMirrorVerdict | undefined {
+	if (state.host === mirror.host && state.rev <= mirror.rev) return undefined;
+	const next = { ...mirror, host: state.host, rev: state.rev };
+	if (mirror.host !== undefined && state.host !== mirror.host) return restarted(next, state);
+	// A file the main window answered for is in its draft, or was refused.
+	const answered = state.applied.from === mirror.me ? state.applied.seq : 0;
+	const files = mirror.files.filter((file) => file.seq > answered);
+	if (mirror.seq > 0 && answered < mirror.seq) return { mirror: { ...next, files }, asks: [] };
+	return {
+		mirror: { ...next, files, awaits: null, to: state.chosen, body: state.draft?.body ?? "" },
+		asks: [],
+	};
+}
+
+/** A main window that started again lost its draft with it: the words the
+ * box shows are the only copy. They stay, and go to the new one for the
+ * recipient shown while it is still listed; a Send it never answered is not
+ * sent again by itself. Only a box with no words takes the new one's. */
+function restarted(next: QuickMirror, state: QuickMessageState): QuickMirrorVerdict {
+	const kept = { ...next, awaits: null, files: [] };
+	if (!next.body.trim()) return { mirror: { ...kept, to: state.chosen, body: state.draft?.body ?? "" }, asks: [] };
+	const to = next.to;
+	const listed = to !== null && state.recipients.some((each) => each.id === to && each.kind !== "opensInDure");
+	// Words with nobody to go to: shown until the person picks someone.
+	if (!listed) return { mirror: { ...kept, to: null }, asks: [] };
+	const choose = next.seq + 1;
+	const write = choose + 1;
+	return {
+		mirror: { ...kept, seq: write },
+		asks: [
+			{ kind: "choose", seq: choose, id: to },
+			{ kind: "write", seq: write, to, body: next.body },
+		],
+	};
+}
+
+/** Whether the box waits for the main window to apply a choice or a Send:
+ * the field takes no words meanwhile. */
+export function mirrorWaits(mirror: QuickMirror): boolean {
+	return mirror.awaits !== null;
+}
+
+/** Whether a Send of the box is on its way to the main window. */
+export function mirrorAwaitsSend(mirror: QuickMirror): boolean {
+	return mirror.awaits?.for === "send";
+}
+
+/** Whether the words shown are on their way: a Send the main window has not
+ * applied yet, or the main window sending the draft the box shows. */
+export function mirrorSending(mirror: QuickMirror, state: QuickMessageState | undefined): boolean {
+	if (mirrorAwaitsSend(mirror)) return true;
+	return mirror.to !== null && state?.chosen === mirror.to && state.draft?.sending === true;
+}
+
+/** The mirror after the person typed `body`: the edit's number to send. */
+export function mirrorWrite(mirror: QuickMirror, body: string): QuickMirror {
+	return { ...mirror, seq: mirror.seq + 1, body };
+}
+
+/** The mirror after the person chose `to`: its words and files come from
+ * the main window. */
+export function mirrorChoose(mirror: QuickMirror, to: string): QuickMirror {
+	const seq = mirror.seq + 1;
+	return { ...mirror, seq, awaits: { seq, for: "choice" }, to, body: "", files: [] };
+}
+
+/** The mirror after Send: the words wait for the main window's answer. */
+export function mirrorSend(mirror: QuickMirror): QuickMirror {
+	const seq = mirror.seq + 1;
+	return { ...mirror, seq, awaits: { seq, for: "send" } };
+}
+
+/** The mirror after the person added `added`, shown at once: the attach's
+ * number and the ids the box gives the files. */
+export function mirrorAttach(
+	mirror: QuickMirror,
+	added: readonly Omit<QuickMirrorFile, "id" | "seq">[],
+): { mirror: QuickMirror; seq: number; ids: string[] } {
+	const seq = mirror.seq + 1;
+	const files = added.map(({ fileName, mediaType, bytes }, at) => ({
+		id: `${mirror.me}:${seq}:${at}`,
+		fileName,
+		mediaType,
+		bytes,
+		seq,
+	}));
+	return { mirror: { ...mirror, seq, files: [...mirror.files, ...files] }, seq, ids: files.map((file) => file.id) };
+}
+
+/** The mirror after the person took away the file `id`. */
+export function mirrorDetach(mirror: QuickMirror, id: string): QuickMirror {
+	return { ...mirror, files: mirror.files.filter((file) => file.id !== id) };
+}
+
+/** The files the box shows: the main window's, then those the box added
+ * that it has not answered for yet. */
+export function mirrorFiles<File extends { id: string }>(
+	mirror: QuickMirror,
+	files: readonly File[],
+): (File | QuickMirrorFile)[] {
+	const held = new Set(files.map((file) => file.id));
+	return [...files, ...mirror.files.filter((file) => !held.has(file.id))];
+}

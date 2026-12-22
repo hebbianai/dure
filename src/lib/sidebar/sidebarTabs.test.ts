@@ -30,6 +30,11 @@ describe("normalizeSidebarTab", () => {
     expect(normalizeSidebarTab("spacesRedesign")).toBe("spaces");
   });
 
+  // A window saved with Dure Tag's pane open (#2969) opens on Spaces.
+  it("moves the removed Dure Tag tab to spaces", () => {
+    expect(normalizeSidebarTab("tag")).toBe("spaces");
+  });
+
   it("uses spaces for missing or unknown persisted values", () => {
     expect(normalizeSidebarTab(undefined)).toBe("spaces");
     expect(normalizeSidebarTab("unknown")).toBe("spaces");

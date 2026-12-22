@@ -1,33 +1,68 @@
+import { clearLoginIdentityCache } from "@/lib/agents/loginIdentity";
 import {
 	providerAccountRemoveCmd,
 	providerLoginCmd,
 } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
+import { isCheckedProvider } from "@/lib/usage/accountUsageProfiles";
+import { refreshProviderUsage } from "@/lib/usage/providerUsageRefresh";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
-import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
+import {
+	type OpenCommandTerminalOptions,
+	openCommandTerminalOn,
+	openCommandTerminalPanel,
+} from "@/lib/workspace/dock/openCommandTerminal";
 import { useStore } from "@/store";
 import type { AccountProfile, Provider } from "@/types";
+
+/** Opens a command pane in the active Space and reveals Spaces in front of
+ * Work so the pane is immediately visible to the person who asked for it. */
+function openCommandInActiveSpace(
+	options: OpenCommandTerminalOptions,
+): boolean {
+	const state = useStore.getState();
+	const api = getDockview(state.activeSpaceId);
+	if (api) {
+		openCommandTerminalOn(api, options);
+		state.setActiveSpace(state.activeSpaceId, "reveal");
+		return true;
+	}
+	if (!state.spaces.some((space) => space.id === state.activeSpaceId)) {
+		return false;
+	}
+	openCommandTerminalPanel(state.activeSpaceId, options);
+	return true;
+}
 
 /**
  * Opens the provider's own sign-in for one login in the active Space: an
  * account profile, or the provider's default login without `account`. The
  * pane runs the provider CLI against that login's directory, where Runs and
  * the backend read it, and closes once the sign-in succeeds; a failed one
- * stays open to read. False when no Space is open to hold the pane.
+ * stays open to read. Brings the active Space forward when Work is in front,
+ * and refreshes the provider's account usage once sign-in exits cleanly.
+ * False when no Space is open to hold the pane.
  */
 export function openProviderSignIn(
 	provider: Provider,
 	name: string,
 	account?: AccountProfile,
 ): boolean {
-	const api = getDockview(useStore.getState().activeSpaceId);
-	if (!api) return false;
-	openCommandTerminalOn(api, {
+	return openCommandInActiveSpace({
 		title: t("common.loginWithName", { name }),
 		command: providerLoginCmd(provider, account),
 		closeOnSuccess: true,
+		onExit: (receipt) => {
+			if (receipt.exitCode !== 0) return;
+			clearLoginIdentityCache(provider, account?.dir);
+			if (isCheckedProvider(provider)) {
+				void refreshProviderUsage(
+					provider,
+					useStore.getState().accounts,
+				).catch(() => {});
+			}
+		},
 	});
-	return true;
 }
 
 /**
@@ -39,12 +74,10 @@ export function openProviderSignIn(
  */
 export function openProviderAccountRemoval(account: AccountProfile): boolean {
 	const command = providerAccountRemoveCmd(account);
-	const api = getDockview(useStore.getState().activeSpaceId);
-	if (!command || !api) return false;
-	openCommandTerminalOn(api, {
+	if (!command) return false;
+	return openCommandInActiveSpace({
 		title: t("common.removeWithName", { name: account.name }),
 		command,
 		closeOnSuccess: true,
 	});
-	return true;
 }

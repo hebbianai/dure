@@ -50,10 +50,11 @@ fi
 HMUX_GHOSTTY_VT_PROOF_PREFIX=$hmux_product_proof
 export HMUX_GHOSTTY_VT_PROOF_PREFIX
 
-# The Linux release builder is a macOS ARM64 host, and a Linux host builds the
-# same static target for its tests. Rust's final link remains
-# the repository-pinned rust-lld boundary; only cc-rs's target C shim and its
-# archive need a cross tool. Copy the receipt-pinned Zig toolchain archive into
+# The Linux release builder is a Linux x86_64 host (a Mac with Apple silicon
+# builds the same static targets), and Linux hosts build them for their tests.
+# Rust's final link remains the repository-pinned rust-lld boundary; only
+# cc-rs's target C shim and its archive need a cross tool. Copy the
+# receipt-pinned Zig toolchain archive into
 # an invocation-owned root and rehash it before extraction, so the wrappers
 # never execute a mutable provenance pathname after receipt validation.
 # cc-rs's Rust target spelling is not a Zig target query; disabling its default

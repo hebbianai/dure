@@ -75,6 +75,8 @@ pub const SESSION_FILE_ROUTE_CAPABILITY: &str = "session_file_route_v1";
 #[cfg(feature = "local-runtime")]
 mod session_builds;
 mod session_liveness;
+#[cfg(all(any(unix, windows), feature = "local-runtime"))]
+mod session_processes;
 mod shell_bridge;
 #[cfg(feature = "local-runtime")]
 mod standalone_completed_target;
@@ -160,6 +162,8 @@ pub use session_liveness::{
     LivenessState, Recoverability, SessionLiveness, SessionLivenessInput, liveness_state_name,
     project_session_liveness, recoverability_name,
 };
+#[cfg(all(any(unix, windows), feature = "local-runtime"))]
+pub use session_processes::local_session_processes_gone;
 #[cfg(feature = "terminal-state-stream")]
 pub use terminal_surface::{
     FrameHold, FreshAgentPromptDelivery, TerminalAgentPromptError, TerminalAgentPromptHeld,
@@ -265,9 +269,9 @@ pub use host_socket_owner::local_host_socket_owner_absent;
 #[cfg(all(unix, feature = "local-runtime"))]
 pub use legacy_terminate::{
     LocalProcessGenerationStatus, ProviderSessionCensus, exact_local_process_generation,
-    exact_process_start_unix_ms, local_process_exit_finished, local_process_generation_retained,
-    local_process_ids, local_process_session_is_stably_empty, probe_local_process_generation,
-    provider_process_session_census,
+    exact_local_process_parent, exact_process_start_unix_ms, local_process_exit_finished,
+    local_process_generation_retained, local_process_ids, local_process_session_is_stably_empty,
+    probe_local_process_generation, provider_process_session_census,
 };
 #[cfg(all(unix, feature = "local-runtime"))]
 mod boot_identity;

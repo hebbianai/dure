@@ -267,7 +267,7 @@ describe("push-gate-scope", () => {
       "app-core",
       "qa-tooling",
     ]);
-    expect(classifyChangedPaths(["src-tauri/src/plugin_bundled_package/slack.rs"])).toEqual([
+    expect(classifyChangedPaths(["src-tauri/src/dure_backend_transport/operations.json"])).toEqual([
       "app-core",
       "desktop",
     ]);
@@ -504,7 +504,7 @@ describe("push-gate-scope", () => {
       ["crates/dure-hub-protocol/src/lib.rs", ["app-core"]],
       ["mobile/push-service/service.mjs", ["app-core"]],
       ["src-tauri/src/lib.rs", ["desktop"]],
-      ["src-tauri/src/plugin_bundled_package/slack.rs", ["app-core", "desktop"]],
+      ["src-tauri/src/dure_backend_transport/operations.json", ["app-core", "desktop"]],
       ["src-tauri/resources/managed-claude-hook.py", ["desktop", "hmux-core"]],
       ["scripts/qa/fixtures/claude-background-work.json", ["app-core"]],
       ["hmux/crates/hmux-client/src/lib.rs", ["hmux-core"]],

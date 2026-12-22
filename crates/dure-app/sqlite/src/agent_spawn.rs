@@ -942,12 +942,14 @@ impl SqliteDomainStore {
                 }))
     }
 
-    /// Select one successful Run per environment, restricted to this exact login.
+    /// For a project, select its last successful Cloud Run, including Default.
+    /// Otherwise, select up to ten different recently used non-default environments.
     /// As with listing, the index selects candidates and the journal proves them.
     pub async fn recent_cloud_runs(
         &self,
         provider: &dure_app::ProviderIdV1,
         login: &dure_app::AgentExecutionProfileV1,
+        project: Option<&str>,
     ) -> Result<Vec<AgentSpawnJournalReceiptV1>, DomainStoreErrorV1> {
         let dure_app::AgentExecutionProfileV1::CredentialReference {
             reference_id,
@@ -965,12 +967,14 @@ impl SqliteDomainStore {
                     ) AS by_environment
                 FROM agent_spawn_receipts WHERE state = 'succeeded'
                   AND json_extract(receipt_json, '$.plan.request.worktree.kind') = 'cloud'
-                  AND json_extract(receipt_json, '$.plan.request.worktree.environmentId') IS NOT NULL
+                  AND ((?4 IS NULL AND json_extract(receipt_json, '$.plan.request.worktree.environmentId') IS NOT NULL)
+                    OR json_extract(receipt_json, '$.plan.request.projectId') = ?4)
                   AND json_extract(receipt_json, '$.plan.request.providerId') = ?1
                   AND json_extract(receipt_json, '$.plan.request.executionProfile.reference_id') = ?2
                   AND json_extract(receipt_json, '$.plan.request.executionProfile.credential_generation') = ?3
-            ) WHERE by_environment = 1 ORDER BY created_at_ms DESC, operation_id DESC LIMIT 10"#,
-        ).bind(provider.as_str()).bind(reference_id).bind(generation)
+            ) WHERE by_environment = 1 ORDER BY created_at_ms DESC, operation_id DESC LIMIT ?5"#,
+        ).bind(provider.as_str()).bind(reference_id).bind(generation).bind(project)
+            .bind(if project.is_some() { 1 } else { 10 })
             .fetch_all(&self.pool).await.map_err(|error| map_sqlx("recent_cloud_runs", error))?;
         let mut runs = Vec::with_capacity(ids.len());
         for id in ids {
@@ -980,6 +984,7 @@ impl SqliteDomainStore {
                 && run.state == AgentSpawnJournalStateV1::Succeeded
                 && &run.plan.request.provider_id == provider
                 && &run.plan.request.execution_profile == login
+                && project.is_none_or(|id| run.plan.request.project_id.as_str() == id)
             {
                 runs.push(run);
             }

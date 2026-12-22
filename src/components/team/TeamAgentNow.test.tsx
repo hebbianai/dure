@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenAgentWorkProvider, TeamAgentNow } from "@/components/team/TeamAgentNow";
@@ -10,8 +10,12 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { TeamAgent, TeamListedConversation, TeamPrincipal } from "@/lib/team/teamModel";
+import { compactDuration } from "@/lib/ui/moment";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
+
+const resume = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+vi.mock("@/components/sessions/useEndedSessionRecovery", () => ({ resumeEndedAgent: resume }));
 
 const viewer = "prn-me";
 const me: TeamPrincipal = { kind: "person", id: viewer, name: "Me", handle: "me" };
@@ -93,19 +97,19 @@ describe("TeamAgentNow", () => {
 		runsHere("working", { state: "working", message: "Reading files" });
 		shows();
 		expect(line()).toBe(
-			`${t("common.working")}·1m·${t("agents.row.programQuote", { message: "Reading files" })}`,
+			`${t("common.working")}·${compactDuration([[1, "minute"]])}·${t("agents.row.programQuote", { message: "Reading files" })}`,
 		);
 		cleanup();
 		runsHere("connecting");
 		shows();
-		expect(line()).toBe(`${t("common.connecting")}·1m`);
+		expect(line()).toBe(`${t("common.connecting")}·${compactDuration([[1, "minute"]])}`);
 	});
 
 	it("keeps counting once the agent wrote back and works on: since its Host showed the running turn start", () => {
 		said = [[viewer, 600], ["prn-helper", 65]];
 		runsHere("working", { state: "working" });
 		shows();
-		expect(line()).toBe(`${t("common.working")}·3m`);
+		expect(line()).toBe(`${t("common.working")}·${compactDuration([[3, "minute"]])}`);
 	});
 
 	it("says no time in a turn's first minute", () => {
@@ -125,7 +129,7 @@ describe("TeamAgentNow", () => {
 	it("says its Host has had no sign of activity for long, in the pane's own words, and stops moving", () => {
 		runsHere("working", { state: "working" }, true);
 		shows();
-		expect(line()).toBe(`${t("agents.progress.unconfirmed")}·1m`);
+		expect(line()).toBe(`${t("agents.progress.unconfirmed")}·${compactDuration([[1, "minute"]])}`);
 		expect(screen.getByText(t("agents.progress.unconfirmed")).getAttribute("title")).toBe(
 			t("agents.progress.unconfirmedDescription"),
 		);
@@ -139,7 +143,7 @@ describe("TeamAgentNow", () => {
 		);
 	});
 
-	it("opens the agent's work from an approval or a question, which the box under it can't answer", () => {
+	it("opens the agent's answerable surface from approval, input, and sign-in marks", () => {
 		const openWork = vi.fn();
 		runsHere("blocked", { state: "blocked", blocked_kind: "permission", message: "Bash: pnpm db:migrate" });
 		shows(undefined, openWork);
@@ -147,12 +151,18 @@ describe("TeamAgentNow", () => {
 			`${t("agents.status.approvalRequired")}${t("agents.row.programQuote", { message: "Bash: pnpm db:migrate" })}`,
 		);
 		fireEvent.click(showWork() as HTMLElement);
-		expect(openWork).toHaveBeenCalledTimes(1);
+		expect(openWork).toHaveBeenNthCalledWith(1, "blocked");
 		cleanup();
 		runsHere("input", { state: "blocked", blocked_kind: "question", message: "Which branch?" });
 		shows(undefined, openWork);
 		fireEvent.click(showWork() as HTMLElement);
-		expect(openWork).toHaveBeenCalledTimes(2);
+		expect(openWork).toHaveBeenNthCalledWith(2, "input");
+		cleanup();
+		runsHere("signedOut");
+		shows(undefined, openWork);
+		expect(line()).toBe(t("agents.status.signedOut"));
+		fireEvent.click(showWork() as HTMLElement);
+		expect(openWork).toHaveBeenNthCalledWith(3, "signedOut");
 	});
 
 	it("stays words where there is no work to open, or the wait isn't answered there", () => {
@@ -169,11 +179,28 @@ describe("TeamAgentNow", () => {
 	it("says the session ended, and never calls one it can't reach ended", () => {
 		runsHere("exited");
 		shows();
-		expect(line()).toBe(t("common.exited"));
+		expect(line()).toBe(`${t("work.conversations.notRunning")}${t("common.resumeContinue")}`);
 		cleanup();
 		runsHere("unknown");
 		shows();
 		expect(line()).toBe(t("agents.status.unknown"));
+	});
+
+	it("offers Resume above the box for an agent of this app whose session ended, and runs the one Resume (#3407)", async () => {
+		runsHere("exited");
+		shows();
+		fireEvent.click(screen.getByRole("button", { name: t("common.resumeContinue") }));
+		await waitFor(() => expect(resume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "agent-helper" })));
+		for (const state of ["working", "unknown", "waiting"] as const) {
+			cleanup();
+			runsHere(state);
+			shows();
+			expect(screen.queryByRole("button", { name: t("common.resumeContinue") })).toBeNull();
+		}
+		// One its workspace says ended has nothing here to resume.
+		cleanup();
+		shows({ ...helper, state: "offline" });
+		expect(line()).toBe(t("work.conversations.notRunning"));
 	});
 
 	it("shows nothing while the agent rests, or for a person", () => {
@@ -186,13 +213,13 @@ describe("TeamAgentNow", () => {
 
 	it("reads an agent this app doesn't run as its workspace says", () => {
 		shows({ ...helper, state: "working" });
-		expect(line()).toBe(`${t("common.working")}·1m`);
+		expect(line()).toBe(`${t("common.working")}·${compactDuration([[1, "minute"]])}`);
 		cleanup();
 		shows({ ...helper, state: "needs_owner" });
 		expect(line()).toBe(t("agents.status.approvalRequired"));
 		cleanup();
 		shows({ ...helper, state: "offline" });
-		expect(line()).toBe(t("common.exited"));
+		expect(line()).toBe(t("work.conversations.notRunning"));
 		// A workspace that says nothing of it has not said it can't be reached.
 		cleanup();
 		shows(helper);

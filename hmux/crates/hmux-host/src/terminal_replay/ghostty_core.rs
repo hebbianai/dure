@@ -1,8 +1,9 @@
 use super::cold_history::{
-    ColdHistoryIdentity, HistoryBoundary, HistoryTransferAck, HistoryTransferOffer,
-    LogicalCellAnchor, expected_append_acknowledgement, initial_root_digest,
+    ColdHistoryIdentity, ColdHistoryProjectionSource, HistoryBoundary, HistoryTransferAck,
+    HistoryTransferOffer, LogicalCellAnchor, expected_append_acknowledgement, initial_root_digest,
 };
 use super::composite_viewport_source::HotHistoryViewportSource;
+use super::ghostty_state_projection::projected_cell_width;
 use super::history_find::{FindScan, FindScanControl};
 use super::line_reading::RowCell;
 use super::terminal_core::{
@@ -20,14 +21,16 @@ use super::{
 };
 use crate::local_protocol::ScreenSnapshotProfile;
 use crate::tab_stop_repaint::home_column_after_tab_stops;
+use std::fmt::Write as _;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::{Condvar, Mutex, OnceLock};
 use terminal_core_ghostty::{
     Core, Format, HistoryPrefixOffer, IndexedScreenRow, Mutation, Observation, ProjectedCell,
-    ProjectedColorOverrides, ProjectedRow, ProjectedTables, ProjectionKind,
+    ProjectedColor, ProjectedColorOverrides, ProjectedRow, ProjectedStyle, ProjectedTables,
+    ProjectionKind,
 };
-use terminal_state_protocol::{BufferId, TerminalColorOverrides};
+use terminal_state_protocol::{BufferId, TerminalColorOverrides, UnicodeWidthProfile};
 
 // The exact pin retains at most 4 KiB of one unfinished continuation. At one
 // column that can span 4,096 physical rows, so one bounded offer must be able
@@ -44,6 +47,11 @@ const ALTERNATE_LOGICAL_LINE_BASE: u64 = 1 << 40;
 const MAIN_SCREEN: &[u8] = b"\x1b[?1049l";
 const ALTERNATE_SCREEN: &[u8] = b"\x1b[?1049h";
 const RESET_VISIBLE: &[u8] = b"\x1b[?25l\x1b[0m\x1b[?6l\x1b[?7h\x1b[H\x1b[2J";
+const HISTORY_PREFIX: &[u8] = b"\r\x1b[0m";
+const SGR_RESET: &[u8] = b"\x1b[0m";
+const REPAINT_HISTORY_CHUNK_ROWS: usize = 256;
+const REPAINT_COLD_CHUNK_ROWS: u16 = 256;
+const REPAINT_HOT_CHUNK_BYTES: usize = 16 * 1024 * 1024;
 
 #[cfg(test)]
 #[derive(Default)]
@@ -567,24 +575,41 @@ fn staggered_attachment_union_stops_at_the_capture_byte_boundary() {
     ));
 }
 
+/// The largest legal capture stalls PTY ingest for a few times what the same
+/// capture does on a terminal with no history behind its screen.
+///
+/// PTY ingest waits for the capture's lock, so the stall is what the capture
+/// costs. Both stalls are measured here, in this run and the same way, so the
+/// claim holds on any machine. A capture copies only the rows it was asked
+/// for and indexes the history retained behind them, which on a full terminal
+/// costs about as much again. Copying every retained row as well would stall
+/// ingest about five times as long as with no history. The two terminals take
+/// turns and each side takes its median, so neither a preemption nor a runner
+/// that grows busier decides the outcome.
 #[test]
 fn worst_legal_capture_does_not_stall_concurrent_pty_ingest() {
     // The most cells a terminal may have, and as many of its oldest rows.
     const COLUMNS: usize = 512;
     const ROWS: u16 = 512;
+    const HISTORY_LINES: usize = 4_096;
     const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
-    const MAX_INGEST_DELAY: std::time::Duration = std::time::Duration::from_millis(60);
-    let mut adapter =
-        GhosttyCoreAdapter::new_bounded_for_test(ROWS, COLUMNS as u16, 4_096).unwrap();
+    const SAMPLES: usize = 11;
+    /// How many times the screen-only stall the full terminal's may be: above
+    /// what indexing the history adds (about twice), below what copying all of
+    /// it as well would (about five times).
+    const HISTORY_STALL_FACTOR: u32 = 4;
     let line = format!("{}\r\n", "x".repeat(COLUMNS));
-    adapter.process(line.repeat(4_096).as_bytes()).unwrap();
-    let adapter = Arc::new(Mutex::new(adapter));
-    let request = ViewportCaptureRequest::tail_for_test(ROWS);
-    let mut delays = Vec::new();
-
-    for _ in 0..10 {
-        let capture_adapter = Arc::clone(&adapter);
-        let request = request.clone();
+    let terminal = |lines: usize| {
+        let mut adapter =
+            GhosttyCoreAdapter::new_bounded_for_test(ROWS, COLUMNS as u16, HISTORY_LINES).unwrap();
+        adapter.process(line.repeat(lines).as_bytes()).unwrap();
+        Arc::new(Mutex::new(adapter))
+    };
+    let screen_only = terminal(usize::from(ROWS));
+    let full = terminal(HISTORY_LINES + usize::from(ROWS));
+    let stall = |adapter: &Arc<Mutex<GhosttyCoreAdapter>>| {
+        let capture_adapter = Arc::clone(adapter);
+        let request = ViewportCaptureRequest::tail_for_test(ROWS);
         let (locked_tx, locked_rx) = std::sync::mpsc::sync_channel(1);
         let capture = std::thread::spawn(move || {
             let adapter = capture_adapter.lock().unwrap();
@@ -594,19 +619,36 @@ fn worst_legal_capture_does_not_stall_concurrent_pty_ingest() {
         locked_rx.recv().unwrap();
         let started = std::time::Instant::now();
         adapter.lock().unwrap().process(b"x").unwrap();
-        delays.push(started.elapsed());
+        let stalled = started.elapsed();
         capture
             .join()
             .unwrap()
             .unwrap_or_else(|error| panic!("the largest view is refused: {error}"));
+        stalled
+    };
+
+    let mut screen_only_stalls = Vec::with_capacity(SAMPLES);
+    let mut full_stalls = Vec::with_capacity(SAMPLES);
+    for _ in 0..SAMPLES {
+        screen_only_stalls.push(stall(&screen_only));
+        full_stalls.push(stall(&full));
     }
 
-    delays.sort_unstable();
-    let p95 = delays[9];
-    eprintln!("worst legal capture PTY-ingest delays: p95={p95:?}, samples={delays:?}");
+    screen_only_stalls.sort_unstable();
+    full_stalls.sort_unstable();
+    let baseline = screen_only_stalls[SAMPLES / 2];
+    let stalled = full_stalls[SAMPLES / 2];
+    let allowed = baseline * HISTORY_STALL_FACTOR;
+    eprintln!(
+        "worst legal capture PTY-ingest stall: median={stalled:?}, allowed={allowed:?}, \
+         samples={full_stalls:?}; the same capture with no history: median={baseline:?}, \
+         samples={screen_only_stalls:?}"
+    );
     assert!(
-        p95 < MAX_INGEST_DELAY,
-        "bounded source capture delayed PTY ingest for {p95:?}: {delays:?}"
+        stalled <= allowed,
+        "the largest legal capture stalled PTY ingest for {stalled:?}, more than \
+         {HISTORY_STALL_FACTOR} times the {baseline:?} the same capture stalls it with no \
+         history: {full_stalls:?}"
     );
 }
 
@@ -1167,24 +1209,17 @@ impl GhosttyCoreAdapter {
             .expect("format styled Ghostty core")
     }
 
-    /// The normal screen painted from its top row, after its history unless
-    /// `omit_history`. The formatter leaves out blank rows at the end of what
-    /// it formats, so the history goes whole into the receiver's scrollback,
-    /// trailing blank rows included, before the screen is painted.
-    fn styled_screen_after_history(
+    /// The normal screen painted from its top row, after its hot history.
+    /// The formatter leaves out blank rows at the end of what it formats, so
+    /// the history goes whole into the receiver's scrollback, trailing blank
+    /// rows included, before the screen is painted.
+    fn styled_screen_after_hot_history(
         &self,
         observation: Observation,
-        omit_history: bool,
+        screen: &[u8],
     ) -> Result<Vec<u8>, TerminalReplayError> {
-        let screen = self
-            .core
-            .format(Format::StyledActiveVt)
-            .map_err(|error| engine_error("format active screen", error.0))?;
-        if omit_history {
-            return Ok(screen);
-        }
         // The history starts at the receiver's first column, in no style.
-        let mut bytes = b"\r\x1b[0m".to_vec();
+        let mut bytes = HISTORY_PREFIX.to_vec();
         bytes.extend(
             self.core
                 .format(Format::StyledHistoryVt)
@@ -1199,12 +1234,137 @@ impl GhosttyCoreAdapter {
         // the first blank row.
         let line_feeds = usize::from(observation.rows) + blank_tail
             - usize::from(blank_tail == observation.scrollback_rows);
-        bytes.extend_from_slice(b"\x1b[0m");
+        bytes.extend_from_slice(SGR_RESET);
         for _ in 0..line_feeds {
             bytes.extend_from_slice(b"\r\n");
         }
-        bytes.extend_from_slice(&screen);
+        bytes.extend_from_slice(screen);
         Ok(bytes)
+    }
+
+    /// Collects history rows from newest to oldest across hot scrollback and
+    /// durable cold history, stopping before exceeding `maximum` so older rows
+    /// drop cleanly instead of losing all history and styles.
+    fn bounded_history_repaint(
+        &self,
+        observation: Observation,
+        screen: Vec<u8>,
+        cold_history: Option<&ColdHistoryProjectionSource>,
+        maximum: usize,
+    ) -> Result<SnapshotRepaint, TerminalReplayError> {
+        let scrollback_push_bytes = usize::from(observation.rows).saturating_mul(2);
+        let envelope_bytes = HISTORY_PREFIX
+            .len()
+            .saturating_add(SGR_RESET.len())
+            .saturating_add(scrollback_push_bytes)
+            .saturating_add(screen.len());
+        if envelope_bytes > maximum {
+            return Ok(SnapshotRepaint {
+                bytes: screen,
+                truncated: true,
+                actual_profile: None,
+            });
+        }
+
+        let mut collector = HistoryRepaintCollector::new(
+            usize::from(observation.columns),
+            maximum - envelope_bytes,
+        );
+
+        let mut hot_end = observation.scrollback_rows;
+        while hot_end > 0 && !collector.truncated {
+            let start = hot_end.saturating_sub(REPAINT_HISTORY_CHUNK_ROWS);
+            let count = hot_end - start;
+            let projection = self
+                .core
+                .track_history_row(start)
+                .map_err(|error| engine_error("track hot history for repaint", error.0))?
+                .project_rows_with_budget(observation.columns, count, REPAINT_HOT_CHUNK_BYTES)
+                .map_err(|error| engine_error("project hot history for repaint", error.0))?;
+            for row in projection.rows.iter().rev() {
+                if !collector.push_row(row, &projection.tables) {
+                    break;
+                }
+            }
+            hot_end = start;
+        }
+
+        if !collector.truncated {
+            if let Some(cold) =
+                cold_history.filter(|cold| cold.has_rows_before(self.next_logical_line_id))
+            {
+                let seam_line_id = self.next_logical_line_id;
+                let geometry = ViewportProjectionGeometry {
+                    columns: observation.columns,
+                    viewport_rows: REPAINT_COLD_CHUNK_ROWS,
+                    terminal_revision: 0,
+                    unicode_width: UnicodeWidthProfile::default(),
+                    visit_budget: HISTORY_OFFER_MAX_ROWS,
+                };
+                let mut anchor = cold.tail_anchor();
+                loop {
+                    let moved =
+                        match anchor.move_rows(-i64::from(REPAINT_COLD_CHUNK_ROWS), &geometry) {
+                            Ok(moved) => moved,
+                            Err(ViewportAnchorError::Pruned) => break,
+                            Err(ViewportAnchorError::Unavailable(
+                                TerminalReplayError::ColdHistoryProjectionBudgetExceeded,
+                            )) => {
+                                collector.truncated = true;
+                                break;
+                            }
+                            Err(error) => return Err(error.into_terminal_error()),
+                        };
+                    if moved == 0 {
+                        break;
+                    }
+                    let projection = match anchor.project_native_rows(&geometry) {
+                        Ok(projection) => projection,
+                        Err(ViewportAnchorError::Pruned) => break,
+                        Err(error) => return Err(error.into_terminal_error()),
+                    };
+                    let fresh = usize::try_from(moved.unsigned_abs())
+                        .unwrap_or(usize::MAX)
+                        .min(projection.rows.len());
+                    for native in projection.rows[..fresh].iter().rev() {
+                        if native.anchor.logical_line_id >= seam_line_id {
+                            continue;
+                        }
+                        if !collector.push_row(&native.row, &projection.tables) {
+                            break;
+                        }
+                    }
+                    if collector.truncated {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if collector.chunks_reversed.is_empty() {
+            return Ok(SnapshotRepaint {
+                bytes: screen,
+                truncated: collector.truncated,
+                actual_profile: None,
+            });
+        }
+
+        let mut bytes = Vec::with_capacity(envelope_bytes + collector.used_bytes);
+        bytes.extend_from_slice(HISTORY_PREFIX);
+        for chunk in collector.chunks_reversed.iter().rev() {
+            bytes.extend_from_slice(chunk);
+        }
+        bytes.extend_from_slice(SGR_RESET);
+        for _ in 0..usize::from(observation.rows) {
+            bytes.extend_from_slice(b"\r\n");
+        }
+        bytes.extend_from_slice(&screen);
+        debug_assert!(bytes.len() <= maximum);
+        Ok(SnapshotRepaint {
+            bytes,
+            truncated: collector.truncated,
+            actual_profile: None,
+        })
     }
 
     fn truncated_plain_repaint(
@@ -1274,6 +1434,204 @@ fn repaint_suffix(observation: Observation) -> Vec<u8> {
         b"\x1b[?25l"
     });
     suffix
+}
+
+#[derive(Clone, Copy)]
+struct CollectedRowMeta {
+    continues: bool,
+    has_emitted_cells: bool,
+    starts_with_wide: bool,
+}
+
+struct HistoryRepaintCollector {
+    columns: usize,
+    budget: usize,
+    used_bytes: usize,
+    chunks_reversed: Vec<Vec<u8>>,
+    next_row: Option<CollectedRowMeta>,
+    truncated: bool,
+}
+
+impl HistoryRepaintCollector {
+    fn new(columns: usize, budget: usize) -> Self {
+        Self {
+            columns,
+            budget,
+            used_bytes: 0,
+            chunks_reversed: Vec::new(),
+            next_row: None,
+            truncated: false,
+        }
+    }
+
+    fn push_row(&mut self, row: &ProjectedRow, tables: &ProjectedTables) -> bool {
+        let next_meta = self.next_row;
+        let can_soft_wrap = row.wraps
+            && row.cells.len() == self.columns
+            && next_meta.is_some_and(|next| next.continues && next.has_emitted_cells);
+        let emit_len = if can_soft_wrap {
+            if next_meta.is_some_and(|next| next.starts_with_wide)
+                && self.columns > 0
+                && is_default_blank_cell(tables, &row.cells[self.columns - 1])
+            {
+                self.columns - 1
+            } else {
+                self.columns
+            }
+        } else {
+            row.cells
+                .iter()
+                .rposition(|cell| !is_default_blank_cell(tables, cell))
+                .map_or(0, |last| last + 1)
+        };
+
+        let mut formatted = Vec::with_capacity(emit_len.saturating_add(8));
+        let mut current_style = ProjectedStyle::default();
+        let mut current_link = "";
+        for column in 0..emit_len {
+            if projected_cell_width(&row.cells, column) == 0 {
+                continue;
+            }
+            let cell = &row.cells[column];
+            let link = safe_hyperlink(tables.link(cell));
+            if link != current_link {
+                formatted.extend_from_slice(b"\x1b]8;;");
+                formatted.extend_from_slice(link.as_bytes());
+                formatted.extend_from_slice(b"\x1b\\");
+                current_link = link;
+            }
+            let style = *tables.style(cell);
+            if style != current_style {
+                write_sgr_style(&mut formatted, style);
+                current_style = style;
+            }
+            let text = tables.text(cell);
+            if text.is_empty() || text.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+                formatted.push(b' ');
+            } else {
+                formatted.extend_from_slice(text.as_bytes());
+            }
+        }
+        if !current_link.is_empty() {
+            formatted.extend_from_slice(b"\x1b]8;;\x1b\\");
+        }
+        if current_style != ProjectedStyle::default() {
+            formatted.extend_from_slice(SGR_RESET);
+        }
+        if !can_soft_wrap && next_meta.is_some() {
+            formatted.extend_from_slice(b"\r\n");
+        }
+
+        if self.used_bytes.saturating_add(formatted.len()) > self.budget {
+            self.truncated = true;
+            return false;
+        }
+        self.used_bytes += formatted.len();
+        self.chunks_reversed.push(formatted);
+        self.next_row = Some(CollectedRowMeta {
+            continues: row.continues,
+            has_emitted_cells: emit_len > 0,
+            starts_with_wide: !row.cells.is_empty() && projected_cell_width(&row.cells, 0) == 2,
+        });
+        true
+    }
+}
+
+fn is_default_blank_cell(tables: &ProjectedTables, cell: &ProjectedCell) -> bool {
+    let text = tables.text(cell);
+    (text.is_empty() || text == " ")
+        && cell.width == 1
+        && *tables.style(cell) == ProjectedStyle::default()
+        && safe_hyperlink(tables.link(cell)).is_empty()
+}
+
+fn safe_hyperlink(link: &str) -> &str {
+    if link.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+        ""
+    } else {
+        link
+    }
+}
+
+fn write_sgr_style(out: &mut Vec<u8>, style: ProjectedStyle) {
+    if style == ProjectedStyle::default() {
+        out.extend_from_slice(SGR_RESET);
+        return;
+    }
+    let mut seq = String::from("\x1b[0");
+    if style.flags & (1 << 0) != 0 {
+        seq.push_str(";1");
+    }
+    if style.flags & (1 << 1) != 0 {
+        seq.push_str(";2");
+    }
+    if style.flags & (1 << 2) != 0 {
+        seq.push_str(";3");
+    }
+    match style.underline {
+        1 => seq.push_str(";4"),
+        2 => seq.push_str(";4:2"),
+        3 => seq.push_str(";4:3"),
+        4 => seq.push_str(";4:4"),
+        5 => seq.push_str(";4:5"),
+        _ => {}
+    }
+    if style.flags & (1 << 3) != 0 {
+        seq.push_str(";5");
+    }
+    if style.flags & (1 << 4) != 0 {
+        seq.push_str(";7");
+    }
+    if style.flags & (1 << 5) != 0 {
+        seq.push_str(";8");
+    }
+    if style.flags & (1 << 6) != 0 {
+        seq.push_str(";9");
+    }
+    if style.flags & (1 << 7) != 0 {
+        seq.push_str(";53");
+    }
+    match style.foreground {
+        ProjectedColor::Default => {}
+        ProjectedColor::Palette(index @ 0..=7) => {
+            let _ = write!(seq, ";{}", 30 + u16::from(index));
+        }
+        ProjectedColor::Palette(index @ 8..=15) => {
+            let _ = write!(seq, ";{}", 82 + u16::from(index));
+        }
+        ProjectedColor::Palette(index) => {
+            let _ = write!(seq, ";38;5;{index}");
+        }
+        ProjectedColor::Rgb(r, g, b) => {
+            let _ = write!(seq, ";38;2;{r};{g};{b}");
+        }
+    }
+    match style.background {
+        ProjectedColor::Default => {}
+        ProjectedColor::Palette(index @ 0..=7) => {
+            let _ = write!(seq, ";{}", 40 + u16::from(index));
+        }
+        ProjectedColor::Palette(index @ 8..=15) => {
+            let _ = write!(seq, ";{}", 92 + u16::from(index));
+        }
+        ProjectedColor::Palette(index) => {
+            let _ = write!(seq, ";48;5;{index}");
+        }
+        ProjectedColor::Rgb(r, g, b) => {
+            let _ = write!(seq, ";48;2;{r};{g};{b}");
+        }
+    }
+    match style.underline_color {
+        ProjectedColor::Default => {}
+        ProjectedColor::Palette(index) => {
+            let _ = write!(seq, ";58;5;{index}");
+        }
+        ProjectedColor::Rgb(r, g, b) => {
+            let _ = write!(seq, ";58;2;{r};{g};{b}");
+        }
+    }
+    seq.push('m');
+    out.extend_from_slice(seq.as_bytes());
 }
 
 fn capture_ranges(
@@ -1446,28 +1804,71 @@ impl TerminalCore for GhosttyCoreAdapter {
         &self,
         profile: ScreenSnapshotProfile,
         maximum: usize,
+        cold_history: Option<&ColdHistoryProjectionSource>,
     ) -> Result<SnapshotRepaint, TerminalReplayError> {
         let observation = self
             .core
             .observe()
             .map_err(|error| engine_error("observe", error.0))?;
-        let history = !observation.alternate_screen && observation.scrollback_rows > 0;
-        let omit_history = history && profile == ScreenSnapshotProfile::ViewportOnly;
-        let mut bytes = if history {
-            self.styled_screen_after_history(observation, omit_history)?
-        } else {
-            self.styled_contents()
-        };
-        // The formatter paints the first row from the last restored tab stop.
-        home_column_after_tab_stops(&mut bytes);
-        if bytes.len() > maximum {
+        if observation.alternate_screen {
+            let mut bytes = self.styled_contents();
+            // The formatter paints the first row from the last restored tab stop.
+            home_column_after_tab_stops(&mut bytes);
+            if bytes.len() > maximum {
+                return self.truncated_plain_repaint(maximum);
+            }
+            return Ok(SnapshotRepaint {
+                bytes,
+                truncated: false,
+                actual_profile: None,
+            });
+        }
+
+        let has_cold_history =
+            cold_history.is_some_and(|cold| cold.has_rows_before(self.next_logical_line_id));
+        let has_hot_history = observation.scrollback_rows > 0;
+        if !has_cold_history && !has_hot_history {
+            let mut bytes = self.styled_contents();
+            // The formatter paints the first row from the last restored tab stop.
+            home_column_after_tab_stops(&mut bytes);
+            if bytes.len() > maximum {
+                return self.truncated_plain_repaint(maximum);
+            }
+            return Ok(SnapshotRepaint {
+                bytes,
+                truncated: false,
+                actual_profile: None,
+            });
+        }
+
+        let mut screen = self
+            .core
+            .format(Format::StyledActiveVt)
+            .map_err(|error| engine_error("format active screen", error.0))?;
+        home_column_after_tab_stops(&mut screen);
+        if screen.len() > maximum {
             return self.truncated_plain_repaint(maximum);
         }
-        Ok(SnapshotRepaint {
-            bytes,
-            truncated: false,
-            actual_profile: omit_history.then_some(ScreenSnapshotProfile::ViewportOnly),
-        })
+        if profile == ScreenSnapshotProfile::ViewportOnly {
+            return Ok(SnapshotRepaint {
+                bytes: screen,
+                truncated: false,
+                actual_profile: Some(ScreenSnapshotProfile::ViewportOnly),
+            });
+        }
+
+        if !has_cold_history {
+            let bytes = self.styled_screen_after_hot_history(observation, &screen)?;
+            if bytes.len() <= maximum {
+                return Ok(SnapshotRepaint {
+                    bytes,
+                    truncated: false,
+                    actual_profile: None,
+                });
+            }
+        }
+
+        self.bounded_history_repaint(observation, screen, cold_history, maximum)
     }
 
     fn checkpoint(&self, maximum: usize) -> Result<TerminalCoreCheckpoint, TerminalReplayError> {
@@ -2259,10 +2660,10 @@ fn ghostty_viewport_request_omits_history_and_preserves_active_screen() {
         .unwrap();
 
     let full = adapter
-        .repaint(ScreenSnapshotProfile::Full, 1024 * 1024)
+        .repaint(ScreenSnapshotProfile::Full, 1024 * 1024, None)
         .unwrap();
     let viewport = adapter
-        .repaint(ScreenSnapshotProfile::ViewportOnly, 1024 * 1024)
+        .repaint(ScreenSnapshotProfile::ViewportOnly, 1024 * 1024, None)
         .unwrap();
     assert_eq!(
         viewport.actual_profile,
@@ -2294,7 +2695,7 @@ fn ghostty_viewport_request_omits_history_and_preserves_active_screen() {
     assert!(!viewport.truncated);
     assert_eq!(
         adapter
-            .repaint(ScreenSnapshotProfile::Full, 1024 * 1024)
+            .repaint(ScreenSnapshotProfile::Full, 1024 * 1024, None)
             .unwrap()
             .bytes,
         full.bytes
@@ -2319,7 +2720,7 @@ fn full_screen_repaint_starts_the_first_row_at_column_one_after_tab_stops() {
         ScreenSnapshotProfile::Full,
         ScreenSnapshotProfile::ViewportOnly,
     ] {
-        let repaint = adapter.repaint(profile, 1024 * 1024).unwrap();
+        let repaint = adapter.repaint(profile, 1024 * 1024, None).unwrap();
         let mut restored = vt100_parser(4, 40, 0);
         restored.process(&repaint.bytes);
         let rows = restored
@@ -2351,7 +2752,7 @@ fn ghostty_viewport_matches_canonical_cells_after_soft_wrap_and_resize() {
     for (rows, columns) in [(3, 20), (4, 13)] {
         adapter.resize(rows, columns).unwrap();
         let viewport = adapter
-            .repaint(ScreenSnapshotProfile::ViewportOnly, 1024 * 1024)
+            .repaint(ScreenSnapshotProfile::ViewportOnly, 1024 * 1024, None)
             .unwrap();
         assert_eq!(
             viewport.actual_profile,
@@ -2387,10 +2788,10 @@ fn ghostty_viewport_request_preserves_full_profile_without_omitted_history() {
     for input in [b"current".as_slice(), b"\r\n1\r\n2\r\n3\x1b[?1049halt"] {
         adapter.process(input).unwrap();
         let full = adapter
-            .repaint(ScreenSnapshotProfile::Full, 1024 * 1024)
+            .repaint(ScreenSnapshotProfile::Full, 1024 * 1024, None)
             .unwrap();
         let viewport = adapter
-            .repaint(ScreenSnapshotProfile::ViewportOnly, 1024 * 1024)
+            .repaint(ScreenSnapshotProfile::ViewportOnly, 1024 * 1024, None)
             .unwrap();
         assert_eq!(viewport.actual_profile, None);
         assert_eq!(viewport.bytes, full.bytes);
@@ -2422,7 +2823,7 @@ fn oversized_styled_repaint_falls_back_to_a_bounded_plain_terminal_redraw() {
 
     assert!(adapter.styled_contents().len() > MAXIMUM);
     let repaint = adapter
-        .repaint(ScreenSnapshotProfile::Full, MAXIMUM)
+        .repaint(ScreenSnapshotProfile::Full, MAXIMUM, None)
         .expect("an oversized styled screen must still produce a bounded legacy redraw");
 
     assert!(repaint.truncated);

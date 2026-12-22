@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
@@ -3690,6 +3691,120 @@ test("a limit refusal with a rejected reading is a usage limit, and the reading 
 		);
 		await assert.rejects(
 			controller.startTurn({ clientMessageId: "refused-turn-1", input: "go" }),
+			(error) => {
+				assert.equal(error.reason, expected, name);
+				return true;
+			},
+		);
+		assert.equal(
+			observed.events.find(({ kind }) => kind === "provider_turn_result").payload
+				.failureReason,
+			expected,
+			name,
+		);
+		await controller.close();
+	}
+});
+
+/** The members of a string union the pinned SDK declares in its types. */
+function pinnedSdkUnion(name) {
+	const entry = createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk");
+	const types = fs.readFileSync(path.join(path.dirname(entry), "sdk.d.ts"), "utf8");
+	const declared = types.match(new RegExp(`export declare type ${name} = ([^;]+);`, "u"));
+	assert.ok(declared, `the pinned SDK declares ${name}`);
+	return declared[1].split("|").map((member) => member.trim().replace(/^'|'$/gu, ""));
+}
+
+// Every typed signal the pinned SDK gives a failed turn (its
+// `SDKAssistantMessageError` and `TerminalReason`, read from its types, so a
+// new member fails here until it has a row) and each HTTP status that says
+// the account's limit or login stopped it classifies so, and a move to
+// another account goes at once (#3246). A budget the person set on the
+// session is theirs, not the account's: `five_hour_line_reached` is the share
+// of the 5-hour limit they allowed this session (Claude Code 2.1.353), and
+// `budget_exhausted` its spend budget. Another account would stop there too.
+test("every Claude signal of the account's limit or login classifies so, and the session's own budgets do not", async () => {
+	const assistantErrors = {
+		authentication_failed: "authentication_failed",
+		oauth_org_not_allowed: "authentication_failed",
+		account_on_hold: "provider_error",
+		verification_required: "provider_error",
+		billing_error: "usage_limit",
+		// With no rejected reading of a usage window.
+		rate_limit: "rate_limit",
+		overloaded: "provider_error",
+		invalid_request: "provider_error",
+		model_not_found: "provider_error",
+		server_error: "provider_error",
+		unknown: "provider_error",
+		max_output_tokens: "provider_error",
+		cloud_credential_error: "provider_error",
+	};
+	const terminalReasons = {
+		blocking_limit: "usage_limit",
+		prompt_too_long: "context_window_exceeded",
+		five_hour_line_reached: "provider_error",
+		budget_exhausted: "provider_error",
+		rapid_refill_breaker: "provider_error",
+		image_error: "provider_error",
+		model_error: "provider_error",
+		api_error: "provider_error",
+		malformed_tool_use_exhausted: "provider_error",
+		aborted_streaming: "provider_error",
+		aborted_tools: "provider_error",
+		stop_hook_prevented: "provider_error",
+		hook_stopped: "provider_error",
+		tool_deferred: "provider_error",
+		max_turns: "provider_error",
+		background_requested: "provider_error",
+		completed: "provider_error",
+		structured_output_retry_exhausted: "provider_error",
+		tool_deferred_unavailable: "provider_error",
+		turn_setup_failed: "provider_error",
+	};
+	assert.deepEqual(
+		Object.keys(assistantErrors).sort(),
+		pinnedSdkUnion("SDKAssistantMessageError").sort(),
+		"a row for every error class the pinned SDK declares",
+	);
+	assert.deepEqual(
+		Object.keys(terminalReasons).sort(),
+		pinnedSdkUnion("TerminalReason").sort(),
+		"a row for every terminal reason the pinned SDK declares",
+	);
+	const words = "API Error";
+	const failed = (patch) => ({ is_error: true, result: words, ...patch });
+	const cases = [
+		...Object.entries(assistantErrors).map(([error, expected]) => [
+			error,
+			[apiErrorMessage(error, words)],
+			failed({}),
+			expected,
+		]),
+		...Object.entries(terminalReasons).map(([reason, expected]) => [
+			reason,
+			[],
+			failed({ terminal_reason: reason }),
+			expected,
+		]),
+		["HTTP 402", [], failed({ api_error_status: 402 }), "usage_limit"],
+		["HTTP 401", [], failed({ api_error_status: 401 }), "authentication_failed"],
+		// A 403 can be a policy, plan or region refusal that signing in again
+		// cannot fix: one rule with `AgentTurnFailureReasonV1::from_http_status`.
+		["HTTP 403", [], failed({ api_error_status: 403 }), "provider_error"],
+		["HTTP 529", [], failed({ api_error_status: 529 }), "provider_error"],
+	];
+	for (const [name, beforeResult, resultPatch, expected] of cases) {
+		const prepared = binding(3, null);
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			scriptedQuery(observed, { assistantMessages: false, beforeResult, resultPatch }),
+			{ usageLimitErrorPrefixes: SDK_USAGE_LIMIT_PREFIXES },
+		);
+		await assert.rejects(
+			controller.startTurn({ clientMessageId: "limit-signal-turn-1", input: "go" }),
 			(error) => {
 				assert.equal(error.reason, expected, name);
 				return true;

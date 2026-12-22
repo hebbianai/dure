@@ -6,13 +6,9 @@ mod brief_submit;
 mod canonical_snapshot;
 mod causal_reports;
 mod choice_keys;
-#[cfg(feature = "ghostty-core")]
 mod cold_history;
-#[cfg(feature = "ghostty-core")]
 mod cold_history_journal;
-#[cfg(feature = "ghostty-core")]
 mod command_bridge_markers;
-#[cfg(feature = "ghostty-core")]
 mod composite_viewport_source;
 mod delta_retention;
 mod draft_resolution;
@@ -20,15 +16,11 @@ mod draft_text;
 mod dropped_prompt;
 mod execution_location;
 mod first_run_prompt;
-#[cfg(feature = "ghostty-core")]
 mod frame_tables;
-#[cfg(feature = "ghostty-core")]
 mod ghostty_core;
-#[cfg(feature = "ghostty-core")]
 mod ghostty_state_projection;
 mod held_brief;
 mod held_prompts;
-#[cfg(feature = "ghostty-core")]
 mod history_find;
 mod line_reading;
 mod osc_scanner;
@@ -42,12 +34,9 @@ mod reported_prompt;
 mod synchronized_update;
 mod terminal_core;
 mod terminal_dialog;
-#[cfg(feature = "ghostty-core")]
 mod terminal_history_transfer;
 mod turnless_submit;
-#[cfg(feature = "ghostty-core")]
 mod view_projection;
-#[cfg(feature = "ghostty-core")]
 mod viewport_source;
 mod working_directory;
 
@@ -352,37 +341,27 @@ impl ProviderConversationIdentityObservation {
         }
     }
 }
-#[cfg(feature = "ghostty-core")]
 use crate::local_discovery::ColdHistoryStorage;
-#[cfg(feature = "ghostty-core")]
 use cold_history::{
     ColdHistoryIdentity, ColdHistoryLimits, ColdHistoryProjectionSource, ColdHistoryStore,
     DurableColdHistoryAdoption, InMemoryColdHistoryJournal, adopt_durable_history,
 };
-#[cfg(feature = "ghostty-core")]
 use cold_history_journal::DurableColdHistoryJournal;
 use delta_retention::DeltaRetention;
-#[cfg(feature = "ghostty-core")]
 use ghostty_core::GhosttyCoreAdapter;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::Deref;
-#[cfg(feature = "ghostty-core")]
 use std::sync::atomic::{AtomicU64, Ordering};
-use terminal_core::TerminalCore;
-#[cfg(feature = "ghostty-core")]
-use terminal_core::TerminalCoreEvent;
-use terminal_core::{TerminalCoreCheckpoint, TerminalCoreCheckpointFormat};
-#[cfg(feature = "ghostty-core")]
+use terminal_core::{
+    TerminalCore, TerminalCoreCheckpoint, TerminalCoreCheckpointFormat, TerminalCoreEvent,
+};
 use terminal_history_transfer::TerminalHistoryTransfer;
-#[cfg(feature = "ghostty-core")]
 use terminal_state_protocol::{
     ClipboardFormat, ClipboardWriteRequestEvent, TerminalEvent, TerminalStateRecord,
     terminal_event, terminal_state_record,
 };
-#[cfg(feature = "ghostty-core")]
 use view_projection::ViewportProjectionCache;
-#[cfg(feature = "ghostty-core")]
 pub use view_projection::{
     CapturedViewportFrame, CapturedViewportSource, ViewProjection, ViewportCaptureRequest,
     ViewportIntentApplication, ViewportIntentDisposition, WheelIntentRoute, WheelPtySink,
@@ -392,7 +371,6 @@ use working_directory::valid_path;
 
 const DEFAULT_SCROLLBACK_ROWS: usize = 4_096;
 const DEFAULT_HISTORY_LOGICAL_LINES: usize = 20_000;
-#[cfg(feature = "ghostty-core")]
 static NEXT_VIEWPORT_SOURCE_OWNER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -479,9 +457,7 @@ pub struct IngestedTerminalOutput {
     pub delta: OutputDelta,
     pub pty_replies: Vec<u8>,
     pub pty_reply_overflow: bool,
-    #[cfg(feature = "ghostty-core")]
     pub terminal_records: Vec<TerminalStateRecord>,
-    #[cfg(feature = "ghostty-core")]
     pub terminal_event_overflow: bool,
     pub projection_changed: bool,
     pub presentation_degradation: Option<TerminalPresentationDegradation>,
@@ -498,16 +474,13 @@ pub struct IngestedTerminalOutput {
 
 impl fmt::Debug for IngestedTerminalOutput {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut debug = formatter.debug_struct("IngestedTerminalOutput");
-        debug
+        formatter
+            .debug_struct("IngestedTerminalOutput")
             .field("delta", &self.delta)
             .field("pty_replies_len", &self.pty_replies.len())
-            .field("pty_reply_overflow", &self.pty_reply_overflow);
-        #[cfg(feature = "ghostty-core")]
-        debug
+            .field("pty_reply_overflow", &self.pty_reply_overflow)
             .field("terminal_record_count", &self.terminal_records.len())
-            .field("terminal_event_overflow", &self.terminal_event_overflow);
-        debug
+            .field("terminal_event_overflow", &self.terminal_event_overflow)
             .field("projection_changed", &self.projection_changed)
             .field("presentation_degradation", &self.presentation_degradation)
             .field("history_degradation", &self.history_degradation)
@@ -572,18 +545,12 @@ impl Default for TerminalReplayLimits {
 pub struct TerminalReplay {
     fence: SessionFence,
     terminal: Box<dyn TerminalCore>,
-    #[cfg(feature = "ghostty-core")]
     viewport_projection_cache: ViewportProjectionCache,
-    #[cfg(feature = "ghostty-core")]
     next_view_projection_id: u64,
-    #[cfg(feature = "ghostty-core")]
     viewport_source_owner: u64,
-    #[cfg(feature = "ghostty-core")]
     history_transfer: TerminalHistoryTransfer,
     terminal_state_revision: u64,
-    #[cfg(feature = "ghostty-core")]
     terminal_event_id: u64,
-    #[cfg(feature = "ghostty-core")]
     command_bridge_markers: command_bridge_markers::CommandBridgeMarkers,
     output_seq: u64,
     retained: DeltaRetention,
@@ -635,7 +602,6 @@ pub struct TerminalReplay {
     provider_conversation_identity: Option<ProviderConversationIdentityProjection>,
     process_load: Option<ProcessLoadObservation>,
     recovered_presentation: Option<RecoveredPresentation>,
-    #[cfg(feature = "ghostty-core")]
     recovered_history_boundary: Option<RecoveredHistoryBoundary>,
     // Input delivery and provider activity are independent. A submitted input
     // awaits a provider observation (the person's answer to a dialog the
@@ -750,7 +716,6 @@ pub struct TerminalReplay {
     limits: TerminalReplayLimits,
 }
 
-#[cfg(feature = "ghostty-core")]
 struct RecoveredHistoryBoundary {
     projection_cold: ColdHistoryProjectionSource,
     checkpoint_cold: Option<TerminalColdHistoryCheckpoint>,
@@ -763,17 +728,14 @@ pub(crate) struct PreparedTerminalResize {
     changed: bool,
 }
 
-#[cfg(feature = "ghostty-core")]
 pub(crate) struct TerminalColdHistoryAdoption(DurableColdHistoryAdoption);
 
-#[cfg(feature = "ghostty-core")]
 impl TerminalColdHistoryAdoption {
     pub(crate) fn checkpoint(&self) -> &TerminalColdHistoryCheckpoint {
         self.0.checkpoint()
     }
 }
 
-#[cfg(feature = "ghostty-core")]
 enum ColdHistoryPersistence {
     InMemory,
     Durable {
@@ -783,7 +745,6 @@ enum ColdHistoryPersistence {
 }
 
 impl TerminalReplay {
-    #[cfg(feature = "ghostty-core")]
     pub(crate) fn adopt_durable_checkpoint(
         discovery_root: &std::path::Path,
         checkpoint: &TerminalCheckpoint,
@@ -829,11 +790,9 @@ impl TerminalReplay {
             &checkpoint.fence.terminal_epoch,
             limits.max_history_logical_lines,
         )?;
-        #[cfg(feature = "ghostty-core")]
         if let Some(selected) = &checkpoint.cold_history {
             selected.validate()?;
         }
-        #[cfg(feature = "ghostty-core")]
         if let Some(selected) = retained_cold_history(checkpoint, limits.max_history_logical_lines)
         {
             let storage = ColdHistoryStorage::inspect(
@@ -886,19 +845,15 @@ impl TerminalReplay {
         terminal_default_colors
             .validate()
             .map_err(|_| TerminalReplayError::InvalidTerminalDefaultColors)?;
-        #[cfg(feature = "ghostty-core")]
-        {
-            Self::new_with_persistence(
-                fence,
-                rows,
-                columns,
-                limits,
-                ColdHistoryPersistence::InMemory,
-            )
-        }
+        Self::new_with_persistence(
+            fence,
+            rows,
+            columns,
+            limits,
+            ColdHistoryPersistence::InMemory,
+        )
     }
 
-    #[cfg(feature = "ghostty-core")]
     #[cfg(test)]
     pub(crate) fn new_with_cold_history_storage(
         fence: SessionFence,
@@ -919,7 +874,6 @@ impl TerminalReplay {
         )
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub(crate) fn new_with_cold_history_storage_and_default_colors(
         fence: SessionFence,
         rows: u16,
@@ -962,7 +916,6 @@ impl TerminalReplay {
         )
     }
 
-    #[cfg(feature = "ghostty-core")]
     fn new_with_persistence(
         fence: SessionFence,
         rows: u16,
@@ -1136,7 +1089,6 @@ impl TerminalReplay {
                 maximum: self.limits.max_delta_bytes,
             });
         }
-        #[cfg(feature = "ghostty-core")]
         let mut successor_terminal = if self.recovered_history_boundary.is_some() {
             let (rows, columns) = self.terminal.size();
             let cold_history = self.history_transfer.checkpoint_receipt()?;
@@ -1150,9 +1102,7 @@ impl TerminalReplay {
         } else {
             None
         };
-        #[cfg(feature = "ghostty-core")]
         let crossed_recovered_boundary = successor_terminal.is_some();
-        #[cfg(feature = "ghostty-core")]
         let mut history_degradation = if crossed_recovered_boundary {
             None
         } else {
@@ -1166,23 +1116,18 @@ impl TerminalReplay {
             .terminal_state_revision
             .checked_add(1)
             .ok_or(TerminalReplayError::TerminalStateRevisionExhausted)?;
-        #[cfg(feature = "ghostty-core")]
         let core_write = match successor_terminal.as_mut() {
             Some(terminal) => terminal.process(bytes)?,
             None => self.terminal.process(bytes)?,
         };
-        #[cfg(feature = "ghostty-core")]
         if let Some(terminal) = successor_terminal {
             self.terminal = terminal;
             self.recovered_history_boundary = None;
         }
-        #[cfg(feature = "ghostty-core")]
         if history_degradation.is_none() {
             history_degradation = self.drain_history_transfers_after_mutation();
         }
-        #[cfg(feature = "ghostty-core")]
         let presentation_changed = core_write.projection_changed || crossed_recovered_boundary;
-        #[cfg(feature = "ghostty-core")]
         let mut terminal_events = core_write
             .events
             .into_iter()
@@ -1200,9 +1145,7 @@ impl TerminalReplay {
                 TerminalCoreEvent::ClipboardWrite(_) => None,
             })
             .collect::<Vec<_>>();
-        #[cfg(feature = "ghostty-core")]
         let (markers, marker_overflow) = self.command_bridge_markers.ingest(bytes);
-        #[cfg(feature = "ghostty-core")]
         terminal_events.extend(markers.into_iter().enumerate().map(|(index, label)| {
             terminal_event::Event::ExecutionMarker(terminal_state_protocol::ExecutionMarkerEvent {
                 marker_id: format!("command-bridge-{output_seq}-{index}"),
@@ -1213,7 +1156,6 @@ impl TerminalReplay {
         let program_status = self.program_status.ingest(bytes, received_at);
         self.synchronized_update.ingest(bytes);
         self.last_output_at = Some(received_at);
-        #[cfg(feature = "ghostty-core")]
         let state_changed = presentation_changed || !terminal_events.is_empty();
         if state_changed {
             self.terminal_state_revision = terminal_state_revision;
@@ -1243,7 +1185,6 @@ impl TerminalReplay {
         } else {
             None
         };
-        #[cfg(feature = "ghostty-core")]
         let terminal_records = terminal_events
             .into_iter()
             .map(|event| {
@@ -1272,9 +1213,7 @@ impl TerminalReplay {
             delta,
             pty_replies,
             pty_reply_overflow: core_write.pty_reply_overflow,
-            #[cfg(feature = "ghostty-core")]
             terminal_records,
-            #[cfg(feature = "ghostty-core")]
             terminal_event_overflow: core_write.event_overflow || marker_overflow,
             projection_changed: presentation_changed,
             presentation_degradation: core_write.presentation_degradation,
@@ -1284,7 +1223,6 @@ impl TerminalReplay {
         })
     }
 
-    #[cfg(feature = "ghostty-core")]
     fn admit_history_or_degrade(&mut self, incoming_bytes: usize) -> Option<TerminalReplayError> {
         match self
             .history_transfer
@@ -1299,7 +1237,6 @@ impl TerminalReplay {
         }
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub(crate) fn reconcile_terminal_history(&mut self) -> Result<bool, TerminalReplayError> {
         if self.recovered_history_boundary.is_some() {
             return Ok(true);
@@ -1308,7 +1245,6 @@ impl TerminalReplay {
             .reconcile_pending(self.terminal.history_transfer_source())
     }
 
-    #[cfg(feature = "ghostty-core")]
     fn drain_history_transfers_after_mutation(&mut self) -> Option<TerminalReplayError> {
         for _ in 0..64 {
             match self
@@ -1500,7 +1436,6 @@ impl TerminalReplay {
         self.terminal.screen_contents()
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn encode_structured_input(
         &mut self,
         intent: &terminal_state_protocol::InputIntent,
@@ -2563,7 +2498,6 @@ impl TerminalReplay {
     }
 
     pub fn checkpoint(&mut self) -> Result<TerminalCheckpoint, TerminalReplayError> {
-        #[cfg(feature = "ghostty-core")]
         self.reconcile_terminal_history()?;
         let TerminalCoreCheckpoint {
             format,
@@ -2573,7 +2507,6 @@ impl TerminalReplay {
             bytes,
         } = self.terminal.checkpoint(self.limits.max_checkpoint_bytes)?;
         let encoding = match format {
-            #[cfg(feature = "ghostty-core")]
             TerminalCoreCheckpointFormat::EngineNativeV1 => {
                 TerminalCheckpointEncoding::EngineNativeV1 {
                     engine_fingerprint: engine_fingerprint
@@ -2581,7 +2514,6 @@ impl TerminalReplay {
                 }
             }
         };
-        #[cfg(feature = "ghostty-core")]
         let cold_history = match self.recovered_history_boundary.as_ref() {
             Some(boundary) => boundary.checkpoint_cold.clone(),
             None => self.history_transfer.checkpoint_receipt()?,
@@ -2596,7 +2528,6 @@ impl TerminalReplay {
             payload: bytes,
             alternate_screen: self.terminal.alternate_screen(),
             cursor_visible: self.terminal.cursor_visible(),
-            #[cfg(feature = "ghostty-core")]
             cold_history,
         })
     }
@@ -2628,7 +2559,6 @@ impl TerminalReplay {
         )
     }
 
-    #[cfg(feature = "ghostty-core")]
     fn prepare_recovered_history_boundary(
         &self,
         checkpoint: &TerminalCheckpoint,
@@ -2673,11 +2603,9 @@ impl TerminalReplay {
         recovered: RecoveredPresentation,
         checkpoint: TerminalCheckpoint,
     ) -> Result<(), TerminalReplayError> {
-        #[cfg(feature = "ghostty-core")]
         let inherited_cold_history =
             retained_cold_history(&checkpoint, self.limits.max_history_logical_lines).is_some();
         let result = self.restore_checkpoint_inner(recovered, checkpoint);
-        #[cfg(feature = "ghostty-core")]
         if result.is_err() && inherited_cold_history {
             // The selected archive and restored hot state are one presentation
             // transaction. Keeping only the archive after a failed restore
@@ -2725,7 +2653,6 @@ impl TerminalReplay {
         }
 
         let target_dimensions = self.terminal.size();
-        #[cfg(feature = "ghostty-core")]
         if self.history_transfer.checkpoint_receipt()?.as_ref()
             != retained_cold_history(&checkpoint, self.limits.max_history_logical_lines)
         {
@@ -2747,7 +2674,6 @@ impl TerminalReplay {
         } else {
             self.pending_output_geometry
         };
-        #[cfg(feature = "ghostty-core")]
         let (history_transfer, recovered_history_boundary) =
             self.prepare_recovered_history_boundary(&checkpoint)?;
         // The replacement is fully constructed at the current presentation
@@ -2758,15 +2684,11 @@ impl TerminalReplay {
         self.terminal_state_revision = terminal_state_revision;
         self.pending_output_geometry = pending_output_geometry;
         self.recovered_presentation = Some(recovered);
-        #[cfg(feature = "ghostty-core")]
-        {
-            self.history_transfer = history_transfer;
-            self.recovered_history_boundary = Some(recovered_history_boundary);
-        }
+        self.history_transfer = history_transfer;
+        self.recovered_history_boundary = Some(recovered_history_boundary);
         Ok(())
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub(crate) fn activate_durable_history(&self) -> Result<(), TerminalReplayError> {
         self.history_transfer.activate_selected_root()
     }
@@ -2822,24 +2744,20 @@ fn restore_terminal_core_with_hot_reserve(
             Ok(terminal)
         }
         TerminalCheckpointEncoding::EngineNativeV1 { engine_fingerprint } => {
-            #[cfg(feature = "ghostty-core")]
-            {
-                const FINGERPRINT: &str = "libghostty-vt:47147324cee9d12b537f0ea204bf16449d706b3a";
-                if engine_fingerprint != FINGERPRINT {
-                    return Err(TerminalReplayError::InvalidRecoveredPresentation);
-                }
-                Ok(Box::new(GhosttyCoreAdapter::from_snapshot(
-                    &checkpoint.payload,
-                    hot_reserve_rows,
-                    terminal_epoch,
-                    retained_cold_history(checkpoint, maximum_history_logical_lines),
-                )?))
+            const FINGERPRINT: &str = "libghostty-vt:47147324cee9d12b537f0ea204bf16449d706b3a";
+            if engine_fingerprint != FINGERPRINT {
+                return Err(TerminalReplayError::InvalidRecoveredPresentation);
             }
+            Ok(Box::new(GhosttyCoreAdapter::from_snapshot(
+                &checkpoint.payload,
+                hot_reserve_rows,
+                terminal_epoch,
+                retained_cold_history(checkpoint, maximum_history_logical_lines),
+            )?))
         }
     }
 }
 
-#[cfg(feature = "ghostty-core")]
 fn create_terminal_core_after_recovered_history(
     rows: u16,
     columns: u16,
@@ -2879,19 +2797,15 @@ fn create_terminal_core_with_hot_reserve(
     maximum_history_logical_lines: usize,
     hot_reserve_rows: usize,
 ) -> Result<Box<dyn TerminalCore>, TerminalReplayError> {
-    #[cfg(feature = "ghostty-core")]
-    {
-        Ok(Box::new(GhosttyCoreAdapter::new(
-            rows,
-            columns,
-            hot_reserve_rows,
-            maximum_history_logical_lines,
-            terminal_epoch,
-        )?))
-    }
+    Ok(Box::new(GhosttyCoreAdapter::new(
+        rows,
+        columns,
+        hot_reserve_rows,
+        maximum_history_logical_lines,
+        terminal_epoch,
+    )?))
 }
 
-#[cfg(feature = "ghostty-core")]
 /// Selects only the prefix that fits the current Host retention authority.
 /// Logical line ids start at one and remain contiguous across cold PAGEs, so
 /// the end anchor minus one is the retained logical-line count.

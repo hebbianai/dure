@@ -1,5 +1,5 @@
-//! Removing a phone: at a hub with its own device list and listener, which a
-//! phone reaches over TLS, with scripted servers.
+//! Removing a phone: at a hub with its own device list, which a phone reaches
+//! through a relay and over TLS, with scripted servers.
 
 use super::super::backend_hub::script::{status, ScriptedBackend};
 use super::super::backend_hub::{BackendHub, BackendHubError, PhoneHubRequests};
@@ -10,11 +10,12 @@ use dure_hub_protocol::catalog::{HubCatalog, HUB_CATALOG_VERSION};
 use dure_hub_protocol::hello::{self, HubRequest};
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::identity::{self, DeviceToken};
-use dure_phone_hub::server::{CatalogSource, HubServer};
+use dure_phone_hub::listener::server_config;
+use dure_phone_hub::relay_dial::{self, RelayLink};
+use dure_phone_hub::server::CatalogSource;
 use dure_phone_hub::test_phone;
 use serde_json::{json, Value};
 use std::io::Write as _;
-use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 
@@ -39,27 +40,39 @@ impl CatalogSource for NoSessions {
     }
 }
 
-/// A hub that listens here.
-struct ListeningHub {
-    server: HubServer,
+/// A hub registered at a relay on loopback.
+struct RelayedHub {
+    link: Arc<RelayLink>,
+    relay: dure_relay::OnLoopback,
+    server_id: String,
     registry: Arc<DeviceRegistry>,
-    port: u16,
     fingerprint: String,
     home: tempfile::TempDir,
 }
 
-impl ListeningHub {
+impl RelayedHub {
     fn start() -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let home = tempfile::tempdir().unwrap();
-        let certificate = identity::load_or_create_certificate(home.path()).unwrap();
+        let certificate = Arc::new(identity::load_or_create_certificate(home.path()).unwrap());
+        let server_id = identity::load_or_create_server_id(home.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(home.path()));
-        let server = HubServer::default();
-        let listed = Arc::clone(&registry);
-        let started = server.start("127.0.0.1", 0, &certificate, listed, Arc::new(NoSessions));
+        let relay = dure_relay::OnLoopback::serve(dure_relay::Relay::new()).unwrap();
+        let link = Arc::new(RelayLink::default());
+        relay_dial::start(
+            &link,
+            relay.endpoint().to_string(),
+            server_id.clone(),
+            Arc::clone(&certificate),
+            server_config(&certificate).unwrap(),
+            Arc::clone(&registry),
+            Arc::new(NoSessions),
+        );
+        test_phone::wait_registered(&link);
         Self {
-            port: started.unwrap().port.unwrap(),
-            server,
+            link,
+            relay,
+            server_id,
             registry,
             fingerprint: certificate.fingerprint(),
             home,
@@ -72,9 +85,7 @@ impl ListeningHub {
 
     /// Whether the hub lets in whoever holds `phone`'s token.
     fn lets_in(&self, phone: &DeviceToken) -> bool {
-        let transport = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        let limit = Some(Duration::from_secs(20));
-        transport.set_read_timeout(limit).unwrap();
+        let transport = test_phone::through_relay(self.relay.endpoint(), &self.server_id).unwrap();
         let mut tls = test_phone::pinned(transport, &self.fingerprint);
         let greeting = hello::encode_phone_hello_for(&phone.token, HubRequest::Catalog).unwrap();
         tls.write_all(&greeting).and_then(|()| tls.flush()).unwrap();
@@ -84,7 +95,7 @@ impl ListeningHub {
     /// Removes the phone as a hub does: its token first, then its connections.
     async fn cut(&self, device_id: &str) -> Result<Cut, String> {
         self.registry.revoke(device_id).unwrap();
-        self.server.disconnect_device(device_id);
+        self.link.disconnect_device(device_id);
         Ok(if self.registry.is_saved() {
             Cut::Saved
         } else {
@@ -100,6 +111,16 @@ impl ListeningHub {
         } else {
             std::fs::remove_file(&lock).unwrap();
             std::fs::create_dir(&lock).unwrap();
+        }
+    }
+}
+
+impl Drop for RelayedHub {
+    fn drop(&mut self) {
+        self.link.stop();
+        // A test that failed fails rather than wait for what it left serving.
+        if !std::thread::panicking() {
+            self.link.join();
         }
     }
 }
@@ -279,7 +300,7 @@ fn named(removed: &RemovedPhones<'_>) -> Vec<String> {
 /// named until they gave it up.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removed_phone_is_let_in_no_more_while_a_server_can_t_be_reached() {
-    let hub = ListeningHub::start();
+    let hub = RelayedHub::start();
     let (lost, kept) = (hub.pair("Lost"), hub.pair("Kept"));
     assert!(hub.lets_in(&lost) && hub.lets_in(&kept));
     let (home, unwritten) = (tempfile::tempdir().unwrap(), Unwritten::default());
@@ -351,7 +372,7 @@ async fn the_rest_is_written_down_before_the_cut() {
 /// that this isn't saved.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_is_cut_off_also_when_the_rest_can_t_be_written_down() {
-    let hub = ListeningHub::start();
+    let hub = RelayedHub::start();
     let home = tempfile::tempdir().unwrap();
     for folder in [Ok(home.path().join("gone")), Err("No folder".to_string())] {
         let lost = hub.pair("Lost");
@@ -428,7 +449,7 @@ async fn a_removal_is_not_done_before_it_is_saved() {
 /// servers that were asked are not asked again for that, unless the person does.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removal_is_not_done_before_the_hub_has_saved_it() {
-    let hub = ListeningHub::start();
+    let hub = RelayedHub::start();
     let lost = hub.pair("Lost");
     let id = &lost.device_id;
     let (home, unwritten) = (tempfile::tempdir().unwrap(), Unwritten::default());
@@ -476,7 +497,7 @@ async fn a_removal_is_not_done_before_the_hub_has_saved_it() {
 /// before that.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_next_start_cuts_first() {
-    let hub = ListeningHub::start();
+    let hub = RelayedHub::start();
     let lost = hub.pair("Lost");
     let home = tempfile::tempdir().unwrap();
     let id = &lost.device_id;
@@ -724,7 +745,7 @@ async fn keys_that_can_t_be_looked_for_are_not_taken_for_gone() {
 /// only the start of a long reason.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_record_is_private_and_small() {
-    let hub = ListeningHub::start();
+    let hub = RelayedHub::start();
     let lost = hub.pair("Lost");
     let (home, unwritten) = (tempfile::tempdir().unwrap(), Unwritten::default());
     let removed = RemovedPhones::new(in_home(&home), &unwritten);

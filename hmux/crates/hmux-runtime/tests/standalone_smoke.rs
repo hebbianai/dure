@@ -2851,21 +2851,34 @@ fn written_input_publishes_its_next_viewport_without_the_continuous_output_delay
         _ => panic!("the priming input was not written to the PTY"),
     };
     assert_eq!(prime_baseline_output_sequence, prime_input_baseline);
-    while !surface.current_frame().text().contains("PROJECTION:prime") {
-        match surface.read_event().unwrap() {
-            TerminalSurfaceEvent::Frame(_) | TerminalSurfaceEvent::Event(_) => {}
-            TerminalSurfaceEvent::Receipt(receipt) => {
-                panic!("unexpected receipt while waiting for the priming frame: {receipt:?}")
-            }
-            TerminalSurfaceEvent::Control(body) => {
-                panic!("terminal surface ended before the priming frame: {body:?}")
-            }
-        }
-    }
+    read_until_text(&mut surface, "PROJECTION:prime");
     assert!(
         surface.current_frame().through_output_seq() > prime_baseline_output_sequence,
         "the provider's priming response must advance beyond the input's captured baseline"
     );
+
+    // The baseline, on this machine in this run: a fresh attachment's first
+    // viewport, which the Host projects on demand and never coalesces.
+    let session = fixture.catalog.open(&selector).unwrap();
+    let mut attach_to_first_viewport = Vec::with_capacity(VIEWPORT_LATENCY_SAMPLES);
+    for _ in 0..VIEWPORT_LATENCY_SAMPLES {
+        let started = Instant::now();
+        let connection = session
+            .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                TerminalSurfaceAccess::ReadOnly,
+                None,
+            ))
+            .unwrap();
+        let attachment = TerminalSurfaceAttachment::from_connection(connection).unwrap();
+        attach_to_first_viewport.push(started.elapsed());
+        assert!(
+            attachment
+                .current_frame()
+                .text()
+                .contains("PROJECTION:prime")
+        );
+        attachment.detach().unwrap();
+    }
 
     let observer_connection = fixture
         .catalog
@@ -2947,23 +2960,11 @@ fn written_input_publishes_its_next_viewport_without_the_continuous_output_delay
         "the interactive receipt must retain its immediately observed output high-water"
     );
     let receipt_at = Instant::now();
-    while !surface
-        .current_frame()
-        .text()
-        .contains("PROJECTION:interactive")
-    {
-        match surface.read_event().unwrap() {
-            TerminalSurfaceEvent::Frame(_) | TerminalSurfaceEvent::Event(_) => {}
-            TerminalSurfaceEvent::Receipt(receipt) => {
-                panic!("unexpected receipt after the interactive input: {receipt:?}")
-            }
-            TerminalSurfaceEvent::Control(body) => {
-                panic!("terminal surface ended before the interactive frame: {body:?}")
-            }
-        }
-    }
-    let receipt_to_viewport = receipt_at.elapsed();
-    eprintln!("written_input_receipt_to_viewport={receipt_to_viewport:?}");
+    read_until_input_viewport(&mut surface, interactive_record_id);
+    eprintln!(
+        "written_input_receipt_to_next_viewport={:?}",
+        receipt_at.elapsed()
+    );
     let frame = surface.current_frame();
     let timing = frame
         .viewport()
@@ -2977,21 +2978,13 @@ fn written_input_publishes_its_next_viewport_without_the_continuous_output_delay
     assert_eq!(timing.input_record_id, interactive_record_id);
     assert!(timing.first_output_sequence > input_baseline_output_sequence);
     assert!(timing.first_output_sequence <= frame.through_output_seq());
-    while !observer
-        .current_frame()
-        .text()
-        .contains("PROJECTION:interactive")
-    {
-        match observer.read_event().unwrap() {
-            TerminalSurfaceEvent::Frame(_) | TerminalSurfaceEvent::Event(_) => {}
-            TerminalSurfaceEvent::Receipt(receipt) => {
-                panic!("unexpected receipt on the observing attachment: {receipt:?}")
-            }
-            TerminalSurfaceEvent::Control(body) => {
-                panic!("observing attachment ended before the interactive frame: {body:?}")
-            }
-        }
-    }
+    eprintln!(
+        "host_input_to_output={:?} host_output_to_projection_start={:?}",
+        Duration::from_micros(timing.input_to_output_micros),
+        Duration::from_micros(timing.output_to_projection_start_micros),
+    );
+    read_until_text(&mut surface, "PROJECTION:interactive");
+    read_until_text(&mut observer, "PROJECTION:interactive");
     assert!(
         observer
             .current_frame()
@@ -3000,20 +2993,101 @@ fn written_input_publishes_its_next_viewport_without_the_continuous_output_delay
             .is_none(),
         "input timing correlation leaked to another attachment"
     );
-    eprintln!(
-        "host_input_to_output={:?} host_output_to_projection_start={:?}",
-        Duration::from_micros(timing.input_to_output_micros),
-        Duration::from_micros(timing.output_to_projection_start_micros),
-    );
-
     observer.detach().unwrap();
+
+    // Each timed input goes in as soon as the reply to the one before it is on
+    // screen, so the projection that showed that reply has just started and
+    // the continuous-output cadence would hold the next one back. The first
+    // input only sets that up and is not timed. The clock starts before the
+    // send, so all of a held-back wait counts.
+    let mut input_to_next_viewport = Vec::with_capacity(VIEWPORT_LATENCY_SAMPLES);
+    for sample in 0..=VIEWPORT_LATENCY_SAMPLES {
+        let line = format!("sample-{sample}");
+        let sent_at = Instant::now();
+        let receipt = surface
+            .send_text_confirmed(format!("{line}\n"), Duration::from_secs(3))
+            .unwrap();
+        read_until_input_viewport(&mut surface, receipt.in_reply_to_record_id);
+        if sample > 0 {
+            input_to_next_viewport.push(sent_at.elapsed());
+        }
+        read_until_text(&mut surface, &format!("PROJECTION:{line}"));
+    }
+
     surface.detach().unwrap();
     fixture.terminate_and_verify();
 
-    assert!(
-        receipt_to_viewport < Duration::from_millis(25),
-        "the exact written-to-PTY input receipt waited {receipt_to_viewport:?} for its next viewport"
+    let fastest_next_viewport = *input_to_next_viewport.iter().min().unwrap();
+    let fastest_attach = *attach_to_first_viewport.iter().min().unwrap();
+    let allowed = fastest_attach * VIEWPORT_LATENCY_FACTOR;
+    eprintln!(
+        "written input to its next viewport: fastest={fastest_next_viewport:?} \
+         samples={input_to_next_viewport:?}; attach to its first viewport: \
+         fastest={fastest_attach:?} samples={attach_to_first_viewport:?}; allowed={allowed:?}"
     );
+    assert!(
+        fastest_next_viewport <= allowed,
+        "written input waited {fastest_next_viewport:?} for its next viewport, against \
+         {fastest_attach:?} for a fresh attachment's first viewport (allowed {allowed:?}): \
+         {input_to_next_viewport:?}"
+    );
+}
+
+/// Inputs timed by the written-input viewport test, and as many fresh
+/// attachments for its baseline. Each side takes its fastest sample, so one
+/// preemption does not decide the outcome.
+#[cfg(feature = "terminal-state-stream")]
+const VIEWPORT_LATENCY_SAMPLES: usize = 5;
+/// How many times a fresh attachment's first viewport a written input may wait
+/// for its next viewport. Held back for the 33 ms continuous-output cadence, it
+/// would wait several times the few milliseconds an attachment takes.
+#[cfg(feature = "terminal-state-stream")]
+const VIEWPORT_LATENCY_FACTOR: u32 = 2;
+
+/// Reads until the current frame is the first one whose Host input/output
+/// timing names `input_record_id`: the viewport that first shows the output
+/// that input caused.
+#[cfg(feature = "terminal-state-stream")]
+fn read_until_input_viewport(surface: &mut TerminalSurfaceAttachment, input_record_id: u64) {
+    while !surface
+        .current_frame()
+        .viewport()
+        .input_output_timing
+        .as_ref()
+        .is_some_and(|timing| timing.input_record_id == input_record_id)
+    {
+        read_viewport_event(surface, "the input's next viewport");
+    }
+}
+
+#[cfg(feature = "terminal-state-stream")]
+fn read_until_text(surface: &mut TerminalSurfaceAttachment, text: &str) {
+    while !surface.current_frame().text().contains(text) {
+        read_viewport_event(surface, text);
+    }
+}
+
+/// How long the written-input viewport test waits for any one event, so a
+/// frame that never comes fails the test instead of holding it.
+#[cfg(feature = "terminal-state-stream")]
+const VIEWPORT_EVENT_WAIT: Duration = Duration::from_secs(10);
+
+#[cfg(feature = "terminal-state-stream")]
+fn read_viewport_event(surface: &mut TerminalSurfaceAttachment, awaited: &str) {
+    let event = surface
+        .read_event_before(Instant::now() + VIEWPORT_EVENT_WAIT)
+        .unwrap_or_else(|error| {
+            panic!("no event within {VIEWPORT_EVENT_WAIT:?} while waiting for {awaited}: {error}")
+        });
+    match event {
+        TerminalSurfaceEvent::Frame(_) | TerminalSurfaceEvent::Event(_) => {}
+        TerminalSurfaceEvent::Receipt(receipt) => {
+            panic!("unexpected receipt while waiting for {awaited}: {receipt:?}")
+        }
+        TerminalSurfaceEvent::Control(body) => {
+            panic!("terminal surface ended while waiting for {awaited}: {body:?}")
+        }
+    }
 }
 
 #[cfg(feature = "terminal-state-stream")]
@@ -8734,7 +8808,6 @@ fn verified_recipe_restores_an_exited_shell_as_a_new_session() {
 }
 
 #[test]
-#[ignore = "fails on the shipping terminal core: #3241"]
 fn verified_recipe_recovers_a_ready_manifest_after_abrupt_host_loss() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
@@ -8930,7 +9003,6 @@ fn ghostty_column_shrink_through_a_wide_pair_keeps_checkpointing() {
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
-#[ignore = "fails on the shipping terminal core: #3241"]
 fn ghostty_native_rehost_preserves_history_then_resizes_and_scrolls() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");

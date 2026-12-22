@@ -8,12 +8,11 @@ use dure_app::{
     AgentRuntimeTargetFailureKindV1, AgentRuntimeTargetFailureV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
     AgentRuntimeTransitionEffectAuthorizationV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRepairRequestV1, AgentRuntimeTransitionStateV1,
-    AgentRuntimeTransitionStore, AgentRuntimeTransitionSupersedeRequestV1,
-    AgentSpawnModelSelectionV1, AgentTimelineEpochV1, AgentTimelineStore,
-    CURRENT_STORE_SCHEMA_VERSION, DomainStore, DomainStoreErrorV1, OperationIdV1, ProjectIdV1,
-    ProjectRecordV1, ProviderIdV1, ProviderPermissionModeV1, RuntimeKindIdV1,
-    SessionBindingRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
+    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
+    AgentRuntimeTransitionSupersedeRequestV1, AgentSpawnModelSelectionV1, AgentTimelineEpochV1,
+    AgentTimelineStore, CURRENT_STORE_SCHEMA_VERSION, DomainStore, DomainStoreErrorV1,
+    OperationIdV1, ProjectIdV1, ProjectRecordV1, ProviderIdV1, ProviderPermissionModeV1,
+    RuntimeKindIdV1, SessionBindingRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
 };
 use tempfile::TempDir;
 use tokio::sync::Barrier;
@@ -25,10 +24,12 @@ mod checkout_handoff;
 mod deferred;
 mod idle_candidates;
 mod in_place;
+mod older_repairs;
 mod provider_move;
 mod queued_input;
 mod recorded_session_agents;
 mod request_replay;
+mod target_registration_fold;
 mod workspace_move;
 
 fn database_path(temp_dir: &TempDir) -> std::path::PathBuf {
@@ -540,86 +541,6 @@ async fn source_stop_policy_is_durable_idempotency_authority() {
             .await,
         Err(DomainStoreErrorV1::IdempotencyConflict { .. })
     ));
-}
-
-#[tokio::test]
-async fn repair_authorization_is_exact_and_replay_cannot_authorize_another_effect() {
-    let temp_dir = TempDir::new().unwrap();
-    let store = initialized_store(&database_path(&temp_dir)).await;
-    store
-        .initialize_agent_runtime_selection(&native_selection())
-        .await
-        .unwrap();
-    let plan = intent("transition-repair", "switch-repair");
-    store.admit_agent_runtime_transition(&plan).await.unwrap();
-    store
-        .advance_agent_runtime_transition(&advance(
-            &plan.operation_id,
-            1,
-            AgentRuntimeTransitionAdvanceV1::SourceStopped,
-            120,
-        ))
-        .await
-        .unwrap();
-    let failure = AgentRuntimeTargetFailureV1::new(
-        AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
-        "claude_credential_unavailable",
-    )
-    .unwrap();
-    let parked = store
-        .advance_agent_runtime_transition(&advance(
-            &plan.operation_id,
-            2,
-            AgentRuntimeTransitionAdvanceV1::RepairRequired {
-                replacement_workspace: None,
-                failure: failure.clone(),
-                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
-            },
-            130,
-        ))
-        .await
-        .unwrap();
-    let request = AgentRuntimeTransitionRepairRequestV1 {
-        schema_version: 1,
-        operation_id: plan.operation_id.clone(),
-        expected_journal_revision: parked.journal_revision,
-        repair_operation_id: OperationIdV1::new("repair-operation-1").unwrap(),
-        repaired_at_ms: 140,
-    };
-    let authorization = store
-        .authorize_agent_runtime_transition_repair(&request)
-        .await
-        .unwrap();
-    let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(authorized) = authorization else {
-        panic!("the first exact repair must grant one authorization")
-    };
-    assert_eq!(
-        authorized.state,
-        AgentRuntimeTransitionStateV1::SourceStopped
-    );
-    assert_eq!(authorized.target_failure, None);
-
-    let failed_again = store
-        .advance_agent_runtime_transition(&advance(
-            &plan.operation_id,
-            authorized.journal_revision,
-            AgentRuntimeTransitionAdvanceV1::RepairRequired {
-                replacement_workspace: None,
-                failure,
-                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
-            },
-            150,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(
-        store
-            .authorize_agent_runtime_transition_repair(&request)
-            .await
-            .unwrap(),
-        AgentRuntimeTransitionEffectAuthorizationV1::Replayed(failed_again),
-        "transport replay observes the later journal state without reopening it"
-    );
 }
 
 #[tokio::test]
@@ -1247,5 +1168,184 @@ async fn schema_eighty_two_migrates_for_admitted_superseded_transition() {
     assert_eq!(
         superseded.superseded_by_operation_id.as_ref(),
         Some(&resume_op)
+    );
+}
+
+#[tokio::test]
+async fn non_workspace_post_start_rejection_persists_and_rehost_advances_past_retired_native_target()
+{
+    use dure_app::{
+        AgentRuntimeNativeRehostCommitV1, AgentRuntimeNativeRehostRepairTransitionV1,
+        AgentRuntimeNativeRehostSourceV1, AgentRuntimeReplacementAuthorityV1,
+    };
+
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("domain.sqlite");
+    let store = initialized_store(&path).await;
+    let source = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let source_authority = store
+        .agent_checkpoint_binding_authority(&source.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut plan = intent("post-start-native-1", "post-start-native-1-key");
+    plan.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
+    plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "account-b".into(),
+        credential_generation: Some("credential-b-1".into()),
+    };
+    let launch_identity = dure_app::agent_runtime_native_launch_identity_v1(&plan.operation_id);
+    let mut started_target = source_authority.clone();
+    started_target.binding.session_id = launch_identity.session_id.clone();
+    started_target.binding.credential_reference_id = Some("account-b".into());
+    started_target.binding.binding_generation = source_authority.binding.binding_generation + 1;
+    started_target.binding.bound_at_ms = 120;
+    started_target.runner_instance = "runner-instance-2".into();
+    started_target.host_instance_id = "host-instance-2".into();
+    started_target.terminal_epoch = "terminal-epoch-2".into();
+    started_target.updated_at_ms = 120;
+
+    let admitted = store.admit_agent_runtime_transition(&plan).await.unwrap();
+    let stopped = store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: plan.operation_id.clone(),
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: 115,
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_agent_checkpoint_binding_authority(&started_target)
+        .await
+        .unwrap();
+    let started = store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: plan.operation_id.clone(),
+            expected_journal_revision: stopped.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::TargetStarted {
+                authority: Box::new(AgentRuntimeBindingAuthorityV1::NativeCli {
+                    authority: started_target.clone(),
+                }),
+                launch_idempotency_key: Some(launch_identity.launch_idempotency_key),
+                workspace: None,
+            },
+            advanced_at_ms: 120,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .agent_runtime_incomplete_recovery_candidates()
+            .await
+            .unwrap(),
+        vec![source.agent_id.clone()]
+    );
+
+    let parked = store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: plan.operation_id.clone(),
+            expected_journal_revision: started.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                failure: AgentRuntimeTargetFailureV1::new(
+                    AgentRuntimeTargetFailureKindV1::AuthorityPublishFailed,
+                    "agent_runtime_transition_commit_failed",
+                )
+                .unwrap(),
+                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {
+                    authority: Some(Box::new(AgentRuntimeReplacementAuthorityV1(
+                        AgentRuntimeBindingAuthorityV1::NativeCli {
+                            authority: started_target.clone(),
+                        },
+                    ))),
+                },
+                replacement_workspace: None,
+            },
+            advanced_at_ms: 130,
+        })
+        .await
+        .unwrap();
+    assert_eq!(parked.state, AgentRuntimeTransitionStateV1::RepairRequired);
+    assert_eq!(parked.post_start_rejections, 1);
+    assert!(
+        store
+            .agent_runtime_incomplete_recovery_candidates()
+            .await
+            .unwrap()
+            .is_empty(),
+        "a transition parked in repair_required must leave the recovery candidate queue"
+    );
+    store.close().await;
+
+    let reopened = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        reopened
+            .active_agent_runtime_transition(&source.agent_id)
+            .await
+            .unwrap(),
+        Some(parked.clone())
+    );
+
+    let mut rehost_target = started_target.clone();
+    rehost_target.binding.session_id = "session-after-retired-native".into();
+    rehost_target.binding.credential_reference_id = Some("account-work".into());
+    rehost_target.binding.binding_generation = started_target.binding.binding_generation + 1;
+    rehost_target.binding.bound_at_ms = 150;
+    rehost_target.runner_instance = "runner-instance-3".into();
+    rehost_target.host_instance_id = "host-instance-3".into();
+    rehost_target.terminal_epoch = "terminal-epoch-3".into();
+    rehost_target.updated_at_ms = 150;
+    let rehost_op = OperationIdV1::new("rehost-past-retired-native").unwrap();
+    let receipt = reopened
+        .commit_agent_runtime_native_rehost(&AgentRuntimeNativeRehostCommitV1 {
+            schema_version: 1,
+            operation_id: rehost_op.clone(),
+            request_source: AgentRuntimeNativeRehostSourceV1::from_authority(&started_target),
+            source_selection: source.clone(),
+            source_authority,
+            repair_transition: Some(AgentRuntimeNativeRehostRepairTransitionV1 {
+                operation_id: parked.intent.operation_id.clone(),
+                expected_journal_revision: parked.journal_revision,
+                retain_replacement_authority: false,
+                retired_replacement_authority: Some(AgentRuntimeReplacementAuthorityV1(
+                    AgentRuntimeBindingAuthorityV1::NativeCli {
+                        authority: started_target,
+                    },
+                )),
+            }),
+            target_authority: rehost_target.clone(),
+            target_execution_profile: source.execution_profile.clone(),
+            target_permission_mode: source.permission_mode.clone(),
+            target_launch_idempotency_key: rehost_op.clone(),
+            target_provider_launch_reference: None,
+            committed_at_ms: 150,
+        })
+        .await
+        .unwrap();
+    assert_eq!(receipt.authority, rehost_target);
+    assert_eq!(receipt.selection.revision, source.revision + 1);
+    assert_eq!(
+        reopened
+            .agent_checkpoint_binding_authority(&source.agent_id)
+            .await
+            .unwrap(),
+        Some(rehost_target)
+    );
+    let superseded = reopened
+        .agent_runtime_transition(&plan.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(superseded.state, AgentRuntimeTransitionStateV1::Superseded);
+    assert!(superseded.replacement_authority.is_none());
+    assert_eq!(
+        superseded.superseded_by_operation_id.as_ref(),
+        Some(&rehost_op)
     );
 }

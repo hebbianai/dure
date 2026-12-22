@@ -141,10 +141,26 @@ export async function prepareTrustedSshTarget(
 
 export type { TrustedSshTargetV1 } from "@/lib/ssh/trustedSshTarget";
 
+function withReadableRecord<T extends ShownConversation>(
+	record: T | null,
+): T | null {
+	if (!record) return null;
+	return withReadableTurns(withReadableTitles([record]))[0] ?? null;
+}
+
 export const listProviderConversationRecords = <T extends ShownConversation>() =>
 	invoke<T[]>("list_provider_conversations")
 		.then(withReadableTitles<T>)
 		.then(withReadableTurns<T>);
+
+export const getProviderConversationRecord = <T extends ShownConversation>(
+	provider: string,
+	conversationId: string,
+) =>
+	invoke<T | null>("provider_conversation_record", {
+		provider,
+		conversationId,
+	}).then(withReadableRecord<T>);
 
 export const getProviderConversationDetails = <T>(
 	provider: string,
@@ -154,6 +170,21 @@ export const getProviderConversationDetails = <T>(
 		provider,
 		conversationId,
 	});
+
+export const getRemoteProviderConversationRecord = <
+	T extends ShownConversation,
+>(
+	hostId: string,
+	opts: SshConnectOpts,
+	provider: string,
+	conversationId: string,
+) =>
+	invoke<T | null>("remote_provider_conversation_record", {
+		hostId,
+		opts,
+		provider,
+		conversationId,
+	}).then(withReadableRecord<T>);
 
 export const getRemoteProviderConversationDetails = <T>(
 	hostId: string,

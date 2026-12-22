@@ -10,6 +10,7 @@ import {
 	DialogTitle,
 } from "@/components/ui/dialog";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
+import type { ToolbarControlReveal } from "@/components/ui/toolbar-control";
 import { ErrorText } from "@/components/ui/error-text";
 import { t } from "@/lib/i18n";
 import {
@@ -26,6 +27,7 @@ export function AgentRuntimeProfileSwitch({
 	onSwitchingChange,
 	sourceRevision,
 	target = "chat",
+	reveal = 4,
 }: {
 	disabled?: boolean;
 	disabledTitle?: string;
@@ -36,6 +38,7 @@ export function AgentRuntimeProfileSwitch({
 	onSwitchingChange?(switching: boolean): void;
 	sourceRevision?: number;
 	target?: "chat" | "terminal";
+	reveal?: ToolbarControlReveal;
 }) {
 	const [switching, setSwitching] = useState(false);
 	const keptDetail = useId();
@@ -133,7 +136,7 @@ export function AgentRuntimeProfileSwitch({
 								(switching ? label : `${viewLabel}: ${currentName}`))
 					}
 					display={switching ? label : currentName}
-					toolbar={{ label: viewLabel, reveal: 4 }}
+					toolbar={{ label: viewLabel, reveal }}
 					leadingIcon={
 						switching ? (
 							<DureLoader decorative />

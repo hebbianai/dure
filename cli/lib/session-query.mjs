@@ -9,7 +9,7 @@ import {
   parseSessionsListResult,
 } from "./contracts/sessions-list.mjs";
 import { findAgentPane, parseClientPresentation } from "./client-presentation-state.mjs";
-import { folderQuestionNotices } from "./run-startup-gate.mjs";
+import { folderQuestionNotices, loginWaitNotices } from "./run-startup-gate.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
 import { sessionFailureDetail } from "./session-failure-detail.mjs";
 import { hostBuildNotices } from "./session-host-build.mjs";
@@ -947,7 +947,7 @@ export function formatSessionQuery(report) {
     ...sessions.map((session) => sessionTableRow(session, show)),
     ...(report.kind === "dure.sessions.show" ? sessionFailureDetail(report.session) : []),
   ];
-  lines.push(...folderQuestionNotices(sessions, show), ...hostBuildNotices(sessions));
+  lines.push(...folderQuestionNotices(sessions, show), ...loginWaitNotices(sessions), ...hostBuildNotices(sessions));
   const notice = sessionPageNotice(report);
   if (notice) lines.push(notice);
   const release = backendReleaseNotice(report.backendRelease?.profileId, report.backendRelease);

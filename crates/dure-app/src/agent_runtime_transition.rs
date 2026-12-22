@@ -918,6 +918,9 @@ pub struct AgentRuntimeTransitionRecordV1 {
     pub replacement_workspace: Option<crate::WorkspaceRecordV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_failure: Option<AgentRuntimeTargetFailureV1>,
+    /// The repair that started the target again in this same journal. Backends
+    /// up to v135 wrote it (`agent_runtime.repair`); their journals still read,
+    /// and a target such a repair started keeps the identity it launched with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_repair_operation_id: Option<OperationIdV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -925,7 +928,7 @@ pub struct AgentRuntimeTransitionRecordV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by_operation_id: Option<OperationIdV1>,
     pub journal_revision: i64,
-    /// Additional journal steps for a started workspace target rejected before commit.
+    /// Additional journal steps for a started target rejected before commit.
     #[serde(default, skip_serializing_if = "zero_rejections")]
     pub post_start_rejections: u32,
     pub created_at_ms: i64,
@@ -1380,90 +1383,12 @@ impl AgentRuntimeTransitionAdvanceRequestV1 {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AgentRuntimeTransitionRepairRequestV1 {
-    pub schema_version: u16,
-    pub operation_id: OperationIdV1,
-    pub expected_journal_revision: i64,
-    pub repair_operation_id: OperationIdV1,
-    pub repaired_at_ms: i64,
-}
-
 /// Distinguishes the one journal mutation that grants target effects from a
 /// transport replay that may only observe the resulting transition record.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AgentRuntimeTransitionEffectAuthorizationV1 {
     Authorized(AgentRuntimeTransitionRecordV1),
     Replayed(AgentRuntimeTransitionRecordV1),
-}
-
-impl AgentRuntimeTransitionRepairRequestV1 {
-    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
-        if self.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 {
-            return Err(invalid(
-                "schemaVersion",
-                "unsupported runtime transition repair schema",
-            ));
-        }
-        positive("expectedJournalRevision", self.expected_journal_revision)?;
-        timestamp("repairedAtMs", self.repaired_at_ms)?;
-        if self.operation_id == self.repair_operation_id {
-            return Err(invalid(
-                "repairOperationId",
-                "must differ from the transition operation",
-            ));
-        }
-        Ok(())
-    }
-}
-
-/// Consumes one exact repair authorization. Replaying its operation identity
-/// returns the current record at any later stage and cannot authorize another
-/// target effect.
-pub fn authorize_agent_runtime_transition_repair_v1(
-    current: &AgentRuntimeTransitionRecordV1,
-    request: &AgentRuntimeTransitionRepairRequestV1,
-) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, DomainStoreErrorV1> {
-    current.validate()?;
-    request.validate()?;
-    if current.intent.operation_id != request.operation_id {
-        return Err(DomainStoreErrorV1::IdentityConflict {
-            entity: "agent runtime transition repair",
-            id: request.operation_id.as_str().into(),
-            reason: "transition operation identity changed".into(),
-        });
-    }
-    if current.last_repair_operation_id.as_ref() == Some(&request.repair_operation_id) {
-        return Ok(AgentRuntimeTransitionEffectAuthorizationV1::Replayed(
-            current.clone(),
-        ));
-    }
-    if current.journal_revision != request.expected_journal_revision {
-        return Err(DomainStoreErrorV1::RevisionConflict {
-            agent_id: current.intent.source.agent_id.as_str().into(),
-            expected_revision: request.expected_journal_revision,
-            actual_revision: Some(current.journal_revision),
-        });
-    }
-    if current.state != AgentRuntimeTransitionStateV1::RepairRequired {
-        return Err(DomainStoreErrorV1::InvalidEventStream {
-            reason: "runtime transition repair requires repair_required state".into(),
-        });
-    }
-    if request.repaired_at_ms < current.updated_at_ms {
-        return Err(invalid("repairedAtMs", "must not move backward"));
-    }
-    let mut next = current.clone();
-    next.state = AgentRuntimeTransitionStateV1::SourceStopped;
-    next.target_failure = None;
-    next.last_repair_operation_id = Some(request.repair_operation_id.clone());
-    next.journal_revision += 1;
-    next.updated_at_ms = request.repaired_at_ms;
-    next.validate()?;
-    Ok(AgentRuntimeTransitionEffectAuthorizationV1::Authorized(
-        next,
-    ))
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1835,21 +1760,13 @@ mod tests {
             },
         )
         .unwrap();
-        let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(repaired) =
-            authorize_agent_runtime_transition_repair_v1(
-                &parked,
-                &AgentRuntimeTransitionRepairRequestV1 {
-                    schema_version: 1,
-                    operation_id: parked.intent.operation_id.clone(),
-                    expected_journal_revision: parked.journal_revision,
-                    repair_operation_id: OperationIdV1::new("runtime-repair-1").unwrap(),
-                    repaired_at_ms: 120,
-                },
-            )
-            .unwrap()
-        else {
-            panic!("the first exact repair must authorize");
-        };
+        // As a backend that still served `agent_runtime.repair` left it.
+        let mut repaired = parked.clone();
+        repaired.state = AgentRuntimeTransitionStateV1::SourceStopped;
+        repaired.target_failure = None;
+        repaired.last_repair_operation_id = Some(OperationIdV1::new("runtime-repair-1").unwrap());
+        repaired.journal_revision += 1;
+        repaired.validate().unwrap();
         assert_eq!(
             (repaired.state, repaired.journal_revision),
             (AgentRuntimeTransitionStateV1::SourceStopped, 5)
@@ -2658,156 +2575,6 @@ mod tests {
     }
 
     #[test]
-    fn repair_replay_observes_the_later_failure_without_reopening_it() {
-        let admitted = AgentRuntimeTransitionRecordV1::admitted(intent()).unwrap();
-        let stopped = advance_agent_runtime_transition_v1(
-            &admitted,
-            &AgentRuntimeTransitionAdvanceRequestV1 {
-                schema_version: 1,
-                operation_id: admitted.intent.operation_id.clone(),
-                expected_journal_revision: 1,
-                advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
-                advanced_at_ms: 120,
-            },
-        )
-        .unwrap();
-        let failure = AgentRuntimeTargetFailureV1::new(
-            AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
-            "claude_credential_unavailable",
-        )
-        .unwrap();
-        let parked = advance_agent_runtime_transition_v1(
-            &stopped,
-            &AgentRuntimeTransitionAdvanceRequestV1 {
-                schema_version: 1,
-                operation_id: stopped.intent.operation_id.clone(),
-                expected_journal_revision: 2,
-                advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
-                    replacement_workspace: None,
-                    failure: failure.clone(),
-                    replacement_authority:
-                        AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
-                },
-                advanced_at_ms: 130,
-            },
-        )
-        .unwrap();
-        let request = AgentRuntimeTransitionRepairRequestV1 {
-            schema_version: 1,
-            operation_id: parked.intent.operation_id.clone(),
-            expected_journal_revision: parked.journal_revision,
-            repair_operation_id: OperationIdV1::new("runtime-repair-1").unwrap(),
-            repaired_at_ms: 140,
-        };
-        let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(authorized) =
-            authorize_agent_runtime_transition_repair_v1(&parked, &request).unwrap()
-        else {
-            panic!("the first exact repair must grant one authorization")
-        };
-        let failed_again = advance_agent_runtime_transition_v1(
-            &authorized,
-            &AgentRuntimeTransitionAdvanceRequestV1 {
-                schema_version: 1,
-                operation_id: authorized.intent.operation_id.clone(),
-                expected_journal_revision: authorized.journal_revision,
-                advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
-                    replacement_workspace: None,
-                    failure,
-                    replacement_authority:
-                        AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
-                },
-                advanced_at_ms: 150,
-            },
-        )
-        .unwrap();
-
-        assert_eq!(
-            authorize_agent_runtime_transition_repair_v1(&failed_again, &request).unwrap(),
-            AgentRuntimeTransitionEffectAuthorizationV1::Replayed(failed_again.clone())
-        );
-        assert_eq!(
-            failed_again.state,
-            AgentRuntimeTransitionStateV1::RepairRequired
-        );
-    }
-
-    #[test]
-    fn an_older_exact_repair_cannot_reopen_a_later_repair_revision() {
-        let admitted = AgentRuntimeTransitionRecordV1::admitted(intent()).unwrap();
-        let stopped = advance_agent_runtime_transition_v1(
-            &admitted,
-            &AgentRuntimeTransitionAdvanceRequestV1 {
-                schema_version: 1,
-                operation_id: admitted.intent.operation_id.clone(),
-                expected_journal_revision: 1,
-                advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
-                advanced_at_ms: 120,
-            },
-        )
-        .unwrap();
-        let failure = AgentRuntimeTargetFailureV1::new(
-            AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
-            "claude_credential_unavailable",
-        )
-        .unwrap();
-        let park = |current: &AgentRuntimeTransitionRecordV1, at| {
-            advance_agent_runtime_transition_v1(
-                current,
-                &AgentRuntimeTransitionAdvanceRequestV1 {
-                    schema_version: 1,
-                    operation_id: current.intent.operation_id.clone(),
-                    expected_journal_revision: current.journal_revision,
-                    advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
-                        replacement_workspace: None,
-                        failure: failure.clone(),
-                        replacement_authority:
-                            AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
-                    },
-                    advanced_at_ms: at,
-                },
-            )
-            .unwrap()
-        };
-        let first_parked = park(&stopped, 130);
-        let first_request = AgentRuntimeTransitionRepairRequestV1 {
-            schema_version: 1,
-            operation_id: first_parked.intent.operation_id.clone(),
-            expected_journal_revision: first_parked.journal_revision,
-            repair_operation_id: OperationIdV1::new("runtime-repair-revision-3").unwrap(),
-            repaired_at_ms: 140,
-        };
-        let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(first_authorized) =
-            authorize_agent_runtime_transition_repair_v1(&first_parked, &first_request).unwrap()
-        else {
-            panic!("the first exact repair must be authorized")
-        };
-        let second_parked = park(&first_authorized, 150);
-        let second_request = AgentRuntimeTransitionRepairRequestV1 {
-            schema_version: 1,
-            operation_id: second_parked.intent.operation_id.clone(),
-            expected_journal_revision: second_parked.journal_revision,
-            repair_operation_id: OperationIdV1::new("runtime-repair-revision-5").unwrap(),
-            repaired_at_ms: 160,
-        };
-        let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(second_authorized) =
-            authorize_agent_runtime_transition_repair_v1(&second_parked, &second_request).unwrap()
-        else {
-            panic!("the newer exact repair must be authorized")
-        };
-        let third_parked = park(&second_authorized, 170);
-
-        assert!(matches!(
-            authorize_agent_runtime_transition_repair_v1(&third_parked, &first_request),
-            Err(DomainStoreErrorV1::RevisionConflict { .. })
-        ));
-        assert_eq!(
-            third_parked.last_repair_operation_id,
-            Some(second_request.repair_operation_id),
-            "the stale repair must not replace the current authorization receipt"
-        );
-    }
-
-    #[test]
     fn corrected_successor_preserves_the_stopped_source_and_conversation() {
         let admitted = AgentRuntimeTransitionRecordV1::admitted(intent()).unwrap();
         let stopped = advance_agent_runtime_transition_v1(
@@ -3212,5 +2979,166 @@ mod tests {
         let moved = serde_json::to_value(move_to_codex()).unwrap();
         let error = serde_json::from_value::<IntentBeforeProviderMoves>(moved).unwrap_err();
         assert!(error.to_string().contains("targetProviderId"), "{error}");
+    }
+
+    #[test]
+    fn a_non_workspace_target_started_transition_can_park_in_repair_required_and_supersede() {
+        let mut plan = intent();
+        plan.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
+        plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "account-home".into(),
+            credential_generation: Some("credential-home-1".into()),
+        };
+        let admitted = AgentRuntimeTransitionRecordV1::admitted(plan.clone()).unwrap();
+        let stopped = advance_agent_runtime_transition_v1(
+            &admitted,
+            &AgentRuntimeTransitionAdvanceRequestV1 {
+                schema_version: 1,
+                operation_id: plan.operation_id.clone(),
+                expected_journal_revision: admitted.journal_revision,
+                advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+                advanced_at_ms: 120,
+            },
+        )
+        .unwrap();
+        let launch_identity = agent_runtime_native_launch_identity_v1(&plan.operation_id);
+        let mut target_authority = native_authority();
+        let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = &mut target_authority else {
+            unreachable!();
+        };
+        authority.binding.session_id = launch_identity.session_id.clone();
+        authority.binding.credential_reference_id = Some("account-home".into());
+        authority.binding.binding_generation = 2;
+        authority.binding.bound_at_ms = 130;
+        authority.updated_at_ms = 130;
+
+        let started = advance_agent_runtime_transition_v1(
+            &stopped,
+            &AgentRuntimeTransitionAdvanceRequestV1 {
+                schema_version: 1,
+                operation_id: plan.operation_id.clone(),
+                expected_journal_revision: stopped.journal_revision,
+                advance: AgentRuntimeTransitionAdvanceV1::TargetStarted {
+                    workspace: None,
+                    authority: Box::new(target_authority.clone()),
+                    launch_idempotency_key: Some(launch_identity.launch_idempotency_key),
+                },
+                advanced_at_ms: 130,
+            },
+        )
+        .unwrap();
+        assert_eq!(started.state, AgentRuntimeTransitionStateV1::TargetStarted);
+
+        let failure = AgentRuntimeTargetFailureV1::new(
+            AgentRuntimeTargetFailureKindV1::AuthorityPublishFailed,
+            "agent_runtime_transition_commit_failed",
+        )
+        .unwrap();
+        // Post-start rejection must retain the exact started target authority.
+        for wrong_update in [
+            AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
+            AgentRuntimeReplacementAuthorityUpdateV1::Replace { authority: None },
+            AgentRuntimeReplacementAuthorityUpdateV1::Replace {
+                authority: Some(Box::new(AgentRuntimeReplacementAuthorityV1(
+                    native_authority(),
+                ))),
+            },
+        ] {
+            assert!(
+                advance_agent_runtime_transition_v1(
+                    &started,
+                    &AgentRuntimeTransitionAdvanceRequestV1 {
+                        schema_version: 1,
+                        operation_id: plan.operation_id.clone(),
+                        expected_journal_revision: started.journal_revision,
+                        advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                            failure: failure.clone(),
+                            replacement_authority: wrong_update,
+                            replacement_workspace: None,
+                        },
+                        advanced_at_ms: 140,
+                    },
+                )
+                .is_err()
+            );
+        }
+
+        let park_request = AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: plan.operation_id.clone(),
+            expected_journal_revision: started.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                failure: failure.clone(),
+                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {
+                    authority: Some(Box::new(AgentRuntimeReplacementAuthorityV1(
+                        target_authority.clone(),
+                    ))),
+                },
+                replacement_workspace: None,
+            },
+            advanced_at_ms: 140,
+        };
+        let parked = advance_agent_runtime_transition_v1(&started, &park_request).unwrap();
+        assert_eq!(parked.state, AgentRuntimeTransitionStateV1::RepairRequired);
+        assert_eq!(parked.journal_revision, 4);
+        assert_eq!(parked.post_start_rejections, 1);
+        assert!(parked.target_authority.is_none());
+        assert!(parked.target_launch_idempotency_key.is_none());
+        assert_eq!(parked.target_failure.as_ref(), Some(&failure));
+        assert_eq!(
+            parked.replacement_authority,
+            Some(AgentRuntimeReplacementAuthorityV1(target_authority.clone()))
+        );
+        // Replaying the exact same post-start rejection is idempotent.
+        assert_eq!(
+            advance_agent_runtime_transition_v1(&parked, &park_request).unwrap(),
+            parked
+        );
+
+        // Superseding transfers the running native target fence to the successor.
+        let mut successor_intent = plan.clone();
+        successor_intent.operation_id = OperationIdV1::new("runtime-transition-repair-2").unwrap();
+        successor_intent.idempotency_key = "repair-after-commit-refusal".into();
+        successor_intent.requested_at_ms = 150;
+        let (superseded, successor) = supersede_agent_runtime_transition_v1(
+            &parked,
+            &AgentRuntimeTransitionSupersedeRequestV1 {
+                schema_version: 1,
+                operation_id: parked.intent.operation_id.clone(),
+                expected_journal_revision: parked.journal_revision,
+                successor_intent,
+                superseded_at_ms: 150,
+            },
+        )
+        .unwrap();
+        assert_eq!(superseded.state, AgentRuntimeTransitionStateV1::Superseded);
+        assert_eq!(superseded.journal_revision, 5);
+        assert_eq!(superseded.post_start_rejections, 1);
+        assert!(superseded.replacement_authority.is_none());
+        assert_eq!(
+            successor.state,
+            AgentRuntimeTransitionStateV1::SourceStopped
+        );
+        assert_eq!(
+            successor.replacement_authority,
+            Some(AgentRuntimeReplacementAuthorityV1(target_authority))
+        );
+
+        // Unrepaired non-repair states and dormant deferred journals cannot carry
+        // post-start rejections.
+        let mut forged_stopped = stopped;
+        forged_stopped.post_start_rejections = 1;
+        forged_stopped.journal_revision += 1;
+        assert!(forged_stopped.validate().is_err());
+
+        let mut dormant =
+            AgentRuntimeTransitionRecordV1::admitted_deferred(AgentRuntimeTransitionIntentV1 {
+                target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+                target_execution_profile: native_selection().execution_profile,
+                ..intent()
+            })
+            .unwrap();
+        dormant.post_start_rejections = 1;
+        assert!(dormant.validate().is_err());
     }
 }

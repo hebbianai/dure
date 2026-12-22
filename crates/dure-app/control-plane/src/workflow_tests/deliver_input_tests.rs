@@ -17,6 +17,12 @@ use tokio::sync::Semaphore;
 #[path = "agent_inbox_steer_tests.rs"]
 mod agent_inbox_steer;
 
+#[path = "work_delivery_recovery_tests.rs"]
+mod work_delivery_recovery;
+
+#[path = "unconfirmed_input_tests.rs"]
+mod unconfirmed_input;
+
 const DELIVER: &str = "agent_conversation.deliver_input";
 const CAPABILITY: &str = "agent_conversation.deliver_input.v1";
 const TEXT: &str = "Then run lint";
@@ -28,6 +34,8 @@ struct Provider {
     lacks_steering: AtomicBool,
     /// The code it refuses every input with.
     refusal: StdMutex<Option<&'static str>>,
+    /// It takes the words, but the caller loses the acknowledgement.
+    lost_acknowledgement: AtomicBool,
     /// It confirms an input it took only once it may.
     confirms: StdMutex<Option<Arc<Semaphore>>>,
     /// Runs when a steer first asks whether it can take one.
@@ -45,6 +53,14 @@ impl Provider {
             return Box::pin(async move { Err(error) });
         }
         self.heard.lock().unwrap().push(intent.input.clone());
+        if self.lost_acknowledgement.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(AgentProviderCommandErrorV1::new(
+                    "agent_conversation_turn_unconfirmed",
+                    "the acknowledgement was lost after delivery",
+                ))
+            });
+        }
         let confirms = self.confirms.lock().unwrap().clone();
         Box::pin(async move {
             if let Some(confirms) = confirms {

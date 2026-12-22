@@ -1,22 +1,25 @@
 import { Check } from "lucide-react";
 import { useId, useState } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { TeamKeepDecided } from "@/components/team/TeamDecisions";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { WholeWords } from "@/components/ui/whole-words";
 import { t } from "@/lib/i18n";
 import { answerFitsResponse } from "@/lib/interactions/interactionProjection";
-import { askNoteKey, fieldsAnswer, settledAnswer, withinFieldBytes } from "@/lib/team/askCard";
-import type {
-	ConversationKey,
-	TeamAnswerGiven,
-	TeamAnswerValue,
-	TeamAskField,
-	TeamAskResponse,
-	TeamMessage,
-	TeamNotice,
+import { askNoteKey, fieldsAnswer, keptFor, settledAnswer, withinFieldBytes } from "@/lib/team/askCard";
+import {
+	type ConversationKey,
+	conversationOf,
+	type TeamAnswerGiven,
+	type TeamAnswerValue,
+	type TeamAskField,
+	type TeamAskResponse,
+	type TeamMessage,
+	type TeamNotice,
 } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 import { cn } from "@/lib/utils";
@@ -151,12 +154,27 @@ function Fields({
 	);
 }
 
+/** The line under a server agent's question that asks leave: the leave is
+ * for that server, named as the person calls it, its words kept whole. */
+function AsksOn({ server }: { server: string }) {
+	const [before = "", ...after] = t("team.question.permissionOn", { server: "\u0000" }).split("\u0000");
+	return (
+		<p className="m-0 text-muted-foreground">
+			{before}
+			<WholeWords text={server} />
+			{after.join("")}
+		</p>
+	);
+}
+
 /** The card under an agent's question (#2651): its choices, one click for a
  * single one, or its fields, filled in and sent at once; once settled, what
  * was chosen or filled in. Only the person it asks answers it, and only
  * from the card; a form this build can't draw shows its words and that a
  * newer Dure can answer. An answer is information for the agent, never a
- * permission. */
+ * permission; one chosen or filled in can be kept for the project (#2846).
+ * A server agent's question that asks leave says which server it is for,
+ * also one asked in words alone. */
 export function TeamAsk({ conversation, message }: { conversation: ConversationKey; message: TeamMessage }) {
 	const { snapshot, actions } = useTeamChannels();
 	const [busy, setBusy] = useState(false);
@@ -166,7 +184,15 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 	const [notice, setNotice] = useState<TeamNotice>();
 	const closed = usePlaceNotice(conversation) === "closed";
 	const ask = message.ask;
-	if (!ask?.response) return null;
+	const { organization } = conversationOf(conversation);
+	const server = ask?.permission ? snapshot.organizations.find((each) => each.id === organization)?.server : undefined;
+	if (!ask?.response) {
+		return server === undefined ? null : (
+			<div data-slot="team-ask" className="flex flex-col gap-1.5 pt-0.5">
+				<AsksOn server={server} />
+			</div>
+		);
+	}
 	const { response } = ask;
 	const settled = settledAnswer(ask, message.seq, snapshot.messages.get(conversation));
 	const note = askNoteKey(ask, settled);
@@ -183,12 +209,16 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 		},
 	};
 	const value = settled === "words" ? undefined : settled;
+	// Only the person it asked keeps what they answered.
+	const project = message.author === snapshot.viewer ? undefined : keptFor(ask, settled);
 	return (
 		<div data-slot="team-ask" className="flex flex-col gap-1.5 pt-0.5">
 			{response.kind === "select" && <Choices response={response} settled={value} answering={answering} />}
 			{response.kind === "fields" && <Fields fields={response.fields} settled={value} answering={answering} />}
+			{server !== undefined && <AsksOn server={server} />}
 			{note && <p className="m-0 text-muted-foreground">{t(note)}</p>}
 			{notice && <TeamInlineNotice notice={notice} />}
+			{project && <TeamKeepDecided conversation={conversation} seq={message.seq} project={project} />}
 		</div>
 	);
 }

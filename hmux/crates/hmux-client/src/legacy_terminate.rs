@@ -128,6 +128,60 @@ pub fn exact_local_process_generation(process_id: u32) -> Result<ProcessDescript
     })
 }
 
+/// The parent of exactly `process`, as the kernel says now, or `None` when
+/// it is the system's first process or has none.
+///
+/// Each process is read from the OS itself, never from a process table that
+/// another process serves. Refused when `process` no longer holds its ID, and
+/// when the process now holding the parent's ID is not its parent: on macOS
+/// by the parent's generation, which the kernel keeps with each process;
+/// everywhere because a parent starts before its child, which one given the
+/// ID after the real parent ended does not. `process` is read again after its
+/// parent, so a parent it lost meanwhile is not named.
+pub fn exact_local_process_parent(
+    process: &ProcessDescriptor,
+) -> Result<Option<ProcessDescriptor>, ClientError> {
+    let refused = |reason: &'static str| verification_refused("parent", io::Error::other(reason));
+    let exact = |expected: &ProcessDescriptor| {
+        let observed = observe_process(expected.process_id)
+            .map_err(|reason| verification_refused("process", reason))?;
+        let same = observed.process_id == expected.process_id
+            && platform_start_marker(observed.platform_start_identity) == expected.start_marker;
+        same.then_some(observed)
+            .ok_or_else(|| refused("the process no longer holds its id"))
+    };
+    let child = exact(process)?;
+    let parent_id = child.parent_process_id;
+    if parent_id <= 1 || parent_id == process.process_id {
+        return Ok(None);
+    }
+    let parent =
+        observe_process(parent_id).map_err(|reason| verification_refused("parent", reason))?;
+    if parent.process_id != parent_id || parent.start_unix_ms > child.start_unix_ms {
+        return Err(refused(
+            "the process with the parent's id started after the child",
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let PlatformStartIdentity::MacOs { unique_id, .. } = parent.platform_start_identity;
+        let lineage = process_unique_identity(process.process_id)
+            .map_err(|reason| verification_refused("process", reason))?;
+        if lineage.parent_unique_id != unique_id {
+            return Err(refused(
+                "the process with the parent's id is another generation",
+            ));
+        }
+    }
+    if exact(process)?.parent_process_id != parent_id {
+        return Err(refused("the process changed parents while it was read"));
+    }
+    Ok(Some(ProcessDescriptor {
+        process_id: parent_id,
+        start_marker: platform_start_marker(parent.platform_start_identity),
+    }))
+}
+
 /// When the kernel started exactly `process`, by the wall clock.
 pub fn exact_process_start_unix_ms(process: &ProcessDescriptor) -> Result<u64, ClientError> {
     observe_process(process.process_id)
@@ -1775,6 +1829,36 @@ fn process_exit_finished_or_absent(process: libc::pid_t) -> io::Result<bool> {
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos", target_os = "ios")))]
 mod tests {
+
+    /// The kernel names each process's parent, read from the OS: a child
+    /// this test started names exactly this process, which names its own
+    /// parent, and a process that no longer holds its ID names none.
+    #[test]
+    fn a_process_names_its_exact_parent_from_the_os() {
+        let me = super::exact_local_process_generation(std::process::id()).unwrap();
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let named = super::exact_local_process_generation(child.id())
+            .and_then(|it| super::exact_local_process_parent(&it));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(named.unwrap(), Some(me.clone()));
+
+        // SAFETY: getppid has no arguments and cannot fail.
+        let parent = u32::try_from(unsafe { libc::getppid() }).unwrap();
+        let mine = super::exact_local_process_parent(&me).unwrap();
+        if parent > 1 {
+            assert_eq!(mine.map(|it| it.process_id), Some(parent));
+        }
+
+        let stale = ProcessDescriptor {
+            start_marker: format!("{}-stale", me.start_marker),
+            ..me
+        };
+        assert!(super::exact_local_process_parent(&stale).is_err());
+    }
 
     /// The census behind a stop that cannot reach its Host proves absence
     /// only from complete readings. A session it cannot read, or a member that

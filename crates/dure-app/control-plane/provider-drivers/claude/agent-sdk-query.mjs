@@ -184,7 +184,13 @@ function turnFailureReason(message, signals, usageLimitPrefixes) {
 		return "usage_limit";
 	}
 	const status = message.api_error_status;
-	if (status === 401 || status === 403) return "authentication_failed";
+	// 402: the account is out of credits or over its plan, which another
+	// account is not (#3246).
+	if (status === 402) return "usage_limit";
+	// Only 401 says the sign-in is gone: a 403 can be a policy, plan or region
+	// refusal that signing in again cannot fix, as
+	// `AgentTurnFailureReasonV1::from_http_status` reads it.
+	if (status === 401) return "authentication_failed";
 	if (status === 429) return limit;
 	return "provider_error";
 }

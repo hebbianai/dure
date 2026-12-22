@@ -37,6 +37,9 @@ struct FirstRunPrompt {
     answered: fn(&Value) -> bool,
 }
 
+/// The Host raises each of these as `first_run_prompt`, and readers name that
+/// reason as the Code Mode question. Another question needs a reason of its
+/// own, which a reader that predates it takes for a plain input wait.
 const FIRST_RUN_PROMPTS: &[FirstRunPrompt] = &[FirstRunPrompt {
     provider: "claude",
     feature: "experimental_code_mode",

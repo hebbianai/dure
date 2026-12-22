@@ -1,43 +1,268 @@
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
+import {
+	CHECK_FOR_UPDATES_VALUE,
+	ModelRuntimeFooter,
+} from "@/components/agents/ModelRuntimeFooter";
 import { useAgentAccountSwitch } from "@/components/agents/useAgentAccountSwitch";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import {
 	useAgentAccountName,
 	useAgentRowTitles,
 } from "@/components/agents/useAgentRowFacts";
+import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useOlderAgents } from "@/components/agents/useAgentUpdate";
+import { resumeEndedAgent } from "@/components/sessions/useEndedSessionRecovery";
 import { Button } from "@/components/ui/button";
+import { ErrorText } from "@/components/ui/error-text";
+import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { useWorkSideRunsOn } from "@/components/work/useWorkSideAbout";
+import { SelectField, SelectOption } from "@/components/ui/select-field";
+import {
+	useWorkSideAboutLaunch,
+	useWorkSideAboutSummary,
+	useWorkSideAgentRunState,
+	useWorkSideRunsOn,
+	useWorkSideStop,
+} from "@/components/work/useWorkSideAbout";
+import { AmbiguousAgentRuntimeTargetError } from "@/lib/agents/agentBackendProfile";
 import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { openAgentUpdate } from "@/lib/agents/agentUpdateRun";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
+import type {
+	AboutComputerChoice,
+	AboutLaunchField,
+} from "@/lib/work/workSideAbout";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { type Agent, PROVIDERS } from "@/types";
 
-/** The About tab of a conversation's right side (#2651): what Dure knows of
- * the agent, then what the person can do with it. The conversation's head
- * names it and nothing else, so its account, its name and the way to its
- * Space are here. A fact Dure doesn't know has no row. */
+type PendingComputerChoice =
+	| {
+			readonly kind: "launch";
+			readonly choices: readonly AboutComputerChoice[];
+	  }
+	| {
+			readonly kind: "field";
+			readonly field: "model" | "effort";
+			readonly value: string | null;
+			readonly choices: readonly AboutComputerChoice[];
+	  }
+	| {
+			readonly kind: "stop";
+			readonly choices: readonly AboutComputerChoice[];
+	  };
+
+/** The About tab of a conversation's right side (#2651): one-line task summary
+ * when known, what Dure knows of the agent (Model, Effort, Account editable
+ * directly through the backend without needing an open pane), and what the
+ * person can do with it (Rename, Show in Space, Stop/Resume). A fact Dure
+ * doesn't know has no row. */
 export function WorkSideAbout({ agent }: { agent: Agent }) {
 	const [renaming, setRenaming] = useState(false);
+	const [confirmingStop, setConfirmingStop] = useState(false);
+	const [selectedBackendProfileId, setSelectedBackendProfileId] = useState<
+		string | undefined
+	>(undefined);
+	const [pendingChoice, setPendingChoice] =
+		useState<PendingComputerChoice | null>(null);
+	const [stopping, setStopping] = useState(false);
+	const [resuming, setResuming] = useState(false);
+	const [stoppedLocally, setStoppedLocally] = useState(false);
+	const [actionError, setActionError] = useState<string | null>(null);
+
+	const agentTitle = useAgentTitle(agent) ?? agent.name;
+	const summary = useWorkSideAboutSummary(agent);
+	const launch = useWorkSideAboutLaunch(agent, selectedBackendProfileId);
 	const runsOn = useWorkSideRunsOn(agent);
 	const worksFor = useWorksFor(agent.id);
+	const runState = useWorkSideAgentRunState(agent);
+	const stopAgent = useWorkSideStop(agent);
 	// "Update agents" runs in the main window, and opens its list there.
 	const older = useOlderAgents();
 	const updatable =
 		isMainWindow() && older.some((entry) => entry.agentId === agent.id);
+
+	// Reset transient action state when switching to another agent (including
+	// two hosts whose agents share the same ID).
+	useEffect(() => {
+		void agent.id;
+		void agent.sessionId;
+		setConfirmingStop(false);
+		setSelectedBackendProfileId(undefined);
+		setPendingChoice(null);
+		setStopping(false);
+		setResuming(false);
+		setStoppedLocally(false);
+		setActionError(null);
+	}, [agent.id, agent.sessionId]);
+
+	// Once the runtime becomes ended in store, drop the local optimistic flag.
+	useEffect(() => {
+		if (runState === "ended") setStoppedLocally(false);
+	}, [runState]);
+
+	const isStopped = runState === "ended" || stoppedLocally;
+
+	const handleOpenLaunchField = () => {
+		if (launch.computerChoices) {
+			setConfirmingStop(false);
+			setActionError(null);
+			setPendingChoice({ kind: "launch", choices: launch.computerChoices });
+			return;
+		}
+		if (launch.duplicateTarget) {
+			setConfirmingStop(false);
+			setPendingChoice(null);
+			setActionError(t("work.side.about.duplicateTarget"));
+			return;
+		}
+		launch.onOpenCatalog();
+	};
+
+	const selectLaunchField = async (
+		field: "model" | "effort",
+		value: string | null,
+		overrideBackendProfileId?: string,
+	) => {
+		setActionError(null);
+		const outcome = await launch.onSelectField(
+			field,
+			value,
+			overrideBackendProfileId,
+		);
+		if (outcome.kind === "choose_computer") {
+			setConfirmingStop(false);
+			setPendingChoice({
+				kind: "field",
+				field,
+				value,
+				choices: outcome.choices,
+			});
+			return;
+		}
+		setPendingChoice(null);
+	};
+
+	const executeStop = async (overrideBackendProfileId?: string) => {
+		if (stopping) return;
+		setStopping(true);
+		setActionError(null);
+		try {
+			const outcome = await stopAgent(
+				overrideBackendProfileId ?? selectedBackendProfileId,
+			);
+			setConfirmingStop(false);
+			if (outcome.kind === "choose_computer") {
+				setPendingChoice({ kind: "stop", choices: outcome.choices });
+				return;
+			}
+			setPendingChoice(null);
+			setStoppedLocally(true);
+		} catch (error) {
+			setConfirmingStop(false);
+			setPendingChoice(null);
+			setActionError(
+				error instanceof AmbiguousAgentRuntimeTargetError
+					? t("work.side.about.duplicateTarget")
+					: error instanceof Error && error.message.trim()
+						? error.message
+						: t("work.side.about.stopFailed"),
+			);
+		} finally {
+			setStopping(false);
+		}
+	};
+
+	const onChooseComputer = (backendProfileId: string) => {
+		const choice = pendingChoice;
+		if (!choice) return;
+		setPendingChoice(null);
+		setSelectedBackendProfileId(backendProfileId);
+		if (choice.kind === "launch") return;
+		if (choice.kind === "field") {
+			void selectLaunchField(choice.field, choice.value, backendProfileId);
+			return;
+		}
+		void executeStop(backendProfileId);
+	};
+
+	const onStopClick = () => {
+		if (runState === "working") {
+			setConfirmingStop(true);
+			return;
+		}
+		void executeStop();
+	};
+
+	const onResumeClick = async () => {
+		if (resuming) return;
+		setResuming(true);
+		setActionError(null);
+		try {
+			await resumeEndedAgent(agent);
+			setStoppedLocally(false);
+		} catch (error) {
+			setActionError(
+				error instanceof Error && error.message.trim()
+					? error.message
+					: t("work.side.about.resumeFailed"),
+			);
+		} finally {
+			setResuming(false);
+		}
+	};
+
+	const errorMessage = actionError ?? launch.error;
+
 	return (
 		<ScrollArea className="min-h-0 flex-1">
 			<div data-slot="work-side-about" className="flex flex-col gap-5 px-5 py-4">
+				{summary && (
+					<p className="m-0 text-xs leading-5 text-foreground [overflow-wrap:anywhere]">
+						{summary}
+					</p>
+				)}
 				<dl className="m-0 flex flex-col text-xs">
 					<Fact label={t("work.side.about.agent")}>
 						{PROVIDERS[agent.provider].label}
 					</Fact>
+					{launch.facts.model && (
+						<Fact label={t("agents.chat.modelLabel")}>
+							<LaunchFactValue
+								label={t("agents.chat.modelLabel")}
+								field={launch.facts.model}
+								promptInsteadOfMenu={
+									Boolean(launch.computerChoices) || launch.duplicateTarget
+								}
+								onOpenCatalog={handleOpenLaunchField}
+								onSelect={(value) => {
+									if (value === CHECK_FOR_UPDATES_VALUE) {
+										launch.onCheckUpdates();
+										return;
+									}
+									void selectLaunchField("model", value);
+								}}
+							/>
+						</Fact>
+					)}
+					{launch.facts.effort && (
+						<Fact label={t("agents.chat.effortLabel")}>
+							<LaunchFactValue
+								label={t("agents.chat.effortLabel")}
+								field={launch.facts.effort}
+								promptInsteadOfMenu={
+									Boolean(launch.computerChoices) || launch.duplicateTarget
+								}
+								onOpenCatalog={handleOpenLaunchField}
+								onSelect={(value) => {
+									void selectLaunchField("effort", value);
+								}}
+							/>
+						</Fact>
+					)}
 					<Fact label={t("work.side.about.account")}>
 						<Account agent={agent} />
 					</Fact>
@@ -50,32 +275,119 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						<Fact label={t("work.side.about.worksFor")}>{worksFor}</Fact>
 					)}
 				</dl>
-				<div className="flex flex-wrap gap-2">
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						onClick={() => setRenaming(true)}
-					>
-						{t("common.agentRename.tooltip")}
-					</Button>
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						onClick={() => revealAgent(agent.id)}
-					>
-						{t("work.detail.showInSpace")}
-					</Button>
-					{updatable && (
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							onClick={openAgentUpdate}
+				<div className="flex flex-col gap-2">
+					{pendingChoice ? (
+						<div
+							role="alertdialog"
+							aria-label={t("work.side.about.chooseComputerQuestion", {
+								name: agentTitle,
+							})}
+							className="flex flex-col gap-2 rounded-md border border-glass-hairline bg-glass-tint px-3 py-2.5 text-xs"
+							onKeyDown={(event) => {
+								if (event.key === "Escape") {
+									event.stopPropagation();
+									setPendingChoice(null);
+								}
+							}}
 						>
-							{t("agents.update.open")}
-						</Button>
+							<p className="m-0 leading-5 text-foreground">
+								{t("work.side.about.chooseComputerQuestion", {
+									name: agentTitle,
+								})}
+							</p>
+							<div className="flex flex-wrap gap-1.5">
+								{pendingChoice.choices.map((choice) => (
+									<Button
+										key={choice.backendProfileId}
+										type="button"
+										variant="outline"
+										size="sm"
+										disabled={stopping}
+										onClick={() => onChooseComputer(choice.backendProfileId)}
+									>
+										{choice.label}
+									</Button>
+								))}
+								<Button
+									type="button"
+									variant="ghost"
+									size="sm"
+									disabled={stopping}
+									onClick={() => setPendingChoice(null)}
+								>
+									{t("common.cancel")}
+								</Button>
+							</div>
+						</div>
+					) : confirmingStop ? (
+						<InlineConfirmRow
+							wholeQuestion
+							question={t("work.side.about.stopWorkingQuestion", {
+								name: agentTitle,
+							})}
+							confirmLabel={t("work.side.about.stop")}
+							cancelLabel={t("common.cancel")}
+							busy={stopping}
+							onConfirm={() => void executeStop()}
+							onCancel={() => setConfirmingStop(false)}
+						/>
+					) : (
+						<div className="flex flex-wrap gap-2">
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								onClick={() => setRenaming(true)}
+							>
+								{t("common.agentRename.tooltip")}
+							</Button>
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								onClick={() => revealAgent(agent.id)}
+							>
+								{t("work.detail.showInSpace")}
+							</Button>
+							{isStopped ? (
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									disabled={resuming}
+									aria-busy={resuming}
+									onClick={() => void onResumeClick()}
+								>
+									{t("common.resumeContinue")}
+								</Button>
+							) : (
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									disabled={stopping}
+									aria-busy={stopping}
+									onClick={onStopClick}
+								>
+									{t("work.side.about.stop")}
+								</Button>
+							)}
+							{updatable && (
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									onClick={openAgentUpdate}
+								>
+									{t("agents.update.open")}
+								</Button>
+							)}
+						</div>
+					)}
+					{errorMessage && (
+						<ErrorText title={actionError ? undefined : launch.errorTitle}>
+							{errorMessage}
+						</ErrorText>
 					)}
 				</div>
 			</div>
@@ -85,6 +397,68 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 				onOpenChange={setRenaming}
 			/>
 		</ScrollArea>
+	);
+}
+
+function LaunchFactValue({
+	label,
+	field,
+	promptInsteadOfMenu = false,
+	onOpenCatalog,
+	onSelect,
+}: {
+	label: string;
+	field: AboutLaunchField;
+	promptInsteadOfMenu?: boolean;
+	onOpenCatalog: () => void;
+	onSelect: (value: string | null) => void;
+}) {
+	const [menuOpen, setMenuOpen] = useState(false);
+	if (!field.editable) {
+		return <span>{field.display}</span>;
+	}
+	return (
+		<SelectField
+			variant="value"
+			aria-label={label}
+			title={`${label}: ${field.display}`}
+			value={field.checkedValue ?? ""}
+			display={field.display}
+			disabled={field.busy}
+			open={promptInsteadOfMenu ? false : menuOpen}
+			onOpenChange={(open) => {
+				if (promptInsteadOfMenu) {
+					if (open) onOpenCatalog();
+					return;
+				}
+				setMenuOpen(open);
+				if (open) onOpenCatalog();
+			}}
+			onValueChange={(next) => onSelect(next || null)}
+		>
+			{field.status && (
+				<p role="status" className="px-2 py-1 text-xs text-muted-foreground">
+					{field.status}
+				</p>
+			)}
+			{field.options.map((option) => (
+				<SelectOption
+					key={
+						option.value === null
+							? "selection:null"
+							: `selection:${option.value}`
+					}
+					value={option.value ?? ""}
+					disabled={option.unavailableReason !== undefined}
+					description={option.unavailableReason}
+				>
+					{option.label}
+				</SelectOption>
+			))}
+			{field.footerNote !== undefined && (
+				<ModelRuntimeFooter note={field.footerNote} />
+			)}
+		</SelectField>
 	);
 }
 

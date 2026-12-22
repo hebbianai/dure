@@ -760,7 +760,10 @@ test("a turn works from its first model call and ends at a fully idle stop", () 
   assert.equal(done.report.attention, "none");
   const notes = [];
   const note = (line) => notes.push(line);
-  for (const terminationReason of ["USER_CANCELED", "ERROR", "MAX_INVOCATIONS"]) {
+  // Every other documented reason, which is known and completes no turn.
+  for (const terminationReason of ["MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS",
+    "MAX_TOKEN_BUDGET_EXCEEDED", "ERROR", "USER_CANCELED", "TERMINAL_STEP_TYPE", "TERMINAL_CUSTOM_HOOK",
+    "INJECTED_RESPONSE"]) {
     const { report } = normalizeAntigravityReport(event("Stop", { terminationReason, fullyIdle: true }), fence, note);
     assert.equal(report.activity, "waiting", terminationReason);
     assert.equal(report.turn_completed, false, terminationReason);

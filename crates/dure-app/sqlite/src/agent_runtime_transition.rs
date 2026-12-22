@@ -1,12 +1,11 @@
 use dure_app::{
-    AgentIdV1, AgentInteractionProfileV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeDeferredTargetV1, AgentRuntimeNativeRehostCommitV1, AgentRuntimeSelectionV1,
-    AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
-    AgentRuntimeTransitionEffectAuthorizationV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionRepairRequestV1,
-    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionSupersedeRequestV1, DomainStoreErrorV1,
-    OperationIdV1, advance_agent_runtime_transition_v1,
-    authorize_agent_runtime_transition_repair_v1, supersede_agent_runtime_transition_v1,
+    AgentIdV1, AgentInteractionProfileV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseOwnerV1,
+    AgentRuntimeCloseRecordV1, AgentRuntimeDeferredTargetV1, AgentRuntimeNativeRehostCommitV1,
+    AgentRuntimeSelectionV1, AgentRuntimeTransitionAdvanceRequestV1,
+    AgentRuntimeTransitionAdvanceV1, AgentRuntimeTransitionEffectAuthorizationV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
+    AgentRuntimeTransitionSupersedeRequestV1, DomainStoreErrorV1, OperationIdV1,
+    advance_agent_runtime_transition_v1, supersede_agent_runtime_transition_v1,
     supersede_agent_runtime_transition_with_native_rehost_v1,
 };
 use sqlx::sqlite::SqliteRow;
@@ -14,7 +13,8 @@ use sqlx::{AssertSqlSafe, Row, SqliteConnection, SqlitePool};
 
 use crate::SqliteDomainStore;
 use crate::agent_runtime_close::{
-    effective_close_for_agent_on, ensure_runtime_successor_source_on, ensure_transition_source_on,
+    close_owner_on, effective_close_for_agent_on, ensure_runtime_successor_source_on,
+    ensure_transition_source_on, transition_follows_close_on,
 };
 use crate::agent_timeline::binding_for_agent_on;
 use crate::checkpoint_bindings::authority_on;
@@ -396,34 +396,6 @@ async fn require_current_runtime_generation_authority_on(
         ));
     }
     Ok(())
-}
-
-pub(crate) async fn authorize_repair(
-    pool: &SqlitePool,
-    request: &AgentRuntimeTransitionRepairRequestV1,
-) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, DomainStoreErrorV1> {
-    request.validate()?;
-    let mut connection = pool
-        .acquire()
-        .await
-        .map_err(|error| map_sqlx("repair_agent_runtime_transition", error))?;
-    begin_immediate(&mut connection, "repair_agent_runtime_transition").await?;
-    let result = async {
-        let current = transition_on(&mut connection, &request.operation_id)
-            .await?
-            .ok_or_else(|| DomainStoreErrorV1::NotFound {
-                entity: "agent runtime transition",
-                id: request.operation_id.as_str().into(),
-            })?;
-        ensure_transition_source_on(&mut connection, &current).await?;
-        let outcome = authorize_agent_runtime_transition_repair_v1(&current, request)?;
-        if let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(next) = &outcome {
-            update_transition(&mut connection, &current, next).await?;
-        }
-        Ok(outcome)
-    }
-    .await;
-    finish_transaction(&mut connection, "repair_agent_runtime_transition", result).await
 }
 
 pub(crate) async fn supersede(
@@ -1010,6 +982,86 @@ pub(crate) async fn active_transition_on(
     row.map(transition_from_row).transpose()
 }
 
+/// Whether an active native runtime transition (in `source_stopped` or
+/// `target_started`, and not deferred) is currently publishing `session` as
+/// its target Session.
+pub(crate) async fn has_pending_native_transition_for_session(
+    pool: &SqlitePool,
+    session: &dure_app::WorkflowSessionGenerationV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    session.validate()?;
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            operation_id,
+            idempotency_key,
+            agent_id,
+            state,
+            journal_revision,
+            record_json,
+            created_at_ms,
+            updated_at_ms
+        FROM agent_runtime_transitions
+        WHERE state IN ('source_stopped', 'target_started')
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|error| map_sqlx("read_pending_native_transitions_for_session", error))?;
+    for row in rows {
+        let record = transition_from_row(row)?;
+        if pending_native_transition_targets_session(&record, session) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn pending_native_transition_targets_session(
+    record: &AgentRuntimeTransitionRecordV1,
+    session: &dure_app::WorkflowSessionGenerationV1,
+) -> bool {
+    if record.intent.target_interaction_profile != AgentInteractionProfileV1::NativeCli
+        || !record.permits_target_effects()
+    {
+        return false;
+    }
+    let target_provider = record.intent.target_provider_id().as_str();
+    let provider_matches = target_provider == session.provider_id.as_str()
+        || target_provider.strip_prefix("provider.") == Some(session.provider_id.as_str());
+    if !provider_matches {
+        return false;
+    }
+    if let Some(AgentRuntimeBindingAuthorityV1::NativeCli { authority }) =
+        record.target_authority.as_ref()
+    {
+        return authority.binding.session_id == session.session_id
+            && authority.runtime_workspace_id == session.workspace_id
+            && authority.runner_principal == session.runner_principal
+            && authority.runner_instance == session.runner_instance
+            && authority.channel_epoch == session.channel_epoch
+            && authority.host_instance_id == session.host_instance_id
+            && authority.terminal_epoch == session.terminal_epoch;
+    }
+    if record.state != AgentRuntimeTransitionStateV1::SourceStopped {
+        return false;
+    }
+    if record
+        .intent
+        .workspace_move
+        .as_ref()
+        .is_some_and(|movement| movement.target_workspace.workspace_id.as_str() != session.workspace_id)
+    {
+        return false;
+    }
+    let attempt_operation_id = record
+        .last_repair_operation_id
+        .as_ref()
+        .unwrap_or(&record.intent.operation_id);
+    dure_app::agent_runtime_native_launch_identity_v1(attempt_operation_id).session_id
+        == session.session_id
+}
+
 async fn transition_row_by_operation(
     pool: &SqlitePool,
     operation_id: &OperationIdV1,
@@ -1082,5 +1134,290 @@ fn profile_name(profile: AgentInteractionProfileV1) -> &'static str {
     match profile {
         AgentInteractionProfileV1::NativeCli => "native_cli",
         AgentInteractionProfileV1::StructuredProtocol => "structured_protocol",
+    }
+}
+
+/// One SQLite read snapshot of an Agent's durable runtime state (#2946).
+/// Every field comes from one `BEGIN DEFERRED` transaction, so a concurrent
+/// commit cannot split a selection from its binding, or a close from the
+/// transition that follows it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentRuntimeStateSnapshotV1 {
+    pub transition: Option<Box<AgentRuntimeTransitionRecordV1>>,
+    pub close: Option<Box<AgentRuntimeCloseRecordV1>>,
+    pub close_owner: Option<AgentRuntimeCloseOwnerV1>,
+    pub transition_follows_close: bool,
+    pub selection: Option<Box<AgentRuntimeSelectionV1>>,
+    pub authority: Option<Box<AgentRuntimeBindingAuthorityV1>>,
+}
+
+pub(crate) async fn read_runtime_state_snapshot(
+    pool: &SqlitePool,
+    agent_id: &AgentIdV1,
+) -> Result<AgentRuntimeStateSnapshotV1, DomainStoreErrorV1> {
+    Box::pin(read_runtime_state_snapshot_with_hook(
+        pool,
+        agent_id,
+        || async {},
+    ))
+    .await
+}
+
+async fn read_runtime_state_snapshot_with_hook<F, Fut>(
+    pool: &SqlitePool,
+    agent_id: &AgentIdV1,
+    after_selection: F,
+) -> Result<AgentRuntimeStateSnapshotV1, DomainStoreErrorV1>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| map_sqlx("read_agent_runtime_state_snapshot", error))?;
+    sqlx::query("BEGIN DEFERRED")
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_agent_runtime_state_snapshot", error))?;
+    let result = read_runtime_state_snapshot_on(&mut connection, agent_id, after_selection).await;
+    finish_transaction(&mut connection, "read_agent_runtime_state_snapshot", result).await
+}
+
+async fn read_runtime_state_snapshot_on<F, Fut>(
+    connection: &mut SqliteConnection,
+    agent_id: &AgentIdV1,
+    after_selection: F,
+) -> Result<AgentRuntimeStateSnapshotV1, DomainStoreErrorV1>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let transition = active_transition_on(connection, agent_id).await?;
+    let close = effective_close_for_agent_on(connection, agent_id).await?;
+    let (close_owner, transition_follows_close) = match (close.as_ref(), transition.as_ref()) {
+        (Some(close), Some(transition)) => {
+            let follows = transition_follows_close_on(
+                connection,
+                &transition.intent.operation_id,
+                &close.intent.operation_id,
+            )
+            .await?;
+            let owner = if follows {
+                None
+            } else {
+                Some(close_owner_on(connection, &close.intent.operation_id).await?)
+            };
+            (owner, follows)
+        }
+        (Some(close), None) => (
+            Some(close_owner_on(connection, &close.intent.operation_id).await?),
+            false,
+        ),
+        (None, _) => (None, false),
+    };
+    if close.is_some() || transition.is_some() {
+        return Ok(AgentRuntimeStateSnapshotV1 {
+            transition: transition.map(Box::new),
+            close: close.map(Box::new),
+            close_owner,
+            transition_follows_close,
+            selection: None,
+            authority: None,
+        });
+    }
+    let Some(selection) = selection_on(connection, agent_id).await? else {
+        return Ok(AgentRuntimeStateSnapshotV1 {
+            transition: None,
+            close: None,
+            close_owner: None,
+            transition_follows_close: false,
+            selection: None,
+            authority: None,
+        });
+    };
+    after_selection().await;
+    let authority = match selection.interaction_profile {
+        AgentInteractionProfileV1::NativeCli => authority_on(connection, agent_id)
+            .await?
+            .map(|authority| Box::new(AgentRuntimeBindingAuthorityV1::NativeCli { authority })),
+        AgentInteractionProfileV1::StructuredProtocol => binding_for_agent_on(connection, agent_id)
+            .await?
+            .map(|binding| {
+                Box::new(AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding })
+            }),
+    };
+    Ok(AgentRuntimeStateSnapshotV1 {
+        transition: None,
+        close: None,
+        close_owner: None,
+        transition_follows_close: false,
+        selection: Some(Box::new(selection)),
+        authority,
+    })
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    use dure_app::{
+        AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1, AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        AgentExecutionProfileV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1,
+        AgentProviderRuntimeFenceV1, AgentRecordV1, AgentRuntimeTransitionStore,
+        AgentTimelineEpochV1, AgentTimelineStore, DomainStore, ProviderIdV1,
+        ProviderPermissionModeV1, WorkspaceIdV1,
+    };
+
+    /// A commit replacing both the selection and its binding on another
+    /// account while a runtime state snapshot is mid-read cannot split them:
+    /// the snapshot sees one coherent commit (#2946).
+    #[tokio::test]
+    async fn runtime_state_snapshot_reads_selection_and_binding_from_one_commit() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+            .await
+            .unwrap();
+        let agent_id = AgentIdV1::new("snapshot-agent").unwrap();
+        let provider_id = ProviderIdV1::new("provider.codex").unwrap();
+        let project_id = dure_app::ProjectIdV1::new("project-1").unwrap();
+        let workspace_id = WorkspaceIdV1::new("workspace-1").unwrap();
+        store
+            .upsert_project(&dure_app::ProjectRecordV1 {
+                project_id: project_id.clone(),
+                display_name: "Snapshot project".into(),
+                root_path: root.path().to_string_lossy().into_owned(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_workspace(&dure_app::WorkspaceRecordV1 {
+                workspace_id: workspace_id.clone(),
+                project_id,
+                root_path: root.path().to_string_lossy().into_owned(),
+                base_commit_sha: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: agent_id.clone(),
+                workspace_id,
+                provider_id: provider_id.clone(),
+                display_name: "Snapshot".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        let session_id = AgentInteractionSessionIdV1::new("interaction-snapshot-1").unwrap();
+        let first_account = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "account-a".into(),
+            credential_generation: Some("gen-a".into()),
+        };
+        let second_account = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "account-b".into(),
+            credential_generation: Some("gen-b".into()),
+        };
+        let first_binding = AgentInteractionBindingV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: session_id.clone(),
+            agent_id: agent_id.clone(),
+            provider_id: provider_id.clone(),
+            execution_profile: first_account.clone(),
+            provider_conversation_ref: Some("conv-1".into()),
+            runtime: AgentProviderRuntimeFenceV1 {
+                runtime_generation: "runtime-1".into(),
+                provider_epoch: "epoch-1".into(),
+            },
+            timeline_epoch: AgentTimelineEpochV1::new("epoch-1").unwrap(),
+            binding_revision: 1,
+            history_complete: true,
+            created_at_ms: 10,
+            updated_at_ms: 10,
+        };
+        store
+            .create_agent_interaction(&first_binding)
+            .await
+            .unwrap();
+        let first_selection = AgentRuntimeSelectionV1 {
+            schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+            agent_id: agent_id.clone(),
+            provider_id: provider_id.clone(),
+            interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+            execution_profile: first_account.clone(),
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 10,
+        };
+        store
+            .initialize_agent_runtime_selection(&first_selection)
+            .await
+            .unwrap();
+
+        let writer_store = store.clone();
+        let writer_agent = agent_id.clone();
+        let writer_session = session_id.clone();
+        let writer_account = second_account.clone();
+        let snapshot =
+            read_runtime_state_snapshot_with_hook(&store.pool, &agent_id, move || async move {
+                let mut connection = writer_store.pool.acquire().await.unwrap();
+                begin_immediate(&mut connection, "test_concurrent_account_switch")
+                    .await
+                    .unwrap();
+                let op_id = OperationIdV1::new("op-switch-account-2").unwrap();
+                let next_selection = AgentRuntimeSelectionV1 {
+                    execution_profile: writer_account.clone(),
+                    revision: 2,
+                    selected_by_operation_id: Some(op_id.clone()),
+                    updated_at_ms: 20,
+                    ..first_selection.clone()
+                };
+                sqlx::query(
+                    "UPDATE agent_runtime_selections SET revision = 2, selected_by_operation_id = ?1, selection_json = ?2, updated_at_ms = 20 WHERE agent_id = ?3",
+                )
+                .bind(op_id.as_str())
+                .bind(serde_json::to_string(&next_selection).unwrap())
+                .bind(writer_agent.as_str())
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "UPDATE agent_interaction_sessions SET execution_profile_json = ?1, runtime_generation = 'runtime-2', provider_epoch = 'epoch-2', binding_revision = 2, updated_at_ms = 20 WHERE interaction_session_id = ?2",
+                )
+                .bind(serde_json::to_string(&writer_account).unwrap())
+                .bind(writer_session.as_str())
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+                finish_transaction(&mut connection, "test_concurrent_account_switch", Ok(()))
+                    .await
+                    .unwrap();
+            })
+            .await
+            .unwrap();
+
+        let observed_selection = snapshot.selection.expect("first commit selection");
+        let observed_authority = snapshot.authority.expect("first commit authority");
+        assert_eq!(observed_selection.revision, 1);
+        assert_eq!(observed_selection.execution_profile, first_account);
+        observed_authority
+            .validate_for_selection(&observed_selection)
+            .expect("selection and binding must come from the same commit");
+
+        let after = store.agent_runtime_state_snapshot(&agent_id).await.unwrap();
+        let after_selection = after.selection.expect("second commit selection");
+        let after_authority = after.authority.expect("second commit authority");
+        assert_eq!(after_selection.revision, 2);
+        assert_eq!(after_selection.execution_profile, second_account);
+        after_authority
+            .validate_for_selection(&after_selection)
+            .expect("next read observes the coherent second commit");
     }
 }

@@ -61,12 +61,14 @@ function MessageImageThumbnail<T extends ShownMessageImage>({
 	count,
 	read,
 	onUnavailable,
+	onSelect,
 }: {
 	image: T;
 	read: (image: T) => Promise<InlineImage>;
 	/** How many images its message holds. */
 	count: number;
 	onUnavailable: (key: string) => void;
+	onSelect?: (image: T) => void;
 }) {
 	const targetRef = useRef<HTMLSpanElement>(null);
 	const pictures = useMessagePictures();
@@ -136,7 +138,13 @@ function MessageImageThumbnail<T extends ShownMessageImage>({
 			type="button"
 			aria-label={t("agents.chat.image.open", { name: label })}
 			style={style}
-			onClick={(event) => pictures?.open(key, event.currentTarget, bytes)}
+			onClick={(event) => {
+				if (onSelect) {
+					onSelect(image);
+					return;
+				}
+				pictures?.open(key, event.currentTarget, bytes);
+			}}
 			className="block max-w-full cursor-zoom-in overflow-hidden rounded-md border border-glass-hairline outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
 		>
 			<img
@@ -165,10 +173,14 @@ export function ChatMessageImages<T extends ShownMessageImage>({
 	images,
 	read,
 	align = "start",
+	onSelect,
 }: {
 	images: readonly T[];
 	read: (image: T) => Promise<InlineImage>;
 	align?: "start" | "end";
+	/** When given, clicking a thumbnail calls this instead of opening the modal
+	 * image viewer (used by Work to preview inside the conversation's right side). */
+	onSelect?: (image: T) => void;
 }) {
 	const [unavailable, setUnavailable] = useState<ReadonlySet<string>>(
 		() => new Set(),
@@ -202,6 +214,7 @@ export function ChatMessageImages<T extends ShownMessageImage>({
 							count={images.length}
 							read={read}
 							onUnavailable={markUnavailable}
+							onSelect={onSelect}
 						/>
 					))}
 				</span>

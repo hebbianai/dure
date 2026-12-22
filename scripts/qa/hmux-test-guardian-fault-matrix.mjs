@@ -4,6 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { hmuxTestBinaries } from "../run-hmux-tests.mjs";
 
 const PHASES = [
   "host_starting_published",
@@ -19,15 +20,9 @@ const CLEANUP_WAIT_MS = 25_000;
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, "../..");
 const runner = path.join(repositoryRoot, "scripts/run-hmux-tests.mjs");
-const targetRoot = process.env.CARGO_TARGET_DIR
-  ? path.resolve(process.env.CARGO_TARGET_DIR)
-  : path.join(repositoryRoot, "hmux/target");
-const executableSuffix = process.platform === "win32" ? ".exe" : "";
-const hmuxCli = path.join(targetRoot, `debug/hmux${executableSuffix}`);
-const hmuxRuntime = path.join(
-  targetRoot,
-  `debug/hmux-runtime${executableSuffix}`,
-);
+// The programs the Hmux tests just built, for the target they built
+// (`CARGO_BUILD_TARGET`, such as the musl target on Linux), as the guardian finds them.
+const { hmuxCli, hmuxRuntime } = hmuxTestBinaries(process.env);
 
 export function guardianFaultEnvironmentForPhase(phase) {
   return phase === "test_body"
@@ -132,17 +127,31 @@ function runtimePids() {
     .map((match) => ({ command: match[2], pid: Number(match[1]) }));
   const expected = fs.realpathSync(hmuxRuntime);
   return candidates
-    .filter(({ command, pid }) => {
-      if (process.platform !== "linux") return command === expected;
-      try {
-        return fs.realpathSync(`/proc/${pid}/exe`) === expected;
-      } catch (error) {
-        if (error?.code === "ENOENT" || error?.code === "ESRCH") return false;
-        throw error;
-      }
-    })
+    .filter((candidate) => isRuntimeProcess(candidate, expected))
     .map(({ pid }) => pid)
     .sort((left, right) => left - right);
+}
+
+// Linux names a process's program only in /proc/<pid>/exe. A process that ended
+// meanwhile has none, and another user's (such as pid 1) cannot be read;
+// neither is a runtime this user started.
+const ENDED_OR_ANOTHER_USERS = new Set(["EACCES", "ENOENT", "EPERM", "ESRCH"]);
+
+export function isRuntimeProcess(
+  { command, pid },
+  expected,
+  {
+    platform = process.platform,
+    readExecutable = (id) => fs.realpathSync(`/proc/${id}/exe`),
+  } = {},
+) {
+  if (platform !== "linux") return command === expected;
+  try {
+    return readExecutable(pid) === expected;
+  } catch (error) {
+    if (ENDED_OR_ANOTHER_USERS.has(error?.code)) return false;
+    throw error;
+  }
 }
 
 export function unexpectedRuntimePids(expected, observed) {

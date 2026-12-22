@@ -183,6 +183,7 @@ const CODE_RESULTS = Object.freeze({
   SAMPLER_RESULT: "RUN_SAMPLER_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
+  HMUX_LINUX_RESULT: "RUN_HMUX_CHECKS",
   APP_LINTS_RESULT: "RUN_APP_CHECKS",
   APP_RESULT: "RUN_APP_TESTS",
   DESKTOP_RESULT: "RUN_DESKTOP_CHECKS",
@@ -479,6 +480,11 @@ export function requirePublicCiSuccess(environment) {
     if (environment[key] !== expected) {
       throw new Error(`${key} must be ${expected}; received ${environment[key] ?? "missing"}`);
     }
+  }
+  // A run after the merge that gave way to a newer one is cancelled before this
+  // result (#2866). One that reaches it all the same ran none of its hosted macOS jobs.
+  if (environment.GIVE_WAY_RESULT !== "skipped") {
+    throw new Error(`GIVE_WAY_RESULT must be skipped; received ${environment.GIVE_WAY_RESULT || "missing"}`);
   }
 }
 

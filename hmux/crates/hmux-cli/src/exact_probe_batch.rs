@@ -7,8 +7,9 @@ use crate::{CliError, SESSION_INSPECTION_WORKERS};
 use clap::Args;
 use hmux_client::{
     AgentRuntimeStateDescriptor, ExactDiscoveryWorker, ExactSessionProbeResult,
-    LocalSessionCatalog, MAX_EXACT_SESSION_PROBE_TARGETS, ProcessLoadDescriptor, SessionHealth,
-    SessionSelector, WorkingDirectoryDescriptor, inspect_local_sessions_exact_isolated,
+    LocalSessionCatalog, MAX_EXACT_SESSION_PROBE_TARGETS, ProcessLoadDescriptor,
+    ProviderConversationIdentityDescriptor, SessionHealth, SessionSelector,
+    WorkingDirectoryDescriptor, inspect_local_sessions_exact_isolated,
 };
 use std::time::Duration;
 
@@ -16,6 +17,8 @@ pub(crate) const RUNTIME_STATE_CAPABILITY: &str = "exact_session_probe_runtime_s
 pub(crate) const WORKING_DIRECTORY_CAPABILITY: &str = "exact_session_probe_working_directory_v1";
 pub(crate) const SEMANTIC_IDLE_CAPABILITY: &str = "exact_session_probe_semantic_idle_v1";
 pub(crate) const PROCESS_LOAD_CAPABILITY: &str = "exact_session_probe_process_load_v1";
+pub(crate) const PROVIDER_CONVERSATION_IDENTITY_CAPABILITY: &str =
+    "exact_session_probe_provider_conversation_identity_v1";
 
 #[derive(Args, Debug)]
 pub(crate) struct SessionProbeBatchArgs {
@@ -56,6 +59,13 @@ pub(crate) struct SessionProbeBatchArgs {
     /// reason as --include-working-directory.
     #[arg(long)]
     pub(crate) include_process_load: bool,
+
+    /// Include the exact Host generation's current provider conversation
+    /// identity for healthy exact generations. Requires
+    /// exact_session_probe_provider_conversation_identity_v1. A separate flag
+    /// for the same reason as --include-working-directory.
+    #[arg(long)]
+    pub(crate) include_provider_conversation_identity: bool,
 }
 
 /// Optional Host observations a probe batch receipt carries.
@@ -65,6 +75,7 @@ pub(crate) struct ReceiptProjections {
     pub(crate) working_directory: bool,
     pub(crate) semantic_idle: bool,
     pub(crate) process_load: bool,
+    pub(crate) provider_conversation_identity: bool,
 }
 
 impl From<&SessionProbeBatchArgs> for ReceiptProjections {
@@ -74,6 +85,7 @@ impl From<&SessionProbeBatchArgs> for ReceiptProjections {
             working_directory: args.include_working_directory,
             semantic_idle: args.include_semantic_idle,
             process_load: args.include_process_load,
+            provider_conversation_identity: args.include_provider_conversation_identity,
         }
     }
 }
@@ -190,6 +202,10 @@ struct ExactSessionProbeReceipt {
     /// before its first measuring window ends, or when unknown.
     #[serde(skip_serializing_if = "Option::is_none")]
     process_load: Option<ProcessLoadDescriptor>,
+    /// The Host's current provider conversation identity for this exact
+    /// generation. Absent while the Host names none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider_conversation_identity: Option<Box<ProviderConversationIdentityDescriptor>>,
 }
 
 fn batch_receipt(
@@ -222,6 +238,8 @@ fn batch_receipt(
                 let include_working_directory = projections.working_directory && healthy;
                 let include_semantic_idle = projections.semantic_idle && healthy;
                 let include_process_load = projections.process_load && healthy;
+                let include_provider_conversation_identity =
+                    projections.provider_conversation_identity && healthy;
                 ExactSessionProbeReceipt {
                     session_id: inspection.session_id.clone(),
                     workspace_id: inspection.workspace_id.clone(),
@@ -246,6 +264,9 @@ fn batch_receipt(
                         .flatten(),
                     process_load: include_process_load
                         .then_some(inspection.process_load)
+                        .flatten(),
+                    provider_conversation_identity: include_provider_conversation_identity
+                        .then(|| inspection.provider_conversation_identity.clone())
                         .flatten(),
                 }
             }
@@ -290,6 +311,7 @@ fn receipt_without_generation(
         working_directory: None,
         semantic_idle_ms: None,
         process_load: None,
+        provider_conversation_identity: None,
     }
 }
 
@@ -344,11 +366,27 @@ mod tests {
             process_count: 12,
             window_ms: 3_250,
         });
+        inspection.provider_conversation_identity =
+            Some(Box::new(ProviderConversationIdentityDescriptor {
+                session_id: inspection.session_id.clone(),
+                workspace_id: inspection.workspace_id.clone(),
+                runner_principal: inspection.runner_principal.clone(),
+                runner_instance: inspection.runner_instance.clone(),
+                channel_epoch: inspection.channel_epoch.clone(),
+                host_instance_id: inspection.host_instance_id.clone(),
+                terminal_epoch: inspection.terminal_epoch.clone(),
+                revision: "4".into(),
+                observed_through_output_seq: "8".into(),
+                provider_id: inspection.provider_id.clone(),
+                conversation_id: "conversation-after-clear".into(),
+                source: hmux_client::ProviderConversationIdentitySource::ProviderEvent,
+            }));
         let projections = |runtime_state, working_directory| ReceiptProjections {
             runtime_state,
             working_directory,
             semantic_idle: false,
             process_load: false,
+            provider_conversation_identity: false,
         };
         let render = |inspection: SessionInspection, include| {
             serde_json::from_str::<serde_json::Value>(
@@ -413,10 +451,30 @@ mod tests {
             serde_json::json!({ "cpu_percent": 230, "process_count": 12, "window_ms": 3250 })
         );
         assert!(load.get("outputSequence").is_none());
+        // Older receipt readers refuse unrequested keys, so no earlier flag
+        // adds the provider conversation identity either.
+        assert!(load.get("providerConversationIdentity").is_none());
+        let conversation = render(
+            inspection.clone(),
+            ReceiptProjections {
+                provider_conversation_identity: true,
+                ..projections(false, false)
+            },
+        );
+        assert_eq!(
+            conversation["providerConversationIdentity"]["conversation_id"],
+            "conversation-after-clear"
+        );
+        assert_eq!(
+            conversation["providerConversationIdentity"]["terminal_epoch"],
+            inspection.terminal_epoch
+        );
+        assert!(conversation.get("outputSequence").is_none());
         let legacy = render(inspection.clone(), projections(false, false));
         assert!(legacy.get("agentRuntimeState").is_none());
         assert!(legacy.get("outputSequence").is_none());
         assert!(legacy.get("workingDirectory").is_none());
+        assert!(legacy.get("providerConversationIdentity").is_none());
         assert_eq!(legacy["liveness"], "alive");
         for health in [
             SessionHealth::GenerationChanged,
@@ -431,6 +489,7 @@ mod tests {
                 ReceiptProjections {
                     semantic_idle: true,
                     process_load: true,
+                    provider_conversation_identity: true,
                     ..projections(true, true)
                 },
             );
@@ -438,6 +497,7 @@ mod tests {
             assert!(unavailable.get("semanticIdleMs").is_none());
             assert!(unavailable.get("processLoad").is_none());
             assert!(unavailable.get("workingDirectory").is_none());
+            assert!(unavailable.get("providerConversationIdentity").is_none());
             assert!(unavailable.get("outputSequence").is_none());
             if health == SessionHealth::Unprobed {
                 assert!(unavailable.get("terminalEpoch").is_none());

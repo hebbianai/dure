@@ -315,7 +315,7 @@ mod tests {
         );
     }
 
-    /// Over the real listener, as `mobile/src-tauri` reads it: the paired
+    /// Over the real path, as `mobile/src-tauri` reads it: the paired
     /// phone's catalog carries the asks, and its answer reaches the app and
     /// comes back framed. A hub where no app publishes asks says nothing of
     /// them and answers no key.

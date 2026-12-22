@@ -664,68 +664,92 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
 }
 
 #[test]
-fn a_remote_steer_projects_like_a_queued_notice_and_its_refusal_shows_once() {
-    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
-    let mut notice = row(
-        4,
-        json!({
-            "type": "notice", "notice": {
-                "kind": "remote_message", "parts": [], "revision": "remote-message",
-                "sender": {"label": "builder"}
-            }, "markdown": "The build is green."
-        }),
-    );
-    notice["item"]["clientMessageId"] = json!("remote-1");
-    notice["item"]["turnId"] = json!("running-turn");
-    let shown = |rows: Value, queued: Value| {
-        let mut read = page(false);
-        read["page"]["rows"] = rows;
-        read["page"]["liveText"] = json!([]);
-        read["page"]["queuedInputs"]["inputs"] = queued;
-        let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
-            panic!("a page")
+fn a_steered_notice_projects_like_a_queued_notice_and_its_refusal_shows_once() {
+    for kind in ["remote_message", "child_results", "account_move"] {
+        let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+        let mut notice = row(
+            4,
+            json!({
+                "type": "notice", "notice": if kind == "remote_message" {
+                    json!({"kind": kind, "parts": [], "revision": "remote-message", "sender": {"label": "builder"}})
+                } else if kind == "child_results" {
+                    json!({"kind": kind, "parts": [{"name": "builder", "outcome": "turn_completed"}], "revision": "child-result"})
+                } else {
+                    serde_json::to_value(dure_app::AgentNoticeV1::account_move(dure_app::AgentTurnFailureReasonV1::UsageLimit)).unwrap()
+                }, "markdown": "The build is green."
+            }),
+        );
+        notice["item"]["clientMessageId"] = json!("remote-1");
+        notice["item"]["turnId"] = json!("running-turn");
+        let shown = |rows: Value, queued: Value| {
+            let mut read = page(false);
+            read["page"]["rows"] = rows;
+            read["page"]["liveText"] = json!([]);
+            read["page"]["queuedInputs"]["inputs"] = queued;
+            let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+                panic!("a page")
+            };
+            project(&chat_binding, *page, &BTreeSet::new())
         };
-        project(&chat_binding, *page, &BTreeSet::new())
-    };
-    let steered = shown(json!([notice]), json!([]));
-    let mut queued_notice = notice.clone();
-    queued_notice["item"]["turnId"] = json!("next-turn");
-    assert_eq!(
-        steered.items,
-        shown(json!([queued_notice]), json!([])).items
-    );
-    assert!(matches!(
-        &steered.items[0],
-        AgentChatItem::Message {
-            notice: Some(AgentChatItemNotice::RemoteMessage { .. }),
+        let steered = shown(json!([notice]), json!([]));
+        let mut unconfirmed = row(
+            5,
+            json!({
+                "type": "provider_evidence", "namespace": "dure.delivery", "kind": "unconfirmed",
+                "value": {"queuedClientMessageId": "remote-1-queued"}
+            }),
+        );
+        unconfirmed["item"]["clientMessageId"] = json!("remote-1-queued");
+        let restored = shown(json!([notice, unconfirmed]), json!([]));
+        assert_eq!(restored.items, steered.items);
+        assert!(restored.queued.is_empty());
+        assert!(shown(json!([unconfirmed]), json!([])).items.is_empty());
+        let mut queued_notice = notice.clone();
+        queued_notice["item"]["turnId"] = json!("next-turn");
+        assert_eq!(
+            steered.items,
+            shown(json!([queued_notice]), json!([])).items
+        );
+        let AgentChatItem::Message {
+            notice: Some(shown_notice),
             held: false,
             ..
-        }
-    ));
-    let waiting = shown(
-        json!([notice]),
-        json!([{
-            "clientMessageId": "remote-1-queued", "sequence": 5, "preview": "The build is green."
-        }]),
-    );
-    assert!(waiting.items.is_empty());
-    assert_eq!(waiting.queued.len(), 1);
-    let mut fallback = row(5, json!({"type": "queued_input", "state": "dispatched"}));
-    fallback["item"]["clientMessageId"] = json!("remote-1-queued");
-    queued_notice["item"]["clientMessageId"] = json!("remote-1-queued");
-    queued_notice["cursor"]["sequence"] = json!(6);
-    let taken = shown(json!([notice, fallback, queued_notice]), json!([]));
-    assert_eq!(taken.items.len(), 1);
-    assert!(taken.queued.is_empty());
-    notice["item"]["body"] = json!({
-        "type": "provider_evidence", "namespace": "dure.delivery", "kind": "refused_steer",
-        "value": {"queuedClientMessageId": "remote-1-queued"}
-    });
-    assert!(shown(json!([notice]), json!([])).items.is_empty());
-    assert_eq!(
-        shown(json!([notice, queued_notice]), json!([])).items,
-        taken.items
-    );
+        } = &steered.items[0]
+        else {
+            panic!("a visible notice");
+        };
+        assert!(matches!(
+            (kind, shown_notice),
+            ("remote_message", AgentChatItemNotice::RemoteMessage { .. })
+                | ("child_results", AgentChatItemNotice::ChildResults { .. })
+                | ("account_move", AgentChatItemNotice::AccountMove { .. })
+        ));
+
+        let waiting = shown(
+            json!([notice]),
+            json!([{
+                "clientMessageId": "remote-1-queued", "sequence": 5, "preview": "The build is green."
+            }]),
+        );
+        assert!(waiting.items.is_empty());
+        assert_eq!(waiting.queued.len(), 1);
+        let mut fallback = row(5, json!({"type": "queued_input", "state": "dispatched"}));
+        fallback["item"]["clientMessageId"] = json!("remote-1-queued");
+        queued_notice["item"]["clientMessageId"] = json!("remote-1-queued");
+        queued_notice["cursor"]["sequence"] = json!(6);
+        let taken = shown(json!([notice, fallback, queued_notice]), json!([]));
+        assert_eq!(taken.items.len(), 1);
+        assert!(taken.queued.is_empty());
+        notice["item"]["body"] = json!({
+            "type": "provider_evidence", "namespace": "dure.delivery", "kind": "refused_steer",
+            "value": {"queuedClientMessageId": "remote-1-queued"}
+        });
+        assert!(shown(json!([notice]), json!([])).items.is_empty());
+        assert_eq!(
+            shown(json!([notice, queued_notice]), json!([])).items,
+            taken.items
+        );
+    }
 }
 
 #[test]
@@ -2547,7 +2571,7 @@ fn a_watch_that_cannot_open_is_refused_with_its_reason() {
     );
 }
 
-/// The listener serves a watch on a paired phone's TLS stream like any other
+/// The hub serves a watch on a paired phone's TLS stream like any other
 /// request — the greeting, the ack, then the signals — and closes it when the
 /// subscription ends.
 #[test]

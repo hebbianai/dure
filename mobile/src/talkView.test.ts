@@ -248,6 +248,17 @@ describe("talkView", () => {
 		expect(asked()).toEqual(["att-1", "att-2"]);
 	});
 
+	it("takes no file on a server's conversation", async () => {
+		open();
+		await settle();
+		expect(host.querySelectorAll(".chat__attach")).toHaveLength(1);
+		view?.dispose();
+		host.replaceChildren();
+		open({ files: false });
+		await settle();
+		expect(host.querySelectorAll(".chat__attach")).toHaveLength(0);
+	});
+
 	it("gives each file a row of its own, however short its name is", async () => {
 		const styles = document.head.appendChild(document.createElement("style"));
 		styles.textContent = ["chatView.css", "talkView.css"]
@@ -358,6 +369,24 @@ describe("talkView", () => {
 		]);
 		expect(input().value).toBe("");
 		expect(note().hidden).toBe(true);
+	});
+
+	it("shows a server agent's question, leave too, by its words, and sends the person's words with no choice of theirs (#2825)", async () => {
+		const ask = {
+			response: { kind: "select", minSelections: 1, maxSelections: 1,
+				options: [{ id: "publish", label: "Publish" }, { id: "wait", label: "Not now" }] },
+			permission: true,
+			state: "open",
+		};
+		query.mockResolvedValue(page([message(2, "May I publish the docs?", { ask })]));
+		open({ computer: "Build server" });
+		await settle();
+		expect(words().join("\n")).toContain("May I publish the docs?");
+		// Words the person writes go as words: they take no choice for them.
+		await write("Yes, publish.");
+		expect(sent("post")).toEqual([
+			{ do: "post", conversation: "cnv-1", body: "Yes, publish.", clientId: "answer-1", readThrough: 2 },
+		]);
 	});
 
 	it("gives an answer back that could not be sent, and queues nothing", async () => {
@@ -528,6 +557,37 @@ describe("talkView", () => {
 		answer(DONE);
 		await settle();
 		expect(left).toEqual({ text: "And a test." });
+	});
+
+	it("draws what the agent asks between the messages and the box, again only where it changed (#3113)", async () => {
+		let card: HTMLElement | undefined;
+		const asks = vi.fn(() => card?.cloneNode(true) as HTMLElement | undefined);
+		const ask = (text: string) => {
+			const item = document.createElement("li");
+			item.dataset.request = text;
+			item.append(Object.assign(document.createElement("button"), { textContent: text }));
+			return item;
+		};
+		open({ asks });
+		await settle();
+		const slot = () => host.querySelector<HTMLElement>(".talk__asks")!;
+		expect(slot().hidden).toBe(true);
+		expect(slot().nextElementSibling?.classList.contains("chat__note")).toBe(true);
+
+		card = ask("Allow once");
+		view?.asked();
+		expect(slot().hidden).toBe(false);
+		const shown = slot().querySelector("button");
+		expect(shown?.textContent).toBe("Allow once");
+		view?.asked();
+		// The same card: the button under the finger stays the one drawn.
+		expect(slot().querySelector("button")).toBe(shown);
+
+		card = undefined;
+		view?.asked();
+		expect(slot().hidden).toBe(true);
+		expect(slot().children).toHaveLength(0);
+		expect(words()).toEqual(["Fix it.", "A or B?"]);
 	});
 
 	describe("with files", () => {

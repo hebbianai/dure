@@ -3,7 +3,7 @@ import type { TeamChannelsSnapshot, TeamPrincipal } from "@/lib/team/teamModel";
 import {
 	type AppAgent,
 	grantedBetweenTwo,
-	withAnswers,
+	withBackend,
 	withAppAgents,
 	withParties,
 } from "@/lib/work/directConversationView";
@@ -16,10 +16,13 @@ describe("a conversation between the person and one agent", () => {
 		]);
 	});
 
-	it("says of a backend that keeps answers that one message can be replied to there", () => {
+	it("says of a backend that keeps answers that one message can be replied to there, and names its server", () => {
 		const snapshot = { organizations: [{ id: "o", granted: [] }] } as unknown as TeamChannelsSnapshot;
-		expect(withAnswers(snapshot, true).organizations).toEqual([{ id: "o", granted: [], answers: true }]);
-		expect(withAnswers(snapshot, false)).toBe(snapshot);
+		expect(withBackend(snapshot, { answers: true }).organizations).toEqual([{ id: "o", granted: [], answers: true }]);
+		expect(withBackend(snapshot, { answers: true, server: "Build server" }).organizations).toEqual([
+			{ id: "o", granted: [], answers: true, server: "Build server" },
+		]);
+		expect(withBackend(snapshot, { answers: false })).toBe(snapshot);
 	});
 
 	it("names the agent of a conversation that began after the people were read", () => {
