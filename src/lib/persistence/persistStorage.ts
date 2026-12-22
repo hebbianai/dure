@@ -55,6 +55,7 @@ interface DurableStorageTransaction<S, R> {
 export interface ReferenceAwarePersistStorage<S extends Record<string, unknown>>
 	extends PersistStorage<S, void> {
 	flush(): Promise<void>;
+	pendingProjectionId(): number | null;
 	reconcile(name: string): Promise<void>;
 	freezeProjectionAncestor(): () => void;
 	/**
@@ -578,6 +579,10 @@ export function createReferenceAwareLocalStorage<
 			void enqueueProjection(name, localProjection).catch(() => undefined);
 		},
 		flush: () => coordinator.flush(failureScope),
+		pendingProjectionId: () =>
+			dirtyProjection !== null && dirtyProjectionStatus === "pending"
+				? dirtyProjection.id
+				: null,
 		reconcile: async (name) => {
 			const candidate = dirtyProjection;
 			await coordinator.run(

@@ -6,7 +6,7 @@ use std::process::{ExitStatus, Stdio};
 use dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1;
 use serde_json::json;
 
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::{Duration, Instant, timeout_at};
@@ -137,6 +137,75 @@ pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
             return Ok(source);
         }
     }
+}
+
+/// `request`, a line [`serialize_request_alone`](crate::serialize_request_alone)
+/// made, on a connection of its own to this computer's backend, and the
+/// answer, read until the backend closes the connection. A server's backend
+/// is never sent one.
+pub async fn exchange_alone(
+    selected: &SelectedProfile,
+    config: &RuntimeConfig,
+    request: &[u8],
+    deadline: Instant,
+) -> Result<Vec<u8>, DureBackendTransportError> {
+    if !matches!(selected.profile.transport, ProfileTransport::Local { .. }) {
+        return Err(DureBackendTransportError::new(
+            "backend_transport_endpoint_unsupported",
+            "the operation goes to this computer's backend alone",
+        ));
+    }
+    let mut reader = match PersistentConnection::connect(selected, config, deadline).await? {
+        PersistentConnection::Local(reader) => reader,
+        other => {
+            other.close().await;
+            return Err(DureBackendTransportError::new(
+                "backend_transport_endpoint_unsupported",
+                "the operation goes to this computer's backend alone",
+            ));
+        }
+    };
+    let exchanged = async {
+        let stream = reader.get_mut();
+        let written = stream.write_all(request).await;
+        written.and(stream.flush().await).map_err(|_| {
+            DureBackendTransportError::new(
+                "backend_transport_unavailable",
+                "the local backend request could not be written",
+            )
+        })?;
+        let mut source = Vec::new();
+        let bound = MAX_RESPONSE_BYTES as u64 + 1;
+        (&mut reader)
+            .take(bound)
+            .read_to_end(&mut source)
+            .await
+            .map_err(|_| {
+                DureBackendTransportError::new(
+                    "backend_transport_unavailable",
+                    "the backend response could not be read",
+                )
+            })?;
+        if source.len() > MAX_RESPONSE_BYTES {
+            return Err(DureBackendTransportError::new(
+                "backend_transport_output_limit",
+                "the backend response exceeded its byte bound",
+            ));
+        }
+        if source.is_empty() {
+            return Err(DureBackendTransportError::new(
+                "backend_transport_eof",
+                "the backend connection ended before a response",
+            ));
+        }
+        Ok(source)
+    };
+    timeout_at(deadline, exchanged).await.map_err(|_| {
+        DureBackendTransportError::new(
+            "backend_transport_timeout",
+            "the backend request exceeded its deadline",
+        )
+    })?
 }
 
 impl PersistentConnection {

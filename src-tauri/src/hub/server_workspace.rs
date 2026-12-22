@@ -211,10 +211,13 @@ fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> 
             Ok(json!(asked))
         }
         // A server's workspace is turned on or off on that server, and its
-        // list of conversations names each agent itself.
-        PersonalOperation::Status | PersonalOperation::Switch | PersonalOperation::Agents => {
-            Err(TeamError::not_allowed())
-        }
+        // list of conversations names each agent itself. A secret goes only
+        // to this computer's backend (#2843): a server's gets what the
+        // connection to it relays, from whatever sent it.
+        PersonalOperation::Status
+        | PersonalOperation::Switch
+        | PersonalOperation::Agents
+        | PersonalOperation::Secret => Err(TeamError::not_allowed()),
     }
 }
 
@@ -400,8 +403,8 @@ fn came_to(
             }
             json!(part)
         }
-        // Neither is sent to a server.
-        PersonalOperation::Switch | PersonalOperation::Agents => {
+        // None of them is sent to a server.
+        PersonalOperation::Switch | PersonalOperation::Agents | PersonalOperation::Secret => {
             return Err(TeamError::host_error());
         }
     })
@@ -819,6 +822,13 @@ mod tests {
     fn no_other_command_goes_to_a_server() {
         refused(PersonalOperation::Switch, &json!({ "on": true }));
         refused(PersonalOperation::Status, &json!({ "on": true }));
+        for secret in [
+            json!({ "give": { "conversation": "cnv-1", "seq": 2, "value": "tok-3141" } }),
+            json!({ "takeBack": { "conversation": "cnv-1", "seq": 2 } }),
+            json!({ "held": { "conversation": "cnv-1" } }),
+        ] {
+            refused(PersonalOperation::Secret, &secret);
+        }
         refused(
             PersonalOperation::Agents,
             &json!({ "agents": ["agent-1"], "principals": [] }),

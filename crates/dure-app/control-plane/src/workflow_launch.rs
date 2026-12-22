@@ -1843,7 +1843,7 @@ mod prompt_delivery_integration_tests {
                 activity,
                 attention,
                 working_ttl_ms: (activity == hmux_client::AgentRuntimeActivity::Working)
-                    .then_some(86_400_000),
+                    .then_some(hmux_client::AGENT_STATE_REPORT_MAX_WORKING_TTL_MS),
                 ..startup_gate_report()
             };
             tokio::task::spawn_blocking(move || {

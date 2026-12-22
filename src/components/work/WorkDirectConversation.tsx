@@ -67,7 +67,9 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
+import { secretCalls } from "@/lib/ipc/personalWorkspace";
 import { channelsSnapshot } from "@/lib/team/client/channelsSource";
+import { createSecretActions } from "@/lib/team/client/secretActions";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
@@ -509,6 +511,7 @@ export function WorkConversationSource({ profile, children }: { profile?: string
 			answers={there.answers === true}
 			{...(server === undefined ? {} : { server })}
 			decisions={there.decisions}
+			secrets={there.secrets === true}
 		>
 			{children}
 		</ClientSource>
@@ -528,6 +531,7 @@ function ClientSource({
 	answers,
 	server,
 	decisions,
+	secrets,
 	children,
 }: {
 	client: TeamClient;
@@ -543,6 +547,9 @@ function ClientSource({
 	server?: string;
 	/** What the person decided there; absent while that backend keeps none. */
 	decisions?: ProjectDecisions;
+	/** That backend, this computer's, takes a value for an agent's command
+	 * (#2843). */
+	secrets: boolean;
 	children: ReactNode;
 }) {
 	const agents = useBackendAgents(profile);
@@ -565,7 +572,13 @@ function ClientSource({
 	const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
 	const getState = useCallback(() => store.getState(), [store]);
 	const state = useSyncExternalStore(subscribe, getState);
-	const actions = useMemo(() => directConversationActions(store, client, files), [store, client, files]);
+	const actions = useMemo(
+		() => ({
+			...directConversationActions(store, client, files),
+			...(secrets ? { secrets: createSecretActions(secretCalls) } : {}),
+		}),
+		[store, client, files, secrets],
+	);
 	const read = useMemo(() => channelsSnapshot(state, organization, files !== undefined), [state, organization, files]);
 	// The same snapshot while the people hold every party: the list changes
 	// more often than who is in.

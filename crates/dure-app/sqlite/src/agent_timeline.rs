@@ -26,6 +26,7 @@ use sqlx::{Row, SqliteConnection, SqlitePool};
 use crate::agent_runtime_close::{ensure_open_on, ensure_runtime_binding_write_on};
 use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, serialization, storage};
 use crate::records::agent_from_row;
+use crate::write_receipts::outlived_its_receipt;
 
 /// Indexed lifecycle metadata stays derived from the authoritative timeline payload.
 pub(crate) const ADD_BODY_TYPE: &str = r#"
@@ -994,6 +995,19 @@ async fn apply_provider_event_on(
         &event.event.runtime,
     )
     .await?;
+    if outlived_its_receipt(
+        event.event.sequence,
+        provider_cursor.committed_through_sequence,
+    ) {
+        return Ok(AgentTimelineCommitReceiptV1 {
+            provider_cursor,
+            timeline_cursor: timeline_cursor_on(connection, &binding).await?,
+            duplicate: true,
+            timeline_changed: false,
+            pending_changed: false,
+            live_text_changed: false,
+        });
+    }
     let expected_sequence = provider_cursor
         .committed_through_sequence
         .checked_add(1)

@@ -668,6 +668,11 @@ fn refused(reason: &str) -> BackendDispatchError {
     BackendDispatchError::terminal("team_refused").with_details(json!({ "reasonCode": reason }))
 }
 
+/// The answer to this operation anywhere but this computer's socket.
+pub(crate) fn elsewhere() -> BackendDispatchError {
+    refused("this_socket_only")
+}
+
 fn agent_ref(agent: &Sender) -> Result<AgentRef, BackendDispatchError> {
     AgentRef::new(agent.agent_id.as_str()).map_err(|_| refused("not_an_agent"))
 }

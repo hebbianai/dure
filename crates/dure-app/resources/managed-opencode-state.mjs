@@ -1,17 +1,9 @@
 // What a running OpenCode process is doing, folded from its plugin events.
 // Kept apart from the plugin file because OpenCode calls every function that
 // file exports as a plugin.
-import { httpStatusReason } from "./managed-hook-report.mjs";
+import { httpStatusReason, managedStateReport } from "./managed-hook-report.mjs";
 
-const fenceKeys = ["workspace_id", "session_id", "runner_principal", "runner_instance",
-  "channel_epoch", "host_instance_id", "terminal_epoch"];
 const ownerVariable = "DURE_OPENCODE_REPORTER_PID";
-
-/** The exact Host fence this process inherited, or nothing if incomplete. */
-export function managedFence(environment) {
-  const fence = Object.fromEntries(fenceKeys.map((key) => [key, environment[`HMUX_${key.toUpperCase()}`]]));
-  return fenceKeys.every((key) => typeof fence[key] === "string" && fence[key]) ? fence : undefined;
-}
 
 /**
  * Whether this process is the one that reports for its terminal. The launch
@@ -110,13 +102,8 @@ export function nextOpenCodeReport(state, fence, completed, requestId) {
   const turnCompleted = completed && activity === "waiting" && attention === "none";
   if (key === state.reported && !turnCompleted) return undefined;
   state.reported = key;
-  return {
-    schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
-    report: {
-      request_id: requestId, identity_only: false, activity, attention, turn_completed: turnCompleted,
-      // The process owns this lease: its exit ends the session's state.
-      ...(activity === "working" ? { working_ttl_ms: "86400000" } : {}),
-      ...(turnFailure ? { turn_failure: turnFailure } : {}),
-    },
-  };
+  return managedStateReport(fence, {
+    request_id: requestId, activity, attention, turn_completed: turnCompleted,
+    ...(turnFailure ? { turn_failure: turnFailure } : {}),
+  });
 }

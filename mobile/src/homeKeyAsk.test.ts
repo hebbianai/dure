@@ -22,6 +22,7 @@ vi.mock("@tauri-apps/plugin-biometric", () => ({
 
 import type { HubSessions } from "./allSessions";
 import { startApp } from "./app";
+import { type ApprovalGate, createApprovalGate } from "./approvalGate";
 import { keyAskCards, keyAskKey, type KeyAskCard, readableName } from "./homeKeyAsk";
 import { answerHomeKeyAsk, type HomeKeyAskAnswers } from "./homeKeyAskAnswer";
 import { renderKeyAsks } from "./workWaits";
@@ -168,11 +169,11 @@ describe("answerHomeKeyAsk", () => {
 			update: (next: HomeKeyAskAnswers) => {
 				answers = next;
 			},
-			admit: async <T>(_key: string, accept: boolean, run: () => Promise<T>) => {
+			gate: (accept: boolean): ApprovalGate => {
 				admitted.push(accept);
-				return run();
+				native.hubSshKeyAnswer.mockImplementation(send);
+				return createApprovalGate({ enabled: () => false, confirm: vi.fn(), refused: vi.fn() });
 			},
-			send: send as never,
 			admitted,
 			now: () => answers,
 		};

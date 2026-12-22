@@ -7,8 +7,8 @@ const AGENT = "a-atlas";
 
 /** Atlas's questions to `viewer` after the conversation's first two messages,
  * at times `at(hour, minute)` gives: answered with a choice, answered in
- * words, withdrawn, a form this build can't draw, and choices and fields
- * still open. */
+ * words, withdrawn, a value for a command still to give (#2843), choices
+ * and fields still open, and a value given, held until its hour is up. */
 export function atlasAsks(at: (hour: number, minute: number) => number, viewer: PrincipalId): TeamMessage[] {
 	const message = (seq: number, author: PrincipalId, createdAtMs: number, body: string, extra: Partial<TeamMessage> = {}) => ({
 		id: `${CONVERSATION}:${seq}`,
@@ -48,7 +48,16 @@ export function atlasAsks(at: (hour: number, minute: number) => number, viewer: 
 			ask: { response: select(1, "Yes", "Not now"), state: "withdrawn" },
 		}),
 		message(8, AGENT, at(10, 5), "The npm token for publishing, please.", {
-			ask: { response: { kind: "unknown" }, state: "open" },
+			ask: {
+				response: {
+					kind: "secret",
+					label: "npm token",
+					name: "NPM_TOKEN",
+					command: "npm publish --tag next",
+					folder: "/Users/ana/work/atlas",
+				},
+				state: "open",
+			},
 		}),
 		message(9, AGENT, at(10, 20), "Which checks should run before the release?", {
 			ask: { response: select(3, "Unit tests", "The layout smoke", "A full native run"), state: "open" },
@@ -64,6 +73,23 @@ export function atlasAsks(at: (hour: number, minute: number) => number, viewer: 
 				},
 				state: "open",
 			},
+		}),
+		message(11, AGENT, at(10, 24), "And the staging database password, for the migration check.", {
+			ask: {
+				response: {
+					kind: "secret",
+					label: "staging database password",
+					name: "PGPASSWORD",
+					command: 'psql -h db.staging.internal -U app -c "select 1"',
+					folder: "/Users/ana/work/atlas",
+				},
+				state: "answered",
+				settledBy: 12,
+				settledAtMs: at(10, 25),
+			},
+		}),
+		message(12, viewer, at(10, 25), "staging database password: given, once", {
+			answers: { seq: 11, value: { kind: "secret", given: true } },
 		}),
 	];
 }
