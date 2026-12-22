@@ -301,3 +301,128 @@ async fn a_worktree_in_use_names_the_agents_that_hold_it() {
     )
     .unwrap();
 }
+
+#[tokio::test]
+async fn reclaiming_an_outside_worktree_removes_only_dures_carried_antigravity_trust() {
+    let (root, mut state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let disposable_home = root.path().canonicalize().unwrap();
+    let dure_home = disposable_home.join("dure-trust-home");
+    state.credential_profiles = Arc::new(
+        crate::provider_credential_profile::ProviderCredentialProfileRegistry::with_platform_home(
+            dure_home,
+            Some(disposable_home.clone()),
+            Arc::clone(&state.store),
+        ),
+    );
+    let repository = crate::workspace_git::tests::repository().await;
+    let repository_root = repository.path().canonicalize().unwrap();
+    register_project(
+        &state.projects_catalog_path,
+        "app".into(),
+        "app".into(),
+        repository_root.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+
+    // Create a Dure-owned finished worktree outside the repository's main folder,
+    // inside a private (0o700) user-owned parent directory.
+    let outside_parent = disposable_home.join("private-worktrees");
+    fs::create_dir(&outside_parent).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&outside_parent, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let outside = outside_parent.join("outside-reclaim");
+    let spawn = OperationIdV1::new("spawn-outside-reclaim").unwrap();
+    let creation = dure_git_checkout::prepare_git_checkout_creation(
+        &repository_root,
+        &outside,
+        &spawn,
+        &["HEAD"],
+    )
+    .unwrap()
+    .expect("fresh outside path admits creation")
+    .admit()
+    .unwrap();
+    git(
+        &repository_root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "outside-reclaim",
+            outside.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    creation.activate().unwrap();
+    dure_git_checkout::release_git_checkout_registration(
+        &dure_git_checkout::capture_git_checkout_registration(&outside)
+            .unwrap()
+            .unwrap(),
+        &spawn,
+        &OperationIdV1::new("release-outside-reclaim").unwrap(),
+    )
+    .unwrap();
+
+    // Seed agy settings in the disposable home with the repository and a user entry.
+    let user_folder = disposable_home.join("user-own-project");
+    fs::create_dir(&user_folder).unwrap();
+    let settings = disposable_home.join(".gemini/antigravity-cli/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let initial = json!({
+        "theme": "dark",
+        "trustedWorkspaces": [repository_root, user_folder],
+    });
+    fs::write(
+        &settings,
+        format!("{}\n", serde_json::to_string_pretty(&initial).unwrap()),
+    )
+    .unwrap();
+
+    let antigravity = ProviderIdV1::new("antigravity").unwrap();
+    let default = AgentExecutionProfileV1::ProviderDefault;
+    assert_eq!(
+        state
+            .credential_profiles
+            .carry_repository_trust(&antigravity, &default, &outside)
+            .await,
+        Ok(true)
+    );
+    assert_eq!(
+        state
+            .credential_profiles
+            .workspace_trusted(&antigravity, &default, &outside)
+            .await,
+        Ok(true)
+    );
+
+    let state = Arc::new(state);
+    let inspected = storage_request(&state, "storage.inspect", json!({ "schemaVersion": 1 })).await;
+    let instance = inspected["result"]["repositories"][0]["storage"]["checkouts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|checkout| {
+            checkout["reclaim"]["instance"]["canonicalPath"] == outside.to_str().unwrap()
+        })
+        .unwrap()["reclaim"]["instance"]
+        .clone();
+    let reclaimed = storage_request(
+        &state,
+        "storage.reclaim",
+        json!({ "schemaVersion": 1, "projectId": "app", "instances": [instance] }),
+    )
+    .await;
+    assert_eq!(
+        reclaimed["result"]["outcomes"][0]["outcome"], "removed",
+        "{reclaimed}"
+    );
+    assert!(!outside.exists());
+
+    // Only Dure's outside worktree entry was removed; repository, user entry, and theme remain.
+    let after: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(after, initial);
+}

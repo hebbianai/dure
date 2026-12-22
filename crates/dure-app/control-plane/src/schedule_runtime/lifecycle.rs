@@ -199,11 +199,19 @@ pub(crate) async fn remove_checkout_if_disposable(
     {
         return false;
     }
+    let canonical_path = PathBuf::from(&registration.instance.canonical_path);
     let operation = operation.clone();
-    matches!(
+    let removed = matches!(
         tokio::task::spawn_blocking(move || remove_registered(&registration, &operation)).await,
         Ok(Ok(()))
-    )
+    );
+    if removed {
+        let _ = state
+            .credential_profiles
+            .revoke_carried_repository_trust(&canonical_path)
+            .await;
+    }
+    removed
 }
 
 fn remove_registered(
