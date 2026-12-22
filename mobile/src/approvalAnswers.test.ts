@@ -24,7 +24,9 @@ vi.mock("@tauri-apps/plugin-biometric", () => ({
 }));
 
 import { startApp } from "./app";
-import { sendApprovalAnswer } from "./approvalAnswers";
+import { sendAttachedApprovalAnswer } from "./approvalAnswers";
+import { createApprovalGate } from "./approvalGate";
+import type { BiometricCheck } from "./biometricLock";
 import { t } from "./i18n";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
@@ -61,9 +63,10 @@ describe("the ways an approval's answer leaves the phone", () => {
 	});
 
 	it.each([
-		// The terminal session's chat card, past its attachment's gate, and
-		// home's, Work's, a conversation's and an alert's, past home's gate.
-		[/\bsendApprovalAnswer\(/, ["app.ts", "homeApprovalAnswer.ts"]],
+		// The terminal session's chat card, past its attachment's gate or home's.
+		[/\bsendAttachedApprovalAnswer\(/, ["app.ts"]],
+		// Home's, Work's, a conversation's and an alert's, past home's gate.
+		[/\bsendApprovalAnswer\(/, ["homeApprovalAnswer.ts"]],
 		// A chat-owned agent's card, past home's gate.
 		[/\bsendChatAction\(/, ["chatOnlyScreen.ts"]],
 		// A key's card: home's gate, or for an accept the owner every time.
@@ -101,10 +104,42 @@ describe("the ways an approval's answer leaves the phone", () => {
 	});
 });
 
-it("answers no approval where there is no gate to pass", async () => {
-	const target = { boxId: "box", workspaceId: "qa", sessionId: "s" };
-	expect(await sendApprovalAnswer(undefined, "a-1", "hub", target, "epoch", "a-1", "deny", undefined)).toBeUndefined();
-	expect(native.hubAgentApprovalAnswer).not.toHaveBeenCalled();
+describe("a terminal agent's chat card", () => {
+	const written = { state: "written_to_pty" };
+	const setUp = () => {
+		native.hubAgentApprovalAnswer.mockReset().mockResolvedValue(written);
+		const gateWith = () => {
+			const confirm = vi.fn(async (): Promise<BiometricCheck> => "passed");
+			return { confirm, gate: createApprovalGate({ enabled: () => true, confirm, refused: vi.fn() }) };
+		};
+		return { attached: gateWith(), home: gateWith() };
+	};
+	const target = (sessionId: string) => ({ boxId: "box", workspaceId: "qa", sessionId });
+
+	it("passes its attachment's sheet while a terminal is mounted", async () => {
+		const { attached, home } = setUp();
+		const answer = ["hub", target("a"), "epoch", "1", "deny", undefined] as const;
+		expect(await sendAttachedApprovalAnswer(attached.gate, () => home.gate, ...answer)).toBe(written);
+		expect(attached.confirm).toHaveBeenCalledTimes(1);
+		expect(home.confirm).not.toHaveBeenCalled();
+	});
+
+	it("passes home's sheet with no terminal mounted, once for each agent's approval, and is sent", async () => {
+		const { home } = setUp();
+		const answer = (sessionId: string, choice: "approve" | "deny") =>
+			sendAttachedApprovalAnswer(undefined, () => home.gate, "hub", target(sessionId), "epoch", "1", choice, undefined);
+		expect(await answer("a", "deny")).toBe(written);
+		expect(await answer("a", "approve")).toBe(written);
+		expect(home.confirm).toHaveBeenCalledTimes(1);
+		// Another agent's approval that counts to the same id is asked about too.
+		expect(await answer("b", "deny")).toBe(written);
+		expect(home.confirm).toHaveBeenCalledTimes(2);
+		expect(native.hubAgentApprovalAnswer).toHaveBeenCalledTimes(3);
+
+		home.confirm.mockResolvedValueOnce("cancelled");
+		expect(await answer("c", "approve")).toBeUndefined();
+		expect(native.hubAgentApprovalAnswer).toHaveBeenCalledTimes(3);
+	});
 });
 
 describe("a chat-owned agent's own card", () => {

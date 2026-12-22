@@ -135,7 +135,7 @@ import * as commandHistory from "./commandHistory";
 import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
-import { sendApprovalAnswer } from "./approvalAnswers";
+import { sendAttachedApprovalAnswer } from "./approvalAnswers";
 import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
 import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
@@ -3896,7 +3896,7 @@ export function startApp(root: HTMLElement): () => void {
         ...((session as Partial<HubProbeSession>).approval_answer === true
           ? {
               answerApproval: (attentionId, choice, terminalEpoch, shown) =>
-                sendApprovalAnswer(approvalGate, attentionId, source.id, target, terminalEpoch, attentionId, choice, shown),
+                sendAttachedApprovalAnswer(approvalGate, homeGate, source.id, target, terminalEpoch, attentionId, choice, shown),
             }
           : {}),
         send: (text, prompt, pictures) =>

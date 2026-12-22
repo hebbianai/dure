@@ -21,13 +21,33 @@ function past<T>(gate: ApprovalGate, approvalId: string, send: () => Promise<T>)
 	});
 }
 
-/** Answers a terminal agent's approval. Without a gate nothing is sent. */
-export async function sendApprovalAnswer(
-	gate: ApprovalGate | undefined,
+type ApprovalAnswerArgs = Parameters<typeof ipc.hubAgentApprovalAnswer>;
+
+/** Answers a terminal agent's approval. */
+export function sendApprovalAnswer(
+	gate: ApprovalGate,
 	approvalId: string,
-	...answer: Parameters<typeof ipc.hubAgentApprovalAnswer>
+	...answer: ApprovalAnswerArgs
 ): Promise<Awaited<ReturnType<typeof ipc.hubAgentApprovalAnswer>> | undefined> {
-	return gate && past(gate, approvalId, () => ipc.hubAgentApprovalAnswer(...answer));
+	return past(gate, approvalId, () => ipc.hubAgentApprovalAnswer(...answer));
+}
+
+/**
+ * The same from the chat of an attached session: past its attachment's gate,
+ * which what is typed in the terminal passes too, or past home's while no
+ * terminal is mounted. Home's gate serves every agent, and a Host counts its
+ * attention ids from each terminal's start, so there the approval goes by its
+ * full name, as on home's card (`needsYouKey`).
+ */
+export function sendAttachedApprovalAnswer(
+	attached: ApprovalGate | undefined,
+	home: () => ApprovalGate,
+	...answer: ApprovalAnswerArgs
+): ReturnType<typeof sendApprovalAnswer> {
+	const [hubId, { sessionId }, terminalEpoch, attentionId] = answer;
+	return attached
+		? sendApprovalAnswer(attached, attentionId, ...answer)
+		: sendApprovalAnswer(home(), JSON.stringify([hubId, sessionId, terminalEpoch, attentionId]), ...answer);
 }
 
 /** Acts on a chat-owned agent. A message, a stop, and an answer to a question
