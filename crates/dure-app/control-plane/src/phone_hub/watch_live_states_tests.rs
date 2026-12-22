@@ -473,7 +473,7 @@ async fn a_row_says_when_recovery_continues_its_agent() {
     };
     let store = &watched.hosts.state.store;
     store
-        .prepare_agent_recovery(&agent_id, 300, Some(&limit))
+        .prepare_agent_recovery(&agent_id, 300, Some((&limit).into()))
         .await
         .unwrap()
         .unwrap();

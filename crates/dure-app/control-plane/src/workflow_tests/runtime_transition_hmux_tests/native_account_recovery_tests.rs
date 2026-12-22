@@ -1332,7 +1332,7 @@ async fn a_person_who_resumed_first_supersedes_the_attempt() {
     };
     let Some(AgentRecoveryAttemptV1::Native(prepared)) = state
         .store
-        .prepare_agent_recovery(&agent_id, now_ms().unwrap(), Some(&failure))
+        .prepare_agent_recovery(&agent_id, now_ms().unwrap(), Some((&failure).into()))
         .await
         .unwrap()
     else {
@@ -1702,7 +1702,7 @@ async fn a_passed_reset_continues_in_the_same_terminal_once() {
     };
     let Some(AgentRecoveryAttemptV1::Native(waiting)) = state
         .store
-        .prepare_agent_recovery(&agent_id, failure.observed_at_ms, Some(&failure))
+        .prepare_agent_recovery(&agent_id, failure.observed_at_ms, Some((&failure).into()))
         .await
         .unwrap()
     else {
@@ -1776,10 +1776,13 @@ async fn a_passed_reset_continues_in_the_same_terminal_once() {
         .prepare_agent_recovery(
             &agent_id,
             now_ms().unwrap(),
-            Some(&AgentNativeTurnFailureV1 {
-                attention_id: shown.attention_id().unwrap().to_owned(),
-                ..failure
-            }),
+            Some(
+                (&AgentNativeTurnFailureV1 {
+                    attention_id: shown.attention_id().unwrap().to_owned(),
+                    ..failure
+                })
+                    .into(),
+            ),
         )
         .await
         .unwrap()
@@ -1941,7 +1944,7 @@ async fn claude_at_a_limit(key: &str, resets_in_ms: i64) -> ClaudeAtALimit {
     };
     let Some(AgentRecoveryAttemptV1::Native(waiting)) = state
         .store
-        .prepare_agent_recovery(&agent_id, failure.observed_at_ms, Some(&failure))
+        .prepare_agent_recovery(&agent_id, failure.observed_at_ms, Some((&failure).into()))
         .await
         .unwrap()
     else {
