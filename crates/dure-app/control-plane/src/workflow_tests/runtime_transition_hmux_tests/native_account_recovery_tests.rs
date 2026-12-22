@@ -7,8 +7,9 @@ use super::super::agent_conversation_recovery_tests::iso_ms;
 use super::*;
 use dure_app::{
     AgentNativeRecoveryContinuationV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
-    AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1, ProviderRecoveryAccountV1,
-    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
+    AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1,
+    ProviderCredentialProfileStore, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1,
+    ProviderRecoveryStore,
 };
 use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
 
@@ -1332,7 +1333,7 @@ async fn a_person_who_resumed_first_supersedes_the_attempt() {
     };
     let Some(AgentRecoveryAttemptV1::Native(prepared)) = state
         .store
-        .prepare_agent_recovery(&agent_id, now_ms().unwrap(), Some(&failure))
+        .prepare_agent_recovery(&agent_id, now_ms().unwrap(), Some((&failure).into()))
         .await
         .unwrap()
     else {
@@ -1702,7 +1703,7 @@ async fn a_passed_reset_continues_in_the_same_terminal_once() {
     };
     let Some(AgentRecoveryAttemptV1::Native(waiting)) = state
         .store
-        .prepare_agent_recovery(&agent_id, failure.observed_at_ms, Some(&failure))
+        .prepare_agent_recovery(&agent_id, failure.observed_at_ms, Some((&failure).into()))
         .await
         .unwrap()
     else {
@@ -1776,10 +1777,13 @@ async fn a_passed_reset_continues_in_the_same_terminal_once() {
         .prepare_agent_recovery(
             &agent_id,
             now_ms().unwrap(),
-            Some(&AgentNativeTurnFailureV1 {
-                attention_id: shown.attention_id().unwrap().to_owned(),
-                ..failure
-            }),
+            Some(
+                (&AgentNativeTurnFailureV1 {
+                    attention_id: shown.attention_id().unwrap().to_owned(),
+                    ..failure
+                })
+                    .into(),
+            ),
         )
         .await
         .unwrap()
@@ -1803,18 +1807,98 @@ async fn a_passed_reset_continues_in_the_same_terminal_once() {
     .unwrap();
 }
 
+/// A Claude terminal Agent whose attempt waits for the reset of the limit it
+/// stopped at.
+struct ClaudeAtALimit {
+    hmux: RealHmux,
+    state: ServiceState,
+    agent_id: AgentIdV1,
+    source: WorkflowSessionGenerationV1,
+    prompts: FakePromptDeliverer,
+    waiting: dure_app::AgentNativeRecoveryRecordV1,
+    /// The profile directory of its account.
+    account: PathBuf,
+}
+
+impl ClaudeAtALimit {
+    /// Writes the conversation's records, one line each.
+    fn write_records(&self, records: &[serde_json::Value]) {
+        let project = self.account.join("projects").join("-work-project");
+        fs::create_dir_all(&project).unwrap();
+        let lines: String = records.iter().map(|record| format!("{record}\n")).collect();
+        fs::write(project.join(format!("{CONVERSATION}.jsonl")), lines).unwrap();
+    }
+
+    /// Turns account switching on, with one more account to move to.
+    async fn add_an_account(&self, key: &str) {
+        let directory = self.account.with_file_name("claude-other");
+        fs::create_dir_all(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        self.state
+            .credential_profiles
+            .register(
+                provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                    schema_version: 1,
+                    provider_id: "claude".into(),
+                    reference_id: "other".into(),
+                    profile_directory_name: "claude-other".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let provider_id = ProviderIdV1::new("claude").unwrap();
+        let accounts = self
+            .state
+            .store
+            .provider_credential_profiles(&provider_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|profile| ProviderRecoveryAccountV1 {
+                name: profile.reference_id.clone(),
+                profile,
+            })
+            .collect();
+        self.state
+            .store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id,
+                    expected_revision: 1,
+                    idempotency_key: format!("{key}-switching"),
+                    enabled: true,
+                    accounts,
+                    continue_after_reset: true,
+                    groups: Vec::new(),
+                },
+                now_ms().unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn close(&self, key: &str) {
+        agent_runtime_close_apply::apply(
+            &self.state,
+            &format!("close-{key}-fixture"),
+            agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+                schema_version: 1,
+                agent_id: self.agent_id.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+}
+
+fn iso_now() -> String {
+    iso_ms(u64::try_from(now_ms().unwrap()).unwrap())
+}
+
 /// A Claude terminal that stopped at a limit whose reset is `resets_in_ms` from
-/// now, and then ran a turn of `origin` to its end while cron jobs stay
-/// scheduled. What the owner holds then, its attempt, and what it typed.
-async fn a_turn_after_the_limit(
-    key: &str,
-    origin: &str,
-    resets_in_ms: i64,
-) -> (
-    agent_recovery::AgentRecoveryHoldV1,
-    dure_app::AgentNativeRecoveryRecordV1,
-    Vec<String>,
-) {
+/// now.
+async fn claude_at_a_limit(key: &str, resets_in_ms: i64) -> ClaudeAtALimit {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
     let executable = root.path().join("claude-fixture");
@@ -1910,40 +1994,53 @@ async fn a_turn_after_the_limit(
     };
     let Some(AgentRecoveryAttemptV1::Native(waiting)) = state
         .store
-        .prepare_agent_recovery(&agent_id, failure.observed_at_ms, Some(&failure))
+        .prepare_agent_recovery(&agent_id, failure.observed_at_ms, Some((&failure).into()))
         .await
         .unwrap()
     else {
         panic!("the limit failure prepares a native attempt");
     };
     assert_eq!(waiting.stopped, None);
+    ClaudeAtALimit {
+        hmux,
+        state,
+        agent_id,
+        source,
+        prompts,
+        waiting: *waiting,
+        account,
+    }
+}
 
-    let project = account.join("projects").join("-work-project");
-    fs::create_dir_all(&project).unwrap();
-    let prompt = json!({"type": "user", "turnOrigin": origin,
-        "timestamp": iso_ms(u64::try_from(now_ms().unwrap()).unwrap()),
-        "message": {"role": "user", "content": "Check the deploy"}});
-    fs::write(
-        project.join(format!("{CONVERSATION}.jsonl")),
-        format!("{prompt}\n"),
-    )
-    .unwrap();
-    state_reporter::report_only_scheduled_work(&hmux, &source);
-    assert_eq!(host(&state, &source).await.attention_id(), None);
+/// A Claude terminal that stopped at a limit whose reset is `resets_in_ms` from
+/// now, and then ran a turn of `origin` to its end while cron jobs stay
+/// scheduled. What the owner holds then, its attempt, and what it typed.
+async fn a_turn_after_the_limit(
+    key: &str,
+    origin: &str,
+    resets_in_ms: i64,
+) -> (
+    agent_recovery::AgentRecoveryHoldV1,
+    dure_app::AgentNativeRecoveryRecordV1,
+    Vec<String>,
+) {
+    let claude = claude_at_a_limit(key, resets_in_ms).await;
+    claude.write_records(&[json!({"type": "user", "turnOrigin": origin,
+        "timestamp": iso_now(),
+        "message": {"role": "user", "content": "Check the deploy"}})]);
+    state_reporter::report_only_scheduled_work(&claude.hmux, &claude.source);
+    assert_eq!(
+        host(&claude.state, &claude.source).await.attention_id(),
+        None
+    );
 
-    let hold = agent_recovery::advance(&state, &agent_id).await.unwrap();
-    let attempt = native_attempt(&state, &waiting.attempt_id).await;
-    agent_runtime_close_apply::apply(
-        &state,
-        &format!("close-{key}-fixture"),
-        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
-            schema_version: 1,
-            agent_id,
-        },
-    )
-    .await
-    .unwrap();
-    let typed = prompts
+    let hold = agent_recovery::advance(&claude.state, &claude.agent_id)
+        .await
+        .unwrap();
+    let attempt = native_attempt(&claude.state, &claude.waiting.attempt_id).await;
+    claude.close(key).await;
+    let typed = claude
+        .prompts
         .requests()
         .into_iter()
         .map(|request| request.handoff)
@@ -1983,6 +2080,132 @@ async fn a_scheduled_turn_keeps_the_wait_a_persons_ends_it_uses_real_hmux() {
     assert!(!hold.owns());
     assert_eq!(attempt.stopped, Some(AgentRecoveryStopV1::Superseded));
     assert!(typed.is_empty());
+}
+
+/// A Claude terminal whose cron jobs stay scheduled was continued after a
+/// reset, and then stopped at a limit that resets in an hour. `finished` says
+/// whether the continued turn came to its end before that limit. With
+/// `other_account`, recovery has one more account, which its usage reading
+/// shows used up only once it was picked. What the owner makes of the second
+/// limit, and that limit's reset.
+async fn a_second_limit(
+    key: &str,
+    finished: bool,
+    other_account: bool,
+) -> (
+    Result<agent_recovery::AgentRecoveryHoldV1, &'static str>,
+    i64,
+) {
+    let claude = claude_at_a_limit(key, -10 * 60 * 1000).await;
+    assert!(
+        agent_recovery::advance(&claude.state, &claude.agent_id)
+            .await
+            .unwrap()
+            .owns()
+    );
+    assert_eq!(claude.prompts.requests().len(), 1);
+    let first = host(&claude.state, &claude.source).await;
+
+    let continued = json!({"type": "user", "turnOrigin": "human", "timestamp": iso_now(),
+        "message": {"role": "user", "content": "Continue where you left off."}});
+    let end = json!({"type": "assistant", "timestamp": iso_now(),
+        "message": {"role": "assistant", "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "The deploy is up."}]}});
+    // What Claude Code writes when the limit refuses a turn.
+    let refused = json!({"type": "assistant", "timestamp": iso_now(),
+        "isApiErrorMessage": true, "error": "rate_limit",
+        "message": {"role": "assistant", "model": "<synthetic>", "stop_reason": "stop_sequence",
+            "content": [{"type": "text", "text": "You've hit your limit"}]}});
+    if finished {
+        claude.write_records(&[continued, end, refused]);
+        state_reporter::report_only_scheduled_work(&claude.hmux, &claude.source);
+    } else {
+        claude.write_records(&[continued, refused]);
+        state_reporter::report(
+            &claude.hmux,
+            &claude.source,
+            AgentRuntimeActivity::Working,
+            AgentRuntimeAttention::None,
+            false,
+        );
+    }
+
+    if other_account {
+        claude.add_an_account(key).await;
+    }
+    let now_s = now_ms().unwrap() / 1000;
+    let reset_s = now_s + 60 * 60;
+    let usage = claude
+        .state
+        .descriptor
+        .database_path
+        .parent()
+        .unwrap()
+        .join("claude-usage-snapshots.json");
+    let full = |account: &str| {
+        json!({"credentialId": account, "capturedAt": now_s - 5, "attemptedAt": now_s - 5,
+            "error": null, "windows": [{"id": "five_hour", "kind": "fiveHour", "model": null,
+                "usedPercent": 100.0, "resetsAt": reset_s}]})
+    };
+    let check = json!({"schemaVersion": 1, "snapshots": [full("account"), full("other")]});
+    fs::write(&usage, check.to_string()).unwrap();
+    fs::set_permissions(&usage, fs::Permissions::from_mode(0o600)).unwrap();
+    state_reporter::report_turn_failure(
+        &claude.hmux,
+        &claude.source,
+        Some(AgentTurnFailure::UsageLimit),
+    );
+    let second = host(&claude.state, &claude.source).await;
+    assert_ne!(second.attention_id(), first.attention_id());
+    assert_eq!(
+        second.turn_completed_count(),
+        first.turn_completed_count(),
+        "a turn that leaves cron jobs scheduled is not counted as completed"
+    );
+    let hold = agent_recovery::advance(&claude.state, &claude.agent_id).await;
+    assert_eq!(claude.prompts.requests().len(), 1);
+    let attempts = claude
+        .state
+        .store
+        .agent_recovery_attempts(&claude.agent_id)
+        .await
+        .unwrap();
+    let [AgentRecoveryAttemptV1::Native(latest)] = attempts
+        .iter()
+        .filter(|attempt| attempt.attempt_id() != claude.waiting.attempt_id)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("the second limit has its own native attempt: {attempts:?}");
+    };
+    assert_eq!(
+        !latest.unusable_targets.is_empty() || !latest.other_organization_targets.is_empty(),
+        other_account,
+        "the other account was picked, and set aside: {latest:?}"
+    );
+    claude.close(key).await;
+    (hold, reset_s * 1000)
+}
+
+/// While a cron job stays scheduled, the Host counts no turn as completed. A
+/// turn the conversation finished since the last wait still makes the next
+/// limit a new one, which waits for its own reset. Refused again with nothing
+/// finished, the terminal waits for a person (#3611).
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_limit_after_a_finished_turn_waits_with_a_cron_job_scheduled_uses_real_hmux() {
+    for (key, other_account) in [("native-cron-again", false), ("native-cron-pool", true)] {
+        let (hold, reset_at_ms) = a_second_limit(key, true, other_account).await;
+        let Ok(agent_recovery::AgentRecoveryHoldV1::WaitsUntil(resume_at_ms)) = hold else {
+            panic!("{key}: expected a wait for the second reset: {hold:?}");
+        };
+        assert!(
+            (reset_at_ms + 60_000..=reset_at_ms + 180_000).contains(&resume_at_ms),
+            "{key}: {resume_at_ms} vs {reset_at_ms}"
+        );
+    }
+
+    let (hold, _) = a_second_limit("native-cron-refused", false, false).await;
+    assert_eq!(hold, Err("agent_recovery_accounts_exhausted"));
 }
 
 #[tokio::test]
