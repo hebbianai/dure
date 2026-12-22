@@ -9,10 +9,12 @@ use dure_app::AgentIdV1;
 use dure_team::host::{AskTo, Command};
 use dure_team::id::{HomeId, ResourceId};
 
-use crate::ServiceState;
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
+use crate::agent_inbox::{AgentInbox, Away, Hearing, InboxMessage, InboxMessageIds};
+use crate::backend_log;
+use crate::backend_log::event::{AgentId, Reason, WorkStep, work_step_failed};
 use crate::child_result_delivery::ChildParent;
-use crate::team::{Decided, Due, Opened, PersonalError, Who};
+use crate::team::{Decided, Due, Opened, PersonalError, Who, record_work_failed};
+use crate::{BackendDispatchError, ServiceState};
 
 /// The longest the route goes without looking while a question waits for
 /// its time or for its agent to hear it: a sleeping computer's monotonic
@@ -45,6 +47,7 @@ pub(crate) async fn pass_due(
     let (due, mut next_ms) = opened.due_questions(home, limit).await?;
     let mut moved = due.len() == limit;
     for question in due {
+        let agent_id = AgentIdV1::new(question.agent.as_str()).ok();
         let key = (question.conversation.clone(), question.seq);
         if refused.contains(&key) {
             continue;
@@ -64,8 +67,14 @@ pub(crate) async fn pass_due(
             .await?
         {
             Decided::Done(_) => moved = true,
-            not => {
-                eprintln!("[team-personal] A question whose time came was not passed: {not:?}");
+            // The rules' own words name the conversation.
+            Decided::Refused(_) | Decided::RefusedAtHome(_) => {
+                backend_log::record(work_step_failed(
+                    WorkStep::PassQuestion,
+                    agent_id.as_ref().and_then(AgentId::of),
+                    Reason::of("refused"),
+                    None,
+                ));
                 refused.insert(key);
             }
         }
@@ -79,27 +88,27 @@ async fn told(state: &ServiceState, opened: &Opened, question: &Due) -> bool {
         return true;
     };
     let recipient = ChildParent::Agent {
-        agent_id,
+        agent_id: agent_id.clone(),
         session: None,
+    };
+    // One that is only stopped is told later.
+    let not_told = |error: &BackendDispatchError| {
+        if Away::of(error).is_none() {
+            record_work_failed(WorkStep::TellPassed, Some(&agent_id), error);
+        }
     };
     let inbox = match AgentInbox::of(state, &recipient).await {
         Ok(Some(inbox)) => inbox,
         Ok(None) => return true,
         Err(error) => {
-            eprintln!(
-                "[team-personal] Could not reach the agent of a question that passed: {}",
-                error.code
-            );
+            not_told(&error);
             return false;
         }
     };
     match inbox.deliver(state, message(opened, question)).await {
         Ok(()) => true,
         Err(error) => {
-            eprintln!(
-                "[team-personal] Could not tell an agent its question passed: {}",
-                error.code
-            );
+            not_told(&error);
             false
         }
     }

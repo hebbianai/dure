@@ -119,7 +119,6 @@ mod orchestration_session_observation;
 mod orchestration_wake_inspection;
 mod owned_process_group;
 mod owner_write_access;
-#[allow(clippy::print_stderr)] // Until its lines are events too (#2570).
 mod phone_hub;
 pub mod pi_connection_driver;
 mod pi_session_client;
@@ -172,7 +171,6 @@ mod storage_warning;
 mod store_upkeep;
 mod structured_provider_composition;
 mod structured_provider_runtime;
-#[allow(clippy::print_stderr)] // Until its lines are events too (#2570).
 mod team;
 #[cfg(test)]
 mod timeline_bridge_test_support;

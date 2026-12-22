@@ -1,6 +1,7 @@
 //! The kept file over the server details, which it was made for.
 
 use super::*;
+use crate::backend_log;
 use crate::phone_hub::kept_boxes::KeptBoxes;
 use dure_phone_hub::box_access::BoxAccess;
 use serde_json::{Value, json};
@@ -152,6 +153,17 @@ fn a_host_that_begins_with_the_hub_off_deletes_the_file() {
     assert!(!home.file().exists());
 }
 
+/// What failed for this file since the log was last looked at.
+fn steps_in_the_log() -> Vec<String> {
+    let recorded = backend_log::take_recorded();
+    let routes = recorded
+        .iter()
+        .filter(|event| event.field("file") == Some(&"server_routes".into()));
+    routes
+        .filter_map(|event| event.field("step")?.as_str().map(str::to_string))
+        .collect()
+}
+
 /// Off says when the file could not be deleted. Memory is clear all the same,
 /// and the next time it is said tries again.
 #[test]
@@ -163,7 +175,9 @@ fn off_fails_while_the_file_stays() {
     fs::remove_file(home.file()).unwrap();
     fs::create_dir(home.file()).unwrap();
 
+    let _ = backend_log::take_recorded();
     assert!(boxes.follow(Switch::Off).is_err());
+    assert_eq!(steps_in_the_log(), ["remove"]);
     assert!(boxes.value().is_empty());
 
     fs::remove_dir(home.file()).unwrap();
@@ -259,7 +273,9 @@ fn another_hubs_file_is_not_changed_through_a_link() {
     );
     drop(boxes);
     let next = KeptBoxes::new(&mine.directory(), unheard());
+    let _ = backend_log::take_recorded();
     assert!(next.follow(Switch::On).is_err());
+    assert_eq!(steps_in_the_log(), ["read"]);
     assert!(next.value().is_empty());
     let _ = next.leave_home();
     assert!(

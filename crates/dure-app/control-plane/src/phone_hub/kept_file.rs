@@ -25,6 +25,8 @@
 //! thread of its own makes the disk follow. Only turning the hub off, starting
 //! over and beginning to host wait, since they answer for what is on the disk.
 
+use crate::backend_log::event::{FileStep, OwnFile};
+use crate::backend_log::record_file_failed;
 use crate::{ControlPlaneError, private_record};
 use std::fs;
 use std::io;
@@ -37,8 +39,8 @@ use std::thread::JoinHandle;
 pub(super) trait Kept: Clone + PartialEq + Send + 'static {
     /// The file's name in the hub's home.
     const FILE: &'static str;
-    /// What it is, as a failure says it.
-    const WHAT: &'static str;
+    /// What it is, as the backend's log names it.
+    const LOGGED_AS: OwnFile;
     /// The largest file read.
     const MAX_FILE_BYTES: u64;
     /// Whether what was told before may still be gone by where what was told
@@ -113,8 +115,6 @@ struct State<T> {
     /// The writer has something to do.
     awake: bool,
     closed: bool,
-    /// Whether a failure was said since the last thing that worked.
-    said: bool,
 }
 
 impl<T: Kept> State<T> {
@@ -159,7 +159,6 @@ impl<T: Kept> KeptFile<T> {
                 change: 0,
                 awake: false,
                 closed: false,
-                said: false,
             }),
             wake: Condvar::new(),
         });
@@ -170,7 +169,7 @@ impl<T: Kept> KeptFile<T> {
                 move || record.run()
             })
             .inspect_err(|error| {
-                eprintln!("[phone-hub] Could not start keeping {}: {error}", T::WHAT);
+                record_file_failed(T::LOGGED_AS, FileStep::Create, error);
             })
             .ok();
         Self {
@@ -255,7 +254,7 @@ impl<T: Kept> KeptFile<T> {
             let _ = writer.join();
         }
         // What no thread did, and once more what did not work.
-        self.record.settle_or_say();
+        let _ = self.record.settle();
     }
 
     /// What is kept now, or nothing while it is off or not read yet.
@@ -302,29 +301,15 @@ impl<T: Kept> Record<T> {
                 }
                 state.awake = false;
             }
-            self.settle_or_say();
+            let _ = self.settle();
         }
     }
 
-    /// [`Self::settle`], saying a failure once until something works again.
-    fn settle_or_say(&self) {
-        if let Err(error) = self.settle() {
-            self.say(&error);
-        }
-    }
-
-    fn say(&self, error: &ControlPlaneError) {
-        let said = std::mem::replace(&mut self.state().said, true);
-        if !said {
-            eprintln!(
-                "[phone-hub] Could not keep {} as it is now: {error}",
-                T::WHAT
-            );
-        }
-    }
-
-    /// Make the disk follow what was said, also what is said meanwhile.
+    /// Make the disk follow what was said, also what is said meanwhile. The
+    /// step that fails is in the backend's log.
     fn settle(&self) -> Result<(), ControlPlaneError> {
+        let failed =
+            |step| move |error: &ControlPlaneError| record_file_failed(T::LOGGED_AS, step, error);
         let _disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             let (switch, saved, value, change) = {
@@ -339,12 +324,13 @@ impl<T: Kept> Record<T> {
                 (state.switch, state.saved, value, state.change)
             };
             let read = if switch == Switch::On && saved == Saved::Unread {
-                Some(self.load()?)
+                Some(self.load().inspect_err(failed(FileStep::Read))?)
             } else if value == T::nothing() {
-                self.delete()?;
+                self.delete().inspect_err(failed(FileStep::Remove))?;
                 None
             } else {
-                self.write(&value).inspect_err(|_| {
+                self.write(&value).inspect_err(|error| {
+                    failed(FileStep::Write)(error);
                     if saved == Saved::Stale {
                         // The next host can't know that it is.
                         let _ = self.delete();
@@ -357,7 +343,6 @@ impl<T: Kept> Record<T> {
                 continue;
             }
             state.saved = Saved::Current;
-            state.said = false;
             if let Some((value, whole)) = read {
                 (self.heard)(&value);
                 state.value = value;
@@ -389,7 +374,7 @@ impl<T: Kept> Record<T> {
         self.require_home()?;
         // What a crash left of a file being written.
         if let Err(error) = self.sweep() {
-            self.say(&error);
+            record_file_failed(T::LOGGED_AS, FileStep::Remove, &error);
         }
         match read(&self.directory.join(T::FILE)) {
             // A link is none of this hub's, as a file others can read is.
@@ -397,7 +382,7 @@ impl<T: Kept> Record<T> {
                 Err(error.into())
             }
             Err(error) => {
-                self.say(&error);
+                record_file_failed(T::LOGGED_AS, FileStep::Read, &error);
                 Ok((T::nothing(), false))
             }
             read => read,
