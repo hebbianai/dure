@@ -19,19 +19,20 @@ export interface ProjectsStoreSlice {
 	projects: Project[];
 	pinnedProjects: string[];
 
-	/** Add a folder a person chose, and prepare it for Codex, listed already or
-	 * not. Resolves only after the shared registration writer commits the
+	/** Add a folder a person chose, and trust it with each provider, listed
+	 * already or not. Resolves only after the shared registration writer commits the
 	 * project. */
 	addLocalProject: (path: string) => Promise<Project>;
-	/** Register a folder a Run or a CLI names, without preparing it. */
+	/** Register a folder a Run or a CLI names, without trusting it. */
 	registerLocalProject: (path: string) => Promise<Project>;
 	observeProjectRepository: (project: Project, isRepo: boolean) => Promise<void>;
 	addRemoteProject: (hostId: string, path: string) => Promise<Project>;
-	/** The project for a folder a person works in: the listed one as it is, so
+	/** The project for a folder a person chose: the listed one as it is, so
 	 * starting an agent by folder never makes a duplicate, or else added. */
 	ensureProjectForPath: (path: string, hostId?: string) => Promise<Project>;
 	/** The project for a folder no person picked in the app, such as the one a
-	 * Run works in: registered when the list lacks it, and never prepared. */
+	 * Run or a start from the hub names: registered when the list lacks it, and
+	 * never trusted. */
 	ensureProjectForRun: (path: string, hostId?: string) => Promise<Project>;
 	toggleProjectPin: (id: string) => void;
 	moveProject: (dragId: string, targetId: string) => void;

@@ -1,26 +1,16 @@
 //! The folders Antigravity's CLI (`agy`) trusts, in its own record.
 
-use std::fs::{File, Permissions};
-use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use fs2::FileExt;
 use serde_json::Value;
 
-use super::{
-    FaultInjection, OverlayTransaction, atomic_replace_regular_file, read_settings_file,
-    require_owned_real_directory,
-};
+use crate::trust_file::{LOCK_WAIT, TrustFile};
 
 /// The largest settings document read; agy's is a few kilobytes.
 const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
 
 const TRUSTED_FOLDERS: &str = "trustedWorkspaces";
-
-/// How long an agent's start waits for another's write to the settings.
-const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// Whether agy trusts `workspace`: its `settings.json` lists that exact folder
 /// in `trustedWorkspaces`, where agy records each folder a person trusts at
@@ -70,82 +60,53 @@ fn carry_with_hook(
     lock_wait: Duration,
     before_publish: impl FnOnce(),
 ) -> Result<bool, String> {
-    if !settings.try_exists().map_err(|error| error.to_string())? {
-        return Ok(false);
-    }
-    let folder = settings.parent().ok_or("agy settings have no folder")?;
-    // Two agents that start at once each add their own worktree. The lock is
-    // on the folder itself, so it needs no lock file among agy's.
-    let lock = File::open(require_owned_real_directory(folder, "agy settings folder")?)
-        .map_err(|error| error.to_string())?;
-    let deadline = Instant::now() + lock_wait;
-    while let Err(error) = lock.try_lock_exclusive() {
-        if error.kind() != std::io::ErrorKind::WouldBlock || Instant::now() >= deadline {
-            return Err(format!("agy settings are in use: {error}"));
+    settings_file(settings).edit_with_hook(lock_wait, before_publish, |document| {
+        let trusted = trusted_folders(document)?;
+        let (repository, worktree) = (resolved(repository)?, resolved(worktree)?);
+        let inside = worktree.starts_with(&repository);
+        let [Some(repository), Some(worktree)] = [repository.to_str(), worktree.to_str()] else {
+            return Err("a folder's path is not valid Unicode".into());
+        };
+        if trusted.contains(&worktree) || !trusted.contains(&repository) {
+            return Ok(false);
         }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+        // The entry outlives the worktree. Inside the trusted folder, whatever
+        // comes to its path later is still in a folder the person trusted.
+        if !inside {
+            return Err("the worktree is outside the repository's main folder".into());
+        }
+        add_folder(document, worktree)
+    })
+}
 
-    let Some(before) = read_settings_file(settings)? else {
-        return Ok(false);
-    };
-    let (source, generation) = &before;
-    if source.len() as u64 > MAX_SETTINGS_BYTES {
-        return Err("agy settings are not a readable settings file".into());
+/// Adds `folder`, which the person chose as a project, to the folders agy
+/// trusts, and says whether it wrote.
+pub(crate) fn trust_folder(settings: &Path, folder: &str) -> Result<bool, String> {
+    settings_file(settings).edit(|document| {
+        if trusted_folders(document)?.contains(&folder) {
+            return Ok(false);
+        }
+        add_folder(document, folder)
+    })
+}
+
+fn settings_file(path: &Path) -> TrustFile<'_> {
+    TrustFile {
+        path,
+        name: "agy settings",
+        max_bytes: MAX_SETTINGS_BYTES,
     }
-    if generation.link_count != 1 {
-        return Err(
-            "agy settings have another hard link, which a new file would leave behind".into(),
-        );
-    }
-    let mut document: Value = serde_json::from_slice(source).map_err(|error| error.to_string())?;
-    let trusted = trusted_folders(&document)?;
-    let (repository, worktree) = (resolved(repository)?, resolved(worktree)?);
-    let inside = worktree.starts_with(&repository);
-    let [Some(repository), Some(worktree)] = [repository.to_str(), worktree.to_str()] else {
-        return Err("a folder's path is not valid Unicode".into());
-    };
-    if trusted.contains(&worktree) || !trusted.contains(&repository) {
-        return Ok(false);
-    }
-    // The entry outlives the worktree. Inside the trusted folder, whatever comes
-    // to its path later is still in a folder the person trusted.
-    if !inside {
-        return Err("the worktree is outside the repository's main folder".into());
-    }
-    if let Some(entries) = document
-        .get_mut(TRUSTED_FOLDERS)
-        .and_then(Value::as_array_mut)
-    {
-        entries.push(worktree.into());
-    }
-    let mut next = serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?;
-    if source.ends_with(b"\n") {
-        next.push(b'\n');
-    }
-    let mut transaction = OverlayTransaction::default();
-    atomic_replace_regular_file(
-        settings,
-        &mut transaction,
-        &mut FaultInjection::default(),
-        |file| {
-            file.write_all(&next)
-                .and_then(|()| {
-                    file.set_permissions(Permissions::from_mode(generation.mode & 0o7777))
-                })
-                .map_err(|error| error.to_string())
-        },
-        || {
-            before_publish();
-            if read_settings_file(settings)?.as_ref() == Some(&before) {
-                Ok(())
-            } else {
-                Err("agy settings changed meanwhile".into())
-            }
-        },
-    )?;
-    // The file is in place. A backup that can't be removed is a leftover.
-    let _ = transaction.commit();
+}
+
+fn add_folder(document: &mut Value, folder: &str) -> Result<bool, String> {
+    document
+        .as_object_mut()
+        .ok_or("agy settings are not an object")?
+        .entry(TRUSTED_FOLDERS)
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or("agy trustedWorkspaces is not a list")?
+        .push(folder.into());
     Ok(true)
 }
 
@@ -178,6 +139,10 @@ fn canonical(path: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::read_settings_file;
+    use fs2::FileExt;
+    use std::fs::{File, Permissions};
+    use std::os::unix::fs::PermissionsExt;
 
     fn trusted(settings: &str, workspace: &Path, root: &Path) -> Result<bool, String> {
         let file = root.join("settings.json");

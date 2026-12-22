@@ -215,7 +215,7 @@ pub(crate) const PANE_WINDOW_COMMANDS: &[&str] = &[
     "ssh_copy_account",
     "ssh_prepare_account_overlay",
     // A folder that becomes a project is trusted in Codex.
-    "codex_trust_workspace",
+    "trust_project_folder",
 ];
 
 /// `handler`, with the listed commands answered only to the windows their list

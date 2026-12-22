@@ -63,6 +63,30 @@ pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool,
             .and_then(dure_git_checkout::linked_worktree_repository)
             .is_some_and(|repository| accepted(&repository)))
 }
+
+/// Records `folder`, which the person chose as a project, as trusted, and says
+/// whether it wrote. Nothing is written where Claude would not ask.
+pub(crate) fn trust_folder(state: &Path, folder: &str) -> Result<bool, String> {
+    if workspace_trusted(state, Path::new(folder))? {
+        return Ok(false);
+    }
+    let file = crate::trust_file::TrustFile {
+        path: state,
+        name: "Claude settings",
+        max_bytes: MAX_BYTES,
+    };
+    file.edit(|document| {
+        let document = document
+            .as_object_mut()
+            .ok_or("Claude settings are not an object")?;
+        // Refuses a document whose projects are of another shape.
+        extract(document)?;
+        object_at(object_at(document, "projects"), folder)
+            .insert("hasTrustDialogAccepted".into(), Value::Bool(true));
+        Ok(true)
+    })
+}
+
 const PROJECT_FIELDS: &[&str] = &[
     "disabledMcpjsonServers",
     "enabledMcpjsonServers",

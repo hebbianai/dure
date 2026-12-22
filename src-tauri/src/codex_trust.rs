@@ -120,7 +120,28 @@ fn trust_plan(config: &str, path: &str) -> Result<CodexTrustPlan, String> {
     Ok(CodexTrustPlan::Append(next))
 }
 
-fn replace_config(path: &Path, content: &str) -> Result<(), String> {
+/// The config as it is now. Only a regular file is read: replacing a link would
+/// leave the file it names behind.
+fn read_config(path: &Path) -> Result<Option<(String, std::fs::Permissions)>, String> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("read Codex config.toml failed: {error}")),
+    };
+    if !metadata.is_file() {
+        return Err("Codex config.toml is not a regular file".to_string());
+    }
+    let content = std::fs::read_to_string(path)
+        .map_err(|error| format!("read Codex config.toml failed: {error}"))?;
+    Ok(Some((content, metadata.permissions())))
+}
+
+fn replace_config(
+    path: &Path,
+    content: &str,
+    before: Option<&(String, std::fs::Permissions)>,
+    before_publish: impl FnOnce(),
+) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "Codex config.toml has no parent directory".to_string())?;
@@ -135,6 +156,18 @@ fn replace_config(path: &Path, content: &str) -> Result<(), String> {
         .as_file_mut()
         .sync_all()
         .map_err(|error| format!("sync Codex config.toml failed: {error}"))?;
+    // Windows keeps the replaced file's own attributes and access list.
+    #[cfg(not(windows))]
+    if let Some((_, permissions)) = before {
+        temporary
+            .as_file()
+            .set_permissions(permissions.clone())
+            .map_err(|error| format!("keep Codex config.toml's mode failed: {error}"))?;
+    }
+    before_publish();
+    if read_config(path)?.as_ref() != before {
+        return Err("Codex config.toml changed meanwhile".to_string());
+    }
     persist_config(temporary, path)
 }
 
@@ -196,6 +229,14 @@ pub(crate) fn ensure_workspace_trusted(
     home: &Path,
     workspace: &Path,
 ) -> Result<CodexWorkspaceTrust, String> {
+    ensure_trusted_with_hook(home, workspace, || {})
+}
+
+fn ensure_trusted_with_hook(
+    home: &Path,
+    workspace: &Path,
+    before_publish: impl FnOnce(),
+) -> Result<CodexWorkspaceTrust, String> {
     let workspace = normalize_workspace_path(workspace)?;
     let config_dir = home.join(".codex");
     std::fs::create_dir_all(&config_dir)
@@ -210,26 +251,31 @@ pub(crate) fn ensure_workspace_trusted(
     fs2::FileExt::lock_exclusive(&lock_file)
         .map_err(|error| format!("lock Codex config failed: {error}"))?;
     let path = config_dir.join("config.toml");
-    let current = match std::fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(format!("read Codex config.toml failed: {error}")),
-    };
-    match trust_plan(&current, &workspace)? {
+    let before = read_config(&path)?;
+    let current = before.as_ref().map_or("", |(content, _)| content.as_str());
+    match trust_plan(current, &workspace)? {
         CodexTrustPlan::Current(trust) => Ok(trust),
         CodexTrustPlan::Append(next) => {
-            replace_config(&path, &next)?;
+            replace_config(&path, &next, before.as_ref(), before_publish)?;
             Ok(CodexWorkspaceTrust::Added)
         }
     }
 }
 
+/// Records a folder the person chose in the app as trusted by each provider.
+/// One provider's failure does not keep the others from being written.
 #[tauri::command(async)]
-pub fn codex_trust_workspace(path: String) -> Result<bool, String> {
+pub fn trust_project_folder(path: String) -> Result<(), String> {
     let workspace = std::fs::canonicalize(path)
-        .map_err(|error| format!("resolve Codex workspace failed: {error}"))?;
+        .map_err(|error| format!("resolve project folder failed: {error}"))?;
     let home = dirs::home_dir().ok_or_else(|| "home directory is unavailable".to_string())?;
-    ensure_workspace_trusted(&home, &workspace).map(|outcome| outcome == CodexWorkspaceTrust::Added)
+    let codex = ensure_workspace_trusted(&home, &workspace).map(|_| ());
+    #[cfg(not(windows))]
+    let others = crate::app_home::app_root_resolution()
+        .and_then(|(root, _)| dure_provider_profile::trust_project(&root, &home, &workspace));
+    #[cfg(windows)]
+    let others = Ok(());
+    codex.and(others)
 }
 
 #[cfg(test)]
@@ -350,6 +396,45 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .starts_with(".config.toml.tmp-")));
+    }
+
+    #[test]
+    fn a_config_that_changes_meanwhile_is_left_as_it_is() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join(".codex/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, EXISTING).unwrap();
+        let theirs = "model = \"theirs\"\n";
+        let refused = ensure_trusted_with_hook(temp.path(), &temp.path().join("workspace"), || {
+            std::fs::write(&config, theirs).unwrap();
+        });
+        assert_eq!(
+            refused,
+            Err("Codex config.toml changed meanwhile".to_string())
+        );
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), theirs);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_keeps_its_mode_and_a_linked_one_is_left_as_it_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join(".codex/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, EXISTING).unwrap();
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o640)).unwrap();
+        ensure_workspace_trusted(temp.path(), &temp.path().join("one")).unwrap();
+        let written = std::fs::read_to_string(&config).unwrap();
+        let mode = std::fs::metadata(&config).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o640);
+
+        let target = temp.path().join("dotfiles.toml");
+        std::fs::rename(&config, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &config).unwrap();
+        assert!(ensure_workspace_trusted(temp.path(), &temp.path().join("two")).is_err());
+        assert!(config.is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), written);
     }
 
     #[test]

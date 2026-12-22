@@ -21,6 +21,9 @@ mod conversation_files;
 mod conversation_projects;
 pub mod conversation_sharing;
 pub mod login_usage;
+mod trust_file;
+#[cfg(test)]
+mod trust_project_tests;
 pub mod usage_check;
 
 pub use codex_sandbox::codex_sandboxed_by_settings;
@@ -31,6 +34,8 @@ struct WorkspaceTrustRecord {
     provider: &'static str,
     path: &'static str,
     read: fn(&Path, &Path) -> Result<bool, String>,
+    /// Adds a folder the person chose, given its canonical path.
+    trust: fn(&Path, &str) -> Result<bool, String>,
     /// How to carry a trusted repository's trust to one of its linked
     /// worktrees, for a provider that asks again in each.
     carry: Option<CarryRepositoryTrust>,
@@ -46,6 +51,7 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
         provider: "claude",
         path: ".claude.json",
         read: claude_shared_state::workspace_trusted,
+        trust: claude_shared_state::trust_folder,
         // Claude Code 2.1.354 looks up a worktree's repository itself.
         carry: None,
     },
@@ -53,6 +59,7 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
         provider: "antigravity",
         path: ".gemini/antigravity-cli/settings.json",
         read: antigravity_trust::workspace_trusted,
+        trust: antigravity_trust::trust_folder,
         carry: Some(antigravity_trust::carry_repository_trust),
     },
 ];
@@ -76,6 +83,53 @@ pub fn workspace_trusted(
         .iter()
         .find(|record| record.provider == provider)
         .map(|record| (record.read)(&root.join(record.path), workspace))
+}
+
+/// Records `folder` as trusted by each provider above, in the person's own
+/// home and in every account's. Call it only for a folder the person chose in
+/// the app. A home where the provider has no record yet gets none.
+///
+/// Claude trusts what lies below a trusted plain folder, so the home folder and
+/// those above it are not recorded. A record that can't be written is left as
+/// it is and named in the error; the others are still written.
+pub fn trust_project(dure_home: &Path, platform_home: &Path, folder: &Path) -> Result<(), String> {
+    let resolve = |path: &Path| {
+        path.canonicalize()
+            .map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let (platform_home, folder) = (resolve(platform_home)?, resolve(folder)?);
+    if platform_home.starts_with(&folder) {
+        return Ok(());
+    }
+    let folder = folder
+        .to_str()
+        .ok_or("the folder's path is not valid Unicode")?;
+    let accounts: Vec<PathBuf> = match std::fs::read_dir(dure_home.join("accounts")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        entries => entries
+            .and_then(|entries| entries.map(|entry| Ok(entry?.path())).collect())
+            .map_err(|error| format!("accounts: {error}"))?,
+    };
+    let mut refused = Vec::new();
+    for record in WORKSPACE_TRUST_RECORDS {
+        let prefix = format!("{}-", record.provider);
+        let own = accounts.iter().filter(|directory| {
+            directory
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+        });
+        for home in std::iter::once(&platform_home).chain(own) {
+            let file = home.join(record.path);
+            if let Err(error) = (record.trust)(&file, folder) {
+                refused.push(format!("{}: {error}", file.display()));
+            }
+        }
+    }
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(refused.join("; "))
+    }
 }
 
 /// Whether `provider` asks about each worktree of a repository it trusts.
