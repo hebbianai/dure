@@ -2135,24 +2135,27 @@ impl TerminalReplay {
             } else {
                 AgentStateReportFold::NoOp
             };
-            let (conversation_projection, identity_changed) =
-                if let (Some(sequence), Some(identity)) = (identity_sequence, conversation_identity)
-                {
-                    let changed = self.observe_provider_conversation_identity(identity)?;
-                    self.conversation_identity_sequence =
-                        self.conversation_identity_sequence.max(Some(sequence));
-                    (
-                        self.provider_conversation_identity.clone(),
-                        changed.is_some(),
-                    )
-                } else {
-                    (
-                        reported_conversation_identity
-                            .then(|| self.provider_conversation_identity.clone())
-                            .flatten(),
-                        false,
-                    )
-                };
+            let (conversation_projection, identity_changed) = if let (
+                Some(sequence),
+                Some(identity),
+            ) =
+                (identity_sequence, conversation_identity)
+            {
+                let changed = self.observe_provider_conversation_identity(identity)?;
+                self.conversation_identity_sequence =
+                    self.conversation_identity_sequence.max(Some(sequence));
+                (
+                    self.provider_conversation_identity.clone(),
+                    changed.is_some(),
+                )
+            } else {
+                (
+                    reported_conversation_identity
+                        .then(|| self.provider_conversation_identity.clone())
+                        .flatten(),
+                    false,
+                )
+            };
             return Ok((fold, conversation_projection, identity_changed));
         }
         if report
@@ -2198,9 +2201,7 @@ impl TerminalReplay {
                 .map(|identity| self.observe_provider_conversation_identity(identity))
                 .transpose()?
                 .flatten();
-            if reported_conversation_identity
-                && let Some(incoming) = &report.causality
-            {
+            if reported_conversation_identity && let Some(incoming) = &report.causality {
                 self.conversation_identity_sequence = self
                     .conversation_identity_sequence
                     .max(Some(incoming.sequence));

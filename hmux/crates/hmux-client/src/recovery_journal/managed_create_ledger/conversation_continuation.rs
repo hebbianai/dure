@@ -168,10 +168,9 @@ fn claim_observed(
     // A new observed claim first drops those whose owners are gone, so the
     // observed file holds no more than the sessions that still run.
     admission.prune_released_observations()?;
-    let Some(previous) =
-        record_observed_conversation(&directory, &writer.owner, observed, || {
-            admission.write_claim(claim)
-        })?
+    let Some(previous) = record_observed_conversation(&directory, &writer.owner, observed, || {
+        admission.write_claim(claim)
+    })?
     else {
         return Ok(ConversationContinuationClaim::NotManaged);
     };

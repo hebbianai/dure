@@ -6175,21 +6175,23 @@ fn latest_observed_conversation_writer(
                 idempotency_key: record.idempotency_key.clone(),
                 request_digest: record.request_digest.clone(),
             };
-            let supersedes = latest.as_ref().is_none_or(|(best_order, best_created, best)| {
-                (
-                    order,
-                    record.created_unix_ms,
-                    candidate.workspace_id.as_str(),
-                    candidate.session_id.as_str(),
-                    candidate.idempotency_key.as_str(),
-                ) > (
-                    *best_order,
-                    *best_created,
-                    best.workspace_id.as_str(),
-                    best.session_id.as_str(),
-                    best.idempotency_key.as_str(),
-                )
-            });
+            let supersedes = latest
+                .as_ref()
+                .is_none_or(|(best_order, best_created, best)| {
+                    (
+                        order,
+                        record.created_unix_ms,
+                        candidate.workspace_id.as_str(),
+                        candidate.session_id.as_str(),
+                        candidate.idempotency_key.as_str(),
+                    ) > (
+                        *best_order,
+                        *best_created,
+                        best.workspace_id.as_str(),
+                        best.session_id.as_str(),
+                        best.idempotency_key.as_str(),
+                    )
+                });
             if supersedes {
                 latest = Some((order, record.created_unix_ms, candidate));
             }

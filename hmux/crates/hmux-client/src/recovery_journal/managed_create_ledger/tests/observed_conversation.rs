@@ -385,7 +385,10 @@ fn a_fresh_session_that_resumes_a_stopped_agents_conversation_after_a_turn_holds
             Some("session-2")
         );
         let refused = prepare(root.path(), 3, Some(&taken)).err().unwrap();
-        assert_eq!(refused.code(), Some(MANAGED_CONVERSATION_WRITER_CONFLICT_CODE));
+        assert_eq!(
+            refused.code(),
+            Some(MANAGED_CONVERSATION_WRITER_CONFLICT_CODE)
+        );
         assert_eq!(conflict_owner(refused), "session-2");
 
         // Stopping `observer` drops its observed claim cleanly.
