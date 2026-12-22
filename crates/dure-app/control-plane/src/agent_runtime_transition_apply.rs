@@ -59,7 +59,7 @@ pub(crate) use successor_prompt::inbox_message_ids;
 mod workspace;
 use admission::validate_replay;
 use source_background_work::{
-    only_scheduled_prompts, refuse_busy_structured_source, refuse_pending_scheduled_prompts,
+    only_scheduled_prompts, refuse_busy_structured_source, refuse_recorded_work,
     source_busy_refusal, structured_source_busy_reason,
 };
 pub(crate) use workspace::{
@@ -1150,6 +1150,17 @@ fn source_busy(
         details: Some(details),
         disposition: super::BackendFailureDispositionV1::RetrySame,
     }
+}
+
+/// Why a change was refused, as an idle status shows it: the Host evidence a
+/// `source_busy` refusal names, or the error's own code.
+pub(crate) fn refusal_reason(error: &super::BackendDispatchError) -> &str {
+    error
+        .details
+        .as_ref()
+        .and_then(|details| details.get("reasonCode"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(&error.code)
 }
 
 #[cfg(test)]

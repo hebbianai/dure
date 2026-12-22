@@ -391,29 +391,33 @@ pub(super) async fn load_or_admit_with_activation(
                     };
                     pending_scheduled_prompts = Some(prompts);
                 }
-                // The Host reports scheduled prompts only after a turn that
-                // ended normally. Where it can't say, a restart that waits for
-                // them doesn't take the source: at a turn that settled on an
-                // error, which it would also clear before anyone saw it, and
-                // where the records still name some.
-                if activation.scheduled_work_holds()
+                // The Host reports what a turn left only after one that ended
+                // normally. Where it can't say, neither an idle hibernation
+                // nor a restart that waits for scheduled prompts takes the
+                // source: at a turn that settled on an error, which it would
+                // also clear before anyone saw it, and where the records
+                // still name some. Only an idle hibernation, which nobody
+                // asked for, also waits for running work they name.
+                let observed_idle = matches!(
+                    body.source_stop_policy,
+                    AgentRuntimeSourceStopPolicyV1::PreserveObserved { .. }
+                );
+                if (observed_idle || activation.scheduled_work_holds())
                     && !goes_at_limit
                     && !inspection.is_exited_exact()
                 {
                     if inspection.is_settled_on_error() {
                         return Err(source_busy(AgentBusyReason::AttentionRequired, None));
                     }
-                    refuse_pending_scheduled_prompts(
+                    refuse_recorded_work(
                         state,
                         &source,
                         provider_conversation_ref.as_option(),
+                        inspection.created_unix_ms().filter(|_| observed_idle),
                     )
                     .await?;
                 }
-                if matches!(
-                    body.source_stop_policy,
-                    AgentRuntimeSourceStopPolicyV1::PreserveObserved { .. }
-                ) {
+                if observed_idle {
                     let Ok(observed) = inspection.managed_stop_quiescence_fence() else {
                         return Err(source_busy_refusal(
                             state,
@@ -476,10 +480,11 @@ pub(super) async fn load_or_admit_with_activation(
                 }
                 // A Chat's host doesn't report scheduled prompts at all.
                 if activation.scheduled_work_holds() && !source_already_stopped {
-                    refuse_pending_scheduled_prompts(
+                    refuse_recorded_work(
                         state,
                         &source,
                         authority.provider_conversation_ref(),
+                        None,
                     )
                     .await?;
                 }

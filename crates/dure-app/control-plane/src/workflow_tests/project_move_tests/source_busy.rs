@@ -29,6 +29,8 @@ fn write_restart_inspection(
         "ready",
         Some(json!({
             "output_seq": "9",
+            "created_unix_ms": "1",
+            "semanticIdleMs": "120000",
             "capabilities": [hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY,
                 hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY],
             "controllerInputPending": pending,
@@ -387,10 +389,47 @@ fn update_request(
     request
 }
 
+/// Appends `lines` to the account's copy of the conversation.
+fn append_records(root: &std::path::Path, lines: &[Value]) {
+    use std::io::Write as _;
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(root.join(format!(
+            ".claude/projects/original-project/{CONVERSATION}.jsonl"
+        )))
+        .unwrap();
+    for line in lines {
+        writeln!(file, "{line}").unwrap();
+    }
+}
+
+/// Claude's own record of a background shell that still runs.
+fn record_shell(root: &std::path::Path) {
+    let now = now_ms().unwrap();
+    let at = |seconds_ago: i64| {
+        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now - seconds_ago * 1_000)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    append_records(
+        root,
+        &[
+            json!({"type": "assistant", "timestamp": at(40), "message": {
+                "id": "message-shell", "role": "assistant", "content": [{
+                    "type": "tool_use", "id": "tool-shell", "name": "Bash",
+                    "input": {"command": "sleep 600", "description": "Run the release checks",
+                        "run_in_background": true}}]}}),
+            json!({"type": "user", "timestamp": at(39), "message": {"role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "tool-shell", "content": "ok"}]},
+                "toolUseResult": {"backgroundTaskId": "shell-1", "stdout": "", "stderr": "",
+                    "interrupted": false}}),
+        ],
+    );
+}
+
 /// Claude's own record of a recurring cron job the conversation scheduled,
 /// as Claude Code writes it, in the account's copy of the conversation.
 fn record_cron_job(root: &std::path::Path, job: &str) {
-    use std::io::Write as _;
     let now = u64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -414,21 +453,12 @@ fn record_cron_job(root: &std::path::Path, job: &str) {
             "toolUseResult": {"id": job, "humanSchedule": "*/5 * * * *", "recurring": true,
                 "durable": false, "nextFireAt": now + 60_000}}),
     ];
-    let mut file = fs::OpenOptions::new()
-        .append(true)
-        .open(root.join(format!(
-            ".claude/projects/original-project/{CONVERSATION}.jsonl"
-        )))
-        .unwrap();
-    for line in lines {
-        writeln!(file, "{line}").unwrap();
-    }
+    append_records(root, &lines);
 }
 
 /// Claude's own record of a `ScheduleWakeup` call, as Claude Code (2.1.353)
 /// writes it, due `due_in_ms` from now.
 fn record_wakeup(root: &std::path::Path, due_in_ms: i64) {
-    use std::io::Write as _;
     let now = i64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -452,15 +482,7 @@ fn record_wakeup(root: &std::path::Path, due_in_ms: i64) {
             "toolUseResult": {"scheduledFor": now + due_in_ms, "clampedDelaySeconds": 900,
                 "wasClamped": false, "endsTurnWhenAlone": false}}),
     ];
-    let mut file = fs::OpenOptions::new()
-        .append(true)
-        .open(root.join(format!(
-            ".claude/projects/original-project/{CONVERSATION}.jsonl"
-        )))
-        .unwrap();
-    for line in lines {
-        writeln!(file, "{line}").unwrap();
-    }
+    append_records(root, &lines);
 }
 
 /// The automatic update's restart waits for an agent's scheduled tasks
@@ -548,6 +570,57 @@ async fn a_restart_that_waits_for_scheduled_tasks_takes_no_agent_that_may_hold_t
                         "{label}"
                     );
                 }
+            }
+            assert!(launcher.requests().is_empty(), "{label}");
+        }
+    }
+}
+
+/// A turn that the person interrupts at an approval has no end that names
+/// the work it started, so its Host reports plain waiting (#1714). An idle
+/// hibernation, which nobody asked for, then takes no agent whose records
+/// name work still pending; one a person asks for goes ahead.
+#[tokio::test]
+async fn an_idle_hibernation_takes_no_agent_whose_records_name_pending_work() {
+    use agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
+    type Record = fn(&std::path::Path);
+    let cases: [(&str, Option<Record>); 4] = [
+        ("nothing", None),
+        ("cron job", Some(|root| record_cron_job(root, "job-1"))),
+        ("wakeup", Some(|root| record_wakeup(root, 600_000))),
+        ("shell", Some(record_shell)),
+    ];
+    for (case, record) in cases {
+        for asked in [false, true] {
+            let label = format!("{case}, asked {asked}");
+            let (root, _destination, mut state, launcher) =
+                setup_provider(Vec::new(), "claude").await;
+            make_fixture_mutation_authority(&mut state);
+            write_restart_inspection(&mut state, "claude", json!({}), false, None);
+            if let Some(record) = record {
+                record(root.path());
+            }
+            // The fake Host stops nothing, so an admitted one goes no further.
+            let refused = if asked {
+                let mut request = update_request(&state, "asked", false);
+                request.body["wakeAfterStop"] = json!(false);
+                dispatch(&state, &request)
+                    .await
+                    .err()
+                    .map(|error| error.code)
+            } else {
+                let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+                let idle_after = std::time::Duration::from_secs(60);
+                hibernate_if_host_idle(&state, &agent_id, 1, idle_after)
+                    .await
+                    .err()
+            };
+            let admitted = active_switch(&state).await;
+            if record.is_some() && !asked {
+                assert_eq!(refused.as_deref(), Some("agent_background_work"), "{label}");
+                assert_eq!(admitted, None, "{label}");
+            } else {
+                assert!(admitted.is_some(), "{label}: {refused:?}");
             }
             assert!(launcher.requests().is_empty(), "{label}");
         }
