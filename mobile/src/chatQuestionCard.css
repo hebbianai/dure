@@ -74,6 +74,38 @@
   white-space: pre-wrap;
 }
 
+/* An option picked here is a button, as on home's card (`workWaits.css`). */
+.chat-question__option {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 12px;
+  background: var(--glass-chip);
+  color: var(--foreground);
+  font: 500 calc(13 * var(--type))/1.385 var(--font-ui);
+  overflow-wrap: anywhere;
+  text-align: start;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.chat-question__option--described {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.chat-question__option-description {
+  color: color-mix(in srgb, var(--foreground) 80%, transparent);
+  font: 400 calc(12 * var(--type))/1.38 var(--font-ui);
+  white-space: pre-wrap;
+}
+
+.chat-question__option:disabled {
+  opacity: 0.5;
+}
+
 .chat-question__other {
   color: var(--muted-foreground);
 }

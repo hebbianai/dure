@@ -13,6 +13,7 @@ const native = vi.hoisted(() => ({
 	hubAgentChatTimeline: vi.fn(),
 	hubAgentChatAction: vi.fn(),
 	hubAgentApprovalAnswer: vi.fn(),
+	hubAgentQuestionAnswer: vi.fn(),
 	pushActivations: vi.fn(),
 	pushAlertActions: vi.fn(),
 }));
@@ -24,7 +25,7 @@ vi.mock("@tauri-apps/plugin-biometric", () => ({
 }));
 
 import { startApp } from "./app";
-import { sendAttachedApprovalAnswer } from "./approvalAnswers";
+import { sendAttachedApprovalAnswer, sendAttachedQuestionAnswer } from "./approvalAnswers";
 import { createApprovalGate } from "./approvalGate";
 import type { BiometricCheck } from "./biometricLock";
 import { t } from "./i18n";
@@ -58,6 +59,7 @@ describe("the ways an approval's answer leaves the phone", () => {
 
 	it.each([
 		[/\bhubAgentApprovalAnswer\b/, "agentPromptCommands.ts"],
+		[/\bhubAgentQuestionAnswer\b/, "agentPromptCommands.ts"],
 		[/\bhubAgentChatAction\b/, "ipc.ts"],
 		[/\bhubSshKeyAnswer\b/, "keyAskWire.ts"],
 		[/\bhubRemoveAgent\b/, "agentRemoveWire.ts"],
@@ -67,7 +69,8 @@ describe("the ways an approval's answer leaves the phone", () => {
 
 	it.each([
 		// The terminal session's chat card, past its attachment's gate or home's.
-		[/\bsendAttachedApprovalAnswer\(/, ["app.ts"]],
+		[/\bsendAttachedApprovalAnswer\(/, ["chatAnswers.ts"]],
+		[/\bsendAttachedQuestionAnswer\(/, ["chatAnswers.ts"]],
 		// Home's, Work's, a conversation's and an alert's, past home's gate.
 		[/\bsendApprovalAnswer\(/, ["homeApprovalAnswer.ts"]],
 		// A chat-owned agent's own card, and its card on home, Work and above a
@@ -90,6 +93,7 @@ describe("the ways an approval's answer leaves the phone", () => {
 		expect(commands.filter((name) => /answer|approv|permission|allow|decision|chat_action/.test(name)).sort()).toEqual([
 			"hub_agent_approval_answer",
 			"hub_agent_chat_action",
+			"hub_agent_question_answer",
 			"hub_ssh_key_answer",
 			"plugin:notification|is_permission_granted",
 		]);
@@ -115,6 +119,8 @@ describe("the ways an approval's answer leaves the phone", () => {
 	it("answers without a screen only from an alert's action", () => {
 		expect(naming(shell, /\bAgentApprovalAnswerV1 \{/)).toEqual(["hub_conversation.rs"]);
 		expect(naming(shell, /\banswer_approval\(/)).toEqual(["hub_conversation.rs", "push.rs"]);
+		expect(naming(shell, /\bAgentQuestionAnswerV1 \{/)).toEqual(["hub_conversation.rs"]);
+		expect(naming(shell, /\bquestion_answer_request\(/)).toEqual(["hub_conversation.rs"]);
 		expect(naming(shell, /\bAgentChatAnswerV1 \{/)).toEqual(["hub_conversation.rs"]);
 	});
 });
@@ -130,6 +136,28 @@ describe("a terminal agent's chat card", () => {
 		return { attached: gateWith(), home: gateWith() };
 	};
 	const target = (sessionId: string) => ({ boxId: "box", workspaceId: "qa", sessionId });
+
+	it("asks for the owner before a question's answer by the approval's rule", async () => {
+		const { attached, home } = setUp();
+		native.hubAgentQuestionAnswer.mockReset().mockResolvedValue(written);
+		const pick = (gate: typeof attached.gate | undefined, attentionId: string) =>
+			sendAttachedQuestionAnswer(gate, () => home.gate, "hub", target("s"), "e1", attentionId, "Which?", "This one");
+		await expect(pick(attached.gate, "attention-1")).resolves.toEqual(written);
+		expect(attached.confirm).toHaveBeenCalledOnce();
+		await expect(pick(undefined, "attention-1")).resolves.toEqual(written);
+		expect(home.confirm).toHaveBeenCalledOnce();
+		expect(native.hubAgentQuestionAnswer).toHaveBeenLastCalledWith(
+			"hub", target("s"), "e1", "attention-1", "Which?", "This one",
+		);
+		attached.confirm.mockResolvedValue("cancelled" as BiometricCheck);
+		native.hubAgentQuestionAnswer.mockClear();
+		await expect(pick(attached.gate, "attention-2")).resolves.toBeUndefined();
+		expect(native.hubAgentQuestionAnswer).not.toHaveBeenCalled();
+		const open = createApprovalGate({ enabled: () => false, confirm: home.confirm, refused: vi.fn() });
+		home.confirm.mockClear();
+		await expect(pick(open, "attention-3")).resolves.toEqual(written);
+		expect(home.confirm).not.toHaveBeenCalled();
+	});
 
 	it("passes its attachment's sheet while a terminal is mounted", async () => {
 		const { attached, home } = setUp();

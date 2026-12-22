@@ -130,7 +130,7 @@ import * as commandHistory from "./commandHistory";
 import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
-import { sendAttachedApprovalAnswer } from "./approvalAnswers";
+import { hubChatAnswers } from "./chatAnswers";
 import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
 import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
@@ -3868,7 +3868,7 @@ export function startApp(root: HTMLElement): () => void {
     key: string,
   ): Pick<
     ChatViewOptions,
-    "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" | "readImage" | "watch" | "follow"
+    "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" | "answerQuestion" | "readImage" | "watch" | "follow"
   > {
     const { source, session } = screenState;
     if (source.kind === "hub") {
@@ -3884,14 +3884,7 @@ export function startApp(root: HTMLElement): () => void {
         ...((session as Partial<HubProbeSession>).background_work === true
           ? { backgroundWork: () => ipc.hubAgentBackgroundWork(source.id, target) }
           : {}),
-        // Only a computer that answers approvals for this session is asked,
-        // and only past the same approval sheet as a key typed in the terminal.
-        ...((session as Partial<HubProbeSession>).approval_answer === true
-          ? {
-              answerApproval: (attentionId, choice, terminalEpoch, shown) =>
-                sendAttachedApprovalAnswer(approvalGate, homeGate, source.id, target, terminalEpoch, attentionId, choice, shown),
-            }
-          : {}),
+        ...hubChatAnswers(session, source.id, target, () => approvalGate, homeGate),
         send: (text, prompt, pictures) =>
           ipc.hubAgentPrompt(source.id, target, text, prompt.terminalEpoch, prompt.conversationId, pictures),
         // A prompt during a turn, and pictures, only where the computer takes them.

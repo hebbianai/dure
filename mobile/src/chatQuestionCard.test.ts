@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentQuestionRequest } from "@/lib/agents/questionRequest";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { queueKey } from "./chatQueue";
-import { createChatView } from "./chatView";
+import { type ChatViewOptions, createChatView } from "./chatView";
 import { t } from "./i18n";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 
 const DATABASE: AgentQuestionRequest = {
 	questions: [
@@ -37,7 +38,7 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-function open() {
+function open(answerQuestion?: ChatViewOptions["answerQuestion"]) {
 	const openTerminal = vi.fn();
 	const controller = createChatView({
 		queueKey: queueKey("hub-1", "box-1", "workspace-1", "session-1"),
@@ -46,6 +47,7 @@ function open() {
 		send: vi.fn(),
 		copyText: vi.fn(async () => true),
 		openTerminal,
+		...(answerQuestion ? { answerQuestion } : {}),
 		fallBack: vi.fn(),
 		pollIntervalMs: 60_000,
 	});
@@ -169,5 +171,81 @@ describe("the question a terminal agent asks", () => {
 		expect(card.hidden).toBe(true);
 		expect(notice.hidden).toBe(false);
 		expect(notice.textContent).toContain(t("chat.attention.asking"));
+	});
+});
+
+describe("a question answered from the phone (#2011)", () => {
+	const options = (card: HTMLElement) => [...card.querySelectorAll<HTMLButtonElement>("ol button")];
+	/** The card, once it is on the screen long enough to take a press. */
+	const asked = async (answer: ChatViewOptions["answerQuestion"], over: Partial<AgentRuntimeState> = {}) => {
+		vi.useFakeTimers();
+		const opened = open(answer);
+		opened.controller.observe(waiting(over));
+		await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+		return opened;
+	};
+	afterEach(() => vi.useRealTimers());
+
+	it("picks an option by its label and leaves once it is typed", async () => {
+		const answer = vi.fn(async () => ({ state: "written_to_pty" as const }));
+		const { controller, card, notice, openTerminal } = await asked(answer);
+		expect(options(card).map((each) => each.textContent)).toEqual(["PostgreSQLRuns as its own server", "SQLite"]);
+		expect(card.textContent).not.toContain(t("chat.question.inTerminal"));
+		expect(card.textContent).toContain(t("chat.question.wordsInTerminal"));
+		options(card)[1].click();
+		options(card)[0].click();
+		expect(options(card).every((each) => each.disabled)).toBe(true);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(answer.mock.calls).toEqual([
+			["attention-1", "Which database should the service use?", "SQLite", "terminal-1"],
+		]);
+		expect(card.hidden).toBe(true);
+		expect(notice.hidden).toBe(true);
+		// The next question is asked anew.
+		controller.observe(waiting({ attentionId: "attention-2", revision: "2" }));
+		expect(card.hidden).toBe(false);
+		expect(openTerminal).not.toHaveBeenCalled();
+	});
+
+	it("says why an answer was not typed, and takes another", async () => {
+		const answer = vi.fn(async () => ({ state: "refused" as const, code: "attention_changed" as const }));
+		const { card } = await asked(answer);
+		const heading = card.querySelector("h3");
+		options(card)[0].click();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(card.querySelector("[role=alert]")?.textContent).toBe(t("chat.approval.changed"));
+		expect(card.querySelector("h3")).toBe(heading);
+		expect(options(card)[0].disabled).toBe(true);
+		await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+		options(card)[0].click();
+		expect(answer).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps the question when the owner did not pass the sheet", async () => {
+		const { card } = await asked(vi.fn(async () => undefined));
+		options(card)[0].click();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(card.hidden).toBe(false);
+		expect(options(card)[0].disabled).toBe(false);
+	});
+
+	it("offers no button for any other question, nor one the computer takes no answer to", async () => {
+		const [database] = DATABASE.questions;
+		const dialogName = DATABASE.dialogName;
+		const answer = vi.fn(async () => undefined);
+		const others: AgentQuestionRequest[] = [
+			{ questions: [database, { ...database, question: "Which cache?" }], dialogName },
+			{ questions: [{ ...database, multiSelect: true }], dialogName },
+			{ questions: [{ ...database, options: [] }], dialogName },
+			// The Host would not type an option's key into it.
+			{ questions: [database] },
+		];
+		for (const questionRequest of others) {
+			const { card } = await asked(answer, { questionRequest });
+			expect(options(card)).toEqual([]);
+			expect(card.textContent).toContain(t("chat.question.inTerminal"));
+		}
+		const { card } = await asked(undefined);
+		expect(options(card)).toEqual([]);
 	});
 });
