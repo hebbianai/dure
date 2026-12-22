@@ -216,6 +216,41 @@ describe("createHomeChatRequests", () => {
 		requests.dispose();
 	});
 
+	it("reads again after a refusal: the card keeps its reason, and another request takes its place", async () => {
+		const second: AgentChatPending = { ...permission, request_id: "req-2", summary: "git status" };
+		let currentPending: AgentChatPending[] = [permission];
+		const read = vi.fn(async () => timeline(currentPending));
+		const requests = createHomeChatRequests({
+			read,
+			act: vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "refused", code: "request_not_found" })),
+			approvalGate: () => createApprovalGate({ enabled: () => false, confirm: async () => "passed", refused: () => {} }),
+			changed: vi.fn(),
+			readAgain: vi.fn(),
+			actionId: () => "act-1",
+		});
+		const sessions = [session("chat-1", "blocked")];
+		requests.observe(cardsFor(sessions));
+		await flush();
+		const [card] = cardsFor(sessions, requests.pending());
+		const refused = { requestId: "req-1", state: "failed", problem: { key: "agentChat.refused.requestNotFound" } };
+
+		// Nothing waits any more, and the catalog still lists the wait.
+		currentPending = [];
+		expect(await requests.answer(card, "req-1", { kind: "permission", allow: false })).toBe(false);
+		await flush();
+		expect(read).toHaveBeenCalledTimes(2);
+		expect(requests.answers()[needsYouKey(card)]).toMatchObject(refused);
+		expect(cardsFor(sessions, requests.pending())[0].chatRequest?.pending.request_id).toBe("req-1");
+
+		currentPending = [second];
+		await requests.answer(card, "req-1", { kind: "permission", allow: false });
+		await flush();
+		const [next] = cardsFor(sessions, requests.pending());
+		expect(next.chatRequest?.pending.request_id).toBe("req-2");
+		expect(requests.answers()[needsYouKey(next)]).toBeUndefined();
+		requests.dispose();
+	});
+
 	it("refuses to send allow: true for a non-whole permission and skips the biometric gate for questions", async () => {
 		const partial: AgentChatPending = { ...permission, request_id: "req-partial", whole: false };
 		const read = vi.fn(async (_hub, target: { agentId: string }) =>

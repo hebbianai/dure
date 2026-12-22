@@ -9,6 +9,8 @@
   background: var(--warn-surface);
   color: var(--warn-ink);
   font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+  /* A tool's name or a refusal's words may be one long word: it wraps whole. */
+  overflow-wrap: anywhere;
 }
 
 .needs-you__ask {

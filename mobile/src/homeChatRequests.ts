@@ -104,10 +104,12 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 		return out;
 	};
 
-	const hasSentAnswer = (card: WaitingChatCard, list: readonly AgentChatPending[]): boolean =>
+	/** Whether this phone answered one of `list`, and the answer landed or was
+	 * refused: its card then stays as it is until the catalog moves on. */
+	const hasAnswer = (card: WaitingChatCard, list: readonly AgentChatPending[]): boolean =>
 		list.some((item) => {
 			const current = answers[rowRequestKey(card.view.row, item.request_id)];
-			return current?.requestId === item.request_id && current.state === "sent";
+			return current?.requestId === item.request_id && current.state !== "sending";
 		});
 
 	function read(rowKey: string, entry: Entry): void {
@@ -122,8 +124,9 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 				if (result.outcome === "timeline" && result.timeline) {
 					const next = result.timeline.pending;
 					// If we already answered the only pending request and the catalog has not
-					// refreshed yet, keep the answered entry so the bare card does not flash back.
-					const keepAnswered = next.length === 0 && entry.observed === asked && hasSentAnswer(entry.card, entry.pending);
+					// refreshed yet, keep the answered entry: a landed one's bare card does not
+					// flash back, and a refused one's card keeps its reason.
+					const keepAnswered = next.length === 0 && entry.observed === asked && hasAnswer(entry.card, entry.pending);
 					if (!keepAnswered) {
 						const changed = JSON.stringify(entry.pending) !== JSON.stringify(next);
 						entry.pending = next;
@@ -151,6 +154,15 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 				}
 			},
 		);
+	}
+
+	/** Reads the row's requests again after an answer, now or once the read under way ends. */
+	function reread(rowKey: string): void {
+		const entry = entries.get(rowKey);
+		if (!entry) return;
+		entry.settled = undefined;
+		if (entry.reading) entry.again = true;
+		else read(rowKey, entry);
 	}
 
 	return {
@@ -220,16 +232,13 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 			}
 			if (outcome.state === "failed") {
 				settle({ requestId, state: "failed", problem: outcome.notice });
+				// It may have been answered elsewhere, with another one waiting now.
+				reread(card.view.row.key);
 				return false;
 			}
 			settle({ requestId, state: "sent" });
 			port.readAgain();
-			const entry = entries.get(card.view.row.key);
-			if (entry) {
-				entry.settled = undefined;
-				if (entry.reading) entry.again = true;
-				else read(card.view.row.key, entry);
-			}
+			reread(card.view.row.key);
 			return true;
 		},
 

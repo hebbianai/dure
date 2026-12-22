@@ -6,6 +6,7 @@ import type { HubSessions } from "./allSessions";
 import type { CensusModel } from "./censusView";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { askingTalk, renderTalkAsk, talkAsk } from "./talkAsk";
 import { projectWork, type WorkList, workItems } from "./workList";
 import { needsYouKey, renderApprovalRow, type WaitActions } from "./workWaits";
@@ -208,7 +209,7 @@ describe("the card above the box (#3113)", () => {
 		expect(act.answerApproval).not.toHaveBeenCalled();
 	});
 
-	it("renders a chat-owned agent's approval and single-choice question inline above the box (#2471)", () => {
+	it("renders a chat-owned agent's approval and single-choice question inline above the box (#2471)", async () => {
 		const chatApproval = agent("chat-a", "blocked", { agent_chat: true, approval_answer: false });
 		const chatQuestion = agent("chat-q", "input", { agent_chat: true, approval_answer: false });
 		const keyOf = (id: string) => rowKey(listOf([agent(id, "blocked", { agent_chat: true })], [id]), id);
@@ -252,6 +253,14 @@ describe("the card above the box (#3113)", () => {
 				[needsYouKey(approvalCard)]: { requestId: "req-a", state: "sent" },
 			}),
 		).toBeUndefined();
+
+		// Its answer goes the way the Work list's does, past the same owner check.
+		const pressed = document.createElement("div");
+		pressed.append(renderTalkAsk(approvalCard, {}, act)!);
+		const deny = [...pressed.querySelectorAll("button")].find((node) => node.textContent === t("agentChat.permission.deny"))!;
+		await vi.waitFor(() => expect(deny.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+		deny.click();
+		expect(act.answerChat).toHaveBeenCalledWith(approvalCard, "req-a", { kind: "permission", allow: false });
 
 		const questionCard = talkAsk(list, talkKey("chat-q"))!;
 		const questionNode = renderTalkAsk(questionCard, {}, act);

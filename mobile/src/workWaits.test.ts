@@ -1113,6 +1113,24 @@ describe("answering from home", () => {
 			expect(root.querySelector(".work-approval")).toBeNull();
 		});
 
+		it("offers Allow for this turn where that is what the computer grants", async () => {
+			native.hubOpen.mockResolvedValue(probe([chatSession("chat-turn", "blocked")]));
+			native.hubAgentChatTimeline.mockResolvedValue(
+				chatTimeline([
+					{ request_id: "req-t", kind: "permission", tool_name: "Bash", summary: "pnpm test", whole: true, allow_scope: "turn" },
+				]),
+			);
+			native.hubAgentChatAction.mockResolvedValue({ state: "done" });
+			dispose = startApp(root);
+			await settle();
+			pressIn("chat-turn", t("agentChat.permission.allowForTurn"));
+			await settle();
+			expect(biometric.authenticate).toHaveBeenCalledTimes(1);
+			expect(native.hubAgentChatAction.mock.calls[0][2]).toMatchObject({
+				answer: { kind: "permission", allow: true, shown: { scope: "turn" } },
+			});
+		});
+
 		it("hides Allow on a non-whole permission request and sends nothing when Face ID is cancelled", async () => {
 			biometric.authenticate.mockRejectedValueOnce("userCancel");
 			native.hubOpen.mockResolvedValue(probe([chatSession("chat-partial", "blocked")]));
