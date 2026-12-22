@@ -95,6 +95,7 @@ mod workspace_catalog;
 
 pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
 pub use agent_runtime_close::RestingTurn;
+pub use agent_runtime_transition::AgentRuntimeStateSnapshotV1;
 pub use agent_spawn::AgentSpawnListing;
 pub use agent_timeline::{AgentTimelineMark, AgentTimelineRowKey};
 pub use session_checkout::SessionCheckoutAdmission;
@@ -283,6 +284,16 @@ impl SqliteDomainStore {
 
     pub async fn close(&self) {
         self.pool.close().await;
+    }
+
+    /// Reads an Agent's durable runtime state in a single `BEGIN DEFERRED`
+    /// transaction so close, transition, selection and binding always come
+    /// from one commit (#2946).
+    pub async fn agent_runtime_state_snapshot(
+        &self,
+        agent_id: &AgentIdV1,
+    ) -> Result<AgentRuntimeStateSnapshotV1, DomainStoreErrorV1> {
+        agent_runtime_transition::read_runtime_state_snapshot(&self.pool, agent_id).await
     }
 
     pub async fn commit_agent_runtime_native_rehost(
@@ -568,6 +579,14 @@ impl SqliteDomainStore {
         session: &dure_app::WorkflowSessionGenerationV1,
     ) -> Result<ExistingSessionRunAuthority, DomainStoreErrorV1> {
         orchestration::run_authority_for_exact_session(&self.pool, session).await
+    }
+
+    pub async fn has_pending_native_transition_for_session(
+        &self,
+        session: &dure_app::WorkflowSessionGenerationV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        agent_runtime_transition::has_pending_native_transition_for_session(&self.pool, session)
+            .await
     }
 }
 

@@ -6,7 +6,8 @@
  * come near the view and kept while the app runs. A text, Markdown or code
  * file shows its first lines under its chip once its first bytes prove it is
  * text (#3114): Markdown as the chat reads it, never as HTML, the rest as
- * monospace lines. Any file is read when its chip or Show more is tapped,
+ * monospace lines. HTML files stay a clean chip rather than dumping raw markup
+ * in the timeline. Any file is read when its chip or Show more is tapped,
  * checked against what its message says of it (`readWhole`), and handed to
  * the phone's own viewer, which saves and shares it.
  */
@@ -60,6 +61,7 @@ const FAILED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
 	["not_found", "talk.file.gone"],
 	["unknown_attachment", "talk.file.gone"],
 	["no_app", "talk.file.noApp"],
+	["computer.remote_unsupported", "talk.file.server"],
 ]);
 
 /** Whether a message shows the file as a picture: of a kind the phone draws,
@@ -213,7 +215,12 @@ export function createTalkFiles(options: TalkFilesOptions) {
 
 	/** A text file's chip with its first lines under it, and Show more where
 	 * there is more. Both open it as the chip does. */
-	function textCard(at: Carried, file: TeamAttachment, kind: TextPreview, text: ShownText): HTMLElement {
+	function textCard(
+		at: Carried,
+		file: TeamAttachment,
+		kind: Exclude<TextPreview, "html">,
+		text: ShownText,
+	): HTMLElement {
 		const card = element("div", "chat__text");
 		const opens = chipOf(at, file);
 		opens.classList.add("chat__text-chip");
@@ -238,7 +245,7 @@ export function createTalkFiles(options: TalkFilesOptions) {
 
 	/** A text file: its chip until its first bytes prove it is text, then its
 	 * card. */
-	function textFile(at: Carried, file: TeamAttachment, kind: TextPreview): HTMLElement {
+	function textFile(at: Carried, file: TeamAttachment, kind: Exclude<TextPreview, "html">): HTMLElement {
 		const head = headOf(at, file);
 		if (head.done) return textCard(at, file, kind, head.done);
 		const holder = element("div", "chat__text-holder");
@@ -270,7 +277,7 @@ export function createTalkFiles(options: TalkFilesOptions) {
 				.filter((file) => !isPicture(file))
 				.map((file) => {
 					const kind = textPreviewOf(file);
-					return kind ? textFile(carriedIn(seq), file, kind) : chipOf(carriedIn(seq), file);
+					return kind && kind !== "html" ? textFile(carriedIn(seq), file, kind) : chipOf(carriedIn(seq), file);
 				});
 		},
 		/** The bytes of a picture, for its thumbnail. */

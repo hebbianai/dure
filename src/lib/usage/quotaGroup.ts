@@ -1,13 +1,14 @@
-import type { AntigravityUsageSnapshot, UsageRecentReport } from "@/lib/ipc";
-import { accountSnapshotForCredential } from "@/lib/usage/accountUsageSnapshots";
+import type { AccountLoginUsage, UsageRecentReport } from "@/lib/ipc";
+import { accountLoginUsage } from "@/lib/usage/accountUsageSnapshots";
+import type { RegisteredLoginUsage } from "@/lib/usage/registeredLoginUsage";
 import type { Provider } from "@/types";
 
 /** Where a usage report keeps a provider's quotas per group of models, for
  * the providers that report them (Antigravity's Dure accounts). */
 const QUOTA_GROUP_READINGS: Partial<
-	Record<Provider, (report: UsageRecentReport) => readonly AntigravityUsageSnapshot[] | undefined>
+	Record<Provider, (report: UsageRecentReport) => readonly AccountLoginUsage[] | undefined>
 > = {
-	antigravity: (report) => report.antigravityAccountSnapshots,
+	antigravity: (report) => report.antigravityLogins,
 };
 
 /** Whether the provider reports its quotas per group of models. */
@@ -15,14 +16,14 @@ export function reportsQuotaGroups(provider: Provider): boolean {
 	return QUOTA_GROUP_READINGS[provider] != null;
 }
 
-/** One account's latest reading of its quota groups, if the provider
- * reports them. */
+/** One account's latest reading of its quota groups, as the backend's
+ * reader serves it, if the provider reports them. */
 export function accountQuotaGroups(
 	provider: Provider,
 	report: UsageRecentReport,
 	credentialId: string,
-): AntigravityUsageSnapshot | undefined {
-	return accountSnapshotForCredential(QUOTA_GROUP_READINGS[provider]?.(report), credentialId);
+): RegisteredLoginUsage | null {
+	return accountLoginUsage(QUOTA_GROUP_READINGS[provider]?.(report), credentialId);
 }
 
 /** The family word of a launch model's ID: its first run of letters, when
@@ -54,25 +55,31 @@ export function quotaGroupForModel(
 }
 
 /** The quota group of `model` an account's latest reading shows used up,
- * and when it runs again: a group stops while any of its windows reads full,
- * and runs again once the last full one resets. Null for a model with no
- * group, a group with room, or a full window with no reset time ahead, since
- * then when it runs again is not known (#1925). */
+ * and when it runs again, as the backend reads a login's (`used_up_group`):
+ * a group stops while any of its windows reads full, and runs again once
+ * the last full one resets. Null for a model with no group, a group with
+ * room, or a full window with no reset time ahead, since then when it runs
+ * again is not known (#1925). */
 export function exhaustedQuotaGroup(
-	snapshot: AntigravityUsageSnapshot | undefined,
+	usage: RegisteredLoginUsage | null,
 	model: string | null | undefined,
 	nowSec: number,
 ): { group: string; resetsAt: number } | null {
-	if (!snapshot) return null;
+	if (!usage) return null;
 	const group = quotaGroupForModel(model, [
-		...new Set(snapshot.buckets.map((bucket) => bucket.group)),
+		...new Set([
+			...usage.quotaGroups,
+			...usage.groupWindows.map((window) => window.group),
+		]),
 	]);
-	const full = snapshot.buckets.filter(
-		(bucket) => bucket.group === group && bucket.usedPercent >= 100,
+	const full = usage.groupWindows.filter(
+		(window) => window.group === group && window.usedPercent >= 100,
 	);
-	const resets = full.map((bucket) => bucket.resetsAt);
+	const resets = full.map((window) => window.resetsAtMs);
 	if (!group || full.length === 0) return null;
-	if (resets.some((resetsAt) => resetsAt == null)) return null;
-	const ahead = (resets as number[]).filter((resetsAt) => resetsAt > nowSec);
+	if (resets.some((resetsAtMs) => resetsAtMs == null)) return null;
+	const ahead = (resets as number[])
+		.map((resetsAtMs) => resetsAtMs / 1000)
+		.filter((resetsAt) => resetsAt > nowSec);
 	return ahead.length > 0 ? { group, resetsAt: Math.max(...ahead) } : null;
 }

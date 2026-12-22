@@ -379,8 +379,10 @@ describe("durable Run commands", () => {
     expect(preview.recovery.continuation).toMatchObject({ kind: "runtime_update", expectedSourceRevision: 1 });
     expect(formatRunsCommand(preview)).toContain(`Restart between turns: dure runs resume ${f.entry.name} --confirm-restart`);
     const refused = await resume(true);
-    expect(refused).toMatchObject({ ok: false, recovery: { state: "refused", publication: "unchanged",
-      error: { remoteCode: "agent_runtime_source_busy", reasonCode: "agent_working" } } });
+    expect(refused).toMatchObject({ ok: false,
+      error: { code: "agent_runtime_source_busy", remoteCode: "agent_runtime_source_busy", reasonCode: "agent_working" },
+      recovery: { state: "refused", publication: "unchanged",
+        error: { code: "agent_runtime_source_busy", remoteCode: "agent_runtime_source_busy", reasonCode: "agent_working" } } });
     expect(runsCommandExitCode(refused)).toBe(2);
     expect(f.requestBackend.mock.calls.filter(([, request]) => request.operation === "agent_runtime.hibernate")
       .map(([, request]) => request.body)).toEqual([
@@ -391,6 +393,53 @@ describe("durable Run commands", () => {
     expect(text).toMatch(/^Then publish its new session: dure hmux rehost publish /mu);
     expect(text).not.toContain("Retry after checking status");
     expect(hmux.calls.map(([subcommand]) => subcommand)).not.toContain("managed-rehost-start");
+  });
+  it("preserves typed backend refusal codes on dure runs actions and keeps transport codes for transport errors (#2662)", async () => {
+    const f = fixture();
+    const hmux = fakeHmuxJournal();
+    const capabilities = ["agent_runtime.hibernate", "agent_runtime.hibernate.wake_after_stop.v1"];
+    const backend = { profile: { ...f.backend.profile, expected: { capabilities } } };
+    f.requestBackend.mockImplementation(async (_profile, request) => {
+      if (request.operation === "agent_spawn.list") return { result: f.page };
+      if (request.operation === "agent_runtime.projection.inspect") return { result: f.runtime, backend: { capabilities } };
+      if (request.operation === "agent_runtime.hibernate") {
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "agent_runtime_source_busy", reasonCode: "agent_background_work" } });
+      }
+      throw new Error(`Unexpected operation: ${request.operation}`);
+    });
+    const busyResume = await collectRunsCommand({ ...f, resolveBackend: async () => backend,
+      opts: { rest: ["resume", f.entry.name], confirmRestart: true, json: true },
+      command: "hmux", run: hmux.run });
+    expect(busyResume.ok).toBe(false);
+    expect(busyResume.error.code).toBe("agent_runtime_source_busy");
+    expect(busyResume.error.reasonCode).toBe("agent_background_work");
+    expect(busyResume.recovery.error.code).toBe("agent_runtime_source_busy");
+
+    f.requestBackend.mockImplementation(async (_profile, request) => {
+      if (request.operation === "agent_spawn.list") return { result: f.page };
+      if (request.operation === "agent_runtime.projection.inspect") return { result: f.runtime, backend: { capabilities } };
+      if (request.operation === "agent_runtime.hibernate") {
+        throw new BackendTransportError("backend_transport_unavailable");
+      }
+      throw new Error(`Unexpected operation: ${request.operation}`);
+    });
+    const transportResume = await collectRunsCommand({ ...f, resolveBackend: async () => backend,
+      opts: { rest: ["resume", f.entry.name], confirmRestart: true, json: true },
+      command: "hmux", run: hmux.run });
+    expect(transportResume.ok).toBe(false);
+    expect(transportResume.error.code).toBe("backend_transport_unavailable");
+    expect(transportResume.recovery.error.code).toBe("backend_transport_unavailable");
+
+    f.requestBackend.mockImplementation(async () => {
+      throw new BackendTransportError("backend_transport_remote_error", {
+        details: { code: "agent_spawn_store_busy" } });
+    });
+    const busyList = await collectRunsCommand({ ...f, resolveBackend: async () => backend,
+      opts: { rest: ["list"], json: true } });
+    expect(busyList.ok).toBe(false);
+    expect(busyList.error.code).toBe("agent_spawn_store_busy");
+    expect(busyList.error.remoteCode).toBe("agent_spawn_store_busy");
   });
   it.each(["agent_runtime_provider_conversation_unavailable", "agent_runtime_transition_request_invalid"])(
     "reports a restart refused for its conversation (%s) as refused, with nothing stopped and no restart now", async (code) => {
@@ -3570,6 +3619,45 @@ describe("Closed Agents", () => {
     expect(accountSwitch).toMatchObject({ ok: false, error: { code: "account_switch_source_unavailable" } });
     expect(accountSwitch.error.message).toContain("close is still in progress");
     expect(f.requestBackend.mock.calls.map((call) => call[1].operation)).not.toContain("agent_runtime.transition");
+  });
+
+  it("says a restart refused while a change records its new session goes on by itself, as resume does (#3243)", async () => {
+    const f = closedFixture();
+    const answer = f.requestBackend.getMockImplementation();
+    const recording = { schemaVersion: 1, state: "transitioning", agentId: f.entry.agentId, operationId: "move-operation",
+      stage: "target_started", journalRevision: 3, projectionContext: f.runtime.projectionContext,
+      targetInteractionProfile: "native_cli", targetExecutionProfile: { kind: "provider_default" } };
+    let refused = false;
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_runtime.transition") {
+        refused = true;
+        throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "agent_runtime_transition_conflict", disposition: "terminal" } });
+      }
+      if (refused && request.operation === "agent_runtime.projection.inspect") return { result: recording };
+      return answer(profile, request);
+    });
+    const resume = { ...f, opts: { rest: ["resume", f.entry.name], confirmRestart: true } };
+    const report = await collectRunsCommand(resume);
+    const underWay = "A runtime change (operation move-operation) is recording this Agent's new session. " +
+      `Dure goes on with it by itself; dure runtime get ${f.entry.agentId} shows when it is done.`;
+    expect(report).toMatchObject({ ok: false, error: { code: "rehost_native_source_unavailable" } });
+    expect(report.error.message).toContain(underWay);
+    expect(report.recovery.state).toBeUndefined();
+    expect(runsCommandExitCode(report)).toBe(2);
+    const text = formatRunsCommand(report);
+    // Text names the Agent as the person selected it.
+    expect(text).toContain(underWay.replace(f.entry.agentId, f.entry.name));
+    expect(text).not.toContain("backend unconfirmed");
+    expect(text).not.toContain("Retry");
+    expect(operations(f).filter((operation) => operation === "agent_runtime.transition")).toHaveLength(1);
+
+    // A resume that reads the change before it switches refuses the same way.
+    const first = await collectRunsCommand(resume);
+    expect(first.recovery).toEqual(report.recovery);
+    expect(runsCommandExitCode(first)).toBe(2);
+    expect(formatRunsCommand(first)).toBe(text);
+    expect(operations(f).filter((operation) => operation === "agent_runtime.transition")).toHaveLength(1);
   });
 });
 

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "currentBuildId": "dure-control-plane/v136-unused-operations-removed",
-  "previousBuildId": "dure-control-plane/v135-claude-conversation-removed",
+  "currentBuildId": "dure-control-plane/v137-slack-connector-removed",
+  "previousBuildId": "dure-control-plane/v136-unused-operations-removed",
   "identity": {
     "apiVersion": "dure.control-plane-identity/v1",
     "kind": "dure.control_plane.identity",
@@ -72,6 +72,7 @@
       "agent_spawn.children.v1",
       "agent_spawn.cloud.v1",
       "agent_spawn.cloud_claude.v1",
+      "agent_spawn.cloud_environments.v1",
       "agent_spawn.cloud_reader.v1",
       "agent_spawn.conversation_observation.v1",
       "agent_spawn.existing_checkout_path.v1",
@@ -141,8 +142,6 @@
       "orchestration.dispatch.deadline_v1",
       "phone_hub.v1",
       "team.v1",
-      "plugin.slack",
-      "slack.connector.v1",
       "backend.scope.v1",
       "agent_goal.v1",
       "work_claim.v1",

@@ -362,6 +362,30 @@ describe("persisted app field convergence policies", () => {
 		expect(merged.savedPortForwards).toEqual({ "dev:8000": forward(8000) });
 	});
 
+	it("keeps the quick message shortcut one window chose while another changed something else", () => {
+		const base = appState({ quickMessageShortcut: null });
+		const chosen = { ...base, quickMessageShortcut: "Control+Alt+KeyK" };
+		const other = { ...base, language: "ko" as const };
+
+		expect(convergePersistedAppState(base, chosen, other)).toMatchObject({
+			quickMessageShortcut: "Control+Alt+KeyK",
+			language: "ko",
+		});
+		expect(convergePersistedAppState(base, other, chosen)).toMatchObject({
+			quickMessageShortcut: "Control+Alt+KeyK",
+			language: "ko",
+		});
+		// Two windows that both chose: the one written last stands.
+		const cleared = appState({ quickMessageShortcut: "Control+Alt+KeyK" });
+		expect(
+			convergePersistedAppState(
+				cleared,
+				{ ...cleared, quickMessageShortcut: "Super+Shift+KeyM" },
+				{ ...cleared, quickMessageShortcut: null },
+			).quickMessageShortcut,
+		).toBeNull();
+	});
+
 	it("preserves independent fields on the same id entity", () => {
 		expect(
 			convergeDurableIdEntities(

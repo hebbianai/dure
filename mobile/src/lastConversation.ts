@@ -32,6 +32,16 @@ export function conversationOf(screen: { readonly kind: string }): LastConversat
 	return undefined;
 }
 
+/** Names the conversation `screen` shows, of a computer or of this phone's
+ * own SSH, or none. */
+export function shownConversation(screen: { readonly kind: string }): string | undefined {
+	const open = screen as ConversationScreen;
+	if (open.kind === "talk") return open.talk.key;
+	if (open.kind === "agent-chat" || open.kind === "terminal")
+		return JSON.stringify([open.source.kind, open.source.id, open.session.session_id]);
+	return undefined;
+}
+
 /** A Work row as far as it says which conversation it is. */
 interface ConversationRow {
 	readonly talk?: { readonly key: string };

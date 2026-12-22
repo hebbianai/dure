@@ -32,7 +32,11 @@ bridge.invoke = async (command, args = {}) => {
     if (args.operation === "agent_spawn.cloud_environments") return answer({ schemaVersion: 1, environments: [
       { id: "qa~asenvcfg_cedar", project: "cedar", at: Date.UTC(2026, 11, 18) },
       { id: "qa~asenvcfg_grove", project: "grove", at: Date.UTC(2026, 11, 15) },
-    ] });
+    ], catalog: [
+      { id: "qa~asenvcfg_cedar", name: "Cedar frontend", shared: false },
+      { id: "qa~asenvcfg_grove", name: "Grove", shared: false },
+      { id: "qa~asenvcfg_checks", name: "Linux checks", shared: true },
+    ], lastUsed: "qa~asenvcfg_cedar" });
     if (args.operation === "provider_catalog.read") return answer({ schemaVersion: 1, models: [] });
   }
   return original(command, args);

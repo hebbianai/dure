@@ -87,11 +87,17 @@ impl Draft<'_> {
         question.check().map_err(refused)?;
         let question = question.redacted();
         question.check().map_err(refused)?;
-        // No client draws a secret's card yet. One that can't shows the
-        // question as words alone, and the person would type the value
-        // back as words, which go to the agent.
-        if matches!(question.response, Some(AskResponse::Secret { .. })) {
-            return Err(refused("no_secret_card_yet"));
+        // A secret's card comes from `dure secret run` alone, through the
+        // backend that will hold the value (#2843). Asked any other way, a
+        // client that can't draw it would show it as words, and the person
+        // could type the value back as words, which go to the agent.
+        let secret = matches!(question.response, Some(AskResponse::Secret { .. }));
+        if secret != self.held {
+            return Err(refused(if secret {
+                "by_dure_secret_run"
+            } else {
+                "not_held"
+            }));
         }
         let open = self.host.facts.open_asks(&found.id, MAX_OPEN_ASKS);
         if open.len() >= MAX_OPEN_ASKS {
@@ -158,10 +164,14 @@ impl Draft<'_> {
         if !posting.body.is_empty() || !posting.attachments.is_empty() {
             return Err(refused("words_and_value"));
         }
-        // That a secret was given is said by the backend that holds it, with
-        // the value's own path (#2843). Until then nobody says it.
-        if *value == (AskAnswer::Secret { given: true }) {
-            return Err(refused("given_by_backend"));
+        // That a secret was given is said by the backend that holds it, and
+        // by nothing else (#2843). The person declines from any client.
+        if (*value == (AskAnswer::Secret { given: true })) != self.held {
+            return Err(refused(if self.held {
+                "not_held"
+            } else {
+                "by_dure_secret_run"
+            }));
         }
         let ask = asked.ask.ok_or_else(|| refused("not_a_question"))?;
         if !matches!(ask.state, AskState::Open | AskState::Passed) {
@@ -249,7 +259,7 @@ impl Draft<'_> {
 
     /// Whether the question at `seq` was answered with a value of the
     /// person's that still stands: what they chose is theirs to change.
-    fn chosen(&self, conversation: &ResourceId, seq: u64, ask: &Ask) -> bool {
+    pub(super) fn chosen(&self, conversation: &ResourceId, seq: u64, ask: &Ask) -> bool {
         let by = ask
             .settled_by
             .and_then(|by| self.message(conversation, by).ok());

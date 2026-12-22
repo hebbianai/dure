@@ -18,8 +18,11 @@ mod pi_sessions;
 #[cfg(test)]
 #[path = "session_title_tests.rs"]
 mod session_title_tests;
+#[path = "single_record.rs"]
+mod single_record;
 #[path = "transcript_facts.rs"]
 mod transcript_facts;
+pub use single_record::{record_global, record_remote};
 use super::codex_thread_index::state_database_path as codex_state_database_path;
 use super::{
     clip, gemini_user_title,

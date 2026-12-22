@@ -996,4 +996,44 @@ describe("dure send to the beginning of an Agent ID only its backend names (#292
       "Nothing was sent."].join("\n"));
     expect(sendExactSession).not.toHaveBeenCalled();
   });
+
+  it("follows a backend switch during read-only unlisted target lookup (#2689)", async () => {
+    const f = headless();
+    const oldBackend = {
+      ...f.backend,
+      profile: {
+        ...f.backend.profile,
+        transport: { kind: "local", endpoint: { kind: "unix_socket", path: "/tmp/cp.old.sock" } },
+        expected: { ...f.backend.profile.expected, generation: "local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      },
+    };
+    const newBackend = {
+      ...f.backend,
+      profile: {
+        ...f.backend.profile,
+        transport: { kind: "local", endpoint: { kind: "unix_socket", path: "/tmp/cp.new.sock" } },
+        expected: { ...f.backend.profile.expected, generation: "local-v1-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+      },
+    };
+    const seen = [];
+    const requestBackend = async (profile, request, options) => {
+      seen.push([profile.expected.generation, request.operation]);
+      if (profile.expected.generation === oldBackend.profile.expected.generation) {
+        throw new BackendTransportError("backend_transport_unavailable");
+      }
+      return f.requestBackend(profile, request, options);
+    };
+
+    const found = await findUnlistedTarget("worker", parseOpts(["hello"]), {
+      backend: oldBackend,
+      pickBackend: async () => newBackend,
+      requestBackend,
+      pause: async () => {},
+    });
+
+    expect(found.refusal).toBeUndefined();
+    expect(found.agent).toMatchObject({ id: "agent-term", name: "worker" });
+    expect(seen[0]).toEqual([oldBackend.profile.expected.generation, "agent_spawn.list"]);
+    expect(seen[1]).toEqual([newBackend.profile.expected.generation, "agent_spawn.list"]);
+  });
 });

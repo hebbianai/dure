@@ -96,6 +96,7 @@ export function StructuredTerminalRecoveryStatus({
 	// the automatic effect starts. Inspection alone keeps its manual escape.
 	const automaticResumeReady = Boolean(
 		attachRecovery?.automatic &&
+			!attachRecovery.unresumable &&
 			!signInRequired &&
 			!continuation &&
 			!checking &&
@@ -200,11 +201,13 @@ export function StructuredTerminalRecoveryStatus({
 		attachRecovery?.heldElsewhere === true ||
 		(resumeState === "failed" && actionFailure?.heldElsewhere === true);
 	const openHeldSession = attachRecovery?.openHeldSession;
+	const unresumable = attachRecovery?.unresumable === true;
 	const close = attachRecovery?.close;
 	// Each button's exact handler doubles as the pane's named action so UI and
 	// `dure client pane act` stay one authority with honest action semantics.
 	// Only what can work now is offered: no session is resumed while another
-	// one holds its conversation, or before that is known.
+	// one holds its conversation, before that is known, or when it cannot be
+	// resumed.
 	const actions: readonly SessionRecoveryAction[] = checking || continuation
 		? []
 		: heldElsewhere
@@ -222,6 +225,10 @@ export function StructuredTerminalRecoveryStatus({
 						? [{ name: "close", label: t("common.close"), run: async () => close() }]
 						: []),
 				]
+			: unresumable
+				? close
+					? [{ name: "close", label: t("common.close"), run: async () => close() }]
+					: []
 			: [
 				...(worktreeMissing
 					? [

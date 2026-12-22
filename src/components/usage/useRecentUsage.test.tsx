@@ -18,6 +18,7 @@ vi.mock("@/lib/ipc", () => ({
 }));
 
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
+import { refreshProviderUsage } from "@/lib/usage/providerUsageRefresh";
 
 // The hook stores the reports untouched, so identity markers are enough.
 const r5 = { marker: "5h" };
@@ -216,5 +217,37 @@ describe("useRecentUsage", () => {
 		);
 		expect(rendered.result.current.u5).toBeNull();
 		expect(rendered.result.current.u24).toBeNull();
+	});
+
+	it("updates mounted readings immediately when an external sign-in refreshes provider usage", async () => {
+		profilesSyncMock.mockResolvedValue(undefined);
+		collectorStatusMock.mockResolvedValue("installed");
+		usageRecentMock.mockImplementation((hours: number) =>
+			Promise.resolve(hours <= 5 ? r5 : r24),
+		);
+		const afterSignIn5 = { marker: "5h-after-signin" };
+		const afterSignIn24 = { marker: "24h-after-signin" };
+		usageRefreshMock.mockResolvedValue({
+			fiveHours: afterSignIn5,
+			twentyFourHours: afterSignIn24,
+		});
+		const accounts: AccountProfile[] = [
+			{
+				id: "acc-agy",
+				provider: "antigravity",
+				name: "work",
+				dir: "/accounts/agy-work",
+			},
+		];
+
+		const rendered = renderHook(() => useRecentUsage(accounts));
+		await waitFor(() => expect(rendered.result.current.u5).toBe(r5));
+
+		await act(async () => {
+			await refreshProviderUsage("antigravity", accounts);
+		});
+
+		expect(rendered.result.current.u5).toBe(afterSignIn5);
+		expect(rendered.result.current.u24).toBe(afterSignIn24);
 	});
 });

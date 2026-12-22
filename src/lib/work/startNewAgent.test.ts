@@ -17,6 +17,7 @@ const fixture = vi.hoisted(() => ({
 	save: vi.fn(),
 	credential: vi.fn(),
 	open: vi.fn(),
+	listAgent: vi.fn(async () => true),
 	projects: [] as { id: string; path: string }[],
 }));
 vi.mock("@/store", () => ({
@@ -24,6 +25,9 @@ vi.mock("@/store", () => ({
 }));
 vi.mock("@/lib/agents/projectBackend", () => ({
 	resolveProjectBackend: fixture.route,
+}));
+vi.mock("@/lib/agents/unlistedAgentListing", () => ({
+	listUnlistedAgent: fixture.listAgent,
 }));
 vi.mock("@/lib/ipc", () => ({ saveQuickDispatchAttachments: fixture.save }));
 vi.mock("@/lib/files/sessionFileTransfer", () => ({
@@ -109,10 +113,23 @@ beforeEach(() => {
 		conversation: "dm-1",
 		principal: "agent-1",
 	});
+	fixture.listAgent.mockResolvedValue(true);
 	fixture.request.mockResolvedValue(response());
 });
 
 describe("New's shared start adapter", () => {
+	it("refuses a remote project on the shipped build before a backend call", async () => {
+		const sent = request({
+			provider: "antigravity",
+			accountId: "remote",
+			folderPath: "/repo",
+			cloud: { kind: "cloud", environmentId: "project_A" },
+		});
+		await expect(startNewAgent(sent)).rejects.toThrow(t("work.new.backendRequired"));
+		expect(fixture.credential).not.toHaveBeenCalled();
+		expect(fixture.request).not.toHaveBeenCalled();
+		expect(readNewAgentAttempt()).toBeNull();
+	});
 	it.each([["codex", undefined], ["codex", "ws~asenvcfg_qa"], ["claude", undefined]] as const)(
 		"sends one %s cloud start and verifies its receipt (%s)",
 		async (provider, environmentId) => {
@@ -482,5 +499,23 @@ describe("New's shared start adapter", () => {
 			startNewAgent({ ...sent, checkOnly: true }),
 		).rejects.not.toBeInstanceOf(NewAgentNotStarted);
 		expect(fixture.request).toHaveBeenCalledOnce();
+	});
+	it("finishes the start without waiting for a separate local listing", async () => {
+		const started = await startNewAgent(request());
+		expect(started.agentId).toBe("agent-1");
+		expect(started.conversation).toBe("dm-1");
+		expect(fixture.open).toHaveBeenCalledExactlyOnceWith("local", "agent-1");
+		expect(fixture.listAgent).not.toHaveBeenCalled();
+	});
+	it("does not call the local agent lister for remote SSH starts", async () => {
+		const remoteRoute = testDureBackendRouteAuthority(
+			"backend-1",
+			"generation-1",
+			"box-1",
+		);
+		fixture.route.mockResolvedValueOnce(remoteRoute);
+		const started = await startNewAgent(request({ hostId: "box-1" }));
+		expect(started.profile).toBe("box-1");
+		expect(fixture.listAgent).not.toHaveBeenCalled();
 	});
 });

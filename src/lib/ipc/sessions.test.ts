@@ -12,7 +12,9 @@ vi.mock("@/lib/ipc/core", async (importOriginal) => {
 });
 
 import {
+	getProviderConversationRecord,
 	getRemoteProviderConversationDetails,
+	getRemoteProviderConversationRecord,
 	hostToOpts,
 	prepareTrustedSshTarget,
 	reconcileManagedCreateChainStop,
@@ -222,6 +224,59 @@ describe("remote provider conversation details IPC", () => {
 				hostId: "host-remote",
 				opts,
 				provider: "claude",
+				conversationId: "conversation-remote",
+			},
+		);
+	});
+});
+
+describe("exact provider conversation record IPC", () => {
+	it("invokes the exact local and remote commands and preserves null", async () => {
+		const opts = {
+			host: "remote.test",
+			port: 22,
+			user: "agent",
+			auth: "auto" as const,
+		};
+		mocks.invoke.mockResolvedValueOnce(null).mockResolvedValueOnce({
+			id: "conversation-remote",
+			title: "[dure send · from lead] Inspect the diff.",
+			recentTurns: [
+				{ role: "user", text: "[dure send · from lead] Inspect the diff." },
+			],
+		});
+
+		await expect(
+			getProviderConversationRecord("claude", "conversation-missing"),
+		).resolves.toBeNull();
+		await expect(
+			getRemoteProviderConversationRecord(
+				"host-remote",
+				opts,
+				"codex",
+				"conversation-remote",
+			),
+		).resolves.toEqual({
+			id: "conversation-remote",
+			title: "Inspect the diff.",
+			recentTurns: [{ role: "user", text: "Inspect the diff." }],
+		});
+
+		expect(mocks.invoke).toHaveBeenNthCalledWith(
+			1,
+			"provider_conversation_record",
+			{
+				provider: "claude",
+				conversationId: "conversation-missing",
+			},
+		);
+		expect(mocks.invoke).toHaveBeenNthCalledWith(
+			2,
+			"remote_provider_conversation_record",
+			{
+				hostId: "host-remote",
+				opts,
+				provider: "codex",
 				conversationId: "conversation-remote",
 			},
 		);

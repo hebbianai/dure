@@ -155,8 +155,8 @@ describe("waitingElsewhere", () => {
 		const talk = item("talk", true, { talk: { key: "laptop\ncnv-1" } as WorkItem["talk"] });
 		const session = item("session", true, { view: view("laptop", "session-a") });
 		const list: WorkList = {
-			pinned: [item("pinned", true, { pinned: true })],
-			rest: [talk, session, item("quiet", false)],
+			top: [item("pinned", true, { pinned: true }), talk, session],
+			groups: [{ key: "project:web", name: "web", items: [item("quiet", false)], under: new Set() }],
 			others: [item("ended", true)],
 			waiting: 3,
 		};

@@ -8,6 +8,9 @@
  *   read; `files-failed`: each reason why one did not open; `text-files`: a
  *   long Markdown note, a code file and a log over 64 KB, as their first
  *   lines, under a message with emphasis and a link (#3114);
+ * - `markdown`: an answer with a heading, a list, a command, a table and a
+ *   link (#3014); `&picture`: and a picture and a file with it; `&scrolled`:
+ *   its table scrolled to the end;
  * - `unreachable`: the computer can't be reached, and an answer was refused;
  * - `gone`: the agent was removed; `gone-away`: and its computer can't be
  *   reached;
@@ -24,6 +27,12 @@
  *   the box (#3113); `asks-terminal`: one only its terminal answers;
  *   `asks-question`: it waits for the person's answer; `asks-answered`: its
  *   computer took the answer and the agent works again.
+ * - questions with choices or fields under the agent's message
+ *   (`talkQuestion.ts`): `choice`, one of two, tapped at once; `choice-several`,
+ *   two of three chosen, with Send; `fields`, one filled in; `chosen` and
+ *   `filled`, as the computer settled them; `choice-update`, a computer too old
+ *   to take them; `choice-server`, a server's; `choice-refused`, one refused
+ *   whole, with what was chosen kept; `withdrawn`, which the agent took back.
  *
  * `&works` has the agent work now.
  */
@@ -42,6 +51,7 @@ import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
 import { fixtureText } from "@/qa/teamChannelsTexts";
+import { markdownAnswer, markdownQuestion } from "./messageMarkdown";
 import { picturePng } from "./pictures";
 
 const query = new URLSearchParams(location.search);
@@ -51,7 +61,15 @@ document.documentElement.setAttribute("data-screen", "session");
 
 const MINUTE = 60_000;
 const scene = query.get("case") ?? "question";
-const computer = scene === "receipts" ? "Work computer" : ["delivery", "unconfirmed"].includes(scene) ? "Laptop" : "MacBook Pro";
+/** Where the conversation is, by scene: a server's, or a computer's own. */
+const places: Record<string, string> = {
+	server: "build-01",
+	"choice-server": "build-01",
+	receipts: "Work computer",
+	delivery: "Laptop",
+	unconfirmed: "Laptop",
+};
+const computer = places[scene] ?? "MacBook Pro";
 const agentName = scene === "receipts" ? "phone-layout" : "login-fix";
 const now = Date.now();
 let seq = 0;
@@ -84,7 +102,53 @@ const question = [
 	agent(31, "Found it. The refresh token is dropped when two windows sign in at once."),
 	agent(3, "Two ways to fix it:\n\n- **A** keeps the old tokens valid for a week.\n- **B** is simpler, but signs everyone out once.\n\nWhich one?"),
 ];
+/** The choices and fields the agent's question asks with. */
+const CHOICES = [
+	{ id: "a", label: "A: keep the old tokens valid for a week" },
+	{ id: "b", label: "B: sign everyone out once" },
+	{ id: "c", label: "Also clear the stale sessions table" },
+];
+const choices = (most: number) => ({
+	kind: "select",
+	options: CHOICES.slice(0, most + 1),
+	minSelections: 1,
+	maxSelections: most,
+});
+const form = {
+	kind: "fields",
+	fields: [
+		{ id: "branch", label: "Which branch do I fix it on?", value: "main" },
+		{ id: "when", label: "When may I sign people out?" },
+	],
+};
+/** The conversation up to the agent's question, in the state given. */
+const posing = (response: object, state = "open", more: object = {}) => [
+	me(52, "The login test fails on main since this morning. Can you look?"),
+	agent(31, "Found it. The refresh token is dropped when two windows sign in at once."),
+	agent(3, "Two ways to fix it. Which one?", { ask: { response, state, ...more } }),
+];
+/** The question answered with `value`, in the person's message after it. */
+const settledAs = (response: object, words: string, value: object) => {
+	const asked = posing(response, "answered", { settledBy: seq + 4 });
+	return [...asked, said("me", 1, words, { answers: { seq, value } })];
+};
+const ASKED: Record<string, () => object[]> = {
+	choice: () => posing(choices(1)),
+	"choice-several": () => posing(choices(2)),
+	fields: () => posing(form),
+	"choice-update": () => posing(choices(1)),
+	"choice-server": () => posing(choices(1)),
+	"choice-refused": () => posing(choices(1)),
+	withdrawn: () => posing(choices(1), "withdrawn"),
+	chosen: () => settledAs(choices(1), "B: sign everyone out once", { kind: "select", optionIds: ["b"] }),
+	filled: () =>
+		settledAs(form, "Which branch do I fix it on?: release/0.3\nWhen may I sign people out?: after 18:00", {
+			kind: "fields",
+			values: [{ id: "branch", value: "release/0.3" }, { id: "when", value: "after 18:00" }],
+		}),
+};
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
+	...ASKED,
 	receipts: () => [
 		me(8, "Please check the phone layout."),
 		me(7, "Use the narrow screen too."),
@@ -158,6 +222,17 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		}),
 	],
 	empty: () => [],
+	markdown: async () => [
+		me(4, markdownQuestion()),
+		agent(1, markdownAnswer(), query.has("picture")
+			? {
+					attachments: [
+						await shot(1, "login-suite.png", 1200, 800),
+						await other("login-suite.log", "text/plain", 12_000),
+					],
+				}
+			: {}),
+	],
 };
 const messages = await (SCENES[scene === "files-opening" ? "files" : scene] ?? (() => question))();
 const gone = scene.startsWith("gone");
@@ -239,6 +314,9 @@ const fileAnswer = (asked: Extract<PersonalQuery, { read: "file" }>): Promise<Pe
 let halted = false;
 const command = (asked: PersonalCommand): Promise<PersonalOutcome> => {
 	if (scene === "attach-refused") return reached({ failed: "invalid_request" });
+	if (asked.do === "post" && asked.answers) {
+		return reached(scene === "choice-refused" ? { failed: "invalid_request" } : { result: { reply: { reply: "posted", seq: 4 } } });
+	}
 	if (asked.do === "upload_begin") return reached({ result: { upload: asked.name } });
 	if (asked.do === "upload_end") return reached({ result: { reply: { reply: "uploaded", attachment: asked.upload } } });
 	if (asked.do !== "upload_part") return reached({ result: { reply: { reply: "done" } } });
@@ -326,6 +404,9 @@ const view = createTalkView({
 	row,
 	...(asks ? { asks } : {}),
 	computer,
+	...(scene === "server" ? { files: false } : {}),
+	...(scene === "choice-update" ? { unanswered: () => ({ why: "talk.question.update" }) } : {}),
+	...(scene === "choice-server" ? { unanswered: () => ({ why: "talk.question.server" }) } : {}),
 	query: (asked) => (asked.read === "file" ? fileAnswer(asked) : reached({ result: { answer } })),
 	command,
 	...(away && scene !== "empty" ? { kept: { readAtMs: now - 95 * MINUTE, answer } } : {}),
@@ -343,6 +424,13 @@ document.getElementById("root")!.append(
 	),
 );
 view.setVisible(true);
+if (query.has("scrolled")) {
+	// Once the answer is drawn.
+	setTimeout(() => {
+		const table = document.querySelector(".chat__table");
+		if (table) table.scrollLeft = table.scrollWidth;
+	}, 900);
+}
 if (scene === "unreachable") {
 	const input = document.querySelector<HTMLTextAreaElement>(".chat__input")!;
 	input.value = "B, please.";
@@ -354,6 +442,20 @@ if (scene === "sending" || scene === "attach-refused") {
 	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
 	const refused = t("talk.refused.update", { computer });
 	while (!halted && !document.body.textContent?.includes(refused)) await soon();
+	document.documentElement.dataset.tapped = "all";
+}
+if (scene === "choice-several" || scene === "fields" || scene === "choice-refused") {
+	const card = () => document.querySelector<HTMLElement>(".talk-question");
+	while (!card()?.querySelector("button")) await soon();
+	if (scene === "fields") {
+		const input = card()!.querySelectorAll("input")[1]!;
+		input.value = "after 18:00";
+		input.dispatchEvent(new Event("input"));
+	} else {
+		const options = card()!.querySelectorAll<HTMLButtonElement>(".talk-question__option");
+		for (const index of scene === "choice-refused" ? [1] : [0, 2]) options[index]!.click();
+		while (scene === "choice-refused" && !card()!.querySelector(".talk-question__note")) await soon();
+	}
 	document.documentElement.dataset.tapped = "all";
 }
 if (scene === "files-opening" || scene === "files-failed") {

@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { RUN_HELP, RUN_MESSAGE_OPTIONS } from "./lib/agent-run-help.mjs";
-import { validCloudEnvironment } from "./lib/contracts/agent-spawn-worktree.mjs";
 import { readRunPromptFile } from "./lib/run-prompt.mjs";
 // dure — Dure 에이전트를 외부(터미널/스크립트)에서 제어하는 CLI.
 // Legacy agent control commands may read the app's ~/.dure/agents.json
@@ -1794,7 +1793,6 @@ function writeAgentSpawnReport(report, opts, formatters) {
   process.exitCode = formatters.agentSpawnQueryExitCode(report);
 }
 
-
 /** Whether any of the parent flags a new Run takes is given. */
 function hasRunParentOptions(opts) {
   return opts.parent !== undefined || opts.parentWorkspace !== undefined || opts.noParent === true;
@@ -1918,11 +1916,10 @@ async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
 }
 
 async function cmdRun(opts, { legacySpawn = false } = {}) {
+  if (opts.listEnvironments && !opts.cloud) fail("--list-environments requires --cloud.", 2);
   if (opts.environmentId !== undefined && !opts.cloud) fail("--env requires --cloud.", 2);
   const positionalPrompt = opts.rest.join(" ");
   const prompt = legacySpawn ? opts.prompt || positionalPrompt : positionalPrompt;
-  const legacyOptionStyle =
-    legacySpawn && (Boolean(opts.agent) || Boolean(opts.prompt));
   const requestedProviderId = legacySpawn
     ? opts.provider || opts.agent || undefined
     : opts.provider || undefined;
@@ -1936,16 +1933,9 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   }
   const providerId = requestedProviderId || (opts.cloud ? "codex" : "claude");
   if (opts.cloud) {
-    if (!["codex", "claude"].includes(providerId)) fail("--cloud supports Codex and Claude. Use --provider codex or --provider claude.", 2);
-    if (providerId === "claude" && opts.environmentId !== undefined) fail("--env selects a Codex Cloud environment. Omit it for Claude.", 2);
-    if (opts.environmentId !== undefined && !validCloudEnvironment(providerId, opts.environmentId)) {
-      fail("Pass the complete published environment ID to --env or omit it for Default.", 2);
-    }
-    if (opts.worktreeSpecified || opts.setupCommand !== undefined || opts.runtime === "terminal" ||
-        opts.sendDelivery !== undefined || opts.permissionOverride !== undefined || opts.skipPermissions ||
-        opts.model !== undefined || opts.effort !== undefined) {
-      fail("Cloud agents use chat. Remove worktree, setup, permission, model, effort, terminal and inbox options.", 2);
-    }
+    const { cloudRunProblem } = await import("./lib/agent-start-query.mjs");
+    const problem = cloudRunProblem(providerId, opts);
+    if (problem) fail(problem, 2);
   }
   const leadRun =
     opts.lead === true || opts.mergePolicy !== undefined
@@ -1954,7 +1944,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   const { AGENT_SPAWN_SEND_DELIVERIES } = await import("./lib/agent-spawn-query.mjs");
   if (
     (opts.account !== undefined && !opts.account) ||
-    (!legacySpawn && !prompt) ||
+    (opts.listEnvironments ? Boolean(prompt || opts.environmentId !== undefined || opts.lead) : !legacySpawn && !prompt) ||
     (legacySpawn && opts.lead === true) ||
     (opts.mergePolicy !== undefined &&
       (opts.lead !== true ||
@@ -1998,6 +1988,19 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   ) {
     fail(RUN_HELP);
   }
+  if (opts.listEnvironments) {
+    const { listCloudEnvironments } = await import("./lib/run-cloud-environments.mjs");
+    const backend = await backendProfileQueryContext(opts);
+    try {
+      const result = await listCloudEnvironments(opts, { providerId, descriptor: loadServer(), backend,
+        projectPath: opts.projectSpecified ? undefined : backendProjectPathSelector(opts, backend, true),
+        resolveAppBackend: appBackendContext });
+      process.stdout.write(result + "\n");
+    } catch (error) {
+      writeCliActionError(error, opts, "dure.cloud-environments/v1", "dure.run.error", "cloud_environments_unavailable");
+    }
+    return;
+  }
   // --lead: the prompt is the goal; the Run carries the bundled
   // lead brief in front of it. Composed here, after validation, so an empty
   // goal is refused by the usage check above like any missing prompt.
@@ -2030,7 +2033,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   const {
     agentRunExitCode,
     collectAgentRun,
-    defaultAgentRunName,
+    runDestination,
     formatAgentRun,
     interactionFallbackNotice,
     resolveAgentRunInterface,
@@ -2051,28 +2054,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
     return;
   }
-  const explicitWorktreeName =
-    typeof opts.worktree === "string" ? opts.worktree : undefined;
-  // New delegates naming to the backend; legacy spawn keeps its old rule.
-  const suppliedName = opts.name || explicitWorktreeName;
-  const agentName = suppliedName || (legacySpawn ? defaultAgentRunName(providerId, idempotencyKey) : undefined);
-  const worktreeName =
-    explicitWorktreeName
-      ? explicitWorktreeName
-      : legacyOptionStyle && opts.worktree !== false
-        ? agentName ?? defaultAgentRunName(providerId, idempotencyKey)
-        : undefined;
-  const worktree = opts.cloud
-    ? { kind: "cloud", ...(opts.environmentId === undefined ? {} : { environmentId: opts.environmentId }) }
-    : worktreeName
-    ? {
-        kind: "dedicated",
-        ...(opts.baseCommit !== undefined
-          ? { base_commit_sha: opts.baseCommit }
-          : {}),
-        branch: opts.branch ?? `agent/${worktreeName}`,
-      }
-    : { kind: "project_root" };
+  const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
   const projectPath = opts.projectSpecified
     ? undefined
     : backendProjectPathSelector(opts, backend, true);
@@ -3347,7 +3329,6 @@ function cmdSkills(opts) {
 
 // ---------- 진입점 ----------
 
-
 async function cmdInstall(opts) {
   if (!opts.global || opts.rest.length !== 0) {
     fail("Usage: dure install --global [--json]");
@@ -3820,22 +3801,6 @@ async function main() {
     process.exitCode = await backendCommands.runBackendModuleCommand(backendModule, { resolveBackend: backendProfileQueryContext, loadRegistry: loadClientProjection });
     return;
   }
-  if (cmd === "slack" || (cmd === "help" && rest[0] === "slack")) {
-    const { runSlackCommand } = await import("./lib/slack-command.mjs");
-    try {
-      await runSlackCommand(cmd === "help" ? ["--help"] : rest, {
-        resolveBackend: backendProfileQueryContext,
-        presentRun: async ({ message: _message, ...run }) => {
-          const { presentAgentRunRuntime } = await import("./lib/run-presentation.mjs");
-          return presentAgentRunRuntime({ ...run, target: { state: "background", windowLabel: "main" }, descriptor: loadServer() });
-        },
-      });
-    } catch {
-      process.stderr.write("Slack connector could not start or continue. Check the local configuration, backend and Slack app connection.\n");
-      process.exitCode = 2;
-    }
-    return;
-  }
   if (cmd === "github" || (cmd === "help" && rest[0] === "github")) {
     const { runGithubShareCommand } = await import("./lib/github-share-command.mjs");
     return runGithubShareCommand(cmd === "help" ? ["--help"] : rest);
@@ -3963,9 +3928,9 @@ async function main() {
     }
     return;
   }
-  if (cmd === "notify" || (cmd === "help" && rest[0] === "notify")) {
-    const { runNotifyCommand } = await import("./lib/notify-command.mjs");
-    process.exitCode = await runNotifyCommand(cmd === "help" ? ["--help"] : rest, { loadDescriptor: loadServer });
+  if (cmd === "notify" || cmd === "secret" || (cmd === "help" && ["notify", "secret"].includes(rest[0]))) {
+    const [name, args] = cmd === "help" ? [rest[0], ["--help"]] : [cmd, rest];
+    process.exitCode = name === "secret" ? await (await import("./lib/secret-run-command.mjs")).runSecretCommand(args) : await (await import("./lib/notify-command.mjs")).runNotifyCommand(args, { loadDescriptor: loadServer });
     return;
   }
   if (cmd === "send" || (cmd === "help" && rest[0] === "send")) {
@@ -3982,8 +3947,6 @@ async function main() {
         const binding = typeof agent === "string" ? null : agent.runtimeBinding;
         return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender, notAgent: opts.notAgent });
       },
-      sendDelivery: async (agent, backend) => (await import("./lib/send-delivery.mjs"))
-        .sendTargetDelivery({ target: agent, backend }),
       fail,
     });
   }
@@ -4074,7 +4037,7 @@ async function main() {
       resolveBackend: (backend) => backendProfileQueryContext(backend === undefined ? {} : { backendSpecified: true, backend }) });
   }
   let opts = runOptions ?? (cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest));
-  if (cmd === "spawn" && (opts.cloud || opts.environmentId !== undefined)) {
+  if (cmd === "spawn" && (opts.cloud || opts.listEnvironments || opts.environmentId !== undefined)) {
     fail("Use dure run --cloud to start a Cloud agent.", 2);
   }
   opts = await sessionPairOptions(cmd, opts, (load) => sessionQueryContext(opts, load), fail);

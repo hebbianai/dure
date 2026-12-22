@@ -136,6 +136,7 @@ describe("a message's files", () => {
 			[new Error("no route"), "talk.unreachable"],
 			[{ failed: "unavailable" }, "talk.unreachable"],
 			[{ failed: "invalid_request" }, "talk.file.update"],
+			[{ failed: "remote_unsupported" }, "talk.file.server"],
 			[{ result: { refused: { refused: "not_found" } } }, "talk.file.gone"],
 			[{ result: { refused: { refused: "denied" } } }, "talk.file.notOpened"],
 			// Not the bytes its message says.
@@ -310,6 +311,29 @@ describe("a message's files", () => {
 			(shown.querySelector(".chat__text-more") as HTMLButtonElement).click();
 			await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(1));
 			expect(show).toHaveBeenCalledWith({ name: "build.log", mediaType: "text/plain", dataB64: bytesToBase64(bytes) });
+		});
+
+		it("keeps HTML files as a clean chip without raw source lines and opens them whole on tap", async () => {
+			const html = encode("<!doctype html><html><body><h1>Daily Report</h1></body></html>");
+			const page = attached("att-html", "report.html", "text/plain", html);
+			const shortPage = attached("att-htm", "INDEX.HTM", "text/plain", html);
+			keeping(page, html);
+			const files = filesOf();
+			const items = files.others(message(page, shortPage));
+			expect(query).not.toHaveBeenCalled();
+			expect(items.map((item) => [item.querySelector(".chat__file-name")?.textContent, chipOf(item).detail()])).toEqual([
+				["report.html", `HTML · ${html.length}B`],
+				["INDEX.HTM", `HTM · ${html.length}B`],
+			]);
+			expect(items[0]?.classList.contains("chat__text")).toBe(false);
+			expect(items[0]?.querySelector(".chat__text-pre")).toBeNull();
+
+			await tap(chipOf(items[0]));
+			expect(show).toHaveBeenCalledWith({
+				name: "report.html",
+				mediaType: "text/plain",
+				dataB64: bytesToBase64(html),
+			});
 		});
 
 		it("stays a chip where its first bytes are not text, or cannot be read", async () => {

@@ -22,6 +22,22 @@ pub(crate) struct PairingStores {
     pub push: PathBuf,
 }
 
+/// Whether an answer from a computer's hub takes back what it granted this
+/// phone ([`take_back_grant`]).
+///
+/// Only the hub's removal notice does. It is a clean TLS close before any
+/// answer, which a phone hub sends only for a token it removed, and only
+/// because this phone's greeting asks for `removal_notice` (#1417,
+/// `end_unaccepted` in `crates/dure-app/phone-hub/src/listener.rs`). The phone
+/// reads it as `hub_refused`. Nothing else may cost a pairing:
+/// - an unknown or lost token ends without the notice and reads as unreachable;
+/// - a reset computer has a new identity and fails the pin;
+/// - a lost network, a restarted relay or a timeout says nothing about this
+///   phone.
+pub(crate) fn takes_back_grant(code: &str) -> bool {
+    code == crate::hub_client::HubClientError::Refused.code()
+}
+
 /// Drops what computer `hub_id` gave this phone, because that computer removed
 /// the phone: it refused `refused_token`. Called under the device reset guard.
 ///
@@ -118,6 +134,28 @@ mod tests {
 
     /// The token every computer in these tests gave this phone.
     const TOKEN: &str = "token-1";
+
+    /// Only the removal notice (`hub_refused`) takes a grant back. Every other
+    /// way a computer can fail to answer keeps the pairing, so a lost network,
+    /// a reset computer or a lost device list never makes the person pair again.
+    #[test]
+    fn only_the_removal_notice_takes_a_grant_back() {
+        use crate::hub_client::HubClientError;
+
+        assert!(takes_back_grant(HubClientError::Refused.code()));
+        for kept in [
+            HubClientError::Unreachable("the connection ended".to_string()),
+            HubClientError::NotThisMachine("another certificate".to_string()),
+            HubClientError::Protocol("a broken frame".to_string()),
+            HubClientError::UnusablePin,
+            HubClientError::OfferSpent,
+            HubClientError::ComputerOffline,
+            HubClientError::RelayRequired,
+            HubClientError::PhoneOutdated,
+        ] {
+            assert!(!takes_back_grant(kept.code()), "{}", kept.code());
+        }
+    }
 
     fn paired(id: &str) -> hub_store::HubEntry {
         hub_store::HubEntry {

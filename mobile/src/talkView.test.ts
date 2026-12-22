@@ -248,6 +248,17 @@ describe("talkView", () => {
 		expect(asked()).toEqual(["att-1", "att-2"]);
 	});
 
+	it("takes no file on a server's conversation", async () => {
+		open();
+		await settle();
+		expect(host.querySelectorAll(".chat__attach")).toHaveLength(1);
+		view?.dispose();
+		host.replaceChildren();
+		open({ files: false });
+		await settle();
+		expect(host.querySelectorAll(".chat__attach")).toHaveLength(0);
+	});
+
 	it("gives each file a row of its own, however short its name is", async () => {
 		const styles = document.head.appendChild(document.createElement("style"));
 		styles.textContent = ["chatView.css", "talkView.css"]
@@ -358,6 +369,24 @@ describe("talkView", () => {
 		]);
 		expect(input().value).toBe("");
 		expect(note().hidden).toBe(true);
+	});
+
+	it("shows a server agent's question, leave too, by its words, and sends the person's words with no choice of theirs (#2825)", async () => {
+		const ask = {
+			response: { kind: "select", minSelections: 1, maxSelections: 1,
+				options: [{ id: "publish", label: "Publish" }, { id: "wait", label: "Not now" }] },
+			permission: true,
+			state: "open",
+		};
+		query.mockResolvedValue(page([message(2, "May I publish the docs?", { ask })]));
+		open({ computer: "Build server" });
+		await settle();
+		expect(words().join("\n")).toContain("May I publish the docs?");
+		// Words the person writes go as words: they take no choice for them.
+		await write("Yes, publish.");
+		expect(sent("post")).toEqual([
+			{ do: "post", conversation: "cnv-1", body: "Yes, publish.", clientId: "answer-1", readThrough: 2 },
+		]);
 	});
 
 	it("gives an answer back that could not be sent, and queues nothing", async () => {

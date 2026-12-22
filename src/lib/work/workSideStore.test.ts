@@ -24,6 +24,38 @@ describe("Work side panels", () => {
 		expect(panel()).toEqual({ open: true, tab: "about" });
 	});
 
+	it("tracks in-side file preview per row, clears it on close, and restores only the Files tab across reloads", () => {
+		const store = createWorkSideStore(localStorage);
+		const target = {
+			conversation: "org\0dm" as never,
+			attachment: {
+				id: "f1",
+				name: "a.md",
+				mediaType: "text/markdown",
+				bytes: 10,
+				sha256: "a".repeat(64),
+			},
+			seq: 3,
+		};
+
+		store.getState().openFilePreview(local, target);
+		expect(store.getState().byRow.get(local)).toEqual({ open: true, tab: "files" });
+		expect(store.getState().previewByRow.get(local)).toEqual(target);
+		expect(store.getState().previewByRow.has(remote)).toBe(false);
+
+		const restored = createWorkSideStore(localStorage).getState();
+		expect(restored.byRow.get(local)).toEqual({ open: true, tab: "files" });
+		expect(restored.previewByRow.size).toBe(0);
+
+		store.getState().clearFilePreview(local);
+		expect(store.getState().previewByRow.has(local)).toBe(false);
+
+		store.getState().openFilePreview(local, target);
+		store.getState().close(local);
+		expect(store.getState().byRow.get(local)).toEqual({ open: false, tab: "files" });
+		expect(store.getState().previewByRow.has(local)).toBe(false);
+	});
+
 	it("restores each open tab by backend and agent, keeping a closed panel closed", () => {
 		const first = createWorkSideStore(localStorage).getState();
 		first.openTab(local, "about");

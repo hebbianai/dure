@@ -45,7 +45,9 @@ describe("Dure remote Hmux provisioning bundle", () => {
     expect(scripts["remote-tools:stage:dev"]).toContain(
       "pnpm git-checkout:remote:stage",
     );
-    expect(read("package.json")).toContain("hmux:remote:stage:release");
+    expect(scripts["remote-tools:stage:release"]).toContain(
+      "node scripts/linux-desktop-supply.mjs ssh-programs",
+    );
     for (const profile of ["dev", "release"]) {
       expect(scripts[`remote-tools:stage:${profile}`]).toContain(
         `node scripts/stage-macos-remote-tools.mjs ${profile === "dev" ? "debug" : "release"}`,

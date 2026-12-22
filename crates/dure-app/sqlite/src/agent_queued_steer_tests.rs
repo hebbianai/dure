@@ -48,7 +48,7 @@ async fn a_refused_drain_keeps_origin_and_notice_through_retry_and_recovery() {
                 runtime: input.runtime.clone(),
                 client_message_id: input.client_message_id.clone(),
                 state: AgentTurnEffectStateV1::Failed,
-                provider_receipt: Some(json!({"code": "turn_not_running"})),
+                provider_receipt: Some(json!({"errorCode": "turn_not_running"})),
                 updated_at_ms: 201,
             })
             .await
@@ -58,6 +58,13 @@ async fn a_refused_drain_keeps_origin_and_notice_through_retry_and_recovery() {
         let fallback = &page.queued_inputs.inputs[0];
         assert_eq!(fallback.client_message_id.as_str(), "queued-input-1-queued");
         assert_eq!(fallback.notice, notice);
+        assert!(
+            page.rows
+                .iter()
+                .any(|row| row.item.client_message_id.as_ref()
+                    == Some(&fallback.client_message_id)
+                    && matches!(row.item.body, AgentTimelineItemBodyV1::QueuedInput { .. }))
+        );
         for at in [205, 210] {
             let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
             crate::agent_queued_steer::requeue_refused_on(
@@ -198,7 +205,6 @@ async fn the_drain_selects_one_input_through_existing_indexes() {
     .await
     .unwrap();
     let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
-    println!("{}", details.join("\n"));
     assert!(
         details
             .iter()

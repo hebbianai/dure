@@ -1,43 +1,45 @@
-/** Tabs shown in the right side of a Work conversation (#2651). */
-export type WorkSideTab = "work" | "team" | "review" | "about";
+/** Tabs shown in the right side's tab bar of a Work conversation (#2651). */
+export type WorkSideHeaderTab = "work" | "team" | "files" | "about";
 
-/** All tabs supported by the right side in canonical order, used to validate
- * remembered selections across reloads. */
-export const WORK_SIDE_TABS: readonly WorkSideTab[] = [
+/** Views the right side can display, including on-demand change review opened
+ * from the conversation's Review changes action. */
+export type WorkSideTab = WorkSideHeaderTab | "review";
+
+/** All tabs shown in the right side's tab bar in canonical order, used to
+ * validate remembered selections across reloads. */
+export const WORK_SIDE_TABS: readonly WorkSideHeaderTab[] = [
 	"work",
 	"team",
-	"review",
+	"files",
 	"about",
 ];
 
-/** Offer only the views this conversation can open. */
+/** Offer only the header tabs this conversation shows. */
 export function workSideTabs({
 	hasTeam,
-	hasReview = false,
 }: {
 	hasTeam: boolean;
-	hasReview?: boolean;
-}): readonly WorkSideTab[] {
-	return WORK_SIDE_TABS.filter((tab) => (tab !== "team" || hasTeam) && (tab !== "review" || hasReview));
+}): readonly WorkSideHeaderTab[] {
+	return WORK_SIDE_TABS.filter((tab) => tab !== "team" || hasTeam);
 }
 
 /** Resolves a remembered tab against what this agent offers, falling back to
  * the first available tab when the remembered tab does not apply. */
 export function resolveWorkSideTab(
 	remembered: WorkSideTab,
-	available: readonly WorkSideTab[],
-): WorkSideTab {
-	return available.includes(remembered)
-		? remembered
+	available: readonly WorkSideHeaderTab[],
+): WorkSideHeaderTab {
+	return available.includes(remembered as WorkSideHeaderTab)
+		? (remembered as WorkSideHeaderTab)
 		: (available[0] ?? "work");
 }
 
 /** Keyboard navigation within the right side's tablist. */
 export function stepWorkSideTab(
-	current: WorkSideTab,
-	available: readonly WorkSideTab[],
+	current: WorkSideHeaderTab,
+	available: readonly WorkSideHeaderTab[],
 	key: string,
-): WorkSideTab | undefined {
+): WorkSideHeaderTab | undefined {
 	if (available.length === 0) return undefined;
 	const index = available.indexOf(current);
 	if (index < 0) return available[0];

@@ -73,9 +73,17 @@ together then shows in the run after the merge.
 [after-merge.yml](../../.github/workflows/after-merge.yml) runs the three jobs on
 `main`, for everything since its last successful run, whether or not the queue ran
 them. One run goes on while a newer push replaces the one waiting behind it. Its
-macOS jobs stand in the line for hosted runners, behind the merge queue and a
-release. Neither of those waits for it, and its result is no release evidence: a
-dispatch of `public-repository.yml` on `main` or on a release's tag leaves these jobs
+macOS jobs wait for hosted runners in a line of their own, by the
+[same rule](#the-line-for-hosted-macos-runners), but not behind other runs in the
+line. While they wait, the run watches itself. Once one of its own jobs has
+failed, timed out or was cancelled, its macOS jobs don't run, so it reports at
+once. To check that commit again, re-run all its jobs: a rerun of the failed jobs
+alone leaves the macOS jobs skipped. After an hour, if a newer push's run waits
+behind it, it is cancelled and reports nothing, and the newer run checks the same
+commits. It keeps its place while no run here has passed for 3 hours, and a
+dispatch or a rerun never gives way. Neither the queue nor a release waits for
+it, and its result is no release evidence: a dispatch of `public-repository.yml`
+on `main` or on a release's tag leaves these jobs
 out as well. A release with `verification=full` runs their suites itself before it
 makes its tag. A run that doesn't pass opens an issue, or adds a comment to the open
 one, with the changes it covered. To run the three jobs without a new commit on
@@ -130,12 +138,23 @@ the commands of `pnpm verify:push:sampler`, on the pull request too. Its census
 code differs on macOS, so the desktop checks also run `pnpm sampler:test` and
 `pnpm sampler:clippy` there when the plan selects the sampler: a step of a job that takes a hosted Mac
 anyway, instead of a job that would take another.
-Hmux and desktop checks run on macOS
-ARM64, the only host on which the pinned Ghostty build inputs can prepare the
-terminal core that Hmux and the desktop's Hmux runtime sidecar link. Of the two
-Hmux programs the app bundles, CI's desktop checks build only the runtime, which
-some of them run. tauri-build also copies the Hmux CLI, so CI stands in for it
-with a program that fails the job if a check runs it. CI's desktop checks
+The job `Hmux tests on Linux` runs every Hmux crate's tests in three parts. The
+`workspace` part runs the crates that neither link the Ghostty core nor start the
+runtime (`pnpm hmux:test:workspace`). The two `ghostty` parts run the other four
+(the runtime, the Host, the CLI and the core) as static `x86_64-unknown-linux-musl`
+programs, linked with the core that Linux x86_64 prepares. They are cut by test
+program: `hmux:test:ghostty:managed` runs the programs whose names start with
+`m`, `hmux:test:ghostty:rest` the others, the unit tests, the doctests and the
+Host's timing test alone. The Hmux checks on macOS ARM64 run what only a Mac
+checks (`pnpm hmux:verify:ci`): the tests of the modules whose code differs on
+macOS, the broker's descriptor census among them, and the lints, which also
+read that code. They also run the guardian's fault matrix, as main did. The
+local `pnpm hmux:test` runs every crate's tests and the fault matrix. The desktop
+checks run the desktop app's tests on macOS without either Hmux program:
+tauri-build copies both into the app, so CI stands in for them with programs
+that fail the job if a check runs one, and Hmux's own tests run the runtime.
+The desktop's lints run only in `Rust lints on Linux`, so code that only macOS
+builds is linted by `pnpm verify:push:desktop` alone. CI's desktop checks
 build the dure crate's tests without debug info, which saves about 100
 seconds; a failing test still names its file and line. For a backtrace with
 line numbers, run the test on a Mac with full debug info:
@@ -220,8 +239,8 @@ verdict never fails the check.
 Hosted macOS runners are the account's scarcest runners, and main and release
 work gets them first: the Release workflow on `main`, and the public checks on
 `main`, on an entry of its merge queue or on a release tag. Every other run with
-a job on a hosted macOS runner (the macOS supply of the Windows installer and
-of the Linux packages, a dispatch on another branch such as the checks the
+a job on a hosted macOS runner (the macOS supply of the Windows installer, a
+dispatch on another branch such as the checks the
 Dependabot jobs start, a control-plane build for macOS QA, and a pull request
 that runs its macOS checks itself, such as one with the label `ci: macos`)
 first waits for its [hosted macOS turn](../../.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
@@ -230,7 +249,8 @@ number of jobs the account may run at once is limited. It starts its macOS jobs
 when no release still has to get the runners for its builds, when neither `main`
 nor its merge queue has a hosted macOS job waiting for a runner, and when the
 run that had its turn before has its runners. So at most one run's jobs stand in
-front of the merge queue's.
+front of the merge queue's, and one run's [after the merge](#what-runs-after-the-merge),
+which waits by the same rule in a line of its own.
 
 A new version goes out as soon as it is built, so the release comes first. An
 entry of the merge queue starts its hosted macOS jobs at once, unless a hosted
@@ -263,7 +283,9 @@ minute or more for a hosted Linux or Windows machine; the Macs have [their own
 line](#the-line-for-hosted-macos-runners). It goes on once no such job waits, 15
 minutes after the run started at the latest, or at once when GitHub can't be
 read, and it never fails the run. Its step summary names what it gave way to
-([script](../../scripts/pull-request-turn.mjs)).
+([script](../../scripts/pull-request-turn.mjs)). A pull request's run of the
+Linux package workflow gives way the same way before it builds, in a job of its
+own and without a lane.
 
 On a calm day a lane costs a pull request about half a minute. When the machines
 are full, a run also waits behind the others in its lane, each of which still
@@ -337,7 +359,10 @@ passes.
 ## Cancelled and rebuilt runs
 
 Every workflow that pull requests run keeps one run in flight per pull request:
-a newer update cancels the older run. Runs for pushes,
+a newer update cancels the older run. Merging or closing the pull request also
+starts a run of the three that can wait for their turn before they take hosted
+runners (public repository checks, Windows and Linux desktop): it runs no job and
+only cancels the run still going, which GitHub would leave going and waiting. Runs for pushes,
 dispatches, releases and schedules are never cancelled by a newer run. When an
 entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
 the entries behind it with new runs; the

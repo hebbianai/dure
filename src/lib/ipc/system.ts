@@ -136,53 +136,6 @@ export interface AccountUsageProfileInput {
 	directory: string | null;
 }
 
-export interface CodexPolledRateLimit {
-	limitId: string;
-	limitName: string | null;
-	usedPercent: number | null;
-	usedPercentWeekly: number | null;
-	resetsAt: number | null;
-	weeklyResetsAt: number | null;
-	/** Optional for snapshots collected before credit reporting was supported. */
-	credits?: {
-		hasCredits: boolean;
-		unlimited: boolean;
-		balance: string | null;
-	} | null;
-}
-
-/** One account's latest periodic usage check. `capturedAt` is the last
- * success, whose reading is kept; a failed check sets only `attemptedAt`
- * and `error`. A null credential is the provider's default login. */
-export interface AccountUsageCheck {
-	credentialId: string | null;
-	capturedAt: number | null;
-	attemptedAt: number | null;
-	error: string | null;
-}
-
-export interface CodexUsageSnapshot extends AccountUsageCheck {
-	rateLimits: CodexPolledRateLimit[];
-	/** Earned usage-limit resets; absent when the service has not reported them. */
-	rateLimitResetsAvailable?: number | null;
-}
-
-/** One limit window Claude's account usage request reported. `other` is a
- * window Dure does not know yet, kept under the response's name (`id`). */
-export interface ClaudeUsageWindow {
-	id: string;
-	kind: "fiveHour" | "weekly" | "modelWeekly" | "other";
-	/** The model a `modelWeekly` window limits, as Claude names it. */
-	model: string | null;
-	usedPercent: number;
-	/** Epoch seconds; null when the window has not started. */
-	resetsAt: number | null;
-}
-
-export interface ClaudeUsageSnapshot extends AccountUsageCheck {
-	windows: ClaudeUsageWindow[];
-}
-
 /** One account of the usage check's catalog with its limits as this
  * computer's usage caches describe them, read by the reader the backend
  * observes logins with. `usage` has the shape `provider_recovery.get` serves
@@ -191,23 +144,6 @@ export interface ClaudeUsageSnapshot extends AccountUsageCheck {
 export interface AccountLoginUsage {
 	credentialId: string | null;
 	usage: unknown;
-}
-
-/** One quota an Antigravity account reported: a window over one group of
- * agy's models, by agy's names for the group and the window (`5h`,
- * `weekly`). */
-export interface AntigravityUsageBucket {
-	id: string;
-	name: string;
-	group: string;
-	window: string;
-	usedPercent: number;
-	/** Epoch seconds; null when agy reports no reset. */
-	resetsAt: number | null;
-}
-
-export interface AntigravityUsageSnapshot extends AccountUsageCheck {
-	buckets: AntigravityUsageBucket[];
 }
 
 /** 등록된 Claude·Codex credential catalog를 backend 수집기에 동기화한다. 토큰이나
@@ -226,18 +162,20 @@ export interface UsageRecentReport {
 	codex: import("@/lib/usage/usageMeter").ProviderUsage;
 	/** 계정별 Codex 사용량 + 미분류 묶음. */
 	codexAccounts: import("@/lib/usage/usageAccounts").CodexAccountUsage[];
-	/** 사용 여부와 무관하게 주기 수집한 credential별 마지막 성공 snapshot. */
-	codexAccountSnapshots?: CodexUsageSnapshot[];
-	/** Each Claude account's latest account usage check, used or not: how
-	 * its last attempt went. */
-	claudeAccountSnapshots?: ClaudeUsageSnapshot[];
+	/** Each Codex account's limits from its account usage check, read as
+	 * the backend reads them, with how its latest check went; its session
+	 * logs' are in `codexAccounts`. */
+	codexLogins?: AccountLoginUsage[];
 	/** Each Claude account's limits: its check, with the statusLine
-	 * collector's 5-hour and weekly windows when that reading is newer. Only
-	 * limits: Claude's accounts share one transcript store, so tokens cannot
-	 * be told apart by account. */
+	 * collector's 5-hour and weekly windows when that reading is newer
+	 * (`source` says which), and how its latest check went. Only limits:
+	 * Claude's accounts share one transcript store, so tokens cannot be told
+	 * apart by account. */
 	claudeLogins?: AccountLoginUsage[];
-	/** Each Dure Antigravity account's latest account usage check. */
-	antigravityAccountSnapshots?: AntigravityUsageSnapshot[];
+	/** Each Dure Antigravity account's quotas from its account usage check,
+	 * read as the backend reads them: a window over one group of models
+	 * each (`groupWindows`), and how its latest check went. */
+	antigravityLogins?: AccountLoginUsage[];
 }
 
 interface UsageScanTelemetry {

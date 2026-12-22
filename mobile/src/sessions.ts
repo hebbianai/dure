@@ -65,18 +65,3 @@ export function sessionTitle(session: RemoteSession): string {
   const name = session.session_name?.trim();
   return name && name.length > 0 ? name : session.session_id;
 }
-
-/**
- * 정렬: 붙을 수 있는 세션이 먼저, 그 다음 이름.
- *
- * 목록이 서버가 준 순서(워크스페이스, 세션 id)로만 오기 때문에, 종료된 세션이
- * 위에 쌓이면 살아 있는 세션을 찾으려 스크롤해야 한다.
- */
-export function sortSessions(sessions: readonly RemoteSession[]): RemoteSession[] {
-  return [...sessions].sort((left, right) => {
-    if (left.ready !== right.ready) return left.ready ? -1 : 1;
-    const byTitle = sessionTitle(left).localeCompare(sessionTitle(right), "ko");
-    if (byTitle !== 0) return byTitle;
-    return left.session_id.localeCompare(right.session_id, "ko");
-  });
-}

@@ -327,7 +327,11 @@ mod tests {
             let start = Instant::now();
             let deadline = start + Duration::from_millis(40);
             assert_eq!(raise(home.path(), deadline), Connections::Pending);
-            assert!(Instant::now() >= deadline && start.elapsed() < Duration::from_secs(1));
+            // The lock stays held, so a raise that waited for its release
+            // would never return: returning at all proves the deadline. The
+            // upper bound only allows for a loaded runner, whose fsync of
+            // the record took over a second once.
+            assert!(Instant::now() >= deadline && start.elapsed() < Duration::from_secs(10));
             assert_eq!(read(&dir).unwrap().unwrap().count, count);
         }
         drop(lock);

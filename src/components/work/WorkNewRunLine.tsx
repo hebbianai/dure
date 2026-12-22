@@ -1,6 +1,6 @@
 import { CloudEnvironmentPicker } from "./CloudEnvironmentPicker";
-import { cloudProvider } from "@/lib/work/cloudPlace";
-import { useEffect, useRef, useState } from "react";
+import { cloudWriter } from "@/lib/work/cloudPlace";
+import { useState } from "react";
 import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
 import { AgentLaunchSelectionPicker } from "@/components/agents/AgentLaunchSelectionControls";
@@ -57,24 +57,10 @@ export function WorkNewRunLine({
 	const account = accountChoices.find(
 		(account) => account.id === choices.accountId,
 	);
-	const cloud = cloudProvider(choices.provider);
-	const generation = state.logins.registry?.profiles.find(
-		(profile) => profile.referenceId === choices.accountId,
-	)?.credentialGeneration;
-	const previousLogin = useRef(generation);
-	useEffect(() => {
-		// A new generation can keep its account ID. Never take the previous
-		// login's environment along when the account is signed in again.
-		if (!state.logins.registry || disabled) return;
-		if (
-			previousLogin.current &&
-			generation !== previousLogin.current &&
-			choices.cloud?.environmentId
-		) {
-			change({ cloud: { kind: "cloud" } });
-		}
-		previousLogin.current = generation;
-	}, [generation, state.logins.registry, disabled, choices.cloud, change]);
+	const cloud = cloudWriter(choices.provider);
+	const environment = state.environments.choices.catalog?.find(
+		(item) => item.id === choices.cloud?.environmentId,
+	);
 	const host =
 		hosts.find((host) => host.id === choices.hostId)?.name ??
 		t("common.backend.thisComputer");
@@ -92,6 +78,7 @@ export function WorkNewRunLine({
 		t("agents.quickDispatch.autoEffort");
 	const parts = [
 		choices.cloud && cloud ? t("work.cloud.on", { name: cloud.name }) : host,
+		...(environment ? [environment.name] : []),
 		`${accountName} · ${PROVIDERS[choices.provider].label}${weekly != null ? ` · ${t("work.new.weekUse", { percent: weekly })}` : ` · ${t("usage.account.notCheckedYet")}`}`,
 		...(choices.cloud
 			? []
@@ -126,7 +113,7 @@ export function WorkNewRunLine({
 							</span>
 						) : (
 							parts.map((part, index) => (
-								<span key={`${index}:${part}`} className="whitespace-nowrap">
+								<span key={`${index}:${part}`} className="max-w-full truncate">
 									{index > 0 && <span aria-hidden="true">· </span>}
 									{part}
 								</span>
@@ -180,14 +167,14 @@ export function WorkNewRunLine({
 									})
 						}
 					/>
-					{choices.cloud && cloud?.environments && (
+					{choices.cloud && cloud && (
 						<CloudEnvironmentPicker
 							place={choices.cloud}
 							project={state.project?.name}
 							provider={choices.provider}
-							accountId={choices.accountId}
-							key={generation ?? choices.accountId}
-							generation={generation}
+							key={state.environments.scope}
+							loading={state.environments.loading}
+							choices={state.environments.choices}
 							onChange={(cloud) => change({ cloud })}
 						/>
 					)}

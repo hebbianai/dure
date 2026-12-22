@@ -171,22 +171,49 @@ struct VerifiedRehostLineage {
     target_created_unix_ms: Option<u64>,
 }
 
-async fn retire_failed_structured_replacement(
+async fn retire_failed_replacement(
     state: &ServiceState,
     transition: &dure_app::AgentRuntimeTransitionRecordV1,
+    operation_id: &OperationIdV1,
+    scope: &str,
+    verified_stopped_source: Option<&ManagedRehostGeneration>,
+    target: &ManagedRehostGeneration,
 ) -> Result<Option<dure_app::AgentRuntimeReplacementAuthorityV1>, BackendDispatchError> {
     let Some(authority) = transition.replacement_authority.as_ref() else {
         return Ok(None);
     };
-    if !matches!(
-        &authority.0,
-        AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. }
-    ) {
-        return Err(conflict());
+    match &authority.0 {
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } => {
+            retire_transition_replacement_source(&state.structured_runtimes, transition)
+                .await
+                .map_err(retirement_error)
+        }
+        AgentRuntimeBindingAuthorityV1::NativeCli {
+            authority: replacement,
+        } => {
+            if generation_matches_authority(target, replacement) {
+                return Err(conflict());
+            }
+            if !verified_stopped_source
+                .is_some_and(|source| generation_matches_authority(source, replacement))
+            {
+                use crate::agent_runtime_transition_apply::native::{
+                    NATIVE_REPLACEMENT_STOP_REFUSED_CODE, ReplacementStopFailure,
+                    stop_replacement_target,
+                };
+                stop_replacement_target(state, replacement, scope, operation_id)
+                    .await
+                    .map_err(|error| match error {
+                        ReplacementStopFailure::Refused => Stage::ReplacementRetirement
+                            .conflict(NATIVE_REPLACEMENT_STOP_REFUSED_CODE),
+                        ReplacementStopFailure::Retryable(code) => {
+                            Stage::ReplacementRetirement.unavailable(code)
+                        }
+                    })?;
+            }
+            Ok(Some(authority.clone()))
+        }
     }
-    retire_transition_replacement_source(&state.structured_runtimes, transition)
-        .await
-        .map_err(retirement_error)
 }
 
 fn replacement_authority_updated_at(
@@ -400,15 +427,26 @@ fn durable_receipt_matches_verified_edge(
             }))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn classify_verified_source(
     state: &ServiceState,
     body: &AgentRuntimeNativeRehostBodyV1,
     selection: AgentRuntimeSelectionV1,
     authority: AgentCheckpointBindingAuthorityV1,
+    repair_record: Option<&dure_app::AgentRuntimeTransitionRecordV1>,
     source_stopped: bool,
     verified: &VerifiedRehostLineage,
 ) -> Result<(AgentRuntimeSelectionV1, AgentCheckpointBindingAuthorityV1), BackendDispatchError> {
     if generation_matches_authority(&body.source, &authority) {
+        return Ok((selection, authority));
+    }
+    if let Some(dure_app::AgentRuntimeReplacementAuthorityV1(
+        AgentRuntimeBindingAuthorityV1::NativeCli {
+            authority: replacement,
+        },
+    )) = repair_record.and_then(|transition| transition.replacement_authority.as_ref())
+        && generation_matches_authority(&body.source, replacement)
+    {
         return Ok((selection, authority));
     }
     if source_stopped
@@ -730,6 +768,38 @@ pub(crate) async fn apply_resume(
         return Err(conflict());
     }
 
+    let (retain_replacement_authority, retired_replacement_authority) = match repair_record
+        .as_ref()
+        .filter(|transition| {
+            matches!(
+                transition.replacement_authority,
+                Some(dure_app::AgentRuntimeReplacementAuthorityV1(
+                    AgentRuntimeBindingAuthorityV1::NativeCli { .. }
+                ))
+            )
+        }) {
+        Some(transition) => (
+            false,
+            retire_failed_replacement(
+                state,
+                transition,
+                &body.operation_id,
+                "resume",
+                None,
+                &body.target,
+            )
+            .await?,
+        ),
+        None => (true, None),
+    };
+    let current_authority = match retired_replacement_authority.as_ref() {
+        Some(dure_app::AgentRuntimeReplacementAuthorityV1(
+            AgentRuntimeBindingAuthorityV1::NativeCli { authority: retired },
+        )) => retired,
+        _ => &authority,
+    };
+    let retirement_updated_at_ms =
+        replacement_authority_updated_at(retired_replacement_authority.as_ref());
     let target_execution_profile = state
         .credential_profiles
         .login_at_start(
@@ -742,7 +812,8 @@ pub(crate) async fn apply_resume(
         .map_err(|error| Stage::Clock.unavailable(error.to_string()))?
         .max(selection.updated_at_ms)
         .max(authority.updated_at_ms)
-        .max(source_updated_at_ms);
+        .max(source_updated_at_ms)
+        .max(retirement_updated_at_ms);
     let target_authority = AgentCheckpointBindingAuthorityV1 {
         schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
         binding: SessionBindingRecordV1 {
@@ -751,7 +822,7 @@ pub(crate) async fn apply_resume(
             session_id: body.target.session_id().into(),
             provider_conversation_id: Some(body.provider_conversation_ref.clone()),
             credential_reference_id: body.target_credential.reference_id().map(str::to_owned),
-            binding_generation: authority
+            binding_generation: current_authority
                 .binding
                 .binding_generation
                 .checked_add(1)
@@ -770,8 +841,8 @@ pub(crate) async fn apply_resume(
         repair_record.map(|transition| AgentRuntimeNativeRehostRepairTransitionV1 {
             operation_id: transition.intent.operation_id,
             expected_journal_revision: transition.journal_revision,
-            retain_replacement_authority: true,
-            retired_replacement_authority: None,
+            retain_replacement_authority,
+            retired_replacement_authority,
         });
     publish(
         state,
@@ -870,6 +941,7 @@ async fn publish_verified_locked(
         &body,
         selection,
         authority,
+        repair_record.as_ref(),
         source_stopped,
         &verified,
     )
@@ -912,9 +984,27 @@ async fn publish_verified_locked(
         }
     };
     let retired_replacement_authority = match repair_record.as_ref() {
-        Some(transition) => retire_failed_structured_replacement(state, transition).await?,
+        Some(transition) => {
+            retire_failed_replacement(
+                state,
+                transition,
+                &body.operation_id,
+                "rehost",
+                Some(&body.source),
+                &body.target,
+            )
+            .await?
+        }
         None => None,
     };
+    let binding_generation = match retired_replacement_authority.as_ref() {
+        Some(dure_app::AgentRuntimeReplacementAuthorityV1(
+            AgentRuntimeBindingAuthorityV1::NativeCli { authority: retired },
+        )) => retired.binding.binding_generation,
+        _ => authority.binding.binding_generation,
+    }
+    .checked_add(1)
+    .ok_or_else(conflict)?;
     let retirement_updated_at_ms =
         replacement_authority_updated_at(retired_replacement_authority.as_ref());
     let repair_transition =
@@ -943,11 +1033,7 @@ async fn publish_verified_locked(
                     Some(reference_id.clone())
                 }
             },
-            binding_generation: authority
-                .binding
-                .binding_generation
-                .checked_add(1)
-                .ok_or_else(conflict)?,
+            binding_generation,
             bound_at_ms: committed_at_ms,
         },
         runtime_workspace_id: body.target.workspace_id().into(),

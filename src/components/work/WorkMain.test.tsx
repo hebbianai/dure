@@ -24,10 +24,7 @@ vi.mock("@/components/work/WorkDirectConversation", () => ({
 	),
 }));
 vi.mock("@/components/work/WorkNewComposer", () => ({ WorkNewComposer: () => <p data-testid="new" /> }));
-vi.mock("@/components/work/WorkDetail", () => ({ WorkDetailColumn: () => null, WorkDetailEmpty: () => null }));
-vi.mock("@/components/work/WorkList", () => ({ WorkList: () => null }));
 vi.mock("@/components/workspace/WindowContentPainted", () => ({ WindowContentPainted: () => null }));
-vi.mock("@/lib/work/workPreview", () => ({ useWorkPreview: () => true, workPreviewOn: () => true }));
 vi.mock("@/lib/workspace/window/bringWindowForward", () => ({ bringWindowForward: async () => {} }));
 
 import { WorkMain } from "@/components/work/WorkMain";

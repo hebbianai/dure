@@ -16,6 +16,7 @@ pub mod test_grant;
 mod test_service;
 
 pub use address::{OVERRIDE_FILE, ServiceInUse};
+pub use https::tls_config;
 pub(crate) use record::expires_at as grant_expires_at;
 pub use record::{AlertRoute, AlertState, PushApi};
 use registration::ask_v1;
@@ -1718,123 +1719,26 @@ mod tests {
         assert!(registry.load().unwrap()[0].push.is_some());
     }
 
-    /// A running hub with one paired phone that has alerts on, reached over
-    /// TLS as any device token.
-    struct PairedHub {
-        server: crate::server::HubServer,
-        registry: std::sync::Arc<super::super::devices::DeviceRegistry>,
-        phone: String,
-        /// The certificate's fingerprint, as the phone pins it.
-        fingerprint: String,
-        port: u16,
-        config: std::sync::Arc<rustls::ClientConfig>,
-        _root: tempfile::TempDir,
+    /// A running hub whose one paired phone has alerts on.
+    fn paired_hub() -> crate::test_hub::TestHub {
+        let hub = crate::test_hub::TestHub::start(|services| services);
+        hub.registry()
+            .set_push(hub.token(), Some(subscription("aaaa")))
+            .unwrap();
+        hub
     }
 
-    impl PairedHub {
-        fn start() -> Self {
-            use crate::{
-                catalog::{HUB_CATALOG_VERSION, HubCatalog},
-                server::{CatalogSource, HubServer, HubServices},
-            };
-            use std::sync::Arc;
-
-            struct Catalog;
-            impl CatalogSource for Catalog {
-                fn catalog(&self) -> HubCatalog {
-                    HubCatalog {
-                        boxes: Vec::new(),
-                        held_hosts: false,
-                        chat_sessions: Vec::new(),
-                        hub_catalog_version: HUB_CATALOG_VERSION,
-                        layout: None,
-                        push_registration: None,
-                        sessions: vec![],
-                        unreachable: vec![],
-                        ssh_key_asks: Vec::new(),
-                        ssh_key_answer: false,
-                        personal: None,
-                        agent_spawn: None,
-                    }
-                }
-            }
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            let root = tempfile::tempdir().unwrap();
-            let certificate = identity::load_or_create_certificate(root.path()).unwrap();
-            let fingerprint = certificate.fingerprint();
-            let registry = Arc::new(super::super::devices::DeviceRegistry::new(root.path()));
-            let phone = registry.register("Phone".into()).unwrap().token;
-            registry
-                .set_push(&phone, Some(subscription("aaaa")))
-                .unwrap();
-            let server = HubServer::default();
-            let port = server
-                .start_with_gateway(
-                    "127.0.0.1",
-                    0,
-                    &certificate,
-                    registry.clone(),
-                    HubServices::catalog_only(Arc::new(Catalog)),
-                )
-                .unwrap()
-                .port
-                .unwrap();
-            let mut roots = rustls::RootCertStore::empty();
-            roots
-                .add(rustls::pki_types::CertificateDer::from(certificate.der))
-                .unwrap();
-            let config = Arc::new(
-                rustls::ClientConfig::builder()
-                    .with_root_certificates(roots)
-                    .with_no_client_auth(),
-            );
-            Self {
-                server,
-                registry,
-                phone,
-                fingerprint,
-                port,
-                config,
-                _root: root,
-            }
-        }
-
-        /// Connects and greets the hub with `request` as `token`.
-        fn ask(
-            &self,
-            token: &str,
-            request: dure_hub_protocol::hello::HubRequest,
-        ) -> rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream> {
-            let socket = std::net::TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            socket
-                .set_write_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut tls = rustls::StreamOwned::new(
-                rustls::ClientConnection::new(
-                    self.config.clone(),
-                    "hebbian-hub.local".try_into().unwrap(),
-                )
-                .unwrap(),
-                socket,
-            );
-            tls.write_all(&dure_hub_protocol::hello::encode_hello_for(token, request).unwrap())
-                .unwrap();
-            tls.flush().unwrap();
-            tls
-        }
-
-        fn stored(&self) -> Option<PushSubscription> {
-            self.registry.load().unwrap()[0].push.clone()
-        }
+    /// Connects and greets `hub` with `request` as `token`.
+    fn ask(
+        hub: &crate::test_hub::TestHub,
+        token: &str,
+        request: dure_hub_protocol::hello::HubRequest,
+    ) -> crate::test_hub::PhoneStream {
+        hub.send(&dure_hub_protocol::hello::encode_hello_for(token, request).unwrap())
     }
 
-    impl Drop for PairedHub {
-        fn drop(&mut self) {
-            self.server.stop();
-        }
+    fn stored(hub: &crate::test_hub::TestHub) -> Option<PushSubscription> {
+        hub.registry().load().unwrap()[0].push.clone()
     }
 
     #[test]
@@ -1844,23 +1748,25 @@ mod tests {
             push::{MAX_RESULT_BYTES, PushSubscriptionResult},
         };
 
-        let hub = PairedHub::start();
+        let hub = paired_hub();
         // An unpaired peer cannot remove or replace another device's consent.
-        let mut unpaired = hub.ask(
+        let mut unpaired = ask(
+            &hub,
             "unregistered-token",
             hello::HubRequest::UpdatePushSubscriptionV1 { subscription: None },
         );
         assert!(hello::read_ack(&mut unpaired).is_err());
-        assert!(hub.stored().is_some());
+        assert!(stored(&hub).is_some());
 
-        let mut paired = hub.ask(
-            &hub.phone,
+        let mut paired = ask(
+            &hub,
+            hub.token(),
             hello::HubRequest::UpdatePushSubscriptionV1 { subscription: None },
         );
         hello::read_ack(&mut paired).unwrap();
         let result: PushSubscriptionResult = frame::read(&mut paired, MAX_RESULT_BYTES).unwrap();
         assert_eq!(result, PushSubscriptionResult::Saved);
-        assert!(hub.stored().is_none());
+        assert!(stored(&hub).is_none());
     }
 
     /// A paired phone's V2 request is answered with a registration result
@@ -1876,24 +1782,26 @@ mod tests {
             },
         };
 
-        let hub = PairedHub::start();
+        let hub = paired_hub();
         let wish = subscription("bbbb");
-        let grant = test_grant::TestPhoneKey::default().grant(&hub.fingerprint, &wish, 1, 1, 2);
+        let grant = test_grant::TestPhoneKey::default().grant(hub.fingerprint(), &wish, 1, 1, 2);
         let registration = Some(PushRegistration {
             subscription: wish.clone(),
             grant: grant.clone(),
         });
-        let mut unpaired = hub.ask(
+        let mut unpaired = ask(
+            &hub,
             "unregistered-token",
             hello::HubRequest::UpdatePushSubscriptionV2 {
                 registration: registration.clone(),
             },
         );
         assert!(hello::read_ack(&mut unpaired).is_err());
-        assert_eq!(hub.stored(), Some(subscription("aaaa")));
+        assert_eq!(stored(&hub), Some(subscription("aaaa")));
 
-        let mut paired = hub.ask(
-            &hub.phone,
+        let mut paired = ask(
+            &hub,
+            hub.token(),
             hello::HubRequest::UpdatePushSubscriptionV2 { registration },
         );
         hello::read_ack(&mut paired).unwrap();
@@ -1904,18 +1812,19 @@ mod tests {
                 ..
             }
         ));
-        let stored = hub.registry.load().unwrap().remove(0);
-        assert_eq!(stored.push, Some(wish));
+        let kept = hub.registry().load().unwrap().remove(0);
+        assert_eq!(kept.push, Some(wish));
         assert_eq!(
-            stored.push_api,
+            kept.push_api,
             Some(PushApi::V2 {
                 grant: Some(grant),
                 registered: false
             })
         );
 
-        let mut off = hub.ask(
-            &hub.phone,
+        let mut off = ask(
+            &hub,
+            hub.token(),
             hello::HubRequest::UpdatePushSubscriptionV2 { registration: None },
         );
         hello::read_ack(&mut off).unwrap();
@@ -1923,6 +1832,6 @@ mod tests {
             read_registration_result(&mut off).unwrap(),
             PushRegistrationResult::Saved { expires_at: None }
         );
-        assert_eq!(hub.stored(), None);
+        assert_eq!(stored(&hub), None);
     }
 }

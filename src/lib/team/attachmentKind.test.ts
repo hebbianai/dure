@@ -51,12 +51,14 @@ describe("a file's kind on its chip", () => {
 describe("a text file's first lines in its message", () => {
 	const file = (name: string, mediaType = "text/plain", bytes = 120) => ({ name, mediaType, bytes });
 
-	it("shows for what the host read as text, as Markdown, code or text by its name", () => {
+	it("shows for what the host read as text, as Markdown, HTML, code or text by its name", () => {
 		expect(textPreviewOf(file("notes.md"))).toBe("markdown");
+		expect(textPreviewOf(file("page.html"))).toBe("html");
+		expect(textPreviewOf(file("REPORT.HTM"))).toBe("html");
 		expect(textPreviewOf(file("main.rs"))).toBe("code");
 		expect(textPreviewOf(file("server.log"))).toBe("text");
-		// HTML and SVG the host read as text show as their text, never drawn.
-		expect(textPreviewOf(file("page.html"))).toBe("code");
+		// SVG the host read as text is never classified as rendered HTML.
+		expect(textPreviewOf(file("diagram.svg"))).not.toBe("html");
 	});
 
 	it("never shows for an empty file, or one the host did not read as text", () => {

@@ -125,6 +125,17 @@ pub(crate) async fn preview_agent_spawn_at(
             &incoming.provider_id,
             environment_id.as_deref(),
         )?;
+        if incoming.provider_id.as_str() == "antigravity"
+            && !matches!(
+                &incoming.execution_profile,
+                AgentExecutionProfileV1::CredentialReference {
+                    credential_generation: Some(_),
+                    ..
+                }
+            )
+        {
+            return Err("cloud_remote_login".into());
+        }
     }
     let catalog = projects_catalog_before_effects(state).await?;
     let project = resolved

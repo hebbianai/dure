@@ -1,3 +1,4 @@
+mod login_wait;
 mod stops;
 
 use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of};
@@ -1914,26 +1915,79 @@ async fn an_outcome_whose_steer_its_provider_refused_is_queued_once_under_a_seco
     child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
         .await
         .unwrap();
-    // The refused steer stays in the running turn, as a person's refused
-    // steer does, so the agent still hears the outcome from the queue.
-    let finished = message_starting(
-        &state,
-        &conversation,
-        "Your child Run **fix-12** finished a turn",
-    )
-    .await;
-    let requeued = format!("{finished}-queued");
+    // The failed effect stays stored, while the person sees its queued notice once.
+    let page = crate::agent_conversation_outcome::read_tail(&state.store, &conversation, 64)
+        .await
+        .unwrap()
+        .unwrap();
+    let queue = &page.queued_inputs.inputs;
+    assert_eq!(queue.len(), 1);
+    let requeued = queue[0].client_message_id.as_str();
+    let finished = requeued
+        .strip_suffix("-queued")
+        .expect("the second input ID");
+    let effect = state
+        .store
+        .agent_input_effect(
+            &conversation.interaction_session_id,
+            &AgentClientMessageIdV1::new(finished).unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect.state, AgentTurnEffectStateV1::Failed);
     assert_eq!(
-        message_rows(&state, &conversation, &finished).await.len(),
-        1
+        effect.provider_receipt.as_ref().unwrap()["errorCode"],
+        "turn_not_running"
     );
     assert_eq!(
-        held(&state, &conversation, &requeued).await,
+        effect.intent.turn_id,
+        page.active_turn.as_ref().unwrap().turn_id
+    );
+    assert!(
+        effect
+            .intent
+            .input
+            .starts_with("Your child Run **fix-12** finished a turn")
+    );
+    assert!(!queue[0].preview.is_empty());
+    assert!(effect.intent.input.starts_with(&queue[0].preview));
+    assert!(matches!(queue[0].notice.as_ref(), Some(notice)
+        if notice.kind == dure_app::AgentNoticeKindV1::ChildResults));
+    assert_eq!(
+        held(&state, &conversation, requeued).await,
         Some(Held::Queued(AgentQueuedTurnStateV1::Queued))
     );
-    let queue = busy.queue(&state).await;
-    assert_eq!(queue.len(), 1);
-    assert_eq!(queue[0].client_message_id.as_str(), requeued);
+    let original = page
+        .rows
+        .iter()
+        .find(|row| {
+            row.item
+                .client_message_id
+                .as_ref()
+                .is_some_and(|id| id.as_str() == finished)
+        })
+        .expect("the failed journal row remains");
+    assert!(
+        matches!(&original.item.body, AgentTimelineItemBodyV1::ProviderEvidence { namespace, kind, value }
+        if namespace == "dure.delivery" && kind == "refused_steer" && value["queuedClientMessageId"] == requeued)
+    );
+    let visible_rows = page
+        .rows
+        .iter()
+        .filter(|row| {
+            row.item
+                .client_message_id
+                .as_ref()
+                .is_some_and(|id| [finished, requeued].contains(&id.as_str()))
+                && row.item.body.is_turn_input()
+        })
+        .count();
+    assert_eq!(
+        visible_rows + queue.len(),
+        1,
+        "one visible notice for this outcome"
+    );
     assert!(busy.provider.inputs().is_empty());
     assert!(prompt_deliverer.requests().is_empty());
 }
@@ -2319,6 +2373,39 @@ async fn a_dialog_over_a_turn_the_lead_read_in_its_terminal_stays_in_its_chat() 
         host_pass_reads_child(&lead.state, &mut pass, &lead.child, true).await;
         assert_eq!(lead.hears().await, first);
     }
+}
+
+/// A child moved to a new Host stops there at Claude's one-time question,
+/// before its first turn on that Host.
+#[tokio::test]
+async fn a_lead_hears_that_its_moved_child_asks_about_code_mode() {
+    let mut lead = MovedIntoChat::after(true).await;
+    assert_eq!(lead.hears().await, [""; 0]);
+    let path = lead
+        .state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{}.json", lead.child.binding.session_id));
+    report_child_at(
+        &lead.state,
+        &lead.child,
+        "4",
+        "ready",
+        "waiting",
+        ("input_required", Some("first-run-1")),
+        "0",
+    );
+    let mut report: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    report["agentRuntimeState"]["input_reason"] = json!("first_run_prompt");
+    fs::write(&path, report.to_string()).unwrap();
+    let mut pass = HostPass::default();
+    host_pass_reads_child(&lead.state, &mut pass, &lead.child, true).await;
+    let heard = lead.hears().await;
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert!(
+        heard[0].contains("is asking once whether to turn on Code Mode"),
+        "{heard:?}"
+    );
 }
 
 #[tokio::test]

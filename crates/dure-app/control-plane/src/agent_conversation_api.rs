@@ -1,9 +1,9 @@
 mod deliver_input;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentIdV1, AgentInputOriginV1, AgentInteractionBindingV1,
@@ -24,6 +24,7 @@ use crate::agent_conversation::{
     AgentConversationErrorV1, AgentConversationNotificationV1, AgentConversationService,
     AgentProviderCommandErrorV1, AgentProviderCommands,
 };
+use crate::runtime_login_failures::{LoginFailure, LoginFailures};
 use crate::{
     BACKEND_ERROR_KIND, BACKEND_PROTOCOL_API, BACKEND_RESPONSE_KIND, BackendDispatchError,
     BackendRequest, MAX_RESPONSE_BYTES, REQUEST_DEADLINE, REQUEST_IO_TIMEOUT, ServiceState,
@@ -222,6 +223,14 @@ pub struct AgentConversationRuntimeRegistry {
     /// start, whoever launched it (runtime recovery, a client's recover,
     /// startup restore).
     registered: Notify,
+    /// The conversations registered since the conversation loop last took
+    /// them, each once, so it holds one entry per conversation at most: a
+    /// turn a relaunch cut off is told on the step their registration wakes
+    /// (#3099).
+    registered_since: Mutex<BTreeSet<AgentInteractionSessionIdV1>>,
+    /// Each conversation whose exact runtime recovery could not reattach on
+    /// its own login, until a runtime registers for it (#2662).
+    login_failures: LoginFailures,
 }
 
 impl AgentConversationRuntimeRegistry {
@@ -256,19 +265,85 @@ impl AgentConversationRuntimeRegistry {
         {
             return Err(AgentConversationApiErrorV1::Conflict);
         }
+        let interaction_session_id = binding.interaction_session_id.clone();
         runtimes.insert(
-            binding.interaction_session_id.clone(),
+            interaction_session_id.clone(),
             BoundRuntime { binding, commands },
         );
         drop(runtimes);
+        self.login_failures.registered(&interaction_session_id);
+        if let Ok(mut since) = self.registered_since.lock() {
+            since.insert(interaction_session_id);
+        }
         self.registered.notify_one();
         Ok(())
+    }
+
+    /// Keeps that recovery could not reattach `binding`'s runtime on its own
+    /// login, with the runtime's code, until a runtime registers for its
+    /// conversation (#2662). A runtime that took the conversation meanwhile
+    /// keeps none. True when readers of the conversation read something new.
+    pub(crate) fn keep_login_failure(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        reason_code: &str,
+    ) -> bool {
+        self.login_failures.keep(binding, reason_code, || {
+            self.runtimes.read().is_ok_and(|runtimes| {
+                runtimes
+                    .get(&binding.interaction_session_id)
+                    .is_some_and(|bound| bound.binding.same_runtime_authority(binding))
+            })
+        })
+    }
+
+    /// Why recovery could not reattach `binding`'s runtime on its own login,
+    /// while that holds for this binding.
+    pub(crate) fn login_failure(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Option<LoginFailure> {
+        self.login_failures.of(binding)
+    }
+
+    /// The Agents whose login failure a registration cleared since the last
+    /// call, so their readers read them again: a registration that doesn't
+    /// start their queued input changes nothing else they read.
+    pub(crate) fn take_cleared_logins(&self) -> Vec<AgentIdV1> {
+        self.login_failures.take_cleared()
+    }
+
+    /// The conversation was stopped: nothing of it waits on its login.
+    pub(crate) fn forget_login_failure(
+        &self,
+        interaction_session_id: &AgentInteractionSessionIdV1,
+    ) {
+        self.login_failures.forget(interaction_session_id);
     }
 
     /// Resolves once a runtime has been registered. A registration while
     /// nobody waits is kept for the next wait, so none is missed.
     pub(crate) async fn registered(&self) {
         self.registered.notified().await;
+    }
+
+    /// The conversations registered since the last call, each once.
+    pub(crate) fn take_registered(&self) -> Vec<AgentInteractionSessionIdV1> {
+        self.registered_since
+            .lock()
+            .map(|mut since| std::mem::take(&mut *since).into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// Keeps `interaction_session_ids`, taken and not yet followed up, for
+    /// the next [`Self::take_registered`].
+    pub(crate) fn keep_registered(
+        &self,
+        interaction_session_ids: impl IntoIterator<Item = AgentInteractionSessionIdV1>,
+    ) {
+        if let Ok(mut since) = self.registered_since.lock() {
+            since.extend(interaction_session_ids);
+        }
     }
 
     pub fn retire(
@@ -1460,6 +1535,67 @@ mod tests {
             )
             .unwrap();
         assert!(registry.resolve(&binding).is_ok());
+    }
+
+    /// The conversation loop learns which conversations a registration
+    /// took over, each once however often it registered, and only once
+    /// (#3099).
+    #[test]
+    fn the_conversations_registered_since_they_were_last_taken_are_taken_once() {
+        let registry = AgentConversationRuntimeRegistry::default();
+        assert!(registry.take_registered().is_empty());
+        let binding = binding();
+        for _ in 0..2 {
+            registry
+                .register(binding.clone(), Arc::new(FakeCommands))
+                .unwrap();
+        }
+
+        assert_eq!(
+            registry.take_registered(),
+            std::slice::from_ref(&binding.interaction_session_id)
+        );
+        assert!(registry.take_registered().is_empty());
+
+        // One taken and not followed up is taken again.
+        registry.keep_registered([binding.interaction_session_id.clone()]);
+        assert_eq!(
+            registry.take_registered(),
+            std::slice::from_ref(&binding.interaction_session_id)
+        );
+        assert!(registry.take_registered().is_empty());
+    }
+
+    /// What recovery keeps of a runtime's own login lasts until a runtime
+    /// registers for its conversation, and a runtime that took it already
+    /// keeps none (#2662).
+    #[test]
+    fn a_registration_clears_the_login_recovery_could_not_reattach_on() {
+        let registry = AgentConversationRuntimeRegistry::default();
+        let binding = binding();
+        assert!(registry.keep_login_failure(&binding, "codex_app_server_credential_stale"));
+        assert_eq!(
+            registry
+                .login_failure(&binding)
+                .map(|login| login.reason_code),
+            Some("codex_app_server_credential_stale".into())
+        );
+
+        registry
+            .register(binding.clone(), Arc::new(FakeCommands))
+            .unwrap();
+        assert_eq!(registry.login_failure(&binding), None);
+        assert_eq!(
+            registry.take_cleared_logins(),
+            std::slice::from_ref(&binding.agent_id)
+        );
+        assert!(!registry.keep_login_failure(&binding, "codex_app_server_credential_stale"));
+        assert_eq!(registry.login_failure(&binding), None);
+        // Registering again clears nothing more.
+        registry
+            .register(binding.clone(), Arc::new(FakeCommands))
+            .unwrap();
+        assert!(registry.take_cleared_logins().is_empty());
     }
 
     /// A kept Agent resumed after its stop gets a new runtime in the same

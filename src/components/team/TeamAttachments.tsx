@@ -1,4 +1,10 @@
-import { useMemo, useState } from "react";
+import {
+	createContext,
+	type ReactNode,
+	useContext,
+	useMemo,
+	useState,
+} from "react";
 import { type MessageFile, MessageFileChip } from "@/components/agents/chat/ChatAttachments";
 import {
 	ChatMessageImages,
@@ -29,6 +35,31 @@ import { formatBytes } from "@/lib/usage/systemResources";
 const NONE: readonly TeamAttachment[] = [];
 const NO_MENTIONS: readonly TeamPrincipal[] = [];
 
+type TeamAttachmentPreviewHandler = (target: {
+	readonly conversation: ConversationKey;
+	readonly attachment: TeamAttachment;
+	readonly seq: number;
+}) => void;
+
+const TeamAttachmentPreviewContext =
+	createContext<TeamAttachmentPreviewHandler | null>(null);
+
+/** Lets a conversation surface (such as Work) open clicked message attachments
+ * in its own side preview rather than launching the OS viewer or a modal. */
+export function TeamAttachmentPreviewProvider({
+	onPreview,
+	children,
+}: {
+	onPreview: TeamAttachmentPreviewHandler | null;
+	children: ReactNode;
+}) {
+	return (
+		<TeamAttachmentPreviewContext.Provider value={onPreview}>
+			{children}
+		</TeamAttachmentPreviewContext.Provider>
+	);
+}
+
 interface ShownAttachment extends ShownMessageImage {
 	attachment: TeamAttachment;
 }
@@ -58,7 +89,7 @@ function pictureReader(actions: TeamChannelsActions, conversation: ConversationK
 }
 
 /** A text file of message `seq`, as the viewer opens it. */
-function viewedText(
+export function viewedText(
 	actions: TeamChannelsActions,
 	conversation: ConversationKey,
 	seq: number,
@@ -69,6 +100,7 @@ function viewedText(
 		key: attachment.id,
 		label: attachment.name,
 		preview: textPreviewOf(attachment) ?? "text",
+		byteSize: attachment.bytes,
 		read: () =>
 			textHead(actions, conversation, seq, attachment).promise.then((text) => {
 				if (!text) throw new Error("team_attachment_not_text");
@@ -107,6 +139,7 @@ export function teamPictures(
  * menu (#3114). */
 export function TeamAttachments({ conversation, message }: { conversation: ConversationKey; message: TeamMessage }) {
 	const { actions } = useTeamChannels();
+	const previewInSide = useContext(TeamAttachmentPreviewContext);
 	const attachments = message.attachments ?? NONE;
 	const images = useMemo(() => shownAttachments(message), [message]);
 	const texts = useMemo(() => textAttachments(message), [message]);
@@ -127,6 +160,10 @@ export function TeamAttachments({ conversation, message }: { conversation: Conve
 			return next;
 		});
 	const open = async (attachment: TeamAttachment) => {
+		if (previewInSide) {
+			previewInSide({ conversation, attachment, seq: message.seq });
+			return;
+		}
 		if (opening.has(attachment.id)) return;
 		mark(setOpening, attachment.id, true);
 		mark(setFailed, attachment.id, false);
@@ -145,6 +182,18 @@ export function TeamAttachments({ conversation, message }: { conversation: Conve
 		const size = formatBytes(attachment.bytes);
 		return kind ? `${kind} · ${size}` : size;
 	};
+	const onSelectImage = useMemo(
+		() =>
+			previewInSide
+				? (shown: ShownAttachment) =>
+						previewInSide({
+							conversation,
+							attachment: shown.attachment,
+							seq: message.seq,
+						})
+				: undefined,
+		[previewInSide, conversation, message.seq],
+	);
 	const fileOf = (attachment: TeamAttachment): MessageFile => ({
 		fileName: attachment.name,
 		detail: detailOf(attachment),
@@ -155,13 +204,24 @@ export function TeamAttachments({ conversation, message }: { conversation: Conve
 	if (attachments.length === 0) return null;
 	const shown = (
 		<div className="flex flex-col gap-1.5">
-			{images.length > 0 && <ChatMessageImages images={images} read={read} />}
+			{images.length > 0 && (
+				<ChatMessageImages
+					images={images}
+					read={read}
+					onSelect={onSelectImage}
+				/>
+			)}
 			{texts.map((attachment) => (
 				<TeamTextAttachment
 					key={attachment.id}
 					viewed={viewedText(actions, conversation, message.seq, attachment)}
 					head={textHead(actions, conversation, message.seq, attachment)}
 					file={fileOf(attachment)}
+					onOpen={
+						previewInSide
+							? () => previewInSide({ conversation, attachment, seq: message.seq })
+							: undefined
+					}
 				/>
 			))}
 			{files.length > 0 && (
@@ -174,6 +234,7 @@ export function TeamAttachments({ conversation, message }: { conversation: Conve
 		</div>
 	);
 	// Outside a conversation that lists them, the message's own files are the
-	// ones the viewer steps through.
-	return inConversation ? shown : <MessagePictures pictures={own}>{shown}</MessagePictures>;
+	// ones the viewer steps through. When a surface previews files in its own
+	// side pane (Work), no fallback modal viewer mounts here.
+	return inConversation || previewInSide ? shown : <MessagePictures pictures={own}>{shown}</MessagePictures>;
 }

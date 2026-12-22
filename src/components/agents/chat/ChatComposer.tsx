@@ -19,7 +19,6 @@ import {
 	AgentLaunchInPaneControl,
 	AgentLaunchSelectionSurfaceControls,
 } from "@/components/agents/AgentLaunchSelectionControls";
-import { AgentSlackShare } from "@/components/agents/chat/AgentSlackShare";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
 import { QueuedNotice } from "@/components/agents/chat/ChatNotice";
 import { useComposerPalette } from "@/components/agents/chat/useComposerPalette";
@@ -121,6 +120,8 @@ export function ChatComposer({
 	attachmentTarget = CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
 	onNewConversation,
 	runtimeRepair,
+	placeholder,
+	ariaLabel,
 }: {
 	session: AgentChatSessionView;
 	paneApi?: IDockviewPanelProps["api"];
@@ -142,6 +143,12 @@ export function ChatComposer({
 	/** A runtime change, such as an account switch, did not start the
 	 * session; its Resume. */
 	runtimeRepair?: ChatRuntimeRepairView;
+	/** Optional placeholder override, used where the composer sits beside
+	 * another conversation box. */
+	placeholder?: string;
+	/** Optional accessible name override so assistive technology distinguishes
+	 * this box from an adjacent conversation box even after text is typed. */
+	ariaLabel?: string;
 }) {
 	const identity = session.draftIdentity;
 	const chatDraft = useAgentChatDraft(identity);
@@ -766,6 +773,8 @@ export function ChatComposer({
 			input={{
 				ref: inputRef,
 				value: draft,
+				...(placeholder ? { placeholder } : {}),
+				...(ariaLabel ? { "aria-label": ariaLabel } : {}),
 				onValueChange: (value) => {
 					beginInputLatencySample();
 					setDraft(value);
@@ -809,11 +818,6 @@ export function ChatComposer({
 							{t("agents.chat.switching")}
 						</TextShimmer>
 					)}
-					<AgentSlackShare
-						key={`${session.draftIdentity.backendProfileId}:${session.draftIdentity.agentId}:${session.draftIdentity.interactionSessionId}`}
-						identity={session.draftIdentity}
-						disabled={disabled || draftMoving || replacementInFlight || session.phase !== "ready"}
-					/>
 				</>
 			}
 			action={

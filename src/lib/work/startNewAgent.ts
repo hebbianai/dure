@@ -2,7 +2,7 @@ import {
 	parseAgentExecutionProfileV1,
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
-import { cloudProblem, cloudProvider, sameCloudPlace } from "./cloudPlace";
+import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace } from "./cloudPlace";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
 import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
 import { resolveAgentRuntimeCredentialPreparation } from "@/lib/agents/agentRuntimeCredentialSwitch";
@@ -64,11 +64,14 @@ const savedFiles = new Map<
 async function prepare(
 	request: StartNewAgentRequest,
 ): Promise<PreparedNewAgent> {
+	if (request.cloud && !cloudWriter(request.provider))
+		throw new Error(t("work.new.backendRequired"));
 	const problem = cloudProblem(
 		request.provider,
 		request.cloud,
 		request.files.length,
 		Boolean(request.projectId || request.folderPath),
+		request.accountId,
 	);
 	if (problem) throw new Error(problem);
 	if (request.cloud && request.hostId) throw invalidRunReceipt();
@@ -250,6 +253,9 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			throw new NewAgentNotStarted(cause);
 		}
 	}
+	// A stored attempt can still read an earlier answer on this build.
+	if (attempt.request.cloud && !cloudWriter(attempt.request.provider))
+		throw new NewAgentNotStarted(new Error(t("work.new.backendRequired")));
 	const previousUncertainty = attempt.uncertain;
 	attempt.uncertain = true;
 	try {
@@ -267,6 +273,7 @@ export const startNewAgent: StartNewAgent = async (request) => {
 				(dureBackendCapabilityMissing(cause, "agent_spawn.start.v1") ||
 					dureBackendCapabilityMissing(cause, "agent_spawn.cloud.v1") ||
 					dureBackendCapabilityMissing(cause, "agent_spawn.cloud_claude.v1") ||
+					dureBackendCapabilityMissing(cause, "agent_spawn.cloud_antigravity.v1") ||
 					dureBackendRefused(cause, "backend_transport_operation_not_listed"))
 			) {
 				return unlock(retained, new Error(t("work.new.backendRequired")));
@@ -380,6 +387,8 @@ async function completeStart(
 	);
 	if ("refused" in opened || opened.conversation !== conversation.conversation)
 		throw new Error(t("work.conversation.reading"));
+	// The main window joins this receipt and the conversation feed. Never
+	// hold a successful start open for a second read of the running agent.
 	await forgetNewAgentAttempt(request.requestId);
 	savedFiles.delete(request.requestId);
 	return {

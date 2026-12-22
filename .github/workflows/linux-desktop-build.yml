@@ -3,8 +3,9 @@ name: Linux desktop package build
 # Builds unsigned Linux x86_64 and arm64 AppImage and Debian packages and starts
 # each one under a virtual display. The release workflow calls this with the
 # version-only tag commit; its own signing job adds the updater signatures. Pull
-# requests and dispatches call it through linux-desktop.yml, which first waits
-# its hosted macOS turn; the release never waits.
+# requests and dispatches call it through linux-desktop.yml, where a pull
+# request's run first gives way to main and release work; the release never
+# waits.
 on:
   workflow_call:
     inputs:
@@ -43,9 +44,12 @@ jobs:
   supply:
     name: Hmux for Linux
     # The Hmux sidecars, the Linux SSH host runtimes and the checkout helper
-    # compile C code with the pinned Ghostty Zig toolchain, a macOS ARM64
-    # executable. Build them here for both Linux architectures.
-    runs-on: macos-15
+    # compile C code with the pinned Ghostty Zig toolchain. Its Linux x86_64
+    # build gives both Linux musl proofs the same bytes as a Mac does (the
+    # proof script pins them), so a hosted Linux runner builds them for both
+    # Linux architectures instead of a Mac. A release's macOS build waits for
+    # this job and takes the SSH host runtimes and the helper from here too.
+    runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
       contents: read
@@ -116,7 +120,8 @@ jobs:
           name: ${{ env.ARTIFACT_PREFIX }}-supply
           path: ${{ runner.temp }}/linux-supply.tar.gz
           if-no-files-found: error
-          retention-days: 7
+          # A release's macOS build takes it too, after its approval.
+          retention-days: 14
       - name: Pack the compiled dependencies for the next release
         id: dependencies-pack
         if: inputs.release-dependencies
@@ -237,6 +242,22 @@ jobs:
       # `dure backend install` sends to a Linux host.
       - name: Finish the AppImage and Debian packages
         run: node scripts/linux-release-packages.mjs finish src-tauri/target/release/bundle "${{ matrix.arch }}"
+      # What both finished packages ship, as the release's macOS build checks
+      # its app. A source from before #2866's take has no such check yet.
+      - name: Check the packages' Linux SSH host programs against the supply
+        run: |
+          if ! grep -Fq 'linux-desktop-supply.mjs ssh-programs' package.json; then
+            echo "This source predates one build of the SSH host programs for both apps; nothing to check."
+            exit 0
+          fi
+          trees="$RUNNER_TEMP/packaged-ssh-programs"
+          mkdir "$trees" "$trees/deb" "$trees/appimage"
+          dpkg-deb -x src-tauri/target/release/bundle/deb/*.deb "$trees/deb"
+          image=$(ls "$PWD"/src-tauri/target/release/bundle/appimage/*.AppImage)
+          (cd "$trees/appimage" && "$image" --appimage-extract >/dev/null)
+          for resources in "$trees"/deb/usr/lib/*/resources "$trees"/appimage/squashfs-root/usr/lib/*/resources; do
+            node scripts/linux-desktop-supply.mjs check "$RUNNER_TEMP/linux-supply" "$resources"
+          done
       - name: Collect the packages
         run: node scripts/linux-release-packages.mjs collect src-tauri/target/release/bundle "${{ matrix.arch }}" "$RUNNER_TEMP/linux-packages"
       # Uploaded before the smoke so a failed smoke still leaves the packages

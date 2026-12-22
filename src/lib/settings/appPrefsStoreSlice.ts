@@ -1,8 +1,9 @@
 // App preferences store slice — persisted user preferences (terminal font and
 // behavior, appearance, notifications, language, custom themes, shortcut
-// overrides) plus the cumulative usage stats. Extracted from store.ts as a
-// composition slice (precedent: sessionRuntimeStoreSlice); implementations
-// moved verbatim so update and merge semantics are unchanged.
+// overrides, the quick message shortcut) plus the cumulative usage stats.
+// Extracted from store.ts as a composition slice (precedent:
+// sessionRuntimeStoreSlice); implementations moved verbatim so update and
+// merge semantics are unchanged.
 import type { LangSetting } from "@/lib/i18n";
 import { normalizeSessionsViewOptions } from "@/lib/sessions/sessionsViewOptions";
 import {
@@ -34,6 +35,10 @@ import { normalizeQuickCommands } from "@/lib/workspace/pane/quickCommands";
 export interface AppPrefsStoreSlice {
 	/** 사용자가 다시 지정한 단축키 (명령 id → 조합, null=할당 없음, lib/shortcutBindings) */
 	shortcutOverrides: Record<string, ShortcutOverride>;
+	/** The system-wide key that opens the quick message box, as the native
+	 * side's accelerator text (lib/quickMessage/systemShortcut); null while
+	 * the person has set none. */
+	quickMessageShortcut: string | null;
 	terminalFontSize: number;
 	/** 터미널 동작 설정 (설정 창 '터미널' 페이지) — 새/기존 터미널에 적용 */
 	terminalPrefs: TerminalPrefs;
@@ -50,6 +55,7 @@ export interface AppPrefsStoreSlice {
 
 	setShortcutOverride: (id: string, chord: ShortcutOverride) => void;
 	resetShortcutOverride: (id: string) => void;
+	setQuickMessageShortcut: (accelerator: string | null) => void;
 	setTerminalFontSize: (n: number | ((cur: number) => number)) => void;
 	setTerminalPrefs: (p: Partial<TerminalPrefs>) => void;
 	setUiPrefs: (p: Partial<UiPrefs>) => void;
@@ -73,6 +79,7 @@ type SliceSet = (
 export function createAppPrefsStoreSlice(set: SliceSet): AppPrefsStoreSlice {
 	return {
 		shortcutOverrides: {},
+		quickMessageShortcut: null,
 		terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE,
 		terminalPrefs: DEFAULT_TERMINAL_PREFS,
 		uiPrefs: DEFAULT_UI_PREFS,
@@ -91,6 +98,10 @@ export function createAppPrefsStoreSlice(set: SliceSet): AppPrefsStoreSlice {
 				const next = withoutShortcutOverride(s.shortcutOverrides, id);
 				return next === s.shortcutOverrides ? {} : { shortcutOverrides: next };
 			}),
+
+		setQuickMessageShortcut: (accelerator) =>
+			// The same key again writes nothing, so other windows load nothing.
+			set((s) => (s.quickMessageShortcut === accelerator ? s : { quickMessageShortcut: accelerator })),
 
 		setTerminalFontSize: (n) =>
 			set((s) => {

@@ -63,7 +63,7 @@ pub(super) async fn drive_locked(
     }
 
     if close.intent.stopped_transition.is_some() {
-        stop_failed_structured_target(state, close).await?;
+        stop_failed_target(state, close).await?;
         let stopped =
             advance_close(state, close, AgentRuntimeCloseAdvanceV1::Stopped, None).await?;
         super::agent_runtime_remove_apply::finish_locked(state, &stopped).await?;
@@ -130,7 +130,7 @@ pub(super) async fn drive_locked(
     Ok(CloseDriveOutcome::Stopped)
 }
 
-async fn stop_failed_structured_target(
+async fn stop_failed_target(
     state: &ServiceState,
     close: &AgentRuntimeCloseRecordV1,
 ) -> Result<(), BackendDispatchError> {
@@ -150,21 +150,42 @@ async fn stop_failed_structured_target(
     {
         return Err(conflict("agent_runtime_stop_conflict"));
     }
-    let Some(dure_app::AgentRuntimeReplacementAuthorityV1(
-        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
-    )) = transition.replacement_authority.as_ref()
-    else {
-        return Ok(());
-    };
-    let runtime = state
-        .structured_runtimes
-        .resolve(&binding.provider_id)
-        .ok_or_else(|| retry("agent_runtime_stop_runtime_unavailable"))?;
-    runtime
-        .stop_current(binding)
-        .await
-        .map(|_| ())
-        .map_err(structured_provider_runtime_error)
+    match transition
+        .replacement_authority
+        .as_ref()
+        .map(|authority| &authority.0)
+    {
+        None => Ok(()),
+        Some(AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }) => {
+            let runtime = state
+                .structured_runtimes
+                .resolve(&binding.provider_id)
+                .ok_or_else(|| retry("agent_runtime_stop_runtime_unavailable"))?;
+            runtime
+                .stop_current(binding)
+                .await
+                .map(|_| ())
+                .map_err(structured_provider_runtime_error)
+        }
+        Some(AgentRuntimeBindingAuthorityV1::NativeCli { authority }) => {
+            super::agent_runtime_transition_apply::native::stop_replacement_target(
+                state,
+                authority,
+                "close",
+                &close.intent.operation_id,
+            )
+            .await
+            .map_err(|error| match error {
+                super::agent_runtime_transition_apply::native::ReplacementStopFailure::Refused => {
+                    conflict("agent_runtime_stop_conflict")
+                }
+                super::agent_runtime_transition_apply::native::ReplacementStopFailure::Retryable(
+                    error,
+                ) => BackendDispatchError::from(error)
+                    .with_disposition(BackendFailureDispositionV1::RetrySame),
+            })
+        }
+    }
 }
 
 async fn retain_source(
@@ -189,6 +210,7 @@ async fn advance_close(
     advance: AgentRuntimeCloseAdvanceV1,
     resting_turn: Option<&dure_app_sqlite::RestingTurn>,
 ) -> Result<AgentRuntimeCloseRecordV1, BackendDispatchError> {
+    let stopped = matches!(advance, AgentRuntimeCloseAdvanceV1::Stopped);
     let advanced = state
         .store
         .advance_close_with_resting_turn(
@@ -203,6 +225,15 @@ async fn advance_close(
         )
         .await
         .map_err(store_error)?;
+    // Nothing of a stopped conversation waits on its login (#2662).
+    if stopped
+        && let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
+            &close.intent.source_authority
+    {
+        state
+            .agent_conversation_runtimes
+            .forget_login_failure(&binding.interaction_session_id);
+    }
     crate::agent_runtime_changes::announce(state, &close.intent.source.agent_id).await;
     Ok(advanced)
 }

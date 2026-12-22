@@ -67,6 +67,7 @@ export function AgentContextMenu({
   agent,
   children,
   presentFork,
+  lead,
   more,
   footer,
   dropdown = false,
@@ -76,6 +77,8 @@ export function AgentContextMenu({
   presentFork: AgentForkPresenter;
   /** A button opens a dropdown. Other surfaces use a context menu. */
   dropdown?: boolean;
+  /** The one action the surface leads with, before Rename. */
+  lead?: ReactNode;
   /** Matching menu items after Rename, before the fork entries. */
   more?: ReactNode;
   /** Actions kept separate from the fork providers at the bottom. */
@@ -97,6 +100,7 @@ export function AgentContextMenu({
         {/* As wide as its longest entry: what a fork takes with it is never cut. */}
         <Content className={dropdown ? "w-max min-w-60 max-w-[calc(100vw-1rem)]" : "min-w-60"}>
           {!dropdown && <Label>{agentDisplayName(agent)}</Label>}
+          {lead}
           <Item
             onSelect={() => window.setTimeout(() => setRenameOpen(true), 0)}
           >

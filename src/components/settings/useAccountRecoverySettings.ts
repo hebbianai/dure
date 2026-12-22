@@ -13,16 +13,11 @@ import {
 import { registerDureProviderCredentialProfile } from "@/lib/ipc/dureProviderCredentialProfile";
 import { useStore } from "@/store";
 import type { Provider } from "@/types";
-import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
-export function useAccountRecoverySettings(
-	authority?: DureBackendRouteAuthorityV1,
-) {
+export function useAccountRecoverySettings() {
 	const accounts = useStore((state) => state.accounts);
 	const [profiles, setProfiles] = useState<DureBackendProfileSummary[]>([]);
-	const [backendId, setBackendId] = useState<string | undefined>(
-		authority?.profileId,
-	);
+	const [backendId, setBackendId] = useState<string>();
 	const [provider, setProvider] = useState<Provider>("codex");
 	const [observed, setSnapshot] = useState<RecoverySettingsSnapshot>();
 	const [enabled, setEnabled] = useState(false);
@@ -42,7 +37,6 @@ export function useAccountRecoverySettings(
 		[backendId],
 	);
 	useEffect(() => {
-		if (authority) return;
 		let current = true;
 		void listDureBackendProfiles()
 			.then((next) => {
@@ -56,10 +50,9 @@ export function useAccountRecoverySettings(
 		return () => {
 			current = false;
 		};
-	}, [authority]);
-	const local = authority
-		? authority.target.source === "local"
-		: profiles.find((profile) => profile.id === backendId)?.kind === "local";
+	}, []);
+	const local =
+		profiles.find((profile) => profile.id === backendId)?.kind === "local";
 	// App accounts are offered only on this computer's backend, where the app
 	// registers them.
 	const choicesOf = (next: RecoverySettingsSnapshot | undefined) =>
@@ -77,7 +70,7 @@ export function useAccountRecoverySettings(
 		setLoading(true);
 		setError(undefined);
 		void client
-			.get(provider, authority)
+			.get(provider)
 			.then((next) => {
 				if (!current) return;
 				setSnapshot(next);
@@ -102,7 +95,7 @@ export function useAccountRecoverySettings(
 		return () => {
 			current = false;
 		};
-	}, [client, provider, revision, authority]);
+	}, [client, provider, revision]);
 	const { choices } = choicesOf(snapshot);
 	const options = new Map(choices.map(({ id, name }) => [id, name]));
 	async function save() {

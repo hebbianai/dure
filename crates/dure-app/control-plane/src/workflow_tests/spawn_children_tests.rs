@@ -545,10 +545,14 @@ async fn a_parent_reads_no_new_outcome_for_the_turn_a_chat_child_lost_to_its_res
     .await;
     assert_eq!(settlement(&state).await, finished);
     assert_eq!(outcome_id(&state).await.unwrap(), answered);
-    let activity = crate::agent_conversation_activity::observe(&state.store, &child.plan.agent_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let activity = crate::agent_conversation_activity::observe(
+        &state.store,
+        &state.agent_conversation_runtimes,
+        &child.plan.agent_id,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!((activity.activity, activity.attention), ("waiting", "none"));
 
     let page = crate::agent_conversation_outcome::read_tail(&state.store, &chat.binding, 128)

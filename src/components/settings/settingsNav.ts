@@ -64,7 +64,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
           ...titles("general", "autoSaveFiles autoSaveDelay defaultDiffView diffWordWrap diffFileTree minimap markdownReviewNotes")],
       }),
       page("shortcuts", Keyboard, t("settings.shortcuts.title"), {
-        shortcuts: [...labels("shortcuts"), ...allShortcuts().map(s => t(s.command))],
+        shortcuts: [...labels("shortcuts"), t("app.quickMessage.title"), ...allShortcuts().map(s => t(s.command))],
       }),
       page("notifications", Bell, t("settings.notifications.title"), {
         notifications: [...labels("notifications"), t("settings.notifications.sound.none"), t("settings.notifications.test.send")],
@@ -97,7 +97,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
         storage: [...labels("storage"), t("settings.nav.keyword.paths"), t("settings.nav.keyword.settingsFileLocation"),
           "DURE_HOME", ".dure", "agents.json"],
         updates: [t("settings.general.appUpdates.section"), t("settings.general.appUpdates.check"),
-          t("settings.general.appUpdates.installedVersion"), t("agents.update.auto.title")],
+          t("settings.general.appUpdates.installedVersion"), t("settings.general.appUpdates.betaTitle"), t("agents.update.auto.title")],
       }),
       page("privacy", Lock, t("settings.nav.privacy"), {
         privacy: [t("settings.privacy.title"), ...labels("privacy")], ...(mac ? { macos: labels("macosPerms") } : {}),

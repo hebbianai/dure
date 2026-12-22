@@ -78,7 +78,7 @@ function listOf(sessions: HubProbeSession[], talks: string[]): WorkList {
 		layout: { desktop_order: [], placements: {} },
 		said: [said],
 	};
-	return projectWork(model, now).list;
+	return projectWork(model).list;
 }
 
 const talkKey = (id: string) => recentKey("qa-hub", `cnv-${id}`);

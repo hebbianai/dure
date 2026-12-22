@@ -65,6 +65,10 @@ export interface TerminalAttachRecovery {
 	/** Opens the running unlisted session holding this conversation in Sessions.
 	 * Absent when the holder is only starting or Sessions cannot show it. */
 	readonly openHeldSession?: () => void;
+	/** No exact resume target exists (for example, no recorded provider
+	 * conversation, checkout, or project). Keeps the ended notice without
+	 * offering a Resume button that cannot work. */
+	readonly unresumable?: boolean;
 	/** Takes the ended Agent off this surface: the way on when there is no
 	 * session to resume or to show. */
 	readonly close?: () => void;

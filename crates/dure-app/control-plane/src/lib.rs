@@ -4,6 +4,7 @@
 #[cfg(not(unix))]
 compile_error!("dure-control-plane builds only for Unix targets");
 
+mod account_usage;
 pub mod acp_connection_driver;
 mod acp_timeline_bridge;
 mod agent_change_feed;
@@ -127,9 +128,10 @@ mod provider_executable;
 mod provider_login_observation;
 mod provider_recovery_api;
 mod provider_sign_in;
+#[cfg(target_os = "macos")]
+mod release_signature;
 mod release_use;
 pub use release_use::release_use;
-mod slack_connector;
 mod workspace_environment;
 use provider_executable::resolve_provider_executable;
 mod provider_model_catalog;
@@ -141,6 +143,7 @@ mod pull_requests;
 mod request_execution;
 mod reread;
 mod run_links;
+mod runtime_login_failures;
 mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
@@ -786,7 +789,6 @@ struct ServiceDescriptor {
 struct ServiceState {
     scope_id: String,
     browser: browser_service::BrowserService,
-    slack: slack_connector::SlackConnectorService,
     phone_hub: phone_hub::PhoneHubService,
     descriptor: ServiceDescriptor,
     canonical_descriptor_path: PathBuf,
@@ -811,6 +813,8 @@ struct ServiceState {
     credential_aware_workflow_launcher:
         Arc<dyn workflow_launch::CredentialAwareWorkflowSessionLauncher>,
     workflow_prompt_deliverer: Arc<dyn WorkflowPromptDeliverer>,
+    /// Messages typed into terminals that have no inbox (#1925).
+    typed_messages: agent_inbox::TypedMessages,
     workflow_prompt_activity_observer: Arc<dyn WorkflowPromptActivityObserver>,
     workspace_acquirer: Arc<dyn workspace_git::WorkspaceAcquirer>,
     pull_requests: pull_requests::PullRequestService,
@@ -950,8 +954,8 @@ impl ServiceState {
     }
 
     async fn wait_for_mutation_authority(&self) {
-        // Staged activation is published by another process. Both persisted
-        // Slack ingress and goal continuation wait for this same authority.
+        // Staged activation is published by another process. Goal
+        // continuation waits for this authority.
         while !self.is_mutation_authority() {
             tokio::time::sleep(self.replacement.poll()).await;
         }
@@ -3374,6 +3378,12 @@ async fn create_existing_session_run(
     }
     let session = neutral_worker_session(&body.session)?;
     verify_exact_orchestration_session(state, &body.session).await?;
+    wait_for_pending_native_transition_publish(
+        state,
+        &body.session,
+        PENDING_TRANSITION_BINDING_WAIT,
+    )
+    .await;
     let run_authority = match state
         .store
         .orchestration_run_authority_for_exact_session(&body.session)
@@ -4038,12 +4048,31 @@ async fn dispatch_context_target(
     state: &ServiceState,
     session: &WorkflowSessionGenerationV1,
 ) -> Result<InteractionTarget, BackendDispatchError> {
+    match dispatch_of_session(state, session).await? {
+        SessionDispatch::Bound(target) => Ok(target),
+        SessionDispatch::Unassigned => Err(session_dispatch_unassigned()),
+    }
+}
+
+/// What binds a live Session generation.
+enum SessionDispatch {
+    /// The Dispatch whose inbox it reads.
+    Bound(InteractionTarget),
+    /// No Dispatch: [`session_dispatch_unassigned`].
+    Unassigned,
+}
+
+/// The Dispatch that binds this live Session generation, if any.
+async fn dispatch_of_session(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+) -> Result<SessionDispatch, BackendDispatchError> {
     let error = match state
         .store
         .orchestration_target_for_exact_session(session)
         .await
     {
-        Ok(target) => return Ok(target),
+        Ok(target) => return Ok(SessionDispatch::Bound(target)),
         Err(error) => error,
     };
     if !matches!(&error, DomainStoreErrorV1::IdentityConflict { .. }) {
@@ -4056,16 +4085,78 @@ async fn dispatch_context_target(
         .map_err(dispatch_context_error)?;
     if inspection.target.is_none() {
         verify_exact_orchestration_session(state, session).await?;
-        return Err(session_dispatch_unassigned());
+        wait_for_pending_native_transition_publish(
+            state,
+            session,
+            PENDING_TRANSITION_BINDING_WAIT,
+        )
+        .await;
+        if let Ok(target) = state
+            .store
+            .orchestration_target_for_exact_session(session)
+            .await
+        {
+            return Ok(SessionDispatch::Bound(target));
+        }
+        return Ok(SessionDispatch::Unassigned);
     }
     Err(orchestration_store_error(error)
         .with_disposition(BackendFailureDispositionV1::StaleGeneration))
 }
 
+/// How long an orchestration lookup or enrollment waits for an in-flight
+/// native restart/transition to publish its target Session's binding and
+/// commit before refusing with `session_agent_binding_missing` (#1371).
+const PENDING_TRANSITION_BINDING_WAIT: Duration = Duration::from_secs(5);
+const PENDING_TRANSITION_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Waits up to `max_wait` while an active native runtime transition is
+/// publishing `session` as its target Session (`SourceStopped` or
+/// `TargetStarted`). Returns `true` if a pending transition was observed so
+/// the caller can re-check store state; returns `false` immediately when no
+/// transition targets `session`.
+async fn wait_for_pending_native_transition_publish(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+    max_wait: Duration,
+) -> bool {
+    if !state
+        .store
+        .has_pending_native_transition_for_session(session)
+        .await
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    let mut feed = state
+        .agent_runtime_changes
+        .feed_with_coalesce(Duration::ZERO);
+    let deadline = tokio::time::Instant::now() + max_wait;
+    loop {
+        if !state
+            .store
+            .has_pending_native_transition_for_session(session)
+            .await
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+            return true;
+        };
+        if remaining.is_zero() {
+            return true;
+        }
+        let step = remaining.min(PENDING_TRANSITION_POLL_INTERVAL);
+        let _ = tokio::time::timeout(step, feed.next()).await;
+    }
+}
+
 /// Hmux observed this Session generation as live, but no Dispatch binds it,
 /// so it has no durable inbox yet. Only the Session's own context lookup can
-/// enroll it; a message to it cannot be delivered until then. Exact-session
-/// methods report this as terminal.
+/// enroll it; no message opens in its inbox until then, and what this backend
+/// writes to its agent is typed instead ([`agent_inbox::AgentInbox`], #1925).
+/// Exact-session methods report this as terminal.
 fn session_dispatch_unassigned() -> BackendDispatchError {
     BackendDispatchError {
         code: "orchestration_generation_conflict".into(),
@@ -4156,9 +4247,6 @@ async fn dispatch_authorized(
     authority: BackendRequestAuthority,
     request: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
-    if request.operation == slack_connector::OPERATION {
-        return boxed_operation(|| state.slack.dispatch(&request.body)).await;
-    }
     if request.operation == browser_service::OPERATION {
         return boxed_operation(|| state.browser.dispatch(&state.store, &request.body)).await;
     }
@@ -4309,7 +4397,9 @@ async fn dispatch_authorized(
                 return Err("backend_shutdown_invalid".into());
             }
             match (body.mode.as_str(), body.target) {
-                ("stop", None) if state.is_mutation_authority() => {}
+                ("stop", None) if state.is_mutation_authority() => {
+                    Ok(json!({ "schemaVersion": 1, "status": "stopping" }))
+                }
                 ("replace", Some(target_hint)) => {
                     let intent = read_shutdown_replacement_intent(state)?;
                     if !valid_replacement_direction(
@@ -4321,10 +4411,20 @@ async fn dispatch_authorized(
                     if intent.target != target_hint {
                         return Err("backend_shutdown_intent_mismatch".into());
                     }
+                    // The Hosts this backend gave its agents go to the one
+                    // that replaces it, which takes them from this process
+                    // only (#2843). Readers of the plain answer read status.
+                    let started_hosts = state
+                        .credential_aware_workflow_launcher
+                        .started_hosts_to_carry();
+                    Ok(json!({
+                        "schemaVersion": 1,
+                        "status": "stopping",
+                        "startedHosts": started_hosts,
+                    }))
                 }
-                _ => return Err("backend_shutdown_invalid".into()),
+                _ => Err("backend_shutdown_invalid".into()),
             }
-            Ok(json!({ "schemaVersion": 1, "status": "stopping" }))
         }
         "backend.ping" => {
             if request.body != json!({ "schemaVersion": 1 }) {
@@ -4358,6 +4458,9 @@ async fn dispatch_authorized(
                 .iter()
                 .any(|capability| {
                     capability == agent_start::CAPABILITY
+                        || (capability == "agent_spawn.cloud_antigravity.v1"
+                            && request.body["providerId"] == "antigravity"
+                            && request.body["worktree"]["kind"] == "cloud")
                         || (capability == "agent_spawn.cloud_claude.v1"
                             && request.body["providerId"] == "claude"
                             && request.body["worktree"]["kind"] == "cloud")
@@ -4899,6 +5002,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
     if peer_uid(&stream)? != unsafe { libc::geteuid() } {
         return Ok(());
     }
+    // Which process connected, and when it started: an agent's secret goes
+    // only to its own session (#2843).
+    let peer = phone_hub::personal_secret::peer_of(&stream);
     let mut reader = BufReader::new(stream);
     let mut persistent = false;
     loop {
@@ -4920,10 +5026,22 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         if source.len() as u64 > MAX_REQUEST_BYTES || !source.ends_with(b"\n") {
             return Ok(());
         }
-        let request: BackendRequest = match serde_json::from_slice(&source) {
+        let mut request: BackendRequest = match serde_json::from_slice(&source) {
             Ok(request) => request,
             Err(_) => return Ok(()),
         };
+        // What may hold a secret's value is zeroed once read, and its body
+        // when it goes, however the request ends (#2843). It is served once
+        // this build advertises it, one request a connection.
+        let secret = request.operation == phone_hub::personal_secret::OPERATION;
+        let secret_body = secret.then(|| {
+            phone_hub::personal_secret::wipe_bytes(&mut source);
+            phone_hub::personal_secret::Wiped(std::mem::take(&mut request.body))
+        });
+        let serve_secret = secret
+            && phone_hub::personal_secret::served()
+            && !persistent
+            && !requests_persistent_connection(&request);
         if request.operation == agent_conversation_api::SUBSCRIBE_OPERATION {
             return agent_conversation_api::handle_subscription(state, reader, request).await;
         }
@@ -4970,8 +5088,28 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                         let dispatch_state = Arc::clone(&state);
                         let gone = request_execution::client_gone(reader.get_ref());
                         let started = std::time::Instant::now();
+                        // The same process still, now that its request is read:
+                        // on macOS the kernel names who last used its end (#2843).
+                        let peer = peer.clone().filter(|peer| {
+                            serve_secret
+                                && phone_hub::personal_secret::peer_of(reader.get_ref()).as_ref()
+                                    == Some(peer)
+                        });
                         let outcome =
                             request_execution::execute(policy, permit, gone, async move {
+                                // Served on this socket alone, where the
+                                // caller's process is known.
+                                if let Some(body) = secret_body {
+                                    if !serve_secret {
+                                        return Err("backend_operation_unsupported".into());
+                                    }
+                                    return phone_hub::personal_secret::dispatch(
+                                        &dispatch_state,
+                                        peer.as_ref(),
+                                        &body.0,
+                                    )
+                                    .await;
+                                }
                                 dispatch_authorized(&dispatch_state, authority, &request).await
                             })
                             .await;
@@ -4991,12 +5129,16 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         };
         let should_shutdown =
             request_operation == "backend.shutdown" && response["kind"] == BACKEND_RESPONSE_KIND;
-        let mut response = serde_json::to_vec(&response)?;
+        let mut answered = response;
+        let mut response = serde_json::to_vec(&answered)?;
+        if secret {
+            phone_hub::personal_secret::wipe_json(&mut answered);
+        }
         if request_persistent {
             response.push(b'\n');
         }
         let stream = reader.get_mut();
-        timeout(REQUEST_IO_TIMEOUT, async {
+        let written = timeout(REQUEST_IO_TIMEOUT, async {
             stream.write_all(&response).await?;
             if request_persistent {
                 stream.flush().await
@@ -5004,9 +5146,14 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                 stream.shutdown().await
             }
         })
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "backend response timed out"))??;
+        .await;
+        if secret {
+            phone_hub::personal_secret::wipe_bytes(&mut response);
+        }
+        written
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "backend response timed out"))??;
         if should_shutdown {
+            replacement::handover::wait_until_read(&mut reader, &answered).await;
             state.shutdown.notify_one();
             return Ok(());
         }

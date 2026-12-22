@@ -13,6 +13,7 @@ use crate::audit::AuditEntry;
 use crate::conversation::{
     Conversation, Delivery, DeliveryState, Message, NotDelivered, SignedAs, Visibility,
 };
+use crate::decision::Decision;
 use crate::file::{Received, Upload};
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, InviteId, LimitKind,
@@ -332,6 +333,18 @@ pub enum Command {
         #[serde(deserialize_with = "crate::wire::stated")]
         to: Option<Retention>,
     },
+    /// Keeps what the person answered on the card of message `seq`'s
+    /// question as decided for its project (#2846): every agent of the
+    /// project reads it before it asks. Only the person keeps one, and kept
+    /// again it is the same decision.
+    KeepDecision {
+        conversation: ResourceId,
+        seq: u64,
+    },
+    /// Takes a decision away. Only the person does.
+    RemoveDecision {
+        number: u64,
+    },
     /// A command this build does not know. It is refused, never guessed at.
     #[serde(other)]
     Unsupported,
@@ -401,6 +414,14 @@ pub enum Reply {
     /// The file is kept, under this id, for its uploader to attach.
     Uploaded {
         attachment: AttachmentId,
+    },
+    /// The decision is kept under `number`. `left` is the oldest of its
+    /// project, which it pushed out: a project keeps at most
+    /// [`MAX_DECISIONS`](crate::decision::MAX_DECISIONS).
+    Decided {
+        number: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left: Option<Box<Decision>>,
     },
     /// A reply a newer host gave that this build does not know. The
     /// command was carried out; no more is known of what it answered.
@@ -522,6 +543,10 @@ pub enum Refusal {
     InvalidAsk(Why),
     /// What a message answers can't be answered so.
     InvalidAnswer(Why),
+    /// What the person would keep can't be decided for a project: no
+    /// question answered on its card, a permission, or one asked for no
+    /// project.
+    InvalidDecision(Why),
     TooManyAttachments,
     /// No such file for the author to attach, or for the asker to fetch
     /// through that message. Someone else's file, one of another
@@ -813,6 +838,12 @@ pub enum Change {
         conversation: ResourceId,
         id: AttachmentId,
     },
+    /// Keeps a decision of the person's for its project.
+    PutDecision(Box<Decision>),
+    /// Takes the decision numbered `number` away.
+    DropDecision {
+        number: u64,
+    },
     /// Appends an entry to the audit log. It names its own place and the
     /// hash of the entry before it: a store that finds either wrong
     /// refuses the whole change set.
@@ -866,6 +897,7 @@ impl Change {
             | Self::AppendMessage(_)
             | Self::EditMessage { .. }
             | Self::PutUpload(_)
+            | Self::PutDecision(_)
             | Self::AddDelivery(_) => true,
             Self::SetReaction { on, .. } => *on,
             // An entry that lets someone in adds them, and one of a kind this
@@ -895,6 +927,7 @@ impl Change {
             | Self::SetRetention { .. }
             | Self::Purge { .. }
             | Self::DropUpload { .. }
+            | Self::DropDecision { .. }
             | Self::Audit(_)
             | Self::SetLimit { .. }
             | Self::Count { .. }
