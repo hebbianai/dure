@@ -252,7 +252,7 @@ describe("whether a part saves its copy", () => {
     expect(decide("app-core", 1, { budget: budget(9, [key("app-core")]) })).toEqual({ save: false, reason: "No copy saved: tonight's copy is saved already" });
   });
 
-  it("adds up every cache of every ref, page by page, and takes GitHub's default limit without the limit's answer", async () => {
+  it("adds up every cache of every ref, page by page", async () => {
     const environment = { GITHUB_REPOSITORY: "hebbianai/dure", GITHUB_REF: "refs/heads/main", GH_TOKEN: "t" };
     const caches = [
       { key: key("app-core"), ref: "refs/heads/main", size_in_bytes: 4 * GB },
@@ -260,25 +260,23 @@ describe("whether a part saves its copy", () => {
       { key: "v0-rust-desktop-Darwin-arm64-1", ref: "refs/heads/main", size_in_bytes: 2 * GB },
       { key: "full-verification", ref: "refs/heads/main", size_in_bytes: 1 * GB },
     ];
-    const answers = (limit, pages = { 1: caches.slice(0, 3), 2: caches.slice(3) }, total = caches.length) => async (url) => {
+    const answers = (pages = { 1: caches.slice(0, 3), 2: caches.slice(3) }, total = caches.length) => async (url) => {
       const { pathname, searchParams } = new URL(url);
-      if (pathname.endsWith("/actions/cache/storage-limit")) return limit;
       expect(pathname).toBe("/repos/hebbianai/dure/actions/caches");
       expect(searchParams.get("per_page")).toBe("100");
       return Response.json({ total_count: total, actions_caches: pages[searchParams.get("page")] ?? [] });
     };
-    expect(await readBudget(environment, { fetch: answers(Response.json({ max_cache_size_gb: 15 })) })).toEqual({
+    expect(await readBudget(environment, { fetch: answers() })).toEqual({
       limitBytes: 15 * GB,
       usageBytes: 9 * GB,
       copies: [{ key: key("app-core"), ref: "refs/heads/main", size: 4 * GB }],
     });
-    expect(await readBudget(environment, { fetch: answers(new Response("", { status: 403 })) })).toMatchObject({ limitBytes: 10 * GB });
     // A list that can't be read whole, or a cache without its size, gives no room.
-    expect(await readBudget(environment, { fetch: answers(Response.json({}), { 1: caches.slice(0, 3) }) })).toEqual({
+    expect(await readBudget(environment, { fetch: answers({ 1: caches.slice(0, 3) }) })).toEqual({
       error: "the cache list changed while it was read",
     });
     const unsized = { 1: [{ key: "v0-rust-x", ref: "refs/heads/main" }] };
-    expect(await readBudget(environment, { fetch: answers(Response.json({}), unsized, 1) })).toEqual({ error: "the cache list answered a cache without its size" });
+    expect(await readBudget(environment, { fetch: answers(unsized, 1) })).toEqual({ error: "the cache list answered a cache without its size" });
     const down = async () => new Response("", { status: 503 });
     expect(await readBudget(environment, { fetch: down })).toEqual({ error: "GET /actions/caches?per_page=100&page=1 answered 503" });
   });
@@ -325,8 +323,7 @@ describe("a night of a Mac part", () => {
     };
     // Another workflow's caches take 9 GB.
     const others = [{ key: "v0-rust-desktop-Darwin-arm64-1", ref: "refs/heads/main", size_in_bytes: 9 * GB }];
-    const fetch = async (url) => {
-      if (new URL(url).pathname.endsWith("/storage-limit")) return Response.json({ max_cache_size_gb: 15 });
+    const fetch = async () => {
       const caches = [...others, ...listed];
       return Response.json({ total_count: caches.length, actions_caches: caches });
     };

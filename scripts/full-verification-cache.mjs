@@ -45,11 +45,15 @@ const MiB = 1024 ** 2;
 // What other workflows may save while a part saves, kept free under the limit.
 export const MARGIN_BYTES = 256 * MiB;
 // The least room kept for a part earlier in line until its copy of the night
-// is saved, when no copy of its own says more.
-export const HELD_BYTES = 1280 * MiB;
+// is saved, when no copy of its own says more: app-core's first copy took
+// 548 MiB (#3630).
+export const HELD_BYTES = 768 * MiB;
+// The repository's Actions cache limit, from its settings. A job's token can't
+// read it (GET /actions/cache/storage-limit takes a personal token), so it is
+// kept here: lower it here before the setting is lowered.
+export const LIMIT_GB = 15;
 // GitHub's limit is in GB, read here as 10^9 bytes, the smaller reading.
 const GB = 1e9;
-const DEFAULT_LIMIT_GB = 10;
 const LOOKUP_MS = 15_000;
 const PACK_MS = 10 * 60_000;
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -241,16 +245,9 @@ async function listCaches(environment, fetch) {
 /** The repository's cache limit and use, and the nightly's copies on this ref; `{ error }` if they could not be read. */
 export async function readBudget(environment, { fetch = globalThis.fetch } = {}) {
   try {
-    const [caches, limitGb] = await Promise.all([
-      listCaches(environment, fetch),
-      // Without the limit's own answer, GitHub's default, the smaller one.
-      api(environment, "/actions/cache/storage-limit", { fetch }).then(
-        ({ max_cache_size_gb: gb }) => (Number.isFinite(gb) && gb > 0 ? gb : DEFAULT_LIMIT_GB),
-        () => DEFAULT_LIMIT_GB,
-      ),
-    ]);
+    const caches = await listCaches(environment, fetch);
     return {
-      limitBytes: limitGb * GB,
+      limitBytes: LIMIT_GB * GB,
       usageBytes: caches.reduce((total, { size }) => total + size, 0),
       copies: caches.filter(({ key, ref }) => ref === environment.GITHUB_REF && key.startsWith(`${CACHE_PREFIX}-`)),
     };
