@@ -58,7 +58,9 @@ export function removeGuidance(failure, { providerId, accountId }, profile) {
   }
   if (reason === "provider_account_remove_unsupported") {
     return `dure accounts remove removes only ${wordList(REMOVABLE_PROVIDERS, "and")} accounts, whose ` +
-      `sign-in Dure keeps in the account's own folder; it can't remove a ${providerId} account.`;
+      `sign-in Dure keeps in the account's own folder; it can't remove a ${providerId} account. ` +
+      `dure accounts forget ${providerId} --account ${accountId} --backend ${backendId} forgets it on ` +
+      "the backend and keeps its folder and sign-in.";
   }
   if (reason === "provider_account_not_found") {
     return `Backend ${backendId} has no ${providerId} account ${accountId}. ` +

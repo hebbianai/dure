@@ -311,6 +311,45 @@ it("executes a confirmed name through native start and publishes its original so
   expect(existsSync(join(root, "server.json"))).toBe(false);
 });
 
+/** A terminal Agent on account `work`, and a backend that lists `listed`. */
+const accountFixture = (listed) => fixture((request) =>
+  request.operation === "agent_runtime.projection.inspect" ? { result: { ...projection(),
+    receipt: nativeRuntimeReceipt({ kind: "credential_reference", reference_id: "work", credential_generation: null }) } }
+    : request.operation === "provider_recovery.get"
+      ? { result: { schemaVersion: 1, profiles: listed.map((referenceId) => ({ referenceId })) } }
+      : undefined,
+{ capabilities: ["account_recovery.v1"] });
+
+it("refuses a confirmed restart on an account the backend forgot before Hmux restarts anything", async () => {
+  const { root, calls, runCommand, installNative, nativeCalls } = await accountFixture(["home"]);
+  writeRegistry(root);
+  installNative();
+  const output = await runCommand([...previewArgs, "--confirm-restart"]);
+  expect(output.code).toBe(1);
+  const report = JSON.parse(output.stderr);
+  expect(report).toMatchObject({ ok: false, nativeExecution: "not_requested",
+    error: { code: "provider_credential_profile_forgotten" } });
+  expect(report.error.message).toBe("claude account work is not registered on this backend, so this Agent " +
+    "can't restart on it. Nothing was restarted. Add the account again, or resume the Agent on another account.");
+  expect(report.continuation).toBeUndefined();
+  expect(nativeCalls()).toEqual([sourceLookup, hostLookup]);
+  expect(calls.map((request) => request.operation)).toEqual(
+    ["agent_runtime.projection.inspect", "provider_recovery.get"]);
+  expect(calls[1].body).toEqual({ schemaVersion: 1, providerId: "claude" });
+});
+
+it("restarts a terminal Agent on an account its backend lists", async () => {
+  const { root, calls, runCommand, installNative, nativeCalls } = await accountFixture(["home", "work"]);
+  writeRegistry(root);
+  installNative();
+  const output = await runCommand([...previewArgs, "--confirm-restart"]);
+  expect(output.code, output.stderr).toBe(0);
+  expect(JSON.parse(output.stdout)).toMatchObject({ ok: true, nativeExecution: "completed", publication: "published" });
+  expect(nativeCalls().map(subcommand)).toEqual(["managed-rehost-resolve", "session show", "managed-rehost-start"]);
+  expect(calls.map((request) => request.operation)).toEqual(
+    ["agent_runtime.projection.inspect", "provider_recovery.get", operation]);
+});
+
 /** A backend that can restart a running Agent once it stops, as Update agents does. */
 const RESTART_AFTER_STOP = ["agent_runtime.hibernate", "agent_runtime.hibernate.wake_after_stop.v1"];
 const busyRestart = { error: { code: "agent_runtime_source_busy", message: "busy",

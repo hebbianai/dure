@@ -132,10 +132,11 @@ impl CodexCloud {
         intent: &AgentStartTurnIntentV1,
     ) -> Result<Command, CommandError> {
         // Recheck the exact generation at every exec, without running local
-        // profile setup or installing the desktop's hooks in this login.
+        // profile setup or installing the desktop's hooks in this login. A
+        // turn is the Agent's own, so a forgotten account keeps serving it.
         let login = self
             .profiles
-            .resolve(&binding.provider_id, &binding.execution_profile)
+            .resolve_bound(&binding.provider_id, &binding.execution_profile)
             .await
             .and_then(|profile| {
                 native_provider_state_environment(&binding.provider_id, profile.as_ref())

@@ -325,6 +325,18 @@ pub trait ProviderCredentialProfileStore: Send + Sync {
         provider_id: &'a ProviderIdV1,
         profile_directory_name: &'a ProviderCredentialProfileDirectoryNameV1,
     ) -> DomainStoreFuture<'a, u64>;
+
+    /// Forgets one account ID, as when a person removes the account and
+    /// keeps its folder: the folder stays registered under its other IDs,
+    /// with its generation and name, the next of them taking it over when
+    /// this ID was the folder's own. The last ID takes the folder's
+    /// registration and name along. False when no login has the ID; a
+    /// folder name is not an ID here.
+    fn forget_provider_credential_profile_reference<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        reference_id: &'a str,
+    ) -> DomainStoreFuture<'a, bool>;
 }
 
 fn validate_schema(schema_version: u16) -> Result<(), DomainStoreErrorV1> {

@@ -640,6 +640,12 @@ impl AgentRuntimeTransitionIntentV1 {
                 != self.target_execution_profile.reference_id()
     }
 
+    /// Whether the target runs on the source's own provider and login, as a
+    /// wake or a restart does, rather than switching to another one.
+    pub fn keeps_source_login(&self) -> bool {
+        !self.moves_provider() && self.target_execution_profile == self.source.execution_profile
+    }
+
     /// The provider the target runs: the source's, unless this change moves
     /// the Agent to another one.
     pub fn target_provider_id(&self) -> &ProviderIdV1 {

@@ -884,9 +884,9 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
                 .map_err(|_| claude_error(ClaudeStructuredRuntimeErrorV1::RuntimeConflict))?;
                 return self.attach_cloud(binding.clone(), run).await;
             }
-            ClaudeStructuredRuntimeManager::attach_existing(self, selection, binding)
+            ClaudeStructuredRuntimeManager::attach_existing_with_detail(self, selection, binding)
                 .await
-                .map_err(claude_error)
+                .map_err(|failure| claude_error(failure.error).with_detail(failure.detail))
         })
     }
 

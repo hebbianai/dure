@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { hostSignInLines } from "./accounts-by-hand.mjs";
+import { forgetAccount, forgetGuidance } from "./accounts-forget.mjs";
 import { REMOVABLE_PROVIDERS, removeAccount, removeGuidance } from "./accounts-remove.mjs";
 import { addAccount, requestRegistration, SIGN_IN_ID, signInGuidance,
   terminalCodeReader, validAnswer, validProfileDirectory, validSignInName } from "./accounts-sign-in.mjs";
@@ -14,12 +15,13 @@ const HELP_ARGUMENTS = new Set(["help", "--help", "-h"]);
 // A catalog entry's configEnv is what gives its provider separate accounts.
 const ACCOUNT_PROVIDERS = Object.keys(PROVIDERS).filter((providerId) => PROVIDERS[providerId].configEnv);
 
-export const ACCOUNTS_HELP = `dure accounts — sign in, list, register and remove provider logins on a backend host
+export const ACCOUNTS_HELP = `dure accounts — sign in, list, register, forget and remove provider logins on a backend host
 
   dure accounts add PROVIDER [--name NAME] [--backend ID] [--json]
   dure accounts add PROVIDER --sign-in SIGN_IN --code CODE [--backend ID] [--json]
   dure accounts list [PROVIDER] [--backend ID] [--json]
   dure accounts register PROVIDER --dir NAME [--backend ID] [--json]
+  dure accounts forget PROVIDER --account ID [--backend ID] [--json]
   dure accounts remove PROVIDER --account ID [--backend ID] [--json]
 
 add signs ${wordList(SIGN_IN_PROVIDERS, "or")} in on the backend's host, also over --backend from
@@ -68,6 +70,12 @@ running the command again keeps the same ID. Without --backend either command
 uses the default backend, normally local.
 register --json prints {complete: true, backend, providerId, accountId, profile}
 once the login is registered, or {complete: false, error} when it is not.
+
+forget forgets one account ID on the backend and keeps the account's folder
+with its sign-in, and any other ID the folder has. Agents already on the
+account keep running on it; new agents, account switches and recovery no
+longer take that ID. Forgetting an ID that is not registered changes nothing.
+Registering or adding the folder again brings the account back.
 
 remove removes a ${wordList(REMOVABLE_PROVIDERS, "or")} account, whose sign-in Dure keeps in
 the account's own folder: the backend has the provider sign it out there,
@@ -144,6 +152,13 @@ const directoryOption = (option, providerId) => new Error(`${option} takes one d
   `path.${option === "--dir" ? ` It must start with ${providerId}- and use only letters,`
     : " It must use only lowercase letters,"} digits, - and _.`);
 
+/** The account ID --account names. */
+function accountField(_, options) {
+  const accountId = options["--account"];
+  if (accountId === undefined || !isDureDomainIdV1(accountId)) throw new Error(ACCOUNTS_HELP);
+  return { accountId };
+}
+
 /** Each action: its options besides --json, whether it names a provider, the
  * fields it adds to the command, how it runs and how its failure reads. */
 const ACTIONS = {
@@ -181,13 +196,13 @@ const ACTIONS = {
     failure: ({ directory }) => `Could not register ${directory}`,
     guidance: registerGuidance,
   },
+  forget: {
+    options: ["--account", "--backend"], providerRequired: true, run: forgetAccount, fields: accountField,
+    failure: ({ providerId, accountId }) => `Could not forget ${providerId} account ${accountId}`,
+    guidance: forgetGuidance,
+  },
   remove: {
-    options: ["--account", "--backend"], providerRequired: true, run: removeAccount,
-    fields: (_, options) => {
-      const accountId = options["--account"];
-      if (accountId === undefined || !isDureDomainIdV1(accountId)) throw new Error(ACCOUNTS_HELP);
-      return { accountId };
-    },
+    options: ["--account", "--backend"], providerRequired: true, run: removeAccount, fields: accountField,
     failure: ({ providerId, accountId }) => `Could not remove ${providerId} account ${accountId}`,
     guidance: removeGuidance,
   },
