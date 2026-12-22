@@ -63,8 +63,7 @@ export const readAgents = () => useStore.getState().agents;
 // whole pane's life, or every memoized repository group re-renders whenever an
 // account, host, or project record changes.
 
-/** The registered project for a folder, registering it on demand — the same
- *  action the add-agent dialog uses for a hand-picked location. */
+/** The registered project for a folder, registering it on demand. */
 export const ensureProjectForPath: AppState["ensureProjectForPath"] = (
   path,
   hostId,

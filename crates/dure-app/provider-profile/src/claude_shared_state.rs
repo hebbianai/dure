@@ -5,8 +5,8 @@
 //! one key/value authority; every unreviewed field stays in its source file.
 
 use super::{
-    FaultInjection, FileGeneration, OverlayTransaction, atomic_replace_regular_file, lock_profile,
-    require_owned_real_directory, typed_error,
+    FaultInjection, FileGeneration, OverlayTransaction, ProfileLock, atomic_replace_regular_file,
+    lock_profile, require_owned_real_directory, typed_error,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -63,6 +63,30 @@ pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool,
             .and_then(dure_git_checkout::linked_worktree_repository)
             .is_some_and(|repository| accepted(&repository)))
 }
+
+/// Records `folder`, which the person chose as a project, as trusted, and says
+/// whether it wrote. Nothing is written where Claude would not ask.
+pub(crate) fn trust_folder(state: &Path, folder: &str) -> Result<bool, String> {
+    if workspace_trusted(state, Path::new(folder))? {
+        return Ok(false);
+    }
+    let file = crate::trust_file::TrustFile {
+        path: state,
+        name: "Claude settings",
+        max_bytes: MAX_BYTES,
+    };
+    file.edit(|document| {
+        let document = document
+            .as_object_mut()
+            .ok_or("Claude settings are not an object")?;
+        // Refuses a document whose projects are of another shape.
+        extract(document)?;
+        object_at(object_at(document, "projects"), folder)
+            .insert("hasTrustDialogAccepted".into(), Value::Bool(true));
+        Ok(true)
+    })
+}
+
 const PROJECT_FIELDS: &[&str] = &[
     "disabledMcpjsonServers",
     "enabledMcpjsonServers",
@@ -642,6 +666,14 @@ fn converge_once(
     transaction.commit()
 }
 
+/// Held by whoever writes the Claude state of the home or of an account.
+pub(super) fn lock(account_root: &Path) -> Result<ProfileLock, String> {
+    lock_profile(
+        &require_owned_real_directory(account_root, "account root")?,
+        LOCK_NAME,
+    )
+}
+
 pub(super) fn converge(
     home: &Path,
     account_root: &Path,
@@ -666,7 +698,7 @@ pub(super) fn converge(
             Ok(profile)
         })
         .transpose()?;
-    let _lock = lock_profile(&account_root, LOCK_NAME)?;
+    let _lock = lock(&account_root)?;
     let mut retry = None;
     for _ in 0..MAX_ATTEMPTS {
         match converge_once(home, &account_root, current_profile.as_deref(), fail_after) {
