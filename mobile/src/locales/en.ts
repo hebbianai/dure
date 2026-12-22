@@ -38,6 +38,7 @@ export const en: Record<string, string> = {
   "new.checking": "Checking this start…",
   "new.loading": "Reading run settings…",
   "new.pending": "The agent is starting. Check again to open its conversation.",
+  "new.notStarted": "Nothing started. You can edit this draft and send it again.",
   "new.unknown": "The result is not known yet. Your note and this start are saved. Check again to continue.",
   "new.tooLarge": "This note is too long to send. Shorten it and try again.",
   "new.checkAgain": "Check again",

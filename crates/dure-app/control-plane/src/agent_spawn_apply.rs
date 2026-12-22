@@ -361,9 +361,6 @@ pub(crate) trait StructuredAgentSessionLauncher: Send + Sync {
     fn start_turn(&self, request: StructuredAgentPromptRequest) -> StructuredPromptFuture<'_>;
 }
 
-/// The Chat runtime opened, but its agent was not recorded.
-pub(crate) const RUNTIME_SELECTION_FAILED: &str = "agent_spawn_runtime_selection_failed";
-
 /// The key Hmux's launch ledger holds a Run's terminal launch under.
 pub(crate) fn launch_key(operation_id: &OperationIdV1) -> String {
     format!("spawn-runtime:{}", operation_id.as_str())
@@ -1423,7 +1420,7 @@ async fn persist_structured_runtime_selection(
             updated_at_ms: receipt.created_at_ms,
         })
         .await
-        .map_err(|_| RUNTIME_SELECTION_FAILED.to_string())?;
+        .map_err(|_| "agent_spawn_runtime_selection_failed".to_string())?;
     Ok(())
 }
 

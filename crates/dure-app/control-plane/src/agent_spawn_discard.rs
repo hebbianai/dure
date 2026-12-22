@@ -6,23 +6,24 @@
 use dure_app::{
     AgentSpawnJournalEventBodyV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
     AgentSpawnJournalStore, AgentSpawnLaunchPlanV1, AgentSpawnRecoveryDirectiveV1,
-    AgentSpawnStageV1, AgentSpawnTerminalOutcomeV1, OperationIdV1,
+    AgentSpawnStageV1, AgentSpawnTerminalOutcomeV1, AgentTimelineStore, OperationIdV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use dure_git_checkout::release_git_checkout_registration;
 use hmux_client::ManagedCreateReconcileRequest;
 use hmux_client::recovery_journal::managed_create_ledger::{
-    ManagedCreateReconcileLedgerState, reconcile_identity,
+    ManagedCreateReconcileLedgerState, ManagedCreateSuccessorChainResolution, reconcile_identity,
+    resolve_successor_chain,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
-use crate::agent_spawn_apply::{RUNTIME_SELECTION_FAILED, append, launch_key, prepare_stage};
+use crate::agent_spawn_apply::{append, launch_key, prepare_stage};
 use crate::agent_spawn_support::store_error;
 use crate::{
     BackendDispatchError, BackendFailureDispositionV1, BackendRequestAuthority, ServiceState,
-    agent_start,
+    agent_start, structured_provider_runtime_error,
 };
 
 pub(crate) const OPERATION: &str = "agent_spawn.discard";
@@ -90,28 +91,17 @@ fn has_runtime() -> BackendDispatchError {
         .with_message("This agent has a session, or may have one, so it can't be discarded.")
 }
 
-/// A launch records its agent's runtime last, so a failed one can have left a
-/// provider running that no record names. Only proof that none runs lets the
-/// Run end; a retry of the start binds one that does.
+/// A launch records its agent's runtime last, so one that failed or was cut
+/// off can have left a provider that no record names. Its owner says whether
+/// one runs, whatever the Run's journal reached: Hmux's launch ledger for a
+/// terminal, which a retry of the start binds, and the provider's Chat runtime,
+/// which stops the one it finds.
 async fn nothing_runs(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Result<(), BackendDispatchError> {
-    let AgentSpawnRecoveryDirectiveV1::RetryRequired {
-        stage, error_code, ..
-    } = &receipt.recovery
-    else {
-        return Ok(());
-    };
-    match stage {
-        AgentSpawnStageV1::RuntimeLaunch => {}
-        AgentSpawnStageV1::StructuredLaunch if error_code == RUNTIME_SELECTION_FAILED => {
-            return Err(has_runtime());
-        }
-        _ => return Ok(()),
-    }
     let AgentSpawnLaunchPlanV1::NativeCli { session_id, .. } = &receipt.plan.launch else {
-        return Err(has_runtime());
+        return stop_unrecorded_chat(state, receipt).await;
     };
     let launch = ManagedCreateReconcileRequest::new(
         launch_key(&receipt.operation_id),
@@ -120,16 +110,46 @@ async fn nothing_runs(
     )
     .map_err(|_| has_runtime())?;
     let root = state.hmux_identity.discovery_root.clone();
-    let recorded = tokio::task::spawn_blocking(move || reconcile_identity(&root, &launch))
+    let absent = tokio::task::spawn_blocking(move || {
+        Ok::<_, String>(match reconcile_identity(&root, &launch)? {
+            ManagedCreateReconcileLedgerState::NotFound => true,
+            // A retry of the launch may have started a successor under
+            // another Session.
+            ManagedCreateReconcileLedgerState::AbandonedBeforeCompletion
+            | ManagedCreateReconcileLedgerState::Retired => matches!(
+                resolve_successor_chain(&root, &launch)?,
+                ManagedCreateSuccessorChainResolution::TerminalWithoutSuccessor { .. }
+            ),
+            _ => false,
+        })
+    })
+    .await
+    .map_err(|_| unreadable())?
+    .map_err(|_| unreadable())?;
+    absent.then_some(()).ok_or_else(has_runtime)
+}
+
+/// A Chat's conversation is recorded before its provider starts, so an agent
+/// without one never had a provider.
+async fn stop_unrecorded_chat(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Result<(), BackendDispatchError> {
+    let Some(binding) = state
+        .store
+        .agent_interaction_for_agent(&receipt.plan.agent_id)
         .await
         .map_err(|_| unreadable())?
-        .map_err(|_| unreadable())?;
-    match recorded {
-        ManagedCreateReconcileLedgerState::NotFound
-        | ManagedCreateReconcileLedgerState::AbandonedBeforeCompletion
-        | ManagedCreateReconcileLedgerState::Retired => Ok(()),
-        _ => Err(has_runtime()),
-    }
+    else {
+        return Ok(());
+    };
+    state
+        .structured_runtimes
+        .resolve(&binding.provider_id)
+        .ok_or_else(unreadable)?
+        .stop_unrecorded(&binding)
+        .await
+        .map_err(structured_provider_runtime_error)
 }
 
 fn unreadable() -> BackendDispatchError {
@@ -144,18 +164,35 @@ pub(crate) async fn end(
     mut receipt: AgentSpawnJournalReceiptV1,
 ) -> Result<AgentSpawnJournalReceiptV1, BackendDispatchError> {
     // The journal ends a Run only after a stage failed, so one that stopped
-    // between stages first records that its next stage did not run.
-    if let AgentSpawnRecoveryDirectiveV1::Continue {
-        stage,
-        next_attempt,
-    } = receipt.recovery
+    // between stages, or inside one, first records that the stage did not
+    // finish. A prompt's delivery is never called failed here: it may have
+    // arrived.
+    let unfinished = match &receipt.recovery {
+        AgentSpawnRecoveryDirectiveV1::Continue {
+            stage,
+            next_attempt,
+        } => Some((*stage, *next_attempt, false)),
+        AgentSpawnRecoveryDirectiveV1::InspectBeforeRetry { attempt, inputs } => {
+            Some((inputs.stage(), *attempt, true))
+        }
+        _ => None,
+    };
+    if let Some((
+        stage @ (AgentSpawnStageV1::Worktree
+        | AgentSpawnStageV1::RuntimeLaunch
+        | AgentSpawnStageV1::StructuredLaunch),
+        attempt,
+        prepared,
+    )) = unfinished
     {
-        receipt = prepare_stage(store, &receipt, stage, next_attempt)
-            .await
-            .map_err(moved_on)?;
+        if !prepared {
+            receipt = prepare_stage(store, &receipt, stage, attempt)
+                .await
+                .map_err(moved_on)?;
+        }
         let not_run = AgentSpawnJournalEventBodyV1::StageFailed {
             stage,
-            attempt: next_attempt,
+            attempt,
             error_code: DISCARDED.into(),
             error_detail: None,
             may_have_written: None,

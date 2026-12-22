@@ -392,6 +392,36 @@ describe("phone New", () => {
 		expect(second.ports.start).not.toHaveBeenCalled();
 		expect(second.ports.opened).toHaveBeenCalledWith("computer", newResult);
 	});
+	it("gives the draft back once the agent was removed before it started", async () => {
+		const first = setup({
+			start: vi.fn(async () => {
+				throw new Error("lost");
+			}),
+		});
+		await settle();
+		first.write("Keep this note");
+		first.send().click();
+		await settle();
+		expect(readNew(localStorage)?.attempt).toBeDefined();
+		const second = setup({
+			status: vi.fn(async () =>
+				answered({
+					...newResult,
+					receipt: {
+						...newResult.receipt!,
+						state: "failed",
+						terminalCode: "agent_spawn_discarded",
+					},
+				}),
+			),
+		});
+		await settle();
+		expect(second.ports.start).not.toHaveBeenCalled();
+		expect(readNew(localStorage)?.attempt).toBeUndefined();
+		expect(second.input().readOnly).toBe(false);
+		expect(second.input().value).toBe("Keep this note");
+		expect(second.root.textContent).toContain(t("new.notStarted"));
+	});
 	it("sends nothing if the attempt cannot be saved", async () => {
 		const { write, send, ports, root } = setup({
 			storage: {

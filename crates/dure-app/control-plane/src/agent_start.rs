@@ -263,17 +263,24 @@ pub(crate) async fn start(
         result["conversation"] = Value::Null;
         return Ok(result);
     }
-    // A discarded Run keeps its note and starts nothing again.
-    if receipt.state == AgentSpawnJournalStateV1::Failed {
-        let mut result = planned;
-        add_status(state, &receipt, &mut result).await?;
-        return Ok(result);
-    }
     // The journal accepted the Run. Preparation alone creates no folder,
     // project registration or conversation. Keep the message before launch
     // so an interrupted launch can never lose the person's first note.
     let (opened, home) = crate::phone_hub::personal_ops::opened(state, None).await?;
     let note_guard = state.agent_operations.acquire(&receipt.plan.agent_id).await;
+    // A discarded Run keeps its note and starts nothing again. A discard takes
+    // the same lock, so one that came after the plan is seen here.
+    let current = state
+        .store
+        .agent_spawn_receipt(&receipt.operation_id)
+        .await
+        .map_err(crate::agent_spawn_support::store_error)?;
+    if let Some(ended) = current.filter(|run| run.state == AgentSpawnJournalStateV1::Failed) {
+        let mut result = planned;
+        result["receipt"] = json!(ended);
+        add_status(state, &ended, &mut result).await?;
+        return Ok(result);
+    }
     place::materialize(state, &resolved).await?;
     let client = note_client_id(&receipt)?;
     let kept = opened

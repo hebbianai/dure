@@ -169,7 +169,7 @@ function refusedAsStalePlan(error) {
 const DISCARD = "agent_spawn.discard";
 const DISCARD_CAPABILITY = "agent_spawn.discard.v1";
 /** Launch states whose agent may never have had a runtime to stop. */
-const DISCARDABLE_LAUNCHES = new Set(["applying", "retry_required", "failed"]);
+const DISCARDABLE_LAUNCHES = new Set(["applying", "inspect_before_retry", "retry_required", "failed"]);
 
 /** Ends a Run whose agent never got a runtime, or says why its removal is a
  * stop: `{ discarded }`, `{ outdated: true }` for a backend that can't
@@ -288,7 +288,7 @@ export async function collectRunRecordRemoval({
       : backendRequestFailure(error, backend?.profile);
     return {
       ok: false,
-      error: outdated ? { ...failure, message: `${failure.message}. This backend can't remove an agent that ` +
+      error: outdated && failure.remoteCode === "agent_dispatch_stop_runtime_not_found" ? { ...failure, message: `${failure.message}. This backend can't remove an agent that ` +
         `never started. ${backendUpdateAdvice(backend.profile)}.` } : failure,
       ...(receipt ? { dispatchStop: receipt } : {}),
       ...(agent ? { agent } : {}),

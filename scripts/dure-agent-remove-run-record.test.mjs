@@ -308,7 +308,7 @@ describe("removing a Run the app has not opened", () => {
     const refusal = (code, details) => () => { throw new BackendTransportError(code, { details }); };
 
     it("is ended without a stop, whichever state it was left in", async () => {
-      for (const launchState of ["applying", "retry_required", "failed"]) {
+      for (const launchState of ["applying", "inspect_before_retry", "retry_required", "failed"]) {
         const f = stopWith({ "agent_spawn.discard": ended }, [{ ...run, launchState }]);
         const report = await f.stop();
         expect(report).toEqual({ ok: true, agent: { id: run.agentId, name: run.name },
@@ -339,6 +339,17 @@ describe("removing a Run the app has not opened", () => {
       const { error } = await f.stop();
       expect(error.remoteCode).toBe("agent_dispatch_stop_runtime_not_found");
       expect(error.message).toMatch(/can't remove an agent that never started\. .*[Uu]pdate/u);
+    });
+
+    it("says nothing of an update when an older backend refuses to stop a runtime", async () => {
+      const f = stopWith({
+        "agent_spawn.discard": refusal("backend_transport_capability_missing", { capability: "agent_spawn.discard.v1" }),
+        "dispatch.stop.status": { schemaVersion: 1, receipt: null },
+        "dispatch.stop.preview": refusal("backend_transport_remote_error", { code: "agent_dispatch_stop_runtime_unavailable" }),
+      }, [failedRun]);
+      const { error } = await f.stop();
+      expect(error.remoteCode).toBe("agent_dispatch_stop_runtime_unavailable");
+      expect(error.message).not.toContain("never started");
     });
 
     it("reports any other refusal and stops nothing", async () => {

@@ -843,6 +843,9 @@ async fn a_start_that_never_ran_is_discarded_once_and_keeps_its_note_and_worktre
     assert!(!is_here(&state, &run).await);
     assert!(Path::new(&worktree).join(".git").exists());
 
+    let taken = state.store.occupied_agent_names().await.unwrap();
+    assert!(!taken.contains(&run.plan.request.agent_name), "{taken:?}");
+
     // The same request reads the ended Run and starts nothing.
     let again = start(&state, project_note("failed")).await.unwrap();
     assert_eq!(again["receipt"], ended["receipt"]);
@@ -862,6 +865,90 @@ async fn a_run_left_at_its_plan_is_discarded() {
     start(&state, request).await.unwrap();
     let run = recorded(&state, "planned").await;
     assert_eq!(run.state, dure_app::AgentSpawnJournalStateV1::Applying);
+    let ended = discard(&state, &json!(run.operation_id)).await.unwrap();
+    assert_eq!(ended["receipt"]["state"], "failed", "{ended}");
+    assert!(launcher.requests().is_empty());
+}
+
+/// A backend that ends inside a stage leaves a Run no retry goes on with by
+/// itself. An interrupted discard leaves the same.
+#[tokio::test]
+async fn a_run_cut_off_inside_a_stage_is_discarded() {
+    let (_root, state, launcher, _) = backend().await;
+    let mut request = note("cut-off", json!({"kind":"no_project"}));
+    request["prepareOnly"] = json!(true);
+    start(&state, request).await.unwrap();
+    let run = recorded(&state, "cut-off").await;
+    let dure_app::AgentSpawnRecoveryDirectiveV1::Continue {
+        stage,
+        next_attempt,
+    } = run.recovery
+    else {
+        panic!("a planned Run goes on with its first stage")
+    };
+    let cut = agent_spawn_apply::prepare_stage(&state.store, &run, stage, next_attempt)
+        .await
+        .unwrap();
+    assert_eq!(
+        cut.state,
+        dure_app::AgentSpawnJournalStateV1::InspectBeforeRetry
+    );
+    let ended = discard(&state, &json!(run.operation_id)).await.unwrap();
+    assert_eq!(ended["receipt"]["state"], "failed", "{ended}");
+    assert!(launcher.requests().is_empty());
+}
+
+/// A discard can come between a start's plan and its note.
+#[tokio::test]
+async fn a_start_whose_run_was_discarded_after_its_plan_keeps_no_note() {
+    let (_root, state, launcher, _) = backend().await;
+    let request = note("overtaken", json!({"kind":"no_project"}));
+    let mut plan = request.clone();
+    plan["prepareOnly"] = json!(true);
+    start(&state, plan).await.unwrap();
+    let run = recorded(&state, "overtaken").await;
+    let guard = state.agent_operations.acquire(&run.plan.agent_id).await;
+    let (sent, ()) = tokio::join!(start(&state, request), async {
+        // Long enough for the start to reach the lock. Ending the Run sooner
+        // is the same answer by an easier way.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        agent_spawn_discard::end(&state.store, run.clone())
+            .await
+            .unwrap();
+        drop(guard);
+    });
+    let sent = sent.unwrap();
+    assert_eq!(sent["receipt"]["state"], "failed", "{sent}");
+    assert_eq!(sent["conversation"], Value::Null);
+    assert!(launcher.requests().is_empty());
+}
+
+/// Only the provider's Chat runtime can say that a failed Chat left nothing
+/// running.
+#[tokio::test]
+async fn a_failed_chat_is_discarded_once_its_runtime_says_nothing_runs() {
+    use dure_app::AgentTimelineStore as _;
+
+    let (root, mut state, launcher, _) = backend().await;
+    install_codex_chat(&root, &mut state, "#!/bin/sh\nexit 1\n");
+    let mut request = note("chat", json!({"kind":"no_project"}));
+    request["interactionPreference"] = json!("structured_protocol");
+    let sent = start(&state, request).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "retry_required", "{sent}");
+    let run = recorded(&state, "chat").await;
+    let bound = state
+        .store
+        .agent_interaction_for_agent(&run.plan.agent_id)
+        .await
+        .unwrap();
+    assert!(bound.is_some(), "{sent}");
+
+    let runtimes = std::mem::take(&mut state.structured_runtimes);
+    let refused = discard(&state, &json!(run.operation_id)).await.unwrap_err();
+    assert_eq!(refused.code, "agent_spawn_discard_runtime_unreadable");
+    assert_eq!(recorded(&state, "chat").await, run);
+
+    state.structured_runtimes = runtimes;
     let ended = discard(&state, &json!(run.operation_id)).await.unwrap();
     assert_eq!(ended["receipt"]["state"], "failed", "{ended}");
     assert!(launcher.requests().is_empty());
@@ -976,4 +1063,28 @@ async fn a_run_whose_provider_started_unrecorded_is_not_discarded() {
         "{refused:?}"
     );
     assert_eq!(recorded(&state, "unrecorded").await, run);
+
+    // A retry that ended before its launch leaves the same provider running.
+    let dure_app::AgentSpawnRecoveryDirectiveV1::RetryRequired {
+        stage,
+        failed_attempt,
+        ..
+    } = run.recovery
+    else {
+        panic!("the launch failed")
+    };
+    let retried = agent_spawn_apply::append(
+        &state.store,
+        &run,
+        dure_app::AgentSpawnJournalEventBodyV1::RetryAuthorized {
+            stage,
+            failed_attempt,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(retried.state, dure_app::AgentSpawnJournalStateV1::Applying);
+    let refused = discard(&state, &json!(run.operation_id)).await.unwrap_err();
+    assert_eq!(refused.code, agent_spawn_discard::HAS_RUNTIME);
+    assert_eq!(recorded(&state, "unrecorded").await, retried);
 }

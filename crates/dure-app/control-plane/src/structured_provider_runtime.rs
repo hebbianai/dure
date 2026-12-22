@@ -473,6 +473,16 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         &'a self,
         binding: &'a AgentInteractionBindingV1,
     ) -> StructuredStopFuture<'a>;
+
+    /// Stops what a failed start may have left running for `binding`, which
+    /// no record names as its agent's runtime. Having started nothing is as
+    /// good as stopped.
+    fn stop_unrecorded<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+        Box::pin(async move { self.stop_current(binding).await.map(drop) })
+    }
 }
 
 /// Bindings read per page, and in all, for Sessions no live Chat runtime
@@ -960,6 +970,24 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
             ClaudeStructuredRuntimeManager::stop_terminal(self, binding)
                 .await
                 .map_err(claude_error)
+        })
+    }
+
+    fn stop_unrecorded<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+        Box::pin(async move {
+            if self.cloud_run(&binding.agent_id).await?.is_some() {
+                return self.stop_cloud(binding).await.map(drop);
+            }
+            self.stop(
+                &binding.interaction_session_id,
+                &binding.runtime.runtime_generation,
+            )
+            .await
+            .map(drop)
+            .map_err(claude_error)
         })
     }
 }

@@ -247,6 +247,11 @@ export function finished(result: NewResult): boolean {
 	return result.receipt?.state === "succeeded" && !!result.conversation;
 }
 
+/** Whoever removed the agent ended its Run, so this key starts nothing more. */
+export function removed(result: NewResult): boolean {
+	return result.receipt?.state === "failed";
+}
+
 /** Reconcile first after an unknown result or restart; only the frozen request can be replayed. */
 export async function recoverNew(
 	attempt: NewAttempt,

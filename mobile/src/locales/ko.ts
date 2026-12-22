@@ -38,6 +38,7 @@ export const ko: Record<string, string> = {
   "new.checking": "시작 결과 확인 중…",
   "new.loading": "실행 설정 읽는 중…",
   "new.pending": "에이전트를 시작하고 있습니다. 다시 확인하면 대화를 열 수 있습니다.",
+  "new.notStarted": "아무것도 시작되지 않았습니다. 초안을 수정하고 다시 보낼 수 있습니다.",
   "new.unknown": "아직 결과를 확인하지 못했습니다. 내용과 시작 요청을 저장했습니다. 다시 확인하여 이어가세요.",
   "new.tooLarge": "보내기에는 내용이 너무 깁니다. 줄인 뒤 다시 시도하세요.",
   "new.checkAgain": "다시 확인",
