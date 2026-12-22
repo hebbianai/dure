@@ -11,7 +11,12 @@ export interface SettingsPreferences {
 	readonly scrollSpeed: ScrollSpeed;
 	/** A tick on every tray key press. On by default: the row is a bare switch, with no other cue the feature exists. */
 	readonly haptics: boolean;
-	/** Face ID before the first input sent while the attached agent waits for an approval. */
+	/**
+	 * Face ID, a fingerprint or the passcode before an approval is answered.
+	 * On by default: nobody goes looking for it in Settings (#3572). A phone
+	 * with no passcode has nothing to ask with and answers without it
+	 * (`ownerGate.ts`).
+	 */
 	readonly approvalBiometric: boolean;
 	/**
 	 * Phone alerts name the agent, its project and what it asks or said, read
@@ -23,13 +28,21 @@ export interface SettingsPreferences {
 
 const STORAGE_KEY = "hebbian.settings.v1";
 
+/**
+ * Written into every saved record. A record without it is from before
+ * `approvalBiometric` was on by default (2). Those records carry `false`
+ * whether or not the person chose it, so it reads as on until the next save;
+ * from then on the record says what the person chose.
+ */
+const SETTINGS_VERSION = 2;
+
 export const DEFAULT_SETTINGS_PREFERENCES = {
 	language: "auto",
 	notifications: "all",
 	fontSize: 12,
 	scrollSpeed: "normal",
 	haptics: true,
-	approvalBiometric: false,
+	approvalBiometric: true,
 	alertDetails: true,
 } as const satisfies SettingsPreferences;
 
@@ -63,7 +76,7 @@ export function saveSettingsPreferences(
 	storage: Pick<Storage, "setItem"> = localStorage,
 ): void {
 	try {
-		storage.setItem(STORAGE_KEY, JSON.stringify(preferences));
+		storage.setItem(STORAGE_KEY, JSON.stringify({ ...preferences, version: SETTINGS_VERSION }));
 	} catch {
 		return;
 	}
@@ -123,9 +136,13 @@ function parseSettingsPreferences(value: unknown): SettingsPreferences | null {
 		fontSize: value.fontSize,
 		scrollSpeed: value.scrollSpeed,
 		haptics,
-		approvalBiometric,
+		approvalBiometric: approvalBiometric || !savedSinceAskingByDefault(value),
 		alertDetails,
 	};
+}
+
+function savedSinceAskingByDefault(record: object): boolean {
+	return "version" in record && typeof record.version === "number" && record.version >= SETTINGS_VERSION;
 }
 
 function optionalBoolean(record: object, key: string, fallback: boolean): boolean | null {

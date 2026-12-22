@@ -28,12 +28,35 @@ describe("settingsPreferences", () => {
 		).toEqual(DEFAULT_SETTINGS_PREFERENCES);
 	});
 
-	it("ships haptics on, the approval Face ID gate off and alert details on", () => {
+	it("ships haptics on, the approval Face ID gate on and alert details on", () => {
 		expect(DEFAULT_SETTINGS_PREFERENCES).toMatchObject({
 			haptics: true,
-			approvalBiometric: false,
+			approvalBiometric: true,
 			alertDetails: true,
 		});
+	});
+
+	/**
+	 * #3572: records from before the gate was on by default say `false`
+	 * whether or not the person chose it.
+	 */
+	it("turns the approval gate on once for a record from before it was the default", () => {
+		const { language, notifications, fontSize, scrollSpeed, haptics, alertDetails } = DEFAULT_SETTINGS_PREFERENCES;
+		let stored = JSON.stringify({
+			language, notifications, fontSize, scrollSpeed, haptics, approvalBiometric: false, alertDetails,
+		});
+		const storage = { getItem: () => stored, setItem: (_key: string, value: string) => void (stored = value) };
+		expect(loadSettingsPreferences(storage).approvalBiometric).toBe(true);
+
+		// Another setting is saved first: still on, and now recorded.
+		saveSettingsPreferences({ ...loadSettingsPreferences(storage), fontSize: 15 }, storage);
+		expect(loadSettingsPreferences(storage)).toMatchObject({ approvalBiometric: true, fontSize: 15 });
+
+		// Turned off after that, it stays off, through later saves too.
+		saveSettingsPreferences({ ...loadSettingsPreferences(storage), approvalBiometric: false }, storage);
+		expect(loadSettingsPreferences(storage).approvalBiometric).toBe(false);
+		saveSettingsPreferences({ ...loadSettingsPreferences(storage), haptics: false }, storage);
+		expect(loadSettingsPreferences(storage).approvalBiometric).toBe(false);
 	});
 
 	/**
@@ -58,7 +81,7 @@ describe("settingsPreferences", () => {
 			fontSize: 14,
 			scrollSpeed: "slow",
 			haptics: true,
-			approvalBiometric: false,
+			approvalBiometric: true,
 			alertDetails: true,
 		});
 	});
