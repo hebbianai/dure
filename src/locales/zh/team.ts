@@ -102,7 +102,7 @@ export const team: Record<string, string> = {
 	"team.decisions.undo": "撤销",
 	"team.decisions.left": "列表已满，“{question}”已移出",
 	"team.decisions.title": "{project} 已决定的事项",
-	"team.decisions.about": "{project} 的代理在提问前会先读这些。许可仍需每次询问。",
+	"team.decisions.about": "{project} 的智能体在提问前会先读这些。许可仍需每次询问。",
 	"team.decisions.empty": "{project} 还没有已决定的事项。在你回答过的问题下，点“以后都这样做”即可记下你的回答。",
 	"team.decisions.asked": "{agent} · {day}",
 	"team.decisions.remove": "移除",
