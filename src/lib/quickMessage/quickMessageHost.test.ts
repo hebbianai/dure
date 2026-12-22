@@ -14,7 +14,12 @@ import {
 	quickMirror,
 } from "@/lib/quickMessage/quickMessageMirror";
 import type { QuickTarget } from "@/lib/quickMessage/quickMessageModel";
-import { type QuickPromptPort, quickPromptDraftAt, useQuickPrompt } from "@/lib/quickMessage/quickMessagePrompt";
+import {
+	type QuickPromptAgent,
+	type QuickPromptPort,
+	quickPromptDraftAt,
+	useQuickPrompt,
+} from "@/lib/quickMessage/quickMessagePrompt";
 import type { QuickMessageIntent, QuickMessageState } from "@/lib/quickMessage/quickMessageProtocol";
 import { draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { conversationKey, type TeamMessage, type TeamOutcome } from "@/lib/team/teamModel";
@@ -745,6 +750,63 @@ describe("installQuickMessageHost", () => {
 		});
 		await host.tell({ kind: "send", seq: 3, to: codex.recipient.id, body: "Ship it" });
 		expect(codexComposer.submit).toHaveBeenCalledOnce();
+	});
+
+	it("tells the box what only Dure can do for the agent, with Send as its composer says, and opens Dure on that agent", async () => {
+		const host = rig();
+		// A Chat agent: its composer is its Chat composer, which its session runs.
+		const chat: QuickTarget = { ...codex, prompt: { ...(codex.prompt as QuickPromptAgent), read: "", chat: true } };
+		host.setTargets([lead, chat]);
+		const chatComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: chat.recipient.id });
+		expect(useQuickPrompt.getState().wanted).toMatchObject({ row: chat.recipient.id, chat: true });
+		// It waits for an approval: Send stays on, beside what it waits for.
+		chatComposer.say({ inDure: "Permission required" });
+		await host.flush();
+		expect(host.last().draft).toEqual({ body: "", files: [], sending: false, inDure: "Permission required" });
+		// Its session ended: Send is off, with the composer's words for it.
+		chatComposer.say({ held: "", inDure: "This session ended." });
+		await host.tell({ kind: "send", seq: 2, to: chat.recipient.id, body: "Ship it" });
+		expect(chatComposer.submit).not.toHaveBeenCalled();
+		expect(host.last()).toMatchObject({
+			chosen: chat.recipient.id,
+			draft: { body: "Ship it", files: [], sending: false, held: "", inDure: "This session ended." },
+		});
+		expect(host.last().recipients.find((each) => each.id === chat.recipient.id)?.kind).toBe("prompt");
+		// The button beside the line: Work opens on the agent, then the box hides.
+		await host.tell({ kind: "openInDure", id: chat.recipient.id });
+		expect(host.deps.openRow).toHaveBeenCalledWith({ key: chat.recipient.id });
+		expect(host.deps.hide).toHaveBeenCalledOnce();
+		// The words stay where the agent's composer keeps them, and nothing was sent.
+		expect(codexDraft().text).toBe("Ship it");
+		expect(chatComposer.submit).not.toHaveBeenCalled();
+	});
+
+	it("hides the box only for a send the agent's composer says it sent, also one made beside what only Dure can do", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const chatComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		chatComposer.say({ inDure: "Permission required" });
+		// A rule refused it, or one of Dure's own commands was named: nothing
+		// went. Its files could not be saved. The session keeps it unconfirmed.
+		let seq = 1;
+		for (const ended of [undefined, "failed", "unconfirmed"] as const) {
+			seq += 1;
+			await host.tell({ kind: "send", seq, to: codex.recipient.id, body: "Ship it" });
+			expect(chatComposer.submit).toHaveBeenCalledTimes(seq - 1);
+			chatComposer.answer(ended);
+			await host.flush();
+			expect(host.deps.hide).not.toHaveBeenCalled();
+			expect(host.last()).toMatchObject({ chosen: codex.recipient.id, draft: { body: "Ship it", sending: false } });
+		}
+		// The session took it, to steer the running turn or to queue: the box
+		// hides as after any send.
+		await host.tell({ kind: "send", seq: 5, to: codex.recipient.id, body: "Ship it" });
+		chatComposer.answer("sent");
+		await vi.waitFor(() => expect(host.deps.hide).toHaveBeenCalledOnce());
 	});
 
 	it("takes no edit of a draft on its way between windows and says so, the box's late words dropped and no Send of them made", async () => {

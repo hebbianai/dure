@@ -357,6 +357,63 @@ describe("the quick message box (#3098)", () => {
 		expect(quickAsks()).toEqual([{ kind: "send", seq: 1, to: codex.id, body: "Next, the tests" }]);
 	});
 
+	it("says in its one line what only Dure can do for the agent, beside a button that opens Dure on it, with Send on or off as the composer says", async () => {
+		const chatty: QuickRecipient = { id: "local\nchatty", name: "chatty", waits: true, kind: "prompt", files: true };
+		const shown = (more: Partial<NonNullable<QuickMessageState["draft"]>> = {}) =>
+			state({ recipients: [lead, chatty], chosen: chatty.id, draft: draft({ body: "Ship it", ...more }) });
+		const send = () => screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
+		const open = () => screen.queryByRole("button", { name: t("app.menuBar.open") }) as HTMLButtonElement | null;
+		// It waits for an approval: Send stays on, beside what it waits for.
+		const waits = t("agents.chat.permissionRequired");
+		await show(shown({ inDure: waits }));
+		const line = screen.getByRole("status");
+		expect(line.textContent).toBe(waits);
+		expect(field("chatty").getAttribute("aria-describedby")).toBe(line.id);
+		expect(send().disabled).toBe(false);
+		// The button stands in the line's own row, the composer's controls: no
+		// row is added to the box for it. It is no Send.
+		expect(open()?.parentElement).toBe(line.parentElement);
+		expect(open()?.type).toBe("button");
+		expect(screen.queryByRole("alert")).toBeNull();
+		fireEvent.click(open() as HTMLElement);
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "openInDure", id: chatty.id }]);
+
+		// Its session ended: Send is off, in the composer's words, with the
+		// same button. The words stay to be changed, and Enter sends none.
+		const ended = t("agents.chat.providerExited");
+		await answerQuickWindow(shown({ held: "", inDure: ended }));
+		expect(screen.getByRole("status").textContent).toBe(ended);
+		expect(send().disabled).toBe(true);
+		expect(open()).not.toBeNull();
+		expect(field("chatty")).toHaveProperty("readOnly", false);
+		fireEvent.keyDown(field("chatty"), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "openInDure", id: chatty.id }]);
+
+		// Nothing for Dure to do: no line, no button, and Send as it was.
+		await answerQuickWindow(shown());
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(open()).toBeNull();
+		expect(send().disabled).toBe(false);
+	});
+
+	it("says a rule that holds Send for now in the composer's words alone, with no button, and what waits again once it has passed", async () => {
+		const chatty: QuickRecipient = { id: "local\nchatty", name: "chatty", waits: true, kind: "prompt", files: true };
+		const shown = (more: Partial<NonNullable<QuickMessageState["draft"]>> = {}) =>
+			state({ recipients: [lead, chatty], chosen: chatty.id, draft: draft({ body: "Ship it", ...more }) });
+		const open = () => screen.queryByRole("button", { name: t("app.menuBar.open") });
+		const waits = t("agents.chat.questionRequired");
+		// The session connects again while the agent waits for an answer.
+		await show(shown({ held: t("agents.chat.reconnecting"), inDure: waits }));
+		expect(screen.getByRole("status").textContent).toBe(t("agents.chat.reconnecting"));
+		expect(open()).toBeNull();
+		expect((screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement).disabled).toBe(true);
+		await answerQuickWindow(shown({ inDure: waits }));
+		expect(screen.getByRole("status").textContent).toBe(waits);
+		expect(open()).not.toBeNull();
+	});
+
 	it("is read-only, with Send and its files as they are, while the agent's composer takes no edit of its draft, and still offers another", async () => {
 		const codex: QuickRecipient = { id: "local\ncodex", name: "codex", waits: false, kind: "prompt", files: true };
 		const shown = (readOnly?: true) =>

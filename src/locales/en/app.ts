@@ -39,6 +39,7 @@ export const appEnglishTranslations: Record<string, string> = {
 	"app.quickMessage.opening": "Opening Dure…",
 	"app.quickMessage.opensInDure": "Opens in Dure",
 	"app.quickMessage.title": "Quick message",
+	"app.quickMessage.commandInDure": "{command} runs in Dure",
 	"app.renderFailure.description": "A rendering error occurred. Your sessions are still running — try again.",
 	"app.renderFailure.reportError": "Report error",
 	"app.renderFailure.reportLoadFailed": "Couldn't load the error report view: {error}",

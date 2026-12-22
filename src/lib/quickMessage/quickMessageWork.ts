@@ -101,8 +101,15 @@ function promptAgents(): string {
  * agent's own composer shows, which follows its Host's runtime too. */
 export function followQuickTargets(changed: () => void): () => void {
 	let prompts = promptAgents();
+	// Whatever says so, what the next change is compared with is what was
+	// last told: a composer that went with one of these and comes back with
+	// the other is told both times.
+	const tell = () => {
+		prompts = promptAgents();
+		changed();
+	};
 	const stops = [
-		followWorkListedRows(changed),
+		followWorkListedRows(tell),
 		useStore.subscribe((state, previous) => {
 			if (
 				state.sessionAgentRuntimeState === previous.sessionAgentRuntimeState &&
@@ -112,10 +119,7 @@ export function followQuickTargets(changed: () => void): () => void {
 			) {
 				return;
 			}
-			const now = promptAgents();
-			if (now === prompts) return;
-			prompts = now;
-			changed();
+			if (promptAgents() !== prompts) tell();
 		}),
 	];
 	return () => {

@@ -14,6 +14,7 @@ import { QuickMessageQuote, QuickMessageTo } from "@/components/quickMessage/Qui
 import { QuickMessagePicker } from "@/components/quickMessage/QuickMessagePicker";
 import type { QuickMessageSession } from "@/components/quickMessage/useQuickMessageMirror";
 import { TeamNoticeText } from "@/components/team/TeamNotice";
+import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
 import {
@@ -42,6 +43,8 @@ interface QuickChip {
  * and tells it what the person did. For an agent whose box in Work is its
  * own composer, that state is the composer's: while it takes no prompt the
  * box says why in the composer's words, with Send off and the words kept.
+ * What only Dure can do for that agent (an approval it waits for, a session
+ * that ended) is the same one line, with a button that opens Dure on it.
  * As it comes up it shows what its last showing left and takes keys at
  * once; what they changed goes once the main window has answered. */
 export function QuickMessageBox({
@@ -75,8 +78,12 @@ export function QuickMessageBox({
 	// does the box, of its words or its files. Another can still be chosen.
 	const fixed = locked || draft?.readOnly === true;
 	// The one line under the field: an agent's own composer's, where it has
-	// one to say; else, for anyone, that the words are on their way.
-	const line = held ?? (locked ? t("agents.nativeChat.reason.sending") : undefined);
+	// one to say; else, for anyone, that the words are on their way; else
+	// what only Dure can do for the agent, which the composer says with Send
+	// on or off, beside the way there.
+	const said = held ?? (locked ? t("agents.nativeChat.reason.sending") : undefined);
+	const inDure = said ? undefined : draft?.inDure;
+	const line = said || inDure;
 	const readOnly = !state || !recipient || mirrorWaits(mirror) || sending || fixed;
 	const chips: QuickChip[] = mirrorFiles(mirror, draft?.files ?? []);
 	const pickerShown = state !== undefined && !locked && (picking || mirror.to === null);
@@ -302,6 +309,17 @@ export function QuickMessageBox({
 							<ChatComposerReason id={reasonId} active={locked}>
 								{line}
 							</ChatComposerReason>
+						)}
+						{inDure && to !== null && (
+							// In the line's own row: the box keeps its height.
+							<Button
+								type="button"
+								variant="outline"
+								size="xs"
+								onClick={() => session.tell({ kind: "openInDure", id: to })}
+							>
+								{t("app.menuBar.open")}
+							</Button>
 						)}
 					</>
 				}
