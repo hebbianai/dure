@@ -1,11 +1,23 @@
 import { X } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useId, useRef } from "react";
+import {
+	type KeyboardEvent,
+	type ReactNode,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+} from "react";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { IconButton } from "@/components/ui/icon-button";
 import { WorkSideAbout } from "@/components/work/WorkSideAbout";
 import { WorkSideFiles } from "@/components/work/WorkSideFiles";
 import { WorkSideTeam } from "@/components/work/WorkSideTeam";
-import { WorkSideWork } from "@/components/work/WorkSideWork";
+import {
+	WorkSideWork,
+	WorkSideWorkActions,
+} from "@/components/work/WorkSideWork";
+import type { NativeAgentViewV1 } from "@/lib/agents/chatHandover";
+import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import { t } from "@/lib/i18n";
 import type { ConversationKey } from "@/lib/team/teamModel";
 import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
@@ -27,6 +39,11 @@ const TAB_LABEL_KEY: Readonly<Record<WorkSideTab, string>> = {
 	about: "work.side.tab.about",
 };
 
+export interface WorkSideAttentionRequest {
+	readonly kind: "work_card" | "terminal";
+	readonly token: number;
+}
+
 /** The right side of a Work conversation (#2651): one header aligned with the
  * conversation's head, one close button, and the tabs for this agent's work,
  * team (when it manages others), files, and details, replacing the old
@@ -37,6 +54,7 @@ export function WorkSide({
 	review,
 	tab: remembered,
 	previewFile = null,
+	attentionRequest,
 	onSelectTab: selectTab,
 	onOpenFilePreview,
 	onClearFilePreview,
@@ -47,6 +65,9 @@ export function WorkSide({
 	review?: ReactNode;
 	tab: WorkSideTab;
 	previewFile?: WorkSidePreviewTarget | null;
+	/** Explicit request from clicking an attention mark in the conversation to
+	 * show either the top interactive card or the focused in-place terminal. */
+	attentionRequest?: WorkSideAttentionRequest;
 	onSelectTab: (tab: WorkSideTab) => void;
 	onOpenFilePreview?: (target: WorkSidePreviewTarget) => void;
 	onClearFilePreview?: () => void;
@@ -59,6 +80,40 @@ export function WorkSide({
 	const tabRefs = useRef<Partial<Record<WorkSideTab, HTMLButtonElement | null>>>(
 		{},
 	);
+	const [workNativeView, setWorkNativeView] = useState<
+		NativeAgentViewV1 | undefined
+	>(() =>
+		attentionRequest?.kind === "terminal"
+			? "terminal"
+			: attentionRequest?.kind === "work_card"
+				? "conversation"
+				: undefined,
+	);
+	const [workTransitioning, setWorkTransitioning] = useState(false);
+
+	// Reset transient Work-tab view override when switching to another agent,
+	// while keeping it across a Chat → Terminal transition for the same agent.
+	useEffect(() => {
+		void agent.id;
+		setWorkNativeView(
+			attentionRequest?.kind === "terminal"
+				? "terminal"
+				: attentionRequest?.kind === "work_card"
+					? "conversation"
+					: undefined,
+		);
+		setWorkTransitioning(false);
+	}, [agent.id]);
+
+	useEffect(() => {
+		if (!attentionRequest) return;
+		if (attentionRequest.kind === "terminal") {
+			setNativeAgentView(agent.id, "terminal");
+			setWorkNativeView("terminal");
+		} else {
+			setWorkNativeView("conversation");
+		}
+	}, [agent.id, attentionRequest]);
 
 	const onAsideKeyDown = (event: KeyboardEvent<HTMLElement>) => {
 		if (!isUnclaimedEscape(event.nativeEvent)) return;
@@ -85,7 +140,7 @@ export function WorkSide({
 			onKeyDown={onAsideKeyDown}
 			className="flex min-h-0 w-[min(28rem,45%)] shrink-0 flex-col border-l border-glass-hairline outline-none"
 		>
-			<header className="flex h-10 shrink-0 items-center gap-1 border-b border-glass-hairline pr-2 pl-3">
+			<header className="@container/chat flex h-10 shrink-0 items-center gap-1 border-b border-glass-hairline pr-2 pl-3">
 				<div
 					role="tablist"
 					aria-label={t("work.side.tabsLabel")}
@@ -119,13 +174,21 @@ export function WorkSide({
 						);
 					})}
 				</div>
-				<IconButton
-					className="ml-auto"
-					title={t("common.close")}
-					onClick={onClose}
-				>
-					<X />
-				</IconButton>
+				<div className="ml-auto flex shrink-0 items-center gap-1">
+					{active === "work" && (
+						<WorkSideWorkActions
+							agent={agent}
+							nativeView={workNativeView}
+							transitioning={workTransitioning}
+							onSelectNativeView={setWorkNativeView}
+							onTransitioningChange={setWorkTransitioning}
+							reveal={available.length >= 5 ? 4 : 0}
+						/>
+					)}
+					<IconButton title={t("common.close")} onClick={onClose}>
+						<X />
+					</IconButton>
+				</div>
 			</header>
 			<div
 				id={panelId}
@@ -134,7 +197,22 @@ export function WorkSide({
 				className="flex min-h-0 flex-1 flex-col overflow-hidden"
 			>
 				{active === "work" ? (
-					<WorkSideWork agent={agent} />
+					<WorkSideWork
+						agent={agent}
+						nativeView={workNativeView}
+						transitioning={workTransitioning}
+						onSelectNativeView={setWorkNativeView}
+						focusCardToken={
+							attentionRequest?.kind === "work_card"
+								? attentionRequest.token
+								: undefined
+						}
+						focusTerminalToken={
+							attentionRequest?.kind === "terminal"
+								? attentionRequest.token
+								: undefined
+						}
+					/>
 				) : active === "review" ? (
 					review
 				) : active === "team" ? (

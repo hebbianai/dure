@@ -119,6 +119,7 @@ export function ChatComposer({
 	attachmentTarget = CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
 	onNewConversation,
 	runtimeRepair,
+	placeholder,
 }: {
 	session: AgentChatSessionView;
 	paneApi?: IDockviewPanelProps["api"];
@@ -140,6 +141,9 @@ export function ChatComposer({
 	/** A runtime change, such as an account switch, did not start the
 	 * session; its Resume. */
 	runtimeRepair?: ChatRuntimeRepairView;
+	/** Optional placeholder override, used where the composer sits beside
+	 * another conversation box. */
+	placeholder?: string;
 }) {
 	const identity = session.draftIdentity;
 	const chatDraft = useAgentChatDraft(identity);
@@ -745,6 +749,7 @@ export function ChatComposer({
 			input={{
 				ref: inputRef,
 				value: draft,
+				...(placeholder ? { placeholder } : {}),
 				onValueChange: (value) => {
 					beginInputLatencySample();
 					setDraft(value);

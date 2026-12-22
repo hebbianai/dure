@@ -13,6 +13,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { setLang } from "@/lib/i18n";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
@@ -76,14 +77,24 @@ const childOfLead = (
 const tokenMigration = childOfLead("agent-token-migration", "token-migration", "claude", "agent/token-migration");
 const loginFix: Agent = {
 	...childOfLead("agent-login-fix", "login-fix", "claude", "login-fix"),
+	...(scene === "work-terminal" ? { nativeView: "terminal" as const } : {}),
 	conversationId: PROVIDER_CONVERSATION_ID,
 	runtimeBinding: {
 		schemaVersion: 1,
 		runtime: "hmux_managed_v1",
 		source: "local",
 		hostId: "local",
+		backendProfileId: "local",
 		sessionId: "session-agent-login-fix",
 		workspaceId: "workspace-dure",
+		createIdempotencyKey: "create-login-fix-1",
+		stopFence: {
+			runnerPrincipal: "principal-qa",
+			runnerInstance: "runner-qa",
+			channelEpoch: "1",
+			hostInstanceId: "host-qa",
+			terminalEpoch: TERMINAL_EPOCH,
+		},
 		conversationIdentity: {
 			schemaVersion: 1,
 			terminalEpoch: TERMINAL_EPOCH,
@@ -359,6 +370,7 @@ bridge.invoke = (cmd, args) => {
 };
 
 const isTeam = scene === "team";
+const isApproval = scene === "work-approval";
 const isFiles =
 	scene === "files" || scene === "file-preview" || scene === "file-preview-log";
 
@@ -438,6 +450,11 @@ useStore.setState({
 		{ id: "acc-work", provider: "claude", name: "Work", dir: "/Users/dev/.dure/accounts/claude-work" },
 		{ id: "acc-personal", provider: "claude", name: "Personal", dir: "/Users/dev/.dure/accounts/claude-personal" },
 	],
+	hmuxSessionMetadata: {
+		[hmuxSessionMetadataKey("workspace-dure", "session-agent-login-fix")]: {
+			capabilities: ["agent_prompt_while_working_v1"],
+		},
+	},
 	sessionAgentRuntimeState: {
 		[tokenMigration.sessionId]: {
 			terminalEpoch: "epoch-mig",
@@ -470,23 +487,45 @@ useStore.setState({
 						],
 					},
 				}
-			: {
-					terminalEpoch: TERMINAL_EPOCH,
-					revision: "2",
-					observedThroughOutputSeq: "12",
-					source: "provider_event",
-					lifecycle: "running",
-					activity: "working",
-					attention: "none",
-					turnCompletedCount: "1",
-				},
+			: isApproval
+				? {
+						terminalEpoch: TERMINAL_EPOCH,
+						revision: "2",
+						observedThroughOutputSeq: "12",
+						source: "provider_event",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "approval_required",
+						attentionId: "att-approval-1",
+						approvalRequest: {
+							toolName: "Bash",
+							summary: "pnpm vitest run src/lib/auth/tokens.test.ts",
+							choices: ["approve", "approve_always", "deny"],
+							alwaysRule: "Bash(pnpm vitest run:*)",
+							dialogName: "approve Bash",
+						},
+					}
+				: {
+						terminalEpoch: TERMINAL_EPOCH,
+						revision: "2",
+						observedThroughOutputSeq: "12",
+						source: "provider_event",
+						lifecycle: "running",
+						activity: "working",
+						attention: "none",
+						turnCompletedCount: "1",
+						programStatus: {
+							state: "working",
+							message: "Running auth tests",
+						},
+					},
 	},
 });
 
 useAgentAttention.setState({
 	displayStates: {
 		[tokenMigration.id]: "input",
-		[loginFix.id]: isTeam ? "input" : "working",
+		[loginFix.id]: isTeam ? "input" : isApproval ? "blocked" : "working",
 		[benchRunner.id]: "working",
 		[loginTests.id]: "working",
 		[sessionCleanup.id]: "working",

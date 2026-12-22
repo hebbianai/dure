@@ -15,15 +15,15 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import { dmPartner, type TeamListedConversation } from "@/lib/team/teamModel";
 import { unansweredSinceMs } from "@/lib/work/agentNow";
+import { isWorkAttentionState } from "@/lib/work/workSideWorkView";
 
-const OpenAgentWork = createContext<(() => void) | undefined>(undefined);
+const OpenAgentWork = createContext<
+	((display: AgentDisplayState) => void) | undefined
+>(undefined);
 
-/** Opens the agent's work beside its conversation, where the screen has it. */
+/** Opens where the agent's attention mark (approval, input, sign-in) can be
+ * answered, where the screen has an answerable surface. */
 export const OpenAgentWorkProvider = OpenAgentWork.Provider;
-
-/** The waits answered in the agent's work: a terminal agent's permission
- * prompt or question has no answer from the box under the line. */
-const ANSWERED_IN_ITS_WORK: ReadonlySet<AgentDisplayState> = new Set(["blocked", "input"]);
 
 function Quote({ message }: { message: string | undefined }) {
 	return message ? (
@@ -105,12 +105,12 @@ export function TeamAgentNow({ listed }: { listed: TeamListedConversation }) {
 								</>
 							)}
 						</div>
-					) : now.kind === "waits" && openWork && ANSWERED_IN_ITS_WORK.has(now.display) ? (
+					) : now.kind === "waits" && openWork && isWorkAttentionState(now.display) ? (
 						<button
 							type="button"
 							aria-label={t("work.conversation.showWork")}
 							className={`${LINE} max-w-full cursor-pointer rounded-sm text-left outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/50`}
-							onClick={openWork}
+							onClick={() => openWork(now.display)}
 						>
 							{said}
 						</button>

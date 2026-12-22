@@ -1,31 +1,280 @@
-import { useMemo } from "react";
-import { useAgentTitle } from "@/components/agents/useAgentTitle";
-import { useAgentRevealTargets } from "@/components/agents/useNextUp";
+import { Expand } from "lucide-react";
+import { type RefObject, useEffect, useRef } from "react";
+import { AgentRuntimeProfileSwitch } from "@/components/agents/AgentRuntimeProfileSwitch";
+import { AgentViewControl } from "@/components/agents/AgentViewControl";
+import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
+import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
+import {
+	NativeAgentRequestCards,
+	useNativeAgentRequests,
+} from "@/components/agents/NativeAgentRequestCards";
+import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
+import { IconButton } from "@/components/ui/icon-button";
+import type { ToolbarControlReveal } from "@/components/ui/toolbar-control";
+import { useWorkSideWork } from "@/components/work/useWorkSideWork";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
-import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
-import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
+import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
+import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
+import { nativeAgentRequests } from "@/lib/agents/chat/nativeAgentRequests";
+import type { NativeAgentViewV1 } from "@/lib/agents/chatHandover";
+import { t } from "@/lib/i18n";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { Agent } from "@/types";
 
-/** The Work tab of a conversation's right side (#2651): the agent's session,
- * read-only so there is no second message box beside the conversation. */
-export function WorkSideWork({ agent }: { agent: Agent }) {
-	const agentIds = useMemo(() => [agent.id], [agent.id]);
-	const target = useAgentRevealTargets(agentIds).get(agent.id);
-	const title = useAgentTitle(agent);
-	const pane = target?.kind === "pane" ? target : undefined;
-	const paneOwnerId = pane ? `${pane.desktopId}:${pane.panelId}` : undefined;
-	const openLargeWindow = agentSessionWindowTarget(agent)
-		? () => void openAgentSessionWindow(agent.id, title, paneOwnerId)
-		: undefined;
+const CHAT_ATTENTION_STATES: ReadonlySet<AgentDisplayState> = new Set([
+	"blocked",
+	"input",
+]);
+
+function useFocusTopCard(
+	ref: RefObject<HTMLDivElement | null>,
+	active: boolean,
+	token: number | undefined,
+) {
+	const focusedToken = useRef<number | undefined>(undefined);
+	useEffect(() => {
+		if (!active || token === undefined || focusedToken.current === token) {
+			return;
+		}
+		const target = ref.current?.querySelector<HTMLElement>(
+			'button:not([disabled]), [role="radio"]:not([aria-disabled="true"]), input:not([disabled])',
+		);
+		if (!target) return;
+		focusedToken.current = token;
+		target.focus({ preventScroll: true });
+	}, [ref, active, token]);
+}
+
+/** Header controls for the Work side panel's Work tab (#2651): reuses the
+ * existing chat/terminal view switch (`AgentRuntimeProfileSwitch` or
+ * `AgentViewControl`) to switch this agent to its terminal view in place, with
+ * Open in a large window beside it. */
+export function WorkSideWorkActions({
+	agent,
+	nativeView,
+	transitioning,
+	onSelectNativeView,
+	onTransitioningChange,
+	reveal = 0,
+}: {
+	agent: Agent;
+	nativeView: NativeAgentViewV1 | undefined;
+	transitioning: boolean;
+	onSelectNativeView: (view: NativeAgentViewV1) => void;
+	onTransitioningChange: (busy: boolean) => void;
+	reveal?: ToolbarControlReveal;
+}) {
+	const {
+		surface,
+		openLargeWindow,
+		switchChatToTerminal,
+		nativeViewPort,
+	} = useWorkSideWork({
+		agent,
+		nativeView,
+		transitioning,
+		onSelectNativeView,
+	});
+	const runtimeOwnerKey = agentRuntimePresentationOwnerKey(agent);
+	return (
+		<>
+			{surface.kind === "chat" && surface.canSwitchToTerminal && (
+				<AgentRuntimeProfileSwitch
+					key={`work-side-profile:${runtimeOwnerKey}`}
+					target="terminal"
+					reveal={reveal}
+					disabled={transitioning || !!agent.pendingCredentialSwitch}
+					disabledTitle={
+						agent.pendingCredentialSwitch
+							? t("agents.runtime.finishCredentialSwitchFirst")
+							: transitioning
+								? t("common.loading")
+								: undefined
+					}
+					onSwitchingChange={onTransitioningChange}
+					onSwitch={switchChatToTerminal}
+				/>
+			)}
+			{surface.kind === "terminal" && surface.canSwitchView && (
+				<AgentViewControl
+					key={`work-side-view:${runtimeOwnerKey}`}
+					agentId={agent.id}
+					view={surface.presentedView}
+					pending={agent.pendingChatHandover}
+					conversationOffered={surface.conversationOffered}
+					conversationAvailable={surface.conversationAvailable}
+					chatAvailable={surface.chatAvailable}
+					reveal={reveal}
+					disabled={transitioning}
+					disabledTitle={transitioning ? t("common.loading") : undefined}
+					chatDisabledTitle={
+						agent.pendingCredentialSwitch
+							? t("agents.runtime.finishCredentialSwitchFirst")
+							: undefined
+					}
+					port={nativeViewPort}
+					onSwitchingChange={onTransitioningChange}
+				/>
+			)}
+			{openLargeWindow && (
+				<IconButton
+					title={t("terminal.largeView.open")}
+					onClick={openLargeWindow}
+				>
+					<Expand />
+				</IconButton>
+			)}
+		</>
+	);
+}
+
+/** Pinned answerable card for a structured Chat agent's pending approval or
+ * question at the top of the Work tab. Only leases the session while the agent
+ * is waiting on an approval/question or was opened specifically for its card. */
+function ChatTopAttentionCard({
+	agent,
+	profile,
+	focusCardToken,
+}: {
+	agent: Agent;
+	profile: AgentStructuredInteractionProfileV1;
+	focusCardToken?: number;
+}) {
+	const session = useAgentChatSession(agent.id, profile);
+	const pending = session.page?.pendingRequests ?? [];
+	const cardRef = useRef<HTMLDivElement>(null);
+	useFocusTopCard(cardRef, pending.length > 0, focusCardToken);
+	if (pending.length === 0) return null;
+	return (
+		<div
+			ref={cardRef}
+			data-slot="work-side-attention-card"
+			className="flex shrink-0 flex-col gap-2 border-b border-glass-hairline px-3 py-2.5"
+		>
+			{pending.map((request) => (
+				<AgentChatPendingAnswer
+					key={request.request.requestId}
+					session={session}
+					pending={request}
+				/>
+			))}
+		</div>
+	);
+}
+
+/** Pinned answerable `#3091`/`#3085` card for a native terminal agent at the
+ * top of the Work tab so its action buttons are immediately visible without
+ * scrolling when Work can answer the request. */
+function NativeTopAttentionCard({
+	agent,
+	runtime,
+	onShowTerminal,
+	focusCardToken,
+}: {
+	agent: Agent;
+	runtime: HmuxAgentRuntimeState | undefined;
+	onShowTerminal: () => void;
+	focusCardToken?: number;
+}) {
+	const [requestAnswer, setRequestAnswer] =
+		useRuntimeOwnedValue<NativeAgentRequestAnswer>(
+			nativeAgentChatOwnerKey(agent),
+		);
+	const requests = useNativeAgentRequests(agent, runtime, {
+		requestAnswer,
+		setRequestAnswer,
+	});
+	const cardRef = useRef<HTMLDivElement>(null);
+	useFocusTopCard(cardRef, requests.answersHere, focusCardToken);
+	if (!requests.answersHere) return null;
+	return (
+		<div
+			ref={cardRef}
+			data-slot="work-side-attention-card"
+			className="shrink-0 border-b border-glass-hairline px-3 py-2.5"
+		>
+			<NativeAgentRequestCards
+				requests={requests}
+				onContinueInTerminal={onShowTerminal}
+			/>
+		</div>
+	);
+}
+
+/** The Work tab of a conversation's right side (#2651): pins any answerable
+ * approval/question card at the top, followed by the agent's own session with
+ * its own message box (same send path, draft, and queue as its Chat) or its
+ * live terminal when switched to Terminal in place. */
+export function WorkSideWork({
+	agent,
+	nativeView,
+	transitioning = false,
+	onSelectNativeView,
+	focusCardToken,
+	focusTerminalToken,
+}: {
+	agent: Agent;
+	nativeView?: NativeAgentViewV1;
+	transitioning?: boolean;
+	onSelectNativeView: (view: NativeAgentViewV1) => void;
+	focusCardToken?: number;
+	focusTerminalToken?: number;
+}) {
+	const {
+		surface,
+		runtime,
+		displayState,
+		paneId,
+		launchPaneId,
+		openLargeWindow,
+		showTerminalInPlace,
+	} = useWorkSideWork({
+		agent,
+		nativeView,
+		transitioning,
+		onSelectNativeView,
+	});
+	const showNativeTopCard =
+		surface.kind === "terminal" &&
+		!surface.showsTerminal &&
+		nativeAgentRequests(runtime, undefined).answersHere;
+	const showChatTopCard =
+		surface.kind === "chat" &&
+		(CHAT_ATTENTION_STATES.has(displayState) || focusCardToken !== undefined);
 	return (
 		<div data-slot="work-side-work" className="flex min-h-0 flex-1 flex-col">
+			{showNativeTopCard && (
+				<NativeTopAttentionCard
+					agent={agent}
+					runtime={runtime}
+					onShowTerminal={showTerminalInPlace}
+					focusCardToken={focusCardToken}
+				/>
+			)}
+			{showChatTopCard && (
+				<ChatTopAttentionCard
+					agent={agent}
+					profile={surface.target.profile}
+					focusCardToken={focusCardToken}
+				/>
+			)}
 			<WorkBackgroundWork agent={agent} />
 			<WorkConversation
 				agent={agent}
-				paneId={pane?.panelId}
+				paneId={paneId}
+				launchPaneId={launchPaneId}
 				onOpenLargeWindow={openLargeWindow}
-				readOnly
+				composerPlaceholder={t("work.side.work.composerPlaceholder")}
+				forceTerminal={surface.kind === "terminal" && surface.forceTerminal}
+				onShowTerminal={
+					surface.kind === "terminal" ? showTerminalInPlace : undefined
+				}
+				hideRequestCards={showNativeTopCard || showChatTopCard}
+				focusTerminalToken={focusTerminalToken}
 			/>
 		</div>
 	);

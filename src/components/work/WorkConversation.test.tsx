@@ -1,19 +1,75 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentChatDraftKey } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
+import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
-import { agentFixture } from "@/test/agentFixtures";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { useStore } from "@/store";
+import {
+	agentFixture,
+	managedAgentFixture,
+	managedBindingFixture,
+	stopFenceFixture,
+} from "@/test/agentFixtures";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 
 const mocks = vi.hoisted(() => ({
 	chatSession: vi.fn<() => AgentChatSessionView>(),
+	sendNativePrompt: vi.fn(),
+	readTranscript: vi.fn(),
+	followTranscript: vi.fn(),
+	terminalProps: vi.fn(),
 }));
 
 vi.mock("@/components/agents/chat/useAgentChatSession", () => ({
 	useAgentChatSession: () => mocks.chatSession(),
+}));
+
+vi.mock("@/lib/ipc/dureAgentNativeInput", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/dureAgentNativeInput")>()),
+	sendNativeAgentPrompt: (...args: unknown[]) =>
+		mocks.sendNativePrompt(...args),
+}));
+
+vi.mock("@/lib/ipc/conversations", () => ({
+	readProviderConversationTranscript: (...args: unknown[]) =>
+		mocks.readTranscript(...args),
+	followProviderConversationTranscript: (...args: unknown[]) =>
+		mocks.followTranscript(...args),
+}));
+
+vi.mock("@/components/terminal/TerminalView", () => ({
+	TerminalView: (props: {
+		sessionId: string;
+		inputDisabled?: boolean;
+		onFirstPaint?: () => void;
+	}) => {
+		mocks.terminalProps(props);
+		return (
+			<div
+				data-testid="work-terminal-view"
+				data-input-disabled={String(!!props.inputDisabled)}
+			>
+				{props.sessionId}
+				<textarea
+					data-terminal-input=""
+					aria-label={t("terminal.input.ariaLabel")}
+				/>
+			</div>
+		);
+	},
 }));
 
 import { WorkConversation } from "@/components/work/WorkConversation";
@@ -31,6 +87,43 @@ const chatty = agentFixture({
 		interactionSessionId: "interaction-chatty",
 	},
 });
+
+const nativeClaude = managedAgentFixture({
+	id: "native-claude",
+	name: "native-claude",
+	displayName: "Native Claude",
+	provider: "claude",
+	projectId: "p-api",
+	sessionId: "s-native",
+	conversationId: "conv-native",
+	runtimeBinding: managedBindingFixture({
+		sessionId: "s-native",
+		workspaceId: "ws-native",
+		conversationIdentity: {
+			...stopFenceFixture({ terminalEpoch: "epoch-native" }),
+			schemaVersion: 1,
+			sessionId: "s-native",
+			workspaceId: "ws-native",
+			revision: "2",
+			observedThroughOutputSeq: "4",
+			source: "provider_event",
+			providerId: "claude",
+			conversationId: "conv-native",
+		},
+	}),
+});
+
+const workingNativeRuntime: HmuxAgentRuntimeState = {
+	terminalEpoch: "epoch-native",
+	revision: "2",
+	observedThroughOutputSeq: "4",
+	source: "provider_event",
+	lifecycle: "running",
+	activity: "working",
+	attention: "none",
+	turnCompletedCount: "1",
+	programStatus: { state: "working" },
+};
 
 function chattySession(): AgentChatSessionView {
 	const fixture = chatComposerSessionFixture("claude");
@@ -56,11 +149,49 @@ function chattySession(): AgentChatSessionView {
 
 describe("WorkConversation", () => {
 	beforeEach(() => {
+		vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+			function (this: HTMLElement) {
+				return this.hasAttribute("data-index") ? 32 : 600;
+			},
+		);
 		mocks.chatSession.mockReset();
+		mocks.sendNativePrompt.mockReset();
+		mocks.sendNativePrompt.mockResolvedValue({
+			terminalEpoch: "epoch-native",
+			admittedRevision: "2",
+		});
+		mocks.readTranscript.mockReset();
+		mocks.readTranscript.mockResolvedValue({
+			schemaVersion: 1,
+			provider: "claude",
+			conversationId: "conv-native",
+			historyComplete: true,
+			entries: [
+				{ role: "user", text: "Check auth tests" },
+				{ role: "agent", text: "Running auth tests now." },
+			],
+		});
+		mocks.followTranscript.mockReset().mockResolvedValue(() => {});
+		mocks.terminalProps.mockReset();
+		useStore.setState({
+			agents: [chatty, nativeClaude],
+			chatDrafts: {},
+			hmuxSessionMetadata: {
+				[hmuxSessionMetadataKey("ws-native", "s-native")]: {
+					capabilities: ["agent_prompt_while_working_v1"],
+				},
+			},
+			sessionAgentRuntimeState: { "s-native": workingNativeRuntime },
+		});
+		useAgentAttention.setState({
+			...useAgentAttention.getInitialState(),
+			displayStates: { "native-claude": "working" },
+		});
 	});
 
 	afterEach(() => {
 		cleanup();
+		vi.restoreAllMocks();
 	});
 
 	it.each(["waiting_owner", "stop_requested", "unconfirmed"] as const)(
@@ -100,4 +231,110 @@ describe("WorkConversation", () => {
 			expect(screen.queryByText(t("work.cloud.remote.canceled"))).toBeNull();
 		},
 	);
+
+	it("renders the structured Chat composer with the Work side placeholder, shares its per-agent draft, and sends while responding", async () => {
+		const running = chattySession();
+		const send = vi.fn(async () => {});
+		running.send = send;
+		running.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
+		running.page = { ...running.page!, activeTurn: running.activeTurn };
+		mocks.chatSession.mockReturnValue(running);
+
+		const draftKey = agentChatDraftKey(running.draftIdentity);
+		useStore.setState({
+			chatDrafts: { [draftKey]: { text: "Also check refresh", attachments: [] } },
+		});
+
+		render(
+			<TooltipProvider>
+				<WorkConversation
+					agent={chatty}
+					composerPlaceholder={t("work.side.work.composerPlaceholder")}
+				/>
+			</TooltipProvider>,
+		);
+
+		const input = screen.getByPlaceholderText(
+			t("work.side.work.composerPlaceholder"),
+		) as HTMLTextAreaElement;
+		expect(input.value).toBe("Also check refresh");
+
+		// Enter queues/sends while a turn is active, through the same session send path.
+		fireEvent.keyDown(input, { key: "Enter" });
+		await waitFor(() => {
+			expect(send).toHaveBeenCalledWith(
+				"Also check refresh",
+				expect.any(Function),
+			);
+		});
+		expect(useStore.getState().chatDrafts[draftKey]?.text ?? "").toBe("");
+	});
+
+	it("sends to a working native session through its shared draft and switches to an interactive terminal in place when forceTerminal is true", async () => {
+		const draftKey = agentChatDraftKey(
+			nativeAgentChatDraftIdentity(nativeClaude),
+		);
+		useStore.setState({
+			chatDrafts: { [draftKey]: { text: "Run lint too", attachments: [] } },
+		});
+		const onShowTerminal = vi.fn();
+
+		const { rerender } = render(
+			<TooltipProvider>
+				<WorkConversation
+					agent={nativeClaude}
+					composerPlaceholder={t("work.side.work.composerPlaceholder")}
+					onShowTerminal={onShowTerminal}
+				/>
+			</TooltipProvider>,
+		);
+
+		expect(await screen.findByText("Running auth tests now.")).toBeTruthy();
+		const input = screen.getByPlaceholderText(
+			t("work.side.work.composerPlaceholder"),
+		) as HTMLTextAreaElement;
+		expect(input.value).toBe("Run lint too");
+
+		// Send while working goes through the native prompt path and clears the shared draft.
+		fireEvent.keyDown(input, { key: "Enter" });
+		await waitFor(() => {
+			expect(mocks.sendNativePrompt).toHaveBeenCalledWith(
+				{
+					agentId: nativeClaude.id,
+					backendProfileId: "local",
+					expectedTerminalEpoch: "epoch-native",
+				},
+				"Run lint too",
+			);
+		});
+		expect(useStore.getState().chatDrafts[draftKey]?.text ?? "").toBe("");
+
+		// Clicking "Continue in terminal" switches in place via onShowTerminal.
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.finalResponse.continueInTerminal"),
+			}),
+		);
+		expect(onShowTerminal).toHaveBeenCalledTimes(1);
+
+		// When forceTerminal is true with a focus token, mounts the interactive
+		// terminal in place and focuses its terminal input for the dialog.
+		rerender(
+			<TooltipProvider>
+				<WorkConversation
+					agent={nativeClaude}
+					composerPlaceholder={t("work.side.work.composerPlaceholder")}
+					forceTerminal
+					focusTerminalToken={1}
+					onShowTerminal={onShowTerminal}
+				/>
+			</TooltipProvider>,
+		);
+		const terminal = screen.getByTestId("work-terminal-view");
+		expect(terminal.textContent).toContain("s-native");
+		expect(terminal.getAttribute("data-input-disabled")).toBe("false");
+		expect(document.activeElement).toBe(
+			screen.getByLabelText(t("terminal.input.ariaLabel")),
+		);
+	});
 });

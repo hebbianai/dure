@@ -28,6 +28,7 @@ export function WorkAgentAsks({
 	agent,
 	title,
 	line,
+	onOpenTerminal,
 }: {
 	/** The app's agent the conversation is with, while the card is the
 	 * conversation's to show; absent for one the app doesn't run, and while
@@ -37,13 +38,21 @@ export function WorkAgentAsks({
 	title?: string;
 	/** The line of what the agent does now. */
 	line: ReactNode;
+	/** Opens this agent's terminal view in place when a request can only be
+	 * answered in the terminal; falls back to the agent's large window. */
+	onOpenTerminal?: () => void;
 }) {
 	const target = agent && agentSessionWindowTarget(agent);
 	if (!agent || !target) return line;
 	return target.kind === "chat" ? (
 		<ChatAgentAsks agent={agent} profile={target.profile} line={line} />
 	) : (
-		<TerminalAgentAsks agent={agent} title={title} line={line} />
+		<TerminalAgentAsks
+			agent={agent}
+			title={title}
+			line={line}
+			onOpenTerminal={onOpenTerminal}
+		/>
 	);
 }
 
@@ -52,10 +61,12 @@ function TerminalAgentAsks({
 	agent,
 	title,
 	line,
+	onOpenTerminal,
 }: {
 	agent: Agent;
 	title?: string;
 	line: ReactNode;
+	onOpenTerminal?: () => void;
 }) {
 	const { runtime } = useNativeAgentResponseState(agent);
 	// This conversation's one answer, kept for the agent's terminal
@@ -73,8 +84,9 @@ function TerminalAgentAsks({
 			<AsksPlace>
 				<NativeAgentRequestCards
 					requests={requests}
-					onContinueInTerminal={() =>
-						void openAgentSessionWindow(agent.id, title)
+					onContinueInTerminal={
+						onOpenTerminal ??
+						(() => void openAgentSessionWindow(agent.id, title))
 					}
 				/>
 			</AsksPlace>

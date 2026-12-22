@@ -123,6 +123,7 @@ export const work: Record<string, string> = {
 	"work.side.label": "エージェントの作業と詳細",
 	"work.side.tabsLabel": "エージェントの表示",
 	"work.side.tab.work": "作業",
+	"work.side.work.composerPlaceholder": "このセッションに送信…",
 	"work.side.tab.team": "チーム",
 	"work.side.tab.files": "ファイル",
 	"work.side.tab.review": "変更",
