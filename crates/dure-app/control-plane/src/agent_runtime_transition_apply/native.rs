@@ -991,11 +991,7 @@ pub(super) async fn start_target(
     // it can't be carried, the provider asks.
     let _ = state
         .credential_profiles
-        .carry_account_trust(
-            &launch.provider_id,
-            &transition.intent.target_execution_profile,
-            &workspace,
-        )
+        .carry_account_trust_to(&launch.provider_id, &prepared_profile, &workspace)
         .await;
     let launch_receipt = state
         .credential_aware_workflow_launcher

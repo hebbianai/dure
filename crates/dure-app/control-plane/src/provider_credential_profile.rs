@@ -1720,11 +1720,23 @@ where
             .prepare_for_launch(provider_id, execution_profile)
             .await
             .map_err(|error| error.code().to_string())?;
+        self.carry_account_trust_to(provider_id, &prepared, folder)
+            .await
+    }
+
+    /// `carry_account_trust` for a launch whose profile is prepared.
+    pub(crate) async fn carry_account_trust_to(
+        &self,
+        provider_id: &ProviderIdV1,
+        prepared: &PreparedProviderCredentialLaunchV1,
+        folder: &Path,
+    ) -> Result<bool, String> {
         let directory = prepared
             .resolved()
             .map(|profile| profile.directory().to_path_buf());
         let preparer = Arc::clone(&self.launch_preparer);
         let (provider_id, folder) = (provider_id.clone(), folder.to_path_buf());
+        // It may wait for another agent's write to the same record.
         tokio::task::spawn_blocking(move || {
             preparer.carry_account_trust(&provider_id, directory.as_deref(), &folder)
         })
