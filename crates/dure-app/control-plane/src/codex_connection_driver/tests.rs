@@ -314,9 +314,9 @@ async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_run
         let (stream, _) = listener.accept().await.unwrap();
         // After each write tungstenite moves what it has left to send to the
         // front of its buffer, and a Unix socket on macOS takes 8 KiB a
-        // write: each message here moved some 256 GiB, past the request's
-        // 30 s on a hosted Mac (#2862). The fixture's Codex writes 4 MiB at a
-        // time instead.
+        // write: the three messages here moved some 768 GiB, past the
+        // request's 30 s on a hosted Mac (#2862). The fixture's Codex writes
+        // 4 MiB at a time instead.
         let send_buffer: libc::c_int = 4 * 1024 * 1024;
         let set = unsafe {
             libc::setsockopt(
