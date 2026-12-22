@@ -1,3 +1,4 @@
+import { onAndroid } from "./devicePlatform";
 import { notificationPermission, sendLocalNotification } from "./notificationDelivery";
 import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { createAlertTaps } from "./alertTaps";
@@ -756,6 +757,29 @@ export function startApp(root: HTMLElement): () => void {
       language: resolveSettingsLanguage(state.settings.language),
     });
   }
+  let askedForAlerts = false;
+  /**
+   * Shows the system's notification sheet once by itself, on a phone with a
+   * paired computer that was never asked: until the system allows alerts,
+   * every sync tells the computers to send none (#3462). iPhones only: no
+   * other phone takes alerts from a computer, and Android reads a refusal as
+   * not asked.
+   */
+  async function askForAlerts(): Promise<void> {
+    if (askedForAlerts || state.settings.notifications === "off" || onAndroid(navigator.userAgent)) return;
+    askedForAlerts = true;
+    if ((await notificationPermission(false)) !== "prompt" || disposed) return;
+    const permission = await notificationPermission(true);
+    if (disposed) return;
+    // Picking a choice asks the system, so nobody picked the "approvals" of a
+    // phone that was never asked: it is the default from before "all".
+    const settings: SettingsPreferences = state.settings.notifications === "approvals"
+      ? { ...state.settings, notifications: "all" }
+      : state.settings;
+    saveSettingsPreferences(settings);
+    setState({ settings, notificationPermission: permission });
+    syncPush();
+  }
   const refreshPushOnForeground = () => {
     if (document.visibilityState === "visible") syncPush();
   };
@@ -1036,6 +1060,7 @@ export function startApp(root: HTMLElement): () => void {
       if (epoch !== connectionEpoch) return;
       publish({ hubs, hubLayouts });
       syncPush();
+      if (hubs.length > 0) void askForAlerts();
     } catch (error) {
       if (epoch !== connectionEpoch) return;
       publish({
@@ -2954,6 +2979,7 @@ export function startApp(root: HTMLElement): () => void {
         screen: waiting() ? { kind: "home" } : state.screen,
       });
       syncPush();
+      void askForAlerts();
       void census();
       // After the census, which starts by clearing the last notice.
       const notice = pairedNotice(probe);
@@ -3196,8 +3222,8 @@ export function startApp(root: HTMLElement): () => void {
         select: (notifications, viaKeyboard) => {
           const refocus = choiceRefocus(viaKeyboard);
           updateSettings({ ...state.settings, notifications }, refocus);
-          // Asked when a choice needs it, never at launch: the system sheet
-          // is the person's to trigger. Choosing again is the retry.
+          // Choosing again is the retry after `askForAlerts`, or the first
+          // ask on a phone with no computer yet.
           if (notifications !== "off") {
             void notificationPermission(true).then((permission) => {
               syncPush();
