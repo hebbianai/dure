@@ -24,6 +24,12 @@ import {
 } from "@/lib/team/teamModel";
 
 vi.mock("@/lib/platform/externalOpen", () => ({ openExternalUrl: vi.fn() }));
+const clipboard = vi.hoisted(() => ({
+	writeText: vi.fn(async (_text: string) => {}),
+}));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+	writeText: clipboard.writeText,
+}));
 // jsdom has no layout to window rows by, so the timeline lists every row,
 // and says the newest is on screen as `timeline.atEnd` says.
 const timeline = vi.hoisted(() => ({ atEnd: true }));
@@ -383,6 +389,39 @@ describe("TeamMessageContent", () => {
 		expect(state.querySelector("b")).toBeNull();
 		expect(container.querySelector("hr")).not.toBeNull();
 		expect(container.querySelector("p:last-child")?.textContent).toBe("####### seven");
+	});
+
+	it("copies a harmless quoted command verbatim without prose or prompt and keeps inline code unbuttoned (#3501)", async () => {
+		const fence = "```";
+		const firstCommand = `printf '%s\\n' "hello world"`;
+		const secondCommand = `git status --short "README.md"`;
+		render(
+			<TeamMessageContent
+				body={[
+					"Check your shell quoting in `settings.json` before continuing:",
+					"",
+					`${fence}sh`,
+					firstCommand,
+					fence,
+					"",
+					"Then inspect the working tree status:",
+					"",
+					`${fence}sh`,
+					secondCommand,
+					fence,
+				].join("\n")}
+				mentions={[]}
+				viewer="mina"
+			/>,
+		);
+		expect(screen.getByText("settings.json").tagName).toBe("CODE");
+		const buttons = screen.getAllByRole("button", { name: t("common.copyCode") });
+		expect(buttons).toHaveLength(2);
+		await act(async () => {
+			fireEvent.click(buttons[0]);
+			fireEvent.click(buttons[1]);
+		});
+		expect(clipboard.writeText.mock.calls).toEqual([[firstCommand], [secondCommand]]);
 	});
 
 	it("marks a mention only for a principal the message names", () => {

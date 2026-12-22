@@ -49,7 +49,7 @@ use crate::team::{
 };
 use crate::{BackendDispatchError, ServiceState};
 
-use super::personal_replies::{HOW_TO_ANSWER, HOW_TO_ANSWER_MANUALLY};
+use super::personal_replies::{COMMAND_BLOCK_REMINDER, HOW_TO_ANSWER, HOW_TO_ANSWER_MANUALLY};
 
 /// How many waiting deliveries, and agents whose turn it follows, one pass
 /// takes up besides those it reads at every pass: the next pass goes on
@@ -927,6 +927,13 @@ fn message(
     // the phone alike: an answer there is a plain post, never a thread
     // reply. One to the user is what `dure notify` keeps there (#2651).
     let answer = match (&mention.channel, author) {
+        (Some(_), Author::Person) => format!(
+            "To read it with its thread, run `dure channel read {conversation} {seq}`. To reply \
+             in its thread, run `dure channel post {conversation} --reply-to {thread} -- <text>`. \
+             {COMMAND_BLOCK_REMINDER}",
+            seq = mention.seq,
+            thread = item.thread,
+        ),
         (Some(_), _) => format!(
             "To read it with its thread, run `dure channel read {conversation} {seq}`. To reply \
              in its thread, run `dure channel post {conversation} --reply-to {thread} -- <text>`.",

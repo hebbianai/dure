@@ -1688,11 +1688,13 @@ dure notify --file ./chart.png "The chart you asked for"
 ```
 
 The conversation shows your message as Markdown, as Chat does: headings,
-lists, tables, **bold**, `code` and links. A command the person should paste
-into a terminal goes in a fenced code block, which gets a copy button, never
-inside a sentence. Begin with a plain sentence that says what you need: the
-notification shows the message's beginning as written. Pass several lines as
-one argument:
+lists, tables, **bold**, `code` and links. When asking the person to run a
+command, explain why first. Put only the exact text to paste in a separate
+fenced code block, without a prompt or commentary. Use one block per
+independent action. Each fenced block gets a copy button, while ordinary inline
+references stay inline. Begin with a plain sentence that says what you need:
+the notification shows the message's beginning as written. Pass several lines
+as one argument:
 
 ````sh
 dure notify "$(cat <<'EOF'

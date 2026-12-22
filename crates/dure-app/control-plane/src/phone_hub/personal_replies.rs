@@ -18,22 +18,48 @@ use crate::{ServiceState, caller_agent_claim::CallerAgentClaimV1};
 use super::personal_direct::KeptAt;
 use super::personal_route::mention_ids;
 
+macro_rules! command_block_reminder {
+    () => {
+        "When asking the person to run a command, explain why first. Put only the exact text to \
+         paste in a separate fenced code block, without a prompt or commentary. Use one block per \
+         independent action."
+    };
+}
+
+macro_rules! kept_answer_note {
+    () => {
+        "An answer kept in this conversation is there for the person to read, even when no app or \
+         phone could be notified: the command's receipt says both, and a kept answer is never \
+         sent again."
+    };
+}
+
+/// Shared reminder for putting a command the person should run in its own
+/// copyable fenced block (#3501).
+pub(crate) const COMMAND_BLOCK_REMINDER: &str = command_block_reminder!();
+
 /// How the person's words are answered, as the agent that received them or
 /// is reminded of them is told. Being kept is not being notified: an agent
 /// that takes one for the other reports it wrongly, or sends it again.
-pub(super) const HOW_TO_ANSWER: &str = "Your final response returns to this conversation \
-    automatically unless you already wrote to the person during this turn. You can write directly \
-    with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in \
-    this conversation is there for the person to read, even when no app or phone could be \
-    notified: the command's receipt says both, and a kept answer is never sent again.";
+pub(super) const HOW_TO_ANSWER: &str = concat!(
+    "Your final response returns to this conversation automatically unless you already wrote to \
+     the person during this turn. You can write directly with `dure notify -- <text>`. If you do, \
+     send your final answer with it too. ",
+    kept_answer_note!(),
+    " ",
+    command_block_reminder!(),
+);
 
 /// How a native provider whose transcript Dure cannot read answers the
 /// person's words. Keeps the same kept-vs-notified distinction as
 /// [`HOW_TO_ANSWER`].
-pub(super) const HOW_TO_ANSWER_MANUALLY: &str = "Your terminal response is not sent to this \
-    conversation automatically. To answer the user, run `dure notify -- <text>`. An answer kept in \
-    this conversation is there for the person to read, even when no app or phone could be \
-    notified: the command's receipt says both, and a kept answer is never sent again.";
+pub(super) const HOW_TO_ANSWER_MANUALLY: &str = concat!(
+    "Your terminal response is not sent to this conversation automatically. To answer the user, \
+     run `dure notify -- <text>`. ",
+    kept_answer_note!(),
+    " ",
+    command_block_reminder!(),
+);
 
 /// Recovery discovery runs only at route startup or a workspace wake.
 /// These queries never mark a message read or write as the person.
@@ -531,5 +557,14 @@ mod tests {
         assert_ne!(id, client_id("agent-2", "runtime-turn-1", u64::MAX));
         assert_ne!(id, client_id("agent-1", "runtime-turn-2", u64::MAX));
         assert!(id.as_str().len() <= 91);
+    }
+
+    #[test]
+    fn shared_person_reply_and_conversation_instructions_carry_the_command_block_reminder() {
+        let agent = AgentIdV1::new("agent-1").unwrap();
+        let conversation = crate::agent_goal::tool_instructions(&agent);
+        for text in [HOW_TO_ANSWER, HOW_TO_ANSWER_MANUALLY, conversation.as_str()] {
+            assert!(text.contains(COMMAND_BLOCK_REMINDER), "{text}");
+        }
     }
 }
