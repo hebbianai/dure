@@ -903,7 +903,9 @@ async fn stop_replacement_target_with_id(
         Ok(true) => return Ok(()),
         Ok(false) => {}
         Err(SourceStopFailure::SourceRetained(_)) => return Err(ReplacementStopFailure::Refused),
-        Err(SourceStopFailure::Failed(code)) => return Err(ReplacementStopFailure::Retryable(code)),
+        Err(SourceStopFailure::Failed(code)) => {
+            return Err(ReplacementStopFailure::Retryable(code));
+        }
     }
     match stop_exact(
         state,
@@ -919,12 +921,12 @@ async fn stop_replacement_target_with_id(
         Err(ExactStopFailure::Refused | ExactStopFailure::RequestInvalid) => {
             Err(ReplacementStopFailure::Refused)
         }
-        Err(ExactStopFailure::Unreachable(reason)) => Err(ReplacementStopFailure::Retryable(
-            format!(
+        Err(ExactStopFailure::Unreachable(reason)) => {
+            Err(ReplacementStopFailure::Retryable(format!(
                 "{}: {reason}",
                 HmuxSessionInspectionFailure::DescriptorUnavailable.code()
-            ),
-        )),
+            )))
+        }
         Err(ExactStopFailure::Failed(code)) => Err(ReplacementStopFailure::Retryable(code)),
     }
 }

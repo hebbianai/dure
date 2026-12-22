@@ -4085,12 +4085,8 @@ async fn dispatch_of_session(
         .map_err(dispatch_context_error)?;
     if inspection.target.is_none() {
         verify_exact_orchestration_session(state, session).await?;
-        wait_for_pending_native_transition_publish(
-            state,
-            session,
-            PENDING_TRANSITION_BINDING_WAIT,
-        )
-        .await;
+        wait_for_pending_native_transition_publish(state, session, PENDING_TRANSITION_BINDING_WAIT)
+            .await;
         if let Ok(target) = state
             .store
             .orchestration_target_for_exact_session(session)

@@ -1050,7 +1050,9 @@ fn pending_native_transition_targets_session(
         .intent
         .workspace_move
         .as_ref()
-        .is_some_and(|movement| movement.target_workspace.workspace_id.as_str() != session.workspace_id)
+        .is_some_and(|movement| {
+            movement.target_workspace.workspace_id.as_str() != session.workspace_id
+        })
     {
         return false;
     }
