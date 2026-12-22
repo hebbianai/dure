@@ -886,6 +886,128 @@ async fn a_message_from_the_phone_leaves_a_waiting_approval_alone() {
     state.phone_hub.shutdown().await;
 }
 
+async fn remove(
+    phone: &Phone,
+    agent_id: &str,
+    action_id: &str,
+) -> dure_hub_protocol::agent_remove::HubAgentRemoveResult {
+    phone
+        .ask(HubRequest::RemoveAgentV1 {
+            agent_id: agent_id.into(),
+            action_id: action_id.into(),
+        })
+        .await
+}
+
+async fn offered_remove(phone: &Phone) -> Vec<bool> {
+    let chats = phone.catalog().await.chat_sessions;
+    let rows = chats.into_iter();
+    rows.map(|chat| chat.presentation.is_some_and(|said| said.removable))
+        .collect()
+}
+
+/// The removal this backend recorded for the agent.
+async fn recorded_removal(state: &ServiceState) -> dure_app::AgentRuntimeRemovalV1 {
+    let agent_id = AgentIdV1::new(AGENT).unwrap();
+    let close = state.store.effective_agent_runtime_close(&agent_id).await;
+    let operation = close.unwrap().expect("a close").intent.operation_id;
+    let removal = state.store.agent_runtime_removal(&operation).await;
+    removal.unwrap().expect("a removal")
+}
+
+/// The list offers it, the press removes it once however often it is sent, and
+/// the record names the phone (#3587).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_phone_removes_an_agent_once_and_the_record_names_it() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let (conversation, _provider) = chat_coordinator(&state).await;
+    let provider_id = conversation.binding.provider_id.clone();
+    let stops = install_runtime(&mut state, provider_id, None);
+    let (state, phone) = hosted(state).await;
+    assert_eq!(offered_remove(&phone).await, [true]);
+
+    // The answer to the first may be lost, so the phone sends the press again.
+    for sent in ["first", "again"] {
+        let answer = remove(&phone, AGENT, "press-1").await;
+        assert!(answer.removed, "{sent}: {answer:?}");
+    }
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert_eq!(offered_remove(&phone).await, Vec::<bool>::new());
+
+    let removal = recorded_removal(&state).await;
+    assert!(removal.completed_at_ms.is_some());
+    let requester = removal.requested_by.expect("the phone that asked");
+    assert_eq!(
+        (
+            requester.device_label.as_str(),
+            requester.action_id.as_str()
+        ),
+        ("phone", "press-1")
+    );
+
+    // Another press, from a list read before the removal, removes nothing.
+    let stale = remove(&phone, AGENT, "press-2").await;
+    assert_eq!(
+        stale.code,
+        Some(dure_hub_protocol::agent_remove::AgentRemoveRefusal::NotRemovable)
+    );
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert_eq!(recorded_removal(&state).await.requested_by, Some(requester));
+    state.phone_hub.shutdown().await;
+}
+
+/// What the desktop's Remove runs here is what the phone's runs: once the
+/// desktop removed the agent, a phone's old row removes nothing, and the
+/// record names no phone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_cannot_remove_what_the_desktop_removed() {
+    use dure_hub_protocol::agent_remove::AgentRemoveRefusal;
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let (conversation, _provider) = chat_coordinator(&state).await;
+    let provider_id = conversation.binding.provider_id.clone();
+    let stops = install_runtime(&mut state, provider_id, None);
+    let (state, phone) = hosted(state).await;
+
+    let body = crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+        schema_version: 1,
+        agent_id: AgentIdV1::new(AGENT).unwrap(),
+    };
+    crate::agent_runtime_remove_apply::apply(&state, "desktop-remove", body)
+        .await
+        .unwrap();
+    let late = remove(&phone, AGENT, "press-1").await;
+    assert_eq!(late.code, Some(AgentRemoveRefusal::NotRemovable));
+    let unknown = remove(&phone, "nobody", "press-1").await;
+    assert_eq!(unknown.code, Some(AgentRemoveRefusal::AgentUnknown));
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert_eq!(recorded_removal(&state).await.requested_by, None);
+    state.phone_hub.shutdown().await;
+}
+
+/// A provider that keeps its process keeps the agent. The same press hears
+/// that again without another stop, and a new press may try once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_does_not_stop_stays_and_can_be_removed_later() {
+    use dure_hub_protocol::agent_remove::AgentRemoveRefusal;
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let (conversation, _provider) = chat_coordinator(&state).await;
+    let provider_id = conversation.binding.provider_id.clone();
+    let busy = structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::SourceBusy;
+    let stops = install_runtime(&mut state, provider_id, Some(busy));
+    let (state, phone) = hosted(state).await;
+
+    for _ in 0..2 {
+        let kept = remove(&phone, AGENT, "press-1").await;
+        assert_eq!(kept.code, Some(AgentRemoveRefusal::SourceRetained));
+    }
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert_eq!(offered_remove(&phone).await, [true]);
+    let kept = remove(&phone, AGENT, "press-2").await;
+    assert_eq!(kept.code, Some(AgentRemoveRefusal::SourceRetained));
+    assert_eq!(stops.load(Ordering::SeqCst), 2);
+    state.phone_hub.shutdown().await;
+}
+
 /// A hibernated (dormant) scheduled Chat agent is excluded from the phone's
 /// active `chat_sessions` catalog so sleeping runs never flood the mobile
 /// Work list as `connecting`, while direct chat timeline reads still reach it.

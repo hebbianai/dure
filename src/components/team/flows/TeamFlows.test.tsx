@@ -604,7 +604,7 @@ describe("inviting", () => {
 		await act(async () => {
 			fireEvent.click(
 				within(dialog()).getByRole("button", {
-					name: t("team.flows.link.copy"),
+					name: t("common.copyLink"),
 				}),
 			);
 		});

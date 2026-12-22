@@ -86,6 +86,7 @@ mod reads;
 mod recorded_conversations;
 mod recovery;
 mod registrations;
+mod removals;
 mod screen;
 mod team_ops;
 mod team_switch;
@@ -1565,6 +1566,8 @@ impl PhoneHubService {
         let reads = Arc::clone(&own_chats);
         // And holds their mutes.
         let mutes = Arc::clone(&own_chats);
+        // And removes its own agents when asked from a paired phone.
+        let removals = Arc::clone(&own_chats);
         // And keeps what they say to the person.
         let personal = Arc::new(personal_phones::PersonalPhones::new(
             Arc::clone(&own_chats),
@@ -1606,6 +1609,7 @@ impl PhoneHubService {
         .serving_agent_spawn(new_agents)
         .marking_reads(reads)
         .holding_mutes(mutes)
+        .removing_agents(removals)
         .serving_conversations(Arc::new(NudgedConversations {
             sink: LocalConversations::new(local, self.transcripts.clone())
                 .reading_attachments_in(self.attachments.clone())

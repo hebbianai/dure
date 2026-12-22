@@ -1,4 +1,4 @@
-import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, SquareArrowOutUpRight, SquareTerminal, Trash2 } from "lucide-react";
+import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, LayoutGrid, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, SquareArrowOutUpRight, SquareTerminal, Trash2 } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { AgentContextMenu } from "@/components/agents/AgentContextMenu";
 import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
@@ -50,11 +50,13 @@ export function WorkConversationTitle({
 	row,
 	name,
 	onOpenAbout,
+	onOpenPane,
 	onOpenTerminal,
 }: {
 	row: WorkRow;
 	name: string;
 	onOpenAbout?: () => void;
+	onOpenPane?: () => void;
 	onOpenTerminal?: () => void;
 }) {
 	return (
@@ -64,6 +66,7 @@ export function WorkConversationTitle({
 					row={row}
 					title={name}
 					onOpenAbout={onOpenAbout}
+					onOpenPane={onOpenPane}
 					onOpenTerminal={onOpenTerminal}
 				>
 					<button
@@ -80,7 +83,7 @@ export function WorkConversationTitle({
 }
 
 type WorkRowMenuProps = { row: WorkRow; children: ReactNode } & (
-	| { title: string; onOpenAbout?: () => void; onOpenTerminal?: () => void }
+	| { title: string; onOpenAbout?: () => void; onOpenPane?: () => void; onOpenTerminal?: () => void }
 	| {
 			choices: WorkListChoices;
 			names: readonly string[];
@@ -168,6 +171,11 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 					{place.onOpenAbout && (
 						<DropdownMenuItem onSelect={place.onOpenAbout}>
 							<Info /> {t("work.side.tab.about")}
+						</DropdownMenuItem>
+					)}
+					{place.onOpenPane && (
+						<DropdownMenuItem onSelect={place.onOpenPane}>
+							<LayoutGrid /> {t("work.conversation.openPane")}
 						</DropdownMenuItem>
 					)}
 					{place.onOpenTerminal && (

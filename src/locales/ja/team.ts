@@ -275,7 +275,6 @@ export const team: Record<string, string> = {
 	"team.flows.link.title": "招待リンク",
 	"team.flows.link.description": "1 人にだけ、個別に送ってください。リンクを持つ人は、使われるまで、または {time} まで参加を申請できます。",
 	"team.flows.link.label": "招待リンク",
-	"team.flows.link.copy": "リンクをコピー",
 	"team.flows.link.copied": "コピーしました",
 	"team.flows.link.copyFailed": "コピーできませんでした。リンクを選択してコピーしてください。",
 	"team.flows.link.once": "Dure はこのリンクを保存しません。今コピーしてください。閉じると二度と表示できません。",

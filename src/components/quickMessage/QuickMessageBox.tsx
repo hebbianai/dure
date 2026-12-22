@@ -74,6 +74,9 @@ export function QuickMessageBox({
 	// The agent's own composer takes no edit of its draft for now: neither
 	// does the box, of its words or its files. Another can still be chosen.
 	const fixed = locked || draft?.readOnly === true;
+	// The one line under the field: an agent's own composer's, where it has
+	// one to say; else, for anyone, that the words are on their way.
+	const line = held ?? (locked ? t("agents.nativeChat.reason.sending") : undefined);
 	const readOnly = !state || !recipient || mirrorWaits(mirror) || sending || fixed;
 	const chips: QuickChip[] = mirrorFiles(mirror, draft?.files ?? []);
 	const pickerShown = state !== undefined && !locked && (picking || mirror.to === null);
@@ -270,7 +273,7 @@ export function QuickMessageBox({
 					// Read-only, not disabled, while it waits: the focus stays.
 					readOnly,
 					"aria-busy": sending || undefined,
-					"aria-describedby": held ? reasonId : undefined,
+					"aria-describedby": line ? reasonId : undefined,
 					onValueChange: (body) => {
 						if (!readOnly) session.write(body);
 					},
@@ -294,10 +297,10 @@ export function QuickMessageBox({
 								<Paperclip aria-hidden="true" />
 							</IconButton>
 						)}
-						{held && (
+						{line && (
 							// Only a send on its way moves, as in the composer.
-							<ChatComposerReason id={reasonId} active={sending}>
-								{held}
+							<ChatComposerReason id={reasonId} active={locked}>
+								{line}
 							</ChatComposerReason>
 						)}
 					</>
