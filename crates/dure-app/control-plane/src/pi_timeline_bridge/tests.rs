@@ -823,3 +823,123 @@ async fn a_compaction_stored_before_dure_turns_without_answers_stays_out() {
     sync(&bridge).await;
     assert_eq!(rows(&newest_page(&service, &binding).await), stored);
 }
+
+/// A single timed-out `sync` during a `pi/changed` event keeps the live Pi
+/// bridge connected so subsequent events continue projecting (#2976).
+#[tokio::test]
+async fn a_timed_out_sync_leaves_the_pi_bridge_connected() {
+    let (temporary, service, binding) = conversation_fixture("pi", SESSION).await;
+    let endpoint = temporary.path().join("pi.sock");
+    let transcript = temporary.path().join("session.jsonl");
+    let header = json!({"type": "session", "id": SESSION, "cwd": temporary.path()});
+    std::fs::write(&transcript, format!("{header}\n")).unwrap();
+    let listener = UnixListener::bind(&endpoint).unwrap();
+    let session = Arc::new(StdMutex::new(FakeSession::default()));
+    let (changed_tx, mut changed_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let delay_next_state = Arc::new(AtomicBool::new(false));
+    let state_asked = Arc::new(tokio::sync::Notify::new());
+    let release_state = Arc::new(tokio::sync::Notify::new());
+    let server = tokio::spawn({
+        let session = Arc::clone(&session);
+        let delay_next_state = Arc::clone(&delay_next_state);
+        let state_asked = Arc::clone(&state_asked);
+        let release_state = Arc::clone(&release_state);
+        async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            loop {
+                tokio::select! {
+                    Some(()) = changed_rx.recv() => {
+                        let note = json!({"jsonrpc": "2.0", "method": "pi/changed", "params": {}});
+                        socket.send(Message::Text(note.to_string().into())).await.unwrap();
+                    }
+                    incoming = socket.next() => {
+                        let Some(Ok(Message::Text(source))) = incoming else { break };
+                        let request: Value = serde_json::from_str(&source).unwrap();
+                        if request["method"] == "get_state"
+                            && delay_next_state.swap(false, Ordering::SeqCst)
+                        {
+                            state_asked.notify_one();
+                            release_state.notified().await;
+                        }
+                        let mut reply = json!({"jsonrpc": "2.0", "id": request["id"]});
+                        match session.lock().unwrap().handle(&transcript, &request) {
+                            Ok(result) => reply["result"] = result,
+                            Err(message) => {
+                                reply["error"] = json!({"code": -32000, "message": message});
+                            }
+                        }
+                        if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
+    let attached = attach(
+        &binding,
+        &endpoint,
+        temporary.path(),
+        AttachLogin::Serves {
+            home: None,
+            running: false,
+        },
+        &settings,
+        service.clone(),
+    )
+    .await
+    .unwrap();
+
+    delay_next_state.store(true, Ordering::SeqCst);
+    changed_tx.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), state_asked.notified())
+        .await
+        .expect("pi/changed asked for get_state");
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
+    tokio::time::resume();
+    release_state.notify_one();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        attached.connection.is_connected(),
+        "a slow sync reply must not end the live Pi bridge"
+    );
+
+    // Push a real message and fire another pi/changed event to verify the bridge
+    // kept reading events and syncs cleanly.
+    {
+        let mut guard = session.lock().unwrap();
+        guard.record(json!({"role": "user", "content": "After timeout"}));
+        guard.record(json!({
+            "role": "assistant", "stopReason": "stop",
+            "content": [{"type": "text", "text": "Still alive"}]
+        }));
+    }
+    changed_tx.send(()).unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let page = newest_page(&service, &binding).await;
+        let texts: Vec<&str> = page
+            .rows
+            .iter()
+            .filter_map(|row| match &row.item.body {
+                AgentTimelineItemBodyV1::Message { markdown, .. } => Some(markdown.as_str()),
+                _ => None,
+            })
+            .collect();
+        if texts.contains(&"Still alive") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "bridge did not project post-timeout event: {texts:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(attached.connection.is_connected());
+    attached.handler.abort();
+    server.abort();
+}

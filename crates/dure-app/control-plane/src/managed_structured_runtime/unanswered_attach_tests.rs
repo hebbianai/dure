@@ -156,3 +156,100 @@ async fn a_running_provider_that_never_takes_the_connection_is_replaced() {
 async fn a_running_provider_that_never_lists_its_turns_is_replaced() {
     assert_no_answer_replaces("thread/turns/list").await;
 }
+
+/// A live provider that answers one request later than 30 s after the attach
+/// patience has passed fails that request cleanly without closing the
+/// connection or stopping the provider (#2976).
+#[tokio::test]
+async fn a_slow_request_after_attach_does_not_stop_a_running_provider() {
+    const PHASE_TIMEOUT: Duration = Duration::from_secs(60);
+
+    let fixture = fixture(None::<FailedLogin>, "completed").await;
+    let attached = fixture
+        .manager
+        .attach_existing_runtime(&fixture.selection, &fixture.binding)
+        .await
+        .unwrap();
+    assert!(connected(&fixture).await);
+
+    // Move past the 90 s attach patience so requests use the normal 30 s limit.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(120)).await;
+    tokio::time::resume();
+
+    let commands = fixture
+        .manager
+        .runtime_registry
+        .resolve(&attached)
+        .unwrap();
+    let slow_intent = AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: attached.interaction_session_id.clone(),
+        runtime: attached.runtime.clone(),
+        turn_id: AgentTurnIdV1::new("turn-slow").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("message-slow").unwrap(),
+        input: "slow turn".into(),
+        requested_at_ms: 100,
+    };
+
+    fixture.held.send_replace(Some("turn/start"));
+    let slow = commands.start_turn(&attached, &slow_intent);
+    tokio::pin!(slow);
+    let early = timeout(PHASE_TIMEOUT, async {
+        tokio::select! {
+            result = &mut slow => Some(result),
+            () = fixture.wait_asked("turn/start") => None,
+        }
+    })
+    .await
+    .expect("start_turn asks Codex");
+    assert!(early.is_none(), "held turn/start ended early: {early:?}");
+
+    tokio::time::pause();
+    let during_advance = tokio::select! {
+        result = &mut slow => Some(result),
+        () = tokio::time::advance(PAST_A_REQUEST) => None,
+    };
+    tokio::time::resume();
+    // Release the held turn/start so the late reply arrives on the socket.
+    fixture.held.send_replace(None);
+
+    let error = match during_advance {
+        Some(result) => result,
+        None => timeout(PHASE_TIMEOUT, slow)
+            .await
+            .expect("slow start_turn completes"),
+    }
+    .expect_err("a 31 s answer must time out the request");
+    assert_eq!(error.code, "codex_app_server_request_timeout");
+
+    // Yield briefly so any connection watcher teardown would surface here.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        connected(&fixture).await,
+        "a single slow request must not close the live connection; hmux: {}",
+        fixture.hmux_calls()
+    );
+    assert!(
+        !fixture.stopped(),
+        "a single slow request must not stop the running provider; hmux: {}",
+        fixture.hmux_calls()
+    );
+
+    let prompt_intent = AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: attached.interaction_session_id.clone(),
+        runtime: attached.runtime.clone(),
+        turn_id: AgentTurnIdV1::new("turn-in-time").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("message-in-time").unwrap(),
+        input: "timely turn".into(),
+        requested_at_ms: 200,
+    };
+    commands
+        .start_turn(&attached, &prompt_intent)
+        .await
+        .expect("a subsequent request on the same live connection succeeds");
+    assert!(connected(&fixture).await);
+    assert!(!fixture.stopped());
+    assert_eq!(fixture.asked("initialize"), 1);
+}

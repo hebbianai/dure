@@ -16,7 +16,9 @@ use crate::json_rpc_socket_client::JsonRpcSocketIncoming;
 use crate::managed_provider_connection::{
     ActivityFuture, AttachLogin, AttachedProviderConnection, ManagedProviderConnection,
 };
-use crate::pi_session_client::{Entries, HistoryWindowBounds, PiSessionClient};
+use crate::pi_session_client::{
+    Entries, HistoryWindowBounds, PI_REQUEST_TIMEOUT_CODE, PiSessionClient, rpc_error,
+};
 use crate::provider_timeline_journal::{
     ProviderTimelineJournal, evidence_value, now_ms, protocol_error, store_error,
 };
@@ -298,7 +300,7 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
                 json!({"clientMessageId":active.client_message_id}),
             )
             .await
-            .map_err(store_error)?;
+            .map_err(rpc_error)?;
         let end = match status.get("status").and_then(Value::as_str) {
             Some("rejected") => TurnBoundary::Failed(AgentTurnFailureReasonV1::ProviderError),
             Some("accepted") if newest == NewestTurn::Stopped => TurnBoundary::Canceled,
@@ -354,11 +356,13 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
         tokio::spawn(async move {
             while let Some(event) = incoming.recv().await {
                 if event.method == "pi/changed"
-                    && bridge
-                        .sync(&mut *bridge.projection.lock().await)
-                        .await
-                        .is_err()
+                    && let Err(error) = bridge.sync(&mut *bridge.projection.lock().await).await
                 {
+                    // A single slow sync reply while the socket stays open does
+                    // not mean Pi died; keep the bridge alive for later events (#2976).
+                    if error.code == PI_REQUEST_TIMEOUT_CODE && bridge.client.rpc.is_connected() {
+                        continue;
+                    }
                     break;
                 }
             }
@@ -480,7 +484,7 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
                     json!({"clientMessageId":intent.client_message_id,"message":intent.input}),
                 )
                 .await
-                .map_err(store_error)
+                .map_err(rpc_error)
         })
     }
 
@@ -506,7 +510,7 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
                 .rpc
                 .request("extension_ui_response", reply)
                 .await
-                .map_err(store_error)?;
+                .map_err(rpc_error)?;
             self.service
                 .complete_pending_answer_success(
                     &intent.idempotency_key,
@@ -548,7 +552,7 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
                 .rpc
                 .request("abort", json!({}))
                 .await
-                .map_err(store_error)?;
+                .map_err(rpc_error)?;
             projection.stopped = Some(request.client_message_id.clone());
             Ok(receipt)
         })

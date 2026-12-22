@@ -475,6 +475,9 @@ fn app_server(
                                 "data": [turn(status)], "nextCursor": null,
                             }})
                         }
+                        "turn/start" => json!({ "id": id, "result": {
+                            "turn": { "id": "provider-turn-next" },
+                        }}),
                         "model/list" => json!({ "id": id, "result": { "data": [] } }),
                         _ => {
                             json!({ "id": id, "error": { "code": -32601, "message": "unavailable" } })

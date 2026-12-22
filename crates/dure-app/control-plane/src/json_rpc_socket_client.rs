@@ -316,8 +316,7 @@ impl JsonRpcSocketClient {
     }
 
     /// The result of a request that nothing depends on, when it comes within
-    /// `deadline`. Where [`Self::request`] gives up a connection that doesn't
-    /// answer, this one leaves it as it is.
+    /// `deadline`.
     pub(crate) async fn request_if_answered(
         &self,
         method: impl Into<String>,
@@ -342,6 +341,10 @@ impl JsonRpcSocketClient {
 
     /// [`Self::request_ordered`] with its own limit, for a request whose
     /// answer comes only when long work ends, such as a whole turn.
+    ///
+    /// A request that times out leaves the connection open (#2976): a late
+    /// answer does not prove the provider died, and each request carries its
+    /// own id so a late reply is discarded cleanly.
     pub(crate) async fn request_with_timeout(
         &self,
         method: impl Into<String>,
@@ -350,7 +353,6 @@ impl JsonRpcSocketClient {
     ) -> Result<OrderedReply, JsonRpcSocketClientError> {
         let id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         let (reply, response) = oneshot::channel();
-        let mut guard = ConnectionGuard::new(&self.close, &self.connected);
         let operation = async {
             self.commands
                 .send(ClientCommand::Request {
@@ -372,10 +374,7 @@ impl JsonRpcSocketClient {
             })
         };
         match timeout(deadline, operation).await {
-            Ok(result) => {
-                guard.disarm();
-                result
-            }
+            Ok(result) => result,
             Err(_) => Err(JsonRpcSocketClientError::new(
                 "request_timeout",
                 "request timed out",
@@ -544,7 +543,9 @@ async fn run_connection(
                 }
                 let (value, written) = match command {
                     ClientCommand::Request { id, method, params, reply } => {
-                        pending.lock().await.insert(id, reply);
+                        let mut pending = pending.lock().await;
+                        pending.retain(|_, waiter| !waiter.is_closed());
+                        pending.insert(id, reply);
                         (json!({ "id": id, "method": method, "params": params }), None)
                     }
                     ClientCommand::Notification { method, params, written } => {
@@ -1021,15 +1022,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_request_timeout_retires_the_connection_instead_of_reusing_a_hung_socket() {
+    async fn a_request_timeout_leaves_the_live_connection_open_and_discards_the_late_reply() {
         let root = tempfile::tempdir().expect("tempdir");
         let socket_path = root.path().join("app.sock");
         let listener = UnixListener::bind(&socket_path).expect("bind fixture");
         let fixture = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.expect("accept");
             let mut socket = accept_async(stream).await.expect("websocket");
-            let _request = socket.next().await.expect("request").expect("frame");
-            socket.next().await
+            let mut ids = Vec::new();
+            while let Some(Ok(Message::Text(request))) = socket.next().await {
+                let request: Value = serde_json::from_str(&request).expect("request");
+                ids.push(request["id"].clone());
+                if ids.len() < 2 {
+                    continue;
+                }
+                for (id, result) in ids.drain(..).zip(["late", "in time"]) {
+                    let reply = json!({ "id": id, "result": result }).to_string();
+                    socket
+                        .send(Message::Text(reply.into()))
+                        .await
+                        .expect("reply");
+                }
+                socket
+                    .send(Message::Text(
+                        json!({ "method": "item/agentMessage/delta", "params": { "delta": "live" } })
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .expect("notification");
+            }
         });
 
         let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
@@ -1040,8 +1062,17 @@ mod tests {
             .await
             .expect_err("request must time out");
         assert_eq!(error.code, "request_timeout");
-        assert!(!client.is_connected());
-        assert!(incoming.recv().await.is_none());
+        assert!(client.is_connected());
+
+        let reply = client
+            .request("fixture/next", json!({}))
+            .await
+            .expect("subsequent request on the live connection succeeds");
+        assert_eq!(reply, json!("in time"));
+        let event = incoming.recv().await.expect("incoming stays open");
+        assert_eq!(event.params, json!({ "delta": "live" }));
+        assert!(client.is_connected());
+        drop(client);
         fixture.await.expect("fixture task");
     }
 
