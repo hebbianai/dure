@@ -145,7 +145,8 @@
 }
 
 .needs-you__option-description {
-  color: var(--muted-foreground);
+  /* The muted colour is too faint on the amber card. */
+  color: color-mix(in srgb, var(--foreground) 80%, transparent);
   font: 400 calc(12 * var(--type))/1.38 var(--font-ui);
   overflow-wrap: anywhere;
 }
