@@ -149,8 +149,22 @@ impl Homes {
 
     /// A launch in `folder` on the spare account.
     fn on_spare(&self, provider: &str, folder: &Path) -> Result<bool, String> {
-        let (root, dure_home) = (self.home.join(SPARE), self.home.join(".dure"));
+        self.on(SPARE, provider, folder)
+    }
+
+    fn on(&self, account: &str, provider: &str, folder: &Path) -> Result<bool, String> {
+        let (root, dure_home) = (self.home.join(account), self.home.join(".dure"));
         carry_account_trust(provider, &root, &dure_home, &self.home, folder)
+    }
+
+    fn carry_repository(&self, root: &Path, worktree: &Path) -> Result<bool, String> {
+        let dure_home = self.home.join(".dure");
+        let (home, project) = (&self.home, &self.project);
+        carry_repository_trust("antigravity", root, &dure_home, home, project, worktree)
+    }
+
+    fn prune(&self) -> Result<(), String> {
+        prune_worktree_trust(&self.home.join(".dure"), &self.home)
     }
 
     /// The project as a repository, with a linked worktree in it.
@@ -182,6 +196,16 @@ fn trusted(settings: &Path) -> serde_json::Value {
     read(settings)["trustedWorkspaces"].clone()
 }
 
+/// The person changes agy's list themselves.
+fn set_trusted(settings: &Path, folders: &[&Path]) {
+    let mut document = match std::fs::read(settings).map(|text| serde_json::from_slice(&text)) {
+        Ok(Ok(document)) => document,
+        _ => json!({}),
+    };
+    document["trustedWorkspaces"] = json!(folders);
+    std::fs::write(settings, document.to_string()).unwrap();
+}
+
 #[test]
 fn a_folder_trusted_on_one_agy_account_is_trusted_on_the_next() {
     for on_account in [false, true] {
@@ -200,9 +224,9 @@ fn a_folder_trusted_on_one_agy_account_is_trusted_on_the_next() {
         );
         assert_eq!([read(&own), read(&work)], before, "only the account in use");
         assert_eq!(homes.on_spare("antigravity", project), Ok(false));
-        // It is the person's answer, so nothing takes it back.
+        // As long as the person's own entry is there, the copy is too.
         std::fs::remove_dir_all(project).unwrap();
-        prune_worktree_trust(&homes.home.join(".dure")).unwrap();
+        homes.prune().unwrap();
         assert_eq!(trusted(&spare), json!([project]));
     }
 }
@@ -236,44 +260,161 @@ fn only_the_exact_folder_counts_on_another_account() {
 fn a_worktrees_trust_goes_on_every_account_it_was_carried_to() {
     let homes = Homes::new();
     let worktree = homes.worktree();
-    let dure_home = homes.home.join(".dure");
     let [_, work, spare] = homes.agy(&[], &[&homes.project]);
     let root = homes.home.join(WORK);
-    let carried =
-        carry_repository_trust("antigravity", &root, &dure_home, &homes.project, &worktree);
+    let carried = homes.carry_repository(&root, &worktree);
     assert_eq!(carried, Ok(true));
     assert_eq!(homes.on_spare("antigravity", &worktree), Ok(true));
     assert_eq!(trusted(&spare), json!([worktree]));
 
     std::fs::remove_dir_all(&worktree).unwrap();
-    prune_worktree_trust(&dure_home).unwrap();
+    homes.prune().unwrap();
     assert_eq!(trusted(&work), json!([homes.project]));
     assert_eq!(trusted(&spare), json!([]));
 }
 
-/// Dure can't tell whose answer it was once both are in one list, so it goes
-/// with the worktree there. The person's own list keeps theirs.
 #[test]
-fn a_persons_answer_for_a_worktree_stays_where_they_gave_it() {
+fn a_persons_answer_for_a_worktree_is_copied_as_theirs() {
     let homes = Homes::new();
     let worktree = homes.worktree();
-    let [own, _, spare] = homes.agy(&[&homes.project, &worktree], &[]);
-    let before = read(&own);
+    let [own, _, spare] = homes.agy(&[&worktree], &[]);
     assert_eq!(homes.on_spare("antigravity", &worktree), Ok(true));
-    std::fs::remove_dir_all(&worktree).unwrap();
-    prune_worktree_trust(&homes.home.join(".dure")).unwrap();
-    assert_eq!(read(&own), before);
+    homes.prune().unwrap();
+    assert_eq!(trusted(&spare), json!([worktree]));
+    set_trusted(&own, &[]);
+    homes.prune().unwrap();
     assert_eq!(trusted(&spare), json!([]));
+}
+
+#[test]
+fn a_copy_is_no_source_for_a_third_account() {
+    let homes = Homes::new();
+    let project = homes.project.as_path();
+    let [own, work, spare] = homes.agy(&[project], &[]);
+    assert_eq!(homes.on(WORK, "antigravity", project), Ok(true));
+    // Only the copy is left. Its own source can't be read, so it stays for now.
+    std::fs::write(&own, "not json").unwrap();
+    assert_eq!(homes.on_spare("antigravity", project), Ok(false));
+    assert_eq!(trusted(&work), json!([project]));
+    assert_eq!(trusted(&spare), json!([]));
+}
+
+#[test]
+fn trust_taken_back_at_its_source_leaves_every_copy() {
+    for at_a_start in [false, true] {
+        let homes = Homes::new();
+        let project = homes.project.as_path();
+        let [own, work, spare] = homes.agy(&[project], &[]);
+        for account in [WORK, SPARE] {
+            assert_eq!(homes.on(account, "antigravity", project), Ok(true));
+        }
+        homes.prune().unwrap();
+        assert_eq!(trusted(&spare), json!([project]));
+        set_trusted(&own, &[]);
+        if at_a_start {
+            assert_eq!(homes.on_spare("antigravity", project), Ok(false));
+        } else {
+            homes.prune().unwrap();
+        }
+        for settings in [&own, &work, &spare] {
+            assert_eq!(trusted(settings), json!([]));
+        }
+        // That was Dure, not the person: trusted again, it is copied again.
+        set_trusted(&own, &[project]);
+        assert_eq!(homes.on_spare("antigravity", project), Ok(true));
+    }
+}
+
+#[test]
+fn a_copy_the_person_took_out_is_not_copied_back() {
+    let homes = Homes::new();
+    let project = homes.project.as_path();
+    let [own, _, spare] = homes.agy(&[project], &[]);
+    assert_eq!(homes.on_spare("antigravity", project), Ok(true));
+    set_trusted(&spare, &[]);
+    for _ in 0..2 {
+        assert_eq!(homes.on_spare("antigravity", project), Ok(false));
+        homes.prune().unwrap();
+    }
+    // Not after a new answer elsewhere either.
+    set_trusted(&own, &[]);
+    homes.prune().unwrap();
+    set_trusted(&own, &[project]);
+    assert_eq!(homes.on_spare("antigravity", project), Ok(false));
+    assert_eq!(trusted(&spare), json!([]));
+    // Trusted there by the person, it is theirs.
+    set_trusted(&spare, &[project]);
+    set_trusted(&own, &[]);
+    homes.prune().unwrap();
+    assert_eq!(trusted(&spare), json!([project]));
+    assert_eq!(homes.on(WORK, "antigravity", project), Ok(true));
+}
+
+#[test]
+fn an_entry_the_person_made_survives_every_prune() {
+    let homes = Homes::new();
+    let project = homes.project.as_path();
+    let [own, work, spare] = homes.agy(&[project], &[project]);
+    assert_eq!(homes.on_spare("antigravity", project), Ok(true));
+    set_trusted(&own, &[]);
+    homes.prune().unwrap();
+    assert_eq!(trusted(&work), json!([project]));
+    assert_eq!(trusted(&spare), json!([project]), "one source is left");
+    std::fs::remove_dir_all(project).unwrap();
+    homes.prune().unwrap();
+    assert_eq!(trusted(&work), json!([project]));
+}
+
+#[test]
+fn a_copy_becomes_the_persons_when_they_choose_the_folder_in_dure() {
+    let homes = Homes::new();
+    let project = homes.project.as_path();
+    let [own, work, spare] = homes.agy(&[project], &[]);
+    for account in [WORK, SPARE] {
+        assert_eq!(homes.on(account, "antigravity", project), Ok(true));
+    }
+    set_trusted(&work, &[]);
+    homes.prune().unwrap();
+    homes.trust(project).unwrap();
+    set_trusted(&own, &[]);
+    homes.prune().unwrap();
+    for settings in [&work, &spare] {
+        assert_eq!(trusted(settings), json!([project]));
+    }
+}
+
+#[test]
+fn a_copy_is_known_through_a_link_to_its_home() {
+    let homes = Homes::new();
+    let project = homes.project.as_path();
+    let [own, _, spare] = homes.agy(&[project], &[]);
+    let link = homes.home.with_file_name("link");
+    std::os::unix::fs::symlink(&homes.home, &link).unwrap();
+    let carry = |home: &Path, account: &str| {
+        let dure_home = homes.home.join(".dure");
+        carry_account_trust(
+            "antigravity",
+            &home.join(account),
+            &dure_home,
+            &homes.home,
+            project,
+        )
+    };
+    assert_eq!(carry(&link, SPARE), Ok(true));
+    std::fs::write(&own, "not json").unwrap();
+    assert_eq!(carry(&homes.home, WORK), Ok(false));
+    set_trusted(&own, &[project]);
+    set_trusted(&spare, &[]);
+    assert_eq!(carry(&homes.home, SPARE), Ok(false));
 }
 
 #[test]
 fn dures_own_entry_counts_only_while_the_repository_is_trusted() {
     let homes = Homes::new();
     let worktree = homes.worktree();
-    let dure_home = homes.home.join(".dure");
     let [_, work, spare] = homes.agy(&[], &[&homes.project]);
     let root = homes.home.join(WORK);
-    carry_repository_trust("antigravity", &root, &dure_home, &homes.project, &worktree).unwrap();
+    homes.carry_repository(&root, &worktree).unwrap();
     // The person took their trust in the repository back.
     let settings = json!({"trustedWorkspaces": [worktree]});
     std::fs::write(&work, settings.to_string()).unwrap();

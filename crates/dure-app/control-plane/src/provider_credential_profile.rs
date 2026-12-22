@@ -343,13 +343,15 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         repository: &Path,
         worktree: &Path,
     ) -> Result<bool, &'static str> {
-        let root = directory
-            .or(self.platform_home.as_deref())
+        let home = self
+            .platform_home
+            .as_deref()
             .ok_or("workspace_trust_unavailable")?;
         dure_provider_profile::carry_repository_trust(
             provider_id.as_str(),
-            root,
+            directory.unwrap_or(home),
             &self.dure_home,
+            home,
             repository,
             worktree,
         )
@@ -1745,13 +1747,16 @@ where
         .map_err(str::to_string)
     }
 
-    /// Takes back the trust carried to worktrees that are gone or replaced. The
-    /// backend log says when an entry had to stay; the next call tries again.
+    /// Takes back the trust carried to worktrees that are gone or replaced, and
+    /// from where the person has taken it back since. The backend log says when an entry had to stay; the next call tries again.
     pub(crate) async fn prune_worktree_trust(&self) {
-        let dure_home = self.home.clone();
+        let Some(platform_home) = self.launch_preparer.platform_home() else {
+            return;
+        };
+        let (dure_home, platform_home) = (self.home.clone(), platform_home.to_path_buf());
         // It may wait for another agent's write to the same record.
         let pruned = tokio::task::spawn_blocking(move || {
-            dure_provider_profile::prune_worktree_trust(&dure_home)
+            dure_provider_profile::prune_worktree_trust(&dure_home, &platform_home)
         });
         if !matches!(pruned.await, Ok(Ok(()))) {
             backend_log::record(event::worktree_trust_not_removed());
@@ -2461,8 +2466,8 @@ fn trust_not_carried(provider_id: &ProviderIdV1) -> &'static str {
     "workspace_trust_unavailable"
 }
 
-/// Takes back the trust of worktrees removed outside Dure, at the backend's
-/// start and hourly.
+/// Takes back the trust of worktrees removed outside Dure, and what the person
+/// took back in agy, at the backend's start and hourly.
 pub(crate) async fn prune_worktree_trust_hourly(state: Arc<crate::ServiceState>) {
     let mut hourly = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
     hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

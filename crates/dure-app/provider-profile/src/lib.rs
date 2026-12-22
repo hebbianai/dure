@@ -42,8 +42,9 @@ struct WorkspaceTrustRecord {
     carry: Option<CarryRepositoryTrust>,
 }
 
-/// Takes the record, Dure's home, the repository's main folder and the worktree.
-type CarryRepositoryTrust = fn(&Path, &Path, &Path, &Path) -> Result<bool, String>;
+/// Takes the record, the records in each of the person's homes, Dure's home, the
+/// repository's main folder and the worktree.
+type CarryRepositoryTrust = fn(&Path, &[PathBuf], &Path, &Path, &Path) -> Result<bool, String>;
 
 /// Claude's project trust, read with the same bounded, owned-file reader as
 /// managed profile preparation, and Antigravity's `trustedWorkspaces`.
@@ -127,6 +128,10 @@ pub fn trust_project(dure_home: &Path, platform_home: &Path, folder: &Path) -> R
     let account_root = dure_home.join("accounts");
     let accounts = account_folders(&account_root)?;
     let mut refused = Vec::new();
+    // Theirs from here on, also where Dure had copied it.
+    if let Err(error) = antigravity_trust::release(dure_home, folder) {
+        refused.push(error);
+    }
     for record in WORKSPACE_TRUST_RECORDS {
         // Everyone who writes Claude's records takes this lock.
         let _claude = if record.provider == "claude" && !accounts.is_empty() {
@@ -170,22 +175,35 @@ pub fn carry_repository_trust(
     provider: &str,
     root: &Path,
     dure_home: &Path,
+    platform_home: &Path,
     repository: &Path,
     worktree: &Path,
 ) -> Result<bool, String> {
-    WORKSPACE_TRUST_RECORDS
+    let Some((record, carry)) = WORKSPACE_TRUST_RECORDS
         .iter()
         .find(|record| record.provider == provider)
         .and_then(|record| Some((record, record.carry?)))
-        .map_or(Ok(false), |(record, carry)| {
-            carry(&root.join(record.path), dure_home, repository, worktree)
-                .map_err(|error| format!("{}: {error}", record.path))
-        })
+    else {
+        return Ok(false);
+    };
+    let homes = record.files(
+        platform_home,
+        &account_folders(&dure_home.join("accounts"))?,
+    );
+    carry(
+        &root.join(record.path),
+        &homes,
+        dure_home,
+        repository,
+        worktree,
+    )
+    .map_err(|error| format!("{}: {error}", record.path))
 }
 
 /// Records `folder` as trusted in `provider`'s record in `root` when the person
 /// trusted it in another of their homes: their own or another account's. Says
-/// whether it wrote. Only for a provider whose accounts each keep a list of
+/// whether it wrote. The copy goes when they take that trust back
+/// (`prune_worktree_trust`), and one they take out themselves stays out. Only for a provider whose accounts each keep a list of
 /// their own: Claude's records converge before a launch, and Codex's accounts
 /// take theirs from the person's home.
 pub fn carry_account_trust(
@@ -201,21 +219,26 @@ pub fn carry_account_trust(
     else {
         return Ok(false);
     };
-    let own = root.join(record.path);
-    let mut others = record.files(
+    let homes = record.files(
         platform_home,
         &account_folders(&dure_home.join("accounts"))?,
     );
-    others.retain(|other| *other != own);
-    antigravity_trust::carry_account_trust(&own, &others, dure_home, folder)
+    antigravity_trust::carry_account_trust(&root.join(record.path), &homes, dure_home, folder)
         .map_err(|error| format!("{}: {error}", record.path))
 }
 
-/// Takes back the trust Dure carried to worktrees that are gone or replaced.
-/// Never an entry the person made. An entry that can't be taken back is named in
-/// the error and tried again the next time.
-pub fn prune_worktree_trust(dure_home: &Path) -> Result<(), String> {
-    antigravity_trust::prune_worktree_trust(dure_home)
+/// Takes back the trust Dure carried to worktrees that are gone or replaced, and
+/// the trust it carried from where the person has taken it back since. Never an
+/// entry the person made. An entry that can't be taken back is named in the
+/// error and tried again the next time.
+pub fn prune_worktree_trust(dure_home: &Path, platform_home: &Path) -> Result<(), String> {
+    let accounts = account_folders(&dure_home.join("accounts"))?;
+    let homes: Vec<PathBuf> = WORKSPACE_TRUST_RECORDS
+        .iter()
+        .filter(|record| record.carry.is_some())
+        .flat_map(|record| record.files(platform_home, &accounts))
+        .collect();
+    antigravity_trust::prune_worktree_trust(dure_home, &homes)
 }
 
 mod codex_approvals;

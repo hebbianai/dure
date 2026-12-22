@@ -20,12 +20,33 @@ const CLAIMS: &str = "entries";
 /// those.
 const LEDGER_WAIT: Duration = LOCK_WAIT.saturating_mul(3);
 
-/// One entry Dure added for a worktree, and the folder it was added for.
+/// One entry Dure added: a worktree's, on its repository's trust, or else a copy
+/// of an entry the person made in another of their homes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Claim {
     pub(crate) settings: PathBuf,
-    /// The entry's text, the worktree's canonical path.
+    /// The entry's text, the folder's canonical path.
     pub(crate) entry: String,
+    #[serde(default)]
+    pub(crate) state: ClaimState,
+    #[serde(flatten)]
+    worktree: Option<Worktree>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ClaimState {
+    /// Dure is adding the entry or taking it out, or ended while it did.
+    Changing,
+    /// Dure added it.
+    #[default]
+    Added,
+    /// The person took it out. Dure never adds it there again.
+    TakenBack,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct Worktree {
     /// The main folder of the repository whose trust it took on.
     repository: PathBuf,
     device: u64,
@@ -33,24 +54,48 @@ pub(crate) struct Claim {
 }
 
 impl Claim {
-    pub(crate) fn new(settings: &Path, entry: &str, repository: &Path) -> Result<Self, String> {
-        let folder = std::fs::symlink_metadata(entry).map_err(|error| error.to_string())?;
-        Ok(Self {
+    pub(crate) fn copy(settings: &Path, entry: &str) -> Self {
+        Self {
             settings: settings.into(),
             entry: entry.into(),
-            repository: repository.into(),
-            device: folder.dev(),
-            inode: folder.ino(),
+            state: ClaimState::Changing,
+            worktree: None,
+        }
+    }
+
+    pub(crate) fn worktree(
+        settings: &Path,
+        entry: &str,
+        repository: &Path,
+    ) -> Result<Self, String> {
+        let folder = std::fs::symlink_metadata(entry).map_err(|error| error.to_string())?;
+        Ok(Self {
+            worktree: Some(Worktree {
+                repository: repository.into(),
+                device: folder.dev(),
+                inode: folder.ino(),
+            }),
+            ..Self::copy(settings, entry)
         })
     }
 
-    /// Whether the entry still names the folder it was added for: the same
-    /// directory, which the recorded repository still names as its worktree.
-    pub(crate) fn holds(&self) -> bool {
-        std::fs::symlink_metadata(&self.entry).is_ok_and(|folder| {
-            folder.is_dir() && (folder.dev(), folder.ino()) == (self.device, self.inode)
-        }) && dure_git_checkout::linked_worktree_repository(Path::new(&self.entry)).as_ref()
-            == Some(&self.repository)
+    /// The folder the person must have trusted for this entry to stay.
+    pub(crate) fn source(&self) -> &Path {
+        self.worktree
+            .as_ref()
+            .map_or(Path::new(&self.entry), |worktree| &worktree.repository)
+    }
+
+    /// Whether a worktree's entry still names the folder it was added for: the
+    /// same directory, which the recorded repository still names as its
+    /// worktree. A copy is about the text alone, as the person's entry is.
+    pub(crate) fn names_its_folder(&self) -> bool {
+        self.worktree.as_ref().is_none_or(|worktree| {
+            std::fs::symlink_metadata(&self.entry).is_ok_and(|folder| {
+                folder.is_dir() && (folder.dev(), folder.ino()) == (worktree.device, worktree.inode)
+            }) && dure_git_checkout::linked_worktree_repository(Path::new(&self.entry)).as_ref()
+                == Some(&worktree.repository)
+        })
     }
 }
 
@@ -113,6 +158,28 @@ impl TrustLedger {
 
     pub(crate) fn remove(&self, claim: &Claim) -> Result<(), String> {
         self.change(|claims| claims.retain(|other| other != claim))
+    }
+
+    /// The claim as it is recorded now.
+    pub(crate) fn mark(&self, claim: &Claim, state: ClaimState) -> Result<Claim, String> {
+        let marked = Claim {
+            state,
+            ..claim.clone()
+        };
+        self.change(|claims| {
+            for other in claims.iter_mut().filter(|other| *other == claim) {
+                *other = marked.clone();
+            }
+        })?;
+        Ok(marked)
+    }
+
+    /// Forgets every claim on this entry: the person made it theirs everywhere.
+    pub(crate) fn release(&self, entry: &str) -> Result<(), String> {
+        if self.claims()?.iter().any(|claim| claim.entry == entry) {
+            self.change(|claims| claims.retain(|claim| claim.entry != entry))?;
+        }
+        Ok(())
     }
 
     fn change(&self, change: impl FnOnce(&mut Vec<Claim>)) -> Result<(), String> {

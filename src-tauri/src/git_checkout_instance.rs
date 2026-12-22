@@ -69,9 +69,10 @@ pub async fn remove_git_checkout_instance<R: tauri::Runtime>(
 /// can't be taken back here, the backend tries again.
 fn prune_worktree_trust() {
     #[cfg(unix)]
-    if let Err(error) = crate::app_home::app_root_resolution()
-        .and_then(|(dure_home, _)| dure_provider_profile::prune_worktree_trust(&dure_home))
-    {
+    if let Err(error) = crate::app_home::app_root_resolution().and_then(|(dure_home, _)| {
+        let home = dirs::home_dir().ok_or("home directory is unavailable")?;
+        dure_provider_profile::prune_worktree_trust(&dure_home, &home)
+    }) {
         eprintln!("worktree trust not removed: {error}");
     }
 }

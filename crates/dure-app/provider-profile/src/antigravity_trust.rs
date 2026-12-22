@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::trust_file::{LOCK_WAIT, TrustFile};
-use crate::trust_ledger::{Claim, TrustLedger};
+use crate::trust_ledger::{Claim, ClaimState, TrustLedger};
 
 /// The largest settings document read; agy's is a few kilobytes.
 const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
@@ -65,19 +65,30 @@ fn read(settings: &Path) -> Result<Option<Value>, String> {
 /// a folder the person trusted. Anywhere else, only the user may be able to put
 /// a folder there.
 ///
-/// Only that entry is added. A settings file that is not the user's own
-/// regular file under one name, or that changes meanwhile, is left as it is.
+/// `homes` are the settings in each of the person's homes. Only that entry is
+/// added. A settings file that is not the user's own regular file under one
+/// name, or that changes meanwhile, is left as it is.
 pub(crate) fn carry_repository_trust(
     settings: &Path,
+    homes: &[PathBuf],
     dure_home: &Path,
     repository: &Path,
     worktree: &Path,
 ) -> Result<bool, String> {
-    carry_with_hook(settings, dure_home, repository, worktree, LOCK_WAIT, || {})
+    carry_with_hook(
+        settings,
+        homes,
+        dure_home,
+        repository,
+        worktree,
+        LOCK_WAIT,
+        || {},
+    )
 }
 
 fn carry_with_hook(
     settings: &Path,
+    homes: &[PathBuf],
     dure_home: &Path,
     repository: &Path,
     worktree: &Path,
@@ -100,11 +111,11 @@ fn carry_with_hook(
     let ledger = TrustLedger::open(dure_home)?;
     // What an earlier worktree at this path left behind. Another record that
     // can't be written is no reason to refuse this one; the next prune reports it.
-    let _ = prune_claims(&ledger, lock_wait);
-    if lists(settings, entry)? {
+    let _ = prune_claims(&ledger, homes, lock_wait);
+    if lists(settings, entry)? || taken_back(&ledger.claims()?, settings, entry) {
         return Ok(false);
     }
-    let claim = Claim::new(settings, entry, &repository)?;
+    let claim = Claim::worktree(settings, entry, &repository)?;
     add_claimed(&ledger, &claim, lock_wait, before_publish, |trusted| {
         trusted.contains(&from)
     })
@@ -112,7 +123,7 @@ fn carry_with_hook(
 
 /// Adds a claimed entry when `allowed` still says so of the folders trusted
 /// then. The claim comes first: an entry nobody claims would stay for good,
-/// while a claim without its entry goes at the next prune.
+/// while one still `Changing` without its entry goes at the next prune.
 fn add_claimed(
     ledger: &TrustLedger,
     claim: &Claim,
@@ -133,21 +144,23 @@ fn add_claimed(
         Ok(added) => *added,
         Err(_) => lists(settings, entry).unwrap_or(true),
     };
-    if !written {
+    if written {
+        ledger.mark(claim, ClaimState::Added)?;
+    } else {
         ledger.remove(claim)?;
     }
     added
 }
 
-/// Adds `folder` to the folders agy trusts in `settings` when one of the
-/// person's `other` settings lists that exact text, and says whether it did.
-/// Each agy account keeps its own list, but the trust is the person's.
+/// Adds `folder` to the folders agy trusts in `settings` when the person trusted
+/// that exact folder in another of their `homes`, and says whether it did. Each
+/// agy account keeps its own list, but the trust is the person's.
 ///
-/// In a worktree of a repository trusted there, the entry may be Dure's, so it
-/// is claimed here too and goes with the worktree.
+/// What Dure added there is no answer of theirs. A worktree's entry comes here
+/// too, but on the repository's trust, as it did there.
 pub(crate) fn carry_account_trust(
     settings: &Path,
-    others: &[PathBuf],
+    homes: &[PathBuf],
     dure_home: &Path,
     folder: &Path,
 ) -> Result<bool, String> {
@@ -155,67 +168,147 @@ pub(crate) fn carry_account_trust(
     let entry = folder
         .to_str()
         .ok_or("the folder's path is not valid Unicode")?;
-    if !settings.exists() || lists(settings, entry)? {
+    let ledger = TrustLedger::existing(dure_home)?;
+    // First, so that what the person took back is gone from here before agy
+    // looks, and what they answer agy next is known to be theirs.
+    let claims = match &ledger {
+        Some(ledger) => {
+            let _ = prune_claims(ledger, homes, LOCK_WAIT);
+            ledger.claims()?
+        }
+        None => Vec::new(),
+    };
+    if !settings.exists() || lists(settings, entry)? || taken_back(&claims, settings, entry) {
         return Ok(false);
     }
     // Settings that can't be read say nothing about the folder.
-    let trusts = |other: &PathBuf, text| lists(other, text).unwrap_or(false);
-    let listing = || others.iter().filter(|other| trusts(other, entry));
-    if listing().next().is_none() {
+    let theirs = |home: &PathBuf| person_lists(&claims, home, entry).unwrap_or(false);
+    let claim = if homes.iter().any(theirs) {
+        Claim::copy(settings, entry)
+    } else if homes.iter().any(|home| lists(home, entry).unwrap_or(false))
+        && let Some(repository) = dure_git_checkout::linked_worktree_repository(&folder)
+    {
+        let claim = Claim::worktree(settings, entry, &repository)?;
+        if !has_source(&claims, &claim, homes).unwrap_or(false) {
+            return Ok(false);
+        }
+        claim
+    } else {
         return Ok(false);
-    }
-    let ledger = TrustLedger::open(dure_home)?;
-    // An entry that has outlived its worktree is no evidence.
-    let _ = prune_claims(&ledger, LOCK_WAIT);
-    let claims = ledger.claims()?;
-    let repository = dure_git_checkout::linked_worktree_repository(&folder);
-    for other in listing() {
-        if let Some(repository) = &repository
-            && repository.to_str().is_some_and(|text| trusts(other, text))
-        {
-            let claim = Claim::new(settings, entry, repository)?;
-            return add_claimed(&ledger, &claim, LOCK_WAIT, || {}, |_| true);
-        }
-        // Only an answer of the person's own holds without the repository's.
-        if !claims.iter().any(|claim| claim.entry == entry) {
-            return trust_folder(settings, entry);
-        }
-    }
-    Ok(false)
+    };
+    let ledger = ledger.map_or_else(|| TrustLedger::open(dure_home), Ok)?;
+    add_claimed(&ledger, &claim, LOCK_WAIT, || {}, |_| true)
 }
 
-/// Takes back each entry Dure added for a worktree that is gone, was replaced,
-/// or is no longer the recorded repository's. An entry that can't be taken back
-/// stays claimed for the next time, and is named in the error.
-pub(crate) fn prune_worktree_trust(dure_home: &Path) -> Result<(), String> {
-    TrustLedger::existing(dure_home)?.map_or(Ok(()), |ledger| prune_claims(&ledger, LOCK_WAIT))
+/// Whether `settings` list this text and the person put it there.
+fn person_lists(claims: &[Claim], settings: &Path, text: &str) -> Result<bool, String> {
+    Ok(lists(settings, text)?
+        && !claims.iter().any(|claim| {
+            claim.state != ClaimState::TakenBack
+                && claim.entry == text
+                && same_file(&claim.settings, settings)
+        }))
 }
 
-fn prune_claims(ledger: &TrustLedger, lock_wait: Duration) -> Result<(), String> {
-    let mut refused = Vec::new();
-    for claim in ledger.claims()? {
-        // An entry that is gone from the settings is no longer Dure's: one that
-        // comes back is the person's.
-        let settled = lists(&claim.settings, &claim.entry).and_then(|listed| {
-            if listed && claim.holds() {
-                return Ok(false);
-            }
-            if listed {
-                remove_folder(&claim.settings, &claim.entry, lock_wait)?;
-            }
-            Ok(true)
-        });
-        match settled {
-            Ok(true) => ledger.remove(&claim)?,
+/// Whether the person took out what Dure had added here.
+fn taken_back(claims: &[Claim], settings: &Path, entry: &str) -> bool {
+    claims.iter().any(|claim| {
+        claim.state == ClaimState::TakenBack
+            && claim.entry == entry
+            && same_file(&claim.settings, settings)
+    })
+}
+
+/// Whether the person still trusts, in any of their homes, the folder this
+/// claim's trust came from. An error when none that can be read says so and
+/// another can't be.
+fn has_source(claims: &[Claim], claim: &Claim, homes: &[PathBuf]) -> Result<bool, String> {
+    let source = claim
+        .source()
+        .to_str()
+        .ok_or("a folder's path is not valid Unicode")?;
+    let mut unread = None;
+    for settings in homes.iter().chain([&claim.settings]) {
+        match person_lists(claims, settings, source) {
+            Ok(true) => return Ok(true),
             Ok(false) => {}
-            Err(error) => refused.push(format!("{}: {error}", claim.settings.display())),
+            Err(error) => unread = Some(format!("{}: {error}", settings.display())),
         }
     }
+    unread.map_or(Ok(false), Err)
+}
+
+/// One file may be named through a link to the home it is in.
+fn same_file(one: &Path, other: &Path) -> bool {
+    one == other
+        || matches!((one.canonicalize(), other.canonicalize()), (Ok(one), Ok(other)) if one == other)
+}
+
+/// Takes back each entry Dure added whose source the person no longer trusts in
+/// any of their `homes`, or whose worktree is gone, was replaced, or is no
+/// longer the recorded repository's. An entry that can't be taken back stays
+/// claimed for the next time, and is named in the error.
+pub(crate) fn prune_worktree_trust(dure_home: &Path, homes: &[PathBuf]) -> Result<(), String> {
+    TrustLedger::existing(dure_home)?
+        .map_or(Ok(()), |ledger| prune_claims(&ledger, homes, LOCK_WAIT))
+}
+
+fn prune_claims(
+    ledger: &TrustLedger,
+    homes: &[PathBuf],
+    lock_wait: Duration,
+) -> Result<(), String> {
+    let claims = ledger.claims()?;
+    let refused: Vec<String> = claims
+        .iter()
+        .filter_map(|claim| {
+            let error = settle(ledger, &claims, claim, homes, lock_wait).err()?;
+            Some(format!("{}: {error}", claim.settings.display()))
+        })
+        .collect();
     if refused.is_empty() {
         Ok(())
     } else {
         Err(refused.join("; "))
     }
+}
+
+fn settle(
+    ledger: &TrustLedger,
+    claims: &[Claim],
+    claim: &Claim,
+    homes: &[PathBuf],
+    lock_wait: Duration,
+) -> Result<(), String> {
+    let listed = lists(&claim.settings, &claim.entry)?;
+    match (claim.state, listed) {
+        // Back after the person took it out: it is theirs.
+        (ClaimState::TakenBack, true) => return ledger.remove(claim),
+        (ClaimState::Added, false) if claim.names_its_folder() => {
+            return ledger.mark(claim, ClaimState::TakenBack).map(drop);
+        }
+        (ClaimState::TakenBack, false) if claim.names_its_folder() => return Ok(()),
+        (_, false) => return ledger.remove(claim),
+        (_, true) => {}
+    }
+    if claim.names_its_folder() && has_source(claims, claim, homes)? {
+        if claim.state == ClaimState::Changing {
+            ledger.mark(claim, ClaimState::Added)?;
+        }
+        return Ok(());
+    }
+    // Marked first: if Dure ends in between, this is not the person's doing.
+    let claim = match claim.state {
+        ClaimState::Changing => claim.clone(),
+        _ => ledger.mark(claim, ClaimState::Changing)?,
+    };
+    remove_folder(&claim.settings, &claim.entry, lock_wait)?;
+    ledger.remove(&claim)
+}
+
+/// Makes every entry with this text the person's: they chose the folder in Dure.
+pub(crate) fn release(dure_home: &Path, folder: &str) -> Result<(), String> {
+    TrustLedger::existing(dure_home)?.map_or(Ok(()), |ledger| ledger.release(folder))
 }
 
 /// Whether nobody but the user (and root) can put another folder at `worktree`'s
@@ -461,7 +554,13 @@ mod tests {
         }
 
         fn carry_to(&self, worktree: &Path) -> Result<bool, String> {
-            carry_repository_trust(&self.settings, &self.dure_home, &self.repository, worktree)
+            carry_repository_trust(
+                &self.settings,
+                &[],
+                &self.dure_home,
+                &self.repository,
+                worktree,
+            )
         }
 
         /// A worktree beside the repository.
@@ -472,7 +571,7 @@ mod tests {
         }
 
         fn prune(&self) -> Result<(), String> {
-            prune_worktree_trust(&self.dure_home)
+            prune_worktree_trust(&self.dure_home, &[])
         }
 
         fn claims(&self) -> usize {
@@ -708,7 +807,7 @@ mod tests {
         let home = Home::trusting_the_repository();
         let worktree = home.outside("beside");
         let entry = worktree.to_str().unwrap();
-        let claim = Claim::new(&home.settings, entry, &home.repository).unwrap();
+        let claim = Claim::worktree(&home.settings, entry, &home.repository).unwrap();
         TrustLedger::open(&home.dure_home)
             .unwrap()
             .add(&claim)
@@ -718,6 +817,74 @@ mod tests {
         std::fs::remove_dir_all(&worktree).unwrap();
         home.prune().unwrap();
         assert_eq!(home.carried(), [worktree]);
+    }
+
+    /// Dure ended after it took the entry out and before it dropped the claim.
+    #[test]
+    fn an_entry_dure_took_out_itself_is_not_the_persons_refusal() {
+        let home = Home::trusting_the_repository();
+        assert_eq!(home.carry(), Ok(true));
+        let ledger = TrustLedger::open(&home.dure_home).unwrap();
+        let claim = ledger.claims().unwrap().remove(0);
+        assert_eq!(claim.state, ClaimState::Added);
+        ledger.mark(&claim, ClaimState::Changing).unwrap();
+        drop(ledger);
+        remove_folder(&home.settings, &claim.entry, LOCK_WAIT).unwrap();
+        assert_eq!(home.carry(), Ok(true));
+    }
+
+    #[test]
+    fn a_worktrees_entry_the_person_took_out_is_not_added_again() {
+        let home = Home::trusting_the_repository();
+        assert_eq!(home.carry(), Ok(true));
+        let entry = home.worktree.to_str().unwrap();
+        remove_folder(&home.settings, entry, LOCK_WAIT).unwrap();
+        for _ in 0..2 {
+            assert_eq!(home.carry(), Ok(false));
+        }
+        assert_eq!(home.carried(), Vec::<PathBuf>::new());
+        // Another worktree at that path is another folder.
+        let old = home.worktree.with_file_name("old");
+        git(
+            &home.repository,
+            &["worktree", "move", entry, old.to_str().unwrap()],
+        );
+        add_worktree(&home.repository, &home.worktree);
+        assert_eq!(home.carry(), Ok(true));
+    }
+
+    #[test]
+    fn a_worktrees_entry_goes_with_the_trust_in_its_repository() {
+        let home = Home::trusting_the_repository();
+        assert_eq!(home.carry(), Ok(true));
+        remove_folder(&home.settings, home.repository.to_str().unwrap(), LOCK_WAIT).unwrap();
+        home.prune().unwrap();
+        let document: Value = serde_json::from_str(&home.text()).unwrap();
+        assert_eq!(document[TRUSTED_FOLDERS], serde_json::json!([]));
+        assert_eq!(home.claims(), 0);
+    }
+
+    /// Written before claims had a state.
+    #[test]
+    fn an_older_ledger_still_says_what_dure_added() {
+        let home = Home::trusting_the_repository();
+        assert_eq!(home.carry(), Ok(true));
+        let path = home.dure_home.join("worktree-trust/antigravity.json");
+        let mut ledger: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let claim = ledger["entries"][0].as_object_mut().unwrap();
+        assert_eq!(claim.remove("state"), Some("added".into()));
+        let mut fields: Vec<_> = claim.keys().map(String::as_str).collect();
+        fields.sort_unstable();
+        assert_eq!(
+            fields,
+            ["device", "entry", "inode", "repository", "settings"]
+        );
+        std::fs::write(&path, ledger.to_string()).unwrap();
+        home.prune().unwrap();
+        assert_eq!(home.carried(), std::slice::from_ref(&home.worktree));
+        std::fs::remove_dir_all(&home.worktree).unwrap();
+        home.prune().unwrap();
+        assert_eq!(home.carried(), Vec::<PathBuf>::new());
     }
 
     #[test]
@@ -762,7 +929,7 @@ mod tests {
         std::os::unix::fs::symlink(&home.repository, &link).unwrap();
         let worktree = link.join(".worktrees/task");
         assert_eq!(
-            carry_repository_trust(&home.settings, &home.dure_home, &link, &worktree),
+            carry_repository_trust(&home.settings, &[], &home.dure_home, &link, &worktree),
             Ok(true)
         );
         let document: Value = serde_json::from_str(&home.text()).unwrap();
@@ -781,6 +948,7 @@ mod tests {
         let wait = Duration::from_millis(50);
         let refused = carry_with_hook(
             &home.settings,
+            &[],
             &home.dure_home,
             &home.repository,
             &home.worktree,
@@ -798,6 +966,7 @@ mod tests {
         let theirs = r#"{"trustedWorkspaces":[],"colorScheme":"dark"}"#;
         let refused = carry_with_hook(
             &home.settings,
+            &[],
             &home.dure_home,
             &home.repository,
             &home.worktree,

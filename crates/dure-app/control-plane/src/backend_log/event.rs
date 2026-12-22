@@ -986,7 +986,8 @@ log_events! {
     /// repository, or gave it on another account.
     worktree_trust_not_carried(provider: LeftOut);
 
-    /// Folder trust Dure added for a worktree that is gone could not be removed.
+    /// Folder trust Dure added could not be removed after its worktree went or
+    /// the person took back the trust it came from.
     worktree_trust_not_removed();
 
     /// What Dure adds to the providers' settings stays as it was.
