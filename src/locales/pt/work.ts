@@ -124,6 +124,7 @@ export const work: Record<string, string> = {
 	"work.side.tabsLabel": "Abas do agente",
 	"work.side.tab.work": "Trabalho",
 	"work.side.work.composerPlaceholder": "Enviar para esta sessão…",
+	"work.side.work.composerLabel": "Enviar para esta sessão",
 	"work.side.tab.team": "Equipe",
 	"work.side.tab.files": "Arquivos",
 	"work.side.tab.review": "Alterações",

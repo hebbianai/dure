@@ -178,6 +178,11 @@ describe("WorkConversation", () => {
 			chatDrafts: {},
 			hmuxSessionMetadata: {
 				[hmuxSessionMetadataKey("ws-native", "s-native")]: {
+					sessionId: "s-native",
+					workspaceId: "ws-native",
+					lifecycle: "running",
+					terminalEpoch: "epoch-native",
+					outputSeq: "4",
 					capabilities: ["agent_prompt_while_working_v1"],
 				},
 			},
@@ -232,7 +237,7 @@ describe("WorkConversation", () => {
 		},
 	);
 
-	it("renders the structured Chat composer with the Work side placeholder, shares its per-agent draft, and sends while responding", async () => {
+	it("renders the structured Chat composer with the Work side placeholder and accessible name, shares its per-agent draft, and sends while responding", async () => {
 		const running = chattySession();
 		const send = vi.fn(async () => {});
 		running.send = send;
@@ -241,22 +246,27 @@ describe("WorkConversation", () => {
 		mocks.chatSession.mockReturnValue(running);
 
 		const draftKey = agentChatDraftKey(running.draftIdentity);
-		useStore.setState({
-			chatDrafts: { [draftKey]: { text: "Also check refresh", attachments: [] } },
-		});
+		useStore
+			.getState()
+			.updateChatDraft(running.draftIdentity, () => ({
+				text: "Also check refresh",
+				attachments: [],
+			}));
 
 		render(
 			<TooltipProvider>
 				<WorkConversation
 					agent={chatty}
 					composerPlaceholder={t("work.side.work.composerPlaceholder")}
+					composerLabel={t("work.side.work.composerLabel")}
 				/>
 			</TooltipProvider>,
 		);
 
-		const input = screen.getByPlaceholderText(
-			t("work.side.work.composerPlaceholder"),
-		) as HTMLTextAreaElement;
+		const input = screen.getByRole("textbox", {
+			name: t("work.side.work.composerLabel"),
+		}) as HTMLTextAreaElement;
+		expect(input.placeholder).toBe(t("work.side.work.composerPlaceholder"));
 		expect(input.value).toBe("Also check refresh");
 
 		// Enter queues/sends while a turn is active, through the same session send path.
@@ -267,16 +277,21 @@ describe("WorkConversation", () => {
 				expect.any(Function),
 			);
 		});
-		expect(useStore.getState().chatDrafts[draftKey]?.text ?? "").toBe("");
+		expect(
+			useStore.getState().chatDrafts[running.draftIdentity.agentId]?.[draftKey]
+				?.text ?? "",
+		).toBe("");
 	});
 
 	it("sends to a working native session through its shared draft and switches to an interactive terminal in place when forceTerminal is true", async () => {
-		const draftKey = agentChatDraftKey(
-			nativeAgentChatDraftIdentity(nativeClaude),
-		);
-		useStore.setState({
-			chatDrafts: { [draftKey]: { text: "Run lint too", attachments: [] } },
-		});
+		const nativeIdentity = nativeAgentChatDraftIdentity(nativeClaude);
+		const draftKey = agentChatDraftKey(nativeIdentity);
+		useStore
+			.getState()
+			.updateChatDraft(nativeIdentity, () => ({
+				text: "Run lint too",
+				attachments: [],
+			}));
 		const onShowTerminal = vi.fn();
 
 		const { rerender } = render(
@@ -284,15 +299,17 @@ describe("WorkConversation", () => {
 				<WorkConversation
 					agent={nativeClaude}
 					composerPlaceholder={t("work.side.work.composerPlaceholder")}
+					composerLabel={t("work.side.work.composerLabel")}
 					onShowTerminal={onShowTerminal}
 				/>
 			</TooltipProvider>,
 		);
 
 		expect(await screen.findByText("Running auth tests now.")).toBeTruthy();
-		const input = screen.getByPlaceholderText(
-			t("work.side.work.composerPlaceholder"),
-		) as HTMLTextAreaElement;
+		const input = screen.getByRole("textbox", {
+			name: t("work.side.work.composerLabel"),
+		}) as HTMLTextAreaElement;
+		expect(input.placeholder).toBe(t("work.side.work.composerPlaceholder"));
 		expect(input.value).toBe("Run lint too");
 
 		// Send while working goes through the native prompt path and clears the shared draft.
@@ -307,7 +324,10 @@ describe("WorkConversation", () => {
 				"Run lint too",
 			);
 		});
-		expect(useStore.getState().chatDrafts[draftKey]?.text ?? "").toBe("");
+		expect(
+			useStore.getState().chatDrafts[nativeIdentity.agentId]?.[draftKey]
+				?.text ?? "",
+		).toBe("");
 
 		// Clicking "Continue in terminal" switches in place via onShowTerminal.
 		fireEvent.click(

@@ -138,13 +138,13 @@ export function WorkSide({
 			aria-label={t("work.side.label")}
 			tabIndex={-1}
 			onKeyDown={onAsideKeyDown}
-			className="flex min-h-0 w-[min(28rem,45%)] shrink-0 flex-col border-l border-glass-hairline outline-none"
+			className="flex min-h-0 w-[clamp(19rem,45%,28rem)] shrink-0 flex-col border-l border-glass-hairline outline-none"
 		>
-			<header className="@container/chat flex h-10 shrink-0 items-center gap-1 border-b border-glass-hairline pr-2 pl-3">
+			<header className="@container/chat flex h-10 shrink-0 items-center gap-1 border-b border-glass-hairline pr-2 pl-3 @max-sm/chat:pr-1.5 @max-sm/chat:pl-2">
 				<div
 					role="tablist"
 					aria-label={t("work.side.tabsLabel")}
-					className="flex min-w-0 items-center gap-1 overflow-x-auto"
+					className="flex min-w-0 items-center gap-1 overflow-x-auto @max-sm/chat:gap-0.5"
 				>
 					{available.map((tab) => {
 						const selected = tab === active;
@@ -163,7 +163,7 @@ export function WorkSide({
 								onClick={() => selectTab(tab)}
 								onKeyDown={onTabKeyDown}
 								className={cn(
-									"h-7 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+									"h-7 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 @max-sm/chat:px-1.5",
 									selected
 										? "bg-glass-tint-selected text-foreground"
 										: "text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground",
@@ -174,7 +174,7 @@ export function WorkSide({
 						);
 					})}
 				</div>
-				<div className="ml-auto flex shrink-0 items-center gap-1">
+				<div className="ml-auto flex shrink-0 items-center gap-1 @max-sm/chat:gap-0.5">
 					{active === "work" && (
 						<WorkSideWorkActions
 							agent={agent}

@@ -269,6 +269,7 @@ export function WorkSideWork({
 				launchPaneId={launchPaneId}
 				onOpenLargeWindow={openLargeWindow}
 				composerPlaceholder={t("work.side.work.composerPlaceholder")}
+				composerLabel={t("work.side.work.composerLabel")}
 				forceTerminal={surface.kind === "terminal" && surface.forceTerminal}
 				onShowTerminal={
 					surface.kind === "terminal" ? showTerminalInPlace : undefined

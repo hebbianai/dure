@@ -88,6 +88,7 @@ export function NativeAgentChatComposer({
 	onOpenLaunchPane,
 	onContinueInTerminal,
 	placeholder,
+	ariaLabel,
 	hideRequestCards = false,
 }: {
 	agent: Agent;
@@ -115,6 +116,9 @@ export function NativeAgentChatComposer({
 	/** Optional placeholder override, used where the composer sits beside
 	 * another conversation box. */
 	placeholder?: string;
+	/** Optional accessible name override so assistive technology distinguishes
+	 * this box from an adjacent conversation box even after text is typed. */
+	ariaLabel?: string;
 	/** Suppresses the inline request card when the host surface pins that same
 	 * answerable card at the top of the panel. */
 	hideRequestCards?: boolean;
@@ -365,6 +369,7 @@ export function NativeAgentChatComposer({
 				...attachments.inputProps,
 				value: draft,
 				...(placeholder ? { placeholder } : {}),
+				...(ariaLabel ? { "aria-label": ariaLabel } : {}),
 				onValueChange: (value) => {
 					setAttachmentError(undefined);
 					chatDraft.setText(value);

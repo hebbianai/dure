@@ -120,6 +120,7 @@ export function ChatComposer({
 	onNewConversation,
 	runtimeRepair,
 	placeholder,
+	ariaLabel,
 }: {
 	session: AgentChatSessionView;
 	paneApi?: IDockviewPanelProps["api"];
@@ -144,6 +145,9 @@ export function ChatComposer({
 	/** Optional placeholder override, used where the composer sits beside
 	 * another conversation box. */
 	placeholder?: string;
+	/** Optional accessible name override so assistive technology distinguishes
+	 * this box from an adjacent conversation box even after text is typed. */
+	ariaLabel?: string;
 }) {
 	const identity = session.draftIdentity;
 	const chatDraft = useAgentChatDraft(identity);
@@ -750,6 +754,7 @@ export function ChatComposer({
 				ref: inputRef,
 				value: draft,
 				...(placeholder ? { placeholder } : {}),
+				...(ariaLabel ? { "aria-label": ariaLabel } : {}),
 				onValueChange: (value) => {
 					beginInputLatencySample();
 					setDraft(value);

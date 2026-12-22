@@ -59,6 +59,7 @@ export function WorkConversation({
 	launchPaneId = paneId,
 	onOpenLargeWindow,
 	composerPlaceholder,
+	composerLabel,
 	forceTerminal = false,
 	onShowTerminal,
 	hideRequestCards = false,
@@ -75,6 +76,9 @@ export function WorkConversation({
 	/** Optional placeholder override when the session composer sits beside a
 	 * Work conversation box. */
 	composerPlaceholder?: string;
+	/** Optional accessible name override when the session composer sits beside
+	 * a Work conversation box, so screen readers distinguish the two boxes. */
+	composerLabel?: string;
 	/** When true for a live native terminal agent, show the terminal in place
 	 * instead of its observer Conversation transcript. */
 	forceTerminal?: boolean;
@@ -102,6 +106,7 @@ export function WorkConversation({
 						profile={target.profile}
 						launchPaneId={launchPaneId}
 						composerPlaceholder={composerPlaceholder}
+						composerLabel={composerLabel}
 						hideRequestCards={hideRequestCards}
 					/>
 				) : (
@@ -111,6 +116,7 @@ export function WorkConversation({
 						launchPaneId={launchPaneId}
 						onOpenLargeWindow={onOpenLargeWindow}
 						composerPlaceholder={composerPlaceholder}
+						composerLabel={composerLabel}
 						forceTerminal={forceTerminal}
 						onShowTerminal={onShowTerminal}
 						hideRequestCards={hideRequestCards}
@@ -127,12 +133,14 @@ function WorkChatConversation({
 	profile,
 	launchPaneId,
 	composerPlaceholder,
+	composerLabel,
 	hideRequestCards,
 }: {
 	agent: Agent;
 	profile: AgentStructuredInteractionProfileV1;
 	launchPaneId?: string;
 	composerPlaceholder?: string;
+	composerLabel?: string;
 	hideRequestCards: boolean;
 }) {
 	// The window's shared lease on the session: the pane, its large window
@@ -233,6 +241,7 @@ function WorkChatConversation({
 				launchSelection={launchSelection}
 				onOpenLaunchPane={cloud ? undefined : () => revealAgent(agent.id)}
 				placeholder={composerPlaceholder}
+				ariaLabel={composerLabel}
 			/>
 		</AgentChatTranscript>
 	);
@@ -244,6 +253,7 @@ function WorkNativeConversation({
 	launchPaneId,
 	onOpenLargeWindow,
 	composerPlaceholder,
+	composerLabel,
 	forceTerminal,
 	onShowTerminal,
 	hideRequestCards,
@@ -254,6 +264,7 @@ function WorkNativeConversation({
 	launchPaneId?: string;
 	onOpenLargeWindow?: () => void;
 	composerPlaceholder?: string;
+	composerLabel?: string;
 	forceTerminal: boolean;
 	onShowTerminal?: () => void;
 	hideRequestCards: boolean;
@@ -296,6 +307,7 @@ function WorkNativeConversation({
 			launchSelection={launchSelection}
 			onOpenLargeWindow={onOpenLargeWindow}
 			composerPlaceholder={composerPlaceholder}
+			composerLabel={composerLabel}
 			onShowTerminal={onShowTerminal}
 			hideRequestCards={hideRequestCards}
 			focusTerminalToken={focusTerminalToken}
@@ -327,6 +339,7 @@ function WorkNativeTranscript({
 	launchSelection,
 	onOpenLargeWindow,
 	composerPlaceholder,
+	composerLabel,
 	onShowTerminal,
 	hideRequestCards,
 	focusTerminalToken,
@@ -343,6 +356,7 @@ function WorkNativeTranscript({
 	launchSelection?: AgentLaunchSelectionSurface;
 	onOpenLargeWindow?: () => void;
 	composerPlaceholder?: string;
+	composerLabel?: string;
 	onShowTerminal?: () => void;
 	hideRequestCards: boolean;
 	focusTerminalToken?: number;
@@ -404,6 +418,7 @@ function WorkNativeTranscript({
 					onOpenLaunchPane={() => revealAgent(agent.id)}
 					onContinueInTerminal={onShowTerminal ?? onOpenLargeWindow}
 					placeholder={composerPlaceholder}
+					ariaLabel={composerLabel}
 					hideRequestCards={hideRequestCards}
 				/>
 			)}

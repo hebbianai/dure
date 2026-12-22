@@ -644,17 +644,17 @@ describe("WorkSide right panel", () => {
 	});
 
 	it("omits the view switch for terminal-only agents while keeping Open in a large window", () => {
-		const agy: Agent = {
+		const kimi: Agent = {
 			...agentA,
-			id: "agent-agy",
-			name: "antigravity-worker",
-			provider: "antigravity",
-			sessionId: "sess-agy",
-			runtimeBinding: managedBindingFixture({ sessionId: "sess-agy" }),
+			id: "agent-kimi",
+			name: "kimi-worker",
+			provider: "kimi",
+			sessionId: "sess-kimi",
+			runtimeBinding: managedBindingFixture({ sessionId: "sess-kimi" }),
 		};
-		useStore.setState({ agents: [agy] });
-		useWorkSideStore.getState().openTab(directRow(agy).key, "work");
-		renderConversation(directRow(agy));
+		useStore.setState({ agents: [kimi] });
+		useWorkSideStore.getState().openTab(directRow(kimi).key, "work");
+		renderConversation(directRow(kimi));
 
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
 		const header = aside.querySelector("header") as HTMLElement;

@@ -371,6 +371,7 @@ bridge.invoke = (cmd, args) => {
 
 const isTeam = scene === "team";
 const isApproval = scene === "work-approval";
+const isNarrow = scene === "work-narrow";
 const isFiles =
 	scene === "files" || scene === "file-preview" || scene === "file-preview-log";
 
@@ -452,6 +453,11 @@ useStore.setState({
 	],
 	hmuxSessionMetadata: {
 		[hmuxSessionMetadataKey("workspace-dure", "session-agent-login-fix")]: {
+			sessionId: "session-agent-login-fix",
+			workspaceId: "workspace-dure",
+			lifecycle: "running",
+			terminalEpoch: TERMINAL_EPOCH,
+			outputSeq: "12",
 			capabilities: ["agent_prompt_while_working_v1"],
 		},
 	},
@@ -738,7 +744,10 @@ function WorkSideFixture() {
 	return (
 		<TooltipProvider>
 			<div className="flex h-screen w-screen bg-background p-3">
-				<div className="pane-card-surface flex min-h-0 flex-1 overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane">
+				<div
+					className="pane-card-surface flex min-h-0 flex-1 overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane"
+					style={isNarrow ? { maxWidth: 608, margin: "0 auto" } : undefined}
+				>
 					<TeamChannelsProvider source={source}>
 						<WorkDirectConversation row={ROW} />
 					</TeamChannelsProvider>

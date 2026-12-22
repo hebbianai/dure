@@ -204,7 +204,7 @@ describe("resolveWorkSideWorkSurface", () => {
 		});
 	});
 
-	it("offers Terminal ↔ Conversation (without Chat) for local Pi agents", () => {
+	it("offers Terminal, Conversation, and Chat for local managed Pi agents", () => {
 		const pi = localManagedAgent({
 			provider: "pi",
 			runtimeBinding: managedBindingFixture({
@@ -225,7 +225,7 @@ describe("resolveWorkSideWorkSurface", () => {
 			presentedView: "conversation",
 			conversationOffered: true,
 			conversationAvailable: true,
-			chatAvailable: false,
+			chatAvailable: true,
 			canSwitchView: true,
 			showsTerminal: false,
 		});
@@ -250,7 +250,7 @@ describe("resolveWorkSideWorkSurface", () => {
 		});
 	});
 
-	it("omits the view switch for terminal-only providers while keeping Open in a large window", () => {
+	it("offers Terminal ↔ Chat (without Conversation) for local Antigravity terminal agents", () => {
 		const agy = localManagedAgent({
 			provider: "antigravity",
 			conversationId: undefined,
@@ -266,6 +266,33 @@ describe("resolveWorkSideWorkSurface", () => {
 		expect(surface).toMatchObject({
 			kind: "terminal",
 			canOpenLargeWindow: true,
+			presentedView: "terminal",
+			conversationOffered: false,
+			conversationAvailable: false,
+			chatAvailable: true,
+			canSwitchView: true,
+			showsTerminal: true,
+		});
+	});
+
+	it("omits the view switch for terminal-only providers while keeping Open in a large window", () => {
+		const kimi = localManagedAgent({
+			provider: "kimi",
+			conversationId: undefined,
+			runtimeBinding: managedBindingFixture({ sessionId: "sess-1" }),
+		});
+		const surface = resolveWorkSideWorkSurface({
+			agent: kimi,
+			runtime: runningRuntime,
+			state: "working",
+			observed: true,
+			workView: undefined,
+		});
+		expect(surface).toMatchObject({
+			kind: "terminal",
+			canOpenLargeWindow: true,
+			conversationOffered: false,
+			chatAvailable: false,
 			canSwitchView: false,
 			showsTerminal: true,
 		});

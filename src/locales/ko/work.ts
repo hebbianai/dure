@@ -124,6 +124,7 @@ export const work: Record<string, string> = {
 	"work.side.tabsLabel": "에이전트 보기",
 	"work.side.tab.work": "작업",
 	"work.side.work.composerPlaceholder": "이 세션에 직접 보내기…",
+	"work.side.work.composerLabel": "이 세션에 직접 보내기",
 	"work.side.tab.team": "팀",
 	"work.side.tab.files": "파일",
 	"work.side.tab.review": "변경 내용",
