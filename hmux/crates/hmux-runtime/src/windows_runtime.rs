@@ -635,10 +635,8 @@ fn managed_ready(
         {
             Ok(Some(ready))
         }
-        DiscoveryManifest::Starting(_) => Ok(None),
-        DiscoveryManifest::Exited(_) => {
-            Err("managed provider already exited; explicit recovery is required".into())
-        }
+        // Reconciliation settles an exited generation itself.
+        DiscoveryManifest::Starting(_) | DiscoveryManifest::Exited(_) => Ok(None),
         DiscoveryManifest::Ready(_) => Err("managed endpoint is not a Windows named pipe".into()),
     }
 }

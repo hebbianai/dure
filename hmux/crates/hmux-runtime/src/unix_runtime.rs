@@ -994,6 +994,8 @@ fn reusable_managed_session(
             }
             Err("managed session did not become ready in time".into())
         }
+        // Reconciliation settles an exited generation itself.
+        DiscoveryManifest::Exited(_) if matches!(wait, ManagedReadyWait::Immediate) => Ok(false),
         DiscoveryManifest::Exited(_) => {
             Err("managed provider exited; explicit Resume in Hmux is required".into())
         }

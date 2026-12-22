@@ -3,6 +3,7 @@
 //! nothing typed by a person. With no account to move to, a limit continues in
 //! the same terminal after the reset.
 
+use super::super::agent_conversation_recovery_tests::iso_ms;
 use super::*;
 use dure_app::{
     AgentNativeRecoveryContinuationV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
@@ -1800,6 +1801,188 @@ async fn a_passed_reset_continues_in_the_same_terminal_once() {
     )
     .await
     .unwrap();
+}
+
+/// A Claude terminal that stopped at a limit whose reset is `resets_in_ms` from
+/// now, and then ran a turn of `origin` to its end while cron jobs stay
+/// scheduled. What the owner holds then, its attempt, and what it typed.
+async fn a_turn_after_the_limit(
+    key: &str,
+    origin: &str,
+    resets_in_ms: i64,
+) -> (
+    agent_recovery::AgentRecoveryHoldV1,
+    dure_app::AgentNativeRecoveryRecordV1,
+    Vec<String>,
+) {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let executable = root.path().join("claude-fixture");
+    write_fixture_executable(&executable, "#!/bin/sh\nexec sleep 300\n");
+    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "claude",
+        executable.to_str().unwrap(),
+        false,
+    ));
+    let accounts = state
+        .descriptor
+        .database_path
+        .parent()
+        .unwrap()
+        .join("accounts");
+    let account = accounts.join("claude-account");
+    fs::create_dir_all(&account).unwrap();
+    for directory in [&accounts, &account] {
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let provider_id = ProviderIdV1::new("claude").unwrap();
+    let profile = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "claude".into(),
+                reference_id: "account".into(),
+                profile_directory_name: "claude-account".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let hmux = RealHmux::install(root, &mut state);
+    let prompts = FakePromptDeliverer::new(vec![DeliveryOutcome::Succeed]);
+    state.workflow_prompt_deliverer = Arc::new(prompts.clone());
+    let agent_id = AgentIdV1::new(format!("{key}-agent")).unwrap();
+    let source = launch_provider(
+        &state,
+        &hmux,
+        &format!("{key}-source"),
+        "claude",
+        Some(CONVERSATION),
+    )
+    .await;
+    bind_source_profile(
+        &state,
+        &agent_id,
+        &source,
+        Some(CONVERSATION),
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id: "account".into(),
+            credential_generation: Some(profile.credential_generation),
+        },
+    )
+    .await;
+    let now = now_ms().unwrap();
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id,
+                expected_revision: 0,
+                idempotency_key: format!("{key}-policy"),
+                enabled: false,
+                accounts: Vec::new(),
+                continue_after_reset: true,
+                groups: Vec::new(),
+            },
+            now - 60 * 60 * 1000,
+        )
+        .await
+        .unwrap();
+    state_reporter::report_conversation(
+        &hmux,
+        &source,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        true,
+        Some(CONVERSATION),
+    );
+    state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::UsageLimit));
+    let shown = host(&state, &source).await;
+    let failure = AgentNativeTurnFailureV1 {
+        terminal_epoch: source.terminal_epoch.clone(),
+        attention_id: shown.attention_id().unwrap().to_owned(),
+        reason: AgentTurnFailureReasonV1::UsageLimit,
+        observed_at_ms: now - 30 * 60 * 1000,
+        turn_completed_count: shown.turn_completed_count(),
+        limit_resets_at_ms: Some(now + resets_in_ms),
+        source_credential_generation: None,
+    };
+    let Some(AgentRecoveryAttemptV1::Native(waiting)) = state
+        .store
+        .prepare_agent_recovery(&agent_id, failure.observed_at_ms, Some(&failure))
+        .await
+        .unwrap()
+    else {
+        panic!("the limit failure prepares a native attempt");
+    };
+    assert_eq!(waiting.stopped, None);
+
+    let project = account.join("projects").join("-work-project");
+    fs::create_dir_all(&project).unwrap();
+    let prompt = json!({"type": "user", "turnOrigin": origin,
+        "timestamp": iso_ms(u64::try_from(now_ms().unwrap()).unwrap()),
+        "message": {"role": "user", "content": "Check the deploy"}});
+    fs::write(
+        project.join(format!("{CONVERSATION}.jsonl")),
+        format!("{prompt}\n"),
+    )
+    .unwrap();
+    state_reporter::report_only_scheduled_work(&hmux, &source);
+    assert_eq!(host(&state, &source).await.attention_id(), None);
+
+    let hold = agent_recovery::advance(&state, &agent_id).await.unwrap();
+    let attempt = native_attempt(&state, &waiting.attempt_id).await;
+    agent_runtime_close_apply::apply(
+        &state,
+        &format!("close-{key}-fixture"),
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .unwrap();
+    let typed = prompts
+        .requests()
+        .into_iter()
+        .map(|request| request.handoff)
+        .collect();
+    (hold, attempt, typed)
+}
+
+/// Once the limit reset, Claude Code runs a cron job's prompt as a real turn.
+/// Its end leaves the interrupted task to recovery, while the end of a turn a
+/// person started ends the wait (#2487).
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_scheduled_turn_keeps_the_wait_a_persons_ends_it_uses_real_hmux() {
+    const MINUTE_MS: i64 = 60 * 1000;
+    let (hold, attempt, typed) =
+        a_turn_after_the_limit("native-cron-due", "scheduled", -10 * MINUTE_MS).await;
+    assert!(hold.owns(), "{attempt:?}");
+    assert!(
+        matches!(
+            attempt.continuation,
+            AgentNativeRecoveryContinuationV1::Delivered { .. }
+        ),
+        "{attempt:?}"
+    );
+    assert_eq!(typed.len(), 1);
+
+    let (hold, attempt, typed) =
+        a_turn_after_the_limit("native-cron-early", "scheduled", 10 * MINUTE_MS).await;
+    assert_eq!(
+        hold,
+        agent_recovery::AgentRecoveryHoldV1::WaitsUntil(attempt.resume_at_ms.unwrap())
+    );
+    assert!(typed.is_empty());
+
+    let (hold, attempt, typed) =
+        a_turn_after_the_limit("native-person-due", "human", -10 * MINUTE_MS).await;
+    assert!(!hold.owns());
+    assert_eq!(attempt.stopped, Some(AgentRecoveryStopV1::Superseded));
+    assert!(typed.is_empty());
 }
 
 #[tokio::test]
