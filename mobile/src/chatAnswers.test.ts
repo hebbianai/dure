@@ -54,7 +54,7 @@ it("keeps the newer answer when an earlier one is told late", async () => {
 			activity: "waiting",
 			attention: "input_required",
 			revision: "1",
-			turnCompletedCount: 0,
+			turnCompletedCount: "0",
 			attentionId,
 			questionRequest: { questions: [{ question: "Which?", options: [{ label: "A" }] }], dialogName: "answer: Which?" },
 		} as AgentRuntimeState);
