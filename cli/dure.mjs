@@ -97,6 +97,7 @@ import { commandGroupHelp, commandUsage, formatGroupHelp, formatGroupRows, hasCo
 import { helpForCommandGroup } from "./lib/command-help-registry.mjs";
 import { INTEGRATION_COMMANDS } from "./lib/integration-commands-help.mjs";
 import { fileMailboxRefusal, ORCH_COMMANDS } from "./lib/orchestration-commands-help.mjs";
+import { PERF_COMMANDS } from "./lib/perf-commands-help.mjs";
 import { PROJECTS_COMMANDS } from "./lib/projects-commands-help.mjs";
 import { PROVIDER_DEFAULTS_COMMANDS } from "./lib/provider-defaults-commands-help.mjs";
 import { SCHEDULE_COMMANDS } from "./lib/schedule-commands-help.mjs";
@@ -2638,13 +2639,12 @@ async function cmdHmux(sub, opts) {
   );
 }
 
-async function cmdPerf(sub, opts) {
-  try {
-    const output = await runPerformanceCommand(sub, opts, loadServer());
-    process.stdout.write(`${output}\n`);
-  } catch (error) {
-    fail(error.message);
-  }
+async function cmdPerf(opts) {
+  const sub = groupSubcommand(PERF_COMMANDS, opts.rest, ["report", "summary"], opts.literalStart);
+  if (sub === undefined) return;
+  if (opts.rest.length > 1) fail(`Usage: ${commandUsage(PERF_COMMANDS, sub)}`);
+  try { process.stdout.write(`${await runPerformanceCommand(sub, opts, loadServer())}\n`); }
+  catch (error) { fail(error.message); }
 }
 
 async function cmdAttach(opts) {
@@ -3534,8 +3534,7 @@ ${formatGroupRows(SKILLS_COMMANDS)}
   dure quick-commands <list|put|remove> ...
                                       Manage saved prompts through the connected app; never executes them
 ${CLIENT_COMMANDS_HELP}
-  dure perf report [--projection terminal-input] [--json]
-  dure perf summary [--json]       One-shot input timing and page work summary
+${formatGroupRows(PERF_COMMANDS)}
 ${formatGroupRows(PROJECTS_COMMANDS)}
   dure recovery <get|put|status|observe> [--backend ID] [--json]
                                       Discover registered accounts or configure automatic account recovery
@@ -4058,7 +4057,7 @@ async function main() {
   if (cmd === "integration") return await cmdIntegration(opts.rest[0], opts);
   if (cmd === "skills") return cmdSkills(opts);
   if (cmd === "hmux") return await cmdHmux(opts.rest[0], opts);
-  if (cmd === "perf") return await cmdPerf(opts.rest[0], opts);
+  if (cmd === "perf") return await cmdPerf(opts);
   if (cmd === "ls" || cmd === "list") return await cmdLs(opts);
   if (cmd === "sessions") return await cmdSessions(opts);
   if (cmd === "inspect") return await cmdSessions({ ...opts, rest: ["show", ...opts.rest] });

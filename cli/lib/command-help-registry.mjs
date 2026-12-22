@@ -6,6 +6,7 @@ import { CLIENT_COMMANDS } from "./client-commands-help.mjs";
 import { commandGroupHelp, formatSubcommandHelp } from "./command-help.mjs";
 import { INTEGRATION_COMMANDS } from "./integration-commands-help.mjs";
 import { ORCH_COMMANDS } from "./orchestration-commands-help.mjs";
+import { PERF_COMMANDS } from "./perf-commands-help.mjs";
 import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
 import { PROJECTS_COMMANDS } from "./projects-commands-help.mjs";
 import { PROVIDER_DEFAULTS_COMMANDS } from "./provider-defaults-commands-help.mjs";
@@ -31,6 +32,7 @@ const HELP_GROUPS = Object.freeze({
   projects: PROJECTS_COMMANDS,
   schedule: SCHEDULE_COMMANDS,
   schedules: SCHEDULE_COMMANDS,
+  perf: PERF_COMMANDS,
 });
 
 const SUBCOMMAND_ALIASES = Object.freeze({

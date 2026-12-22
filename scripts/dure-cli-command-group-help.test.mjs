@@ -9,6 +9,7 @@ import { CLIENT_COMMANDS } from "../cli/lib/client-commands-help.mjs";
 import { formatCommandRows } from "../cli/lib/command-help.mjs";
 import { INTEGRATION_COMMANDS } from "../cli/lib/integration-commands-help.mjs";
 import { ORCH_COMMANDS } from "../cli/lib/orchestration-commands-help.mjs";
+import { PERF_COMMANDS } from "../cli/lib/perf-commands-help.mjs";
 import { PROFILES_COMMANDS } from "../cli/lib/profiles-commands-help.mjs";
 import { PROJECTS_COMMANDS } from "../cli/lib/projects-commands-help.mjs";
 import { PROVIDER_DEFAULTS_COMMANDS } from "../cli/lib/provider-defaults-commands-help.mjs";
@@ -78,6 +79,7 @@ const GROUPS = [
   { group: WORKFLOW_COMMANDS, words: ["workflow"], topLevel: "all", refused: usageRefusal(WORKFLOW_COMMANDS) },
   { group: PROJECTS_COMMANDS, words: ["projects"], topLevel: "all", refused: usageRefusal(PROJECTS_COMMANDS) },
   { group: SCHEDULE_COMMANDS, words: ["schedule"], topLevel: "all", refused: usageRefusal(SCHEDULE_COMMANDS) },
+  { group: PERF_COMMANDS, words: ["perf"], topLevel: "all", refused: usageRefusal(PERF_COMMANDS) },
   {
     group: PROVIDER_DEFAULTS_COMMANDS,
     words: ["provider-defaults"],
@@ -199,6 +201,7 @@ describe("option-followed --help and dure help <group> (#2100)", () => {
       ["projects", "register", "demo", "--path", "--help"],
       ["integration", "install", "--provider", "--help"],
       ["schedule", "create", "--cron", "--help"],
+      ["perf", "report", "--projection", "--help"],
       ["run", "--provider", "--help"],
       ["run", "--cloud", "--env", "--help"],
       ["run", "review this", "--help"],
@@ -222,6 +225,9 @@ describe("option-followed --help and dure help <group> (#2100)", () => {
       [["help", "workflow", "delegate"], ["workflow", "delegate", "--help"]],
       [["help", "projects", "register"], ["projects", "register", "--help"]],
       [["help", "schedule", "create"], ["schedule", "create", "--help"]],
+      [["help", "perf"], ["perf", "--help"]],
+      [["help", "perf", "report"], ["perf", "report", "--help"]],
+      [["help", "perf", "summary"], ["perf", "summary", "--help"]],
     ]) {
       const fromHelp = runCli(helpArgs);
       const direct = runCli(directArgs);

@@ -394,4 +394,19 @@ describe("performance summary through the real CLI", () => {
     expect(output).toContain("timeouts after successor output=1; without successor=0");
     expect(output).not.toContain("recovered");
   });
+
+  it("prints help for report and summary without contacting the running app (#2100)", async () => {
+    const app = await fixture({ ok: true, report: receipt().report });
+    for (const args of [
+      ["perf", "--help"],
+      ["perf", "report", "--help"],
+      ["perf", "summary", "--help"],
+      ["perf", "report", "--projection", "--help"],
+    ]) {
+      const result = await app.run(args);
+      expect(result.code, args.join(" ")).toBe(0);
+      expect(result.stdout).toContain("Usage:");
+    }
+    expect(app.requests).toHaveLength(0);
+  });
 });
