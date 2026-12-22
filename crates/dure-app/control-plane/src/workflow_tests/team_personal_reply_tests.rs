@@ -1209,13 +1209,15 @@ async fn antigravity_direct_message_gets_auto_reply_guidance_and_posts_final_tra
     let wake_ref = &digest[..12];
     let wake = dure_provider_profile::transcript::inbox_wake::InboxWake::with_person_messages(
         &dure_provider_profile::transcript::inbox_wake::InboxWake::for_message(wake_ref),
-        &format!("Message {seq} in {}:\nCheck status?\n", conversation.as_str()),
+        &format!(
+            "Message {seq} in {}:\nCheck status?\n",
+            conversation.as_str()
+        ),
     );
 
     let state_dir = tempfile::tempdir().unwrap();
-    let roots = dure_provider_profile::transcript::TranscriptRoots::in_state_directory(
-        state_dir.path(),
-    );
+    let roots =
+        dure_provider_profile::transcript::TranscriptRoots::in_state_directory(state_dir.path());
     let conv_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     let log_path = roots
         .antigravity_brain
@@ -1312,7 +1314,7 @@ async fn antigravity_direct_message_gets_auto_reply_guidance_and_posts_final_tra
 
 #[tokio::test]
 async fn unsupported_native_provider_gets_explicit_notify_guidance_and_nudges_once_without_spinning()
-{
+ {
     let mentioned = mentioned_with_provider("cursor").await;
     let conversation = direct(&mentioned).await;
     let seq = post(&mentioned, &conversation, None, "cur-q", "Status?").await;
