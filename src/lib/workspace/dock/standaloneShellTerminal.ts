@@ -145,6 +145,71 @@ export function openAndCommitHmuxStandaloneTerminalOn(
 	});
 }
 
+export interface StandaloneShellSessionReceipt {
+	readonly created: Awaited<ReturnType<typeof hmux.createStandalone>>;
+	readonly cwd: string;
+	readonly binding: ReturnType<typeof hmuxStandaloneBinding>;
+	readonly abandon: () => Promise<void>;
+}
+
+/** Create a standalone Hmux shell Host without coupling it to a Dockview pane. */
+export async function createHmuxStandaloneShellSession(options: {
+	readonly cwd?: string;
+	readonly terminalEnv?: TerminalEnvironment;
+	readonly commandLine?: string;
+	readonly operationId?: string;
+} = {}): Promise<StandaloneShellSessionReceipt> {
+	const operationId = options.operationId ?? `terminal-${nanoid()}`;
+	const launchCwd = options.cwd || (await homeDir());
+	const commandLine = options.commandLine;
+	const hostRunsCommand = commandLine
+		? await backendSupports(BACKEND_FEATURES.hmuxStandaloneCommand).catch(
+				() => false,
+			)
+		: false;
+	const created = await hmux.createStandalone({
+		operationId,
+		cwd: launchCwd,
+		columns: 120,
+		rows: 30,
+		terminalEnv: options.terminalEnv,
+		...(hostRunsCommand && commandLine ? { commandLine } : {}),
+		terminalDefaultColors: currentTerminalDefaultColors(),
+	});
+	useStore.getState().setHmuxSessionMetadata(created);
+	const abandon = async () => {
+		await hmux
+			.abandonUnpresentedCreation(created.sessionId, created.workspaceId)
+			.catch((cleanupError) => {
+				console.error(
+					`[hmux create] safe unpresented-create compensation failed for ${created.sessionId}: ${cleanupError}`,
+				);
+			});
+	};
+	if (commandLine && !hostRunsCommand) {
+		try {
+			await hmux.commandInput({
+				sessionId: created.sessionId,
+				workspaceId: created.workspaceId,
+				text: legacyStandaloneCommandInput(
+					commandLine,
+					detectDesktopPlatform(),
+				),
+				submit: true,
+			});
+		} catch (error) {
+			await abandon();
+			throw error;
+		}
+	}
+	return {
+		created,
+		cwd: launchCwd,
+		binding: hmuxStandaloneBinding(created.sessionId, created.workspaceId),
+		abandon,
+	};
+}
+
 /** Create the standalone Host session first, then expose its pane; a failed
  * presentation compensates only the lifetime this exact attempt created.
  * `commandLine` runs a one-shot command through the user's login shell
@@ -160,44 +225,19 @@ export async function createHmuxStandaloneTerminalOn(
 		readonly operationId?: string;
 	},
 ) {
-	const operationId = options?.operationId ?? `terminal-${nanoid()}`;
 	// Dockview's first StrictMode instance may be replaced while native Host
 	// creation is in flight. Remember its logical desktop before awaiting, then
 	// commit only to the currently registered instance for that same desktop.
 	const desktopId = logicalDesktopId ?? registeredDesktopIdFor(api);
-	const launchCwd = cwd || (await homeDir());
-	const commandLine = options?.commandLine;
-	const hostRunsCommand = commandLine
-		? await backendSupports(BACKEND_FEATURES.hmuxStandaloneCommand).catch(
-				() => false,
-			)
-		: false;
-	const created = await hmux.createStandalone({
-		operationId,
-		cwd: launchCwd,
-		columns: 120,
-		rows: 30,
+	const receipt = await createHmuxStandaloneShellSession({
+		cwd,
 		terminalEnv,
-		...(hostRunsCommand && commandLine ? { commandLine } : {}),
-		terminalDefaultColors: currentTerminalDefaultColors(),
+		commandLine: options?.commandLine,
+		operationId: options?.operationId,
 	});
-	useStore.getState().setHmuxSessionMetadata(created);
+	const { created, cwd: launchCwd } = receipt;
 	let presentation: PanePresentation;
 	try {
-		// Builds before hmux.standalone-command-v1 ignore commandLine and open an
-		// interactive shell. Deliver the exact one-shot command before exposing
-		// its pane so version skew cannot leave a blank, idle installer terminal.
-		if (commandLine && !hostRunsCommand) {
-			await hmux.commandInput({
-				sessionId: created.sessionId,
-				workspaceId: created.workspaceId,
-				text: legacyStandaloneCommandInput(
-					commandLine,
-					detectDesktopPlatform(),
-				),
-				submit: true,
-			});
-		}
 		const targetApi = desktopId ? await waitForDesktopDockview(desktopId) : api;
 		if (!targetApi) {
 			throw new PaneCommandError(
@@ -226,13 +266,7 @@ export async function createHmuxStandaloneTerminalOn(
 			);
 		}
 	} catch (error) {
-		await hmux
-			.abandonUnpresentedCreation(created.sessionId, created.workspaceId)
-			.catch((cleanupError) => {
-				console.error(
-					`[hmux create] safe unpresented-create compensation failed for ${created.sessionId}: ${cleanupError}`,
-				);
-			});
+		await receipt.abandon();
 		throw error;
 	}
 	return {
