@@ -1,8 +1,8 @@
 //! The backend's own check of its Claude accounts' usage (#3202). A build
-//! whose capability list says [`CAPABILITY`] (the Linux build, through the
-//! manifest's `platformCapabilities`) checks the accounts of its Dure home
-//! while it is the authority, as the app does on macOS, and the app beside it
-//! defers to it (`src-tauri/src/account_usage_collector.rs`). The check runs
+//! whose capability list says [`CAPABILITY`] checks the accounts registered
+//! in its Dure home while it is the authority, as the app checks its own,
+//! and the app beside it defers to it
+//! (`src-tauri/src/account_usage_collector.rs`). The check runs
 //! in the shared engine (`dure_provider_profile::usage_check`); this module
 //! gives it the backend's home, catalog and authority.
 
@@ -27,7 +27,7 @@ use claude_host::ClaudeUsage;
 pub(crate) const CAPABILITY: &str = "account_usage.collect.claude.v1";
 
 /// How often the backend looks again whether it is the authority, as the
-/// phone hub does, and lists its accounts again: nothing tells it of a
+/// phone hub does, and reads its registry again: nothing tells it of a
 /// change.
 const PACES: Paces = Paces {
     authority: Duration::from_secs(2),
@@ -64,26 +64,39 @@ impl UsageHome for BackendHome {
     }
 }
 
-/// The accounts a round reads: each account folder, keyed by its name, and
-/// the person's own login in `home`. Whoever reads a reading finds it by the
-/// folder it names, under whatever ID it keeps the account (#2859), so a
-/// folder is read once however many IDs are registered for it, and an
-/// account the app lists is read whether or not it was ever registered.
+/// The accounts a round reads: those registered here, the one list of a
+/// backend's accounts, and the person's own login in `home`. A folder is
+/// read once, under the first ID registered for it, however many there
+/// are: whoever reads a reading finds it by the folder it names (#2859).
+/// An account whose folder is gone is kept under its own ID. At most
+/// [`MAX_PROFILES`] in all, as the app's catalog.
 fn catalog_of<R: AccountUsageReader>(
-    folders: Vec<(String, PathBuf)>,
+    registered: Vec<(String, Option<PathBuf>)>,
     home: Option<&Path>,
 ) -> Catalog {
-    let mut catalog: Catalog = folders
-        .into_iter()
-        .map(|(name, directory)| {
-            (
-                credential_key(Some(&name)),
-                UsageAccount {
-                    credential_id: Some(name),
-                    directory: Some(directory),
-                },
-            )
-        })
+    let mut by_folder: BTreeMap<PathBuf, UsageAccount> = BTreeMap::new();
+    let mut gone = Vec::new();
+    for (credential_id, directory) in registered {
+        let account = UsageAccount {
+            credential_id: Some(credential_id),
+            directory: directory.clone(),
+        };
+        match directory {
+            Some(folder) => {
+                let kept = by_folder.entry(folder).or_insert_with(|| account.clone());
+                if account.credential_id < kept.credential_id {
+                    *kept = account;
+                }
+            }
+            None => gone.push(account),
+        }
+    }
+    let room = MAX_PROFILES - usize::from(R::READS_DEFAULT_LOGIN);
+    let mut catalog: Catalog = by_folder
+        .into_values()
+        .chain(gone)
+        .take(room)
+        .map(|account| (credential_key(account.credential_id.as_deref()), account))
         .collect();
     if R::READS_DEFAULT_LOGIN {
         catalog.insert(
@@ -97,20 +110,17 @@ fn catalog_of<R: AccountUsageReader>(
     catalog
 }
 
-/// The Claude accounts of this home, or `None` when they can't be listed:
-/// a catalog read as empty would drop every reading.
+/// The registry's Claude accounts, or `None` when it can't be read: a
+/// catalog read as empty would drop every reading.
 async fn claude_catalog(state: Arc<ServiceState>) -> Option<Catalog> {
-    tokio::task::spawn_blocking(move || {
-        let provider = ProviderIdV1::new("claude").ok()?;
-        let folders = state
-            .credential_profiles
-            .account_folders(&provider, MAX_PROFILES - 1)?;
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        Some(catalog_of::<ClaudeUsage>(folders, home.as_deref()))
-    })
-    .await
-    .ok()
-    .flatten()
+    let provider = ProviderIdV1::new("claude").ok()?;
+    let registered = state
+        .credential_profiles
+        .registered_folders(&provider)
+        .await
+        .ok()?;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    Some(catalog_of::<ClaudeUsage>(registered, home.as_deref()))
 }
 
 /// Checks the Claude accounts while this backend is the authority, until

@@ -2083,6 +2083,36 @@ where
         else {
             return None;
         };
+        self.reference_folder(provider_id, reference_id).await
+    }
+
+    /// Each account registered for `provider_id`, with its folder as
+    /// [`Self::registered_folder`] finds it: `None` for one that is gone. It
+    /// only looks: nothing is prepared.
+    pub(crate) async fn registered_folders(
+        &self,
+        provider_id: &ProviderIdV1,
+    ) -> Result<Vec<(String, Option<PathBuf>)>, ProviderCredentialProfileErrorV1> {
+        let profiles = self
+            .store
+            .provider_credential_profiles(provider_id)
+            .await
+            .map_err(map_store_error)?;
+        let mut folders = Vec::with_capacity(profiles.len());
+        for profile in profiles {
+            let folder = self
+                .reference_folder(provider_id, &profile.reference_id)
+                .await;
+            folders.push((profile.reference_id, folder));
+        }
+        Ok(folders)
+    }
+
+    async fn reference_folder(
+        &self,
+        provider_id: &ProviderIdV1,
+        reference_id: &str,
+    ) -> Option<PathBuf> {
         let registered = self
             .registered_reference(provider_id, reference_id)
             .await
@@ -2094,46 +2124,6 @@ where
         )
         .ok()
         .map(|folder| folder.canonical_path)
-    }
-
-    /// The provider's account folders in place under accounts/ that
-    /// registration would take, by name, registered here or not: each
-    /// account the person keeps in this home has one, and removing the
-    /// account removes it. At most `limit`, in name order; none without
-    /// accounts/, and `None` when it can't be read. It only looks: nothing is
-    /// prepared.
-    pub(crate) fn account_folders(
-        &self,
-        provider_id: &ProviderIdV1,
-        limit: usize,
-    ) -> Option<Vec<(String, PathBuf)>> {
-        let entries = match std::fs::read_dir(self.home.join("accounts")) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
-            Err(_) => return None,
-        };
-        let mut names: Vec<_> = entries
-            .flatten()
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter_map(|name| {
-                ProviderCredentialProfileDirectoryNameV1::new(provider_id, name).ok()
-            })
-            .collect();
-        names.sort_by(|first, second| first.as_str().cmp(second.as_str()));
-        names
-            .into_iter()
-            .filter_map(|name| {
-                let folder = observe_profile_directory(
-                    &self.home,
-                    &name,
-                    ProviderCredentialProfileErrorV1::Unavailable,
-                )
-                .ok()?;
-                Some((name.as_str().to_owned(), folder.canonical_path))
-            })
-            .take(limit)
-            .collect::<Vec<_>>()
-            .into()
     }
 
     /// Read one public execution-profile reference without accepting private
@@ -3759,90 +3749,73 @@ mod tests {
         }
     }
 
-    /// The usage check's catalog: every folder registration would take,
-    /// registered or not, once each, in name order and up to the limit; no
-    /// other provider's, no file, link or bad name; and nothing changes.
+    /// Each registered account with its folder, as the usage check reads
+    /// them: two IDs of one folder each, and `None` for a folder that is gone.
+    /// Nothing in the accounts' folders changes.
     #[tokio::test]
-    async fn account_folders_are_the_ones_registration_takes_and_are_only_looked_at() {
+    async fn registered_folders_list_every_account_and_only_look() {
         let temporary = tempfile::tempdir().unwrap();
         let home = temporary.path();
-        let accounts = home.join("accounts");
-        owner_directory_at(&accounts);
-        for name in ["claude-work", "claude-home", "claude-spare", "codex-work"] {
-            owner_directory_at(&accounts.join(name));
+        owner_directory_at(&home.join("accounts"));
+        for name in ["claude-work", "claude-home"] {
+            owner_directory_at(&home.join("accounts").join(name));
         }
-        fs::write(accounts.join("claude-file"), b"").unwrap();
-        std::os::unix::fs::symlink(accounts.join("claude-work"), accounts.join("claude-link"))
-            .unwrap();
-        owner_directory_at(&accounts.join("claude-bad.name"));
         let store = Arc::new(
             SqliteDomainStore::open(&home.join("application-state.sqlite3"))
                 .await
                 .unwrap(),
         );
         let registry = ProviderCredentialProfileRegistry::new(home.to_path_buf(), store);
-        let claude = ProviderIdV1::new("claude").unwrap();
-        for reference in ["acc-work-a", "acc-work-b"] {
+        for (reference, folder) in [
+            ("acc-work-a", "claude-work"),
+            ("acc-work-b", "claude-work"),
+            ("acc-home", "claude-home"),
+        ] {
             registry
                 .register(RegisterProviderCredentialProfileBodyV1 {
                     schema_version: 1,
                     provider_id: "claude".into(),
                     reference_id: reference.into(),
-                    profile_directory_name: "claude-work".into(),
+                    profile_directory_name: folder.into(),
                 })
                 .await
                 .unwrap();
         }
+        std::fs::remove_dir_all(home.join("accounts/claude-home")).unwrap();
         let contents = || {
             let mut contents = Vec::new();
-            let mut folders = vec![accounts.clone()];
+            let mut folders = vec![home.join("accounts")];
             while let Some(folder) = folders.pop() {
-                for entry in fs::read_dir(&folder).unwrap() {
+                for entry in std::fs::read_dir(&folder).unwrap() {
                     let path = entry.unwrap().path();
-                    let metadata = fs::symlink_metadata(&path).unwrap();
-                    if metadata.is_dir() {
+                    if path.is_dir() {
                         folders.push(path.clone());
+                        contents.push((path, None));
+                    } else {
+                        let bytes = std::fs::read(&path).unwrap();
+                        contents.push((path, Some(bytes)));
                     }
-                    let bytes = metadata.is_file().then(|| fs::read(&path).unwrap());
-                    contents.push((path, metadata.modified().unwrap(), bytes));
                 }
             }
             contents.sort();
             contents
         };
         let before = contents();
-        let folder = |name: &str| (name.to_owned(), accounts.join(name).canonicalize().unwrap());
+        let mut folders = registry
+            .registered_folders(&ProviderIdV1::new("claude").unwrap())
+            .await
+            .unwrap();
+        folders.sort();
+        let work = home.join("accounts/claude-work").canonicalize().unwrap();
         assert_eq!(
-            registry.account_folders(&claude, 8),
-            Some(vec![
-                folder("claude-home"),
-                folder("claude-spare"),
-                folder("claude-work")
-            ])
-        );
-        assert_eq!(
-            registry.account_folders(&claude, 2),
-            Some(vec![folder("claude-home"), folder("claude-spare")])
+            folders,
+            [
+                ("acc-home".to_owned(), None),
+                ("acc-work-a".to_owned(), Some(work.clone())),
+                ("acc-work-b".to_owned(), Some(work)),
+            ]
         );
         assert_eq!(contents(), before);
-        let empty = tempfile::tempdir().unwrap();
-        let store = Arc::new(
-            SqliteDomainStore::open(&empty.path().join("application-state.sqlite3"))
-                .await
-                .unwrap(),
-        );
-        let without = ProviderCredentialProfileRegistry::new(empty.path().to_path_buf(), store);
-        assert_eq!(without.account_folders(&claude, 8), Some(Vec::new()));
-        // A root it may not read is not one without accounts.
-        let root = empty.path().join("accounts");
-        fs::create_dir(&root).unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o000)).unwrap();
-        let unreadable = without.account_folders(&claude, 8);
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        // Root reads every folder: the refusal is a non-root user's.
-        if unsafe { libc::geteuid() } != 0 {
-            assert_eq!(unreadable, None);
-        }
     }
 
     #[tokio::test]

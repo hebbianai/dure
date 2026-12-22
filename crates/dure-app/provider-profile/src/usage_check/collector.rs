@@ -437,16 +437,48 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     }
 
     /// Replace this provider's catalog and drop readings of removed
-    /// accounts. Returns whether the catalog changed, and the cache write.
+    /// accounts. An account kept under another ID than the one its folder's
+    /// reading has, as another host keys it, goes on from that reading, its
+    /// renewal included: each host finds a reading by its folder (#2859).
+    /// Returns whether the catalog changed, and the cache write.
     pub fn sync(&self, accounts: BTreeMap<String, UsageAccount>) -> (bool, Result<(), String>) {
         let mut inner = self.inner.lock().unwrap();
         self.load_if_needed(&mut inner);
         let changed = inner.accounts != accounts;
         inner.accounts = accounts;
         let current: BTreeSet<_> = inner.accounts.keys().cloned().collect();
+        let mut taken_over = false;
+        let without_reading: Vec<_> = inner
+            .accounts
+            .iter()
+            .filter(|(key, _)| !inner.snapshots.contains_key(*key))
+            .filter_map(|(key, account)| {
+                Some((
+                    key.clone(),
+                    account.clone(),
+                    account.profile_directory_name()?,
+                ))
+            })
+            .collect();
+        for (key, account, folder) in without_reading {
+            let earlier = inner
+                .snapshots
+                .iter()
+                .find(|(other, snapshot)| {
+                    !current.contains(*other)
+                        && snapshot.profile_directory_name.as_deref() == Some(folder.as_str())
+                })
+                .map(|(other, _)| other.clone());
+            if let Some(mut snapshot) = earlier.and_then(|other| inner.snapshots.remove(&other)) {
+                snapshot.credential_id = account.credential_id;
+                inner.snapshots.insert(key, snapshot);
+                taken_over = true;
+            }
+        }
         let snapshot_count = inner.snapshots.len();
         inner.snapshots.retain(|key, _| current.contains(key));
-        let persisted = if inner.snapshots.len() == snapshot_count || !self.checks_here() {
+        let unchanged = inner.snapshots.len() == snapshot_count && !taken_over;
+        let persisted = if unchanged || !self.checks_here() {
             Ok(())
         } else {
             self.persist(&inner.snapshots)

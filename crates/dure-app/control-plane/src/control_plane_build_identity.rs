@@ -184,11 +184,6 @@ mod tests {
     #[test]
     fn a_manifest_lists_no_more_than_the_advertised_limit() {
         let mut manifest: serde_json::Value = serde_json::from_str(SOURCE).unwrap();
-        // The shared list alone: a platform's names count on top of it.
-        manifest["identity"]
-            .as_object_mut()
-            .unwrap()
-            .remove("platformCapabilities");
         let listing = |count: usize| {
             (0..count)
                 .map(|index| format!("capability.{index}"))
@@ -228,21 +223,6 @@ mod tests {
             capabilities_for(&empty, "linux"),
             ["shared.one", "shared.two"]
         );
-    }
-
-    /// Only the Linux backend checks Claude accounts itself (#3202): the app
-    /// on macOS checks them, and a Windows backend holds none.
-    #[test]
-    fn the_linux_build_alone_says_it_checks_claude_accounts() {
-        let manifest = parse(SOURCE).unwrap();
-        let says = |platform: &str| {
-            capabilities_for(&manifest, platform)
-                .iter()
-                .any(|capability| capability == "account_usage.collect.claude.v1")
-        };
-        assert!(says("linux"));
-        assert!(!says("macos"));
-        assert!(!says("windows"));
     }
 
     #[test]

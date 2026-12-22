@@ -160,11 +160,6 @@
       "provider_credential_profile.rename.v1",
       "provider_credential_profile.servers.v1",
       "provider_launch_defaults.features.v1"
-    ],
-    "platformCapabilities": {
-      "linux": [
-        "account_usage.collect.claude.v1"
-      ]
-    }
+    ]
   }
 }

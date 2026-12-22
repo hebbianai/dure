@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use dure_provider_profile::usage_check::collector::{AccountUsageReader, RenewalRun, UsageAccount};
 
@@ -21,13 +21,20 @@ struct CountingUsage;
 
 const EXPIRED: &str = "counting_expired";
 
+/// The reads made so far, as one check finds them. A snapshot keeps its
+/// reading's fields beside its own, so a reading is a struct.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Count {
+    reads: u32,
+}
+
 impl AccountUsageReader for CountingUsage {
     const PROVIDER: &'static str = "counting";
     const CACHE_FILE_NAME: &'static str = "counting-usage-snapshots.json";
     const HOME_UNAVAILABLE: &'static str = "counting_home_unavailable";
     const CREDENTIAL_UNAVAILABLE: &'static str = "counting_credential_unavailable";
     const RENEWABLE: Option<&'static str> = Some(EXPIRED);
-    type Reading = u32;
+    type Reading = Count;
     type Context = ();
     type Login = ();
     type Renewal = ();
@@ -47,7 +54,7 @@ impl AccountUsageReader for CountingUsage {
         _home: &Path,
         _account: &UsageAccount,
         directory: &Path,
-    ) -> Result<u32, &'static str> {
+    ) -> Result<Count, &'static str> {
         std::fs::write(directory.join("started"), b"").unwrap();
         while directory.join("hold").exists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -57,7 +64,7 @@ impl AccountUsageReader for CountingUsage {
         if directory.join("expired").exists() {
             return Err(EXPIRED);
         }
-        Ok(reads)
+        Ok(Count { reads })
     }
 
     async fn login_in_use(_home: &Path, _account: &UsageAccount, _directory: &Path) -> bool {
@@ -119,40 +126,53 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     .unwrap_or_else(|_| panic!("{what} never happened"));
 }
 
+/// No build says it checks its accounts until the app registers every
+/// account it lists, which makes the registry the one list (#3202).
 #[test]
-fn a_build_checks_exactly_when_its_capability_list_says_so() {
-    assert_eq!(checks(), cfg!(target_os = "linux"));
+fn no_build_checks_its_accounts_yet() {
+    assert!(!checks());
 }
 
-/// Each folder is an account under its own name, and the person's own
-/// login is one more.
+/// The catalog is the registered accounts, a folder once under its first
+/// ID, an account whose folder is gone under its own, and the person's own
+/// login; never more than the app's catalog holds.
 #[test]
-fn the_catalog_is_every_account_folder_and_the_persons_own_login() {
+fn the_catalog_is_the_registry_with_each_folder_once_and_the_persons_own_login() {
+    let work = PathBuf::from("/accounts/claude-work");
     let catalog = catalog_of::<CountingUsage>(
-        vec![("claude-work".into(), PathBuf::from("/accounts/claude-work"))],
+        vec![
+            ("claude-work".into(), Some(work.clone())),
+            ("acc-work".into(), Some(work.clone())),
+            ("acc-gone".into(), None),
+        ],
         Some(Path::new("/home/person")),
     );
+    let account = |id: Option<&str>, directory: Option<PathBuf>| {
+        (
+            credential_key(id),
+            UsageAccount {
+                credential_id: id.map(str::to_owned),
+                directory,
+            },
+        )
+    };
     assert_eq!(
         catalog,
         BTreeMap::from([
-            (
-                credential_key(Some("claude-work")),
-                UsageAccount {
-                    credential_id: Some("claude-work".into()),
-                    directory: Some(PathBuf::from("/accounts/claude-work")),
-                },
-            ),
-            (
-                credential_key(None),
-                UsageAccount {
-                    credential_id: None,
-                    directory: Some(PathBuf::from("/home/person/.counting")),
-                },
-            ),
+            account(Some("acc-work"), Some(work)),
+            account(Some("acc-gone"), None),
+            account(None, Some(PathBuf::from("/home/person/.counting"))),
         ])
     );
     let homeless = catalog_of::<CountingUsage>(Vec::new(), None);
     assert_eq!(homeless[&credential_key(None)].directory, None);
+    let many = (0..MAX_PROFILES + 5)
+        .map(|index| {
+            let name = format!("claude-{index:03}");
+            (name.clone(), Some(PathBuf::from("/accounts").join(name)))
+        })
+        .collect();
+    assert_eq!(catalog_of::<CountingUsage>(many, None).len(), MAX_PROFILES);
 }
 
 /// It checks only while it is the authority, once as it starts, and stops
@@ -165,11 +185,13 @@ async fn it_checks_only_while_this_backend_is_the_authority() {
     let directory = work.directory.clone().unwrap();
     let catalog = BTreeMap::from([(key, work)]);
     let authority = AtomicBool::new(false);
+    let listings = AtomicUsize::new(0);
     let (close, closing) = watch::channel(false);
     let test = async {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(reads(&directory), 0);
         assert!(!accounts.checks_here());
+        assert_eq!(listings.load(Ordering::SeqCst), 0, "it read the registry");
         assert!(!snapshot_file(root.path()).exists());
         authority.store(true, Ordering::SeqCst);
         until("a read as the authority", || reads(&directory) == 1).await;
@@ -185,7 +207,10 @@ async fn it_checks_only_while_this_backend_is_the_authority() {
     tokio::join!(
         follow(
             &accounts,
-            || std::future::ready(Some(catalog.clone())),
+            || {
+                listings.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(Some(catalog.clone()))
+            },
             || authority.load(Ordering::SeqCst),
             closing,
             FAST,
@@ -298,10 +323,11 @@ async fn closing_waits_for_a_renewal_under_way() {
     assert!(!accounts.checks_here());
 }
 
-/// Accounts it can't list leave the catalog as it was, readings included;
-/// an account added later is checked without waiting out the schedule.
+/// A registry it can't read leaves the catalog as it was, readings
+/// included; an account registered later is checked without waiting out
+/// the schedule.
 #[tokio::test]
-async fn the_catalog_follows_the_accounts_and_survives_a_failed_listing() {
+async fn the_catalog_follows_the_registry_and_survives_a_failed_read() {
     let root = tempfile::tempdir().unwrap();
     let accounts = accounts_in(root.path());
     let (work_key, work) = account(root.path(), "acc-work");
@@ -319,7 +345,7 @@ async fn the_catalog_follows_the_accounts_and_survives_a_failed_listing() {
                 .snapshots()
                 .iter()
                 .any(|snapshot| snapshot.credential_id.as_deref() == Some("acc-work")),
-            "a failed listing dropped the account's reading"
+            "a failed read of the registry dropped the account's reading"
         );
         *registry.lock().unwrap() = Some(BTreeMap::from([(work_key, work), (home_key, home)]));
         until("the new account's read", || reads(&home_directory) == 1).await;

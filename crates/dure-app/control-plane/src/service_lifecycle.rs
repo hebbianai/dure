@@ -423,8 +423,9 @@ impl PreparedControlPlane {
         // end, so a hand-over it has begun is never cut off.
         let mut phone_hub = JoinSet::new();
         phone_hub.spawn(crate::phone_hub::host_when_active(Arc::clone(&state)));
-        // The same for the account usage check: told to close, it ends after
-        // the round under way, so a login renewal it began is never cut.
+        // The same for the account usage check: told to close, it drops a
+        // read under way and ends once a login renewal under way has, so a
+        // renewal it began is never cut.
         let (close_account_usage, account_usage_closing) = tokio::sync::watch::channel(false);
         let mut account_usage = JoinSet::new();
         account_usage.spawn(crate::account_usage::check_when_active(
