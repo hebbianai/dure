@@ -41,11 +41,13 @@ use crate::agent_conversation_outcome::{
 use crate::agent_final_response::inspect_terminal;
 use crate::agent_inbox::{AgentInbox, Away, Hearing, InboxMessage, InboxMessageIds};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+use crate::backend_log::event::WorkStep;
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
 use crate::run_links::{ChildRuntime, child_runtime, terminal_exited};
 use crate::team::{
     AnsweredBy, Mention, Opened, PersonalError, PersonalWorkspace, Planned, Reading,
+    record_work_failed,
 };
 use crate::{BackendDispatchError, ServiceState};
 
@@ -364,7 +366,6 @@ pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalW
     let mut conversations_open = true;
     let mut route = Route::default();
     let mut rest = FIRST_REST;
-    let mut failed: Option<String> = None;
     loop {
         let Some(state) = backend.upgrade() else {
             return;
@@ -377,21 +378,15 @@ pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalW
             Err(error) => Err(error),
         };
         drop(state);
-        if passed.is_ok() {
-            failed = None;
-        }
         // How long to wait, and how long after that if nothing moves.
         let (wait, next) = match passed {
             Ok(Passed { moved: true, .. }) => (Some(FIRST_REST), FIRST_REST),
             Ok(Passed { waiting: true, .. }) => (Some(rest), rest * 2),
             Ok(Passed { waiting: false, .. }) => (None, FIRST_REST),
             Err(error) => {
-                // Said once, not at every pass while it lasts.
-                let error = error.to_string();
-                if failed.as_ref() != Some(&error) {
-                    eprintln!("[team-personal] The route could not pass: {error}");
+                if !error.is_let_go() {
+                    record_work_failed(WorkStep::Route, None, &error);
                 }
-                failed = Some(error);
                 (Some(rest), rest * 2)
             }
         };
@@ -499,14 +494,16 @@ pub(crate) async fn sweep_files(workspace: Weak<PersonalWorkspace>) {
         };
         match workspace.opened_if_kept().await {
             Ok(Some(opened)) => {
-                if let Err(error) = opened.sweep_files().await {
-                    eprintln!("[team-personal] Could not drop the files nobody sent: {error}");
+                if let Err(error) = opened.sweep_files().await
+                    && !error.is_let_go()
+                {
+                    record_work_failed(WorkStep::SweepFiles, None, &error);
                 }
             }
             Ok(None) => {}
             Err(PersonalError::Closed) => return,
             Err(error) => {
-                eprintln!("[team-personal] Could not drop the files nobody sent: {error}");
+                record_work_failed(WorkStep::SweepFiles, None, &error);
             }
         }
     }
@@ -545,10 +542,7 @@ pub(crate) async fn pass(
     if !std::mem::replace(&mut route.removed_swept, true)
         && let Err(error) = super::personal_ops::withdraw_left_open(state, opened, &home).await
     {
-        eprintln!(
-            "[team-personal] Could not withdraw what removed agents ask: {}",
-            error.code
-        );
+        record_work_failed(WorkStep::WithdrawQuestions, None, &error);
     }
     // After a wake, an agent that runs again without a word of it gets what
     // waits for it in this pass, ahead of the page it would fill.
@@ -761,8 +755,8 @@ async fn handed(
         } else {
             Handed::Not
         }),
-        Err(PersonalError::Unavailable(why)) => {
-            eprintln!("[team-personal] The route passed over what it could not decide: {why}");
+        Err(error @ PersonalError::Unavailable(_)) => {
+            record_work_failed(WorkStep::Decide, None, &error);
             Ok(Handed::Not)
         }
         Err(error) => Err(error),
@@ -784,11 +778,8 @@ async fn hand_on(
     for mention in &planned.inbox {
         if let Err(error) = give(state, opened, mention).await {
             if Away::of(&error).is_none() {
-                eprintln!(
-                    "[team-personal] Could not give agent {} a message: {}",
-                    mention.item.agent.as_str(),
-                    error.code
-                );
+                let agent = AgentIdV1::new(mention.item.agent.as_str()).ok();
+                record_work_failed(WorkStep::HandOn, agent.as_ref(), &error);
             }
             return Ok(false);
         }
@@ -870,7 +861,8 @@ async fn received(opened: &Opened, mention: &Mention) -> Result<Vec<Given>, Pers
         given.push(match opened.receive(file).await {
             Ok(path) => Given::At(path),
             Err(error) => {
-                eprintln!("[team-personal] Could not put a file where its agent opens it: {error}");
+                let agent = AgentIdV1::new(item.agent.as_str()).ok();
+                record_work_failed(WorkStep::PutFile, agent.as_ref(), &error);
                 Given::NotPut(file.name.clone())
             }
         });

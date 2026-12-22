@@ -55,6 +55,33 @@ impl StoreError {
             why: why.to_string(),
         }
     }
+
+    /// The kind of failure, in a word that holds nothing of what is stored.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Exists => "exists",
+            Self::InUse => "in_use",
+            Self::NotATeamStore => "not_a_team_store",
+            Self::WrongOrganization { .. } => "wrong_organization",
+            Self::TooNew { .. } => "too_new",
+            Self::NotKept(_) => "not_kept",
+            Self::Foreign(_) => "foreign",
+            Self::Conflict(_) => "conflict",
+            Self::Corrupt { .. } => "corrupt",
+            Self::Closed => "closed",
+            Self::Failed => "failed",
+            Self::Sqlite(error) => match error.sqlite_error_code() {
+                Some(ErrorCode::DiskFull) => "sqlite_disk_full",
+                Some(ErrorCode::SystemIoFailure) => "sqlite_io",
+                Some(ErrorCode::DatabaseCorrupt) => "sqlite_corrupt",
+                Some(ErrorCode::ReadOnly) => "sqlite_read_only",
+                Some(ErrorCode::CannotOpen) => "sqlite_cannot_open",
+                _ => "sqlite",
+            },
+            Self::Io(_) => "io",
+        }
+    }
 }
 
 impl fmt::Display for StoreError {
