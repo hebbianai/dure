@@ -192,12 +192,14 @@ export async function inspectLocalProject(path: string): Promise<Project> {
  * that a Run or a CLI names is registered through `inspectLocalProject` alone.
  *
  * Choosing the folder is the person's answer to each provider's own folder
- * question, so it is recorded with every provider. It remains best-effort
+ * question, so it is recorded with every provider. The folder itself is handed
+ * over, not `project.path`, which is what Git reports there. It remains best-effort
  * because a failed write must not make an otherwise usable folder impossible to
  * open: that provider then asks for itself.
  */
 export async function createLocalProject(path: string): Promise<Project> {
-	const project = await inspectLocalProject(path);
-	await trustProjectFolder(project.path).catch(() => undefined);
+	const directory = await inspectLocalDirectory(path);
+	const project = await inspectLocalProject(directory);
+	await trustProjectFolder(directory).catch(() => undefined);
 	return project;
 }

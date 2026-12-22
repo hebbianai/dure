@@ -52,10 +52,7 @@ fn a_chosen_project_is_recorded_in_every_home_that_has_a_record() {
         .map(|file| homes.put(file, &agy))
         .into();
     std::fs::create_dir_all(homes.home.join(".dure/accounts/claude-new")).unwrap();
-    // The person's own link to the project is recorded as where it leads.
-    let link = homes.home.join("link");
-    std::os::unix::fs::symlink(&homes.project, &link).unwrap();
-    homes.trust(&link).unwrap();
+    homes.trust(&homes.project).unwrap();
 
     let project = homes.project.to_str().unwrap();
     let mut expected = claude;
@@ -92,17 +89,6 @@ fn a_folder_claude_opens_without_asking_is_not_recorded_again() {
     let file = homes.put(".claude.json", &state);
     homes.trust(&homes.project).unwrap();
     assert_eq!(read(&file), state);
-}
-
-#[test]
-fn the_home_folder_and_those_above_it_are_not_recorded() {
-    let homes = Homes::new();
-    let file = homes.put(".claude.json", &json!({}));
-    let settings = homes.put(AGY, &json!({}));
-    for folder in homes.home.ancestors() {
-        homes.trust(folder).unwrap();
-    }
-    assert_eq!((read(&file), read(&settings)), (json!({}), json!({})));
 }
 
 #[test]

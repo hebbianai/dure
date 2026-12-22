@@ -142,6 +142,23 @@ describe("useHubStartAgent", () => {
 		expect(mocks.createSaga.mock.calls.map(([request]) => request.project)).toEqual(["there"]);
 	});
 
+	it("only registers an unlisted folder a start names, and does not trust it", async () => {
+		const { ensureProjectForRun, ensureProjectForPath } = useStore.getState();
+		const project = { id: "new", name: "new", path: "/work/new", kind: "local", isRepo: false } as Project;
+		const registered = vi.fn(async () => project);
+		const trusted = vi.fn(async () => project);
+		useStore.setState({ ensureProjectForRun: registered, ensureProjectForPath: trusted });
+		try {
+			renderHook(() => useHubStartAgent());
+			mocks.handlers[0]?.({ payload: { ...press, folder_path: "/work/new" } });
+			await waitFor(() => expect(mocks.report).toHaveBeenCalled());
+			expect(registered).toHaveBeenCalledWith("/work/new");
+			expect(trusted).not.toHaveBeenCalled();
+		} finally {
+			useStore.setState({ ensureProjectForRun, ensureProjectForPath });
+		}
+	});
+
 	it("does not start with a guessed permission when defaults cannot be loaded", async () => {
 		mocks.defaults.mockRejectedValueOnce(
 			new Error("provider defaults unavailable"),

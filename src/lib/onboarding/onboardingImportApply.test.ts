@@ -211,19 +211,19 @@ describe("applyOnboardingImportDraft", () => {
 		});
 	});
 
-	it("adds an unlisted folder as a person's choice, or as its caller says", async () => {
+	it("only registers an unlisted folder, or adds it as its caller says", async () => {
 		const registered = (id: string) => vi.fn(async (path: string) => {
 			const project = { id, name: "repo", path, kind: "local" as const, isRepo: true };
 			useStore.setState({ projects: [project] });
 			return project;
 		});
-		const { ensureProjectForPath } = useStore.getState();
+		const { ensureProjectForRun } = useStore.getState();
 		try {
 			for (const byCli of [false, true]) {
 				mountedDesktop();
 				const picked = registered("picked");
 				const named = registered("named");
-				useStore.setState({ projects: [], ensureProjectForPath: picked });
+				useStore.setState({ projects: [], ensureProjectForRun: picked });
 				await applyOnboardingImportDraft(draft(), {
 					storage: storage(),
 					...(byCli ? { ensureProject: named } : {}),
@@ -238,7 +238,7 @@ describe("applyOnboardingImportDraft", () => {
 				}
 			}
 		} finally {
-			useStore.setState({ ensureProjectForPath });
+			useStore.setState({ ensureProjectForRun });
 		}
 	});
 
@@ -249,7 +249,7 @@ describe("applyOnboardingImportDraft", () => {
 		const journal = beginOnboardingImportJournal(draft(), {}, memory);
 		const raw = JSON.stringify({ ...journal, paneIds: null });
 		memory.setItem("dure:first-run-session-import:v1", raw);
-		const ensureProject = vi.spyOn(useStore.getState(), "ensureProjectForPath");
+		const ensureProject = vi.spyOn(useStore.getState(), "ensureProjectForRun");
 		await expect(
 			applyOnboardingImportDraft(draft(), { storage: memory }),
 		).rejects.toThrow("onboarding import journal is invalid");

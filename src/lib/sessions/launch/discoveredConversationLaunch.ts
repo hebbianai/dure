@@ -190,7 +190,7 @@ export async function launchDiscoveredLocalConversationPane(input: {
 	}
 
 	const before = useStore.getState();
-	const project = await before.ensureProjectForPath(workspaceRoot);
+	const project = await before.ensureProjectForRun(workspaceRoot);
 	if (project.kind !== "local") {
 		throw new Error("discovered local conversation requires a local project");
 	}

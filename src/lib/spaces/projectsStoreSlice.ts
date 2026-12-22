@@ -31,7 +31,7 @@ export interface ProjectsStoreSlice {
 	 * starting an agent by folder never makes a duplicate, or else added. */
 	ensureProjectForPath: (path: string, hostId?: string) => Promise<Project>;
 	/** The project for a folder no person picked in the app, such as the one a
-	 * Run or a start from the hub names: registered when the list lacks it, and
+	 * Run, a found conversation or a start from the hub names: registered when the list lacks it, and
 	 * never trusted. */
 	ensureProjectForRun: (path: string, hostId?: string) => Promise<Project>;
 	toggleProjectPin: (id: string) => void;

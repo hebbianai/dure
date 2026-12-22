@@ -158,7 +158,8 @@ describe("createLocalProject", () => {
 			"/a/b/HebbianIDE/.worktrees/patric",
 			["worktree", "list", "--porcelain", "-z"],
 		);
-		expect(trustProjectMock).toHaveBeenCalledWith("/a/b/HebbianIDE");
+		// What was picked, not what Git reports there.
+		expect(trustProjectMock.mock.calls).toEqual([["/a/b/HebbianIDE/.worktrees/patric"]]);
 	});
 
 	it("추가한 경로만 Codex 신뢰에 넣는다 — 넓히지 않는다", async () => {

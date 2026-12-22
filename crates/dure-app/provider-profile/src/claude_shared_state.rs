@@ -5,8 +5,8 @@
 //! one key/value authority; every unreviewed field stays in its source file.
 
 use super::{
-    FaultInjection, FileGeneration, OverlayTransaction, atomic_replace_regular_file, lock_profile,
-    require_owned_real_directory, typed_error,
+    FaultInjection, FileGeneration, OverlayTransaction, ProfileLock, atomic_replace_regular_file,
+    lock_profile, require_owned_real_directory, typed_error,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -666,6 +666,14 @@ fn converge_once(
     transaction.commit()
 }
 
+/// Held by whoever writes the Claude state of the home or of an account.
+pub(super) fn lock(account_root: &Path) -> Result<ProfileLock, String> {
+    lock_profile(
+        &require_owned_real_directory(account_root, "account root")?,
+        LOCK_NAME,
+    )
+}
+
 pub(super) fn converge(
     home: &Path,
     account_root: &Path,
@@ -690,7 +698,7 @@ pub(super) fn converge(
             Ok(profile)
         })
         .transpose()?;
-    let _lock = lock_profile(&account_root, LOCK_NAME)?;
+    let _lock = lock(&account_root)?;
     let mut retry = None;
     for _ in 0..MAX_ATTEMPTS {
         match converge_once(home, &account_root, current_profile.as_deref(), fail_after) {

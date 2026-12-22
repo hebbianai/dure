@@ -261,7 +261,7 @@ export async function applyOnboardingImportDraft(
 		}
 	}
 	const ensureProject =
-		options.ensureProject ?? useStore.getState().ensureProjectForPath;
+		options.ensureProject ?? useStore.getState().ensureProjectForRun;
 	const projects = new Map<string, Project>();
 	for (const [key, request] of projectRequests) {
 		projects.set(key, await ensureProject(request.path, request.hostId));

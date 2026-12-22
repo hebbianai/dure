@@ -86,29 +86,30 @@ pub fn workspace_trusted(
 }
 
 /// Records `folder` as trusted by each provider above, in the person's own
-/// home and in every account's. Call it only for a folder the person chose in
-/// the app. A home where the provider has no record yet gets none.
+/// home and in every account's. `folder` is a canonical path the person chose.
+/// A home where the provider has no record yet gets none.
 ///
-/// Claude trusts what lies below a trusted plain folder, so the home folder and
-/// those above it are not recorded. A record that can't be written is left as
-/// it is and named in the error; the others are still written.
+/// A record that can't be written is left as it is and named in the error; the
+/// others are still written.
 pub fn trust_project(dure_home: &Path, platform_home: &Path, folder: &Path) -> Result<(), String> {
-    let resolve = |path: &Path| {
-        path.canonicalize()
-            .map_err(|error| format!("{}: {error}", path.display()))
-    };
-    let (platform_home, folder) = (resolve(platform_home)?, resolve(folder)?);
-    if platform_home.starts_with(&folder) {
-        return Ok(());
-    }
+    let platform_home = platform_home
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", platform_home.display()))?;
     let folder = folder
         .to_str()
         .ok_or("the folder's path is not valid Unicode")?;
-    let accounts: Vec<PathBuf> = match std::fs::read_dir(dure_home.join("accounts")) {
+    let account_root = dure_home.join("accounts");
+    let accounts: Vec<PathBuf> = match std::fs::read_dir(&account_root) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         entries => entries
             .and_then(|entries| entries.map(|entry| Ok(entry?.path())).collect())
             .map_err(|error| format!("accounts: {error}"))?,
+    };
+    // Everyone who writes Claude's records takes this lock.
+    let _claude = if accounts.is_empty() {
+        None
+    } else {
+        Some(claude_shared_state::lock(&account_root)?)
     };
     let mut refused = Vec::new();
     for record in WORKSPACE_TRUST_RECORDS {
