@@ -18,6 +18,9 @@ const EFFECTS: Record<string, string> = {
 	claude: "agents.folderTrust.effectClaude",
 };
 
+/** Long enough to read a whole path. */
+const NOT_STARTED_MS = 6_000;
+
 /** The corner card that asks the person whether a provider may trust the
  *  folder a start waits on. It never takes the focus, and Don't trust comes
  *  before Trust, so a key pressed for something else can't trust a folder; nor
@@ -43,7 +46,7 @@ function FolderQuestionCard({
 		try {
 			const outcome = await answerFolderQuestion(question, trust, waiting);
 			if (outcome.kind === "ended") {
-				if (!question.accountGone) showToast(t("agents.folderTrust.notStarted", { agent, folder }));
+				if (!question.accountGone) showToast(t("agents.folderTrust.notStarted", { agent, folder }), NOT_STARTED_MS);
 			} else if (outcome.kind === "still_untrusted")
 				showErrorToast(t("agents.folderTrust.stillUntrusted", { provider: names.provider, folder }));
 			else if (outcome.kind === "failed")
