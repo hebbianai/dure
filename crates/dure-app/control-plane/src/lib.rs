@@ -128,6 +128,8 @@ mod provider_executable;
 mod provider_login_observation;
 mod provider_recovery_api;
 mod provider_sign_in;
+#[cfg(target_os = "macos")]
+mod release_signature;
 mod release_use;
 pub use release_use::release_use;
 mod workspace_environment;
@@ -4328,7 +4330,9 @@ async fn dispatch_authorized(
                 return Err("backend_shutdown_invalid".into());
             }
             match (body.mode.as_str(), body.target) {
-                ("stop", None) if state.is_mutation_authority() => {}
+                ("stop", None) if state.is_mutation_authority() => {
+                    Ok(json!({ "schemaVersion": 1, "status": "stopping" }))
+                }
                 ("replace", Some(target_hint)) => {
                     let intent = read_shutdown_replacement_intent(state)?;
                     if !valid_replacement_direction(
@@ -4340,10 +4344,20 @@ async fn dispatch_authorized(
                     if intent.target != target_hint {
                         return Err("backend_shutdown_intent_mismatch".into());
                     }
+                    // The Hosts this backend gave its agents go to the one
+                    // that replaces it, which takes them from this process
+                    // only (#2843). Readers of the plain answer read status.
+                    let started_hosts = state
+                        .credential_aware_workflow_launcher
+                        .started_hosts_to_carry();
+                    Ok(json!({
+                        "schemaVersion": 1,
+                        "status": "stopping",
+                        "startedHosts": started_hosts,
+                    }))
                 }
-                _ => return Err("backend_shutdown_invalid".into()),
+                _ => Err("backend_shutdown_invalid".into()),
             }
-            Ok(json!({ "schemaVersion": 1, "status": "stopping" }))
         }
         "backend.ping" => {
             if request.body != json!({ "schemaVersion": 1 }) {
@@ -5007,7 +5021,13 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                         let dispatch_state = Arc::clone(&state);
                         let gone = request_execution::client_gone(reader.get_ref());
                         let started = std::time::Instant::now();
-                        let peer = if serve_secret { peer.clone() } else { None };
+                        // The same process still, now that its request is read:
+                        // on macOS the kernel names who last used its end (#2843).
+                        let peer = peer.clone().filter(|peer| {
+                            serve_secret
+                                && phone_hub::personal_secret::peer_of(reader.get_ref()).as_ref()
+                                    == Some(peer)
+                        });
                         let outcome =
                             request_execution::execute(policy, permit, gone, async move {
                                 // Served on this socket alone, where the
@@ -5066,6 +5086,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         written
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "backend response timed out"))??;
         if should_shutdown {
+            replacement::handover::wait_until_read(&mut reader, &answered).await;
             state.shutdown.notify_one();
             return Ok(());
         }

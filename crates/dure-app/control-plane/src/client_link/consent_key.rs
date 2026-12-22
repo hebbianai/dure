@@ -243,15 +243,10 @@ mod keychain {
     const SERVICE: &str = "dure.backend.client-link";
     const ITEM_NOT_FOUND: i32 = -25300;
 
-    /// A release of the backend: Developer ID, this team, this program. An
-    /// item's access list names the signature of the build that made it, so
-    /// only a build nobody else can make keeps its key in the keychain.
-    pub(super) const RELEASE: &str = concat!(
-        "identifier \"dure-control-plane\" and anchor apple generic",
-        " and certificate 1[field.1.2.840.113635.100.6.2.6]",
-        " and certificate leaf[field.1.2.840.113635.100.6.1.13]",
-        " and certificate leaf[subject.OU] = \"8L5WFHS4F9\"",
-    );
+    /// An item's access list names the signature of the build that made
+    /// it, so only a build nobody else can make keeps its key in the
+    /// keychain.
+    pub(super) use crate::release_signature::RELEASE;
 
     /// Keychain calls one at a time: turning the system's dialogs off holds
     /// for the whole process, and turning them back on must not happen
