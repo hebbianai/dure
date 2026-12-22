@@ -258,7 +258,7 @@ describe("scriptable dure send input", () => {
     const { run, requests } = await fixture();
     const refused = await run(["worker", "--json", "--version"]);
     expect(refused.code).toBe(2);
-    expect(failedReport(refused, "not_sent").message).toContain("--version is not an option of dure send");
+    expect(failedReport(refused, "not_sent").message).toContain("--version reads as an option, not a message");
     expect(requests).toEqual([]);
 
     for (const args of [["--", "--version"], ["--version prints what?"], ["--version", "fails"]]) {

@@ -599,12 +599,15 @@ function checkMessageArgs(args, settings) {
  * being a message. Words that can't be sent as one are refused. */
 function asksForUsage(opts, source, leadingPositionals) {
   checkMessageArgs(opts.rest, { literal: true, leadingPositionals });
+  const flag = flagTakenAsMessage(opts, leadingPositionals);
+  if (isHelpFlag(flag)) return true;
   if (source !== undefined && opts.rest.length > leadingPositionals) {
     throw invalidSendArguments("Choose exactly one input source: argv text, --file, or --stdin");
   }
-  const flag = flagTakenAsMessage(opts, leadingPositionals);
-  if (flag === undefined || isHelpFlag(flag)) return flag !== undefined;
-  throw misusedOption(`${flag} is not an option of dure send. To send it as the message, put it after --. Nothing was sent.`);
+  if (flag !== undefined) {
+    throw misusedOption(`${flag} reads as an option, not a message. To send it as the message, put it after --. Nothing was sent.`);
+  }
+  return false;
 }
 
 /** `args` without a message to a computer's own flags, when it is one. */
