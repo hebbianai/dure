@@ -2494,3 +2494,148 @@ async fn the_approval_the_watch_read_is_never_kept() {
     assert_eq!(watched.pass().await, []);
     assert_eq!(watched.approvals(&["a"]).await, shown);
 }
+
+/// Issue #3462: with the desktop app closed (no screen attached, no notice
+/// feed subscriber), a paired phone without a push subscription receives no
+/// messages, approvals, or questions (`no_phone`). Once that same paired
+/// phone registers `PushPreference::All`, messages, approvals, and questions
+/// all reach it with the app still closed, including across a backend
+/// restart, while a finished turn on its own still raises no push (#3124).
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_approvals_and_questions_reach_a_registered_phone_with_the_app_closed() {
+    use super::super::notices::{PhoneNotice, PhonePart, Sender};
+    use dure_phone_hub::alerts::AlertRules;
+
+    let mut watched = Watched::hosting().await;
+    // The desktop previously turned agent messages on, then closed.
+    let kept = watched.hosts.state.phone_hub.kept_layout().await.unwrap();
+    watched.alerting().owner.follow_rules(AlertRules {
+        agent_messages: true,
+    });
+    kept.screen_left();
+    assert!(!watched.alerting().screen.attached());
+    assert_eq!(watched.hosts.state.phone_hub.notices.subscribers(), 0);
+
+    // Paired phone with no push subscription (e.g. before iOS permission is
+    // granted and `UpdatePushSubscriptionV2 { registration: None }` was sent).
+    let registry = watched.alerting().registry;
+    let paired = registry.register("phone".into()).unwrap();
+    watched.hosts.state.phone_hub.sees_its_phones();
+
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.add("b", OTHER).await;
+    watched.hosts.show("a", state("e1", 0, None));
+    watched.hosts.show("b", state("e1", 0, None));
+    assert_eq!(watched.pass().await, []);
+
+    let sender = Sender {
+        agent_id: AgentIdV1::new("agent-a").unwrap(),
+        key: "a-session".into(),
+        name: "Agent a".into(),
+        project: None,
+        provider: Some("claude".into()),
+        workspace_id: None,
+    };
+    let send_notice = |service: &PhoneHubService, id: &str| {
+        service.notice_to_phones(PhoneNotice {
+            id,
+            text: "Ready for review",
+            summary_count: None,
+            server: None,
+            key: Some("a-session"),
+            sender: Some(&sender),
+            told_by_host: &[],
+            unless_read: None,
+        })
+    };
+
+    assert_eq!(
+        send_notice(&watched.hosts.state.phone_hub, "n.before"),
+        PhonePart::NotSent("no_phone")
+    );
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    watched.hosts.show("b", question("e1", 0, "attention-1"));
+    assert_eq!(watched.pass().await, []);
+
+    // Now the paired phone registers its push subscription with All alerts,
+    // without reopening the desktop app or restarting the backend.
+    let subscription = PushSubscription {
+        token: "aa".repeat(32).try_into().unwrap(),
+        environment: ApnsEnvironment::Sandbox,
+        preference: PushPreference::All,
+        language: PushLanguage::En,
+    };
+    takes_alerts(&registry, &paired, subscription);
+    watched.hosts.state.phone_hub.sees_its_phones();
+    // Seed the watch now that a registered phone exists.
+    assert_eq!(watched.pass().await, []);
+
+    assert_eq!(
+        send_notice(&watched.hosts.state.phone_hub, "n.closed1"),
+        PhonePart::Queued
+    );
+    let sent_message = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let events = watched.pushes.take();
+            if !events.is_empty() {
+                return events;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("message push delivered with desktop app closed");
+    assert_eq!(
+        sent_message,
+        [("aa".into(), "message".into(), "notify:n.closed1".into())]
+    );
+
+    watched.hosts.show("a", approval("e1", 1, "attention-2"));
+    watched.hosts.show("b", question("e1", 1, "attention-2"));
+    assert_eq!(
+        watched.pass().await,
+        [
+            alert("approval", "a", "e1:attention:attention-2"),
+            alert("input", "b", "e1:attention:attention-2"),
+        ]
+    );
+    // A finished turn on its own still raises no push (#3124).
+    watched.hosts.show("a", state("e1", 2, None));
+    assert_eq!(watched.pass().await, []);
+
+    // After a backend restart with the desktop app still closed, rules and
+    // push registration persist and all three kinds still deliver.
+    watched.restart().await;
+    assert!(!watched.alerting().screen.attached());
+    assert_eq!(watched.hosts.state.phone_hub.notices.subscribers(), 0);
+
+    assert_eq!(
+        send_notice(&watched.hosts.state.phone_hub, "n.closed2"),
+        PhonePart::Queued
+    );
+    let sent_after_restart = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let events = watched.pushes.take();
+            if !events.is_empty() {
+                return events;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("message push delivered after backend restart with desktop app closed");
+    assert_eq!(
+        sent_after_restart,
+        [("aa".into(), "message".into(), "notify:n.closed2".into())]
+    );
+
+    watched.hosts.show("a", approval("e1", 2, "attention-3"));
+    watched.hosts.show("b", question("e1", 2, "attention-3"));
+    assert_eq!(
+        watched.pass().await,
+        [
+            alert("approval", "a", "e1:attention:attention-3"),
+            alert("input", "b", "e1:attention:attention-3"),
+        ]
+    );
+}
