@@ -51,6 +51,7 @@ import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { observedProviderCommands } from "@/lib/agents/chat/observedRuntimeFacts";
 import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
+import { chatLoginWait } from "@/lib/agents/chat/chatLoginWait";
 import {
 	type ChatSlashCommand,
 	chatSlashCommands,
@@ -61,6 +62,7 @@ import {
 } from "@/lib/agents/chat/slashCommands";
 import { t } from "@/lib/i18n";
 import { track } from "@/lib/ipc/telemetry";
+import { useStore } from "@/store";
 
 /** How long queued messages wait with no turn running before they say they
  * wait for the session (#3099). The backend ends one turn and starts the next
@@ -245,6 +247,13 @@ export function ChatComposer({
 			}),
 		[rows, runtime, session.providerResume],
 	);
+	const activity = useStore(
+		(state) =>
+			state.structuredAgentRuntimeTiers[identity.backendProfileId]?.[
+				identity.agentId
+			],
+	);
+	const loginWait = chatLoginWait(activity, identity.interactionSessionId);
 	// A queued message follows the turn that runs. With none, as while the
 	// session ended, a runtime change did not start it, or, for a while now,
 	// the backend keeps a provider it can't attach to yet, it sends once the
@@ -254,7 +263,7 @@ export function ChatComposer({
 		QUEUED_WITHOUT_TURN_MS,
 	);
 	const queuedHint = t(
-		runtimeRepair || providerExit || queuedWithoutTurn
+		runtimeRepair || providerExit || loginWait || queuedWithoutTurn
 			? "agents.chat.queuedUntilRunning"
 			: "agents.chat.queuedHint",
 	);
@@ -615,18 +624,24 @@ export function ChatComposer({
 							view={runtimeRepair}
 							disabled={disabled || replacementInFlight}
 						/>
+					) : providerExit ? (
+						<ChatProviderExitNotice
+							exit={providerExit}
+							session={session}
+							disabled={
+								disabled ||
+								replacementInFlight ||
+								session.phase !== "ready" ||
+								session.reconnecting
+							}
+						/>
 					) : (
-						providerExit && (
-							<ChatProviderExitNotice
-								exit={providerExit}
-								session={session}
-								disabled={
-									disabled ||
-									replacementInFlight ||
-									session.phase !== "ready" ||
-									session.reconnecting
-								}
-							/>
+						loginWait && (
+							<ChatAlert tone="warn" surface="strip" role="status">
+								<span data-selectable className="block">
+									{loginWait.message}
+								</span>
+							</ChatAlert>
 						)
 					)}
 					{queueRows.length > 0 && (

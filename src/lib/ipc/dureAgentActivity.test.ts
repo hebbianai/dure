@@ -52,6 +52,19 @@ describe("parseDureAgentActivityV1", () => {
 		expect(parseDureAgentActivityV1(wire())).toEqual(wire());
 		const { attentionId: _, ...withoutId } = wire({ attention: "none" });
 		expect(parseDureAgentActivityV1(withoutId)).toEqual(withoutId);
+		const withReason = wire({
+			attention: "error",
+			attentionId: "login:runtime-1:message-1",
+			reasonCode: "managed_provider_credential_stale",
+		});
+		expect(parseDureAgentActivityV1(withReason)).toEqual(withReason);
+		const withUnknownReason = wire({
+			attention: "error",
+			reasonCode: "future_unknown_reason",
+		});
+		expect(parseDureAgentActivityV1(withUnknownReason)).toEqual(
+			withUnknownReason,
+		);
 		for (const invalid of [
 			wire({ lifecycle: "stopped" }),
 			wire({ activity: "idle" }),
@@ -59,6 +72,10 @@ describe("parseDureAgentActivityV1", () => {
 			wire({ turnCompletedSequence: "012" }),
 			wire({ turnCompletedSequence: 12 }),
 			wire({ agentId: "" }),
+			wire({ reasonCode: "" }),
+			wire({ reasonCode: 42 }),
+			wire({ reasonCode: null }),
+			wire({ reasonCode: "has spaces" }),
 			wire({ extra: true }),
 		]) {
 			expect(parseDureAgentActivityV1(invalid)).toBeUndefined();

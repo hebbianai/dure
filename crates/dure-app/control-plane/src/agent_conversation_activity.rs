@@ -37,10 +37,16 @@ use crate::agent_conversation_outcome::{
     ChatRuntime, ConversationAttention, ConversationOutcome, chat_runtime, latest_turn_completed,
     read_tail,
 };
+use crate::runtime_login_failures::wire_reason_code;
 use crate::structured_provider_runtime::{ProviderWork, StructuredProviderRuntimeRegistry};
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
 
 pub const SUBSCRIBE_OPERATION: &str = "agent_conversation.activity.subscribe";
+/// Activity feed capability that negotiates optional `reasonCode` on each
+/// agent record (#3475). Subscribers that do not request it receive only the
+/// v1 keys, because older apps reject unknown fields in
+/// `parseDureAgentActivityV1`.
+pub const REASON_CODE_CAPABILITY: &str = "agent_conversation.activity.reason_code.v1";
 const TOPIC: &str = "agent_conversation.activity";
 const SNAPSHOT_PAGE: usize = 256;
 /// Bounds the snapshot frame. An Agent past it still appears with its next
@@ -91,13 +97,64 @@ pub(crate) struct AgentActivityV1 {
     pub(crate) background_work: Option<bool>,
     /// The runtime's code for the own login its runtime could not be
     /// reattached on, beside the error that is (#2662;
-    /// `ConversationActivity::waiting_on_login`). The app's feed leaves it
-    /// out: the app's reader of this record, in every release so far,
-    /// refuses a record with a field it doesn't know
-    /// (`parseDureAgentActivityV1`). A Session listing names it beside the
-    /// row's state (`session_chat_runtime`).
+    /// `ConversationActivity::waiting_on_login`). Kept off direct serialization
+    /// so `SessionChatRuntimeV1` (which flattens this struct and carries its
+    /// own `reasonCode`) never duplicates the key, and so v1 activity feed
+    /// subscribers (whose `parseDureAgentActivityV1` rejects unknown keys)
+    /// never receive it unless they negotiated [`REASON_CODE_CAPABILITY`]
+    /// (#3475).
     #[serde(skip)]
     pub(crate) reason_code: Option<String>,
+}
+
+/// The wire form of `agent_conversation.activity` a subscriber negotiated.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ActivityForm {
+    /// Strict v1 keys only, for older apps whose parser rejects unknown keys.
+    V1,
+    /// Negotiated via [`REASON_CODE_CAPABILITY`]: carries optional `reasonCode`
+    /// for a known own-login failure.
+    ReasonCodeV1,
+}
+
+impl ActivityForm {
+    pub(crate) fn of(required_capabilities: &[String]) -> Self {
+        if required_capabilities
+            .iter()
+            .any(|capability| capability == REASON_CODE_CAPABILITY)
+        {
+            Self::ReasonCodeV1
+        } else {
+            Self::V1
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireAgentActivity<'a> {
+    #[serde(flatten)]
+    activity: &'a AgentActivityV1,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason_code: Option<&'a str>,
+}
+
+fn wire_activities(activities: &[AgentActivityV1], form: ActivityForm) -> Value {
+    let records: Vec<WireAgentActivity<'_>> = activities
+        .iter()
+        .map(|activity| WireAgentActivity {
+            activity,
+            reason_code: (form == ActivityForm::ReasonCodeV1)
+                .then(|| {
+                    activity
+                        .reason_code
+                        .as_deref()
+                        .filter(|code| wire_reason_code(code))
+                })
+                .flatten(),
+        })
+        .collect();
+    json!(records)
 }
 
 impl AgentActivityV1 {
@@ -448,11 +505,12 @@ pub(super) async fn handle_subscription(
     reader: BufReader<UnixStream>,
     request: BackendRequest,
 ) -> io::Result<()> {
+    let form = ActivityForm::of(&request.expected.required_capabilities);
     serve_subscription(
         state,
         reader,
         request,
-        |state, body| async move {
+        move |state, body| async move {
             match serde_json::from_value::<SubscribeBodyV1>(body) {
                 Ok(body) if body.schema_version == 1 => {}
                 _ => {
@@ -462,7 +520,13 @@ pub(super) async fn handle_subscription(
                 }
             }
             let (feed, snapshot) = ActivityFeed::open(&state).await?;
-            Ok((json!({ "schemaVersion": 1, "agents": snapshot }), feed))
+            Ok((
+                json!({
+                    "schemaVersion": 1,
+                    "agents": wire_activities(&snapshot, form),
+                }),
+                (feed, form),
+            ))
         },
         stream,
     )
@@ -473,7 +537,7 @@ async fn stream(
     state: Arc<ServiceState>,
     stream: UnixStream,
     request_id: String,
-    mut feed: ActivityFeed,
+    (mut feed, form): (ActivityFeed, ActivityForm),
     _subscription_permit: OwnedSemaphorePermit,
 ) -> io::Result<()> {
     let (mut reader, mut writer) = stream.into_split();
@@ -489,20 +553,20 @@ async fn stream(
         let Ok(event) = event else {
             return Ok(());
         };
-        write_subscription_event(&mut writer, &state, event_body(&request_id, event)).await?;
+        write_subscription_event(&mut writer, &state, event_body(&request_id, event, form)).await?;
     }
 }
 
-fn event_body(request_id: &str, event: ActivityEvent) -> Value {
+fn event_body(request_id: &str, event: ActivityEvent, form: ActivityForm) -> Value {
     let mut body = json!({
         "schemaVersion": 1,
         "topic": TOPIC,
         "subscriptionRequestId": request_id,
     });
     match event {
-        ActivityEvent::Snapshot(agents) => body["agents"] = json!(agents),
+        ActivityEvent::Snapshot(agents) => body["agents"] = wire_activities(&agents, form),
         ActivityEvent::Changes { changes, removed } => {
-            body["changes"] = json!(changes);
+            body["changes"] = wire_activities(&changes, form);
             body["removed"] = json!(removed);
         }
     }
@@ -528,7 +592,11 @@ mod tests {
             reason_code: None,
         };
         assert_eq!(
-            event_body("request-1", ActivityEvent::Snapshot(vec![activity.clone()])),
+            event_body(
+                "request-1",
+                ActivityEvent::Snapshot(vec![activity.clone()]),
+                ActivityForm::V1,
+            ),
             json!({
                 "schemaVersion": 1,
                 "topic": "agent_conversation.activity",
@@ -551,19 +619,29 @@ mod tests {
                 changes: Vec::new(),
                 removed: vec![AgentIdV1::new("agent-2").unwrap()],
             },
+            ActivityForm::V1,
         );
         assert_eq!(changes["changes"], json!([]));
         assert_eq!(changes["removed"], json!(["agent-2"]));
         assert!(changes.get("agents").is_none());
     }
 
-    /// The app's reader of the feed, in every release so far, refuses a
-    /// record with a field it doesn't know (`parseDureAgentActivityV1`), so
-    /// the feed leaves out the code of a login that failed (#2662). The Chat
-    /// still reads as waiting on an error, which every app shows.
+    /// Older apps reject any unknown key in `parseDureAgentActivityV1`, so
+    /// subscribers that did not negotiate `REASON_CODE_CAPABILITY` receive
+    /// only the v1 keys. Subscribers that negotiate `REASON_CODE_CAPABILITY`
+    /// receive `reasonCode` when it is one of the known own-login codes (#3475).
     #[test]
-    fn the_feed_sends_only_fields_every_app_reads() {
-        let activity = AgentActivityV1 {
+    fn reason_code_is_emitted_only_when_negotiated_and_known() {
+        assert_eq!(
+            ActivityForm::of(&["agent_conversation.activity.v1".into()]),
+            ActivityForm::V1
+        );
+        assert_eq!(
+            ActivityForm::of(&[REASON_CODE_CAPABILITY.into()]),
+            ActivityForm::ReasonCodeV1
+        );
+
+        let activity = |reason_code: Option<&str>| AgentActivityV1 {
             agent_id: AgentIdV1::new("agent-1").unwrap(),
             interaction_session_id: AgentInteractionSessionIdV1::new("interaction-1").unwrap(),
             lifecycle: ActivityLifecycle::Running,
@@ -573,17 +651,10 @@ mod tests {
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "3".into(),
             background_work: None,
-            reason_code: Some("managed_provider_credential_stale".into()),
+            reason_code: reason_code.map(str::to_owned),
         };
-        let body = event_body(
-            "request-1",
-            ActivityEvent::Changes {
-                changes: vec![activity],
-                removed: Vec::new(),
-            },
-        );
-        let record = body["changes"][0].as_object().unwrap();
-        let read = BTreeSet::from([
+        let known = activity(Some("managed_provider_credential_stale"));
+        let v1_keys = BTreeSet::from([
             "agentId",
             "interactionSessionId",
             "lifecycle",
@@ -593,12 +664,58 @@ mod tests {
             "timelineEpoch",
             "turnCompletedSequence",
         ]);
+
+        // Older client (V1): omits `reasonCode` on both snapshot and change events.
+        let v1_snapshot = wire_activities(std::slice::from_ref(&known), ActivityForm::V1);
+        let v1_snapshot_record = v1_snapshot[0].as_object().unwrap();
         assert!(
-            record.keys().all(|key| read.contains(key.as_str())),
-            "{record:?}"
+            v1_snapshot_record
+                .keys()
+                .all(|key| v1_keys.contains(key.as_str())),
+            "{v1_snapshot_record:?}"
         );
-        assert_eq!(record["activity"], "waiting");
-        assert_eq!(record["attention"], "error");
+        let v1_changes = event_body(
+            "request-1",
+            ActivityEvent::Changes {
+                changes: vec![known.clone()],
+                removed: Vec::new(),
+            },
+            ActivityForm::V1,
+        );
+        let v1_record = v1_changes["changes"][0].as_object().unwrap();
+        assert!(
+            v1_record.keys().all(|key| v1_keys.contains(key.as_str())),
+            "{v1_record:?}"
+        );
+        assert_eq!(v1_record["activity"], "waiting");
+        assert_eq!(v1_record["attention"], "error");
+        assert!(v1_record.get("reasonCode").is_none());
+
+        // Negotiated client (ReasonCodeV1): includes known `reasonCode` on
+        // both snapshot and change events.
+        let v2_snapshot = wire_activities(std::slice::from_ref(&known), ActivityForm::ReasonCodeV1);
+        assert_eq!(
+            v2_snapshot[0]["reasonCode"],
+            "managed_provider_credential_stale"
+        );
+        let v2_changes = event_body(
+            "request-1",
+            ActivityEvent::Changes {
+                changes: vec![known],
+                removed: Vec::new(),
+            },
+            ActivityForm::ReasonCodeV1,
+        );
+        assert_eq!(
+            v2_changes["changes"][0]["reasonCode"],
+            "managed_provider_credential_stale"
+        );
+
+        // Unknown or absent `reasonCode` is never sent on the wire even when negotiated.
+        for absent in [None, Some("unknown_runtime_code")] {
+            let wire = wire_activities(&[activity(absent)], ActivityForm::ReasonCodeV1);
+            assert!(wire[0].get("reasonCode").is_none(), "{wire}");
+        }
     }
 
     #[test]
