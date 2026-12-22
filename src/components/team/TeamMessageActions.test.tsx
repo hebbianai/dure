@@ -227,6 +227,21 @@ describe("a right-click on a message", () => {
 		read.mockRestore();
 	});
 
+	it("is no menu on a selected link: the system's would load it in place of the app", () => {
+		show(message({ body: "See https://example.com/ first" }));
+		const read = vi.spyOn(document, "getSelection").mockReturnValue({
+			isCollapsed: false,
+			rangeCount: 1,
+			getRangeAt: () => ({ getClientRects: () => [{ left: 0, top: 0, right: 100, bottom: 20 }] }),
+			toString: () => "https://example.com/",
+		} as unknown as Selection);
+		const link = screen.getByRole("link");
+		fireEvent.pointerDown(link, { button: 2, clientX: 10, clientY: 10 });
+		expect(fireEvent.contextMenu(link, { clientX: 10, clientY: 10 })).toBe(false);
+		expect(screen.queryByRole("menu")).toBeNull();
+		read.mockRestore();
+	});
+
 	it("takes away the word the press selected for the system's menu", () => {
 		const row = show(message());
 		const selection = {

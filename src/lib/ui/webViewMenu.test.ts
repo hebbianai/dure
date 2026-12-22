@@ -46,8 +46,15 @@ describe("closeWebViewMenu", () => {
 		expect(menuOpens("<div contenteditable='true'><span contenteditable='false'>…</span></div>", "span")).toBe(false);
 	});
 
-	it("leaves a link its Copy Link and a picture its Copy Image", () => {
-		expect(menuOpens("<a href='https://example.com/'><b>Link</b></a>", "b")).toBe(true);
+	it("keeps it closed on a link, whose Open Link would replace the app, selected or not", () => {
+		const link = "<a href='https://example.com/'><b>Link</b><img alt='' src='data:,'></a>";
+		expect(menuOpens(link, "b")).toBe(false);
+		expect(menuOpens(link, "img")).toBe(false);
+		select(0, 0, 40, 16);
+		expect(menuOpens(link, "b")).toBe(false);
+	});
+
+	it("leaves a picture its Copy Image", () => {
 		expect(menuOpens("<img alt='' src='data:,'>", "img")).toBe(true);
 		// Still loading: there is no picture to copy yet.
 		expect(menuOpens("<img alt='Chart'>", "img")).toBe(false);
