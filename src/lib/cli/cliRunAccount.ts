@@ -25,7 +25,7 @@ export interface AccountSelectionState {
 }
 
 export function launchAccountRegistration(
-	account: AccountProfile,
+	account: Pick<AccountProfile, "id" | "provider" | "dir">,
 ): DureProviderCredentialProfileRegistrationV1 {
 	return {
 		providerId: account.provider,

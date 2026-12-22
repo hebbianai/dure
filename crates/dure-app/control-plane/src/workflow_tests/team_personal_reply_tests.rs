@@ -1339,6 +1339,11 @@ async fn unsupported_native_provider_gets_explicit_notify_guidance_and_nudges_on
         !body.contains("returns to this conversation automatically"),
         "{body}"
     );
+    // A view shows the person's words alone (#3559).
+    assert_eq!(
+        dure_app::work_message_preview(body).as_deref(),
+        Some("Status?")
+    );
 
     let agent_id = AgentIdV1::new(AGENT).unwrap();
     let read_err = crate::agent_final_response::turn::read(&mentioned.state, &agent_id)

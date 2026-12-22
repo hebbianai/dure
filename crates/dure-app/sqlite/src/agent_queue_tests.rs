@@ -25,6 +25,33 @@ fn cancel(intent: &AgentStartTurnIntentV1) -> AgentCancelQueuedTurnV1 {
     }
 }
 
+/// Dure's instructions around a message sent in Work are longer than a
+/// preview, so a preview of the whole input would never reach the person's
+/// words (#3559). The agent is still given all of it.
+#[tokio::test]
+async fn a_queued_work_message_is_previewed_by_the_persons_words() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../testdata/work-message-v1.json")).unwrap();
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("queue-work-message.sqlite")).await;
+    let mut input = queued_input(1);
+    input.input = vectors["messages"][0]["prompt"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(input.input.find("> ").unwrap() > 512);
+    store.enqueue_agent_turn(&input, None).await.unwrap();
+    assert_eq!(
+        tail(&store).await.queued_inputs.inputs[0].preview,
+        "Which one?"
+    );
+    let canceled = store
+        .cancel_queued_agent_turn(&cancel(&input), 130)
+        .await
+        .unwrap();
+    assert_eq!(canceled.intent.input, input.input);
+}
+
 #[tokio::test]
 async fn many_valid_queued_inputs_do_not_overflow_a_conversation_response() {
     let root = TempDir::new().unwrap();

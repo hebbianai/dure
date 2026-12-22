@@ -812,6 +812,10 @@ const policies = {
 	stats: recordPolicy<PersistedAppState["stats"]>(),
 	accounts: idEntityPolicy<PersistedAppState["accounts"][number]>(),
 	activeAccounts: recordPolicy<PersistedAppState["activeAccounts"]>(),
+	// A window queues the accounts it removes and the main window settles
+	// them, entry by entry.
+	accountsToForget:
+		idEntityPolicy<PersistedAppState["accountsToForget"][number]>(),
 	customThemes: idEntityPolicy<PersistedAppState["customThemes"][number]>(),
 	// Kept forwards converge port by port; a removed or since re-saved
 	// Host's are dropped as the state loads.

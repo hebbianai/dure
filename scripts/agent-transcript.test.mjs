@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
   agentTranscriptFromProvider,
@@ -335,6 +336,21 @@ describe("agent transcript policy", () => {
     const output = formatAgentTranscript(transcript);
     expect(output).toContain("## User\n\ncompare\n\n### Attached files\n\n    shot 1.png\n    a\\b.log");
     expect(output).toContain(`## Assistant\n\n${reference}`);
+    expect(JSON.parse(formatAgentTranscript(transcript, { json: true })).entries[0].text).toBe(markdown);
+  });
+
+  it("reads a message sent in Work as the person's words in Markdown and whole in JSON", async () => {
+    const { messages } = JSON.parse(
+      readFileSync(new URL("../crates/dure-app/testdata/work-message-v1.json", import.meta.url), "utf8"),
+    );
+    const markdown = messages[0].prompt;
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1", providerId: "codex", interactionSessionId: "interaction-1", entryLimit: null,
+      readPage: async () => page([row(1, { type: "message", role: "user", markdown })]),
+    });
+    const output = formatAgentTranscript(transcript);
+    expect(output).toContain("## User\n\nWhich one?");
+    expect(output).not.toContain("dure notify");
     expect(JSON.parse(formatAgentTranscript(transcript, { json: true })).entries[0].text).toBe(markdown);
   });
 
@@ -788,5 +804,32 @@ describe("agent transcript policy", () => {
       { kind: "tool", name: "Read", state: "completed" },
       { kind: "tool_input", text: '{"path":"README.md"}' },
     ]);
+  });
+
+  it("shows an ended call's input once, on the row that ended it", async () => {
+    const call = (state, input, output) => ({
+      type: "tool",
+      tool_call_id: "call-1",
+      name: "Bash",
+      state,
+      input,
+      output,
+    });
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      // The page ends between the two rows.
+      readPage: vi
+        .fn()
+        .mockResolvedValueOnce(page([row(2, call("completed", { command: "ls" }, "README.md"))], { hasMore: true }))
+        .mockResolvedValueOnce(page([row(1, call("running", null, null))])),
+    });
+    expect(transcript.entries).toHaveLength(2);
+
+    const text = formatAgentTranscript(transcript);
+    expect(text.match(/### Input/g)).toHaveLength(1);
+    expect(text).toMatch(/## Tool · Bash \(completed\)\n\n### Input\n\n[^#]*"command": "ls"/);
   });
 });

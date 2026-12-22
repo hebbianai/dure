@@ -145,16 +145,20 @@ describe("TeamAgentNow", () => {
 		expect(line()).toBe(
 			`${t("agents.status.awaitingInput")}${t("agents.row.programQuote", { message: "Which branch?" })}`,
 		);
+		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=attention]")).toBeTruthy();
 	});
 
-	it("opens the agent's answerable surface from approval, input, and sign-in marks", () => {
+	it("opens the agent's answerable surface from approval, input, and sign-in marks with a prominent action cue", () => {
 		const openWork = vi.fn();
 		runsHere("blocked", { state: "blocked", blocked_kind: "permission", message: "Bash: pnpm db:migrate" });
 		shows(undefined, openWork);
 		expect(line()).toBe(
-			`${t("agents.status.approvalRequired")}${t("agents.row.programQuote", { message: "Bash: pnpm db:migrate" })}`,
+			`${t("agents.status.approvalRequired")}${t("agents.row.programQuote", { message: "Bash: pnpm db:migrate" })}${t("work.conversation.showWork")}`,
 		);
-		fireEvent.click(showWork() as HTMLElement);
+		const approvalBtn = showWork() as HTMLElement;
+		expect(approvalBtn.getAttribute("data-tone")).toBe("attention");
+		expect(approvalBtn.className).toContain("border-status-warn");
+		fireEvent.click(approvalBtn);
 		expect(openWork).toHaveBeenNthCalledWith(1, "blocked");
 		cleanup();
 		runsHere("input", { state: "blocked", blocked_kind: "question", message: "Which branch?" });
@@ -164,20 +168,24 @@ describe("TeamAgentNow", () => {
 		cleanup();
 		runsHere("signedOut");
 		shows(undefined, openWork);
-		expect(line()).toBe(t("agents.status.signedOut"));
+		expect(line()).toBe(`${t("agents.status.signedOut")}${t("work.conversation.showWork")}`);
 		fireEvent.click(showWork() as HTMLElement);
 		expect(openWork).toHaveBeenNthCalledWith(3, "signedOut");
 	});
 
-	it("stays words where there is no work to open, or the wait isn't answered there", () => {
+	it("stays a non-clickable bar where there is no work to open, and uses danger tone for errors", () => {
 		runsHere("input", { state: "blocked", blocked_kind: "question", message: "Which branch?" });
 		shows();
 		expect(showWork()).toBeNull();
+		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=attention]")).toBeTruthy();
 		cleanup();
 		runsHere("error");
 		shows(undefined, vi.fn());
 		expect(line()).toBe(t("agents.status.error"));
 		expect(showWork()).toBeNull();
+		const errorBar = document.querySelector("[data-slot=team-agent-now] [data-tone=danger]");
+		expect(errorBar).toBeTruthy();
+		expect(errorBar?.className).toContain("border-status-error");
 	});
 
 	it("says the session ended, and never calls one it can't reach ended", () => {

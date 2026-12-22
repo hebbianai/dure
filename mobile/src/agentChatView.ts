@@ -56,8 +56,10 @@ import {
   questionOptionButton,
   sendAgentChatAnswer,
 } from "./agentChatPending";
+import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import { parsePendingReconnect } from "@/lib/agents/chat/agentPendingPresentation";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
+import { attachedFiles } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
 import { messageRow, queuedLook } from "./chatMessageRow";
@@ -175,6 +177,14 @@ interface ItemRowContext {
   readonly onRemove?: () => void;
 }
 
+/** A person's message, or one of theirs that waits: their words with the files
+ * they attached by name (`splitPromptAttachments`), as a terminal agent's chat
+ * draws them. */
+function personRow(text: string, truncated: boolean, copyText: CopyText): HTMLElement {
+  const { body, attachments } = splitPromptAttachments(text);
+  return messageRow("user", body, truncated, copyText, undefined, attachedFiles(attachments));
+}
+
 function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefined {
   const { copyText, opened, failure, recover, onRemove } = context;
   const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure]), draw });
@@ -193,7 +203,9 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
               opened,
               `notice:${item.sequence}`,
             )
-          : messageRow(item.role, item.text, item.truncated === true, copyText);
+          : item.role === "user"
+            ? personRow(item.text, item.truncated === true, copyText)
+            : messageRow(item.role, item.text, item.truncated === true, copyText);
         // The agent has it but has not taken it up: it keeps its place.
         return item.held ? queuedLook(message, t("agentChat.held")) : message;
       });
@@ -327,7 +339,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
         queuedLook(
           queuedNotice
             ? queuedNoticeRow(queuedNotice, queued.preview, options.copyText, openedRows, `queued:${index}`)
-            : messageRow("user", queued.preview, false, options.copyText),
+            : personRow(queued.preview, false, options.copyText),
           t("agentChat.queued"),
         ),
       );

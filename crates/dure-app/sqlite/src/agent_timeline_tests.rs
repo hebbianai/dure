@@ -40,6 +40,8 @@ mod queue;
 mod recovery;
 #[path = "remote_message_notice_tests.rs"]
 mod remote_message_notices;
+#[path = "tool_call_input_tests.rs"]
+mod tool_call_input;
 #[path = "write_receipt_tests.rs"]
 mod write_receipts;
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
+import workMessages from "../../../../crates/dure-app/testdata/work-message-v1.json";
 import type { MessageImageV1 } from "./agentConversationTypes";
 import {
 	presentUserMessage,
@@ -48,6 +49,13 @@ describe("transcriptMessageImages", () => {
 		expect(transcriptMessageImages(conversation)).toEqual([]);
 	});
 });
+
+/** What an agent is given for a message its person sent in Work. */
+const workMessage = (name: string) => {
+	const found = workMessages.messages.find((entry) => entry.case === name);
+	if (!found) throw new Error(`no work message: ${name}`);
+	return found.prompt;
+};
 
 describe("presentUserMessage", () => {
 	const text = (markdown: string, images: MessageImageV1[]) =>
@@ -202,5 +210,24 @@ describe("presentUserMessage", () => {
 			presentUserMessage(buildPromptWithAttachments("a log", ["/tmp/x/build.log"]), [], "Build box")
 				.imagesOnHost,
 		).toBeUndefined();
+	});
+
+	it("shows a message sent in Work as the person wrote it, its files by name", () => {
+		const message = presentUserMessage(workMessage("files sent with the words"));
+		expect(message.text).toBe("The plan");
+		// The app reads a thumbnail only from the composer's own folder, so a
+		// picture the backend received stays a file to open.
+		expect(message.images).toEqual([]);
+		expect(message.files.map(({ fileName }) => fileName)).toEqual([
+			"plan.png",
+			"notes 1.md",
+		]);
+		const onHost = presentUserMessage(
+			workMessage("files sent with the words"),
+			[],
+			"Build box",
+		);
+		expect(onHost.imagesOnHost).toBeUndefined();
+		expect(onHost.files).toEqual(message.files);
 	});
 });

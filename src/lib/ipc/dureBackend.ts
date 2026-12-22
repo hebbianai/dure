@@ -232,6 +232,20 @@ export function dureBackendUnreachable(error: unknown): boolean {
 	);
 }
 
+/** The backend refused for good: its answer is not the operation's, or the
+ * operation refused it as terminal. A failure it may get past (no answer, a
+ * busy queue, a restart, a backend still to be updated) is not. An error
+ * that is not the transport's comes from this computer and won't pass
+ * either. */
+export function dureBackendRefusedForGood(error: unknown): boolean {
+	if (!(error instanceof DureBackendRequestError)) return true;
+	const { failure } = error;
+	return (
+		failure.kind === "contract" ||
+		(failure.kind === "operation" && failure.disposition === "terminal")
+	);
+}
+
 /** The transport got no answer, and the server's login shell said it found no
  * Dure gateway to run. A hint that no backend is there any more, not proof: a
  * dangling link or a missing library ends the same way. */
