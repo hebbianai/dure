@@ -79,14 +79,15 @@ async function submit(mounted: { send: Send }, override?: string) {
 	return said[0];
 }
 
-/** A Send that is left on its way, and the promise of what it says. */
+/** A Send that is left on its way, and the promise of what it says: held in
+ * an object, as returning the promise itself would wait for the send. */
 async function startSubmit(mounted: { send: Send }) {
 	let over!: Promise<Sent>;
 	await act(async () => {
 		over = mounted.send.submit();
 		await Promise.resolve();
 	});
-	return over;
+	return { over };
 }
 
 function sessionLifecycleRow(
@@ -430,7 +431,7 @@ describe("useChatComposerSend refusals", () => {
 			send: { kind: "ready" },
 		});
 
-		const first = await startSubmit(mounted);
+		const { over: first } = await startSubmit(mounted);
 		expect(mounted.send.submissionInFlight).toBe(true);
 		expect(mounted.send.gate).toEqual({
 			input: { kind: "closed", reason: "submitting" },
@@ -601,7 +602,7 @@ describe("useChatComposerSend refusals", () => {
 			);
 			const mounted = mount();
 			writeDraft("look at this", [PICTURE]);
-			const over = await startSubmit(mounted);
+			const { over } = await startSubmit(mounted);
 			await vi.waitFor(() => expect(saveChatAttachments).toHaveBeenCalled());
 
 			const next = change(mounted.session);
