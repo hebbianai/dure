@@ -1975,6 +1975,66 @@ describe("ChatComposer launch-selection controls", () => {
 
 		expect(value.send).not.toHaveBeenCalled();
 	});
+
+	it("explains a queued prompt waiting behind the session's own login via the activity feed (#3475)", () => {
+		const value = session("codex");
+		value.activeTurn = undefined;
+		value.queuedMessages = [
+			{ clientMessageId: "queue-1", sequence: 1, preview: "continue" },
+		];
+		const { agentId, backendProfileId, interactionSessionId } =
+			value.draftIdentity;
+		const setReason = (reasonCode?: string) =>
+			useStore.setState({
+				structuredAgentRuntimeTiers: {
+					[backendProfileId]: {
+						[agentId]: {
+							agentId,
+							interactionSessionId,
+							lifecycle: "running",
+							activity: "waiting",
+							attention: "error",
+							attentionId: "login:runtime-1:queue-1",
+							...(reasonCode === undefined ? {} : { reasonCode }),
+							timelineEpoch: "timeline-1",
+							turnCompletedSequence: "0",
+						},
+					},
+				},
+			});
+
+		// Known own-login code shows the exact Resume/ownLoginCause copy, never the raw code.
+		setReason("managed_provider_credential_stale");
+		const view = render(<ChatComposer session={value} disabled={false} />);
+		const expectedStale = t("agents.chat.resumeLoginChanged", {
+			reason: t("agents.runtime.keptLogin.stale"),
+		});
+		expect(screen.getByText(expectedStale)).toBeTruthy();
+		expect(screen.getByText(t("agents.chat.queuedUntilRunning"))).toBeTruthy();
+		expect(screen.queryByText(/managed_provider_credential_stale/)).toBeNull();
+
+		// Another own-login code (signed out) shows its own copy without a switch hint.
+		act(() => setReason("codex_app_server_credential_unavailable"));
+		expect(
+			screen.getByText(t("agents.runtime.keptLogin.signedOut")),
+		).toBeTruthy();
+		expect(
+			screen.queryByText(/codex_app_server_credential_unavailable/),
+		).toBeNull();
+
+		// Unknown code falls back to the generic error state and never displays the raw code.
+		act(() => setReason("unknown_future_login_code"));
+		expect(screen.queryByText(/unknown_future_login_code/)).toBeNull();
+		expect(screen.queryByRole("status")).toBeNull();
+
+		// Older backend omitting reasonCode keeps working unchanged.
+		act(() => setReason(undefined));
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(screen.getByText(t("agents.chat.queuedHint"))).toBeTruthy();
+		view.unmount();
+	});
 });
 
-beforeEach(() => useStore.setState({ chatDrafts: {} }));
+beforeEach(() =>
+	useStore.setState({ chatDrafts: {}, structuredAgentRuntimeTiers: {} }),
+);

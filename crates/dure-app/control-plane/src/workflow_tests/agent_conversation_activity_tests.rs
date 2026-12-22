@@ -1039,6 +1039,160 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
     );
 }
 
+/// Over the live subscription socket, an older client requesting only
+/// `agent_conversation.activity.v1` never receives `reasonCode` (so strict v1
+/// parsers never drop snapshots or change events), while a client negotiating
+/// `agent_conversation.activity.reason_code.v1` receives it (#3475).
+#[tokio::test]
+async fn activity_subscription_gates_reason_code_by_capability() {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+
+    let ChatAgent {
+        _root,
+        mut state,
+        binding,
+        ..
+    } = chat_agent().await;
+    state.subscription_slots = Arc::new(tokio::sync::Semaphore::new(4));
+    let state = Arc::new(state);
+    state
+        .agent_conversations
+        .deliver_input(
+            &dure_app::AgentStartTurnIntentV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn-queued").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new("message-queued").unwrap(),
+                input: "continue the work".into(),
+                requested_at_ms: binding.updated_at_ms + 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let open = |capability: &'static str, request_id: &'static str| {
+        let state = Arc::clone(&state);
+        async move {
+            let request = json!({
+                "schemaVersion": 1,
+                "apiVersion": BACKEND_PROTOCOL_API,
+                "kind": BACKEND_REQUEST_KIND,
+                "requestId": request_id,
+                "operation": crate::agent_conversation_activity::SUBSCRIBE_OPERATION,
+                "expected": {
+                    "backendId": state.descriptor.backend_id,
+                    "generation": state.descriptor.generation,
+                    "protocol": {
+                        "minimum": { "major": 1, "minor": 0 },
+                        "maximum": { "major": 1, "minor": 0 }
+                    },
+                    "requiredCapabilities": [capability, crate::PERSISTENT_CONNECTION_CAPABILITY]
+                },
+                "body": { "schemaVersion": 1 },
+                "connection": { "mode": "persistent_v1" },
+            });
+            let (client, server) = tokio::net::UnixStream::pair().unwrap();
+            tokio::spawn(handle_connection(Arc::clone(&state), server));
+            let mut client = tokio::io::BufReader::new(client);
+            let mut line = serde_json::to_vec(&request).unwrap();
+            line.push(b'\n');
+            client.get_mut().write_all(&line).await.unwrap();
+            let mut opening = String::new();
+            client.read_line(&mut opening).await.unwrap();
+            let opening: Value = serde_json::from_str(&opening).unwrap();
+            (opening, client)
+        }
+    };
+
+    // Open both subscribers while the runtime is healthy (no login failure yet).
+    let (older_working, mut older_stream) =
+        open("agent_conversation.activity.v1", "older-1").await;
+    let (newer_working, mut newer_stream) = open(
+        crate::agent_conversation_activity::REASON_CODE_CAPABILITY,
+        "newer-1",
+    )
+    .await;
+    assert_eq!(older_working["result"]["agents"][0]["activity"], "working");
+    assert_eq!(newer_working["result"]["agents"][0]["activity"], "working");
+
+    // Recording a login failure announces a change event: older clients omit
+    // `reasonCode`, negotiated clients receive it.
+    assert!(
+        state
+            .agent_conversation_runtimes
+            .keep_login_failure(&binding, "codex_app_server_credential_stale")
+    );
+    state
+        .agent_conversations
+        .publish_recovery_change(&binding.agent_id)
+        .await
+        .unwrap();
+
+    async fn read_event(stream: &mut tokio::io::BufReader<tokio::net::UnixStream>) -> Value {
+        use tokio::io::AsyncBufReadExt as _;
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(10), stream.read_line(&mut line))
+            .await
+            .expect("an event within 10 s")
+            .unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()["event"].clone()
+    }
+    let changed_older = read_event(&mut older_stream).await;
+    let changed_newer = read_event(&mut newer_stream).await;
+    assert_eq!(changed_older["changes"][0]["activity"], "waiting");
+    assert_eq!(changed_older["changes"][0]["attention"], "error");
+    assert!(
+        changed_older["changes"][0].get("reasonCode").is_none(),
+        "{changed_older}"
+    );
+    assert_eq!(changed_newer["changes"][0]["activity"], "waiting");
+    assert_eq!(changed_newer["changes"][0]["attention"], "error");
+    assert_eq!(
+        changed_newer["changes"][0]["reasonCode"],
+        "codex_app_server_credential_stale"
+    );
+
+    // Opening new subscriptions while the failure is active obeys the same gate
+    // on the opening snapshot.
+    drop((older_stream, newer_stream));
+    let (older_opening, mut older_stream) =
+        open("agent_conversation.activity.v1", "older-2").await;
+    let (newer_opening, mut newer_stream) = open(
+        crate::agent_conversation_activity::REASON_CODE_CAPABILITY,
+        "newer-2",
+    )
+    .await;
+    let older_agent = &older_opening["result"]["agents"][0];
+    assert_eq!(older_agent["activity"], "waiting", "{older_opening}");
+    assert_eq!(older_agent["attention"], "error");
+    assert!(older_agent.get("reasonCode").is_none(), "{older_opening}");
+    let newer_agent = &newer_opening["result"]["agents"][0];
+    assert_eq!(newer_agent["activity"], "waiting", "{newer_opening}");
+    assert_eq!(newer_agent["attention"], "error");
+    assert_eq!(
+        newer_agent["reasonCode"],
+        "codex_app_server_credential_stale"
+    );
+
+    // Registering a runtime clears the failure and omits `reasonCode` again.
+    state
+        .agent_conversation_runtimes
+        .register(binding.clone(), Arc::new(UnansweredCommands))
+        .unwrap();
+    state
+        .agent_conversations
+        .publish_recovery_change(&binding.agent_id)
+        .await
+        .unwrap();
+    let cleared_older = read_event(&mut older_stream).await;
+    let cleared_newer = read_event(&mut newer_stream).await;
+    assert_eq!(cleared_older["changes"][0]["activity"], "working");
+    assert_eq!(cleared_newer["changes"][0]["activity"], "working");
+    assert!(cleared_newer["changes"][0].get("reasonCode").is_none());
+}
+
 /// A provider that is never asked anything here.
 struct UnansweredCommands;
 
