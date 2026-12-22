@@ -49,6 +49,7 @@ pub mod offer;
 pub mod personal;
 pub mod prompt_image;
 pub mod push;
+pub mod question;
 pub mod redemption;
 pub mod relay;
 pub mod session_account;
