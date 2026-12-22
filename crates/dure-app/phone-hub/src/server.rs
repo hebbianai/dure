@@ -1230,7 +1230,7 @@ pub struct LocalSessions {
     /// Who names this box's agents that no seat names (`seats.rs`).
     pub unplaced: Arc<dyn UnplacedAgents>,
     /// What the hub's own readers read of this box's agents, for the rows
-    /// no screen holds: the approval each waits on. None where nothing reads
+    /// no screen holds: the approval or question each waits on. None where nothing reads
     /// them.
     pub rows: Option<Arc<super::watched_rows::WatchedRows>>,
     /// Whether `rows` gives each row its state too: in a build that lists
@@ -1242,6 +1242,8 @@ pub struct LocalSessions {
     /// their state too (#2056). None where the host keeps none: the rows
     /// then say nothing of how far they were read.
     pub reads: Option<Arc<dyn super::agent_read::AgentReads>>,
+    /// Which rows keep their question when a list would carry too much text.
+    pub questions: super::questions::QuestionWaits,
 }
 
 /// How long a list waits for the chat agents' records.
@@ -1468,6 +1470,7 @@ impl CatalogSource for LocalSessions {
                     catalog.name_box(box_id.clone(), account.clone());
                 }
             }
+            self.questions.budget(&mut catalog.sessions);
             catalog
         })
     }
@@ -1710,6 +1713,7 @@ mod tests {
             live_states: false,
             recovery: Arc::new(crate::host::NoAgentRecovery),
             reads: None,
+            questions: Default::default(),
         }
         .catalog()
     }
@@ -1893,6 +1897,7 @@ mod tests {
             live_states: false,
             recovery: Arc::new(crate::host::NoAgentRecovery),
             reads: None,
+            questions: Default::default(),
         }
         .catalog();
         (census, catalog)

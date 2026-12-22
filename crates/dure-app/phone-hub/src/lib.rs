@@ -53,6 +53,7 @@ pub mod personal;
 mod places;
 mod prompt_images;
 pub mod push;
+pub mod questions;
 mod record_images;
 pub mod relay_dial;
 pub mod remote_rows;

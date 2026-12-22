@@ -35,7 +35,7 @@
 //! those its own watch raises for this computer's terminal agents
 //! (`watch.rs`). On the rows no screen holds, while a paired phone looks,
 //! its catalog shows what each of those agents' Hosts showed in the last two
-//! passes: its state and the approval it waits on, and when a turn the hub
+//! passes: its state, the approval or question it waits on, and when a turn the hub
 //! saw move ended or began. Beside them it says what recovery does for the
 //! agent, from recovery's records (`live_states.rs`).
 //!
@@ -709,6 +709,7 @@ impl Hosting {
             live_states: true,
             recovery,
             reads: None,
+            questions: Default::default(),
         }
     }
 }
