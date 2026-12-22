@@ -172,7 +172,7 @@ pub(super) async fn drive(
     let outcome = agent_runtime_close_apply::drive_locked(state, child).await?;
     let child = Box::new(load_child(state, &child.intent.operation_id).await?);
     let frozen = stop.clone();
-    with_checkout(guard, move || {
+    let (transition, guard) = with_checkout(guard, move || {
         if matches!(outcome, CloseDriveOutcome::SourceRetained(_)) {
             if let CheckoutAdmission::Remove(removal) = admission {
                 removal.abort()?;
@@ -213,5 +213,23 @@ pub(super) async fn drive(
             },
         }
     })
-    .await
+    .await?;
+    // When Dure removed the worktree (or saw it had already been removed or
+    // replaced outside Dure), remove only the trust entry Dure added for it
+    // (#3485). Any failure is reported by `revoke_carried_repository_trust`.
+    if matches!(
+        transition,
+        AgentDispatchStopTerminalTransitionV1::Succeeded { .. }
+            | AgentDispatchStopTerminalTransitionV1::WorkspaceReplaced { .. }
+    ) && let AgentDispatchStopWorkspacePlanV1::RemoveOwned { checkout } =
+        stop.plan().workspace_plan()
+    {
+        let _ = state
+            .credential_profiles
+            .revoke_carried_repository_trust(std::path::Path::new(
+                &checkout.instance.canonical_path,
+            ))
+            .await;
+    }
+    Ok((transition, guard))
 }

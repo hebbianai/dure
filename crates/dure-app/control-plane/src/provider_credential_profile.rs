@@ -329,9 +329,13 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         let root = directory
             .or(self.platform_home.as_deref())
             .ok_or("workspace_trust_unavailable")?;
+        if let Err(error) = dure_provider_profile::prune_removed_worktree_trust(&self.dure_home) {
+            eprintln!("[folder-trust] Failed to prune removed worktree trust: {error}");
+        }
         dure_provider_profile::carry_repository_trust(
             provider_id.as_str(),
             root,
+            &self.dure_home,
             repository,
             worktree,
         )
@@ -1604,6 +1608,41 @@ where
         .map_err(str::to_string)
     }
 
+    /// Removes any worktree trust entry Dure itself added for `worktree`
+    /// (#3485). Never removes entries a person added. Reports any failure
+    /// honestly rather than hiding it.
+    pub(crate) async fn revoke_carried_repository_trust(
+        &self,
+        worktree: &Path,
+    ) -> Result<bool, String> {
+        let dure_home = self.home.clone();
+        let worktree = worktree.to_path_buf();
+        let display = worktree.display().to_string();
+        tokio::task::spawn_blocking(move || {
+            dure_provider_profile::revoke_carried_repository_trust(&dure_home, &worktree)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .inspect_err(|error| {
+            eprintln!("[folder-trust] Failed to remove worktree trust for {display}: {error}");
+        })
+    }
+
+    /// Removes carried worktree trust entries whose worktrees were deleted or
+    /// replaced outside Dure (#3485), reporting any failure honestly.
+    #[cfg(test)]
+    pub(crate) async fn prune_removed_worktree_trust(&self) -> Result<usize, String> {
+        let dure_home = self.home.clone();
+        tokio::task::spawn_blocking(move || {
+            dure_provider_profile::prune_removed_worktree_trust(&dure_home)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .inspect_err(|error| {
+            eprintln!("[folder-trust] Failed to prune removed worktree trust: {error}");
+        })
+    }
+
     /// Prepares the profile a launch uses, as the launch itself would, and
     /// reads provider state from its directory.
     async fn read_prepared_profile<T>(
@@ -2610,16 +2649,52 @@ mod tests {
         }
         trust(&repository);
         let read = |worktree| registry.workspace_trusted(&antigravity, &default, worktree);
-        assert_eq!(read(&inner).await, Ok(false));
-        assert_eq!(carry(&inner).await, Ok(true));
+        for worktree in [&inner, &beside] {
+            assert_eq!(read(worktree).await, Ok(false));
+            assert_eq!(carry(worktree).await, Ok(true));
+            assert_eq!(read(worktree).await, Ok(true));
+        }
+        // Removing an outside worktree removes only Dure's entry for it.
+        git(&["worktree", "remove", beside.to_str().unwrap()]);
+        assert_eq!(
+            registry.revoke_carried_repository_trust(&beside).await,
+            Ok(true)
+        );
+        assert_eq!(read(&repository).await, Ok(true));
         assert_eq!(read(&inner).await, Ok(true));
-        // A worktree outside the trusted folder still asks.
-        assert!(carry(&beside).await.is_err());
-        assert_eq!(read(&beside).await, Ok(false));
+        let after_revoke: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(
+            after_revoke["trustedWorkspaces"],
+            serde_json::json!([repository, inner])
+        );
+        // A worktree removed outside Dure is pruned cleanly without touching user entries.
+        git(&["worktree", "remove", inner.to_str().unwrap()]);
+        assert_eq!(registry.prune_removed_worktree_trust().await, Ok(1));
+        assert_eq!(read(&repository).await, Ok(true));
+        // A failure to remove (e.g. symlinked settings) is reported honestly.
+        git(&["worktree", "add", "--quiet", "-b", "beside-2", "../beside-2"]);
+        let beside_2 = home.join("beside-2");
+        assert_eq!(carry(&beside_2).await, Ok(true));
+        let target = settings.with_file_name("moved.json");
+        std::fs::rename(&settings, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &settings).unwrap();
+        assert!(
+            registry
+                .revoke_carried_repository_trust(&beside_2)
+                .await
+                .is_err()
+        );
+        std::fs::remove_file(&settings).unwrap();
+        std::fs::rename(&target, &settings).unwrap();
+        assert_eq!(
+            registry.revoke_carried_repository_trust(&beside_2).await,
+            Ok(true)
+        );
         // Claude and Codex look a worktree's repository up themselves.
         for provider in ["claude", "codex"] {
             let provider = ProviderIdV1::new(provider).unwrap();
-            let carried = registry.carry_repository_trust(&provider, &default, &inner);
+            let carried = registry.carry_repository_trust(&provider, &default, &beside_2);
             assert_eq!(carried.await, Ok(false));
         }
     }
