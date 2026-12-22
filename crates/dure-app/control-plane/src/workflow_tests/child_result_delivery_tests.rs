@@ -2374,6 +2374,39 @@ async fn a_dialog_over_a_turn_the_lead_read_in_its_terminal_stays_in_its_chat() 
     }
 }
 
+/// A child moved to a new Host stops there at Claude's one-time question,
+/// before its first turn on that Host.
+#[tokio::test]
+async fn a_lead_hears_that_its_moved_child_asks_about_code_mode() {
+    let mut lead = MovedIntoChat::after(true).await;
+    assert_eq!(lead.hears().await, [""; 0]);
+    let path = lead
+        .state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{}.json", lead.child.binding.session_id));
+    report_child_at(
+        &lead.state,
+        &lead.child,
+        "4",
+        "ready",
+        "waiting",
+        ("input_required", Some("first-run-1")),
+        "0",
+    );
+    let mut report: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    report["agentRuntimeState"]["input_reason"] = json!("first_run_prompt");
+    fs::write(&path, report.to_string()).unwrap();
+    let mut pass = HostPass::default();
+    host_pass_reads_child(&lead.state, &mut pass, &lead.child, true).await;
+    let heard = lead.hears().await;
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert!(
+        heard[0].contains("is asking once whether to turn on Code Mode"),
+        "{heard:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_session_two_agents_ran_in_names_no_lead() {
     let (_root, state, _launcher, prompt_deliverer) =
