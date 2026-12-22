@@ -15,10 +15,11 @@
 //! The end of a turn does not say that nothing runs: agy says `idle` after a
 //! cancel though a command an earlier turn left still does. Only `done` says
 //! that all of it finished. So a cancelled turn's rest is no idle time
-//! (`semantic_idle_ms_at`) until the provider reports a turn's end again, and
-//! idle hibernation, which nobody asked for, leaves the agent alone. A stop
-//! someone asked for goes ahead, as it does after a turn of Claude Code the
-//! person interrupted (#1714).
+//! (`semantic_idle_ms_at`) until the provider reports a completed turn, and
+//! idle hibernation, which nobody asked for, leaves the agent alone. Every
+//! other stop goes ahead, a restart someone asked for or chose to have after
+//! each update among them, as it does after a turn of Claude Code the person
+//! interrupted (#1714).
 //!
 //! What was submitted into such a turn stays unacknowledged: agy puts a message
 //! it had queued back on its line, where another one would join it.

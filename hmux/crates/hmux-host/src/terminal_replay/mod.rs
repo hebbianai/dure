@@ -711,7 +711,7 @@ pub struct TerminalReplay {
     turn_left_work: bool,
     // The last turn ended without the provider's report, so work may still
     // run that nothing names. Host-owned and not on the wire: the next turn
-    // end the provider reports says what is left. See `unreported_end`.
+    // the provider reports completed says what is left. See `unreported_end`.
     may_have_left_work: bool,
     // The confirmation the provider shows once it signed in, which its
     // program status does not report as a dialog. Host-owned and not on the
