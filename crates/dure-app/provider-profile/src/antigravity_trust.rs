@@ -29,6 +29,8 @@ const LEDGER_SCHEMA_VERSION: u16 = 1;
 /// How long an agent's start or cleanup waits for another's write to settings.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 
+type SettingsSnapshot = (Vec<u8>, super::FileGeneration);
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TrustLedger {
@@ -380,7 +382,7 @@ fn remove_entry_from_settings(
 fn write_settings_atomic(
     settings: &Path,
     document: &Value,
-    before: &(Vec<u8>, super::FileGeneration),
+    before: &SettingsSnapshot,
     before_publish: impl FnOnce(),
 ) -> Result<(), String> {
     let (source, generation) = before;
@@ -444,9 +446,7 @@ fn lock_directory(folder: &Path, label: &str, lock_wait: Duration) -> Result<Fil
     Ok(lock)
 }
 
-fn read_ledger(
-    path: &Path,
-) -> Result<(TrustLedger, Option<(Vec<u8>, super::FileGeneration)>), String> {
+fn read_ledger(path: &Path) -> Result<(TrustLedger, Option<SettingsSnapshot>), String> {
     let Some(before) = read_settings_file(path)? else {
         return Ok((TrustLedger::empty(), None));
     };
@@ -473,7 +473,7 @@ fn read_ledger(
 fn write_ledger(
     path: &Path,
     ledger: &TrustLedger,
-    before: Option<&(Vec<u8>, super::FileGeneration)>,
+    before: Option<&SettingsSnapshot>,
 ) -> Result<(), String> {
     let mut next = serde_json::to_vec_pretty(ledger).map_err(|error| error.to_string())?;
     next.push(b'\n');
