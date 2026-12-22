@@ -3223,3 +3223,71 @@ async fn latest_turn_completed_reads_lifecycle_index_without_walking_history() {
         );
     }
 }
+
+#[tokio::test]
+async fn reading_a_legacy_oversized_tool_name_normalizes_it_into_contract_bounds() {
+    let dir = TempDir::new().unwrap();
+    let store = provision(&dir.path().join("legacy-tool-name.sqlite")).await;
+    let binding = interaction_binding();
+
+    let oversized = format!("python3 -c 'print(\"{}\")'\nsecond line", "가".repeat(400));
+    let body_json = serde_json::json!({
+        "type": "tool",
+        "tool_call_id": "call-legacy-1",
+        "name": oversized,
+        "state": "completed",
+        "input": {"CommandLine": "echo hi"},
+        "output": "hi"
+    })
+    .to_string();
+    sqlx::query(
+        r#"
+        INSERT INTO agent_timeline_rows (
+            interaction_session_id,
+            timeline_epoch,
+            sequence,
+            item_id,
+            turn_id,
+            client_message_id,
+            provider_message_id,
+            body_json,
+            created_at_ms
+        ) VALUES (?1, ?2, 1, 'legacy-tool-item', NULL, NULL, NULL, ?3, 1000)
+        "#,
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .bind(body_json)
+    .execute(&store.pool)
+    .await
+    .unwrap();
+
+    let read = store
+        .read_agent_timeline(&AgentTimelineReadRequestV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            direction: AgentTimelineReadDirectionV1::Tail,
+            cursor: None,
+            limit: 10,
+        })
+        .await
+        .expect("legacy oversized tool.name must normalize instead of failing read");
+    let AgentTimelineReadV1::Page { page } = read else {
+        panic!("expected page");
+    };
+    assert_eq!(page.rows.len(), 1);
+    let AgentTimelineItemBodyV1::Tool {
+        name,
+        input,
+        output,
+        ..
+    } = &page.rows[0].item.body
+    else {
+        panic!("expected tool row");
+    };
+    assert!(name.len() <= dure_app::MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1);
+    assert!(name.ends_with('…'));
+    assert!(!name.contains('\n'));
+    assert_eq!(*input, Some(serde_json::json!({"CommandLine": "echo hi"})));
+    assert_eq!(*output, Some(serde_json::json!("hi")));
+}

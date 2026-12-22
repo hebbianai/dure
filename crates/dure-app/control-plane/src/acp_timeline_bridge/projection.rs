@@ -303,12 +303,21 @@ impl Projection {
             _ => AgentTimelineToolStateV1::Running,
         };
         let ended = state != AgentTimelineToolStateV1::Running;
-        let name = ["title", "kind"]
-            .iter()
-            .find_map(|field| call.get(*field).and_then(Value::as_str))
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or("Tool")
-            .to_owned();
+        let summary = call
+            .get("rawInput")
+            .and_then(|input| input.get("toolSummary"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|summary| !summary.is_empty());
+        let raw_name = summary
+            .or_else(|| {
+                ["title", "kind"]
+                    .iter()
+                    .find_map(|field| call.get(*field).and_then(Value::as_str))
+                    .filter(|name| !name.trim().is_empty())
+            })
+            .unwrap_or("Tool");
+        let name = normalize_agent_timeline_tool_name(raw_name);
         let body = AgentTimelineItemBodyV1::Tool {
             tool_call_id: id.to_owned(),
             name,
