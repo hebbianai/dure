@@ -944,7 +944,10 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
             .agent_conversation_runtimes
             .keep_login_failure(&binding, "codex_app_server_credential_stale")
     );
-    let login = format!("login:{}", binding.runtime.runtime_generation);
+    let login = format!(
+        "login:{}:message-queued",
+        binding.runtime.runtime_generation
+    );
     let waiting = read().await;
     assert_eq!(
         (
@@ -1001,6 +1004,11 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
         ),
         ("none", None, None)
     );
+    // Reading the newer binding dropped the failure of the one it replaced.
+    assert_eq!(
+        state.agent_conversation_runtimes.login_failure(&binding),
+        None
+    );
 
     // Signed in again, the next attach registers a runtime: the prompt that
     // waited is work again, still queued for it.
@@ -1024,6 +1032,11 @@ async fn a_prompt_behind_a_login_recovery_could_not_reattach_on_waits_on_that_er
         "none"
     );
     assert_eq!(queued_on(&moved).await, 1);
+    // Its readers are told, though nothing else they read changed.
+    assert_eq!(
+        state.agent_conversation_runtimes.take_cleared_logins(),
+        [binding.agent_id.clone()]
+    );
 }
 
 /// A provider that is never asked anything here.

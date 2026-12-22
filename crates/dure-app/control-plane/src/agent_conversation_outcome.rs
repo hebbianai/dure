@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
-use crate::runtime_login_failures::LoginFailure;
+use crate::runtime_login_failures::{LoginFailure, LoginWait};
 
 /// How much of a conversation one outcome reading takes. A finished turn's
 /// row is the newest; its answer is usually just before it.
@@ -56,7 +56,7 @@ pub(crate) struct ConversationActivity {
     pub(crate) last_activity_ms: i64,
     /// The own login whose failure the error attention is
     /// ([`Self::waiting_on_login`]); `None` for any other attention.
-    pub(crate) login_failure: Option<LoginFailure>,
+    pub(crate) login_wait: Option<LoginWait>,
 }
 
 impl ConversationActivity {
@@ -96,7 +96,7 @@ impl ConversationActivity {
             attention,
             quiescent: !working && page.pending_requests.is_empty() && !goal_active,
             last_activity_ms,
-            login_failure: None,
+            login_wait: None,
         }
     }
 
@@ -113,16 +113,13 @@ impl ConversationActivity {
         page: &AgentTimelinePageV1,
         login: Option<LoginFailure>,
     ) -> Self {
-        let Some(login) = login else {
+        let (Some(login), Some(first)) = (login, page.queued_inputs.inputs.first()) else {
             return self;
         };
-        if page.queued_inputs.inputs.is_empty() {
-            return self;
-        }
         self.working = false;
         if self.attention == ConversationAttention::None {
             self.attention = ConversationAttention::Error;
-            self.login_failure = Some(login);
+            self.login_wait = Some(login.waiting(&first.client_message_id));
         }
         self
     }

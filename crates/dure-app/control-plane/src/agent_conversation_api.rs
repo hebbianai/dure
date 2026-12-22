@@ -271,7 +271,7 @@ impl AgentConversationRuntimeRegistry {
             BoundRuntime { binding, commands },
         );
         drop(runtimes);
-        self.login_failures.forget(&interaction_session_id);
+        self.login_failures.registered(&interaction_session_id);
         if let Ok(mut since) = self.registered_since.lock() {
             since.insert(interaction_session_id);
         }
@@ -304,6 +304,21 @@ impl AgentConversationRuntimeRegistry {
         binding: &AgentInteractionBindingV1,
     ) -> Option<LoginFailure> {
         self.login_failures.of(binding)
+    }
+
+    /// The Agents whose login failure a registration cleared since the last
+    /// call, so their readers read them again: a registration that doesn't
+    /// start their queued input changes nothing else they read.
+    pub(crate) fn take_cleared_logins(&self) -> Vec<AgentIdV1> {
+        self.login_failures.take_cleared()
+    }
+
+    /// The conversation was stopped: nothing of it waits on its login.
+    pub(crate) fn forget_login_failure(
+        &self,
+        interaction_session_id: &AgentInteractionSessionIdV1,
+    ) {
+        self.login_failures.forget(interaction_session_id);
     }
 
     /// Resolves once a runtime has been registered. A registration while
@@ -1570,8 +1585,14 @@ mod tests {
             .register(binding.clone(), Arc::new(FakeCommands))
             .unwrap();
         assert_eq!(registry.login_failure(&binding), None);
+        assert_eq!(registry.take_cleared_logins(), [binding.agent_id.clone()]);
         assert!(!registry.keep_login_failure(&binding, "codex_app_server_credential_stale"));
         assert_eq!(registry.login_failure(&binding), None);
+        // Registering again clears nothing more.
+        registry
+            .register(binding.clone(), Arc::new(FakeCommands))
+            .unwrap();
+        assert!(registry.take_cleared_logins().is_empty());
     }
 
     /// A kept Agent resumed after its stop gets a new runtime in the same

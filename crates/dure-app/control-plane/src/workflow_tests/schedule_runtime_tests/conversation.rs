@@ -107,7 +107,7 @@ async fn conversation_state_names_work_questions_failures_and_idle() {
             attention: ConversationAttention::None,
             quiescent: true,
             last_activity_ms: chat.binding.updated_at_ms,
-            login_failure: None,
+            login_wait: None,
         }
     );
 
@@ -190,7 +190,13 @@ async fn queued_input_behind_a_failed_login_waits_on_that_error() {
         ConversationActivity {
             working: false,
             attention: ConversationAttention::Error,
-            login_failure: login(),
+            login_wait: Some(crate::runtime_login_failures::LoginWait {
+                reason_code: "managed_provider_credential_unavailable".into(),
+                attention_id: format!(
+                    "login:{}:message-2",
+                    chat.binding.runtime.runtime_generation
+                ),
+            }),
             ..before.clone()
         }
     );
@@ -210,7 +216,7 @@ async fn queued_input_behind_a_failed_login_waits_on_that_error() {
     asking.pending_requests = vec![pending(AgentPendingRequestKindV1::Question, &chat.binding)];
     let asked = ConversationActivity::from_page(&asking).waiting_on_login(&asking, login());
     assert_eq!(
-        (asked.working, asked.attention, asked.login_failure),
+        (asked.working, asked.attention, asked.login_wait),
         (false, ConversationAttention::InputRequired, None)
     );
 }

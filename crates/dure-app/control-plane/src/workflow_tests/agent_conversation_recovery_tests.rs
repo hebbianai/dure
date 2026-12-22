@@ -1451,7 +1451,10 @@ async fn input_behind_a_login_recovery_could_not_reattach_on_waits_on_it_until_s
         ),
         (
             "waiting",
-            Some(format!("login:{}", binding.runtime.runtime_generation)),
+            Some(format!(
+                "login:{}:message-after-exit",
+                binding.runtime.runtime_generation
+            )),
             Some("relaunching_runtime_credential_unavailable")
         )
     );

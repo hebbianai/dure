@@ -397,8 +397,8 @@ async fn activity(
             .ok_or_else(|| "agent_activity_binding_changed".to_string())?;
         let login = runtimes.login_failure(&page.binding);
         let outcome = ConversationOutcome::from_page(&page).waiting_on_login(&page, login);
-        let attention_id = match (outcome.activity.attention, &outcome.activity.login_failure) {
-            (ConversationAttention::Error, Some(login)) => Some(login.attention_id()),
+        let attention_id = match (outcome.activity.attention, &outcome.activity.login_wait) {
+            (ConversationAttention::Error, Some(wait)) => Some(wait.attention_id.clone()),
             (ConversationAttention::Error, None) => outcome
                 .latest_failure
                 .map(|failure| failure.as_str().to_owned()),
@@ -408,10 +408,7 @@ async fn activity(
             outcome.activity.working,
             outcome.activity.attention,
             attention_id,
-            outcome
-                .activity
-                .login_failure
-                .map(|login| login.reason_code),
+            outcome.activity.login_wait.map(|wait| wait.reason_code),
         )
     } else {
         (false, ConversationAttention::None, None, None)
@@ -572,7 +569,7 @@ mod tests {
             lifecycle: ActivityLifecycle::Running,
             activity: "waiting",
             attention: "error",
-            attention_id: Some("login:runtime-1".into()),
+            attention_id: Some("login:runtime-1:message-1".into()),
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "3".into(),
             background_work: None,

@@ -10,11 +10,75 @@
 //! It is kept in memory only and never written to the store. A backend that
 //! starts again knows it once its recovery's attach of that runtime, which
 //! startup restore makes, fails the same way. A runtime that registers for
-//! the conversation clears it, and a binding that changed reads none.
-use std::collections::BTreeMap;
+//! the conversation clears it, and so does a close that stopped it; a
+//! binding that changed reads none, and its first reader drops it.
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
-use dure_app::{AgentInteractionBindingV1, AgentInteractionSessionIdV1};
+use dure_app::{
+    AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1,
+};
+
+/// The codes a runtime gives for its own login, which the clients word
+/// (`cli/lib/contracts/agent-login-failures.mjs`): `AGENT_LOGIN_FAILURES`,
+/// then Claude's codes for the first two (`RESUME_LOGIN_REFUSALS`).
+const OWN_LOGIN_CODES: [&str; 6] = [
+    "managed_provider_credential_unavailable",
+    "managed_provider_credential_stale",
+    "codex_app_server_credential_unavailable",
+    "codex_app_server_credential_stale",
+    "claude_conversation_credential_unavailable",
+    "claude_conversation_credential_stale",
+];
+
+/// The failure each code names, as `resumeLoginFailure` reads it: Claude's
+/// codes name the first two.
+fn own_login_failure(code: &str) -> Option<&'static str> {
+    match code {
+        "claude_conversation_credential_unavailable" => Some(OWN_LOGIN_CODES[0]),
+        "claude_conversation_credential_stale" => Some(OWN_LOGIN_CODES[1]),
+        code => OWN_LOGIN_CODES[..4]
+            .iter()
+            .copied()
+            .find(|known| *known == code),
+    }
+}
+
+/// Why the session's own login can't be used, in the CLI's words for each
+/// failure (`OWN_LOGIN_WORDS` in the same contract), for a runtime's code.
+pub(crate) fn own_login_words(code: &str) -> Option<&'static str> {
+    Some(match own_login_failure(code)? {
+        "managed_provider_credential_unavailable" => {
+            "The session's account can't be used on this backend: its folder is missing from the accounts in this backend's Dure home, or the account isn't registered here."
+        }
+        "managed_provider_credential_stale" => {
+            "The session's account was registered again since the session started, so the session no longer runs on the login it names."
+        }
+        "codex_app_server_credential_unavailable" => {
+            "The session's provider says nobody is signed in to its account."
+        }
+        _ => {
+            "The session's provider runs on another account folder than the one the session names."
+        }
+    })
+}
+
+/// Whether switching the Agent to its own account again clears this
+/// failure, as `clearsBySwitchingAgain` says: only a login registered again
+/// since the session started does.
+pub(crate) fn clears_by_switching_again(code: &str) -> bool {
+    own_login_failure(code) == Some(OWN_LOGIN_CODES[1])
+}
+
+/// Whether the login can come back by itself, once its account can be used
+/// again: an unavailable one. A login registered again stays old, and a
+/// provider on another account folder stays there.
+pub(crate) fn comes_back_by_itself(code: &str) -> bool {
+    matches!(
+        own_login_failure(code),
+        Some("managed_provider_credential_unavailable" | "codex_app_server_credential_unavailable")
+    )
+}
 
 /// Why a conversation's exact runtime could not be reattached.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -28,12 +92,27 @@ pub(crate) struct LoginFailure {
 }
 
 impl LoginFailure {
-    /// What the error attention waits on, as a failed turn's row names a
-    /// turn's: the runtime whose login failed. The app and the phone tell a
-    /// person of it once by it, and a parent hears of it once.
-    pub(crate) fn attention_id(&self) -> String {
-        format!("login:{}", self.runtime_generation)
+    /// The wait of the input queued first, `first`, on this failure.
+    pub(crate) fn waiting(self, first: &AgentClientMessageIdV1) -> LoginWait {
+        LoginWait {
+            attention_id: format!("login:{}:{}", self.runtime_generation, first.as_str()),
+            reason_code: self.reason_code,
+        }
     }
+}
+
+/// Input that waits on a login its runtime could not be reattached on.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct LoginWait {
+    /// The runtime's code for the login.
+    pub(crate) reason_code: String,
+    /// What the error attention waits on, as a failed turn's row names a
+    /// turn's: the runtime whose login failed, and the input queued first,
+    /// which the store keeps. A login that fails again after that input ran
+    /// is a new wait with its own name, also after a restart. The app and
+    /// the phone tell a person of each once by it, and a parent hears of
+    /// each once.
+    pub(crate) attention_id: String,
 }
 
 struct Kept {
@@ -41,15 +120,23 @@ struct Kept {
     reason_code: String,
 }
 
-/// One failure a conversation at most: the newest for its binding.
 #[derive(Default)]
-pub(crate) struct LoginFailures(Mutex<BTreeMap<AgentInteractionSessionIdV1, Kept>>);
+struct Failures {
+    /// One failure a conversation at most: the newest for its binding.
+    kept: BTreeMap<AgentInteractionSessionIdV1, Kept>,
+    /// The Agents whose failure a registration cleared, until their readers
+    /// are told.
+    cleared: BTreeSet<AgentIdV1>,
+}
+
+#[derive(Default)]
+pub(crate) struct LoginFailures(Mutex<Failures>);
 
 impl LoginFailures {
     /// Keeps that `binding`'s own login failed, with the runtime's code,
     /// unless `taken` says a runtime has taken the conversation meanwhile;
     /// it is asked under this record's lock, which a registration's
-    /// [`Self::forget`] takes after it registered. True when readers read
+    /// [`Self::registered`] takes after it registered. True when readers read
     /// something new.
     pub(crate) fn keep(
         &self,
@@ -57,10 +144,11 @@ impl LoginFailures {
         reason_code: &str,
         taken: impl FnOnce() -> bool,
     ) -> bool {
-        let Ok(mut kept) = self.0.lock() else {
+        let Ok(mut failures) = self.0.lock() else {
             return false;
         };
-        let known = kept
+        let known = failures
+            .kept
             .get(&binding.interaction_session_id)
             .is_some_and(|kept| {
                 kept.binding.same_runtime_authority(binding) && kept.reason_code == reason_code
@@ -68,7 +156,7 @@ impl LoginFailures {
         if known || taken() {
             return false;
         }
-        kept.insert(
+        failures.kept.insert(
             binding.interaction_session_id.clone(),
             Kept {
                 binding: binding.clone(),
@@ -79,43 +167,61 @@ impl LoginFailures {
     }
 
     /// The failure kept for `binding`'s conversation, while `binding` is the
-    /// one that failed: a binding that changed since is another runtime.
+    /// one that failed: a binding that changed since is another runtime. A
+    /// binding newer than the one that failed drops it, as nothing waits on
+    /// that login any more; an older one, read before the change, leaves it.
     pub(crate) fn of(&self, binding: &AgentInteractionBindingV1) -> Option<LoginFailure> {
-        let kept = self.0.lock().ok()?;
-        let kept = kept
-            .get(&binding.interaction_session_id)
-            .filter(|kept| kept.binding.same_runtime_authority(binding))?;
-        Some(LoginFailure {
-            reason_code: kept.reason_code.clone(),
-            runtime_generation: kept.binding.runtime.runtime_generation.clone(),
-        })
+        let mut failures = self.0.lock().ok()?;
+        let kept = failures.kept.get(&binding.interaction_session_id)?;
+        if kept.binding.same_runtime_authority(binding) {
+            return Some(LoginFailure {
+                reason_code: kept.reason_code.clone(),
+                runtime_generation: kept.binding.runtime.runtime_generation.clone(),
+            });
+        }
+        if kept.binding.binding_revision < binding.binding_revision {
+            failures.kept.remove(&binding.interaction_session_id);
+        }
+        None
     }
 
     /// A runtime registered for the conversation: it takes its input now.
-    pub(crate) fn forget(&self, interaction_session_id: &AgentInteractionSessionIdV1) {
-        if let Ok(mut kept) = self.0.lock() {
-            kept.remove(interaction_session_id);
+    /// Its readers are told once [`Self::take_cleared`] is.
+    pub(crate) fn registered(&self, interaction_session_id: &AgentInteractionSessionIdV1) {
+        if let Ok(mut failures) = self.0.lock()
+            && let Some(kept) = failures.kept.remove(interaction_session_id)
+        {
+            failures.cleared.insert(kept.binding.agent_id);
         }
+    }
+
+    /// The conversation was stopped: nothing of it waits any more.
+    pub(crate) fn forget(&self, interaction_session_id: &AgentInteractionSessionIdV1) {
+        if let Ok(mut failures) = self.0.lock() {
+            failures.kept.remove(interaction_session_id);
+        }
+    }
+
+    /// The Agents whose failure a registration cleared since the last call.
+    pub(crate) fn take_cleared(&self) -> Vec<AgentIdV1> {
+        self.0
+            .lock()
+            .map(|mut failures| std::mem::take(&mut failures.cleared).into_iter().collect())
+            .unwrap_or_default()
     }
 }
 
-/// Whether a runtime's code may go on the wire as a `reasonCode`: at most 64
-/// ASCII characters of a code, as a Resume's refusal gives it. The runtime's
-/// codes for a login are a closed set that fits; this keeps any other out.
+/// Whether a runtime's code may go on the wire as a `reasonCode`: only the
+/// codes the clients word for a session's own login.
 pub(crate) fn wire_reason_code(code: &str) -> bool {
-    !code.is_empty()
-        && code.len() <= 64
-        && code
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    OWN_LOGIN_CODES.contains(&code)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use dure_app::{
-        AgentExecutionProfileV1, AgentIdV1, AgentProviderRuntimeFenceV1, AgentTimelineEpochV1,
-        ProviderIdV1,
+        AgentExecutionProfileV1, AgentProviderRuntimeFenceV1, AgentTimelineEpochV1, ProviderIdV1,
     };
 
     fn binding(generation: &str) -> AgentInteractionBindingV1 {
@@ -172,8 +278,51 @@ mod tests {
         // A binding that changed is another runtime.
         assert_eq!(failures.of(&binding("runtime-2")), None);
 
+        // A registration clears it, and says whose it was once.
+        failures.registered(&failed.interaction_session_id);
+        assert_eq!(failures.of(&failed), None);
+        assert_eq!(failures.take_cleared(), [failed.agent_id.clone()]);
+        assert!(failures.take_cleared().is_empty());
+        failures.registered(&failed.interaction_session_id);
+        assert!(failures.take_cleared().is_empty());
+
+        // A stop clears it without a word.
+        assert!(failures.keep(&failed, "managed_provider_credential_stale", || false));
         failures.forget(&failed.interaction_session_id);
         assert_eq!(failures.of(&failed), None);
+        assert!(failures.take_cleared().is_empty());
+    }
+
+    /// A reader of a newer binding drops the failure of the older one; one
+    /// that read the conversation before it changed leaves the newer one's.
+    #[test]
+    fn a_newer_binding_drops_the_failure_of_the_one_it_replaced() {
+        let failures = LoginFailures::default();
+        let failed = binding("runtime-1");
+        let mut newer = binding("runtime-2");
+        newer.binding_revision = 2;
+        assert!(failures.keep(&newer, "managed_provider_credential_stale", || false));
+        assert_eq!(failures.of(&failed), None);
+        assert!(failures.of(&newer).is_some());
+
+        let failures = LoginFailures::default();
+        assert!(failures.keep(&failed, "managed_provider_credential_stale", || false));
+        assert_eq!(failures.of(&newer), None);
+        assert_eq!(failures.of(&failed), None, "the newer binding dropped it");
+    }
+
+    #[test]
+    fn each_wait_is_named_by_its_runtime_and_first_queued_input() {
+        let wait = failure("runtime-1", "managed_provider_credential_stale")
+            .unwrap()
+            .waiting(&AgentClientMessageIdV1::new("message-1").unwrap());
+        assert_eq!(
+            wait,
+            LoginWait {
+                reason_code: "managed_provider_credential_stale".into(),
+                attention_id: "login:runtime-1:message-1".into(),
+            }
+        );
     }
 
     #[test]
@@ -184,20 +333,95 @@ mod tests {
         assert_eq!(failures.of(&failed), None);
     }
 
+    const CONTRACT: &str = include_str!("../../../../cli/lib/contracts/agent-login-failures.mjs");
+
+    /// The part of the clients' contract between `start` and `end`.
+    fn part(start: &str, end: &str) -> &'static str {
+        CONTRACT
+            .split_once(start)
+            .and_then(|(_, rest)| rest.split_once(end))
+            .unwrap_or_else(|| panic!("{start} in the clients' contract"))
+            .0
+    }
+
+    /// The strings of the list `name` in the clients' contract.
+    fn list(name: &str) -> Vec<String> {
+        part(&format!("{name} = Object.freeze(["), "]);")
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The entries of the map `name` in the clients' contract, one a line:
+    /// `key: "text",`.
+    fn map(name: &str) -> Vec<(String, String)> {
+        part(&format!("{name} = Object.freeze({{"), "});")
+            .lines()
+            .filter_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                let text = value.trim().trim_end_matches(',');
+                let text = text.strip_prefix('"')?.strip_suffix('"')?;
+                Some((key.trim().to_owned(), text.to_owned()))
+            })
+            .collect()
+    }
+
+    /// Only a code the clients word goes on the wire: the clients' list,
+    /// then Claude's codes for its first two, as the contract maps them.
     #[test]
-    fn only_a_code_goes_on_the_wire() {
-        for code in [
-            "managed_provider_credential_unavailable",
-            "managed_provider_credential_stale",
-            "codex_app_server_credential_unavailable",
-            "codex_app_server_credential_stale",
-            "claude_conversation_credential_unavailable",
-            "claude_conversation_credential_stale",
-        ] {
+    fn only_a_code_the_clients_word_goes_on_the_wire() {
+        let mut codes = list("AGENT_LOGIN_FAILURES");
+        let claude = map("RESUME_LOGIN_REFUSALS");
+        for (code, failure) in &claude {
+            assert_eq!(own_login_failure(code), Some(failure.as_str()), "{code}");
+        }
+        codes.extend(claude.into_iter().map(|(code, _)| code));
+        assert_eq!(codes, OWN_LOGIN_CODES);
+        for code in OWN_LOGIN_CODES {
             assert!(wire_reason_code(code), "{code}");
         }
-        for code in ["", "Signed out", "code\n", &"a".repeat(65)] {
+        for code in [
+            "",
+            "Signed out",
+            "relaunching_runtime_credential_unavailable",
+        ] {
             assert!(!wire_reason_code(code), "{code:?}");
         }
+    }
+
+    /// The words for each failure are the clients' own, so a parent reads
+    /// what a person does.
+    #[test]
+    fn each_failure_is_worded_as_the_clients_word_it() {
+        let expected: Vec<(String, String)> = OWN_LOGIN_CODES[..4]
+            .iter()
+            .map(|code| {
+                (
+                    (*code).to_owned(),
+                    own_login_words(code).unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(map("OWN_LOGIN_WORDS"), expected);
+        assert_eq!(
+            own_login_words("claude_conversation_credential_stale"),
+            own_login_words("managed_provider_credential_stale")
+        );
+        assert_eq!(
+            own_login_words("relaunching_runtime_credential_unavailable"),
+            None
+        );
+        assert!(clears_by_switching_again(
+            "claude_conversation_credential_stale"
+        ));
+        assert!(!clears_by_switching_again(
+            "codex_app_server_credential_stale"
+        ));
+        assert!(comes_back_by_itself(
+            "claude_conversation_credential_unavailable"
+        ));
+        assert!(!comes_back_by_itself("codex_app_server_credential_stale"));
     }
 }
