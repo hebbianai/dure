@@ -97,9 +97,14 @@ describe("hubQuiet (#2537)", () => {
 		expect(withHubOfflineSince(afterOffline!, "SHA256:laptop", "hub_unreachable", NOW)).toBeUndefined();
 
 		// Any answer clears it.
-		const afterAnswer = withHubOfflineSince(afterOffline!, "SHA256:laptop", "", NOW);
+		const afterAnswer = withHubOfflineSince(afterOffline!, "SHA256:laptop", undefined, NOW);
 		expect(afterAnswer?.[0].offline_since_unix_ms).toBeUndefined();
-		expect(withHubOfflineSince(afterAnswer!, "SHA256:laptop", "", NOW)).toBeUndefined();
+		expect(withHubOfflineSince(afterAnswer!, "SHA256:laptop", undefined, NOW)).toBeUndefined();
+
+		// A list this phone is too old to read is an answer; an error without a code is not.
+		const outdated = withHubOfflineSince(afterOffline!, "SHA256:laptop", "hub_phone_outdated", NOW);
+		expect(outdated?.[0].offline_since_unix_ms).toBeUndefined();
+		expect(withHubOfflineSince(afterOffline!, "SHA256:laptop", "", NOW)).toBeUndefined();
 	});
 
 	it("formats the day as a weekday within the last 6 days and a month-day date before that in en and ko", () => {

@@ -286,7 +286,7 @@ export function createSessionCensus(options: {
         if (probe.layout) layouts = { ...layouts, [hub.id]: probe.layout };
       }
       const hubErrors = { ...current.hubErrors, [hub.id]: lastHubFailure(current.hubErrors[hub.id], failure) };
-      const hubs = withHubOfflineSince(current.hubs, hub.id, failure, Date.now());
+      const hubs = withHubOfflineSince(current.hubs, hub.id, probe ? undefined : failure, Date.now());
       const patch = {
         ...(hubs ? { hubs } : {}),
         hubSessions: sessions,

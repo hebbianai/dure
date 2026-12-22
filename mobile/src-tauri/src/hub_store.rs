@@ -395,40 +395,29 @@ pub fn learn(document: &mut HubDocument, id: &str, learned: Learned<'_>) -> bool
     changed
 }
 
-/// Records the first time a read of hub `id` found nobody at the relay
-/// (`hub_computer_offline`, #2537) since its last answer. Keeps an earlier
-/// timestamp so repeated offline reads do not move it forward. `true` when
-/// the stored value changed.
-pub fn note_offline(document: &mut HubDocument, id: &str, at_unix_ms: u64) -> bool {
-    match document.hubs.iter_mut().find(|row| row.id == id) {
-        Some(row) if row.offline_since_unix_ms.is_none() => {
-            row.offline_since_unix_ms = Some(at_unix_ms);
-            true
-        }
-        _ => false,
-    }
-}
-
-/// Updates the stored offline start time of hub `id` after one read: any
-/// answer (`None`) clears it, `hub_computer_offline` sets it once, and any
-/// other failure (such as `hub_unreachable`) leaves it untouched.
+/// Updates since when hub `id` has had nobody at the relay (#2537), after one
+/// read of it. `failure` is the read's error code, None when it listed. Any
+/// answer clears the time, and a list in a newer format than this phone reads
+/// is one. `hub_computer_offline` sets it and keeps an earlier one. Any other
+/// failure, such as `hub_unreachable`, can be this phone's own and leaves it.
+/// `true` when the stored value changed.
 pub fn note_read_outcome(
     document: &mut HubDocument,
     id: &str,
-    failure_code: Option<&str>,
+    failure: Option<&str>,
     at_unix_ms: u64,
 ) -> bool {
-    match failure_code {
-        None => match document.hubs.iter_mut().find(|row| row.id == id) {
-            Some(row) if row.offline_since_unix_ms.is_some() => {
-                row.offline_since_unix_ms = None;
-                true
-            }
-            _ => false,
-        },
-        Some("hub_computer_offline") => note_offline(document, id, at_unix_ms),
-        Some(_) => false,
-    }
+    let Some(row) = document.hubs.iter_mut().find(|row| row.id == id) else {
+        return false;
+    };
+    let since = match failure {
+        None | Some("hub_phone_outdated") => None,
+        Some("hub_computer_offline") => row.offline_since_unix_ms.or(Some(at_unix_ms)),
+        Some(_) => row.offline_since_unix_ms,
+    };
+    let changed = row.offline_since_unix_ms != since;
+    row.offline_since_unix_ms = since;
+    changed
 }
 
 /// Records the list of Hosts computer `id` may have from this phone. `true`
@@ -1018,9 +1007,13 @@ mod tests {
         assert_eq!(reloaded.hubs[0].offline_since_unix_ms, None);
         assert!(!learn(&mut reloaded, "SHA256:a", pushed(None)));
 
-        assert!(note_offline(&mut reloaded, "SHA256:a", 20_000));
-        assert!(note_read_outcome(&mut reloaded, "SHA256:a", None, 21_000));
-        assert_eq!(reloaded.hubs[0].offline_since_unix_ms, None);
+        // A list this phone is too old to read is an answer too.
+        for answer in [None, Some("hub_phone_outdated")] {
+            let offline = Some("hub_computer_offline");
+            assert!(note_read_outcome(&mut reloaded, "SHA256:a", offline, 20_000));
+            assert!(note_read_outcome(&mut reloaded, "SHA256:a", answer, 21_000));
+            assert_eq!(reloaded.hubs[0].offline_since_unix_ms, None);
+        }
     }
 
     #[test]

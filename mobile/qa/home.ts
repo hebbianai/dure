@@ -5,7 +5,9 @@ import {
 	type CensusModel,
 } from "../src/censusView";
 import { keyAskKey } from "../src/homeKeyAsk";
+import { unreadHubs } from "../src/hubs";
 import { needsYouKey } from "../src/workWaits";
+import { quietHubs } from "./quietHubs";
 import type { HubKeyAsk } from "../src/keyAskWire";
 import { homeRows, markedAgentId } from "../src/homeProjection";
 import { savePhoneUpdateDismissal } from "../src/phoneUpdate";
@@ -64,6 +66,7 @@ import { type TalksScenario, talksFixture } from "./talkFixture";
 // off, or the Host's hub out of reach and that account's rows from the phone's
 // own SSH server or from the computer; `&renamed` has the person rename the
 // Host's first agent on the computer.
+// `&quiet=one|two` pairs only computers that have not answered for days (#2537).
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 await applyQaStore(query);
@@ -183,6 +186,17 @@ let model: CensusModel = {
 		homeRows(listing).rows.flatMap((row) => markedAgentId(row) ?? []),
 	),
 };
+const quiet = query.get("quiet");
+if (quiet !== null) {
+	const { hubs, errors } = quietHubs(quiet === "two" ? ["laptop", "server"] : ["laptop"]);
+	model = {
+		...model,
+		census: [],
+		hubs: [],
+		computers: { paired: hubs.length, connected: 0 },
+		unread: unreadHubs(hubs, {}, errors),
+	};
+}
 const root = document.getElementById("home-qa")!;
 function draw(): void {
 	root.replaceChildren(renderHomeScreen(model, actions));

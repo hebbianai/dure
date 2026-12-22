@@ -1246,8 +1246,8 @@ async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
             if unpair::takes_back_grant(&refusal.code) {
                 let _guard = device_reset::mutation_guard(generation)?;
                 unpair::take_back_grant(&pairing_stores(&app)?, &id, &asked_with)?;
-            } else if refusal.code == "hub_computer_offline" {
-                remember_hub_offline(&app, &id, generation);
+            } else {
+                remember_failed_read(&app, &id, &refusal.code, generation);
             }
             return Err(refusal);
         }
@@ -1265,13 +1265,18 @@ fn now_unix_ms() -> u64 {
         })
 }
 
-/// Records when this phone first saw `hub_computer_offline` for `id` (#2537).
-fn remember_hub_offline(app: &AppHandle, id: &str, generation: device_reset::ConfigGeneration) {
+/// Keeps what a failed read of `id` says of since when nobody is there (#2537).
+fn remember_failed_read(
+    app: &AppHandle,
+    id: &str,
+    code: &str,
+    generation: device_reset::ConfigGeneration,
+) {
     if let Ok(path) = hub_store_path(app) {
         let at_unix_ms = now_unix_ms();
         let guard = || device_reset::mutation_guard(generation);
         hub_store::change(&path, guard, |document| {
-            hub_store::note_offline(document, id, at_unix_ms)
+            hub_store::note_read_outcome(document, id, Some(code), at_unix_ms)
         });
     }
 }

@@ -13,7 +13,7 @@ import { currentLanguage, t } from "./i18n";
 import type { HubRow } from "./ipc";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-export const SERVER_QUIET_MS = 24 * 60 * 60 * 1000;
+export const SERVER_QUIET_MS = DAY_MS;
 export const COMPUTER_QUIET_MS = 3 * DAY_MS;
 export const HUB_COMPUTER_OFFLINE = "hub_computer_offline";
 
@@ -70,32 +70,24 @@ export function quietNotice(sinceMs: number, nowMs: number): string {
 }
 
 /**
- * Keeps in-memory `hubs` in step with `hub_store.rs` after one read of
- * `hubId`: any answer clears `offline_since_unix_ms`, `hub_computer_offline`
- * sets it once without overwriting an earlier time, and `hub_unreachable` (or
- * any other error) leaves it untouched. Returns `undefined` when nothing changed.
+ * Keeps in-memory `hubs` in step with `hub_store.rs` (`note_read_outcome`)
+ * after one read of `hubId`. `failure` is the read's error code, empty for an
+ * error without one, and `undefined` when it listed. Any answer clears
+ * `offline_since_unix_ms`, and a list in a newer format than this phone reads
+ * is one. `hub_computer_offline` sets it and keeps an earlier one. Any other
+ * failure leaves it. Returns `undefined` when nothing changed.
  */
 export function withHubOfflineSince(
 	hubs: readonly HubRow[],
 	hubId: string,
-	failure: string,
+	failure: string | undefined,
 	nowMs: number,
 ): HubRow[] | undefined {
-	const index = hubs.findIndex((hub) => hub.id === hubId);
-	if (index < 0) return undefined;
-	const current = hubs[index];
-	let nextSince: number | null | undefined;
-	if (failure === "") {
-		if (current.offline_since_unix_ms == null) return undefined;
-		nextSince = undefined;
-	} else if (failure === HUB_COMPUTER_OFFLINE) {
-		if (current.offline_since_unix_ms != null) return undefined;
-		nextSince = nowMs;
-	} else {
-		return undefined;
-	}
-	const nextHub: HubRow = { ...current };
-	if (nextSince === undefined) delete nextHub.offline_since_unix_ms;
-	else nextHub.offline_since_unix_ms = nextSince;
-	return hubs.map((hub, i) => (i === index ? nextHub : hub));
+	const answered = failure === undefined || failure === "hub_phone_outdated";
+	if (!answered && failure !== HUB_COMPUTER_OFFLINE) return undefined;
+	const row = hubs.find((hub) => hub.id === hubId);
+	if (!row || (row.offline_since_unix_ms == null) === answered) return undefined;
+	return hubs.map((hub) =>
+		hub.id === hubId ? { ...hub, offline_since_unix_ms: answered ? undefined : nowMs } : hub,
+	);
 }
