@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeAgentPromptSent } from "@/lib/agents/chat/nativeAgentDraft";
 import type { QuickConversations } from "@/lib/quickMessage/quickMessageConversation";
 import { installQuickMessageHost } from "@/lib/quickMessage/quickMessageHost";
-import { mirrorChoose, mirrorState, mirrorWrite, quickMirror } from "@/lib/quickMessage/quickMessageMirror";
+import { mirrorAttach, mirrorChoose, mirrorState, mirrorWrite, quickMirror } from "@/lib/quickMessage/quickMessageMirror";
 import type { QuickTarget } from "@/lib/quickMessage/quickMessageModel";
 import { type QuickPromptPort, quickPromptDraftAt, useQuickPrompt } from "@/lib/quickMessage/quickMessagePrompt";
 import type { QuickMessageIntent, QuickMessageState } from "@/lib/quickMessage/quickMessageProtocol";
@@ -174,6 +174,11 @@ function boxOver(host: ReturnType<typeof rig>) {
 		write(body: string) {
 			mirror = mirrorWrite(mirror, body);
 			return { kind: "write", seq: mirror.seq, to: mirror.to, body };
+		},
+		attach(fileName: string) {
+			const added = mirrorAttach(mirror, [{ fileName, mediaType: "text/plain", bytes: 4 }]);
+			mirror = added.mirror;
+			return { kind: "attach", seq: added.seq, to: mirror.to, files: [file(added.ids[0] as string, fileName)] };
 		},
 	};
 }
@@ -744,10 +749,13 @@ describe("installQuickMessageHost", () => {
 			lead,
 			{ recipient: { ...codex.recipient, kind: "opensInDure", files: false }, profile: "local", agentId: "agent-codex" },
 		]);
-		// Words typed before the box knew: nobody to keep them for.
+		// Words typed before the box knew, and a file added after them: nobody
+		// to keep them for, and the answer for the file says so still.
 		await host.tell(box.write("Kept in the box"));
-		expect(codexDraft().text).toBe("Kept");
 		expect(host.last()).toMatchObject({ chosen: null, applied: { from: "box-1", seq: 3, unwritten: true } });
+		await host.tell(box.attach("a.txt"));
+		expect(codexDraft()).toMatchObject({ text: "Kept", attachments: [] });
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 4, unwritten: true });
 		expect(box.shows()).toEqual({ to: null, body: "Kept in the box" });
 		// Still so at a later state, as long as nobody is chosen.
 		host.setTargets([lead]);
@@ -756,7 +764,7 @@ describe("installQuickMessageHost", () => {
 		// Another is picked: the box shows that one's own draft.
 		useComposerDrafts.getState().change(LEAD_PLACE, () => ({ body: "Lead's own" }));
 		await host.tell(box.choose(lead.recipient.id));
-		expect(host.last().applied).toEqual({ from: "box-1", seq: 4 });
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 5 });
 		expect(box.shows()).toEqual({ to: lead.recipient.id, body: "Lead's own" });
 		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("Lead's own");
 		expect(codexDraft().text).toBe("Kept");
