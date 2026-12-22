@@ -404,16 +404,16 @@ async fn forget_reference_on(
     provider_id: &ProviderIdV1,
     reference_id: &str,
 ) -> Result<bool, DomainStoreErrorV1> {
-    let alias = sqlx::query(
-        "DELETE FROM provider_credential_profile_aliases WHERE provider_id = ?1 AND reference_id = ?2",
+    let owner = sqlx::query_scalar::<_, String>(
+        "DELETE FROM provider_credential_profile_aliases WHERE provider_id = ?1 AND reference_id = ?2 RETURNING canonical_reference_id",
     )
     .bind(provider_id.as_str())
     .bind(reference_id)
-    .execute(&mut *connection)
+    .fetch_optional(&mut *connection)
     .await
-    .map_err(|error| map_sqlx(operation, error))?
-    .rows_affected();
-    if alias > 0 {
+    .map_err(|error| map_sqlx(operation, error))?;
+    if let Some(owner) = owner {
+        re_point_forgotten_id_on(connection, operation, provider_id, reference_id, &owner).await?;
         return Ok(true);
     }
     let Some(directory) = sqlx::query_scalar::<_, String>(
@@ -451,7 +451,34 @@ async fn forget_reference_on(
         others,
     )
     .await?;
+    re_point_forgotten_id_on(connection, operation, provider_id, reference_id, heir).await?;
     Ok(true)
+}
+
+/// Re-points what the store keeps under the forgotten account ID `from` to
+/// `to`, an ID its folder keeps, in the forget's transaction (#3202): the
+/// account each app selected and the recovery policy's accounts and groups.
+/// Everything else the store keeps of a login reads the same through every
+/// ID it has left: its name is kept by folder, its usage readings and
+/// exclusions are read by its generation, and an Agent's binding keeps the
+/// ID it launched with and finds its folder by that generation.
+async fn re_point_forgotten_id_on(
+    connection: &mut SqliteConnection,
+    operation: &'static str,
+    provider_id: &ProviderIdV1,
+    from: &str,
+    to: &str,
+) -> Result<(), DomainStoreErrorV1> {
+    sqlx::query(
+        "UPDATE app_selected_accounts SET reference_id = ?3 WHERE provider_id = ?1 AND reference_id = ?2",
+    )
+    .bind(provider_id.as_str())
+    .bind(from)
+    .bind(to)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx(operation, error))?;
+    crate::provider_recovery::re_point_account_on(connection, provider_id, from, to).await
 }
 
 /// Deletes one folder's registration with every ID of it, and its name with
