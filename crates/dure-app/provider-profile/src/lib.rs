@@ -65,6 +65,31 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
     },
 ];
 
+impl WorkspaceTrustRecord {
+    /// This provider's records in the person's own home and in its accounts.
+    fn files(&self, platform_home: &Path, accounts: &[PathBuf]) -> Vec<PathBuf> {
+        let prefix = format!("{}-", self.provider);
+        let own = accounts.iter().filter(|directory| {
+            directory
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+        });
+        std::iter::once(platform_home)
+            .chain(own.map(PathBuf::as_path))
+            .map(|home| home.join(self.path))
+            .collect()
+    }
+}
+
+fn account_folders(account_root: &Path) -> Result<Vec<PathBuf>, String> {
+    match std::fs::read_dir(account_root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        entries => entries
+            .and_then(|entries| entries.map(|entry| Ok(entry?.path())).collect())
+            .map_err(|error| format!("accounts: {error}")),
+    }
+}
+
 /// Whether `provider` keeps a folder-trust record Dure reads.
 pub fn keeps_workspace_trust(provider: &str) -> bool {
     WORKSPACE_TRUST_RECORDS
@@ -100,12 +125,7 @@ pub fn trust_project(dure_home: &Path, platform_home: &Path, folder: &Path) -> R
         .to_str()
         .ok_or("the folder's path is not valid Unicode")?;
     let account_root = dure_home.join("accounts");
-    let accounts: Vec<PathBuf> = match std::fs::read_dir(&account_root) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        entries => entries
-            .and_then(|entries| entries.map(|entry| Ok(entry?.path())).collect())
-            .map_err(|error| format!("accounts: {error}"))?,
-    };
+    let accounts = account_folders(&account_root)?;
     let mut refused = Vec::new();
     for record in WORKSPACE_TRUST_RECORDS {
         // Everyone who writes Claude's records takes this lock.
@@ -120,14 +140,7 @@ pub fn trust_project(dure_home: &Path, platform_home: &Path, folder: &Path) -> R
         } else {
             None
         };
-        let prefix = format!("{}-", record.provider);
-        let own = accounts.iter().filter(|directory| {
-            directory
-                .file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
-        });
-        for home in std::iter::once(&platform_home).chain(own) {
-            let file = home.join(record.path);
+        for file in record.files(&platform_home, &accounts) {
             if let Err(error) = (record.trust)(&file, folder) {
                 refused.push(format!("{}: {error}", file.display()));
             }
@@ -168,6 +181,34 @@ pub fn carry_repository_trust(
             carry(&root.join(record.path), dure_home, repository, worktree)
                 .map_err(|error| format!("{}: {error}", record.path))
         })
+}
+
+/// Records `folder` as trusted in `provider`'s record in `root` when the person
+/// trusted it in another of their homes: their own or another account's. Says
+/// whether it wrote. Only for a provider whose accounts each keep a list of
+/// their own: Claude's records converge before a launch, and Codex's accounts
+/// take theirs from the person's home.
+pub fn carry_account_trust(
+    provider: &str,
+    root: &Path,
+    dure_home: &Path,
+    platform_home: &Path,
+    folder: &Path,
+) -> Result<bool, String> {
+    let Some(record) = WORKSPACE_TRUST_RECORDS
+        .iter()
+        .find(|record| record.provider == provider && record.carry.is_some())
+    else {
+        return Ok(false);
+    };
+    let own = root.join(record.path);
+    let mut others = record.files(
+        platform_home,
+        &account_folders(&dure_home.join("accounts"))?,
+    );
+    others.retain(|other| *other != own);
+    antigravity_trust::carry_account_trust(&own, &others, dure_home, folder)
+        .map_err(|error| format!("{}: {error}", record.path))
 }
 
 /// Takes back the trust Dure carried to worktrees that are gone or replaced.

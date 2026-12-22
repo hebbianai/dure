@@ -987,6 +987,16 @@ pub(super) async fn start_target(
     )
     .await;
     let replacement_authority = retire_structured_replacement_source(state, transition).await?;
+    // On another account the person's trust in the folder still stands. Where
+    // it can't be carried, the provider asks.
+    let _ = state
+        .credential_profiles
+        .carry_account_trust(
+            &launch.provider_id,
+            &transition.intent.target_execution_profile,
+            &workspace,
+        )
+        .await;
     let launch_receipt = state
         .credential_aware_workflow_launcher
         .launch_with_provider_state(launch.clone(), environment, presentation_predecessor)

@@ -104,13 +104,27 @@ fn carry_with_hook(
     if lists(settings, entry)? {
         return Ok(false);
     }
-    // The claim comes first: an entry nobody claims would stay for good, while
-    // a claim without its entry goes at the next prune.
     let claim = Claim::new(settings, entry, &repository)?;
-    ledger.add(&claim)?;
+    add_claimed(&ledger, &claim, lock_wait, before_publish, |trusted| {
+        trusted.contains(&from)
+    })
+}
+
+/// Adds a claimed entry when `allowed` still says so of the folders trusted
+/// then. The claim comes first: an entry nobody claims would stay for good,
+/// while a claim without its entry goes at the next prune.
+fn add_claimed(
+    ledger: &TrustLedger,
+    claim: &Claim,
+    lock_wait: Duration,
+    before_publish: impl FnOnce(),
+    allowed: impl FnOnce(&[&str]) -> bool,
+) -> Result<bool, String> {
+    let (settings, entry) = (claim.settings.as_path(), claim.entry.as_str());
+    ledger.add(claim)?;
     let added = settings_file(settings).edit_with_hook(lock_wait, before_publish, |document| {
         let trusted = trusted_folders(document)?;
-        if trusted.contains(&entry) || !trusted.contains(&from) {
+        if trusted.contains(&entry) || !allowed(&trusted) {
             return Ok(false);
         }
         add_folder(document, entry)
@@ -120,9 +134,54 @@ fn carry_with_hook(
         Err(_) => lists(settings, entry).unwrap_or(true),
     };
     if !written {
-        ledger.remove(&claim)?;
+        ledger.remove(claim)?;
     }
     added
+}
+
+/// Adds `folder` to the folders agy trusts in `settings` when one of the
+/// person's `other` settings lists that exact text, and says whether it did.
+/// Each agy account keeps its own list, but the trust is the person's.
+///
+/// In a worktree of a repository trusted there, the entry may be Dure's, so it
+/// is claimed here too and goes with the worktree.
+pub(crate) fn carry_account_trust(
+    settings: &Path,
+    others: &[PathBuf],
+    dure_home: &Path,
+    folder: &Path,
+) -> Result<bool, String> {
+    let folder = resolved(folder)?;
+    let entry = folder
+        .to_str()
+        .ok_or("the folder's path is not valid Unicode")?;
+    if !settings.exists() || lists(settings, entry)? {
+        return Ok(false);
+    }
+    // Settings that can't be read say nothing about the folder.
+    let trusts = |other: &PathBuf, text| lists(other, text).unwrap_or(false);
+    let listing = || others.iter().filter(|other| trusts(other, entry));
+    if listing().next().is_none() {
+        return Ok(false);
+    }
+    let ledger = TrustLedger::open(dure_home)?;
+    // An entry that has outlived its worktree is no evidence.
+    let _ = prune_claims(&ledger, LOCK_WAIT);
+    let claims = ledger.claims()?;
+    let repository = dure_git_checkout::linked_worktree_repository(&folder);
+    for other in listing() {
+        if let Some(repository) = &repository
+            && repository.to_str().is_some_and(|text| trusts(other, text))
+        {
+            let claim = Claim::new(settings, entry, repository)?;
+            return add_claimed(&ledger, &claim, LOCK_WAIT, || {}, |_| true);
+        }
+        // Only an answer of the person's own holds without the repository's.
+        if !claims.iter().any(|claim| claim.entry == entry) {
+            return trust_folder(settings, entry);
+        }
+    }
+    Ok(false)
 }
 
 /// Takes back each entry Dure added for a worktree that is gone, was replaced,

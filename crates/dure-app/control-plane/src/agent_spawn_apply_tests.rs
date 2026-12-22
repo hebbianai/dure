@@ -2750,6 +2750,7 @@ async fn claude_spawn_into_an_untrusted_folder_reports_the_trust_prompt_to_the_h
 #[derive(Default)]
 struct RepositoryTrustPreparer {
     carried: Mutex<Vec<PathBuf>>,
+    from_accounts: Mutex<Vec<PathBuf>>,
 }
 
 impl AgentSpawnProviderStatePreparer for RepositoryTrustPreparer {
@@ -2767,6 +2768,7 @@ impl AgentSpawnProviderStatePreparer for RepositoryTrustPreparer {
         _execution_profile: &'a AgentExecutionProfileV1,
         workspace: &'a Path,
     ) -> WorkspaceTrustFuture<'a> {
+        assert_eq!(*self.from_accounts.lock().unwrap(), [workspace]);
         let trusted = self
             .carried
             .lock()
@@ -2774,6 +2776,16 @@ impl AgentSpawnProviderStatePreparer for RepositoryTrustPreparer {
             .iter()
             .any(|it| it == workspace);
         Box::pin(async move { Ok(trusted) })
+    }
+
+    fn carry_account_trust<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+        folder: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        self.from_accounts.lock().unwrap().push(folder.into());
+        Box::pin(async { Ok(false) })
     }
 
     fn carry_repository_trust<'a>(
@@ -2823,6 +2835,7 @@ async fn a_worktree_dure_made_is_trusted_before_its_agent_starts() {
         .await
         .unwrap();
         assert_eq!(launcher.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(preparer.from_accounts.lock().unwrap().len(), 1);
         assert_eq!(
             preparer.carried.lock().unwrap().len(),
             usize::from(made_by_dure)

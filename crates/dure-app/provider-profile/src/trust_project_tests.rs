@@ -133,3 +133,135 @@ fn claude_records_wait_for_whoever_else_writes_them() {
             .unwrap()
     );
 }
+
+const WORK: &str = ".dure/accounts/antigravity-work";
+const SPARE: &str = ".dure/accounts/antigravity-spare";
+
+impl Homes {
+    /// agy's settings in the person's own home and in two accounts.
+    fn agy(&self, own: &[&Path], work: &[&Path]) -> [PathBuf; 3] {
+        let none: &[&Path] = &[];
+        [("", own), (WORK, work), (SPARE, none)].map(|(home, trusted)| {
+            let settings = json!({"keepMe": home, "trustedWorkspaces": trusted});
+            self.put(&Path::new(home).join(AGY).to_string_lossy(), &settings)
+        })
+    }
+
+    /// A launch in `folder` on the spare account.
+    fn on_spare(&self, provider: &str, folder: &Path) -> Result<bool, String> {
+        let (root, dure_home) = (self.home.join(SPARE), self.home.join(".dure"));
+        carry_account_trust(provider, &root, &dure_home, &self.home, folder)
+    }
+
+    /// The project as a repository, with a linked worktree in it.
+    fn worktree(&self) -> PathBuf {
+        let worktree = self.project.join(".worktrees/task");
+        for arguments in [
+            &["init", "--quiet"][..],
+            &["commit", "--quiet", "--allow-empty", "-m", "one"],
+            &["worktree", "add", "--quiet", "--detach", ".worktrees/task"],
+        ] {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=QA", "-c", "user.email=qa@example.test"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(arguments)
+                .current_dir(&self.project)
+                .status();
+            assert!(status.unwrap().success(), "git {arguments:?}");
+        }
+        worktree
+    }
+}
+
+fn trusted(settings: &Path) -> serde_json::Value {
+    read(settings)["trustedWorkspaces"].clone()
+}
+
+#[test]
+fn a_folder_trusted_on_one_agy_account_is_trusted_on_the_next() {
+    for on_account in [false, true] {
+        let homes = Homes::new();
+        let project = homes.project.as_path();
+        let [own, work, spare] = if on_account {
+            homes.agy(&[], &[project])
+        } else {
+            homes.agy(&[project], &[])
+        };
+        let before = [read(&own), read(&work)];
+        assert_eq!(homes.on_spare("antigravity", project), Ok(true));
+        assert_eq!(
+            read(&spare),
+            json!({"keepMe": SPARE, "trustedWorkspaces": [project]})
+        );
+        assert_eq!([read(&own), read(&work)], before, "only the account in use");
+        assert_eq!(homes.on_spare("antigravity", project), Ok(false));
+        // It is the person's answer, so nothing takes it back.
+        std::fs::remove_dir_all(project).unwrap();
+        prune_worktree_trust(&homes.home.join(".dure")).unwrap();
+        assert_eq!(trusted(&spare), json!([project]));
+    }
+}
+
+#[test]
+fn only_the_exact_folder_counts_on_another_account() {
+    let homes = Homes::new();
+    let below = homes.project.join("below");
+    std::fs::create_dir(&below).unwrap();
+    let above = homes.project.parent().unwrap();
+    let link = homes.home.join("link");
+    std::os::unix::fs::symlink(&homes.project, &link).unwrap();
+    let [own, _, spare] = homes.agy(&[above, &below, &link], &[]);
+    assert_eq!(homes.on_spare("antigravity", &homes.project), Ok(false));
+    assert_eq!(trusted(&spare), json!([]));
+    // Settings that can't be read trust nothing.
+    std::fs::write(&own, "not json").unwrap();
+    assert_eq!(homes.on_spare("antigravity", &below), Ok(false));
+    for provider in ["claude", "codex"] {
+        assert_eq!(homes.on_spare(provider, &below), Ok(false));
+    }
+    // An account agy never ran on gets no record.
+    std::fs::remove_file(&spare).unwrap();
+    homes.agy(&[&below], &[]);
+    std::fs::remove_file(&spare).unwrap();
+    assert_eq!(homes.on_spare("antigravity", &below), Ok(false));
+    assert!(!spare.exists());
+}
+
+#[test]
+fn a_worktrees_trust_goes_on_every_account_it_was_carried_to() {
+    let homes = Homes::new();
+    let worktree = homes.worktree();
+    let dure_home = homes.home.join(".dure");
+    let [_, work, spare] = homes.agy(&[], &[&homes.project]);
+    let root = homes.home.join(WORK);
+    let carried =
+        carry_repository_trust("antigravity", &root, &dure_home, &homes.project, &worktree);
+    assert_eq!(carried, Ok(true));
+    assert_eq!(homes.on_spare("antigravity", &worktree), Ok(true));
+    assert_eq!(trusted(&spare), json!([worktree]));
+
+    std::fs::remove_dir_all(&worktree).unwrap();
+    prune_worktree_trust(&dure_home).unwrap();
+    assert_eq!(trusted(&work), json!([homes.project]));
+    assert_eq!(trusted(&spare), json!([]));
+}
+
+#[test]
+fn dures_own_entry_counts_only_while_the_repository_is_trusted() {
+    let homes = Homes::new();
+    let worktree = homes.worktree();
+    let dure_home = homes.home.join(".dure");
+    let [_, work, spare] = homes.agy(&[], &[&homes.project]);
+    let root = homes.home.join(WORK);
+    carry_repository_trust("antigravity", &root, &dure_home, &homes.project, &worktree).unwrap();
+    // The person took their trust in the repository back.
+    let settings = json!({"trustedWorkspaces": [worktree]});
+    std::fs::write(&work, settings.to_string()).unwrap();
+    assert_eq!(homes.on_spare("antigravity", &worktree), Ok(false));
+    assert_eq!(trusted(&spare), json!([]));
+}
