@@ -1446,6 +1446,72 @@ async fn a_refused_relaunch_is_asked_again_once_its_hold_ends() {
     }
 }
 
+/// Input that waits for a runtime recovery could not reattach on its own
+/// login read as working in `dure ls`, the app and the phone, though nothing
+/// would take it until someone signs in again (#2662). Recovery keeps that
+/// failure, so the conversation reads as waiting on an error, and so does
+/// `dure wait`; nothing is settled by it. Signed in again, the next attach
+/// starts that input.
+#[tokio::test]
+async fn input_behind_a_login_recovery_could_not_reattach_on_waits_on_it_until_signed_in() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(true).await;
+    relaunch_is_refused_while_input_waits(&state, &binding, &runtime).await;
+    let read = async || {
+        crate::agent_conversation_activity::observe(
+            &state.store,
+            &state.agent_conversation_runtimes,
+            &binding.agent_id,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    };
+    eventually(async || read().await.attention == "error")
+        .await
+        .expect("the input that waits for the login never read as waiting on it");
+    let waiting = read().await;
+    assert_eq!(
+        (
+            waiting.activity,
+            waiting.attention_id,
+            waiting.reason_code.as_deref()
+        ),
+        (
+            "waiting",
+            Some(format!(
+                "login:{}:message-after-exit",
+                binding.runtime.runtime_generation
+            )),
+            Some("relaunching_runtime_credential_unavailable")
+        )
+    );
+    let observed = crate::agent_conversation_outcome::observe_agent(&state, &binding.agent_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            &observed["activity"],
+            &observed["attention"],
+            &observed["quiescent"]
+        ),
+        (&json!("waiting"), &json!("error"), &json!(false))
+    );
+
+    runtime.sign_in();
+    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+        .await
+        .expect("the waiting input never started once signed in again");
+    assert_eq!(
+        *runtime.commands.inputs.lock().unwrap(),
+        ["continue the work"]
+    );
+    let working = read().await;
+    assert_eq!((working.attention, working.reason_code), ("none", None));
+    for task in loops {
+        task.abort();
+    }
+}
+
 /// A client's recover (the composer's Resume, `dure runs resume`) relaunches
 /// the provider outside runtime recovery. The input that waited for it
 /// starts then, not when the hold on the refused relaunch ends.

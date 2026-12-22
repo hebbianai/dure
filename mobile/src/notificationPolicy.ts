@@ -107,8 +107,8 @@ function turnEnded(previous: AgentRuntimeState, next: AgentRuntimeState): boolea
 
 /**
  * What the system has decided about this app's notifications. `prompt` is
- * "never asked": the sheet has not been shown, so choosing 모두 or 승인만 is
- * what shows it.
+ * "never asked": the sheet has not been shown. An iPhone with a paired
+ * computer shows it once by itself; choosing All or Approvals only does too.
  */
 export type NotificationPermission = "granted" | "denied" | "prompt";
 

@@ -2067,17 +2067,61 @@ describe("dure run and spawn CLI", () => {
     profile.expected.capabilities.push("agent_spawn.cloud_claude.v1");
     expect(startSupport(profile, { kind: "cloud" }, "antigravity").unsupported?.code).toBe("agent_spawn_start_unsupported");
   });
+  it("lists published names for the requested account and project without starting a Run", async () => {
+    const root = temporaryRoot();
+    const capability = "agent_spawn.cloud_environments.v1";
+    const { profile, socketPath } = managedLocalCatalog(root, [capability, "account_recovery.v1"], { backendId: "fixture" });
+    const backend = localBackendServer(profile, ({ operation }) => {
+      if (operation === "provider_recovery.get") return { schemaVersion: 1, profiles: [
+        { schemaVersion: 1, providerId: "codex", referenceId: "work", credentialGeneration: "generation-2" },
+      ] };
+      return { schemaVersion: 1, environments: [], lastUsed: "org~asenvcfg_test",
+        catalog: [{ id: "org~asenvcfg_test", name: "Linux checks", shared: true }] };
+    });
+    try {
+      await listen(backend.server, socketPath);
+      const list = (...args) => runCliAsync(root, ["run", "--cloud", "--list-environments", ...args], { HOME: root });
+      const result = await list("--account", "work", "--project", "dure");
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain("* Linux checks (workspace)");
+      expect(result.stdout + result.stderr).not.toContain("asenvcfg");
+      const json = await list("--account", "work", "--json");
+      expect(JSON.parse(json.stdout).environments).toMatchObject([{ selected: false }, { selected: true }]);
+      const claude = await list("--provider", "claude");
+      expect(claude.stdout).toContain("https://claude.ai/code");
+      expect(backend.requests.some(({ operation }) => operation === "agent_spawn.start")).toBe(false);
+      const reads = backend.requests.filter(({ operation }) => operation === "agent_spawn.cloud_environments");
+      expect(reads).toHaveLength(2);
+      expect(reads[0]).toMatchObject({ expected: { requiredCapabilities: [capability] }, body: {
+        schemaVersion: 1, providerId: "codex", referenceId: "work", credentialGeneration: "generation-2",
+        place: { kind: "project", projectId: "dure" },
+      } });
+      expect(reads[1].body.place.kind).toBe("current_directory");
+      const unknown = await runCliAsync(root, ["run", "--cloud", "--account", "work", "--env", "Missing",
+        "--project", "dure", "--no-parent", prompt], { HOME: root });
+      expect(unknown.status).not.toBe(0);
+      expect(unknown.stdout + unknown.stderr).toContain("No published environment");
+      expect(backend.requests.some(({ operation }) => operation === "agent_spawn.start")).toBe(false);
+    } finally { await new Promise((resolve) => backend.server.close(resolve)); }
+  });
+
   it.each([
     ["codex", undefined, false], ["codex", "scope~asenvcfg_sample", true],
+    ["codex", "scope~asenvcfg_sample", false, "Linux checks"],
+    ["codex", "scope~asenvcfg_sample", false, null],
+    ["codex", undefined, false, "default"],
     ["claude", undefined, false], ["claude", undefined, true],
     ["antigravity", "project_a", true],
-  ])("starts a %s Cloud chat through New with environment %s and prompt file %s", async (providerId, environmentId, useFile) => {
+  ])("starts a %s Cloud chat through New with environment %s and prompt file %s", async (providerId, environmentId, useFile, selection) => {
     const root = temporaryRoot();
     const capabilities = ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"];
     if (providerId === "claude") capabilities.push("agent_spawn.cloud_claude.v1");
     if (providerId === "antigravity") capabilities.push("agent_spawn.cloud_antigravity.v1");
-    const { profile, socketPath } = managedLocalCatalog(root, [...capabilities, "account_recovery.v1"], { backendId: "fixture" });
+    const { profile, socketPath } = managedLocalCatalog(root, [...capabilities, "account_recovery.v1",
+      ...(selection !== undefined ? ["agent_spawn.cloud_environments.v1"] : [])], { backendId: "fixture" });
     const backend = localBackendServer(profile, ({ operation, body }) => {
+      if (operation === "agent_spawn.cloud_environments") return { schemaVersion: 1, environments: [],
+        lastUsed: "scope~asenvcfg_sample", catalog: [{ id: "scope~asenvcfg_sample", name: "Linux checks" }] };
       if (operation === "provider_recovery.get") {
         return { schemaVersion: 1, profiles: [{ schemaVersion: 1, providerId,
           referenceId: "work", credentialGeneration: "generation-2" }] };
@@ -2111,7 +2155,8 @@ describe("dure run and spawn CLI", () => {
       const result = await runCliAsync(root, [
         "run", "--cloud", "--project", "dure", "--name", "worker", "--no-parent", "--json",
         ...(providerId === "codex" ? [] : ["--provider", providerId]),
-        ...(environmentId ? ["--account", "work", "--env", environmentId] : []),
+        ...(environmentId || selection !== undefined ? ["--account", "work"] : []),
+        ...(selection === null || !(selection ?? environmentId) ? [] : ["--env", selection ?? environmentId]),
         ...(useFile ? ["--prompt-file", file] : [prompt]),
       ], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery") }, process.cwd(), entry);
       expect(result.status, result.stdout + result.stderr).toBe(0);
@@ -2127,7 +2172,7 @@ describe("dure run and spawn CLI", () => {
         if (providerId === "claude") expect(JSON.parse(result.stdout).summary.cloud).toMatchObject({
           delivery: "sent", provider: "claude", stop: "Open Claude to stop this cloud session.",
         });
-        expect(body).toMatchObject({ providerId, note: prompt, name: "worker", executionProfile: environmentId
+        expect(body).toMatchObject({ providerId, note: prompt, name: "worker", executionProfile: environmentId || selection !== undefined
           ? { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" }
           : { kind: "provider_default" } });
         expect(body.worktree).toStrictEqual(environmentId ? { kind: "cloud", environmentId } : { kind: "cloud" });

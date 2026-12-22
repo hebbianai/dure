@@ -32,10 +32,18 @@ import {
 	sharePicture,
 } from "@/lib/agents/chat/messageFileActions";
 import { pictureViewerKey } from "@/lib/agents/chat/pictureViewer";
+import { buildAttachmentHtmlPreview } from "@/lib/files/htmlPreview";
 import { revealLabel } from "@/lib/files/revealLabel";
-import { type ShownText, TEXT_PREVIEW_BYTES, type TextPreview } from "@/lib/files/textPreview";
+import {
+	decodeTextHead,
+	HTML_VIEWER_MAX_BYTES,
+	type ShownText,
+	TEXT_PREVIEW_BYTES,
+	type TextPreview,
+} from "@/lib/files/textPreview";
 import { t } from "@/lib/i18n";
 import type { InlineImage } from "@/lib/ipc";
+import { base64ToBytes } from "@/lib/platform/base64";
 import { showCopyFailure } from "@/lib/platform/clipboardWrite";
 import { showErrorToast, showToast } from "@/lib/toast";
 import { formatBytes } from "@/lib/usage/systemResources";
@@ -57,6 +65,8 @@ export interface ViewedText {
 	key: string;
 	label: string;
 	preview: TextPreview;
+	/** Total byte size when known, used to cap full-document HTML viewer loads. */
+	byteSize?: number;
 	/** Its file on this computer, when it is one. */
 	path?: string;
 	read(): Promise<ShownText>;
@@ -169,20 +179,64 @@ function StepButton({ side, onClick }: { side: "previous" | "next"; onClick(): v
 	);
 }
 
-/** A text file's first 64 KB: Markdown as its conversation renders a
- * message, code in the read-only editor, other text as monospace lines. */
+/** A text file in the viewer: Markdown as its conversation renders a message,
+ * HTML as a static sandboxed preview (reading full bytes up to the viewer cap
+ * when the 64 KB head is truncated), code in the read-only editor, and other
+ * text as monospace lines. */
 export function TextViewerBody({
 	file,
 	text,
 	className = "px-14 pt-12 pb-4",
 	wrap = true,
+	flush = false,
 }: {
-	file: Pick<ViewedText, "label" | "preview" | "markdown">;
+	file: Pick<ViewedText, "label" | "preview" | "markdown"> &
+		Partial<Pick<ViewedText, "bytes" | "byteSize">>;
 	text: ShownText;
 	className?: string;
 	/** Whether code and plain-text lines wrap (`false` scrolls horizontally). */
 	wrap?: boolean;
+	/** Render edge-to-edge without an inner border (e.g., side preview pane). */
+	flush?: boolean;
 }) {
+	const [fullHtml, setFullHtml] = useState<{ source: ShownText; value: ShownText }>();
+	const readBytes = useRef(file.bytes);
+	readBytes.current = file.bytes;
+	const canReadFullHtml =
+		file.preview === "html" &&
+		!text.whole &&
+		Boolean(file.bytes) &&
+		(file.byteSize === undefined || file.byteSize <= HTML_VIEWER_MAX_BYTES);
+
+	useEffect(() => {
+		if (!canReadFullHtml) return;
+		const read = readBytes.current;
+		if (!read) return;
+		let live = true;
+		void read()
+			.then((dataB64) => {
+				if (!live) return;
+				if (dataB64.length > Math.ceil((HTML_VIEWER_MAX_BYTES * 4) / 3) + 4) return;
+				const bytes = base64ToBytes(dataB64);
+				if (bytes.length > HTML_VIEWER_MAX_BYTES) return;
+				const decoded = decodeTextHead(bytes);
+				if (decoded !== undefined) {
+					setFullHtml({ source: text, value: { text: decoded, whole: true } });
+				}
+			})
+			.catch(() => {
+				// Fall back to the 64 KB head already displayed.
+			});
+		return () => {
+			live = false;
+		};
+	}, [canReadFullHtml, text]);
+
+	const shown = fullHtml?.source === text ? fullHtml.value : text;
+	const htmlPreview = useMemo(
+		() => (file.preview === "html" ? buildAttachmentHtmlPreview(shown.text) : null),
+		[file.preview, shown.text],
+	);
 	const plain = (
 		<pre
 			className={
@@ -191,16 +245,45 @@ export function TextViewerBody({
 					: "m-0 font-mono text-[0.8125rem] leading-5 whitespace-pre text-foreground [tab-size:4]"
 			}
 		>
-			{text.text}
+			{shown.text}
 		</pre>
 	);
 	return (
 		<div data-slot="text-viewer" className={`flex h-full min-h-0 flex-col ${className}`}>
-			{file.preview === "code" ? (
+			{file.preview === "html" && htmlPreview ? (
+				<div
+					data-slot="html-viewer"
+					className={
+						flush
+							? "flex min-h-0 flex-1 flex-col overflow-hidden"
+							: "flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border"
+					}
+				>
+					{htmlPreview.hasScripts && (
+						<div
+							data-slot="html-viewer-scripts-notice"
+							className="flex shrink-0 items-center gap-2 border-b border-border/60 px-3 py-1 text-[11px] text-muted-foreground"
+						>
+							<span className="min-w-0 flex-1">
+								{t("panels.fileViewer.htmlScriptsBlocked")}
+							</span>
+						</div>
+					)}
+					<iframe
+						title={file.label}
+						// Opaque-origin sandbox: blocks scripts, forms, popups,
+						// top-level navigation and parent origin access; strict CSP in
+						// srcDoc also blocks external subresource fetches.
+						sandbox=""
+						className="min-h-0 w-full flex-1 border-0 bg-white"
+						srcDoc={htmlPreview.srcdoc}
+					/>
+				</div>
+			) : file.preview === "code" ? (
 				<div className="min-h-0 flex-1 overflow-hidden rounded-md border border-border">
 					<Suspense fallback={<div className="h-full overflow-auto p-3">{plain}</div>}>
 						<LazyCodeEditor
-							value={text.text}
+							value={shown.text}
 							fileName={file.label}
 							readOnly
 							wordWrap={wrap}
@@ -210,12 +293,19 @@ export function TextViewerBody({
 			) : (
 				<div className="min-h-0 flex-1 overflow-auto">
 					<div className={file.preview === "markdown" || wrap ? "mx-auto max-w-3xl pb-6" : "min-w-max pb-6"}>
-						{file.preview === "markdown" ? file.markdown(text.text) : plain}
+						{file.preview === "markdown" ? file.markdown(shown.text) : plain}
 					</div>
 				</div>
 			)}
-			{!text.whole && (
-				<p data-slot="text-viewer-cut" className="m-0 shrink-0 pt-2 text-center text-xs text-muted-foreground">
+			{!shown.whole && (
+				<p
+					data-slot="text-viewer-cut"
+					className={
+						flush
+							? "m-0 shrink-0 border-t border-border/60 px-3 py-1.5 text-center text-xs text-muted-foreground"
+							: "m-0 shrink-0 pt-2 text-center text-xs text-muted-foreground"
+					}
+				>
 					{t("files.message.cut", { size: formatBytes(TEXT_PREVIEW_BYTES) })}
 				</p>
 			)}

@@ -575,24 +575,41 @@ fn staggered_attachment_union_stops_at_the_capture_byte_boundary() {
     ));
 }
 
+/// The largest legal capture stalls PTY ingest for a few times what the same
+/// capture does on a terminal with no history behind its screen.
+///
+/// PTY ingest waits for the capture's lock, so the stall is what the capture
+/// costs. Both stalls are measured here, in this run and the same way, so the
+/// claim holds on any machine. A capture copies only the rows it was asked
+/// for and indexes the history retained behind them, which on a full terminal
+/// costs about as much again. Copying every retained row as well would stall
+/// ingest about five times as long as with no history. The two terminals take
+/// turns and each side takes its median, so neither a preemption nor a runner
+/// that grows busier decides the outcome.
 #[test]
 fn worst_legal_capture_does_not_stall_concurrent_pty_ingest() {
     // The most cells a terminal may have, and as many of its oldest rows.
     const COLUMNS: usize = 512;
     const ROWS: u16 = 512;
+    const HISTORY_LINES: usize = 4_096;
     const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
-    const MAX_INGEST_DELAY: std::time::Duration = std::time::Duration::from_millis(60);
-    let mut adapter =
-        GhosttyCoreAdapter::new_bounded_for_test(ROWS, COLUMNS as u16, 4_096).unwrap();
+    const SAMPLES: usize = 11;
+    /// How many times the screen-only stall the full terminal's may be: above
+    /// what indexing the history adds (about twice), below what copying all of
+    /// it as well would (about five times).
+    const HISTORY_STALL_FACTOR: u32 = 4;
     let line = format!("{}\r\n", "x".repeat(COLUMNS));
-    adapter.process(line.repeat(4_096).as_bytes()).unwrap();
-    let adapter = Arc::new(Mutex::new(adapter));
-    let request = ViewportCaptureRequest::tail_for_test(ROWS);
-    let mut delays = Vec::new();
-
-    for _ in 0..10 {
-        let capture_adapter = Arc::clone(&adapter);
-        let request = request.clone();
+    let terminal = |lines: usize| {
+        let mut adapter =
+            GhosttyCoreAdapter::new_bounded_for_test(ROWS, COLUMNS as u16, HISTORY_LINES).unwrap();
+        adapter.process(line.repeat(lines).as_bytes()).unwrap();
+        Arc::new(Mutex::new(adapter))
+    };
+    let screen_only = terminal(usize::from(ROWS));
+    let full = terminal(HISTORY_LINES + usize::from(ROWS));
+    let stall = |adapter: &Arc<Mutex<GhosttyCoreAdapter>>| {
+        let capture_adapter = Arc::clone(adapter);
+        let request = ViewportCaptureRequest::tail_for_test(ROWS);
         let (locked_tx, locked_rx) = std::sync::mpsc::sync_channel(1);
         let capture = std::thread::spawn(move || {
             let adapter = capture_adapter.lock().unwrap();
@@ -602,19 +619,36 @@ fn worst_legal_capture_does_not_stall_concurrent_pty_ingest() {
         locked_rx.recv().unwrap();
         let started = std::time::Instant::now();
         adapter.lock().unwrap().process(b"x").unwrap();
-        delays.push(started.elapsed());
+        let stalled = started.elapsed();
         capture
             .join()
             .unwrap()
             .unwrap_or_else(|error| panic!("the largest view is refused: {error}"));
+        stalled
+    };
+
+    let mut screen_only_stalls = Vec::with_capacity(SAMPLES);
+    let mut full_stalls = Vec::with_capacity(SAMPLES);
+    for _ in 0..SAMPLES {
+        screen_only_stalls.push(stall(&screen_only));
+        full_stalls.push(stall(&full));
     }
 
-    delays.sort_unstable();
-    let p95 = delays[9];
-    eprintln!("worst legal capture PTY-ingest delays: p95={p95:?}, samples={delays:?}");
+    screen_only_stalls.sort_unstable();
+    full_stalls.sort_unstable();
+    let baseline = screen_only_stalls[SAMPLES / 2];
+    let stalled = full_stalls[SAMPLES / 2];
+    let allowed = baseline * HISTORY_STALL_FACTOR;
+    eprintln!(
+        "worst legal capture PTY-ingest stall: median={stalled:?}, allowed={allowed:?}, \
+         samples={full_stalls:?}; the same capture with no history: median={baseline:?}, \
+         samples={screen_only_stalls:?}"
+    );
     assert!(
-        p95 < MAX_INGEST_DELAY,
-        "bounded source capture delayed PTY ingest for {p95:?}: {delays:?}"
+        stalled <= allowed,
+        "the largest legal capture stalled PTY ingest for {stalled:?}, more than \
+         {HISTORY_STALL_FACTOR} times the {baseline:?} the same capture stalls it with no \
+         history: {full_stalls:?}"
     );
 }
 

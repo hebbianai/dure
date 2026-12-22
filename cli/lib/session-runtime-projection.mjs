@@ -1,4 +1,5 @@
 import { agentProgress } from "./agent-progress.mjs";
+import { resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { boundedText, record } from "./contracts/wire-validation.mjs";
 import { sessionHostBuild } from "./session-host-build.mjs";
 import { SESSION_QUERY_SCHEMA_VERSION } from "./contracts/sessions-list.mjs";
@@ -78,15 +79,14 @@ function turnFailure(value) {
     : null;
 }
 
-// Gates a provider can be stopped at that a person must answer. A gate rides
-// only beside the running input request it arrived with.
-const STARTUP_GATES = new Set(["login"]);
-
+// Gates a provider can be stopped at that a person must answer: the sign-in
+// its adapter reported, or Claude's one-time Code Mode question, the only wait
+// a Host raises as first_run_prompt. A gate rides only beside the running
+// input request it arrived with. A Host that predates the reason says neither.
 function startupGate(value) {
-  return value.lifecycle === "running" && value.attention === "input_required" &&
-    STARTUP_GATES.has(value.startup_gate)
-    ? value.startup_gate
-    : null;
+  if (value.lifecycle !== "running" || value.attention !== "input_required") return null;
+  if (value.startup_gate === "login") return "login";
+  return value.input_reason === "first_run_prompt" ? "code_mode" : null;
 }
 
 /** Whether the provider is stopped at its sign-in, missing or expired, as
@@ -244,6 +244,9 @@ function chatRuntime(value) {
     attention: value.attention,
     attentionId: value.attentionId ?? null,
     turnFailure: failed && CHAT_TURN_FAILURES.has(value.turnFailure) ? value.turnFailure : null,
+    // The Agent's own login its backend could not start it on, while a
+    // prompt waits for it: only a code a Resume names for that (#2662).
+    reasonCode: failed && resumeLoginFailure(value.reasonCode) ? value.reasonCode : null,
     limitResetsAtMs: failed && Number.isSafeInteger(resetsAtMs) && resetsAtMs > 0 ? resetsAtMs : null,
     turnCompletedSequence: value.turnCompletedSequence,
     accountReference: account,

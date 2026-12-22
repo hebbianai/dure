@@ -86,7 +86,13 @@ async fn a_registered_project_uses_run_and_keeps_the_persons_first_note_once() {
         .await
         .unwrap();
     assert_eq!(kept[0]["author"], json!(opened.person));
-    assert!(opened.pending(&home, None, 20).await.unwrap().is_empty());
+    assert!(
+        opened
+            .pending(&home, None, 20, Default::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -192,7 +198,11 @@ async fn restart_after_preparation_reuses_the_plan_and_keeps_one_message() {
         .await
         .unwrap();
     assert!(
-        opened.pending(&home, None, 20).await.unwrap().is_empty(),
+        opened
+            .pending(&home, None, 20, Default::default())
+            .await
+            .unwrap()
+            .is_empty(),
         "the personal route cannot double-deliver the launch note"
     );
     drop(opened);
@@ -457,7 +467,13 @@ async fn restart_after_launch_before_note_delivery_resumes_one_message_without_a
     let (opened, home) = crate::phone_hub::personal_ops::opened(&state, None)
         .await
         .unwrap();
-    assert!(opened.pending(&home, None, 20).await.unwrap().is_empty());
+    assert!(
+        opened
+            .pending(&home, None, 20, Default::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
     drop(opened);
     state.phone_hub.shutdown().await;
     state.descriptor.generation = "restarted-generation".into();

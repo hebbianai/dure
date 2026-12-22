@@ -4634,6 +4634,13 @@ pub struct ManagedRehostReplacement {
     rehost: ManagedRehostRecipe,
     #[serde(default, skip_serializing_if = "ManagedRehostLaunch::is_exact_resume")]
     launch: ManagedRehostLaunch,
+    /// The replacement launch's first-run prompts, as
+    /// `ManagedCreateRequest::first_run_prompts`; empty when it asks none.
+    /// Absent, the successor keeps its source's. Advisory: it changes no
+    /// launch and no schema, and a runtime that predates it reads past it
+    /// and keeps the source's too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_run_prompts: Option<Vec<String>>,
 }
 
 /// The one launch decision carried by a managed replacement. Exact rehost and
@@ -4703,6 +4710,7 @@ impl ManagedRehostReplacement {
             provider_state_environment,
             rehost,
             launch: ManagedRehostLaunch::ExactResume,
+            first_run_prompts: None,
         };
         replacement.validate()?;
         Ok(replacement)
@@ -4767,6 +4775,22 @@ impl ManagedRehostReplacement {
         &self.launch
     }
 
+    /// Names the replacement launch's first-run prompts (see
+    /// `first_run_prompts`).
+    pub fn with_first_run_prompts(
+        mut self,
+        prompts: Vec<String>,
+    ) -> Result<Self, RuntimeContractError> {
+        self.first_run_prompts = Some(prompts);
+        self.validate()?;
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn first_run_prompts(&self) -> Option<&[String]> {
+        self.first_run_prompts.as_deref()
+    }
+
     pub fn validate(&self) -> Result<(), RuntimeContractError> {
         validate_identifier(&self.provider_id, "managed rehost replacement provider id")?;
         if !self.provider_cwd.is_absolute() {
@@ -4786,6 +4810,9 @@ impl ManagedRehostReplacement {
         self.provider_state_environment.validate()?;
         self.rehost.validate()?;
         self.launch.validate()?;
+        if let Some(prompts) = &self.first_run_prompts {
+            validate_first_run_prompts(prompts)?;
+        }
         if self.rehost.launch_reference() != self.launch_reference.as_deref() {
             return Err(RuntimeContractError::new(
                 "managed rehost replacement recipe launch reference changed",

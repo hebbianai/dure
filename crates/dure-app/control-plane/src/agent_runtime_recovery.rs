@@ -615,13 +615,24 @@ async fn drive_observed(
                     // Credential authority cannot change on a recovery timer. A
                     // credential/profile switch re-enters through the journaled
                     // runtime transition path with its new exact authority.
+                    // Meanwhile nothing takes the input that waits for this
+                    // runtime, so its conversation reads as waiting on that
+                    // login until a runtime registers for it (#2662).
+                    Err(error) if error.kind.is_login_failure() => {
+                        if state
+                            .agent_conversation_runtimes
+                            .keep_login_failure(&binding, &error.code)
+                        {
+                            let _ = state
+                                .agent_conversations
+                                .publish_recovery_change(agent_id)
+                                .await;
+                        }
+                        return Ok(RecoveryStep::Complete);
+                    }
                     Err(error)
-                        if matches!(
-                            error.kind,
-                            StructuredProviderRuntimeErrorKindV1::CredentialUnavailable
-                                | StructuredProviderRuntimeErrorKindV1::CredentialStale
-                                | StructuredProviderRuntimeErrorKindV1::ExplicitRecoveryRequired
-                        ) =>
+                        if error.kind
+                            == StructuredProviderRuntimeErrorKindV1::ExplicitRecoveryRequired =>
                     {
                         return Ok(RecoveryStep::Complete);
                     }

@@ -15,7 +15,7 @@ describe("the nightly Linux package build of main (#2269)", () => {
   it("builds main every night in this repository, and on pull requests and request as before", () => {
     expect(workflow.on.schedule).toEqual([{ cron: "37 19 * * *" }]);
     expect(Object.keys(workflow.on).sort()).toEqual(["pull_request", "schedule", "workflow_dispatch"]);
-    const builds = (github) => evaluate(workflow.jobs["macos-turn"].if, { github: { event: {}, ...github } });
+    const builds = (github) => evaluate(workflow.jobs["give-way"].if, { github: { event: {}, ...github } });
     expect(builds({ event_name: "schedule", repository })).toBe(true);
     expect(builds({ event_name: "schedule", repository: "someone/dure" })).toBe(false);
     for (const event_name of ["pull_request", "workflow_dispatch"]) {
@@ -25,13 +25,38 @@ describe("the nightly Linux package build of main (#2269)", () => {
     expect(builds({ event_name: "pull_request", event: { action: "closed" }, repository })).toBe(false);
     // A scheduled run builds the commit it runs on: main's newest.
     expect(workflow.jobs.packages.with.ref).toBe("${{ inputs.ref || github.sha }}");
-    expect(workflow.jobs.packages.needs).toBe("macos-turn");
+    // Its jobs run on hosted Linux alone, so it waits for no hosted macOS turn.
+    expect(workflow.jobs).not.toHaveProperty("macos-turn");
+    // GitHub skips every job below a skipped one, however far below, so the build
+    // needs the job that gives way with no condition of its own, and that job
+    // runs for every build: only its steps look at the event.
+    expect(workflow.jobs.packages.needs).toBe("give-way");
+    expect(workflow.jobs.packages.if).toBeUndefined();
+    expect(workflow.jobs["give-way"].if).toBe(
+      "${{ github.event.action != 'closed' && (github.event_name != 'schedule' || github.repository == 'hebbianai/dure') }}",
+    );
+  });
+
+  it("gives way on a pull request while main or release work waits for a hosted Linux machine, and never fails for it (#2866)", () => {
+    const giveWay = workflow.jobs["give-way"];
+    const gives = (github, vars = {}) => evaluate(giveWay.env.GIVE_WAY, { github: { event: {}, repository, ...github }, vars });
+    expect(gives({ event_name: "pull_request" })).toBe(true);
+    expect(gives({ event_name: "pull_request" }, { PULL_REQUESTS_GIVE_WAY: "off" })).toBe(false);
+    for (const event_name of ["schedule", "workflow_dispatch"]) expect(gives({ event_name }), event_name).toBe(false);
+    // Every other run only passes through it.
+    for (const step of giveWay.steps) expect(step.if, step.name ?? step.uses).toBe("env.GIVE_WAY == 'true'");
+    expect(giveWay["runs-on"]).toBe("ubuntu-24.04");
+    expect(giveWay.permissions).toEqual({ contents: "read", actions: "read" });
+    const step = giveWay.steps.at(-1);
+    expect(step).toMatchObject({ "continue-on-error": true, env: { GH_TOKEN: "${{ github.token }}" }, run: "node scripts/pull-request-turn.mjs" });
+    // The step ends 15 minutes after the run started; the job has room for its setup.
+    expect(giveWay["timeout-minutes"]).toBeGreaterThanOrEqual(step["timeout-minutes"] + 5);
   });
 
   it("keeps one issue open while a night fails to build or start the packages", () => {
     const { report } = workflow.jobs;
     expect(report).toMatchObject({
-      needs: ["macos-turn", "packages"],
+      needs: "packages",
       permissions: { contents: "read", issues: "write" },
       uses: "./.github/workflows/report-failed-night.yml",
     });

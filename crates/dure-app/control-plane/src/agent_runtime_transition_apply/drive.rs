@@ -102,7 +102,7 @@ pub(super) async fn drive_prepared(
                 {
                     return reject_workspace_target(state, &transition, code).await;
                 }
-                match advance(
+                match advance_transition(
                     state,
                     &transition,
                     AgentRuntimeTransitionAdvanceV1::Committed,
@@ -113,13 +113,26 @@ pub(super) async fn drive_prepared(
                         super::successor_prompt::tell_committed_target(state, &committed).await;
                         committed
                     }
-                    Err(code)
+                    Err(AdvanceError::Store(error))
                         if transition.intent.workspace_move.is_some()
-                            && code == "agent_runtime_transition_conflict" =>
+                            && matches!(
+                                error,
+                                DomainStoreErrorV1::IdentityConflict { .. }
+                                    | DomainStoreErrorV1::IdempotencyConflict { .. }
+                                    | DomainStoreErrorV1::RevisionConflict { .. }
+                            ) =>
                     {
-                        return reject_workspace_target(state, &transition, code).await;
+                        return reject_workspace_target(state, &transition, store_error(error))
+                            .await;
                     }
-                    Err(code) => return Err(code),
+                    Err(AdvanceError::Store(error))
+                        if transition.intent.workspace_move.is_none()
+                            && is_deterministic_commit_refusal(&error) =>
+                    {
+                        return reject_uncommitted_target(state, &transition, COMMIT_REFUSED_CODE)
+                            .await;
+                    }
+                    Err(error) => return Err(error.into_code()),
                 }
             }
 
@@ -201,6 +214,50 @@ async fn prepare_target(
         )
         .await
         .map_err(|failure| failure.error)
+}
+
+/// Deterministic store refusals at commit cannot be resolved by retrying the
+/// same record: identity, idempotency, schema, or event-stream rejections.
+/// Transient store faults (`Busy`, `Storage`, `Unavailable`) and stale journal
+/// revisions (`RevisionConflict`) stay `TargetStarted` for recovery to retry.
+fn is_deterministic_commit_refusal(error: &DomainStoreErrorV1) -> bool {
+    matches!(
+        error,
+        DomainStoreErrorV1::IdentityConflict { .. }
+            | DomainStoreErrorV1::IdempotencyConflict { .. }
+            | DomainStoreErrorV1::InvalidRecord { .. }
+            | DomainStoreErrorV1::InvalidEventStream { .. }
+    )
+}
+
+/// Parks a started non-workspace target whose commit was deterministically
+/// refused, retaining its exact target authority in `replacement_authority`
+/// without stopping the running agent.
+async fn reject_uncommitted_target(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    code: &str,
+) -> Result<TransitionDriveOutcome, String> {
+    advance(
+        state,
+        transition,
+        AgentRuntimeTransitionAdvanceV1::RepairRequired {
+            replacement_workspace: transition.target_workspace.clone(),
+            failure: AgentRuntimeTargetFailureV1 {
+                kind: AgentRuntimeTargetFailureKindV1::AuthorityPublishFailed,
+                provider_code: code.to_owned(),
+            },
+            replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {
+                authority: transition
+                    .target_authority
+                    .clone()
+                    .map(AgentRuntimeReplacementAuthorityV1)
+                    .map(Box::new),
+            },
+        },
+    )
+    .await?;
+    Ok(TransitionDriveOutcome::RepairRequired)
 }
 
 fn credential_failure(error: ProviderCredentialProfileErrorV1) -> TargetStartFailure {

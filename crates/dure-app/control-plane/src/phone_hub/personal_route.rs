@@ -16,7 +16,10 @@
 //!
 //! One route runs while this backend hosts. It reads the turns of the
 //! agents something waits for, more rarely while nothing moves, and wakes
-//! at once when the workspace makes a delivery.
+//! at once when the workspace makes a delivery. What waits for an agent that
+//! stopped waits until it runs again, unread (#3407): its Resume or Start
+//! changes its runtime, and a Chat agent's relaunched provider records its
+//! start in its conversation; either wakes the route.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -28,7 +31,10 @@ use dure_app::{AgentIdV1, DomainStore as _};
 use dure_team::id::{AgentRef, DeliveryId, HomeId, OrgId, TurnId};
 use futures_util::future::BoxFuture;
 use sha2::{Digest, Sha256};
+use tokio::sync::broadcast::error::RecvError;
 
+use crate::agent_change_feed::AgentChangeEvent;
+use crate::agent_conversation::AgentConversationNotificationV1;
 use crate::agent_conversation_outcome::{
     ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, latest_turn_completed, read_tail,
 };
@@ -42,6 +48,8 @@ use crate::team::{
     AnsweredBy, Mention, Opened, PersonalError, PersonalWorkspace, Planned, Reading,
 };
 use crate::{BackendDispatchError, ServiceState};
+
+use super::personal_replies::HOW_TO_ANSWER;
 
 /// How many waiting deliveries, and agents whose turn it follows, one pass
 /// takes up besides those it reads at every pass: the next pass goes on
@@ -204,6 +212,15 @@ pub(crate) struct Route {
     /// claimed. Their turn's end is seen at the next pass, wherever the
     /// pages are; one that ended is read only as the pages come to it.
     live: BTreeSet<AgentRef>,
+    /// The agents last read as stopped with something waiting for them.
+    /// What waits for one of them waits until it runs again (#3407): it is
+    /// passed over, and the agent is read for it only when its runtime
+    /// changes, as its Resume or Start does, or after the route wakes for
+    /// the workspace.
+    stopped: BTreeSet<AgentRef>,
+    /// The route woke for the workspace: the next pass reads the stopped
+    /// agents first.
+    recheck: bool,
 }
 
 /// What a reading does to the count the route keeps, once kept.
@@ -215,8 +232,30 @@ enum Count {
 
 impl Route {
     /// A workspace change is a discovery trigger; timed turn checks are not.
+    /// The stopped agents are read again after it.
     pub(crate) fn woken(&mut self) {
         self.reply_scanned = false;
+        self.recheck = true;
+    }
+
+    /// Takes in whose runtime changed: whether one of them was read as
+    /// stopped, so what waits for it may go now. After a resync, the next
+    /// pass reads them all first.
+    pub(crate) fn runtime_changed(&mut self, changed: &AgentChangeEvent) -> bool {
+        let before = self.stopped.len();
+        match changed {
+            // Any of them may run again: the next pass reads them first.
+            AgentChangeEvent::Resync => {
+                self.recheck = true;
+                return !self.stopped.is_empty();
+            }
+            AgentChangeEvent::Changed(agents) => self.stopped.retain(|agent| {
+                !agents
+                    .iter()
+                    .any(|changed| changed.as_str() == agent.as_str())
+            }),
+        }
+        self.stopped.len() != before
     }
 
     pub(crate) async fn discover_replies(
@@ -299,9 +338,23 @@ fn digest(parts: &[&str]) -> String {
 /// Runs the route of `workspace` while `backend` lives and hosts it. It
 /// passes again soon after it moved something, less often the longer what
 /// waits stays as it is, and not at all while nothing waits, until the
-/// workspace wakes it.
+/// workspace wakes it or an agent that stopped has its runtime changed.
 pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalWorkspace>) {
     let wake = workspace.route_wake();
+    // A stopped agent's Resume or Start commits a change to its runtime,
+    // and a Chat agent's relaunched provider records its start in its
+    // conversation, however it was relaunched.
+    let Some((mut changes, mut conversations)) = backend.upgrade().map(|state| {
+        (
+            state
+                .agent_runtime_changes
+                .feed_with_coalesce(Duration::ZERO),
+            state.agent_conversations.notifications(),
+        )
+    }) else {
+        return;
+    };
+    let mut conversations_open = true;
     let mut route = Route::default();
     let mut rest = FIRST_REST;
     let mut failed: Option<String> = None;
@@ -336,20 +389,76 @@ pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalW
             }
         };
         rest = next.min(LONGEST_REST);
-        let woken = match wait {
-            Some(wait) => tokio::select! {
-                () = tokio::time::sleep(wait) => false,
-                () = wake.notified() => true,
-            },
-            None => {
-                wake.notified().await;
-                true
+        let deadline = wait.map(|wait| tokio::time::Instant::now() + wait);
+        let woken = loop {
+            let changed = tokio::select! {
+                () = rest_until(deadline) => break false,
+                () = wake.notified() => break true,
+                Ok(changed) = changes.next() => changed,
+                notification = conversations.recv(), if conversations_open => match notification {
+                    // Only a stopped agent's conversation is looked up.
+                    Ok(_) if route.stopped.is_empty() => continue,
+                    Ok(notification) => {
+                        let Some(state) = backend.upgrade() else {
+                            return;
+                        };
+                        match conversation_change(&state, &notification).await {
+                            Some(changed) => changed,
+                            None => continue,
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => AgentChangeEvent::Resync,
+                    Err(RecvError::Closed) => {
+                        conversations_open = false;
+                        continue;
+                    }
+                },
+            };
+            // An agent that may run again after it stopped is followed as
+            // closely as one something was just given to.
+            if route.runtime_changed(&changed) {
+                rest = FIRST_REST;
+                break false;
             }
         };
         if woken {
             rest = FIRST_REST;
             route.woken();
         }
+    }
+}
+
+/// The agent whose conversation `notification` changed, when its runtime
+/// may have changed with it: its provider started or stopped there.
+pub(crate) async fn conversation_change(
+    state: &ServiceState,
+    notification: &AgentConversationNotificationV1,
+) -> Option<AgentChangeEvent> {
+    use crate::agent_conversation::AgentConversationNotificationKindV1 as Kind;
+    use dure_app::AgentTimelineStore;
+    if !notification
+        .kinds
+        .iter()
+        .any(|kind| matches!(kind, Kind::Timeline | Kind::Runtime))
+    {
+        return None;
+    }
+    match state
+        .store
+        .agent_interaction(&notification.interaction_session_id)
+        .await
+    {
+        Ok(binding) => binding.map(|binding| AgentChangeEvent::Changed(vec![binding.agent_id])),
+        // Unread, it may be any agent's.
+        Err(_) => Some(AgentChangeEvent::Resync),
+    }
+}
+
+/// Sleeps until `deadline`, or for ever without one.
+async fn rest_until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -394,8 +503,9 @@ pub(crate) struct Passed {
 /// page of the busy agents, one of the waiting deliveries, and the agents
 /// it reads at every pass; the next goes on past the pages, so what can't
 /// move now holds up nothing behind it. A delivery is decided only for an
-/// agent read in this pass: one whose turns can't be told now waits, and one
-/// that ended is no longer here to take it.
+/// agent read in this pass: one whose turns can't be told now waits, one that
+/// stopped waits until it runs again, and one that was removed is no longer
+/// here to take it.
 ///
 /// What the rules refuse for one item is said and passed over; the store
 /// failing ends the pass.
@@ -408,12 +518,33 @@ pub(crate) async fn pass(
     let home = HomeId::new(state.scope_id.as_str())
         .map_err(|_| PersonalError::Unavailable("this backend has no home id".to_string()))?;
     route.discover_replies(opened, &home).await?;
+    // After a wake, an agent that runs again without a word of it gets what
+    // waits for it in this pass, ahead of the page it would fill.
+    if std::mem::take(&mut route.recheck) {
+        for agent in route.stopped.clone() {
+            let Ok(agent_id) = AgentIdV1::new(agent.as_str()) else {
+                continue;
+            };
+            // One whose runtime can't be told now stays passed over.
+            if !matches!(
+                reader.read(state, &agent_id).await,
+                AgentTurns::Ended | AgentTurns::Unknown
+            ) {
+                route.stopped.remove(&agent);
+            }
+        }
+    }
     // A pass that goes on past a page has not seen what waits before it:
     // only one from the start may let the route rest. Not so for the busy
     // agents: one that stopped keeps its claim, and would keep it awake.
     let past_a_page = route.pending_after.is_some();
     let pending = opened
-        .pending(&home, route.pending_after.clone(), PASS_LIMIT)
+        .pending(
+            &home,
+            route.pending_after.clone(),
+            PASS_LIMIT,
+            route.stopped.clone(),
+        )
         .await?;
     let busy = opened.busy(route.busy_after.clone(), PASS_LIMIT).await?;
     // Where the next pass goes on: past a full page, or from the start.
@@ -423,6 +554,7 @@ pub(crate) async fn pass(
     let busy_after = (busy.len() == PASS_LIMIT)
         .then(|| busy.last().cloned())
         .flatten();
+    let waited_for: BTreeSet<AgentRef> = pending.iter().map(|(_, agent)| agent.clone()).collect();
     let mut agents: BTreeSet<AgentRef> = busy.into_iter().collect();
     agents.extend(route.live.iter().cloned());
     agents.extend(route.replying.iter().cloned());
@@ -440,6 +572,15 @@ pub(crate) async fn pass(
             continue;
         };
         let here = !matches!(reading, Reading::Exited | Reading::Removed);
+        if matches!(reading, Reading::Exited) {
+            if waited_for.contains(agent) {
+                route.stopped.insert(agent.clone());
+            }
+        } else if route.stopped.remove(agent) {
+            // What waits for it was passed over in this pass: the next
+            // one takes it.
+            passed.waiting = true;
+        }
         if matches!(&count, Count::Set(_, finished) if *finished > 0)
             || matches!(&reading, Reading::Exited | Reading::Waiting { .. })
         {
@@ -455,7 +596,12 @@ pub(crate) async fn pass(
                             Err(_) => passed.waiting = true,
                         }
                     }
-                    if finished.waiting {
+                    // One that stopped before it took the person's words
+                    // waits for them to go: their going wakes the route,
+                    // which finds it again.
+                    if finished.waiting
+                        && !(finished.untaken && matches!(&reading, Reading::Exited))
+                    {
                         route.replying.insert(agent.clone());
                     } else {
                         route.replying.remove(agent);
@@ -504,6 +650,10 @@ pub(crate) async fn pass(
         let Some(&here) = read.get(&agent) else {
             continue;
         };
+        // It waits, unread, for its agent to run again.
+        if route.stopped.contains(&agent) {
+            continue;
+        }
         let present = present(state, &agent, here).await?;
         let planned = opened.plan_delivery(&home, delivery, present).await;
         // What it took claims the agent's next turn.
@@ -770,12 +920,10 @@ fn message(
         ),
         // The person waits on the answer and sees nothing until it comes
         // (#2967): a long one first says what it checks.
-        (None, Author::Person) => "The person is waiting for your answer. Your final response \
-             returns to this conversation automatically unless you already wrote to the person \
-             during this turn. You can write directly with `dure notify -- <text>`. If you do, \
-             send your final answer with it too. If the answer takes longer than about a \
-             minute, first say in one line what you are going to check."
-            .to_owned(),
+        (None, Author::Person) => format!(
+            "The person is waiting for your answer. {HOW_TO_ANSWER} If the answer takes longer \
+             than about a minute, first say in one line what you are going to check."
+        ),
         (None, _) => format!("To answer, run `dure channel post {conversation} -- <text>`."),
     };
     // One that says which message it answers may answer a question of the

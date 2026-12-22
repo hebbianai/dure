@@ -934,7 +934,7 @@ pub struct AgentRuntimeTransitionRecordV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by_operation_id: Option<OperationIdV1>,
     pub journal_revision: i64,
-    /// Additional journal steps for a started workspace target rejected before commit.
+    /// Additional journal steps for a started target rejected before commit.
     #[serde(default, skip_serializing_if = "zero_rejections")]
     pub post_start_rejections: u32,
     pub created_at_ms: i64,
@@ -2985,5 +2985,166 @@ mod tests {
         let moved = serde_json::to_value(move_to_codex()).unwrap();
         let error = serde_json::from_value::<IntentBeforeProviderMoves>(moved).unwrap_err();
         assert!(error.to_string().contains("targetProviderId"), "{error}");
+    }
+
+    #[test]
+    fn a_non_workspace_target_started_transition_can_park_in_repair_required_and_supersede() {
+        let mut plan = intent();
+        plan.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
+        plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "account-home".into(),
+            credential_generation: Some("credential-home-1".into()),
+        };
+        let admitted = AgentRuntimeTransitionRecordV1::admitted(plan.clone()).unwrap();
+        let stopped = advance_agent_runtime_transition_v1(
+            &admitted,
+            &AgentRuntimeTransitionAdvanceRequestV1 {
+                schema_version: 1,
+                operation_id: plan.operation_id.clone(),
+                expected_journal_revision: admitted.journal_revision,
+                advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+                advanced_at_ms: 120,
+            },
+        )
+        .unwrap();
+        let launch_identity = agent_runtime_native_launch_identity_v1(&plan.operation_id);
+        let mut target_authority = native_authority();
+        let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = &mut target_authority else {
+            unreachable!();
+        };
+        authority.binding.session_id = launch_identity.session_id.clone();
+        authority.binding.credential_reference_id = Some("account-home".into());
+        authority.binding.binding_generation = 2;
+        authority.binding.bound_at_ms = 130;
+        authority.updated_at_ms = 130;
+
+        let started = advance_agent_runtime_transition_v1(
+            &stopped,
+            &AgentRuntimeTransitionAdvanceRequestV1 {
+                schema_version: 1,
+                operation_id: plan.operation_id.clone(),
+                expected_journal_revision: stopped.journal_revision,
+                advance: AgentRuntimeTransitionAdvanceV1::TargetStarted {
+                    workspace: None,
+                    authority: Box::new(target_authority.clone()),
+                    launch_idempotency_key: Some(launch_identity.launch_idempotency_key),
+                },
+                advanced_at_ms: 130,
+            },
+        )
+        .unwrap();
+        assert_eq!(started.state, AgentRuntimeTransitionStateV1::TargetStarted);
+
+        let failure = AgentRuntimeTargetFailureV1::new(
+            AgentRuntimeTargetFailureKindV1::AuthorityPublishFailed,
+            "agent_runtime_transition_commit_failed",
+        )
+        .unwrap();
+        // Post-start rejection must retain the exact started target authority.
+        for wrong_update in [
+            AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
+            AgentRuntimeReplacementAuthorityUpdateV1::Replace { authority: None },
+            AgentRuntimeReplacementAuthorityUpdateV1::Replace {
+                authority: Some(Box::new(AgentRuntimeReplacementAuthorityV1(
+                    native_authority(),
+                ))),
+            },
+        ] {
+            assert!(
+                advance_agent_runtime_transition_v1(
+                    &started,
+                    &AgentRuntimeTransitionAdvanceRequestV1 {
+                        schema_version: 1,
+                        operation_id: plan.operation_id.clone(),
+                        expected_journal_revision: started.journal_revision,
+                        advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                            failure: failure.clone(),
+                            replacement_authority: wrong_update,
+                            replacement_workspace: None,
+                        },
+                        advanced_at_ms: 140,
+                    },
+                )
+                .is_err()
+            );
+        }
+
+        let park_request = AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: plan.operation_id.clone(),
+            expected_journal_revision: started.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                failure: failure.clone(),
+                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {
+                    authority: Some(Box::new(AgentRuntimeReplacementAuthorityV1(
+                        target_authority.clone(),
+                    ))),
+                },
+                replacement_workspace: None,
+            },
+            advanced_at_ms: 140,
+        };
+        let parked = advance_agent_runtime_transition_v1(&started, &park_request).unwrap();
+        assert_eq!(parked.state, AgentRuntimeTransitionStateV1::RepairRequired);
+        assert_eq!(parked.journal_revision, 4);
+        assert_eq!(parked.post_start_rejections, 1);
+        assert!(parked.target_authority.is_none());
+        assert!(parked.target_launch_idempotency_key.is_none());
+        assert_eq!(parked.target_failure.as_ref(), Some(&failure));
+        assert_eq!(
+            parked.replacement_authority,
+            Some(AgentRuntimeReplacementAuthorityV1(target_authority.clone()))
+        );
+        // Replaying the exact same post-start rejection is idempotent.
+        assert_eq!(
+            advance_agent_runtime_transition_v1(&parked, &park_request).unwrap(),
+            parked
+        );
+
+        // Superseding transfers the running native target fence to the successor.
+        let mut successor_intent = plan.clone();
+        successor_intent.operation_id = OperationIdV1::new("runtime-transition-repair-2").unwrap();
+        successor_intent.idempotency_key = "repair-after-commit-refusal".into();
+        successor_intent.requested_at_ms = 150;
+        let (superseded, successor) = supersede_agent_runtime_transition_v1(
+            &parked,
+            &AgentRuntimeTransitionSupersedeRequestV1 {
+                schema_version: 1,
+                operation_id: parked.intent.operation_id.clone(),
+                expected_journal_revision: parked.journal_revision,
+                successor_intent,
+                superseded_at_ms: 150,
+            },
+        )
+        .unwrap();
+        assert_eq!(superseded.state, AgentRuntimeTransitionStateV1::Superseded);
+        assert_eq!(superseded.journal_revision, 5);
+        assert_eq!(superseded.post_start_rejections, 1);
+        assert!(superseded.replacement_authority.is_none());
+        assert_eq!(
+            successor.state,
+            AgentRuntimeTransitionStateV1::SourceStopped
+        );
+        assert_eq!(
+            successor.replacement_authority,
+            Some(AgentRuntimeReplacementAuthorityV1(target_authority))
+        );
+
+        // Unrepaired non-repair states and dormant deferred journals cannot carry
+        // post-start rejections.
+        let mut forged_stopped = stopped;
+        forged_stopped.post_start_rejections = 1;
+        forged_stopped.journal_revision += 1;
+        assert!(forged_stopped.validate().is_err());
+
+        let mut dormant =
+            AgentRuntimeTransitionRecordV1::admitted_deferred(AgentRuntimeTransitionIntentV1 {
+                target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+                target_execution_profile: native_selection().execution_profile,
+                ..intent()
+            })
+            .unwrap();
+        dormant.post_start_rejections = 1;
+        assert!(dormant.validate().is_err());
     }
 }

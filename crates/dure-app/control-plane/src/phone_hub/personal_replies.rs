@@ -18,6 +18,15 @@ use crate::{ServiceState, caller_agent_claim::CallerAgentClaimV1};
 use super::personal_direct::KeptAt;
 use super::personal_route::mention_ids;
 
+/// How the person's words are answered, as the agent that received them or
+/// is reminded of them is told. Being kept is not being notified: an agent
+/// that takes one for the other reports it wrongly, or sends it again.
+pub(super) const HOW_TO_ANSWER: &str = "Your final response returns to this conversation \
+    automatically unless you already wrote to the person during this turn. You can write directly \
+    with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in \
+    this conversation is there for the person to read, even when no app or phone could be \
+    notified: the command's receipt says both, and a kept answer is never sent again.";
+
 /// Recovery discovery runs only at route startup or a workspace wake.
 /// These queries never mark a message read or write as the person.
 pub(crate) async fn discover(
@@ -69,6 +78,8 @@ pub(super) struct Finished {
     pub waiting: bool,
     /// This completed turn took Work input but supplied no final text.
     pub unanswered: bool,
+    /// None of the person's words that wait for a reply was taken yet.
+    pub untaken: bool,
 }
 
 pub(super) async fn finish(
@@ -98,6 +109,7 @@ pub(super) async fn finish(
     }) {
         return Ok(Finished {
             waiting: true,
+            untaken: true,
             ..Finished::default()
         });
     }
@@ -117,6 +129,7 @@ pub(super) async fn finish(
         posted: answer == TurnAnswer::Posted,
         waiting: true,
         unanswered: answer == TurnAnswer::NoText,
+        untaken: false,
     })
 }
 
