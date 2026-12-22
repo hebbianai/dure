@@ -59,6 +59,9 @@ interface ChatTurnFailureSurface {
 	readonly recovery: ChatTurnFailureRecovery | undefined;
 	/** None where the composer below has no model pill to open. */
 	readonly modelPicker: ChatModelPicker | undefined;
+	/** Sends the latest failed turn's message again; none while the session
+	 * cannot, or once it did. */
+	readonly resend: (() => void) | undefined;
 }
 
 const ChatTurnFailureSurfaceContext =
@@ -79,17 +82,19 @@ function useModelPickerRequests(): ChatModelPicker {
 export function ChatTurnFailureSurfaceProvider({
 	recovery,
 	offersModelPicker = false,
+	resend,
 	children,
 }: {
 	recovery?: ChatTurnFailureRecovery;
 	offersModelPicker?: boolean;
+	resend?: () => void;
 	children: ReactNode;
 }) {
 	const requests = useModelPickerRequests();
 	const modelPicker = offersModelPicker ? requests : undefined;
 	const value = useMemo(
-		() => ({ recovery, modelPicker }),
-		[recovery, modelPicker],
+		() => ({ recovery, modelPicker, resend }),
+		[recovery, modelPicker, resend],
 	);
 	return (
 		<ChatTurnFailureSurfaceContext.Provider value={value}>
@@ -200,6 +205,9 @@ export function ChatTurnFailureActions({
 						run: surface.modelPicker.open,
 					},
 				}
+			: {}),
+		...(surface?.resend
+			? { retry: { label: t("common.retry"), run: surface.resend } }
 			: {}),
 		// The same check the model picker's footer runs: Settings > General
 		// reports its outcome.

@@ -26,6 +26,7 @@ import {
 	type AgentChatRuntimeInvalidationListener,
 	AgentChatRuntimeInvalidationRelay,
 } from "@/lib/agents/chat/agentChatRuntimeInvalidationRelay";
+import { resendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import {
 	type AgentChatSessionSnapshot,
 	type RestoreRetainedInput,
@@ -169,6 +170,7 @@ export class AgentChatSessionController {
 			update: (patch) => this.update(patch),
 			authority: () => this.requireConversationAuthority(),
 			reobserve: () => this.connect(false),
+			send: (input, restore) => this.submissions.send(input, restore),
 		};
 	}
 
@@ -359,6 +361,10 @@ export class AgentChatSessionController {
 		editOf?: string,
 	): Promise<void> {
 		await this.submissions.send(input, restore, editOf);
+	}
+
+	resendFailedTurn(): Promise<void> {
+		return resendFailedTurn(this.port);
 	}
 
 	deliverFromSender(input: string): Promise<AgentInputDelivery> {

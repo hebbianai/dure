@@ -4106,6 +4106,91 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		}
 	});
 
+	/** A conversation whose latest turn failed, with the message it kept. */
+	const failedTurn = (userInput = "finish the report") => {
+		const value = read();
+		if (value.type !== "page") throw new Error("expected page fixture");
+		value.page.latestFailure = {
+			itemId: "failure-1",
+			createdAtMs: 2,
+			reason: "provider_error",
+			userInput,
+		};
+		return value;
+	};
+
+	it("sends a failed turn's message again once, as the person's, for every surface of the session", async () => {
+		const fixture = client(failedTurn());
+		vi.mocked(fixture.transport.deliverInput).mockResolvedValue("started");
+		const controller = await started(fixture);
+		// Two surfaces press it at once; reads still name the same failure.
+		await Promise.all([
+			controller.resendFailedTurn(),
+			controller.resendFailedTurn(),
+		]);
+		await vi.waitFor(() => expect(fixture.transport.read).toHaveBeenCalled());
+		await settle();
+		await controller.resendFailedTurn();
+		expect(asked(fixture)).toMatchObject([
+			{ input: "finish the report", origin: "person" },
+		]);
+		controller.stop();
+	});
+
+	it("does not send a failed turn's message again once its answer had begun", async () => {
+		const value = failedTurn();
+		if (value.type !== "page") throw new Error("expected page fixture");
+		value.page.liveText = [
+			{
+				streamId: "stream-1",
+				itemId: "stream-1",
+				kind: "assistant",
+				text: "Reading",
+				turnId: null,
+				clientMessageId: "message-1",
+				providerMessageId: "answer-1",
+				updatedAtMs: 3,
+			},
+		];
+		const fixture = client(value);
+		const controller = await started(fixture);
+		await controller.resendFailedTurn();
+		expect(asked(fixture)).toEqual([]);
+		controller.stop();
+	});
+
+	it("keeps a failed turn's resend it could not confirm for Retry, not for a second send", async () => {
+		const fixture = client(failedTurn());
+		const deliver = vi.mocked(fixture.transport.deliverInput);
+		deliver.mockResolvedValueOnce("unconfirmed").mockResolvedValue("started");
+		const controller = await started(fixture);
+		await expect(controller.resendFailedTurn()).rejects.toThrow();
+		expect(controller.getSnapshot()).toMatchObject({
+			retryTurnAvailable: true,
+			resentFailureItemId: "failure-1",
+		});
+		await controller.retryTurn();
+		const [first, again] = asked(fixture);
+		expect(again).toEqual(first);
+		await controller.resendFailedTurn();
+		expect(deliver).toHaveBeenCalledTimes(2);
+		controller.stop();
+	});
+
+	it("says why a failed turn's resend did not go, and offers it again", async () => {
+		// Over the input limit: refused before anything is sent or kept.
+		const fixture = client(failedTurn("x".repeat(256 * 1024 + 1)));
+		const controller = await started(fixture);
+		await expect(controller.resendFailedTurn()).rejects.toThrow();
+		expect(asked(fixture)).toEqual([]);
+		const { actionError, resentFailureItemId, sending } =
+			controller.getSnapshot();
+		expect(actionError).toBeTruthy();
+		expect(resentFailureItemId).toBeUndefined();
+		expect(sending).toBe(false);
+		controller.stop();
+	});
+
 	it("asks again under the same IDs on Retry when it could not confirm the input", async () => {
 		for (const unknown of [
 			new Error("response lost"),
