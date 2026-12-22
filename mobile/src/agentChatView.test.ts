@@ -5,6 +5,7 @@ import {
   createAgentChatView,
   renderAgentChatScreen,
 } from "./agentChatView";
+import workMessages from "../../crates/dure-app/testdata/work-message-v1.json";
 import { allowRefusals } from "./allowRefusals";
 import { t } from "./i18n";
 import { ko } from "./locales/ko";
@@ -224,6 +225,35 @@ describe("the chat of a chat-owned agent", () => {
     // It is no conversation yet, and nobody said it.
     expect(container.textContent).toContain(t("chat.empty"));
     expect(container.querySelectorAll(".chat__row--user")).toHaveLength(0);
+  });
+
+  it("shows a message sent in Work as the person's words and files, never Dure's instructions (#3559)", async () => {
+    const [direct] = workMessages.messages;
+    const withFiles = workMessages.messages.find((message) => message.files.length === 2);
+    if (!withFiles) throw new Error("no work message with files");
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              // A name that begins with a number is the name it was sent by.
+              { kind: "message", sequence: 1, role: "user", text: withFiles.prompt.replace("plan.png", "0-plan.png").replace("notes 1.md", "1-notes.md") },
+              { kind: "message", sequence: 2, role: "agent", text: "Reading it." },
+            ],
+            queued: [{ preview: direct.prompt }],
+          }),
+        ),
+      ),
+    });
+    await flush();
+    const [sent, queued] = [...container.querySelectorAll(".chat__row--user")];
+    expect(sent.querySelector(".chat__p")?.textContent).toBe("The plan");
+    expect([...sent.querySelectorAll(".chat__files li")].map((file) => file.textContent)).toEqual([
+      "0-plan.png",
+      "1-notes.md",
+    ]);
+    expect(queued.querySelector(".chat__p")?.textContent).toBe("Which one?");
+    expect(container.textContent).not.toContain("personal workspace");
   });
 
   it("draws Dure's notices as the desktop does, never as the person's message (#2012, #1799)", async () => {
