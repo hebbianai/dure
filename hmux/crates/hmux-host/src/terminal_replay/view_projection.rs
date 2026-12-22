@@ -2364,6 +2364,11 @@ mod tests {
     /// keeps counting, so how fast the machine is decides nothing.
     fn recv_while_progressing<T>(result: &mpsc::Receiver<T>, steps: &AtomicU64, claim: &str) -> T {
         const STALL: std::time::Duration = std::time::Duration::from_secs(10);
+        // A hang guard far past what the work takes on a busy machine (about
+        // 30 s on one core shared with eight busy loops), for a change that
+        // would slow every step without stopping any.
+        const CEILING: std::time::Duration = std::time::Duration::from_secs(300);
+        let started = std::time::Instant::now();
         let mut counted = steps.load(Ordering::Relaxed);
         loop {
             match result.recv_timeout(STALL) {
@@ -2373,6 +2378,10 @@ mod tests {
                     assert_ne!(
                         now, counted,
                         "{claim}: no step for {STALL:?} after {now} steps"
+                    );
+                    assert!(
+                        started.elapsed() < CEILING,
+                        "{claim}: still not done after {CEILING:?} and {now} steps"
                     );
                     counted = now;
                 }
