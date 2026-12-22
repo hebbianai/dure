@@ -1,4 +1,4 @@
-import { classifyMessageArgs, isHelpFlag, misplacedMessageOption } from "./message-arguments.mjs";
+import { classifyMessageArgs, flagTakenAsMessage, isHelpFlag, misplacedMessageOption } from "./message-arguments.mjs";
 import {
   INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, matchingAgents, qualifiedAgentName,
 } from "./client-registry.mjs";
@@ -566,13 +566,14 @@ async function senderName(scope) {
   return agents.length === 1 ? agentDisplayName(agents[0]) : undefined;
 }
 
+const printSendHelp = () => void process.stdout.write(SEND_HELP);
+
 export async function runSendCommand(args, dependencies) {
   try {
     const asked = checkMessageArgs(args, {
-      leadingPositionals: args[0] === "--to-client" && args[1] === "--parent" ? 0 : 1,
-      help: true, loneFlag: true,
+      leadingPositionals: args[0] === "--to-client" && args[1] === "--parent" ? 0 : 1, help: true,
     });
-    if (asked === "help") return void process.stdout.write(SEND_HELP);
+    if (asked === "help") return printSendHelp();
     return await sendCommand(args, dependencies);
   } catch (error) {
     // The option parser says whether JSON was asked for, as it does for a
@@ -585,17 +586,25 @@ export async function runSendCommand(args, dependencies) {
   }
 }
 
-const MESSAGE_ARGS_REFUSAL = {
-  error: misplacedMessageOption,
-  lone_flag: (token) => `${token} is not an option of dure send. To send it as the message, put it after --. Nothing was sent.`,
-};
+const misusedOption = (message) => Object.assign(invalidSendArguments(message), { exitCode: 2 });
 
-/** What the message arguments ask for: "ok" or "help". Any other outcome is refused. */
+/** What the message arguments ask for: "ok" or "help". A misplaced option is refused. */
 function checkMessageArgs(args, settings) {
   const { outcome, token } = classifyMessageArgs(args, { options: SEND_OPTIONS, ...settings });
-  const refusal = MESSAGE_ARGS_REFUSAL[outcome];
-  if (refusal) throw Object.assign(invalidSendArguments(refusal(token)), { exitCode: 2 });
+  if (outcome === "error") throw misusedOption(misplacedMessageOption(token));
   return outcome;
+}
+
+/** Whether the words the option parser left ask for the usage instead of
+ * being a message. Words that can't be sent as one are refused. */
+function asksForUsage(opts, source, leadingPositionals) {
+  checkMessageArgs(opts.rest, { literal: true, leadingPositionals });
+  if (source !== undefined && opts.rest.length > leadingPositionals) {
+    throw invalidSendArguments("Choose exactly one input source: argv text, --file, or --stdin");
+  }
+  const flag = flagTakenAsMessage(opts, leadingPositionals);
+  if (flag === undefined || isHelpFlag(flag)) return flag !== undefined;
+  throw misusedOption(`${flag} is not an option of dure send. To send it as the message, put it after --. Nothing was sent.`);
 }
 
 /** `args` without a message to a computer's own flags, when it is one. */
@@ -637,7 +646,7 @@ async function sendCommand(args, {
   const terminator = remaining.indexOf("--");
   const track = remaining.some((arg, index) => arg === "--track" && (terminator < 0 || index < terminator));
   const opts = parseOptions(remaining.filter((arg, index) => !(arg === "--track" && (terminator < 0 || index < terminator))));
-  checkMessageArgs(opts.rest, { literal: true, leadingPositionals: 1 });
+  if (asksForUsage(opts, source, 1)) return printSendHelp();
   opts.draftGuard = guard.draftGuard;
   const terminalOnly = terminalOnlyOptions(opts, guard);
   // --backend names the backend whose Agent takes a tracked message.
@@ -645,9 +654,6 @@ async function sendCommand(args, {
   if (tracked && terminalOnly.length) {
     throw invalidSendArguments(`${track ? "--track" : "--backend"} sends a message that is always submitted and followed by its tracking file; ` +
       `${terminalOnly.join(", ")} ${terminalOnly.length === 1 ? "applies" : "apply"} only to untracked input. Nothing was sent.`);
-  }
-  if (source !== undefined && opts.rest.length > 1) {
-    throw invalidSendArguments("Choose exactly one input source: argv text, --file, or --stdin");
   }
   if (remaining.includes("--workspace") && !opts.workspace) throw invalidSendArguments("--workspace requires an ID");
   if (opts.backendSpecified && (!opts.backend || opts.backend.startsWith("-"))) {
@@ -844,10 +850,7 @@ async function runSendToClient({ toClient, clientId, remaining }, { parseOptions
     throw invalidSendArguments(`--to-client takes no ${unsupported.join(", ")}: the message is always kept for the computer, from the agent this runs in. Nothing was sent.`);
   }
   const opts = parseOptions(parsed.remaining);
-  checkMessageArgs(opts.rest, { literal: true });
-  if (parsed.source !== undefined && opts.rest.length > 0) {
-    throw invalidSendArguments("Choose exactly one input source: argv text, --file, or --stdin");
-  }
+  if (asksForUsage(opts, parsed.source, 0)) return printSendHelp();
   const text = await inputText(parsed.source, opts.rest);
   if (!text) throw invalidSendArguments("Input text must not be empty");
   // The outbox is this host's own backend's, where a target with no runtime

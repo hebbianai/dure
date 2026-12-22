@@ -35,6 +35,7 @@ describe("dure send help", () => {
     ["send", "worker", "-h"],
     ["send", "worker", "--from", "lead", "--help"],
     ["send", "worker", "--from", "--help"],
+    ["send", "worker", "--project", "app", "--help"],
     ["send", "--to-client", "worker", "--help"],
     ["send", "--to-client", "--parent", "--help"],
     ["help", "send"],

@@ -7,15 +7,12 @@ const FLAG_SHAPED = /^--?[A-Za-z]\S*$/;
  * an exact own option following a message word is refused; other dashes stay
  * text. Never split an argv entry to inspect words inside a quoted message.
  * `options` maps each accepted spelling to the number of values it consumes.
- * With `loneFlag`, a message that is one flag-shaped word outside `--` is
- * named instead of taken as text: its writer meant an option.
  */
 export function classifyMessageArgs(args, {
   options, leadingPositionals = 0, closed = false, help = false, inlineValues = false,
-  literal = false, helpAfterMessage = false, loneFlag = false, parseOptsImpl,
+  literal = false, helpAfterMessage = false, parseOptsImpl,
 }) {
   let sawMessage = false;
-  let onlyFlag;
   const text = [];
   for (let index = 0; index < args.length; index++) {
     const token = args[index];
@@ -45,10 +42,7 @@ export function classifyMessageArgs(args, {
       if (closed && FLAG_SHAPED.test(token)) return { outcome: "error", token };
     }
     if (leadingPositionals > 0) leadingPositionals--;
-    else {
-      onlyFlag = !sawMessage && !literal && FLAG_SHAPED.test(token) ? token : undefined;
-      sawMessage = true;
-    }
+    else sawMessage = true;
     text.push(token);
   }
   // Feedback's backstop: a shared parser must not silently swallow text
@@ -59,11 +53,20 @@ export function classifyMessageArgs(args, {
       return { outcome: "error" };
     }
   }
-  if (loneFlag && onlyFlag !== undefined) return { outcome: "lone_flag", token: onlyFlag };
   return { outcome: "ok" };
 }
 
 export const isHelpFlag = (token) => token === "--help" || token === "-h";
+
+/** The word that makes a parsed message (`rest` and `literalStart` as
+ * parseOpts leaves them) an option its writer meant instead of text: a help
+ * flag it starts with, or a flag-shaped word it consists of. After `--` every
+ * word is text. */
+export function flagTakenAsMessage({ rest, literalStart = rest.length }, leadingPositionals = 0) {
+  const [word = ""] = rest.slice(leadingPositionals, literalStart);
+  const alone = rest.length === leadingPositionals + 1;
+  return isHelpFlag(word) || (alone && FLAG_SHAPED.test(word)) ? word : undefined;
+}
 
 export const misplacedMessageOption = (token) =>
   `${token} came after the message; put options before the message or before --`;
