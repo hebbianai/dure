@@ -1407,6 +1407,7 @@ mod tests {
     use crate::local_discovery::{DiscoveryKey, DiscoveryRoot};
     use crate::local_protocol::SessionFence;
     use crate::terminal_replay::{TerminalCheckpoint, TerminalReplayLimits};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Barrier, Mutex, mpsc};
 
     struct ParkedViewportAnchor {
@@ -2293,6 +2294,10 @@ mod tests {
             .expect("the real anchor source projection must be parked");
 
         let progress_replay = Arc::clone(&replay);
+        // Each mutation, and each step after them, counts, so the wait below
+        // tells a terminal that the parked projection holds from a slow one.
+        let steps = Arc::new(AtomicU64::new(0));
+        let progress_steps = Arc::clone(&steps);
         let (progress_tx, progress_rx) = mpsc::channel();
         let progress = std::thread::spawn(move || {
             let mut replay = progress_replay.lock().unwrap();
@@ -2306,8 +2311,10 @@ mod tests {
                     b"\x1b[2;1H"
                 };
                 replay.ingest_output(cursor_motion).unwrap();
+                progress_steps.fetch_add(1, Ordering::Relaxed);
             }
             replay.resize(5, 24).unwrap();
+            progress_steps.fetch_add(1, Ordering::Relaxed);
             let encoded_input = replay
                 .encode_structured_input(&terminal_state_protocol::InputIntent {
                     intent: Some(terminal_state_protocol::input_intent::Intent::Text(
@@ -2324,6 +2331,7 @@ mod tests {
             let latest_source = replay
                 .capture_viewport_source(std::slice::from_ref(&latest_request), usize::MAX)
                 .unwrap();
+            progress_steps.fetch_add(1, Ordering::Relaxed);
             drop(replay);
             let latest = latest_source
                 .capture_latest_viewport_frame(&mut live_projection)
@@ -2336,11 +2344,11 @@ mod tests {
                 .unwrap();
         });
 
-        let observed = progress_rx
-            .recv_timeout(std::time::Duration::from_secs(15))
-            .expect(
-                "a parked projection and large hot history must not delay 100k terminal mutations",
-            );
+        let observed = recv_while_progressing(
+            &progress_rx,
+            &steps,
+            "a parked projection and large hot history must not block terminal mutation",
+        );
         release_tx.send(()).unwrap();
         let _ = parked.join().unwrap().unwrap();
         progress.join().unwrap();
@@ -2349,6 +2357,30 @@ mod tests {
         assert_eq!(state_revision, initial_revision + 100_001);
         assert_eq!(latest.through_output_seq, output_seq);
         assert_eq!(latest.state_revision, state_revision);
+    }
+
+    /// Waits for `result` for as long as `steps` keeps rising. A thread that
+    /// a lock holds stops counting, while one that a busy runner only slows
+    /// keeps counting, so how fast the machine is decides nothing.
+    fn recv_while_progressing<T>(result: &mpsc::Receiver<T>, steps: &AtomicU64, claim: &str) -> T {
+        const STALL: std::time::Duration = std::time::Duration::from_secs(10);
+        let mut counted = steps.load(Ordering::Relaxed);
+        loop {
+            match result.recv_timeout(STALL) {
+                Ok(value) => return value,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let now = steps.load(Ordering::Relaxed);
+                    assert_ne!(
+                        now, counted,
+                        "{claim}: no step for {STALL:?} after {now} steps"
+                    );
+                    counted = now;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("{claim}: the mutating thread ended without a result")
+                }
+            }
+        }
     }
 
     #[test]
