@@ -691,6 +691,9 @@ struct ObservedOutcome {
     marker: String,
     /// Where a finished turn's answer is kept.
     result: Option<AnswerSource>,
+    /// The error is a chat child's own login, which its runtime could not be
+    /// reattached on (#2662): no turn failed, so no limit stopped it.
+    on_login: bool,
 }
 
 /// What a child reports now.
@@ -760,6 +763,7 @@ async fn deliver_outcome(
     }
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
     let limit = match observed.outcome {
+        ChildOutcomeV1::Error if observed.on_login => None,
         ChildOutcomeV1::Error => {
             // Recovery may continue a chat child while the next try waits for
             // its runtime, so an error not yet told is read again each time.
@@ -1007,6 +1011,7 @@ async fn observe_child(
                 interface,
                 marker: stopped_marker(&operation_id),
                 result: None,
+                on_login: false,
             }));
         }
         // Nothing to report: one that never ran here is nobody's to hear
@@ -1026,6 +1031,7 @@ async fn observe_child(
             interface: AgentInterface::Terminal,
             marker: format!("exited:{}", authority.terminal_epoch),
             result,
+            on_login: false,
         }));
     }
     let inspection = match held.filter(|held| held.authority == authority) {
@@ -1073,6 +1079,7 @@ async fn observe_child(
         interface: AgentInterface::Terminal,
         marker,
         result,
+        on_login: false,
     }))
 }
 
@@ -1136,7 +1143,13 @@ async fn read_chat(
     else {
         return Ok(None);
     };
-    let mut reading = ConversationOutcome::from_page(&page);
+    // Input behind a login recovery could not reattach the child's runtime
+    // on waits on that error: the child needs attention, and nothing about
+    // it is settled, as its input stays queued (#2662).
+    let login = state
+        .agent_conversation_runtimes
+        .login_failure(&page.binding);
+    let mut reading = ConversationOutcome::from_page(&page).waiting_on_login(&page, login);
     // An idle child settles on its newest finished turn, and an ended one
     // carries its answer, however far behind the tail that turn is.
     let settles_on_turn = reading.provider_exit.is_some()
@@ -1287,35 +1300,42 @@ async fn read_settlement(
 /// it, since nothing runs it now; like a terminal's exit, it carries the
 /// newest answer. A question or approval is known by the request the person
 /// must answer, so two in one turn are two outcomes; a failure by its failed
-/// turn; a result by the turn's `TurnCompleted` row. A running turn, queued
-/// input or an active goal reports nothing.
+/// turn, or by the runtime whose own login failed; a result by the turn's
+/// `TurnCompleted` row. A running turn, queued input or an active goal
+/// reports nothing.
 fn chat_outcome(
     interaction_session_id: &AgentInteractionSessionIdV1,
     reading: &ConversationOutcome,
 ) -> Option<ObservedOutcome> {
     let attention = (reading.activity.attention, &reading.attention_id);
+    let login = reading.activity.login_failure.as_ref();
     let (outcome, id, result) = match (&reading.provider_exit, attention) {
         (Some(exit), _) => (
             ChildOutcomeV1::SessionEnded,
-            exit.as_str(),
+            exit.as_str().to_owned(),
             chat_answer(reading),
         ),
-        (None, (ConversationAttention::ApprovalRequired, Some(id))) => {
-            (ChildOutcomeV1::ApprovalRequired, id.as_str(), None)
-        }
-        (None, (ConversationAttention::InputRequired, Some(id))) => {
-            (ChildOutcomeV1::InputRequired, id.as_str(), None)
-        }
-        (None, (ConversationAttention::Error, _)) => (
-            ChildOutcomeV1::Error,
-            reading.latest_failure.as_ref()?.as_str(),
+        (None, (ConversationAttention::ApprovalRequired, Some(id))) => (
+            ChildOutcomeV1::ApprovalRequired,
+            id.as_str().to_owned(),
             None,
         ),
+        (None, (ConversationAttention::InputRequired, Some(id))) => {
+            (ChildOutcomeV1::InputRequired, id.as_str().to_owned(), None)
+        }
+        (None, (ConversationAttention::Error, _)) => match login {
+            Some(login) => (ChildOutcomeV1::Error, login.attention_id(), None),
+            None => (
+                ChildOutcomeV1::Error,
+                reading.latest_failure.as_ref()?.as_str().to_owned(),
+                None,
+            ),
+        },
         (None, (ConversationAttention::None, _)) if reading.activity.quiescent => {
             let turn = reading.turn_completed.as_ref()?;
             (
                 ChildOutcomeV1::TurnCompleted,
-                turn.item_id.as_str(),
+                turn.item_id.as_str().to_owned(),
                 chat_answer(reading),
             )
         }
@@ -1330,6 +1350,7 @@ fn chat_outcome(
             interaction_session_id.as_str()
         ),
         result,
+        on_login: reading.provider_exit.is_none() && login.is_some(),
     })
 }
 
@@ -2355,6 +2376,7 @@ mod tests {
                     attention,
                     quiescent,
                     last_activity_ms: 1,
+                    login_failure: None,
                 },
                 attention_id: attention_id.map(|id| AgentInteractionRequestIdV1::new(id).unwrap()),
                 turn_completed: Some(CompletedTurn {
@@ -2409,6 +2431,29 @@ mod tests {
         assert_eq!(
             observed(&reading(ConversationAttention::Error, true, None)),
             Some((ChildOutcomeV1::Error, "error:interaction-1:failed-2".into()))
+        );
+        // Queued input behind a login its runtime could not be reattached on
+        // is known by that runtime, not by an earlier failed turn. It needs
+        // attention and ends nothing, and no limit stopped it (#2662).
+        let mut login = reading(ConversationAttention::Error, false, None);
+        login.activity.login_failure = Some(crate::runtime_login_failures::LoginFailure {
+            reason_code: "managed_provider_credential_stale".into(),
+            runtime_generation: "runtime-5".into(),
+        });
+        let waits = chat_outcome(&session, &login).unwrap();
+        assert_eq!(
+            (waits.outcome, waits.marker.as_str(), waits.on_login),
+            (
+                ChildOutcomeV1::Error,
+                "error:interaction-1:login:runtime-5",
+                true
+            )
+        );
+        assert!(waits.outcome.needs_attention() && !waits.outcome.ends_run());
+        assert!(
+            !chat_outcome(&session, &reading(ConversationAttention::Error, true, None))
+                .unwrap()
+                .on_login
         );
         // A conversation that never finished a turn has no result yet.
         let mut fresh = reading(ConversationAttention::None, true, None);

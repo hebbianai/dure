@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+use crate::runtime_login_failures::LoginFailure;
 
 /// How much of a conversation one outcome reading takes. A finished turn's
 /// row is the newest; its answer is usually just before it.
@@ -53,6 +54,9 @@ pub(crate) struct ConversationActivity {
     /// input, open question or active goal.
     pub(crate) quiescent: bool,
     pub(crate) last_activity_ms: i64,
+    /// The own login whose failure the error attention is
+    /// ([`Self::waiting_on_login`]); `None` for any other attention.
+    pub(crate) login_failure: Option<LoginFailure>,
 }
 
 impl ConversationActivity {
@@ -92,7 +96,35 @@ impl ConversationActivity {
             attention,
             quiescent: !working && page.pending_requests.is_empty() && !goal_active,
             last_activity_ms,
+            login_failure: None,
         }
+    }
+
+    /// The reading while runtime recovery could not reattach the
+    /// conversation's runtime on its own login (`login`, as the runtime
+    /// registry keeps it; #2662). Nothing takes the input that waits for
+    /// that runtime until someone signs in again, so the conversation waits
+    /// on that error, unless it waits on a person already. Nothing is
+    /// settled by it: the input stays queued and the conversation stays
+    /// not quiescent, so no reader takes it for idle, finished or ready to
+    /// sleep, and once a runtime registers it reads as its timeline says.
+    pub(crate) fn waiting_on_login(
+        mut self,
+        page: &AgentTimelinePageV1,
+        login: Option<LoginFailure>,
+    ) -> Self {
+        let Some(login) = login else {
+            return self;
+        };
+        if page.queued_inputs.inputs.is_empty() {
+            return self;
+        }
+        self.working = false;
+        if self.attention == ConversationAttention::None {
+            self.attention = ConversationAttention::Error;
+            self.login_failure = Some(login);
+        }
+        self
     }
 
     /// The observation added to a chat occurrence's `runtime`. It rides next
@@ -138,6 +170,16 @@ pub(crate) struct ConversationOutcome {
 }
 
 impl ConversationOutcome {
+    /// [`ConversationActivity::waiting_on_login`], for the whole reading.
+    pub(crate) fn waiting_on_login(
+        mut self,
+        page: &AgentTimelinePageV1,
+        login: Option<LoginFailure>,
+    ) -> Self {
+        self.activity = self.activity.waiting_on_login(page, login);
+        self
+    }
+
     pub(crate) fn from_page(page: &AgentTimelinePageV1) -> Self {
         let activity = ConversationActivity::from_page(page);
         let attention_id = page
@@ -283,7 +325,14 @@ pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) ->
     let Ok(latest) = latest_turn_completed(&state.store, &page.binding).await else {
         return unavailable();
     };
-    Some(ConversationOutcome::from_page(&page).observation(&page.binding, latest))
+    let login = state
+        .agent_conversation_runtimes
+        .login_failure(&page.binding);
+    Some(
+        ConversationOutcome::from_page(&page)
+            .waiting_on_login(&page, login)
+            .observation(&page.binding, latest),
+    )
 }
 
 fn completed_turn(page: &AgentTimelinePageV1) -> Option<CompletedTurn> {

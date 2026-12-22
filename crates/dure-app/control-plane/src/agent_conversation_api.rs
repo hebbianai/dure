@@ -24,6 +24,7 @@ use crate::agent_conversation::{
     AgentConversationErrorV1, AgentConversationNotificationV1, AgentConversationService,
     AgentProviderCommandErrorV1, AgentProviderCommands,
 };
+use crate::runtime_login_failures::{LoginFailure, LoginFailures};
 use crate::{
     BACKEND_ERROR_KIND, BACKEND_PROTOCOL_API, BACKEND_RESPONSE_KIND, BackendDispatchError,
     BackendRequest, MAX_RESPONSE_BYTES, REQUEST_DEADLINE, REQUEST_IO_TIMEOUT, ServiceState,
@@ -227,6 +228,9 @@ pub struct AgentConversationRuntimeRegistry {
     /// turn a relaunch cut off is told on the step their registration wakes
     /// (#3099).
     registered_since: Mutex<BTreeSet<AgentInteractionSessionIdV1>>,
+    /// Each conversation whose exact runtime recovery could not reattach on
+    /// its own login, until a runtime registers for it (#2662).
+    login_failures: LoginFailures,
 }
 
 impl AgentConversationRuntimeRegistry {
@@ -267,11 +271,39 @@ impl AgentConversationRuntimeRegistry {
             BoundRuntime { binding, commands },
         );
         drop(runtimes);
+        self.login_failures.forget(&interaction_session_id);
         if let Ok(mut since) = self.registered_since.lock() {
             since.insert(interaction_session_id);
         }
         self.registered.notify_one();
         Ok(())
+    }
+
+    /// Keeps that recovery could not reattach `binding`'s runtime on its own
+    /// login, with the runtime's code, until a runtime registers for its
+    /// conversation (#2662). A runtime that took the conversation meanwhile
+    /// keeps none. True when readers of the conversation read something new.
+    pub(crate) fn keep_login_failure(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        reason_code: &str,
+    ) -> bool {
+        self.login_failures.keep(binding, reason_code, || {
+            self.runtimes.read().is_ok_and(|runtimes| {
+                runtimes
+                    .get(&binding.interaction_session_id)
+                    .is_some_and(|bound| bound.binding.same_runtime_authority(binding))
+            })
+        })
+    }
+
+    /// Why recovery could not reattach `binding`'s runtime on its own login,
+    /// while that holds for this binding.
+    pub(crate) fn login_failure(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Option<LoginFailure> {
+        self.login_failures.of(binding)
     }
 
     /// Resolves once a runtime has been registered. A registration while
@@ -1517,6 +1549,29 @@ mod tests {
             std::slice::from_ref(&binding.interaction_session_id)
         );
         assert!(registry.take_registered().is_empty());
+    }
+
+    /// What recovery keeps of a runtime's own login lasts until a runtime
+    /// registers for its conversation, and a runtime that took it already
+    /// keeps none (#2662).
+    #[test]
+    fn a_registration_clears_the_login_recovery_could_not_reattach_on() {
+        let registry = AgentConversationRuntimeRegistry::default();
+        let binding = binding();
+        assert!(registry.keep_login_failure(&binding, "codex_app_server_credential_stale"));
+        assert_eq!(
+            registry
+                .login_failure(&binding)
+                .map(|login| login.reason_code),
+            Some("codex_app_server_credential_stale".into())
+        );
+
+        registry
+            .register(binding.clone(), Arc::new(FakeCommands))
+            .unwrap();
+        assert_eq!(registry.login_failure(&binding), None);
+        assert!(!registry.keep_login_failure(&binding, "codex_app_server_credential_stale"));
+        assert_eq!(registry.login_failure(&binding), None);
     }
 
     /// A kept Agent resumed after its stop gets a new runtime in the same

@@ -30,7 +30,9 @@ use tokio::time::{Duration, Instant};
 use crate::agent_conversation::{
     AgentConversationNotificationKindV1, AgentConversationNotificationV1,
 };
-use crate::agent_conversation_api::{serve_subscription, write_subscription_event};
+use crate::agent_conversation_api::{
+    AgentConversationRuntimeRegistry, serve_subscription, write_subscription_event,
+};
 use crate::agent_conversation_outcome::{
     ChatRuntime, ConversationAttention, ConversationOutcome, chat_runtime, latest_turn_completed,
     read_tail,
@@ -87,6 +89,15 @@ pub(crate) struct AgentActivityV1 {
     /// ([`Self::add_background_work`]). The conversation alone can't say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) background_work: Option<bool>,
+    /// The runtime's code for the own login its runtime could not be
+    /// reattached on, beside the error that is (#2662;
+    /// `ConversationActivity::waiting_on_login`). The app's feed leaves it
+    /// out: the app's reader of this record, in every release so far,
+    /// refuses a record with a field it doesn't know
+    /// (`parseDureAgentActivityV1`). A Session listing names it beside the
+    /// row's state (`session_chat_runtime`).
+    #[serde(skip)]
+    pub(crate) reason_code: Option<String>,
 }
 
 impl AgentActivityV1 {
@@ -141,6 +152,8 @@ pub(crate) enum ActivityEvent {
 /// changes nothing it shows sends nothing.
 pub(crate) struct ActivityFeed {
     notifications: broadcast::Receiver<AgentConversationNotificationV1>,
+    /// What runtime recovery keeps of each conversation's own login.
+    runtimes: Arc<AgentConversationRuntimeRegistry>,
     agents: BTreeMap<AgentInteractionSessionIdV1, AgentIdV1>,
     sent: BTreeMap<AgentIdV1, AgentActivityV1>,
     /// The last snapshot holds every chat Agent.
@@ -157,18 +170,21 @@ impl ActivityFeed {
         state: &ServiceState,
     ) -> Result<(Self, Vec<AgentActivityV1>), BackendDispatchError> {
         let notifications = state.agent_conversations.notifications();
-        Self::open_with(&state.store, notifications, COALESCE).await
+        let runtimes = Arc::clone(&state.agent_conversation_runtimes);
+        Self::open_with(&state.store, runtimes, notifications, COALESCE).await
     }
 
-    /// [`Self::open`] with the store alone, reading the changes announced
-    /// within `coalesce` once.
+    /// [`Self::open`] with the store and the runtime registry alone, reading
+    /// the changes announced within `coalesce` once.
     pub(crate) async fn open_with(
         store: &SqliteDomainStore,
+        runtimes: Arc<AgentConversationRuntimeRegistry>,
         notifications: broadcast::Receiver<AgentConversationNotificationV1>,
         coalesce: Duration,
     ) -> Result<(Self, Vec<AgentActivityV1>), BackendDispatchError> {
         let mut feed = Self {
             notifications,
+            runtimes,
             agents: BTreeMap::new(),
             sent: BTreeMap::new(),
             complete: false,
@@ -210,7 +226,7 @@ impl ActivityFeed {
                 );
                 // An Agent that cannot be read now is left out, as if
                 // unobserved, and read again soon.
-                match observe(store, &binding.agent_id).await {
+                match observe(store, &self.runtimes, &binding.agent_id).await {
                     Ok(Some(activity)) => {
                         self.sent.insert(binding.agent_id.clone(), activity);
                     }
@@ -278,7 +294,7 @@ impl ActivityFeed {
                         continue;
                     }
                 };
-                match observe(store, &agent_id).await {
+                match observe(store, &self.runtimes, &agent_id).await {
                     Ok(Some(activity)) => {
                         if self.sent.get(&agent_id) != Some(&activity) {
                             self.sent.insert(agent_id, activity.clone());
@@ -346,9 +362,11 @@ fn absorb(
 /// runtime runs, is changing or was stopped; the conversation says what it
 /// is doing. Observation takes no Agent lock, so it never waits behind a
 /// long operation: every runtime commit announces itself, and the next read
-/// sees it.
+/// sees it. What runtime recovery keeps of the conversation's own login
+/// (`runtimes`) is announced the same way.
 pub(crate) async fn observe(
     store: &SqliteDomainStore,
+    runtimes: &AgentConversationRuntimeRegistry,
     agent_id: &AgentIdV1,
 ) -> Result<Option<AgentActivityV1>, String> {
     let (lifecycle, binding) = match chat_runtime(store, agent_id).await? {
@@ -359,23 +377,29 @@ pub(crate) async fn observe(
         }
         None => return Ok(None),
     };
-    activity(store, lifecycle, binding).await.map(Some)
+    activity(store, runtimes, lifecycle, binding)
+        .await
+        .map(Some)
 }
 
 async fn activity(
     store: &SqliteDomainStore,
+    runtimes: &AgentConversationRuntimeRegistry,
     lifecycle: ActivityLifecycle,
     binding: AgentInteractionBindingV1,
 ) -> Result<AgentActivityV1, String> {
     let unavailable = |_| "agent_activity_unavailable".to_string();
-    let (working, attention, attention_id) = if lifecycle == ActivityLifecycle::Running {
+    let (working, attention, attention_id, reason_code) = if lifecycle == ActivityLifecycle::Running
+    {
         let page = read_tail(store, &binding, 1)
             .await
             .map_err(unavailable)?
             .ok_or_else(|| "agent_activity_binding_changed".to_string())?;
-        let outcome = ConversationOutcome::from_page(&page);
-        let attention_id = match outcome.activity.attention {
-            ConversationAttention::Error => outcome
+        let login = runtimes.login_failure(&page.binding);
+        let outcome = ConversationOutcome::from_page(&page).waiting_on_login(&page, login);
+        let attention_id = match (outcome.activity.attention, &outcome.activity.login_failure) {
+            (ConversationAttention::Error, Some(login)) => Some(login.attention_id()),
+            (ConversationAttention::Error, None) => outcome
                 .latest_failure
                 .map(|failure| failure.as_str().to_owned()),
             _ => outcome.attention_id.map(|id| id.as_str().to_owned()),
@@ -384,9 +408,13 @@ async fn activity(
             outcome.activity.working,
             outcome.activity.attention,
             attention_id,
+            outcome
+                .activity
+                .login_failure
+                .map(|login| login.reason_code),
         )
     } else {
-        (false, ConversationAttention::None, None)
+        (false, ConversationAttention::None, None, None)
     };
     // `0` before the first finished turn, as a Host's count starts.
     let completed = latest_turn_completed(store, &binding)
@@ -408,6 +436,7 @@ async fn activity(
         timeline_epoch: binding.timeline_epoch,
         turn_completed_sequence: completed.to_string(),
         background_work: None,
+        reason_code,
     })
 }
 
@@ -499,6 +528,7 @@ mod tests {
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "0".into(),
             background_work: None,
+            reason_code: None,
         };
         assert_eq!(
             event_body("request-1", ActivityEvent::Snapshot(vec![activity.clone()])),
@@ -528,6 +558,50 @@ mod tests {
         assert_eq!(changes["changes"], json!([]));
         assert_eq!(changes["removed"], json!(["agent-2"]));
         assert!(changes.get("agents").is_none());
+    }
+
+    /// The app's reader of the feed, in every release so far, refuses a
+    /// record with a field it doesn't know (`parseDureAgentActivityV1`), so
+    /// the feed leaves out the code of a login that failed (#2662). The Chat
+    /// still reads as waiting on an error, which every app shows.
+    #[test]
+    fn the_feed_sends_only_fields_every_app_reads() {
+        let activity = AgentActivityV1 {
+            agent_id: AgentIdV1::new("agent-1").unwrap(),
+            interaction_session_id: AgentInteractionSessionIdV1::new("interaction-1").unwrap(),
+            lifecycle: ActivityLifecycle::Running,
+            activity: "waiting",
+            attention: "error",
+            attention_id: Some("login:runtime-1".into()),
+            timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
+            turn_completed_sequence: "3".into(),
+            background_work: None,
+            reason_code: Some("managed_provider_credential_stale".into()),
+        };
+        let body = event_body(
+            "request-1",
+            ActivityEvent::Changes {
+                changes: vec![activity],
+                removed: Vec::new(),
+            },
+        );
+        let record = body["changes"][0].as_object().unwrap();
+        let read = BTreeSet::from([
+            "agentId",
+            "interactionSessionId",
+            "lifecycle",
+            "activity",
+            "attention",
+            "attentionId",
+            "timelineEpoch",
+            "turnCompletedSequence",
+        ]);
+        assert!(
+            record.keys().all(|key| read.contains(key.as_str())),
+            "{record:?}"
+        );
+        assert_eq!(record["activity"], "waiting");
+        assert_eq!(record["attention"], "error");
     }
 
     #[test]

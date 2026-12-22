@@ -55,7 +55,7 @@ use super::chat_watch::{self, ChatFeed, ChatNews, Conversation, Untold};
 use super::live_states::RowsWriter;
 use crate::ServiceState;
 use crate::agent_conversation_activity::AgentActivityV1;
-use crate::agent_conversation_api::AgentConversationApi;
+use crate::agent_conversation_api::{AgentConversationApi, AgentConversationRuntimeRegistry};
 use crate::host_pass::{Between, HostReader, HostReading, Nudges};
 
 pub(super) type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -344,6 +344,8 @@ struct Watch {
     store: Arc<SqliteDomainStore>,
     /// Announces each change to a conversation.
     conversations: Arc<AgentConversationApi<SqliteDomainStore>>,
+    /// What runtime recovery keeps of each conversation's own login.
+    runtimes: Arc<AgentConversationRuntimeRegistry>,
     /// The feed of the chat agents, while the watch runs.
     chats: Option<ChatFeed>,
     /// The chat agents whose alert did not get out yet.
@@ -364,6 +366,7 @@ impl Watch {
         Self {
             store: Arc::clone(&state.store),
             conversations: Arc::clone(&state.agent_conversations),
+            runtimes: Arc::clone(&state.agent_conversation_runtimes),
             chats: None,
             untold: Untold::new(),
             now_ms,
@@ -441,6 +444,7 @@ impl Watch {
             let changes = self.conversations.notifications();
             self.chats = Some(ChatFeed::open(
                 Arc::clone(&self.store),
+                Arc::clone(&self.runtimes),
                 changes,
                 Some((Arc::clone(&now.rows), Writer::Alerts)),
             ));

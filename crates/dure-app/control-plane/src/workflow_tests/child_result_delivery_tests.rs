@@ -1,3 +1,4 @@
+mod login_wait;
 mod stops;
 
 use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of};

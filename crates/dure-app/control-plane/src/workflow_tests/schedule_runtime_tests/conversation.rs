@@ -107,6 +107,7 @@ async fn conversation_state_names_work_questions_failures_and_idle() {
             attention: ConversationAttention::None,
             quiescent: true,
             last_activity_ms: chat.binding.updated_at_ms,
+            login_failure: None,
         }
     );
 
@@ -154,6 +155,63 @@ async fn conversation_state_names_work_questions_failures_and_idle() {
         ),
         (ConversationAttention::Error, true, 50),
         "a failed turn is idle and still counts as the newest activity"
+    );
+}
+
+/// Queued input behind a login that runtime recovery could not reattach the
+/// runtime on waits on that error, and only that input: nothing else in the
+/// conversation changes, and it is never quiescent, so a schedule never
+/// takes it for idle (#2662).
+#[tokio::test]
+async fn queued_input_behind_a_failed_login_waits_on_that_error() {
+    let chat = chat_agent().await;
+    let idle = conversation::read(&chat.state, &chat.binding)
+        .await
+        .unwrap();
+    let login = || {
+        Some(crate::runtime_login_failures::LoginFailure {
+            reason_code: "managed_provider_credential_unavailable".into(),
+            runtime_generation: chat.binding.runtime.runtime_generation.clone(),
+        })
+    };
+    let mut queued = idle.clone();
+    queued.queued_inputs.inputs = vec![dure_app::AgentQueuedInputV1 {
+        client_message_id: AgentClientMessageIdV1::new("message-2").unwrap(),
+        sequence: 1,
+        preview: "continue the work".into(),
+        notice: None,
+    }];
+    let before = ConversationActivity::from_page(&queued);
+    assert!(before.working && !before.quiescent);
+
+    let waiting = before.clone().waiting_on_login(&queued, login());
+    assert_eq!(
+        waiting,
+        ConversationActivity {
+            working: false,
+            attention: ConversationAttention::Error,
+            login_failure: login(),
+            ..before.clone()
+        }
+    );
+    assert!(!waiting.quiescent);
+    assert_eq!(
+        waiting.observation(),
+        json!({"activity": "waiting", "attention": "error"})
+    );
+    // Without the failure, or without input that waits, nothing changes.
+    assert_eq!(before.clone().waiting_on_login(&queued, None), before);
+    assert_eq!(
+        ConversationActivity::from_page(&idle).waiting_on_login(&idle, login()),
+        ConversationActivity::from_page(&idle)
+    );
+    // A person's question still outranks it.
+    let mut asking = queued;
+    asking.pending_requests = vec![pending(AgentPendingRequestKindV1::Question, &chat.binding)];
+    let asked = ConversationActivity::from_page(&asking).waiting_on_login(&asking, login());
+    assert_eq!(
+        (asked.working, asked.attention, asked.login_failure),
+        (false, ConversationAttention::InputRequired, None)
     );
 }
 

@@ -1881,6 +1881,35 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
       ]);
   });
 
+  it("shows a Chat whose prompt waits behind a login that failed as an error, whatever code its backend names (#2662)", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const waiting = (index, overrides) => hmuxSession(index, {
+      provider_id: "claude", agentRuntimeState: hostWaiting,
+      chatRuntime: chatRuntime({ agentId: `agent-chat-${index}`, activity: "waiting", attention: "error",
+        attentionId: `login:runtime-${index}`, ...overrides }),
+    });
+    const remote = installRemoteBackendFixture(root, [
+      waiting(1, { reasonCode: "claude_conversation_credential_unavailable" }),
+      // A code this client doesn't know, and a backend that names none.
+      waiting(2, { reasonCode: "provider_login_v9" }),
+      waiting(3, {}),
+    ]);
+    const env = remoteEnvironment(root, remote);
+
+    const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], env);
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], env);
+
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    expect([1, 2, 3].map((index) => rowOf(table.stdout, `session-${index}`)[ACTIVITY]))
+      .toEqual(["error", "error", "error"]);
+    expect(table.stdout).not.toContain("credential_unavailable");
+    expect(table.stdout).not.toContain("provider_login_v9");
+    const chats = JSON.parse(json.stdout).sessions.map(({ chatRuntime: chat }) => chat);
+    expect(chats.map((chat) => [chat.activity, chat.attention, chat.attentionId, "reasonCode" in chat]))
+      .toEqual([1, 2, 3].map((index) => ["waiting", "error", `login:runtime-${index}`, false]));
+  });
+
   it("shows a Chat agent's background work after its turn as a terminal agent's (#2723)", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
