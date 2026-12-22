@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { APP_BACKEND_ID } from "./app-control-location.mjs";
-import { agentDisplayName, agentPlacement, backendProfileId } from "./client-registry.mjs";
+import { agentDisplayName, agentMayRunOn, agentNamedBackend, agentPlacement, backendProfileId } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
 import { exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
@@ -83,8 +83,9 @@ async function askedHere(backend, resolveAppBackend) {
  * Agent list, which names agents also while the app is closed, or by an
  * exact Agent ID, which the backend confirms. `listed` says whether that
  * list holds the Agent, which the Work view needs to show it; it is left
- * out when there is no list to ask. */
-function namedAgent(selector, registry, code) {
+ * out when there is no list to ask. `elsewhere` is the backend that list
+ * names for it, when that is another than `backend`. */
+function namedAgent(selector, registry, backend, code) {
   let agent;
   try {
     agent = registryAgent(selector, registry, { code, exactAgentId: true });
@@ -93,6 +94,7 @@ function namedAgent(selector, registry, code) {
   }
   return { agentId: agent.id, name: agentDisplayName(agent) ?? agent.id, project: agent.project,
     here: agentPlacement(agent) === APP_BACKEND_ID,
+    elsewhere: agentMayRunOn(agent, backend) ? undefined : agentNamedBackend(agent),
     ...(registry?.state === "available" ? { listed: registry.agents.includes(agent) } : {}) };
 }
 
@@ -130,15 +132,16 @@ export async function collectAgentManagerChoice({ selectors, parent, runParent =
   try {
     const named = new Map();
     for (const selector of selectors) {
-      const agent = namedAgent(selector, registry, "agent");
+      const agent = namedAgent(selector, registry, backend, "agent");
+      if (agent.elsewhere) {
+        throw new AgentManagerError("agent_manager_agent_not_found",
+          `${agent.name} runs on backend ${agent.elsewhere}. Repeat the command with --backend ${agent.elsewhere}.`);
+      }
       named.set(agent.agentId, agent);
     }
-    const manager = parent === undefined ? null : namedAgent(parent, registry, "manager");
+    const manager = parent === undefined ? null : namedAgent(parent, registry, backend, "manager");
     const here = await askedHere(backend, resolveAppBackend);
     const managerHere = here !== undefined && manager?.here === true;
-    if (managerHere && [...named.values()].some((agent) => agent.here)) {
-      throw new AgentManagerError("agent_manager_agent_not_found", REFUSALS.agent_manager_agent_not_found);
-    }
     // The Work view offers only a manager of the agents' own project; the
     // app's Agent list names the projects when it names both sides.
     if (!managerHere && manager?.project &&

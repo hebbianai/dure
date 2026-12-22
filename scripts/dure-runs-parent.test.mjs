@@ -185,6 +185,8 @@ describe("dure runs parent for an agent of a server", () => {
     placed(agent("agent-two", "lead-two", "dure"), "local"),
     placed(agent("agent-there", "lead-there", "dure-server"), "build-box"),
     placed(agent("agent-w1", "worker", "dure-server"), "build-box"),
+    { ...agent("agent-host", "host-worker", "dure-server"),
+      runtimeBinding: { source: "ssh", hostId: "host-1", sessionId: "session-h", workspaceId: "workspace-h" } },
   ] };
   const server = { profile: { id: "build-box", transport: { kind: "ssh" },
     expected: { capabilities: [AGENT_MANAGER_CAPABILITY] } } };
@@ -248,10 +250,18 @@ describe("dure runs parent for an agent of a server", () => {
     expect(await move(["--parent", "lead-there"], { here })).toMatchObject({ asked: [], report });
   });
 
-  it("is no agent of this computer", async () => {
-    const { report, asked } = await move(["--parent", "lead-here"], { moved: "lead-two" });
-    expect(asked).toEqual([]);
-    expect(report).toMatchObject({ ok: false, error: { code: "agent_manager_agent_not_found" } });
+  it("names the backend to select when the app's Agent list places the agent on another", async () => {
+    const elsewhere = (name, id) => ({ asked: [], report: { ok: false, error: { code: "agent_manager_agent_not_found",
+      message: `${name} runs on backend ${id}. Repeat the command with --backend ${id}.` } } });
+    const local = { profile: { id: "local", transport: { kind: "local" },
+      expected: { capabilities: [AGENT_MANAGER_CAPABILITY] } } };
+    // Without --backend, before the projects of the two sides are compared.
+    expect(await move(["--parent", "lead-here"], { on: local })).toMatchObject(elsewhere("worker", "build-box"));
+    expect(await move(["--parent", "lead-here"], { moved: "lead-two" })).toMatchObject(elsewhere("lead-two", "local"));
+  });
+
+  it("is asked for on the selected backend when the list names only its SSH host", async () => {
+    expect((await move(["--parent", "lead-here"], { moved: "host-worker" })).report.ok).toBe(true);
   });
 
   it("moves on its server as before where this computer has no such record", async () => {
