@@ -7,7 +7,7 @@
 
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { AllowShown } from "./approvalUnshown";
-import { invoke } from "./invokeCommand";
+import { invoke } from "@tauri-apps/api/core";
 import type { ConversationRefusal, ConversationSession } from "./ipc";
 import type { RemoteSession } from "./sessions";
 

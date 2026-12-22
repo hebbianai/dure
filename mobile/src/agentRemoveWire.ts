@@ -4,7 +4,7 @@
  */
 
 import type { HubAgentRemoveRefusal } from "@/lib/hub/agentRemoveWire";
-import { invoke } from "./invokeCommand";
+import { invoke } from "@tauri-apps/api/core";
 
 export interface AgentRemoveOutcome {
 	removed: boolean;

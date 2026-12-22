@@ -8,7 +8,7 @@ import {
 import { t } from "./i18n";
 
 const invoked = vi.hoisted(() => vi.fn(async () => ["/tmp/agent-ide-drop-1/0-pasted-image.png"]));
-vi.mock("./invokeCommand", () => ({ invoke: invoked }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invoked, isTauri: () => false }));
 
 const image = () => {
 	const bytes = new Uint8Array([137, 80, 78, 71]);

@@ -9,7 +9,7 @@ import type { TeamQuery, TeamRefused } from "@/lib/team/client/contract";
 import type { TeamAnswerGiven } from "@/lib/team/teamModel";
 import type { Document } from "@/lib/team/client/wireReaders";
 import { readHostDocument } from "@/lib/team/client/hostDocument";
-import { invoke } from "./invokeCommand";
+import { invoke } from "@tauri-apps/api/core";
 import { placeOf } from "./personalPlaces";
 
 /** What `hub_open` carries of it. Absent from an older computer. */

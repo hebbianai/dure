@@ -7,8 +7,7 @@
  * and fails when it could not be opened. `ended` is always the last notice.
  */
 
-import { Channel } from "@tauri-apps/api/core";
-import { invoke } from "./invokeCommand";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { placeOf } from "./personalPlaces";
 import type {
   AgentChatTarget,

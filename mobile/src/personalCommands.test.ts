@@ -4,7 +4,7 @@ import vector from "../../crates/dure-hub-protocol/testdata/personal-v1.json";
 import { type PersonalCommand, type PersonalQuery, personalCommands, readPersonal } from "./personalCommands";
 
 const native = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock("./invokeCommand", () => ({ invoke: native.invoke }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: native.invoke }));
 
 const answer = (document: { answer?: unknown }) => readHostAnswer(document.answer, () => "agent");
 

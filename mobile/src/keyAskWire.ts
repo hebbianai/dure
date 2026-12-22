@@ -4,7 +4,7 @@
  * and the one command that answers one.
  */
 
-import { invoke } from "./invokeCommand";
+import { invoke } from "@tauri-apps/api/core";
 
 /**
  * A server key that waits on the person, as the computer built it from its

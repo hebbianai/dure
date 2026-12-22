@@ -1,10 +1,9 @@
 import type { NewAnswer, NewInput, NewOffer, NewResult } from "./newAgent";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubAgentSetting, HubAgentSettingRefusal } from "@/lib/hub/agentSettingWire";
-import { Channel } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { agentPromptCommands } from "./agentPromptCommands";
 import { watchCommands } from "./watchCommands";
-import { invoke } from "./invokeCommand";
 import type { BackgroundWorkAnswer } from "./backgroundWork";
 import type { AlertActions, PushActivation } from "./pushActivation";
 import type { ServerReport } from "./census";
@@ -259,7 +258,7 @@ export interface FolderBrowserOutcome {
   code: string | null;
 }
 
-export interface SourceControlFile {
+interface SourceControlFile {
   path: string;
   /** git name-status 첫 글자: A/M/D/R/C/T. */
   status: string;
@@ -443,7 +442,7 @@ interface SourceControlChecks {
   pending: number;
 }
 
-export interface SourceControlReview {
+interface SourceControlReview {
   number: number;
   title: string;
   /** 호스트가 부르는 그대로 — `OPEN` / `CLOSED` / `MERGED`. */
@@ -467,14 +466,14 @@ export interface SourceControlReview {
 
 /** Rust `SourceControlCommit` — 커밋 하나. */
 /** Rust `SourceControlReviewer` — 리뷰어 시트의 한 줄. */
-export interface SourceControlReviewer {
+interface SourceControlReviewer {
   login: string;
   /** 커밋이 들고 있는 이름. 비어 있으면 화면이 로그인만 그린다. */
   name: string;
 }
 
 /** Rust `SourceControlBranch` — 전환 시트의 한 줄. */
-export interface SourceControlBranch {
+interface SourceControlBranch {
   name: string;
   current: boolean;
   /** 다른 워크트리가 쓰고 있으면 그 경로. git 이 두 번째 체크아웃을 거절한다. */
@@ -482,7 +481,7 @@ export interface SourceControlBranch {
   when: string | null;
 }
 
-export interface SourceControlCommit {
+interface SourceControlCommit {
   short_sha: string;
   subject: string;
   author: string;

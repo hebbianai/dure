@@ -196,7 +196,7 @@ function literalLookups(
 }
 
 /** Korean the phone's modules write out: source text that is its own key, and
- * words a module shows without a lookup (a demo answer). */
+ * words a module shows without a lookup. */
 function koreanLiterals(modules: readonly ts.SourceFile[]) {
 	const found: { text: string; file: string }[] = [];
 	for (const source of modules) {

@@ -6,9 +6,8 @@ import { bytesToBase64 } from "@/lib/platform/base64";
 import { shellQuote } from "@/lib/platform/shell";
 import { t } from "./i18n";
 import { describeError, errorCode } from "./commandError";
-import { invoke as tauriInvoke, isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { type PasteRoute, type PastedTerminal, pasteRoutes } from "./allSessions";
-import { invoke } from "./invokeCommand";
 
 export type TerminalPasteContent =
 	| { kind: "text"; text: string }
@@ -27,7 +26,7 @@ export async function readTerminalClipboard(): Promise<
 > {
 	if (isTauri())
 		return (
-			(await tauriInvoke<TerminalPasteContent | null>("read_terminal_clipboard")) ??
+			(await invoke<TerminalPasteContent | null>("read_terminal_clipboard")) ??
 			undefined
 		);
 	const items = await navigator.clipboard.read();

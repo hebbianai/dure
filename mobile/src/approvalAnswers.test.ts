@@ -33,13 +33,12 @@ import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import { watchCommands } from "./watchCommands";
 
-/** Every source under `root` but tests and the demo, whose answers reach no
- * agent, by its path from there. */
+/** Every source under `root` but tests, by its path from there. */
 function sources(root: string, extension: string): ReadonlyMap<string, string> {
 	return new Map(
 		readdirSync(root, { recursive: true, encoding: "utf8" })
 			.map((name) => name.replaceAll("\\", "/"))
-			.filter((name) => name.endsWith(extension) && !name.endsWith(`.test${extension}`) && !name.startsWith("demo/"))
+			.filter((name) => name.endsWith(extension) && !name.endsWith(`.test${extension}`))
 			.sort()
 			.map((name) => [name, readFileSync(join(root, name), "utf8")]),
 	);
