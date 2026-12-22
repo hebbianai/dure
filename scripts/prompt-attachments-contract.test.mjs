@@ -78,8 +78,9 @@ describe("a message the person wrote in Work", () => {
     expect(split.attachments.every(({ received }) => received === true)).toBe(true);
   });
 
-  // The backend ends every line it writes; the others are previews, cut short.
-  it.each(work.messages.filter(({ prompt }) => prompt.endsWith("\n")))(
+  // The backend ends its last line and writes none after it; the others are
+  // previews, cut short.
+  it.each(work.messages.filter(({ prompt }) => /[^\n]\n$/.test(prompt)))(
     "opens and is written back word for word: $case",
     ({ prompt }) => {
       const message = openWorkMessage(prompt);
