@@ -781,7 +781,7 @@ jobs:
     # the lints, which also read that code. The runtime and the Host link the
     # exact-pin Ghostty core, which this job prepares for macOS. `hmux-linux`
     # runs every crate's tests, and `linux-lints` formats the workspace and lints
-    # it for Linux and Windows (#2866).
+    # it for Linux, Windows and iOS (#2866, #3449).
     runs-on: macos-15
     # The merge queue merges nothing while the entry at its front waits for
     # this job, so a hang stops here (#1598).

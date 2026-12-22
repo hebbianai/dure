@@ -1464,13 +1464,15 @@ describe("public CI workflow wiring", () => {
 
   // Runs the Linux lint script in a fixture whose cargo and rustc only record
   // what they were asked, and whose cargo checks the stand-ins are in place.
-  function runLinuxLints({ windowsTarget = true, existing = {}, failOn = "" } = {}) {
+  function runLinuxLints({ windowsTarget = true, iosTarget = true, existing = {}, failOn = "" } = {}) {
     const { cwd } = repositoryFixture();
     const bin = join(cwd, ".stub-bin");
     const log = join(cwd, "commands.log");
     const windowsLibdir = join(cwd, "windows-libdir");
+    const iosLibdir = join(cwd, "ios-libdir");
     mkdirSync(bin);
     if (windowsTarget) mkdirSync(windowsLibdir);
+    if (iosTarget) mkdirSync(iosLibdir);
     mkdirSync(join(cwd, "src-tauri"));
     writeFileSync(
       join(cwd, "src-tauri/tauri.conf.json"),
@@ -1482,7 +1484,18 @@ describe("public CI workflow wiring", () => {
     }
     writeFileSync(
       join(bin, "rustc"),
-      `#!/bin/sh\ncase "$1" in\n-vV) echo "host: x86_64-unknown-linux-gnu" ;;\n--print) echo "${windowsLibdir}" ;;\nesac\n`,
+      [
+        "#!/bin/sh",
+        'case "$1" in',
+        '-vV) echo "host: x86_64-unknown-linux-gnu" ;;',
+        "--print)",
+        '  case "$4" in',
+        `  x86_64-pc-windows-msvc) echo "${windowsLibdir}" ;;`,
+        `  aarch64-apple-ios) echo "${iosLibdir}" ;;`,
+        "  esac ;;",
+        "esac",
+        "",
+      ].join("\n"),
       { mode: 0o755 },
     );
     const standInChecks = STAND_INS.map((path) => `[ -e ${path} ] || echo "missing ${path}" >>"${log}"`).join("\n");
@@ -1513,15 +1526,18 @@ describe("public CI workflow wiring", () => {
     ]);
     expect(packageScripts["verify:push:rust-linux"]).toBe(LINUX_LINTS);
     expect(LINUX_LINTED_JOBS).toEqual(["runHmuxChecks", "runDesktopChecks"]);
-    // The commands of the Hmux and desktop gates. On a Mac the test runner only
+    expect(RUST_JOB_SCOPES.runHmuxChecks).toContain("hmux-mobile-compat");
+    // The commands of the Hmux and desktop gates, including the phone's iOS
+    // lint of hmux-client (`pnpm hmux:mobile`). On a Mac the test runner only
     // adds its Ghostty proof to one, and another drops the proof again.
-    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows", "desktop:windows"]
+    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows", "desktop:windows", "hmux:mobile"]
       .flatMap((name) => packageScripts[name].split(" && "))
       .map((command) => command.replace(/^(?:node scripts\/run-hmux-tests\.mjs --|env -u HMUX_GHOSTTY_VT_PROOF_PREFIX) /, ""));
     // The runtime has one configuration, linted for Linux and for Windows,
     // the Windows one without the Mac's proof that the macOS job exports.
     expect(gate.filter((command) => command.includes("terminal-state-stream"))).toHaveLength(0);
     expect(packageScripts["hmux:windows"]).toMatch(/^env -u HMUX_GHOSTTY_VT_PROOF_PREFIX cargo clippy .*--target x86_64-pc-windows-msvc /);
+    expect(packageScripts["verify:push:hmux-mobile-compat"]).toBe("pnpm hmux:mobile");
     expect(packageScripts["verify:push:desktop"]).toContain("pnpm desktop:windows");
     const desktop = packageScripts["verify:push:desktop"].split(" && ").find((command) => command.startsWith("cargo clippy"));
     const { run, commands: ran } = runLinuxLints();
@@ -1546,17 +1562,29 @@ describe("public CI workflow wiring", () => {
     for (const path of STAND_INS) expect(existsSync(join(failed.cwd, path)), path).toBe(false);
   });
 
-  it("skips the Windows lints with a note only where the Windows target is missing", () => {
-    const { run, commands } = runLinuxLints({ windowsTarget: false });
-    expect(run.status, run.stderr).toBe(0);
-    expect(commands.filter((line) => line.includes("--target"))).toEqual([]);
-    expect(commands.at(-1)).toContain("--package dure");
-    expect(run.stdout).toContain(
+  it("skips the Windows and iOS lints with a note only where their target is missing", () => {
+    const windows = runLinuxLints({ windowsTarget: false });
+    expect(windows.run.status, windows.run.stderr).toBe(0);
+    expect(windows.commands.filter((line) => line.includes("x86_64-pc-windows-msvc"))).toEqual([]);
+    expect(windows.commands.filter((line) => line.includes("aarch64-apple-ios"))).toHaveLength(1);
+    expect(windows.commands.at(-1)).toContain("--package dure");
+    expect(windows.run.stdout).toContain(
       "Skipped the Windows lints: the x86_64-pc-windows-msvc target is not installed (rustup target add x86_64-pc-windows-msvc).",
     );
+
+    const ios = runLinuxLints({ iosTarget: false });
+    expect(ios.run.status, ios.run.stderr).toBe(0);
+    expect(ios.commands.filter((line) => line.includes("aarch64-apple-ios"))).toEqual([]);
+    expect(ios.commands.filter((line) => line.includes("x86_64-pc-windows-msvc"))).toHaveLength(2);
+    expect(ios.commands.at(-1)).toContain("--package dure");
+    expect(ios.run.stdout).toContain(
+      "Skipped the iOS lint: the aarch64-apple-ios target is not installed (rustup target add aarch64-apple-ios).",
+    );
+
     // rustup installs every target the toolchain file lists, so CI never skips them.
     const { toolchain } = parseToml(readFileSync(resolve(repositoryRoot, "rust-toolchain.toml"), "utf8"));
     expect(toolchain.targets).toContain("x86_64-pc-windows-msvc");
+    expect(toolchain.targets).toContain("aarch64-apple-ios");
   });
 
   it("checks the desktop app in CI with the local gate's commands that need its Mac, and names where the others run", () => {

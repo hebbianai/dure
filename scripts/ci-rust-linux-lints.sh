@@ -6,8 +6,9 @@
 # Run it from the repository root on Linux. It needs the repository's pinned
 # Rust (rustup installs it from rust-toolchain.toml) and the libraries the
 # desktop app builds against (`pnpm app:linux:doctor` names the missing ones).
-# The Windows lints need the x86_64-pc-windows-msvc target, which that
-# toolchain file lists; without it they are skipped with a note.
+# The Windows and iOS lints need the x86_64-pc-windows-msvc and
+# aarch64-apple-ios targets, which that toolchain file lists; without one, its
+# lints are skipped with a note.
 set -eu
 
 run() {
@@ -61,6 +62,16 @@ if [ -d "$(rustc --print target-libdir --target "$windows")" ]; then
   run cargo clippy --locked --manifest-path src-tauri/Cargo.toml -p dure-private-files --target x86_64-pc-windows-msvc -- -D warnings
 else
   printf '\nSkipped the Windows lints: the %s target is not installed (rustup target add %s).\n' "$windows" "$windows"
+fi
+
+ios=aarch64-apple-ios
+if [ -d "$(rustc --print target-libdir --target "$ios")" ]; then
+  # `pnpm hmux:mobile`: the phone's no-default-features build of hmux-client.
+  # Clippy links nothing and hmux-client's dependencies compile no C, so this
+  # runs on Linux without an iOS SDK or a Mac runner.
+  run cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-client --no-default-features --target aarch64-apple-ios --all-targets -- -D warnings
+else
+  printf '\nSkipped the iOS lint: the %s target is not installed (rustup target add %s).\n' "$ios" "$ios"
 fi
 
 # Code that only macOS uses says so where it stands, with
