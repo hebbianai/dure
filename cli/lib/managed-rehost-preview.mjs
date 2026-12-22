@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand, restartsAfterStop, runtimeWakeArgs } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { withAgentId } from "./run-reference.mjs";
@@ -28,7 +29,7 @@ const ACCOUNT_LIST_CAPABILITY = "account_recovery.v1";
  * lists it, as after the person forgot it (#3202). Hmux would restart the
  * provider, and the backend would then refuse to publish it. Undefined when
  * the account is listed, or the backend can't say. */
-async function unregisteredAccount({ observation, backend, requestBackend }) {
+async function unregisteredAccount({ observation, backend, requestBackend = performBackendProfileRequest }) {
   const login = observation.receipt?.executionProfile;
   const providerId = observation.receipt?.providerId;
   if (login?.kind !== "credential_reference" || typeof providerId !== "string" ||
