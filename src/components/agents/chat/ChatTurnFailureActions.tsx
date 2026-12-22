@@ -33,7 +33,9 @@ export interface ChatTurnFailureRecovery {
 	};
 	readonly manageAccounts: () => void;
 	readonly chooseAccount?: () => void;
-	readonly signIn?: () => void;
+	/** Signs the Agent's login in again; the label names it, and its computer
+	 * when that is another one. */
+	readonly signIn?: { readonly label: string; readonly run: () => void };
 	/** The failure on screen was already answered by a move to another
 	 * account, which the conversation's own notice says: it offers nothing
 	 * more. */
@@ -160,12 +162,7 @@ function accountActions(
 	if (!recovery) return {};
 	return {
 		...(recovery.signIn
-			? {
-					sign_in: {
-						label: t("agents.chat.recovery.signIn"),
-						run: recovery.signIn,
-					},
-				}
+			? { sign_in: recovery.signIn }
 			: {}),
 		switch_account: recovery.switchAccount
 			? {
@@ -247,6 +244,7 @@ export function ChatTurnFailureActions({
 					type="button"
 					size="xs"
 					variant="outline"
+					wrap
 					className={CHAT_QUIET_ACTION}
 					onClick={action.run}
 				>
