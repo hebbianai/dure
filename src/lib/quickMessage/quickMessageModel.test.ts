@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { chosenTarget, quickDraft, quickQuote, quickTargets } from "@/lib/quickMessage/quickMessageModel";
+import type { QuickPromptAgent } from "@/lib/quickMessage/quickMessagePrompt";
 import { draftPlace } from "@/lib/team/composerDrafts";
 import { conversationKey, type TeamDraftFile } from "@/lib/team/teamModel";
 import { writeFirstPlace } from "@/lib/work/sendWriteFirst";
@@ -17,9 +18,23 @@ const row = (name: string, more: Partial<WorkListedRow> = {}): WorkListedRow => 
 	...more,
 });
 
-const read = (rows: WorkListedRow[], boxes: Record<string, WorkRowBox> = {}) =>
+/** The agent `name` as one whose own composer Work shows. */
+const prompt = (name: string, files = true): QuickPromptAgent => ({
+	agentId: name,
+	sessionId: `session-${name}`,
+	draft: { agentId: name, backendProfileId: "local", interactionSessionId: `native:${name}` },
+	read: `read-${name}`,
+	files,
+});
+
+const read = (
+	rows: WorkListedRow[],
+	boxes: Record<string, WorkRowBox> = {},
+	prompts: Record<string, QuickPromptAgent> = {},
+) =>
 	quickTargets(rows, {
 		boxOf: (each) => boxes[each.name] ?? (each.written ? "conversation" : "writeFirst"),
+		promptOf: (each) => prompts[each.name],
 		filesOn: (profile) => profile === "local",
 		withDetail: (name, detail) => `${name} · ${detail}`,
 	});
@@ -43,6 +58,27 @@ describe("quickTargets", () => {
 		expect(pi?.place).toBeUndefined();
 	});
 
+	it("writes to an agent's own work through its composer where Work shows one, and opens it in Work otherwise", () => {
+		const rows = [row("codex"), row("pi"), row("lead", { written: true, place: { organization: "o", conversation: "c" } })];
+		const boxes: Record<string, WorkRowBox> = { codex: "agentWork", pi: "agentWork" };
+		const [codex, pi, lead] = read(rows, boxes, { codex: prompt("codex"), lead: prompt("lead") });
+		expect(codex).toEqual({
+			recipient: { id: "local\ncodex", name: "codex", waits: false, kind: "prompt", files: true },
+			profile: "local",
+			agentId: "codex",
+			prompt: prompt("codex"),
+		});
+		// The terminal alone, an ended or a signed-out session: no composer.
+		expect(pi?.recipient).toMatchObject({ kind: "opensInDure", files: false });
+		expect(pi?.prompt).toBeUndefined();
+		// A conversation with the person is written into as Work's box does.
+		expect(lead?.recipient.kind).toBe("message");
+		expect(lead?.prompt).toBeUndefined();
+		// Files go with a prompt only where the agent's session takes them.
+		const [bare] = read([row("codex")], boxes, { codex: prompt("codex", false) });
+		expect(bare?.recipient).toMatchObject({ kind: "prompt", files: false });
+	});
+
 	it("opens in Work a conversation whose workspace is not reached yet", () => {
 		const [lead] = read([row("lead", { written: true })]);
 		expect(lead?.recipient.kind).toBe("opensInDure");
@@ -60,10 +96,11 @@ describe("quickTargets", () => {
 });
 
 describe("chosenTarget", () => {
-	const targets = read([row("lead"), row("pi")], { pi: "agentWork" });
+	const targets = read([row("lead"), row("pi"), row("codex")], { pi: "agentWork", codex: "agentWork" }, { codex: prompt("codex") });
 
 	it("is the one last picked while it can be written to here, else none", () => {
 		expect(chosenTarget(targets, "local\nlead")?.recipient.name).toBe("lead");
+		expect(chosenTarget(targets, "local\ncodex")?.recipient.name).toBe("codex");
 		expect(chosenTarget(targets, "local\npi")).toBeUndefined();
 		expect(chosenTarget(targets, "local\ngone")).toBeUndefined();
 		expect(chosenTarget(targets, undefined)).toBeUndefined();
