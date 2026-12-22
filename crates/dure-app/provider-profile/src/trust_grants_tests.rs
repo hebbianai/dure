@@ -183,6 +183,24 @@ fn an_answer_can_be_written_only_where_the_provider_has_a_record() {
     let new_account = homes.dure().join("accounts/antigravity-new");
     std::fs::create_dir_all(&new_account).unwrap();
     assert!(!crate::takes_folder_trust("antigravity", &new_account));
+    // Nor where the write would be refused: another name for the file, or a
+    // settings folder linked from elsewhere.
+    let settings = homes.file("antigravity-work", AGY);
+    let work = homes.file("antigravity-work", "");
+    assert!(crate::takes_folder_trust("antigravity", &work));
+    let kept = homes.home.join("kept.json");
+    std::fs::hard_link(&settings, &kept).unwrap();
+    assert!(!crate::takes_folder_trust("antigravity", &work));
+    std::fs::remove_file(&kept).unwrap();
+    let folder = settings.parent().unwrap();
+    let moved = homes.home.join("dotfiles");
+    std::fs::rename(folder, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, folder).unwrap();
+    assert!(!crate::takes_folder_trust("antigravity", &work));
+    let mut answer = homes.answer("antigravity", Some("antigravity-work"));
+    assert!(homes.grant(&answer).is_err());
+    answer.account = None;
+    assert_eq!(homes.grant(&answer), Ok(true));
 }
 
 #[test]
@@ -221,6 +239,20 @@ fn claude_accounts_share_an_answer_and_its_taking_back() {
     for account in ["", "claude-work"] {
         assert_eq!(trusted(account), Ok(false), "{account}");
     }
+}
+
+#[test]
+fn an_answer_given_meanwhile_in_another_claude_account_stays_the_persons() {
+    let homes = Homes::new();
+    let accounts = homes.dure().join("accounts");
+    let converge = || claude_shared_state::converge(&homes.home, &accounts, None, None).unwrap();
+    converge();
+    let mut own = homes.read("", ".claude.json");
+    own["projects"][homes.folder.to_str().unwrap()] = json!({"hasTrustDialogAccepted": true});
+    homes.put("", ".claude.json", &own);
+    let answer = homes.answer("claude", Some("claude-work"));
+    assert_eq!(homes.grant(&answer), Ok(false));
+    assert!(homes.grants().is_empty());
 }
 
 #[test]

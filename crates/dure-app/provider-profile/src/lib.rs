@@ -39,6 +39,7 @@ pub use trust_grants::{
 struct WorkspaceTrustRecord {
     provider: &'static str,
     path: &'static str,
+    file: fn(&Path) -> trust_file::TrustFile<'_>,
     read: fn(&Path, &Path) -> Result<bool, String>,
     /// Adds a folder the person chose, given its canonical path.
     trust: fn(&Path, &str) -> Result<bool, String>,
@@ -60,6 +61,7 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
     WorkspaceTrustRecord {
         provider: "claude",
         path: ".claude.json",
+        file: claude_shared_state::settings_file,
         read: claude_shared_state::workspace_trusted,
         trust: claude_shared_state::trust_folder,
         lists: claude_shared_state::lists_folder,
@@ -70,6 +72,7 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
     WorkspaceTrustRecord {
         provider: "antigravity",
         path: ".gemini/antigravity-cli/settings.json",
+        file: antigravity_trust::settings_file,
         read: antigravity_trust::workspace_trusted,
         trust: antigravity_trust::trust_folder,
         lists: antigravity_trust::lists,
@@ -125,14 +128,13 @@ pub fn workspace_trusted(
 }
 
 /// Whether an answer to trust a folder can be written for `provider` in `root`.
-/// A home where the provider has no record yet gets none.
+/// A home where the provider has no record yet gets none, and one that links
+/// its settings from elsewhere keeps them as they are.
 pub fn takes_folder_trust(provider: &str, root: &Path) -> bool {
     WORKSPACE_TRUST_RECORDS
         .iter()
         .filter(|record| record.provider == provider)
-        .any(|record| {
-            std::fs::symlink_metadata(root.join(record.path)).is_ok_and(|file| file.is_file())
-        })
+        .any(|record| (record.file)(&root.join(record.path)).takes_edits())
 }
 
 /// Records `folder` as trusted by each provider above, in the person's own

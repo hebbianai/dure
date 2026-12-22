@@ -16,9 +16,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agent_change_feed::AgentChangeTopic;
-use crate::agent_spawn_discard::discard_as;
+use crate::agent_spawn_discard::{discard_as, terminal_left};
 use crate::agent_spawn_parents::run_parents;
 use crate::agent_spawn_support::store_error;
+use crate::managed_launch_left::LaunchLeft;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply};
 
 pub(crate) const LIST: &str = "agent_spawn.folder_questions";
@@ -62,12 +63,20 @@ impl FolderQuestions {
     }
 
     /// Whether this start waits if its folder isn't trusted: an app can ask the
-    /// person now, or it waits already, and their answer can be written.
+    /// person now, or it waits already, and their answer can be written. One
+    /// whose provider may run already goes on with it instead.
     pub(crate) async fn hold(
         &self,
         state: &ServiceState,
         receipt: &AgentSpawnJournalReceiptV1,
     ) -> Result<bool, String> {
+        let cut_off = matches!(
+            receipt.recovery,
+            AgentSpawnRecoveryDirectiveV1::InspectBeforeRetry { .. }
+        );
+        if cut_off && terminal_left(state, receipt).await != Some(LaunchLeft::Nothing) {
+            return Ok(false);
+        }
         let request = &receipt.plan.request;
         Ok(
             (self.changes.followed() || held(state, &receipt.operation_id).await?.is_some())

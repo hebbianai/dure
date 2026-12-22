@@ -114,21 +114,31 @@ async fn nothing_runs(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Result<(), BackendDispatchError> {
+    match terminal_left(state, receipt).await {
+        None => stop_unrecorded_chat(state, receipt).await,
+        Some(LaunchLeft::Nothing) => Ok(()),
+        Some(LaunchLeft::Session) => Err(has_runtime()),
+        Some(LaunchLeft::Unknown) => Err(unreadable()),
+    }
+}
+
+/// What this start's launch left in Hmux's ledger; `None` for a Chat.
+pub(crate) async fn terminal_left(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Option<LaunchLeft> {
     let AgentSpawnLaunchPlanV1::NativeCli { session_id, .. } = &receipt.plan.launch else {
-        return stop_unrecorded_chat(state, receipt).await;
+        return None;
     };
-    let launch = ManagedCreateReconcileRequest::new(
+    let Ok(launch) = ManagedCreateReconcileRequest::new(
         launch_key(&receipt.operation_id),
         session_id.as_str(),
         receipt.plan.workspace_id.as_str(),
-    )
-    .map_err(|_| has_runtime())?;
+    ) else {
+        return Some(LaunchLeft::Session);
+    };
     let hmux = &state.hmux_identity;
-    match left_by(&hmux.runtime_executable_path, &hmux.discovery_root, launch).await {
-        LaunchLeft::Nothing => Ok(()),
-        LaunchLeft::Session => Err(has_runtime()),
-        LaunchLeft::Unknown => Err(unreadable()),
-    }
+    Some(left_by(&hmux.runtime_executable_path, &hmux.discovery_root, launch).await)
 }
 
 /// A Chat's conversation is recorded before its provider starts, so an agent

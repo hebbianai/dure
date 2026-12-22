@@ -313,9 +313,12 @@ describe("New's shared start adapter", () => {
 				fixture.request.mockResolvedValueOnce(response(waiting));
 				fixture.status
 					.mockResolvedValueOnce(response(waiting))
+					// Answered: its launch takes a while.
+					.mockResolvedValueOnce(response({ state: "applying" }))
+					.mockResolvedValueOnce(response({ state: "inspect_before_retry" }))
 					.mockResolvedValueOnce(response());
 				const started = startNewAgent(request());
-				await vi.advanceTimersByTimeAsync(1_600);
+				await vi.advanceTimersByTimeAsync(4_800);
 				expect(fixture.open).not.toHaveBeenCalled();
 				await vi.advanceTimersByTimeAsync(1_600);
 				await expect(started).resolves.toMatchObject({ agentId: "agent-1" });

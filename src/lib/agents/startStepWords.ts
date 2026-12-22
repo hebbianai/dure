@@ -38,7 +38,7 @@ const RUNTIME_NO_ROOM = "claude_conversation_runtime_no_room";
 const BRANCH_OPEN = "workspace_branch_already_checked_out";
 const FOLDER_GONE = "agent_runtime_workspace_unavailable";
 /** The start waits for the person to trust its folder (#3460). */
-const FOLDER_WAITING = "agent_spawn_waiting_for_folder_trust";
+export const FOLDER_WAITING = "agent_spawn_waiting_for_folder_trust";
 const NOT_A_REPOSITORY: ReadonlySet<string> = new Set([
 	"workspace_project_root_invalid",
 	"workspace_repository_unavailable",

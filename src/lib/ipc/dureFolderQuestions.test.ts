@@ -18,7 +18,7 @@ const answered = (result: object, generation = "generation-1") => ({
 		profileId: "local",
 		revision: `sha256:${"a".repeat(64)}`,
 		backend: { id: "dure-local", generation },
-		target: { kind: "local" },
+		target: { source: "local", hostId: "local" },
 	},
 	result: { schemaVersion: 1, ...result },
 });

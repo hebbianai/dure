@@ -367,7 +367,7 @@ pub(crate) fn untrust_folder(settings: &Path, folder: &str) -> Result<bool, Stri
     remove_folder(settings, folder, LOCK_WAIT)
 }
 
-fn settings_file(path: &Path) -> TrustFile<'_> {
+pub(crate) fn settings_file(path: &Path) -> TrustFile<'_> {
     TrustFile {
         path,
         name: "agy settings",

@@ -70,12 +70,7 @@ pub(crate) fn trust_folder(state: &Path, folder: &str) -> Result<bool, String> {
     if workspace_trusted(state, Path::new(folder))? {
         return Ok(false);
     }
-    let file = crate::trust_file::TrustFile {
-        path: state,
-        name: "Claude settings",
-        max_bytes: MAX_BYTES,
-    };
-    file.edit(|document| {
+    settings_file(state).edit(|document| {
         let document = document
             .as_object_mut()
             .ok_or("Claude settings are not an object")?;
@@ -85,6 +80,14 @@ pub(crate) fn trust_folder(state: &Path, folder: &str) -> Result<bool, String> {
             .insert("hasTrustDialogAccepted".into(), Value::Bool(true));
         Ok(true)
     })
+}
+
+pub(crate) fn settings_file(path: &Path) -> crate::trust_file::TrustFile<'_> {
+    crate::trust_file::TrustFile {
+        path,
+        name: "Claude settings",
+        max_bytes: MAX_BYTES,
+    }
 }
 
 /// Whether `state` holds an answer that trusts exactly `folder`.
@@ -97,12 +100,7 @@ pub(crate) fn lists_folder(state: &Path, folder: &str) -> Result<bool, String> {
 /// Takes out the answer for exactly `folder` and leaves everything else Claude
 /// keeps about it. The other accounts drop it when their state next converges.
 pub(crate) fn untrust_folder(state: &Path, folder: &str) -> Result<bool, String> {
-    let file = crate::trust_file::TrustFile {
-        path: state,
-        name: "Claude settings",
-        max_bytes: MAX_BYTES,
-    };
-    file.edit(|document| {
+    settings_file(state).edit(|document| {
         Ok(document
             .get_mut("projects")
             .and_then(|projects| projects.get_mut(folder))

@@ -166,6 +166,35 @@ async fn cut_off(state: &ServiceState, key: &str) -> dure_app::AgentSpawnJournal
         .unwrap()
 }
 
+/// Its provider may stand at its own dialog already: another start would be
+/// held for a question that nothing here could end.
+#[tokio::test]
+async fn a_start_whose_provider_may_run_already_is_not_held() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    start(state, claude("found", &on.folder)).await.unwrap();
+    let run = cut_off(state, "found").await;
+    assert_eq!(state.folder_questions.hold(state, &run).await, Ok(true));
+    state
+        .store
+        .release_agent_start(&run.operation_id)
+        .await
+        .unwrap();
+    let dure_app::AgentSpawnLaunchPlanV1::NativeCli { session_id, .. } = &run.plan.launch else {
+        panic!("the start asks for a terminal")
+    };
+    let _launch = hmux_client::recovery_journal::managed_create_ledger::reserve(
+        &state.hmux_identity.discovery_root,
+        run.plan.workspace_id.as_str(),
+        session_id,
+        &agent_spawn_apply::launch_key(&run.operation_id),
+        &"a".repeat(64),
+    )
+    .unwrap();
+    assert_eq!(state.folder_questions.hold(state, &run).await, Ok(false));
+}
+
 /// The backend stopped, or the launch broke off, after the person's answer.
 #[tokio::test]
 async fn a_start_that_broke_off_keeps_its_question_until_it_is_over() {

@@ -324,6 +324,8 @@ export const startNewAgent: StartNewAgent = async (request) => {
 
 /** How often New looks whether its start's folder question is answered. */
 const FOLDER_ANSWER_POLL_MS = 1_500;
+/** How long an answered start may take, as the backend's own limit for one. */
+const FOLDER_ANSWER_START_MS = 180_000;
 
 /** The start once the person has answered whether to trust its folder. This
  * computer's main window asks; the backend then starts the agent or ends the
@@ -333,13 +335,22 @@ async function folderAnswered(
 	call: DureBackendResponse,
 ): Promise<DureBackendResponse> {
 	let latest = call;
-	while (!attempt.request.hostId && waitsForFolderTrust(asRecord(latest.result.receipt))) {
+	if (attempt.request.hostId || !waitsForFolderTrust(asRecord(latest.result.receipt)))
+		return latest;
+	let started = 0;
+	for (;;) {
+		const receipt = asRecord(latest.result.receipt);
+		if (waitsForFolderTrust(receipt)) started = 0;
+		// Answered: the agent is starting, until the start says how it went.
+		else if (receipt?.state === "applying" || receipt?.state === "inspect_before_retry") {
+			started ||= Date.now();
+			if (Date.now() - started >= FOLDER_ANSWER_START_MS) return latest;
+		} else return latest;
 		await new Promise((resolve) => setTimeout(resolve, FOLDER_ANSWER_POLL_MS));
 		latest = await statusOf(attempt).catch((cause: unknown) => {
 			throw agentRunTransportError(cause);
 		});
 	}
-	return latest;
 }
 
 async function completeStart(

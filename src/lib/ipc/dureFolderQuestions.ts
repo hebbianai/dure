@@ -3,6 +3,7 @@
 // trusted; it can't trust one itself. The app's own command writes the
 // person's answer, and the backend then reads the provider's record again.
 import { invoke } from "@tauri-apps/api/core";
+import { FOLDER_WAITING } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import {
 	type DureAgentChangeEventV1,
@@ -15,8 +16,6 @@ import {
 import type { DureBackendFeedSubscriptionV1 } from "@/lib/ipc/dureBackendFeed";
 import { asRecord } from "@/lib/payloadGuards";
 
-/** Why a start that waits hasn't launched. */
-const FOLDER_TRUST_WAITING = "agent_spawn_waiting_for_folder_trust";
 /** Why a start ended when the person answered Don't trust. */
 export const FOLDER_TRUST_DECLINED = "agent_spawn_folder_not_trusted";
 
@@ -136,7 +135,7 @@ export async function settleFolderQuestion(
 export function waitsForFolderTrust(receipt: Record<string, unknown> | undefined): boolean {
 	return (
 		receipt?.state === "retry_required" &&
-		asRecord(receipt.recovery)?.error_code === FOLDER_TRUST_WAITING
+		asRecord(receipt.recovery)?.error_code === FOLDER_WAITING
 	);
 }
 

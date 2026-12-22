@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::trust_ledger::TrustLedger;
 use crate::{
     WORKSPACE_TRUST_RECORDS, WorkspaceTrustRecord, account_folders, claude_shared_state,
-    prune_worktree_trust,
+    prepare_provider_default_profile_state, prune_worktree_trust,
 };
 
 /// Where the person answered.
@@ -50,6 +50,9 @@ pub fn grant_folder_trust(
         return Err("the folder is gone or is a link now".into());
     }
     let ledger = TrustLedger::open(dure_home)?;
+    // What the person answered meanwhile in another Claude account counts in
+    // this one, and stays theirs.
+    prepare_provider_default_profile_state(record.provider, dure_home, platform_home);
     let _claude = claude_lock(dure_home, record)?;
     if (record.read)(&settings, folder)? {
         return Ok(false);
