@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import { useChatMessageJumpStore } from "@/lib/agents/chat/chatMessageJumpStore";
 import {
@@ -12,6 +13,7 @@ import {
 	listDureBackendProfilesIfAny,
 } from "@/lib/ipc/dureBackendProfiles";
 import {
+	chatMessageAgentKey,
 	chatMessageSearchAccountScopeKey,
 	planChatMessageSearch,
 } from "@/lib/search/chatMessageSearch";
@@ -82,7 +84,10 @@ export function useChatMessageSearch(open: boolean) {
 	const plan = useMemo(() => {
 		void titleRevision;
 		const agentTitles = new Map<string, string>(
-			state.agents.map((agent) => [agent.id, agentTitle(agent, state)]),
+			state.agents.map((agent) => [
+				chatMessageAgentKey(agentBackendProfileId(agent), agent.id),
+				agentTitle(agent, state),
+			]),
 		);
 		return planChatMessageSearch({
 			agents: state.agents,

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
 	askedChatMessagePlace,
 	type ChatMessageTarget,
@@ -52,12 +52,24 @@ export function useChatMessageJump({
 	);
 
 	const [going, setGoing] = useState<ChatMessageJumpRequest | null>(null);
+	// Retain the landed scroll target in state across subsequent commits so
+	// `AgentChatVirtualTimeline` keeps a stable `showRow` token while finishing
+	// mount/measurement on a newly revealed conversation.
+	const [landedJump, setLandedJump] =
+		useState<ActiveChatMessageJumpTarget | null>(null);
 	const [highlighted, setHighlighted] = useState<ChatMessageTarget | null>(
 		null,
 	);
 	const [pagesRead, setPagesRead] = useState(0);
 	const loadOlderRef = useRef(loadOlder);
 	loadOlderRef.current = loadOlder;
+
+	useEffect(() => {
+		setGoing(null);
+		setLandedJump(null);
+		setHighlighted(null);
+		setPagesRead(0);
+	}, [backendProfileId, interactionSessionId]);
 
 	const matchesSession = (
 		candidate:
@@ -80,28 +92,21 @@ export function useChatMessageJump({
 	const active = matchesSession(going) ? going : null;
 	const place = active ? askedChatMessagePlace(page, active) : undefined;
 
-	const jumpTarget = useMemo<ActiveChatMessageJumpTarget | undefined>(
-		() =>
-			active && place === "here"
-				? {
-						timelineEpoch: active.timelineEpoch,
-						sequence: active.sequence,
-						itemId: active.itemId,
-						token: active.id,
-					}
-				: undefined,
-		[active, place],
-	);
-
 	useEffect(() => {
-		if (!jumpTarget || !active) return;
+		if (!active || place !== "here") return;
+		setLandedJump({
+			timelineEpoch: active.timelineEpoch,
+			sequence: active.sequence,
+			itemId: active.itemId,
+			token: active.id,
+		});
 		setHighlighted({
 			timelineEpoch: active.timelineEpoch,
 			sequence: active.sequence,
 			itemId: active.itemId,
 		});
 		setGoing(null);
-	}, [jumpTarget, active]);
+	}, [active, place]);
 
 	useEffect(() => {
 		if (!active || place === undefined || place === "here" || place === "unread")
@@ -136,7 +141,7 @@ export function useChatMessageJump({
 	const returnBanner = matchesSession(storeBanner) ? storeBanner : null;
 
 	return {
-		jumpTarget,
+		jumpTarget: landedJump ?? undefined,
 		highlightedTarget: highlighted ?? undefined,
 		jumping: active !== null && place !== "here",
 		returnBanner,
