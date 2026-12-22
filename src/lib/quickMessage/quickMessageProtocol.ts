@@ -143,14 +143,17 @@ export interface QuickStateRef {
  * before the box was last shown, or on another main window's, was done to
  * what the box still showed of then, and changes no draft. Nor do words
  * typed on a state from before another than the box changed the draft's
- * words: written, they would take that change away. `opening`
+ * words: written, they would take that change away. A write `after` is of
+ * words typed for one just chosen, before the box was told what that one's
+ * draft holds: they go after whatever it holds, on a line of their own,
+ * which takes nothing away whatever state they were typed on. `opening`
  * counts the box's showings: it says that it opened once more while a
  * showing goes unanswered, with the same number. */
 export type QuickMessageIntent = { from: string; on: QuickStateRef } & (
 	| { kind: "opened"; opening: number }
 	| { kind: "closed" }
 	| { kind: "choose"; seq: number; id: string }
-	| { kind: "write"; seq: number; to: string; body: string }
+	| { kind: "write"; seq: number; to: string; body: string; after?: true }
 	| { kind: "send"; seq: number; to: string; body: string }
 	| { kind: "attach"; seq: number; to: string; files: QuickFileAdded[] }
 	| { kind: "detach"; to: string; id: string }
@@ -159,6 +162,13 @@ export type QuickMessageIntent = { from: string; on: QuickStateRef } & (
 	| { kind: "openInDure"; id: string }
 	| { kind: "newAgent" }
 );
+
+/** Words typed without sight of a draft, put after what it holds, on a line
+ * of their own. */
+export function quickWordsAfter(held: string, typed: string): string {
+	if (held === "") return typed;
+	return `${held}${held.endsWith("\n") ? "" : "\n"}${typed}`;
+}
 
 type Unnamed<Intent> = Intent extends unknown ? Omit<Intent, "from" | "on"> : never;
 /** What the box asks, before it names its run and the state it asks on. */
@@ -323,10 +333,14 @@ export function readQuickMessageIntent(value: unknown): QuickMessageIntent | und
 				? { from, on, kind: "choose", seq: intent.seq, id: intent.id }
 				: undefined;
 		case "write":
-		case "send":
-			return count(intent.seq) && text(intent.to) && text(intent.body)
-				? { from, on, kind: intent.kind, seq: intent.seq, to: intent.to, body: intent.body }
-				: undefined;
+		case "send": {
+			if (!count(intent.seq) || !text(intent.to) || !text(intent.body)) return undefined;
+			const words = { from, on, seq: intent.seq, to: intent.to, body: intent.body };
+			if (intent.kind === "send" || intent.after === undefined) return { ...words, kind: intent.kind };
+			// Words to go after a draft are not written in its place: one that
+			// does not say plainly which it is, is dropped.
+			return intent.after === true ? { ...words, kind: "write", after: true } : undefined;
+		}
 		case "attach": {
 			const files = every(intent.files, readAdded);
 			return count(intent.seq) && text(intent.to) && files

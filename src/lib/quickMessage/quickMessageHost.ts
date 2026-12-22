@@ -28,11 +28,12 @@ import {
 	quickPromptSilent,
 	useQuickPrompt,
 } from "@/lib/quickMessage/quickMessagePrompt";
-import type {
-	QuickFileAdded,
-	QuickMessageIntent,
-	QuickMessageState,
-	QuickOpening,
+import {
+	type QuickFileAdded,
+	type QuickMessageIntent,
+	type QuickMessageState,
+	type QuickOpening,
+	quickWordsAfter,
 } from "@/lib/quickMessage/quickMessageProtocol";
 import {
 	followQuickTargets,
@@ -305,7 +306,7 @@ export function installQuickMessageHost({
 			if (!waits) wanted = undefined;
 			else if (!quickPromptSilent(port)) {
 				wanted = undefined;
-				if (port?.held === undefined) void sendPrompt(waits, wantedIn);
+				void sendPrompt(waits, wantedIn);
 			}
 		}
 		const state: QuickMessageState = {
@@ -539,6 +540,9 @@ export function installQuickMessageHost({
 				// Done on a state from before this showing, or on another main
 				// window's: it changes no draft and sends nothing. An edit is
 				// still answered, and the box takes the draft as it stands.
+				// Words to go after whatever a draft holds were typed on no
+				// state, and take nothing away.
+				if (intent.kind === "write" && intent.after) break;
 				if (intent.on.host === host && intent.on.rev > since) break;
 				if ("seq" in intent) {
 					behind = false;
@@ -582,20 +586,23 @@ export function installQuickMessageHost({
 				const prompt = shownPrompt(intent.to);
 				const here = prompt ? undefined : shown(intent.to);
 				const theirs = prompt?.target ?? here?.target;
+				// Typed for one just chosen, without sight of their draft: after
+				// what it holds now, whoever wrote that and when.
+				const after = intent.kind === "write" && intent.after === true;
 				// Typed without words another put in the draft since: none of it is
 				// written or sent. The edit is answered, and the box takes the
 				// draft as it stands.
-				if (theirs && typedBefore(theirs, intent.on.rev)) {
+				if (theirs && !after && typedBefore(theirs, intent.on.rev)) {
 					behind = false;
 					edit(intent);
 					sync();
 					return;
 				}
+				const body = after && theirs ? quickWordsAfter(textOf(theirs) ?? "", intent.body) : intent.body;
 				if (prompt) {
 					behind = false;
 					const written =
-						promptDraft(prompt.prompt).text === intent.body ||
-						changePrompt(prompt, (draft) => ({ ...draft, text: intent.body }));
+						promptDraft(prompt.prompt).text === body || changePrompt(prompt, (draft) => ({ ...draft, text: body }));
 					if (written) wrote(prompt.target);
 					edit(intent);
 					// What goes is what the draft holds: nothing of the box's, where
@@ -612,7 +619,7 @@ export function installQuickMessageHost({
 					return;
 				}
 				if (here && !draftAt(useComposerDrafts.getState(), here.place).sending) {
-					change(here.place, () => ({ body: intent.body }));
+					change(here.place, () => ({ body }));
 					wrote(here.target);
 				}
 				// Words for one the box no longer writes to have nobody to be kept

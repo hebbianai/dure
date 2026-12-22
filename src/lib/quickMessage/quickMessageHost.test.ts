@@ -6,6 +6,7 @@ import { installQuickMessageHost } from "@/lib/quickMessage/quickMessageHost";
 import {
 	mirrorAttach,
 	mirrorChoose,
+	mirrorLeaves,
 	mirrorOn,
 	mirrorSend,
 	mirrorShown,
@@ -245,6 +246,14 @@ function boxOver(host: ReturnType<typeof rig>) {
 		adds(fileName: string) {
 			kept.push(attached(fileName));
 		},
+		/** The person turns from the one just chosen before the box took the
+		 * host's answer: what it tells of the words typed for that one. */
+		leaves() {
+			const left = mirrorLeaves(mirror);
+			if (!left.ask) throw new Error("no words were typed for one just chosen");
+			mirror = left.mirror;
+			return { ...left.ask, on: mirrorOn(mirror) };
+		},
 		/** What the box tells the host for the states it sent, in order. */
 		hears() {
 			take();
@@ -252,6 +261,8 @@ function boxOver(host: ReturnType<typeof rig>) {
 		},
 		choose(id: string) {
 			take();
+			// What was kept was for the one shown before.
+			kept = [];
 			mirror = mirrorChoose(mirror, id);
 			return { kind: "choose", seq: mirror.seq, id, on: mirrorOn(mirror) };
 		},
@@ -838,6 +849,34 @@ describe("installQuickMessageHost", () => {
 		expect(host.last().draft).not.toHaveProperty("heldForWords");
 	});
 
+	it("asks the agent's composer the same for a Send that waited for it to speak: one it holds for other words than the draft's goes to it, and one it holds for those very words does not", async () => {
+		const host = rig();
+		const chat: QuickTarget = { ...codex, prompt: { ...(codex.prompt as QuickPromptAgent), read: "", chat: true } };
+		host.setTargets([lead, chat]);
+		const chatComposer = composer();
+		const command = { held: "", heldForWords: "/clear", inDure: "/clear runs in Dure", inDurePane: true as const };
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: chat.recipient.id });
+		// Its composer has not said yet whether it takes a prompt.
+		await host.tell({ kind: "send", seq: 2, to: chat.recipient.id, body: "Ship it" });
+		expect(host.last().draft).toMatchObject({ body: "Ship it", sending: true });
+		// Its first word is of words the draft no longer holds.
+		chatComposer.say(command);
+		await host.flush();
+		expect(chatComposer.submit).toHaveBeenCalledOnce();
+		chatComposer.answer(undefined);
+		await host.flush();
+		// Of the words the draft holds, the Send is over.
+		await host.tell({ kind: "choose", seq: 3, id: lead.recipient.id });
+		await host.tell({ kind: "choose", seq: 4, id: chat.recipient.id });
+		await host.tell({ kind: "send", seq: 5, to: chat.recipient.id, body: "/clear" });
+		expect(host.last().draft).toMatchObject({ body: "/clear", sending: true });
+		chatComposer.say(command);
+		await host.flush();
+		expect(chatComposer.submit).toHaveBeenCalledOnce();
+		expect(host.last().draft).toMatchObject({ body: "/clear", sending: false, held: "" });
+	});
+
 	it("hides the box only for a send the agent's composer says it sent, also one made beside what only Dure can do", async () => {
 		const host = rig();
 		host.setTargets([lead, codex]);
@@ -939,6 +978,61 @@ describe("installQuickMessageHost", () => {
 		expect(codexDraft().text).toBe("more\nkept\ntyped");
 		expect(codexComposer.edited).toHaveBeenCalledOnce();
 		expect(box.shows()).toEqual({ to: codex.recipient.id, body: "more\nkept\ntyped" });
+	});
+
+	it("puts words typed for one just chosen after whatever that one's draft holds, though typed on no state of this showing, and into nobody else's draft", async () => {
+		const host = rig();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: lead.recipient.id });
+		// Written in Work's own box, which the box was never told of.
+		useComposerDrafts.getState().change(LEAD_PLACE, () => ({ body: "For the lead" }));
+		const unseen = { host: "host-1", rev: 0 };
+		await host.tell({ kind: "write", seq: 2, to: lead.recipient.id, body: "typed unseen", after: true, on: unseen });
+		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("For the lead\ntyped unseen");
+		expect(host.last()).toMatchObject({
+			draft: { body: "For the lead\ntyped unseen" },
+			applied: { from: "box-1", seq: 2 },
+		});
+		// Words written in the draft's place on that state change nothing.
+		await host.tell({ kind: "write", seq: 3, to: lead.recipient.id, body: "typed unseen", on: unseen });
+		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("For the lead\ntyped unseen");
+		// An empty draft takes them as they are.
+		await host.tell({ kind: "choose", seq: 4, id: ray.recipient.id });
+		await host.tell({ kind: "write", seq: 5, to: ray.recipient.id, body: "for Ray", after: true, on: unseen });
+		expect(draftAt(useComposerDrafts.getState(), RAY_PLACE).body).toBe("for Ray");
+		// One the box no longer writes to takes none.
+		await host.tell({ kind: "write", seq: 6, to: lead.recipient.id, body: "not now", after: true, on: unseen });
+		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("For the lead\ntyped unseen");
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 6, unwritten: true });
+	});
+
+	it("keeps what the box typed for an agent just chosen where the person turned from it before the box took this window's answer: after the words another put in the agent's draft meanwhile, where the box shows them next", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		const box = boxOver(host);
+		await host.tell(box.shown());
+		await host.tell(box.choose(lead.recipient.id));
+		expect(box.shows()).toEqual({ to: lead.recipient.id, body: "" });
+		// Codex is chosen and typed for, and the box hides, before it takes
+		// any state that tells of Codex's draft.
+		const chosen = box.choose(codex.recipient.id);
+		box.types("typed unseen");
+		const left = box.leaves();
+		expect(left).toMatchObject({ kind: "write", to: codex.recipient.id, body: "typed unseen", after: true });
+		await host.tell(chosen);
+		codexComposer.say();
+		// Its composer returns a send to the draft meanwhile.
+		useStore.getState().updateChatDraft(CODEX_DRAFT, (draft) => ({ ...draft, text: "kept" }));
+		await host.flush();
+		await host.tell(left);
+		expect(codexDraft().text).toBe("kept\ntyped unseen");
+		expect(codexComposer.edited).toHaveBeenCalledOnce();
+		expect(host.last()).toMatchObject({
+			draft: { body: "kept\ntyped unseen" },
+			applied: { from: "box-1", seq: left.seq },
+		});
+		expect(box.shows()).toEqual({ to: codex.recipient.id, body: "kept\ntyped unseen" });
 	});
 
 	it("writes each of the box's own words typed fast on one state, though this window told it newer ones meanwhile", async () => {

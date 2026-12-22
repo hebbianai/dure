@@ -134,6 +134,8 @@ describe("readQuickMessageIntent", () => {
 		{ from: "box-1", on: ON, kind: "closed" },
 		{ from: "box-1", on: ON, kind: "choose", seq: 1, id: "local\nlead" },
 		{ from: "box-1", on: ON, kind: "write", seq: 2, to: "local\nlead", body: "Ship" },
+		// Words to go after whatever the draft holds.
+		{ from: "box-1", on: ON, kind: "write", seq: 2, to: "local\nlead", body: "Ship", after: true },
 		{ from: "box-1", on: ON, kind: "send", seq: 3, to: "local\nlead", body: "Ship it" },
 		{
 			from: "box-1",
@@ -166,6 +168,9 @@ describe("readQuickMessageIntent", () => {
 			{ from: "box-1", on: ON, kind: "opened", opening: -1 },
 			{ from: "box-1", on: ON, kind: "send", seq: 1, to: "local\nlead" },
 			{ from: "box-1", on: ON, kind: "write", seq: 1.5, to: "local\nlead", body: "" },
+			// A write that does not say plainly whether it goes after the draft.
+			{ from: "box-1", on: ON, kind: "write", seq: 1, to: "local\nlead", body: "Ship", after: "yes" },
+			{ from: "box-1", on: ON, kind: "write", seq: 1, to: "local\nlead", body: "Ship", after: false },
 			{ from: "box-1", on: ON, kind: "attach", to: "local\nlead", files: [{ fileName: "a.txt" }] },
 			// A file the box names no id for, or an attach it did not number.
 			{

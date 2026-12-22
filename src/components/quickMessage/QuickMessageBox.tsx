@@ -89,6 +89,9 @@ export function QuickMessageBox({
 	// field takes words all the same while a choice waits (`mirrorState`).
 	const waits = mirrorWaits(mirror);
 	const readOnly = !state || !recipient || sending || fixed;
+	// The composer takes no prompt of what the field holds: not where it said
+	// so only of other words (one of Dure's own commands, typed over since).
+	const holds = held !== undefined && (draft?.heldForWords === undefined || draft.heldForWords === mirror.body);
 	const chips: QuickChip[] = mirrorFiles(mirror, draft?.files ?? []);
 	const pickerShown = state !== undefined && !locked && (picking || mirror.to === null);
 	// The one written to went away under the person's hands: the list opened
@@ -336,7 +339,7 @@ export function QuickMessageBox({
 				action={
 					<ChatComposerSendButton
 						label={t("agents.chat.send")}
-						disabled={readOnly || waits || held !== undefined || (!mirror.body.trim() && chips.length === 0)}
+						disabled={readOnly || waits || holds || (!mirror.body.trim() && chips.length === 0)}
 					/>
 				}
 			/>

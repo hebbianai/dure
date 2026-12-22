@@ -215,13 +215,66 @@ describe("the quick message box (#3098)", () => {
 		await settleQuickWindow();
 		expect(quickAsks()).toEqual([
 			{ kind: "choose", seq: 1, id: far.id },
-			{ kind: "write", seq: 4, to: far.id, body: "Fixer's own\nHello" },
+			{ kind: "write", seq: 2, to: far.id, body: "Fixer's own\nHello" },
 		]);
 		// From then on the words go as typed, and Enter sends them.
 		fireEvent.change(field("fixer"), { target: { value: "Fixer's own\nHello there" } });
 		fireEvent.keyDown(field("fixer"), { key: "Enter" });
 		await settleQuickWindow();
-		expect(quickAsks().slice(2)).toEqual([{ kind: "send", seq: 6, to: far.id, body: "Fixer's own\nHello there" }]);
+		expect(quickAsks().slice(2)).toEqual([{ kind: "send", seq: 4, to: far.id, body: "Fixer's own\nHello there" }]);
+	});
+
+	it("takes along the words typed for the one just chosen where the person turns from that one before the main window answered, by another choice and by Esc alike: they go after whatever that one's draft holds", async () => {
+		await show(state({ draft: draft({ body: "For the lead" }) }));
+		fireEvent.keyDown(field(), { key: "Tab" });
+		fireEvent.change(search(), { target: { value: "fix" } });
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		fireEvent.keyDown(search(), { key: "Enter" });
+		fireEvent.change(field("fixer"), { target: { value: "Hello" } });
+		// Another is chosen: the words stay the fixer's, whose draft the box
+		// never saw, and the field is the new one's.
+		fireEvent.keyDown(field("fixer"), { key: "Tab" });
+		fireEvent.change(search(), { target: { value: "lead" } });
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([
+			{ kind: "choose", seq: 1, id: far.id },
+			{ kind: "write", seq: 2, to: far.id, body: "Hello", after: true },
+			{ kind: "choose", seq: 3, id: lead.id },
+		]);
+		expect(field()).toHaveProperty("value", "");
+		// Esc before the main window answered that choice either: the words go
+		// first, and the box says last that it closed.
+		fireEvent.change(field(), { target: { value: "Hi" } });
+		fireEvent.keyDown(field(), { key: "Escape" });
+		await settleQuickWindow();
+		expect(quickAsks().slice(3)).toEqual([{ kind: "write", seq: 4, to: lead.id, body: "Hi", after: true }]);
+		expect(quickWindow.hide).toHaveBeenCalledOnce();
+		expect(lastQuickKind()).toBe("closed");
+		// Shown again, the box shows the draft that took them, and tells them
+		// to nobody again.
+		await act(async () => quickWindow.shown?.());
+		await answerQuickWindow(state({ draft: draft({ body: "For the lead\nHi" }), applied: { from: quickBoxRun(), seq: 4 } }));
+		expect(field()).toHaveProperty("value", "For the lead\nHi");
+		await settleQuickWindow();
+		expect(quickAsks()).toHaveLength(4);
+	});
+
+	it("tells nobody of words typed and taken away again while a choice waits, and shows the chosen one's draft once the main window answers", async () => {
+		await show(state({ draft: draft({ body: "For the lead" }) }));
+		fireEvent.keyDown(field(), { key: "Tab" });
+		fireEvent.change(search(), { target: { value: "fix" } });
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		fireEvent.keyDown(search(), { key: "Enter" });
+		fireEvent.change(field("fixer"), { target: { value: "H" } });
+		fireEvent.change(field("fixer"), { target: { value: "" } });
+		await answerQuickWindow(
+			state({ chosen: far.id, draft: draft({ body: "Fixer's own" }), applied: { from: quickBoxRun(), seq: 1 } }),
+		);
+		expect(field("fixer")).toHaveProperty("value", "Fixer's own");
+		const send = screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
+		expect(send.disabled).toBe(false);
+		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: far.id }]);
 	});
 
 	it("brings the row the arrows reach into view, the last ones too, for a window too short for the list", async () => {
@@ -439,9 +492,14 @@ describe("the quick message box (#3098)", () => {
 		// Other words, and Enter before the main window heard of them: they go
 		// to the composer with the Send, which answers for them.
 		fireEvent.change(field("chatty"), { target: { value: "Ship it" } });
+		// The button says the same as Enter does.
+		expect(send().disabled).toBe(false);
+		fireEvent.change(field("chatty"), { target: { value: "/clear" } });
+		expect(send().disabled).toBe(true);
+		fireEvent.change(field("chatty"), { target: { value: "Ship it" } });
 		fireEvent.keyDown(field("chatty"), { key: "Enter" });
 		await settleQuickWindow();
-		expect(quickAsks()).toEqual([{ kind: "send", seq: 2, to: chatty.id, body: "Ship it" }]);
+		expect(quickAsks()).toEqual([{ kind: "send", seq: 4, to: chatty.id, body: "Ship it" }]);
 		// The words went with the Send: none go again after it.
 		act(() => void vi.advanceTimersByTime(1_000));
 		await settleQuickWindow();
@@ -451,13 +509,13 @@ describe("the quick message box (#3098)", () => {
 		// are written, and Enter sends none of them.
 		await answerQuickWindow({
 			...shown({ body: "Ship it", held: "", inDure: t("agents.chat.providerExited") }),
-			applied: { from: quickBoxRun(), seq: 2 },
+			applied: { from: quickBoxRun(), seq: 4 },
 		});
 		fireEvent.change(field("chatty"), { target: { value: "Ship it now" } });
 		fireEvent.keyDown(field("chatty"), { key: "Enter" });
 		act(() => void vi.advanceTimersByTime(150));
 		await settleQuickWindow();
-		expect(quickAsks().slice(1)).toEqual([{ kind: "write", seq: 3, to: chatty.id, body: "Ship it now" }]);
+		expect(quickAsks().slice(1)).toEqual([{ kind: "write", seq: 5, to: chatty.id, body: "Ship it now" }]);
 	});
 
 	it("says in its one line what only Dure can do for the agent, beside a button that opens Dure on it, with Send on or off as the composer says", async () => {
