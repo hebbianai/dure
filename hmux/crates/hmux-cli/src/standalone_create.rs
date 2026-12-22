@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[derive(Args, Debug)]
+#[derive(Args)]
 pub(crate) struct NewArgs {
     /// Human-readable name used by attach, read, and send-keys.
     #[arg(long)]
@@ -36,6 +36,27 @@ pub(crate) struct NewArgs {
     /// Command to run; defaults to $SHELL, then /bin/sh.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub(crate) command: Vec<String>,
+}
+
+/// `--env` by name only: its values never reach a log, a panic or a failed
+/// test.
+impl std::fmt::Debug for NewArgs {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<_> = self
+            .environment
+            .iter()
+            .map(|assignment| assignment.split_once('=').map_or("?", |(name, _)| name))
+            .collect();
+        formatter
+            .debug_struct("NewArgs")
+            .field("name", &self.name)
+            .field("foreground", &self.foreground)
+            .field("runtime", &self.runtime)
+            .field("environment", &names)
+            .field("unset_environment", &self.unset_environment)
+            .field("command", &self.command)
+            .finish()
+    }
 }
 
 #[derive(Args, Debug)]
@@ -202,6 +223,35 @@ mod tests {
     use super::*;
     use crate::{Cli, Command};
     use clap::Parser;
+
+    #[test]
+    fn a_new_command_shows_its_env_by_name_alone() {
+        let cli = Cli::try_parse_from([
+            "hmux",
+            "new",
+            "--env",
+            "COLORTERM=fixture-secret-colorterm",
+            "--unset-env",
+            "NO_COLOR",
+        ])
+        .unwrap();
+        let Command::New(args) = &cli.command else {
+            panic!("expected new")
+        };
+        let environment =
+            parse_terminal_environment(&args.environment, &args.unset_environment).unwrap();
+        for shown in [
+            format!("{cli:?}"),
+            format!("{cli:#?}"),
+            format!("{environment:?}"),
+        ] {
+            assert!(
+                shown.contains("COLORTERM") && shown.contains("NO_COLOR"),
+                "{shown}"
+            );
+            assert!(!shown.contains("fixture-secret-colorterm"), "{shown}");
+        }
+    }
 
     #[test]
     fn parses_explicit_terminal_environment_without_forcing_color() {

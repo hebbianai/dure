@@ -53,12 +53,19 @@ const LINUX_PROCESS_BOUNDARY = path.join(
   "scripts/native/linux-process-boundary.py",
 );
 
-/** The variable that names the runner cargo starts this host's test programs
- * with, on Linux. */
-function linuxTestRunnerVariable() {
-  if (process.platform !== "linux") return undefined;
-  const target = { arm64: "AARCH64", x64: "X86_64" }[process.arch];
-  return target && `CARGO_TARGET_${target}_UNKNOWN_LINUX_GNU_RUNNER`;
+/** The variable that names the runner cargo starts the test programs with, on
+ * Linux: those of the target the run builds (`CARGO_BUILD_TARGET`, such as the
+ * musl target that links the terminal core), else the host's. */
+export function linuxTestRunnerVariable({
+  platform = process.platform,
+  arch = process.arch,
+  buildTarget,
+} = {}) {
+  if (platform !== "linux") return undefined;
+  const target = buildTarget || { arm64: "aarch64-unknown-linux-gnu", x64: "x86_64-unknown-linux-gnu" }[arch];
+  return target && /^[\w.-]+$/u.test(target)
+    ? `CARGO_TARGET_${target.toUpperCase().replaceAll(/[-.]/gu, "_")}_RUNNER`
+    : undefined;
 }
 
 export function hmuxTestRetirementJournalRoot(temporaryBoundary) {
@@ -439,7 +446,7 @@ export async function runGuardian(
       { temporaryBoundary: temporaryRoot },
     );
 
-  const testRunner = linuxTestRunnerVariable();
+  const testRunner = linuxTestRunnerVariable({ buildTarget: environment.CARGO_BUILD_TARGET });
   const previous = {
     discoveryRoot: environment.HMUX_DISCOVERY_ROOT,
     ghosttyProofPrefix: environment.HMUX_GHOSTTY_VT_PROOF_PREFIX,

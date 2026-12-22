@@ -60,7 +60,8 @@ The machine is provisioned with the Tauri/WebKitGTK development packages,
 build tools, zsh, Python, OpenSSH and the GitHub CLI before runners start.
 Jobs do not install system packages. Cargo and package-manager downloads stay
 in each account's home. Runner tool caches and Cargo build output persist
-between trusted jobs. The Rust cache action runs only on hosted machines
+between trusted jobs, and so do the Ghostty proofs the Hmux tests build (in
+`~/.cache/Dure/ghostty-vt`, one per recipe; nothing prunes older ones). The Rust cache action runs only on hosted machines
 to protect the persistent runners' Cargo and Rustup binaries during cleanup.
 The app core test step sets `CARGO_INCREMENTAL=0` on both kinds of runner.
 

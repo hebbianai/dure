@@ -1,8 +1,8 @@
 //! 허브가 자신을 증명하는 것과, 폰이 자신을 증명하는 것.
 //!
-//! 폰은 이 앱이 띄운 리스너에 붙는다. SSH 가 아니므로 sshd 가 주던 두 가지를
-//! 우리가 져야 한다: 폰이 **맞는 기계**에 붙었다는 것과, 붙은 쪽이 **허락받은
-//! 기기**라는 것.
+//! A phone reaches the hub through the relay, not over SSH, so the hub carries
+//! the two things sshd gave: that the phone reached the **right machine**, and
+//! that what reached it is an **allowed device**.
 //!
 //! - 기계의 증명: 자체 서명 인증서. 페어링 때 그 지문을 폰이 고정하고, 이후
 //!   지문이 다르면 붙지 않는다. 인증서 기관이 없으므로 신뢰의 출발점은 책상에서
@@ -517,7 +517,7 @@ pub(super) fn random_token() -> Result<String, IdentityError> {
 ///
 /// **상수 시간 비교**를 쓰는 이유: 보통의 `==` 는 첫 다른 바이트에서 멈추므로,
 /// 붙었다 끊기는 시간을 재는 것만으로 토큰을 한 바이트씩 알아낼 수 있다. 이
-/// 리스너는 네트워크에 열려 있고 공격자가 원하는 만큼 시도할 수 있다.
+/// 허브는 릴레이를 거쳐 누구에게나 열려 있고 공격자가 원하는 만큼 시도할 수 있다.
 ///
 /// 길이가 다르면 즉시 실패하는 것은 상수 시간이 아니지만 문제되지 않는다 —
 /// 토큰 길이는 비밀이 아니고 페이로드 형식에서 이미 드러난다.

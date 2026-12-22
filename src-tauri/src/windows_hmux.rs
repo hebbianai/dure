@@ -160,7 +160,9 @@ fn prepare_windows_managed_create(
     } else {
         canonical_directory(&cwd, "managed Hmux cwd")?
     };
-    let terminal_environment = TerminalEnvironment::new(terminal_env.unwrap_or_default())
+    let terminal_environment = terminal_env.unwrap_or_default();
+    terminal_environment
+        .validate()
         .map_err(|error| error.to_string())?;
     let (provider_command, initial_prompt_accepted) = prepare_windows_managed_provider_command(
         &provider_id,
@@ -217,7 +219,8 @@ struct WindowsManagedShellCreatePayload {
     cwd: String,
     rows: u16,
     columns: u16,
-    terminal_env: Option<BTreeMap<String, Option<String>>>,
+    /// `TerminalEnvironment`'s `Debug` shows the variables by name alone.
+    terminal_env: Option<TerminalEnvironment>,
     terminal_default_colors: TerminalDefaultColors,
 }
 
@@ -553,7 +556,9 @@ impl WindowsHmuxState {
             terminal_default_colors,
         } = request;
         let cwd = canonical_directory(&cwd, "managed Hmux shell cwd")?;
-        let terminal_environment = TerminalEnvironment::new(terminal_env.unwrap_or_default())
+        let terminal_environment = terminal_env.unwrap_or_default();
+        terminal_environment
+            .validate()
             .map_err(|error| error.to_string())?;
         let create = ManagedCreateRequest::new(
             &idempotency_key,

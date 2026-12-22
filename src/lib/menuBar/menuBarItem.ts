@@ -13,6 +13,7 @@ import {
 	menuBarShow,
 	onMenuBarChosen,
 } from "@/lib/ipc/menuBar";
+import { quickMessageShow } from "@/lib/ipc/quickMessage";
 import {
 	MENU_BAR_ROWS,
 	type MenuBarCopy,
@@ -23,6 +24,7 @@ import {
 } from "@/lib/menuBar/menuBarModel";
 import { drawMenuBarPicture, type MenuBarPicture } from "@/lib/menuBar/menuBarPictures";
 import { disposableListener } from "@/lib/platform/disposableListener";
+import { followHeldQuickMessageShortcut, heldQuickMessageShortcut } from "@/lib/quickMessage/quickMessageShortcut";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { openWorkRow } from "@/lib/work/openWorkRow";
@@ -30,8 +32,9 @@ import { followWorkListedRows, readWorkListedRows } from "@/lib/work/workListedR
 import { type DesktopPlatform, detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
 
-/** What the menu lists, beside how it looks and its words. */
-type MenuBarList = Omit<MenuBarFacts, "look" | "copy">;
+/** What the menu lists, beside the held shortcut, how it looks and its
+ * words. */
+type MenuBarList = Omit<MenuBarFacts, "quickMessageShortcut" | "look" | "copy">;
 
 /** What decides how the pictures look. */
 interface MenuBarLook {
@@ -53,6 +56,10 @@ interface MenuBarItemDeps {
 	/** Calls `changed` whenever what `read` reads may have changed, and keeps
 	 * it current, until the returned function is called. */
 	follow?: (changed: () => void) => () => void;
+	/** The saved quick message shortcut while the native side says it holds
+	 * it, and its changes. */
+	held?: () => string | null;
+	followHeld?: (changed: () => void) => () => void;
 	look?: MenuBarLook;
 	/** Calls `changed` when the app's language changes, once its words are
 	 * there, until the returned function is called. */
@@ -76,6 +83,8 @@ export function installMenuBarItem({
 	draw = drawMenuBarPicture,
 	read = readMenuBarList,
 	follow = followWorkListedRows,
+	held = heldQuickMessageShortcut,
+	followHeld = followHeldQuickMessageShortcut,
 	look = windowLook,
 	followLanguage = followAppLanguage,
 	copy = menuBarCopy,
@@ -109,7 +118,12 @@ export function installMenuBarItem({
 
 	const send = async () => {
 		if (over) return;
-		const model = menuBarModel({ ...read(), look: { platform, ...look.read() }, copy: copy() });
+		const model = menuBarModel({
+			...read(),
+			quickMessageShortcut: held(),
+			look: { platform, ...look.read() },
+			copy: copy(),
+		});
 		const signature = JSON.stringify(model.native);
 		if (signature === sent) return;
 		sent = signature;
@@ -146,6 +160,7 @@ export function installMenuBarItem({
 
 	const stops = [
 		follow(sync),
+		followHeld(sync),
 		look.follow(sync),
 		followLanguage(sync),
 		disposableListener(
@@ -185,6 +200,10 @@ async function openMenuBarTarget(target: MenuBarTarget): Promise<void> {
 			await bringWindowForward();
 			runAppCommand({ command: "open-settings" });
 			return;
+		case "quickMessage":
+			// Over the app in front, as the shortcut opens it: this window stays
+			// where it is.
+			return quickMessageShow();
 		case "open":
 			// The native side brought the window forward already.
 			return;

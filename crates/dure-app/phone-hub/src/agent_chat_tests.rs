@@ -2571,7 +2571,7 @@ fn a_watch_that_cannot_open_is_refused_with_its_reason() {
     );
 }
 
-/// The listener serves a watch on a paired phone's TLS stream like any other
+/// The hub serves a watch on a paired phone's TLS stream like any other
 /// request — the greeting, the ack, then the signals — and closes it when the
 /// subscription ends.
 #[test]

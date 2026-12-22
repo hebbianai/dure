@@ -57,7 +57,7 @@ impl HmuxManager {
             cwd,
             rows,
             columns,
-            terminal_env: Some(terminal_environment.values().clone()),
+            terminal_env: Some(terminal_environment),
             command_line: None,
             terminal_default_colors: TerminalDefaultColors::default(),
         }.prepare(command)?;

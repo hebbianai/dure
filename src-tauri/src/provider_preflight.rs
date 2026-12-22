@@ -86,10 +86,22 @@ pub struct ProviderPreflight {
     suggested_recovery: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
+/// The login shell's environment holds the person's secrets, so it is shown
+/// by name alone.
+#[derive(Clone)]
 pub(crate) struct ResolvedLoginCommandEnvironment {
     pub executable: PathBuf,
     pub environment: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for ResolvedLoginCommandEnvironment {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ResolvedLoginCommandEnvironment")
+            .field("executable", &self.executable)
+            .field("environment", &self.environment.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 #[derive(Debug)]
@@ -461,13 +473,24 @@ fn capture_login_environment(
 /// nvm-style installs commonly extend PATH, although Terminal and Dure shell
 /// panes read them. Only when the login PATH cannot run the command is a
 /// supplement appended after it, so a command the login shell already finds
-/// resolves exactly as before.
-#[derive(Debug)]
+/// resolves exactly as before. The environment is shown by name alone.
 struct SpawnEnvironment {
     environment: BTreeMap<String, String>,
     path_supplement: Option<String>,
     environment_source: &'static str,
     interactive_failure: Option<(InteractiveEnvironmentStatus, String)>,
+}
+
+impl std::fmt::Debug for SpawnEnvironment {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SpawnEnvironment")
+            .field("environment", &self.environment.keys().collect::<Vec<_>>())
+            .field("path_supplement", &self.path_supplement)
+            .field("environment_source", &self.environment_source)
+            .field("interactive_failure", &self.interactive_failure)
+            .finish()
+    }
 }
 
 /// What a provider launch appends after the login PATH to run one command.
@@ -1102,6 +1125,31 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_resolved_environment_shows_its_names_alone() {
+        let environment =
+            BTreeMap::from([("GITHUB_TOKEN".to_owned(), "fixture-secret-token".to_owned())]);
+        let resolved = ResolvedLoginCommandEnvironment {
+            executable: PathBuf::from("/opt/claude/bin/claude"),
+            environment: environment.clone(),
+        };
+        let spawn = SpawnEnvironment {
+            environment,
+            path_supplement: None,
+            environment_source: "login_shell",
+            interactive_failure: None,
+        };
+        for shown in [
+            format!("{resolved:?}"),
+            format!("{resolved:#?}"),
+            format!("{spawn:?}"),
+            format!("{spawn:#?}"),
+        ] {
+            assert!(shown.contains("GITHUB_TOKEN"), "{shown}");
+            assert!(!shown.contains("fixture-secret-token"), "{shown}");
+        }
+    }
 
     #[test]
     fn a_credential_in_the_message_never_reaches_the_app() {

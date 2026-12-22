@@ -27,6 +27,7 @@ export const app: Record<string, string> = {
 	"app.menuBar.empty": "还没有对话",
 	"app.menuBar.more": "工作中还有 {count} 个…",
 	"app.menuBar.open": "打开 Dure",
+	"app.menuBar.quickMessage": "快速消息…",
 	"app.menuBar.quit": "退出 Dure",
 	"app.menuBar.rowDetail": "{name} · {detail}",
 	"app.menuBar.settings": "设置…",
