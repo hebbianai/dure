@@ -21,8 +21,8 @@ on:
   pull_request:
     branches: [main]
     # Closing also starts a run: in the pull request's concurrency group below, it
-    # cancels the run still going, which GitHub leaves going otherwise and which
-    # would take its turn for hosted macOS runners (#2866). It skips every job.
+    # cancels the run still going, which GitHub leaves going otherwise (#2866).
+    # It skips every job.
     types: [opened, synchronize, reopened, closed]
     paths:
       - .github/workflows/linux-desktop.yml
@@ -48,20 +48,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  macos-turn:
-    name: Hosted macOS turn
-    # A fork's copy of the schedule, and a closed pull request's run, build
-    # nothing; GitHub skips the jobs below.
-    if: ${{ github.event.action != 'closed' && (github.event_name != 'schedule' || github.repository == 'hebbianai/dure') }}
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: read
-    uses: ./.github/workflows/hosted-macos-turn.yml
-
+  # Every job runs on hosted Linux, so none waits for a hosted macOS turn.
   packages:
     name: Linux packages
-    needs: macos-turn
+    # A fork's copy of the schedule, and a closed pull request's run, build
+    # nothing.
+    if: ${{ github.event.action != 'closed' && (github.event_name != 'schedule' || github.repository == 'hebbianai/dure') }}
     permissions:
       contents: read
       # The build reads a release's compiled dependencies only for a release.
@@ -74,7 +66,7 @@ jobs:
   # release, so a failed night opens an issue.
   report:
     name: Report a failed night
-    needs: [macos-turn, packages]
+    needs: packages
     if: >-
       ${{ always() && github.event_name == 'schedule' &&
       github.repository == 'hebbianai/dure' && needs.packages.result != 'success' }}

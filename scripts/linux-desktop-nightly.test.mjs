@@ -15,7 +15,7 @@ describe("the nightly Linux package build of main (#2269)", () => {
   it("builds main every night in this repository, and on pull requests and request as before", () => {
     expect(workflow.on.schedule).toEqual([{ cron: "37 19 * * *" }]);
     expect(Object.keys(workflow.on).sort()).toEqual(["pull_request", "schedule", "workflow_dispatch"]);
-    const builds = (github) => evaluate(workflow.jobs["macos-turn"].if, { github: { event: {}, ...github } });
+    const builds = (github) => evaluate(workflow.jobs.packages.if, { github: { event: {}, ...github } });
     expect(builds({ event_name: "schedule", repository })).toBe(true);
     expect(builds({ event_name: "schedule", repository: "someone/dure" })).toBe(false);
     for (const event_name of ["pull_request", "workflow_dispatch"]) {
@@ -25,13 +25,15 @@ describe("the nightly Linux package build of main (#2269)", () => {
     expect(builds({ event_name: "pull_request", event: { action: "closed" }, repository })).toBe(false);
     // A scheduled run builds the commit it runs on: main's newest.
     expect(workflow.jobs.packages.with.ref).toBe("${{ inputs.ref || github.sha }}");
-    expect(workflow.jobs.packages.needs).toBe("macos-turn");
+    // Its jobs run on hosted Linux alone, so it waits for no hosted macOS turn.
+    expect(workflow.jobs).not.toHaveProperty("macos-turn");
+    expect(workflow.jobs.packages.needs).toBeUndefined();
   });
 
   it("keeps one issue open while a night fails to build or start the packages", () => {
     const { report } = workflow.jobs;
     expect(report).toMatchObject({
-      needs: ["macos-turn", "packages"],
+      needs: "packages",
       permissions: { contents: "read", issues: "write" },
       uses: "./.github/workflows/report-failed-night.yml",
     });

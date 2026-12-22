@@ -239,8 +239,8 @@ verdict never fails the check.
 Hosted macOS runners are the account's scarcest runners, and main and release
 work gets them first: the Release workflow on `main`, and the public checks on
 `main`, on an entry of its merge queue or on a release tag. Every other run with
-a job on a hosted macOS runner (the macOS supply of the Windows installer and
-of the Linux packages, a dispatch on another branch such as the checks the
+a job on a hosted macOS runner (the macOS supply of the Windows installer, a
+dispatch on another branch such as the checks the
 Dependabot jobs start, a control-plane build for macOS QA, and a pull request
 that runs its macOS checks itself, such as one with the label `ci: macos`)
 first waits for its [hosted macOS turn](../../.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
