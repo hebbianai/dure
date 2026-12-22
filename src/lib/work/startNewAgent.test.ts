@@ -321,7 +321,7 @@ describe("New's shared start adapter", () => {
 		);
 		await expect(startNewAgent(request({ cloud, folderPath: "/repo", accountId: "codex-personal" }))).rejects.toMatchObject({
 			code: "agent_run_stage_failed",
-			details: { errorCode: "cloud_runtime_unsupported", cloud: true },
+			details: { errorCode: "cloud_runtime_unsupported", cloud: true, sameAccount: true },
 		});
 	});
 	it("rejects a receipt from another backend without opening a conversation", async () => {

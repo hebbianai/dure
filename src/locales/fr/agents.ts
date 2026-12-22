@@ -620,6 +620,7 @@ export const agents: Record<string, string> = {
 	"agents.startFailure.gitTimeout": "Impossible de créer le worktree : Git a mis trop de temps à répondre.",
 	"agents.startFailure.notRepository": "Impossible de créer le worktree : le dossier du projet ne peut pas être lu comme un dépôt Git.",
 	"agents.startFailure.signIn": "La connexion de ce compte est inutilisable. Reconnectez-vous ou choisissez un autre compte.",
+	"agents.startFailure.signInSameAccount": "La connexion de ce compte est inutilisable. Reconnectez-vous.",
 	"agents.startFailure.folderGone": "Le dossier de l’agent n’existe plus.",
 	"agents.startFailure.chatHere": "Le programme de chat de {provider} n’a pas démarré sur cet ordinateur.",
 	"agents.startFailure.chatThere": "Le programme de chat de {provider} n’a pas démarré sur {host}.",

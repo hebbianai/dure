@@ -26,6 +26,8 @@ export interface StartStepFailure {
 	branch?: string;
 	/** The agent runs in its provider's cloud, not on a computer of the person's. */
 	cloud?: boolean;
+	/** The start can only go on with the account it has. */
+	sameAccount?: boolean;
 	/** The sentence, where the caller has a better one. */
 	sentence?: string;
 }
@@ -98,6 +100,7 @@ export function startStepFailure(cause: unknown): StartStepFailure | undefined {
 		providerId: text(details.providerId),
 		branch: text(details.branch),
 		cloud: details.cloud === true,
+		sameAccount: details.sameAccount === true,
 		sentence: text(details.sentence),
 	};
 }
@@ -127,7 +130,9 @@ export function startStepSentence(step: StartStepFailure, hostName: string | nul
 	const said = step.sentence ?? runtimeSentence(step, hostName);
 	if (said) return said;
 	const { stage, errorCode, providerId, cloud } = step;
-	if (LOGIN_CODES.has(errorCode)) return t("agents.startFailure.signIn");
+	if (LOGIN_CODES.has(errorCode)) {
+		return t(step.sameAccount ? "agents.startFailure.signInSameAccount" : "agents.startFailure.signIn");
+	}
 	if (errorCode === FOLDER_GONE) return t("agents.startFailure.folderGone");
 	if (stage === "worktree") return worktreeSentence(step);
 	if (stage === "prompt_delivery" || stage === "structured_prompt_delivery") {

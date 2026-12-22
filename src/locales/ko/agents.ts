@@ -620,6 +620,7 @@ export const agents: Record<string, string> = {
 	"agents.startFailure.gitTimeout": "워크트리를 만들지 못했습니다. Git이 제때 응답하지 않았습니다.",
 	"agents.startFailure.notRepository": "워크트리를 만들지 못했습니다. 프로젝트 폴더를 Git 저장소로 읽을 수 없습니다.",
 	"agents.startFailure.signIn": "그 계정의 로그인을 사용할 수 없습니다. 다시 로그인하거나 다른 계정을 선택하세요.",
+	"agents.startFailure.signInSameAccount": "그 계정의 로그인을 사용할 수 없습니다. 다시 로그인하세요.",
 	"agents.startFailure.folderGone": "에이전트의 폴더가 더 이상 없습니다.",
 	"agents.startFailure.chatHere": "이 컴퓨터에서 {provider} 채팅 프로그램이 시작되지 않았습니다.",
 	"agents.startFailure.chatThere": "{host}에서 {provider} 채팅 프로그램이 시작되지 않았습니다.",

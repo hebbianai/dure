@@ -620,6 +620,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.startFailure.gitTimeout": "The worktree couldn't be created: Git took too long to answer.",
 	"agents.startFailure.notRepository": "The worktree couldn't be created: the project's folder can't be read as a Git repository.",
 	"agents.startFailure.signIn": "That account's sign-in can't be used. Sign in again or choose another account.",
+	"agents.startFailure.signInSameAccount": "That account's sign-in can't be used. Sign in again.",
 	"agents.startFailure.folderGone": "The agent's folder is no longer there.",
 	"agents.startFailure.chatHere": "{provider}'s chat program didn't start on this computer.",
 	"agents.startFailure.chatThere": "{provider}'s chat program didn't start on {host}.",

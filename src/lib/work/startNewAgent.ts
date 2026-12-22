@@ -366,6 +366,8 @@ async function completeStart(
 						? { branch: worktree.branch }
 						: {}),
 					...(request.cloud ? { cloud: true } : {}),
+					// New holds the request, and its account with it.
+					sameAccount: true,
 					...(sentence ? { sentence } : {}),
 				},
 				details,

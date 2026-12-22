@@ -621,6 +621,7 @@ export const agents: Record<string, string> = {
 	"agents.startFailure.gitTimeout": "ワークツリーを作成できませんでした。Git の応答に時間がかかりすぎました。",
 	"agents.startFailure.notRepository": "ワークツリーを作成できませんでした。プロジェクトのフォルダーを Git リポジトリとして読み取れません。",
 	"agents.startFailure.signIn": "そのアカウントのサインインを使用できません。もう一度サインインするか、別のアカウントを選んでください。",
+	"agents.startFailure.signInSameAccount": "そのアカウントのサインインを使用できません。もう一度サインインしてください。",
 	"agents.startFailure.folderGone": "エージェントのフォルダーはもうありません。",
 	"agents.startFailure.chatHere": "このコンピューターで {provider} のチャットプログラムが起動しませんでした。",
 	"agents.startFailure.chatThere": "{host} で {provider} のチャットプログラムが起動しませんでした。",

@@ -621,6 +621,7 @@ export const agents: Record<string, string> = {
 	"agents.startFailure.gitTimeout": "无法创建工作树：Git 响应时间过长。",
 	"agents.startFailure.notRepository": "无法创建工作树：无法将项目文件夹读取为 Git 仓库。",
 	"agents.startFailure.signIn": "该账户的登录无法使用。请重新登录或选择其他账户。",
+	"agents.startFailure.signInSameAccount": "该账户的登录无法使用。请重新登录。",
 	"agents.startFailure.folderGone": "智能体的文件夹已不存在。",
 	"agents.startFailure.chatHere": "{provider} 的聊天程序未能在这台电脑上启动。",
 	"agents.startFailure.chatThere": "{provider} 的聊天程序未能在 {host} 上启动。",

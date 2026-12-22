@@ -69,6 +69,15 @@ describe("the sentence of a failed step", () => {
 		expect(cloud("claude_conversation_credential_stale")).toBe(t("agents.startFailure.signIn"));
 	});
 
+	it("doesn't offer another account where the start keeps its own", () => {
+		const cause = {
+			code: "agent_run_stage_failed",
+			details: { ...step({ errorCode: "claude_conversation_credential_stale" }), sameAccount: true },
+		};
+
+		expect(startStepSentence(startStepFailure(cause)!, null)).toBe(t("agents.startFailure.signInSameAccount"));
+	});
+
 	it("says what to do about a sign-in, whichever provider names it", () => {
 		for (const errorCode of [
 			"claude_conversation_credential_stale",
