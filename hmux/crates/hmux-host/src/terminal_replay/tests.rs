@@ -24,6 +24,7 @@ mod start_question;
 mod startup_gate;
 mod turn_failure;
 mod turnless_submit;
+mod unreported_end;
 
 use super::*;
 use crate::local_protocol::{ScreenSnapshotProfile, WorkingDirectorySource};

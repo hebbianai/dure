@@ -959,10 +959,10 @@ impl TerminalReplay {
     /// runs no hook for an interrupt, so the turn's working lease would
     /// otherwise refuse every prompt until a later turn reports. (Work that
     /// went on from an answered prompt ends once the program is `idle`; see
-    /// `provider_prompt`.) The Host does not guess the provider's state from
-    /// the key:
-    /// the projection stays `working` and semantic quiescence stays blocked,
-    /// but agent prompt admission treats the prompt as able to take input
+    /// `provider_prompt`. So does any turn of a program whose adapter says
+    /// that its rest ends one; see `unreported_end`.) The Host does not guess
+    /// the provider's state from the key: the projection stays `working` and
+    /// semantic quiescence stays blocked, but agent prompt admission treats the prompt as able to take input
     /// until the next provider report or accepted submit. An Escape that
     /// closed a menu instead therefore only widens admission; it never makes
     /// the pane look idle. Outside a provider-reported working turn Escape
@@ -1160,6 +1160,7 @@ impl TerminalReplay {
     pub(super) fn remember_turn_end(&mut self, report: &AgentStateReportObservation) {
         if let Some(left) = report.work_left_by_turn() {
             self.turn_left_work = left;
+            self.may_have_left_work = false;
         }
     }
 
@@ -1240,8 +1241,10 @@ impl TerminalReplay {
         }))
     }
 
+    /// How long the agent has been idle, while it is known to be: a turn that
+    /// may have left work running starts no idle time (`unreported_end`).
     pub(crate) fn semantic_idle_ms_at(&self, now: Instant) -> Option<u64> {
-        if !self.is_semantically_quiescent() {
+        if !self.is_semantically_quiescent() || self.may_have_left_work {
             return None;
         }
         let elapsed = now.checked_duration_since(self.agent_runtime_changed_at?)?;

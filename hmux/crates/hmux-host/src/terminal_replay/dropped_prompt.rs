@@ -21,7 +21,7 @@
 use std::time::Instant;
 
 use super::agent_runtime::KeysSinceRaised;
-use super::provider_prompt::REPORT_DELAY;
+use super::program_status::ShownSince;
 use super::{
     AgentRuntimeActivity, AgentRuntimeLifecycle, AgentRuntimeStateProjection,
     AgentStateReportObservation, ProgramStatusState, TerminalReplay, TerminalReplayError,
@@ -35,9 +35,8 @@ pub(super) struct LimitBehindPrompt {
     stop: AgentRuntimeStateProjection,
     /// The keys pressed since the limit was raised.
     pub(super) keys: KeysSinceRaised,
-    /// Since when the program shows its error, if it does, and how many times
-    /// it had been busy by then.
-    error_shown: Option<(u64, Instant)>,
+    /// Since when the program shows its error, if it does.
+    error_shown: Option<ShownSince>,
 }
 
 impl TerminalReplay {
@@ -87,16 +86,11 @@ impl TerminalReplay {
                 .pending_controller_input
                 .unacknowledged_submit()
                 .is_none();
-        let busy_reports = self.program_status.busy_reports();
-        behind.error_shown = shows_error.then(|| {
-            behind
-                .error_shown
-                .filter(|(busy_then, _)| *busy_then == busy_reports)
-                .unwrap_or((busy_reports, now))
-        });
+        behind.error_shown =
+            shows_error.then(|| self.program_status.shown_since(behind.error_shown, now));
         if behind
             .error_shown
-            .is_none_or(|(_, since)| now.saturating_duration_since(since) < REPORT_DELAY)
+            .is_none_or(|shown| !shown.outlasts_a_report(now))
         {
             self.limit_behind_prompt = Some(behind);
             return Ok(None);
