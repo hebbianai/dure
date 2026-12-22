@@ -193,6 +193,7 @@ vi.mock("@/components/sessions/useEndedSessionRecovery", () => ({
 		recovery: { resume: () => mocks.resumeAgent() },
 		signInRequired: false,
 	}),
+	resumeEndedAgent: () => mocks.resumeAgent(),
 }));
 
 const project: Project = {

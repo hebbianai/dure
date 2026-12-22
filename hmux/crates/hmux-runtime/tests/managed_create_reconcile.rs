@@ -49,6 +49,8 @@ use checkpointed_retry::CheckpointedRetryFixture;
 mod exact_close;
 #[path = "managed_create_reconcile/host_exit_before_ready.rs"]
 mod host_exit_before_ready;
+#[path = "managed_create_reconcile/observed_conversation.rs"]
+mod observed_conversation;
 #[path = "managed_create_reconcile/prepared_request.rs"]
 mod prepared_request;
 #[path = "managed_create_reconcile/refused_source_stop.rs"]

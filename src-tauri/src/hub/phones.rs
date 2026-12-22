@@ -51,13 +51,6 @@ const WAITING: &str = "The phone connection isn't ready yet. Try again in a mome
 
 /// A hub that serves this app's phones.
 pub(super) trait PhoneHost: Send + Sync {
-    /// The address and port a pairing QR names. The backend's hub has no
-    /// listener, and phones only ever dial the relay, so its QR names
-    /// `advertised` with port 0.
-    fn endpoint(
-        &self,
-        advertised: &str,
-    ) -> impl Future<Output = Result<(String, u16), String>> + Send;
     fn relay(&self) -> impl Future<Output = Result<RelayStatus, String>> + Send;
     /// Register with `endpoint` again. It drops every phone for a moment.
     fn dial_relay(&self, endpoint: &str) -> impl Future<Output = Result<(), String>> + Send;
@@ -424,7 +417,10 @@ async fn offer(
     invites: &impl SshInvites,
     request: PairingRequest,
 ) -> Result<PairingOffer, String> {
-    let (address, port) = host.endpoint(&request.advertised_address).await?;
+    let address = match request.advertised_address.trim() {
+        "" => return Err(NO_ADDRESS.to_string()),
+        address => address.to_string(),
+    };
     let relay_endpoint = match request.relay_endpoint.trim() {
         "" => DEFAULT_RELAY_ENDPOINT,
         endpoint => endpoint,
@@ -437,6 +433,10 @@ async fn offer(
         host.dial_relay(relay_endpoint).await?;
     }
     let relay = registered(host).await?;
+    // A code names where the phone reaches the hub, so none is drawn without it.
+    let (Some(registered_at), Some(server_id)) = (relay.endpoint, relay.server_id) else {
+        return Err(WAITING.to_string());
+    };
 
     let drawn = if request.one_time {
         remove_abandoned(host, invites).await;
@@ -473,19 +473,12 @@ async fn offer(
             return Err(error);
         }
     };
-    let relay = match (relay.registered, relay.endpoint, relay.server_id) {
-        (true, Some(endpoint), Some(server_id)) => Some((endpoint, server_id)),
-        _ => None,
-    };
     let offer = pairing::offer_for(
         &address,
-        port,
         &granted.fingerprint,
         granted.grant,
         &granted.box_label,
-        relay
-            .as_ref()
-            .map(|(endpoint, server_id)| (endpoint.as_str(), server_id.as_str())),
+        (&registered_at, &server_id),
         &direct,
     );
     Ok(PairingOffer {
@@ -626,13 +619,6 @@ impl From<BackendPairing> for Granted {
 }
 
 impl<R: PhoneHubRequests> PhoneHost for BackendHub<R> {
-    async fn endpoint(&self, advertised: &str) -> Result<(String, u16), String> {
-        match advertised.trim() {
-            "" => Err(NO_ADDRESS.to_string()),
-            address => Ok((address.to_string(), 0)),
-        }
-    }
-
     async fn relay(&self) -> Result<RelayStatus, String> {
         self.status()
             .await

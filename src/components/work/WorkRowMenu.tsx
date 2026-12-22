@@ -1,4 +1,4 @@
-import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, type LucideIcon, Mail, MailOpen, Pin, PinOff, SquareArrowOutUpRight, Trash2 } from "lucide-react";
+import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, SquareArrowOutUpRight, Trash2 } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { AgentContextMenu } from "@/components/agents/AgentContextMenu";
 import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
@@ -23,12 +23,13 @@ import { hasRoomBeside } from "@/lib/work/openConversations";
 import { openWorkRowBeside } from "@/lib/work/openWorkRowBeside";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { changeWorkRow } from "@/lib/work/workListActions";
-import { type WorkRowMenuAction, workRowMenuEntries } from "@/lib/work/workRowMenu";
+import { type WorkRowMenuAction, type WorkRowMenuEntry, workRowMenuEntries } from "@/lib/work/workRowMenu";
 import { noChoices, rowChoices, type WorkListChange, type WorkListChoices } from "@/lib/work/workSections";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 
 const ICONS: Readonly<Record<WorkRowMenuAction, LucideIcon>> = {
+	resume: Play,
 	pin: Pin,
 	unpin: PinOff,
 	copySessionId: Copy,
@@ -73,7 +74,13 @@ export function WorkConversationTitle({
 
 type WorkRowMenuProps = { row: WorkRow; children: ReactNode } & (
 	| { title: string; onOpenAbout?: () => void }
-	| { choices: WorkListChoices; names: readonly string[]; shortId(id: string): string }
+	| {
+			choices: WorkListChoices;
+			names: readonly string[];
+			shortId(id: string): string;
+			/** The row's Resume, while its agent isn't running. */
+			onResume?: () => void;
+	  }
 );
 
 /** The title opens a dropdown. List rows use right-click, Menu or Shift+F10. */
@@ -95,6 +102,9 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 	const select = useWorkConversationStore((state) => state.select);
 	const roomBeside = useWorkConversationStore((state) => hasRoomBeside(state, row.key, state.room));
 	const run: Readonly<Record<WorkRowMenuAction, () => void>> = {
+		resume: () => {
+			if (!dropdown) place.onResume?.();
+		},
 		pin: () => setWorkRowPinned(row, true),
 		unpin: () => setWorkRowPinned(row, false),
 		copySessionId: () => {
@@ -117,8 +127,9 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 			if (agent) window.setTimeout(() => openAgentRemovalDialog(agent), 0);
 		},
 	};
-	const entries = workRowMenuEntries({
+	const drawn = workRowMenuEntries({
 		appAgent: agent !== undefined,
+		resumable: !dropdown && place.onResume !== undefined,
 		inHeader: dropdown,
 		hasSessionId: Boolean(sessionId),
 		pinned: row.agent?.pinned !== undefined,
@@ -128,7 +139,8 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 		hidden,
 		canHide,
 		roomBeside,
-	}).map(({ action, label, disabled }) => {
+	});
+	const draw = ({ action, label, disabled }: WorkRowMenuEntry) => {
 		const Icon = ICONS[action];
 		return (
 			<Fragment key={action}>
@@ -138,7 +150,10 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 				</Item>
 			</Fragment>
 		);
-	});
+	};
+	// Resume leads the whole menu, before the agent's own entries (#3407).
+	const lead = drawn.filter(({ action }) => action === "resume").map(draw);
+	const entries = drawn.filter(({ action }) => action !== "resume").map(draw);
 	const more = (
 		<>
 			{dropdown ? (
@@ -169,6 +184,7 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 					agent={agent}
 					dropdown={dropdown}
 					presentFork={(forked) => select(workRowKeyOf(forked))}
+					{...(lead.length > 0 ? { lead } : {})}
 					more={more}
 					footer={dropdown && (
 						<>

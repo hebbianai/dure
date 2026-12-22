@@ -1,11 +1,12 @@
 {
-  "description": "A pending approval as this desktop's Host bridge projects it to the chats when Always allow is offered (#2078). The desktop wire test checks it is exactly what the bridge writes; src/lib/agents/approvalRequest.test.ts reads it with the chats' parser. choices never carry approve_always: a desktop that predates alwaysRule offers what choices say.",
+  "description": "A pending approval as this desktop's Host bridge projects it to the chats when Always allow is offered (#2078), with why the agent asks as its dialog says (#2704). The desktop wire test checks it is exactly what the bridge writes; src/lib/agents/approvalRequest.test.ts reads it with the chats' parser. choices never carry approve_always: a desktop that predates alwaysRule offers what choices say.",
   "approvalRequest": {
     "toolName": "Bash",
     "summary": "npm run build",
     "choices": ["approve", "deny"],
     "dialogName": "approve Bash: npm run build",
     "whole": true,
-    "alwaysRule": "Bash(npm run *)"
+    "alwaysRule": "Bash(npm run *)",
+    "reason": "This command requires approval."
   }
 }

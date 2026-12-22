@@ -44,6 +44,7 @@ export function hubListing(hub: HubRow, probe: HubProbe & KeyAskWire & PersonalW
       ? { keyAsks: probe.ssh_key_asks }
       : {}),
     ...(probe.personal ? { personal: true as const } : {}),
+    ...(probe.personal_answers ? { personalAnswers: true as const } : {}),
     ...(hub.account ? { account: hub.account } : {}),
     ...(probe.boxes?.length ? { boxes: probe.boxes } : {}),
   };

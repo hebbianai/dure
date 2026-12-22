@@ -72,7 +72,7 @@ pub trait Deliver<Request, Reply>: Send + Sync {
 }
 
 /// Ask `sink`, or answer `unavailable` when this hub has nobody to ask, such
-/// as a listener started without a screen. Saying so keeps the phone from
+/// as a hub started without a screen. Saying so keeps the phone from
 /// reading a closed connection as an unexplained refusal.
 pub fn deliver_or<Request, Reply>(
     sink: Option<&dyn Deliver<Request, Reply>>,

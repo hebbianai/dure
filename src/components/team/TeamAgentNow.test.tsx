@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenAgentWorkProvider, TeamAgentNow } from "@/components/team/TeamAgentNow";
@@ -13,6 +13,9 @@ import type { TeamAgent, TeamListedConversation, TeamPrincipal } from "@/lib/tea
 import { compactDuration } from "@/lib/ui/moment";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
+
+const resume = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+vi.mock("@/components/sessions/useEndedSessionRecovery", () => ({ resumeEndedAgent: resume }));
 
 const viewer = "prn-me";
 const me: TeamPrincipal = { kind: "person", id: viewer, name: "Me", handle: "me" };
@@ -170,11 +173,28 @@ describe("TeamAgentNow", () => {
 	it("says the session ended, and never calls one it can't reach ended", () => {
 		runsHere("exited");
 		shows();
-		expect(line()).toBe(t("common.exited"));
+		expect(line()).toBe(`${t("work.conversations.notRunning")}${t("common.resumeContinue")}`);
 		cleanup();
 		runsHere("unknown");
 		shows();
 		expect(line()).toBe(t("agents.status.unknown"));
+	});
+
+	it("offers Resume above the box for an agent of this app whose session ended, and runs the one Resume (#3407)", async () => {
+		runsHere("exited");
+		shows();
+		fireEvent.click(screen.getByRole("button", { name: t("common.resumeContinue") }));
+		await waitFor(() => expect(resume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "agent-helper" })));
+		for (const state of ["working", "unknown", "waiting"] as const) {
+			cleanup();
+			runsHere(state);
+			shows();
+			expect(screen.queryByRole("button", { name: t("common.resumeContinue") })).toBeNull();
+		}
+		// One its workspace says ended has nothing here to resume.
+		cleanup();
+		shows({ ...helper, state: "offline" });
+		expect(line()).toBe(t("work.conversations.notRunning"));
 	});
 
 	it("shows nothing while the agent rests, or for a person", () => {
@@ -193,7 +213,7 @@ describe("TeamAgentNow", () => {
 		expect(line()).toBe(t("agents.status.approvalRequired"));
 		cleanup();
 		shows({ ...helper, state: "offline" });
-		expect(line()).toBe(t("common.exited"));
+		expect(line()).toBe(t("work.conversations.notRunning"));
 		// A workspace that says nothing of it has not said it can't be reached.
 		cleanup();
 		shows(helper);

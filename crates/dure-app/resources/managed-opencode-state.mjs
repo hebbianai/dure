@@ -1,7 +1,7 @@
 // What a running OpenCode process is doing, folded from its plugin events.
 // Kept apart from the plugin file because OpenCode calls every function that
 // file exports as a plugin.
-import { httpStatusLimit } from "./managed-hook-report.mjs";
+import { httpStatusReason } from "./managed-hook-report.mjs";
 
 const fenceKeys = ["workspace_id", "session_id", "runner_principal", "runner_instance",
   "channel_epoch", "host_instance_id", "terminal_epoch"];
@@ -27,7 +27,7 @@ export function claimOpenCodeReporter(environment, pid) {
 
 export function createOpenCodeActivity() {
   return {
-    busy: new Set(), children: new Set(), pending: new Map(), failed: false, limit: undefined, aborted: false,
+    busy: new Set(), children: new Set(), pending: new Map(), failed: false, failure: undefined, aborted: false,
     reported: undefined,
   };
 }
@@ -53,7 +53,7 @@ export function applyOpenCodeEvent(state, event) {
       if (properties.status?.type !== "idle") {
         state.busy.add(sessionId);
         state.failed = false;
-        state.limit = undefined;
+        state.failure = undefined;
         state.aborted = false;
         return false;
       }
@@ -69,9 +69,12 @@ export function applyOpenCodeEvent(state, event) {
       else {
         state.failed = true;
         // OpenCode names no limit error of its own: a provider's refusal is
-        // an APIError with its HTTP status.
-        state.limit = properties.error?.name === "APIError"
-          ? httpStatusLimit(properties.error.data?.statusCode) : undefined;
+        // an APIError with its HTTP status. A failed sign-in gets nothing, as
+        // in `httpStatusReason`; any other error is a provider error, which
+        // replaces an earlier error's limit.
+        const name = properties.error?.name;
+        state.failure = name === "APIError" ? httpStatusReason(properties.error.data?.statusCode)
+          : name === "ProviderAuthError" ? undefined : "provider_error";
       }
       return false;
     // A subagent's prompt still needs the person, so these count for any session.
@@ -102,7 +105,7 @@ function currentAttention(state) {
 export function nextOpenCodeReport(state, fence, completed, requestId) {
   const attention = currentAttention(state);
   const activity = attention === "none" && state.busy.size > 0 ? "working" : "waiting";
-  const turnFailure = attention === "error" ? state.limit : undefined;
+  const turnFailure = attention === "error" ? state.failure : undefined;
   const key = `${activity}/${attention}/${turnFailure ?? ""}`;
   const turnCompleted = completed && activity === "waiting" && attention === "none";
   if (key === state.reported && !turnCompleted) return undefined;

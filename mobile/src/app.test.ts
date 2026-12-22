@@ -6106,10 +6106,13 @@ describe("the foot's + and computers entry", () => {
     expect(plus.getAttribute("aria-label")).toBe(t("새로 만들기"));
 
     plus.click();
+    // Within the tap itself: iOS raises the keyboard only for a focus the tap caused.
+    expect(document.activeElement).toBe(root.querySelector(".new-agent .chat__input"));
     await settle();
 
     expect(root.querySelector(".sheet")).toBeNull();
     expect(root.querySelector(".new-agent .chat__input")).not.toBeNull();
+    expect(document.activeElement).toBe(root.querySelector(".new-agent .chat__input"));
   });
 
   /** The list stays in sight under the sheet: it is what the computers serve. */
@@ -6141,7 +6144,7 @@ describe("the foot's + and computers entry", () => {
     censusReports = [{ server_id: "lab", server_label: "Loopback lab", outcome: { state: "unreachable", code: "x", detail: "y" } }];
     const root = await launch();
     await vi.waitFor(() =>
-      expect(pick(root, ".work-foot__count").textContent).toBe(t("work.foot.someComputers", { n: 1, of: 2 })));
+      expect(pick(root, ".work-foot__count").textContent).toBe(t("work.foot.cantReach", { name: "Loopback lab" })));
     pick(root, ".work-foot__computers").click();
     await settle();
 

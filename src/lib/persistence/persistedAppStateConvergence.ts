@@ -803,6 +803,7 @@ const policies = {
 	spaces: idEntityPolicy<PersistedAppState["spaces"][number]>(),
 	spaceVisits: recordPolicy<PersistedAppState["spaceVisits"]>(),
 	shortcutOverrides: recordPolicy<PersistedAppState["shortcutOverrides"]>(),
+	quickMessageShortcut: convergeDurableCas,
 	fileTreeSelected: recordPolicy<PersistedAppState["fileTreeSelected"]>(),
 	terminalFontSize: convergeDurableCas,
 	terminalPrefs: recordPolicy<PersistedAppState["terminalPrefs"]>(),

@@ -1,17 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { bringWindowForward, openTeamConversation, workPreviewOn } = vi.hoisted(
-	() => ({
-		bringWindowForward: vi.fn(async () => {}),
-		openTeamConversation: vi.fn(),
-		workPreviewOn: vi.fn(() => true),
-	}),
-);
+const { bringWindowForward } = vi.hoisted(() => ({
+	bringWindowForward: vi.fn(async () => {}),
+}));
 vi.mock("@/lib/workspace/window/bringWindowForward", () => ({
 	bringWindowForward,
 }));
-vi.mock("@/lib/team/openTeamConversation", () => ({ openTeamConversation }));
-vi.mock("@/lib/work/workPreview", () => ({ workPreviewOn }));
 
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { openWorkConversation } from "@/lib/work/openWorkConversation";
@@ -24,8 +18,6 @@ const place = { organization: "org-personal", conversation: "cnv-agent" };
 
 beforeEach(() => {
 	bringWindowForward.mockClear();
-	openTeamConversation.mockClear();
-	workPreviewOn.mockReturnValue(true);
 	useWorkConversationStore.setState({
 		selected: "local\nother",
 		opening: null,
@@ -73,15 +65,5 @@ describe("openWorkConversation (#3105, #3098)", () => {
 			...place,
 			fresh: true,
 		});
-		expect(openTeamConversation).not.toHaveBeenCalled();
-	});
-
-	it("opens the same conversation in Channels while Work shows the old screen", async () => {
-		workPreviewOn.mockReturnValue(false);
-		await openWorkConversation(place);
-		expect(bringWindowForward).toHaveBeenCalledTimes(1);
-		expect(openTeamConversation).toHaveBeenCalledWith(place);
-		expect(useWorkConversationStore.getState().opening).toBeNull();
-		expect(useWindowSidebarStore.getState().tab).toBe("spaces");
 	});
 });

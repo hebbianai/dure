@@ -31,6 +31,7 @@ import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { shellRelationNodeIndexOf } from "@/lib/agents/relations/shellRelationNodes";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { saidUnreachable } from "@/lib/platform/backendStatus";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { shellPaneSession, shellPaneTitle } from "@/lib/spaces/shellRow";
@@ -89,7 +90,7 @@ function useAgentRowPresentation(keys: readonly string[]) {
 
 /** The name of the project `agentId`'s agent belongs to; undefined for no
  * agent, or one with no registered project. */
-export function useAgentProjectName(
+function useAgentProjectName(
 	agentId: string | undefined,
 ): string | undefined {
 	const projectId = useIndexedAgent(agentId ?? "")?.projectId;
@@ -175,17 +176,7 @@ function useRunsElsewhere(
 			};
 		}),
 	);
-	const unreachable = useBackendCompatibilityStore((state) =>
-		state.backends.some(
-			(backend) =>
-				backend.profileId === elsewhere?.profileId &&
-				// A backend that is gone, and a profile that pins no host key,
-				// reach nothing either.
-				(backend.kind === "unreachable" ||
-					backend.kind === "gone" ||
-					backend.kind === "notPinned"),
-		),
-	);
+	const unreachable = useBackendCompatibilityStore(saidUnreachable(elsewhere?.profileId));
 	if (elsewhere === undefined) return undefined;
 	return unreachable
 		? t("agents.row.runsOnUnreachable", { location: elsewhere.location })

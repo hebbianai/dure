@@ -54,6 +54,9 @@ interface TeamOrganization {
 	/** Its host keeps which message a message answers: one can be replied
 	 * to in a direct conversation there. */
 	answers?: true;
+	/** What the person calls the server its host runs on; absent for this
+	 * computer's. */
+	server?: string;
 	/** This app's own record of what it checked there was changed outside
 	 * it: nothing shows as signed until the person resets it. `prompt` says
 	 * whether the system then asks them to confirm it's them, as it does on
@@ -310,6 +313,12 @@ export interface TeamAsk {
 	/** What the agent goes on with when no answer came by `byMs`. */
 	otherwise?: string;
 	byMs?: number;
+	/** It asks leave: the person gives it each time, so it is never kept as
+	 * decided for its project (#2846). */
+	permission?: true;
+	/** The project it was asked for, as the agent's backend names it: what
+	 * the person decides from its answer holds for that project. */
+	project?: string;
 }
 
 /** The message this one answers: a question, or any other one before it in

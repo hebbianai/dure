@@ -16,6 +16,8 @@ function recorder() {
 		installAlertRules: service("alert-rules"),
 		installAppIconBadge: service("app-icon-badge"),
 		installMenuBarItem: service("menu-bar-item"),
+		installQuickMessageHost: service("quick-message-host"),
+		installQuickMessageShortcut: service("quick-message-shortcut"),
 		installHostObservation: service("host-observation"),
 	};
 	return { calls, service, services };
@@ -32,9 +34,13 @@ describe("startAlertingWindowServices", () => {
 			"start:alert-rules",
 			"start:app-icon-badge",
 			"start:menu-bar-item",
+			"start:quick-message-host",
+			"start:quick-message-shortcut",
 		]);
 		stop();
-		expect(calls.slice(6)).toEqual([
+		expect(calls.slice(8)).toEqual([
+			"stop:quick-message-shortcut",
+			"stop:quick-message-host",
 			"stop:menu-bar-item",
 			"stop:app-icon-badge",
 			"stop:alert-rules",
@@ -54,11 +60,15 @@ describe("startAlertingWindowServices", () => {
 			"start:alert-rules",
 			"start:app-icon-badge",
 			"start:menu-bar-item",
+			"start:quick-message-host",
+			"start:quick-message-shortcut",
 			"start:host-observation",
 		]);
 		stop();
-		expect(calls.slice(7)).toEqual([
+		expect(calls.slice(9)).toEqual([
 			"stop:host-observation",
+			"stop:quick-message-shortcut",
+			"stop:quick-message-host",
 			"stop:menu-bar-item",
 			"stop:app-icon-badge",
 			"stop:alert-rules",
@@ -86,6 +96,10 @@ describe("startAlertingWindowServices", () => {
 			"start:alert-rules",
 			"start:app-icon-badge",
 			"start:menu-bar-item",
+			"start:quick-message-host",
+			"start:quick-message-shortcut",
+			"stop:quick-message-shortcut",
+			"stop:quick-message-host",
 			"stop:menu-bar-item",
 			"stop:app-icon-badge",
 			"stop:alert-rules",

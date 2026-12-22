@@ -536,7 +536,19 @@
   background: var(--status-run);
 }
 
+/* Some don't answer: amber until all do, grey only while none does. */
+.work-foot__dot--away {
+  background: var(--status-warn);
+}
+
+/* The words around the name of what can't be reached: one run, so the line
+   breaks between them and the name, never inside them. */
+.work-foot__words {
+  white-space: nowrap;
+}
+
 .work-foot__count {
+  min-width: 0;
   font: 500 calc(13 * var(--type-chrome))/1.25 var(--font-ui);
   text-align: start;
 }

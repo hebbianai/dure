@@ -1,7 +1,6 @@
 import { type AgentChatSubmission, normalizeAgentChatSubmissions } from "@/lib/agents/chat/agentChatSubmission";
 import { normalizeAgentUpdateNotNow } from "@/lib/agents/agentUpdateNotNow";
 import { normalizeAgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
-import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 // 영속 슬라이스와 그 정규화 — store에서 추출(god-file 다이어트).
 //
 // localStorage 내용은 신뢰하지 않는 입력으로 다룬다: 손으로 고쳤을 수도,
@@ -9,9 +8,11 @@ import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 // 시작하게 한다. zustand·Tauri를 몰라 vitest에서 그대로 검증할 수 있다.
 
 import { DEFAULT_SPACE, migrateLegacyDesktopName } from "@/lib/workspace/desktop/desktopNames";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { normalizePersistedActiveAccounts } from "@/lib/persistence/persistedAccounts";
 import { normalizePersistedAgents } from "@/lib/persistence/persistedAgents";
 import type { KeyChord, ShortcutOverride } from "@/lib/settings/shortcutBindings";
+import { systemShortcutFrom } from "@/lib/quickMessage/systemShortcut";
 import { normalizeSessionsViewOptions } from "@/lib/sessions/sessionsViewOptions";
 import { normalizeQuickCommands } from "@/lib/workspace/pane/quickCommands";
 import {
@@ -69,6 +70,8 @@ export type PersistedAppState = {
   spaceVisits: Record<string, number>;
   pinnedPanes: Record<string, boolean>;
   shortcutOverrides: Record<string, ShortcutOverride>;
+  /** The quick message box's system-wide key; null when none is set. */
+  quickMessageShortcut: string | null;
   layouts: Record<string, unknown>;
   fileTreeSelected: Record<string, string>;
   terminalFontSize: number;
@@ -102,6 +105,7 @@ export function persistedSlice(
     spaceVisits: state.spaceVisits,
     pinnedPanes: state.pinnedPanes,
     shortcutOverrides: state.shortcutOverrides,
+    quickMessageShortcut: state.quickMessageShortcut,
     layouts: normalizePersistedPaneLayouts(state.layouts),
     fileTreeSelected: state.fileTreeSelected,
     terminalFontSize: state.terminalFontSize,
@@ -254,8 +258,9 @@ function normalizeCanonicalPersistedState(
     uiPrefs.firstStartHintsSeen = seenFirstStartHints({ firstStartHintsSeen: uiPrefs.firstStartHintsSeen, onboardingDismissed: uiPrefs.onboardingDismissed === true });
   const savedBeforeRailMarks = owns(raw, "uiPrefs") && !owns(uiPrefs, "railViews");
   uiPrefs.railViews = normalizeRailViewMarks(uiPrefs.railViews, savedBeforeRailMarks);
+  // Preferences of features that are gone.
   delete uiPrefs.surfaceOpacity;
-  if (!isDureBackendProfileIdV1(uiPrefs.slackTeamProfileId)) delete uiPrefs.slackTeamProfileId;
+  delete uiPrefs.slackTeamProfileId;
   const agentUpdateNotNow = normalizeAgentUpdateNotNow(uiPrefs.agentUpdateNotNow);
   if (agentUpdateNotNow) uiPrefs.agentUpdateNotNow = agentUpdateNotNow;
   else delete uiPrefs.agentUpdateNotNow;
@@ -305,6 +310,9 @@ function normalizeCanonicalPersistedState(
     ),
     pinnedPanes: trueRecord(raw.pinnedPanes),
     shortcutOverrides: shortcutOverrideRecord(raw.shortcutOverrides),
+    // Absent before #3098, and none then. Text this desktop's recorder never
+    // writes is none, so a key it can't hold never reaches the native side.
+    quickMessageShortcut: systemShortcutFrom(raw.quickMessageShortcut, detectDesktopPlatform()),
     fileTreeSelected: Object.fromEntries(
       Object.entries(recordValue(raw.fileTreeSelected)).flatMap(([root, path]) =>
         typeof path === "string" ? [[root, path] as const] : [],

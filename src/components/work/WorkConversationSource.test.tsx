@@ -15,7 +15,7 @@ import { agentFixture } from "@/test/agentFixtures";
 
 const list = vi.hoisted(() => {
 	const listeners = new Set<() => void>();
-	let state: { rows: readonly unknown[] } = { rows: [] };
+	let state: { rows: readonly unknown[]; sources: readonly unknown[] } = { rows: [], sources: [] };
 	let workspace: unknown;
 	return {
 		listeners,
@@ -27,14 +27,13 @@ const list = vi.hoisted(() => {
 		workspaceOf: () => workspace,
 		heardReadMark: () => {},
 		set(rows: readonly unknown[], of: unknown) {
-			state = { rows };
+			state = { rows, sources: [] };
 			workspace = of;
 			for (const listener of listeners) listener();
 		},
 	};
 });
 vi.mock("@/lib/team/direct/appDirectConversations", () => ({ directConversations: () => list }));
-vi.mock("@/components/work/WorkDetail", () => ({ WorkDetailColumn: () => null }));
 
 const originalAgents = useStore.getState().agents;
 afterEach(() => {

@@ -18,7 +18,8 @@ export type ErrorReportSurface =
   | "session-window"
   | "source-control-window"
   | "popout-window"
-  | "presentation-window";
+  | "presentation-window"
+  | "quick-message-window";
 export type ErrorIncidentBoundary =
   | "app"
   | "diff-window"
@@ -26,6 +27,7 @@ export type ErrorIncidentBoundary =
   | "source-control-window"
   | "popout-window"
   | "presentation-window"
+  | "quick-message-window"
   | "entry";
 
 export interface ErrorDiagnosticReference {

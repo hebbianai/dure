@@ -60,7 +60,8 @@ The machine is provisioned with the Tauri/WebKitGTK development packages,
 build tools, zsh, Python, OpenSSH and the GitHub CLI before runners start.
 Jobs do not install system packages. Cargo and package-manager downloads stay
 in each account's home. Runner tool caches and Cargo build output persist
-between trusted jobs. The Rust cache action runs only on hosted machines
+between trusted jobs, and so do the Ghostty proofs the Hmux tests build (in
+`~/.cache/Dure/ghostty-vt`, one per recipe; nothing prunes older ones). The Rust cache action runs only on hosted machines
 to protect the persistent runners' Cargo and Rustup binaries during cleanup.
 The app core test step sets `CARGO_INCREMENTAL=0` on both kinds of runner.
 
@@ -95,7 +96,8 @@ repository-administrator or personal tokens on the runner machine.
 ## The line for hosted macOS runners
 
 Runs outside `main`, its merge queue and releases stand in one line for hosted
-macOS runners and start one at a time, behind the merge queue
+macOS runners and start one at a time, behind the merge queue; a run after the
+merge waits by the same rule in a line of its own
 ([rule](ci.md#the-line-for-hosted-macos-runners),
 [decision](../../scripts/lib/hosted-macos-line.mjs)). While the repository has
 the label `ci: macos line off`, the rule before it applies: a run yields to a

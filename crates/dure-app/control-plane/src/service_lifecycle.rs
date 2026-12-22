@@ -416,9 +416,6 @@ impl PreparedControlPlane {
         background_tasks.spawn(idle::run(Arc::clone(&state)));
         background_tasks.spawn(replacement::finish(Arc::clone(&state)));
         background_tasks.spawn(crate::client_link::keep_links(Arc::clone(&state)));
-        background_tasks.spawn(crate::slack_connector::restore_when_active(Arc::clone(
-            &state,
-        )));
         background_tasks.spawn(crate::agent_conversation::continuation::run(Arc::clone(
             &state,
         )));
@@ -426,6 +423,15 @@ impl PreparedControlPlane {
         // end, so a hand-over it has begun is never cut off.
         let mut phone_hub = JoinSet::new();
         phone_hub.spawn(crate::phone_hub::host_when_active(Arc::clone(&state)));
+        // The same for the account usage check: told to close, it drops a
+        // read under way and ends once a login renewal under way has, so a
+        // renewal it began is never cut.
+        let (close_account_usage, account_usage_closing) = tokio::sync::watch::channel(false);
+        let mut account_usage = JoinSet::new();
+        account_usage.spawn(crate::account_usage::check_when_active(
+            Arc::clone(&state),
+            account_usage_closing,
+        ));
         let mut connections = JoinSet::new();
         let mut listener_error = None;
         loop {
@@ -460,6 +466,7 @@ impl PreparedControlPlane {
         // Before anything stops, a Chat provider whose connection ends is no
         // longer this backend's to stop (#2467).
         state.structured_runtimes.begin_ending();
+        close_account_usage.send_replace(true);
         // Requests stop first. A request under way ends as before, with its
         // connection.
         runtime.socket.close();
@@ -473,7 +480,8 @@ impl PreparedControlPlane {
         state.phone_hub.close();
         while phone_hub.join_next().await.is_some() {}
         state.phone_hub.shutdown().await;
-        let slack_retirement = state.slack.shutdown().await;
+        // Its catalog reads the store, which closes below.
+        while account_usage.join_next().await.is_some() {}
         let browser_retirement = state.browser.shutdown().await;
         state.credential_profiles.sign_ins().shutdown().await;
         // A backend told to go lets go of its Chat providers last, before its
@@ -495,7 +503,6 @@ impl PreparedControlPlane {
             return Err(error.into());
         }
         browser_retirement?;
-        slack_retirement.map_err(|error| ControlPlaneError::Message(error.code))?;
         Ok(())
     }
 }
@@ -792,12 +799,6 @@ pub async fn prepare_with_agent_conversation_runtimes(
     let profile_dialing = crate::client_link::profile_dialing(&hmux_identity.executable_path);
     let state = Arc::new(ServiceState {
         scope_id: crate::backend_scope::load_or_create(backend_root.durable())?,
-        slack: crate::slack_connector::SlackConnectorService::new(
-            backend_root.durable(),
-            &options.home,
-            launch_executable.with_file_name("dure.mjs"),
-            hmux_identity.clone(),
-        ),
         browser: crate::browser_service::BrowserService::new(
             backend_root.clone(),
             &descriptor.generation,

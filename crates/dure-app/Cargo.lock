@@ -953,6 +953,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tracing",
+ "ureq",
 ]
 
 [[package]]
@@ -1091,6 +1092,8 @@ dependencies = [
  "dure-provider-adapter",
  "dure-provider-transcript",
  "fs2",
+ "hebbian-bounded-process",
+ "hebbian-process-sampler",
  "hmux-runtime-contract",
  "libc",
  "serde",

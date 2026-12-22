@@ -6,6 +6,7 @@
 //! another one says is held to that here, before anybody is shown it.
 
 use crate::admission::MAX_WINDOW_MS;
+use crate::ask::{Answers, Ask, AskAnswer, AskResponse};
 use crate::conversation::{
     MAX_BODY_BYTES, MAX_NAME_BYTES, Message, NotDelivered, Reaction, beginning, check_called,
     check_name, check_reaction, is_unseen,
@@ -56,10 +57,10 @@ impl Foreign<'_> {
             sent_at_ms,
             signed: _,
         } = message;
-        // A server's questions are shown once their words are held to what
-        // a card shows (#2825). Until then its message shows its words.
-        *ask = None;
-        *answers = None;
+        *ask = ask.take().and_then(|ask| self.question(ask));
+        if let Some(answers) = answers {
+            self.answers(author, answers);
+        }
         *body = cut(self.words(author, body), MAX_BODY_BYTES);
         *created_at_ms = self.past(*created_at_ms);
         *edited_at_ms = edited_at_ms.map(|at_ms| self.past(at_ms));
@@ -86,7 +87,8 @@ impl Foreign<'_> {
                 last_read_seq: _,
             } = row;
             *unread = (*unread).min(MOST_UNREAD);
-            // Its questions are not shown yet, so its row waits for none.
+            // Its row waits for none of its questions: one that shows here
+            // as words, such as a secret, would never stop it waiting.
             *asking = 0;
             with.truncate(MOST_IN_A_ROW);
             for party in with {
@@ -133,6 +135,44 @@ impl Foreign<'_> {
             | Event::Left { .. }
             | Event::Members
             | Event::Unknown => {}
+        }
+    }
+
+    /// `ask` as a card may show it, taken as this computer's host takes its
+    /// own agents' questions (#2825): measured as it came, and again once
+    /// what looks like a secret is out, which can make a line longer. None
+    /// where the message's words must do: a question that host would refuse,
+    /// and a secret, which no client here asks for another host's backend.
+    /// No decision kept here holds for another host's project: that host
+    /// owns what its projects allow.
+    fn question(&self, ask: Ask) -> Option<Ask> {
+        ask.question.check().ok()?;
+        let Ask {
+            question,
+            state,
+            settled_by,
+            settled_at_ms,
+        } = ask;
+        let mut question = question.redacted();
+        question.check().ok()?;
+        if matches!(question.response, Some(AskResponse::Secret { .. })) {
+            return None;
+        }
+        question.project = None;
+        Some(Ask {
+            question,
+            state,
+            settled_by,
+            settled_at_ms: settled_at_ms.map(|at_ms| self.past(at_ms)),
+        })
+    }
+
+    /// What `answers` answered with, as it may be shown.
+    fn answers(&self, author: &PrincipalId, answers: &mut Answers) {
+        if let Some(AskAnswer::Fields { values }) = &mut answers.value {
+            for field in values {
+                field.value = self.words(author, &field.value);
+            }
         }
     }
 
@@ -407,7 +447,6 @@ mod tests {
         let mut page: RecentPage = serde_json::from_value(json!({
             "organizationId": "org-1", "kinds": ["dm"], "items": [{
                 "conversation": "cnv-1", "kind": "dm", "unread": u64::MAX, "lastReadSeq": 3,
-                "asking": 3,
                 "with": vec![json!({ "principal": "prn-agent", "kind": "agent" }); 5_000],
             }],
         }))
@@ -419,22 +458,132 @@ mod tests {
         reader.recent(&mut page);
         assert_eq!(page.items[0].unread, MOST_UNREAD);
         assert_eq!(page.items[0].with.len(), MOST_IN_A_ROW);
-        assert_eq!(
-            page.items[0].asking, 0,
-            "a server's questions aren't shown yet"
+    }
+
+    /// A server's row waits for none of its questions: neither the list here
+    /// nor a phone says one waits for the person. A card shows only in its
+    /// conversation, which names the server (#2825).
+    #[test]
+    fn a_server_s_row_waits_for_none_of_its_questions() {
+        let mut page: RecentPage = serde_json::from_value(json!({
+            "organizationId": "org-1", "kinds": ["dm"], "items": [{
+                "conversation": "cnv-1", "kind": "dm", "unread": 1, "lastReadSeq": 0,
+                "asking": 3, "with": [],
+            }],
+        }))
+        .expect("a page");
+        let reader = Foreign {
+            person: None,
+            now_ms: NOW,
+        };
+        reader.recent(&mut page);
+        assert_eq!(page.items[0].asking, 0);
+    }
+
+    /// A server's question shows as a card when this computer's host would
+    /// let its own agents ask it, with what looks like a secret taken out as
+    /// that host takes it out (#2825).
+    #[test]
+    fn a_server_s_question_this_host_would_let_its_agents_ask_shows_as_a_card() {
+        let explained = format!("Uses {SECRET}");
+        let ask = json!({"response": {"kind": "select", "minSelections": 1, "maxSelections": 1,
+            "options": [{"id": "a", "label": "Alpha", "descriptionMarkdown": explained},
+                {"id": "b", "label": "Beta"}]},
+            "permission": true, "state": "answered", "settledBy": 2, "settledAtMs": NOW + 60_000});
+        let answers = json!({"seq": 1, "value": {"kind": "fields",
+            "values": [{"id": "f", "value": "main\u{202e}"}]}});
+        let shown = shown(message("Which?", json!({ "ask": ask, "answers": answers })));
+        assert_eq!(shown.body, "Which?");
+        let ask = shown.ask.expect("a card");
+        let Some(AskResponse::Select { options, .. }) = &ask.question.response else {
+            panic!("a choice");
+        };
+        assert_eq!(options[0].label, "Alpha");
+        let explanation = options[0]
+            .description_markdown
+            .as_deref()
+            .expect("explained");
+        assert!(!explanation.contains(SECRET), "{explanation}");
+        assert!(
+            ask.question.permission,
+            "it asks leave, as a card here says"
+        );
+        assert_eq!(ask.settled_at_ms, Some(NOW));
+        let answers = shown.answers.expect("what it answers");
+        assert_eq!(answers.seq, 1);
+        let Some(AskAnswer::Fields { values }) = answers.value else {
+            panic!("fields");
+        };
+        assert_eq!(values[0].value, "main");
+    }
+
+    /// A value a server's fields suggest is held as its other words are.
+    #[test]
+    fn a_server_s_fields_show_their_suggested_values_without_a_secret() {
+        let ask = json!({"response": {"kind": "fields",
+            "fields": [{"id": "f", "label": "Remote", "value": format!("origin {SECRET}")}]},
+            "state": "open"});
+        let shown = shown(message("Which remote?", json!({ "ask": ask })));
+        let Some(AskResponse::Fields { fields }) = shown.ask.expect("a card").question.response
+        else {
+            panic!("fields");
+        };
+        let value = fields[0].value.as_deref().expect("suggested");
+        assert!(
+            value.starts_with("origin ") && !value.contains(SECRET),
+            "{value}"
         );
     }
 
-    /// A server's message shows its words, and no card yet (#2825).
+    /// No decision this computer keeps holds for a server's project: that
+    /// server's backend owns what its project allows.
     #[test]
-    fn a_server_s_question_and_answer_show_as_words() {
+    fn a_server_s_question_names_no_project_here() {
         let ask = json!({"response": {"kind": "select", "minSelections": 1, "maxSelections": 1,
             "options": [{"id": "a", "label": "Alpha"}, {"id": "b", "label": "Beta"}]},
+            "project": "dure", "state": "open"});
+        let shown = shown(message("Which?", json!({ "ask": ask })));
+        assert_eq!(shown.ask.expect("a card").question.project, None);
+    }
+
+    /// One this computer's host would not let its agents ask shows as the
+    /// message's words, as before: a single option, a label with what nobody
+    /// sees in it, one too long as it came though not once a secret is out of
+    /// it, a field that asks for a password, a question that says what happens
+    /// without an answer.
+    #[test]
+    fn a_server_s_question_this_host_would_refuse_shows_as_words() {
+        for ask in [
+            json!({"response": {"kind": "select", "minSelections": 1, "maxSelections": 1,
+                "options": [{"id": "a", "label": "Alpha"}]}, "state": "open"}),
+            json!({"response": {"kind": "select", "minSelections": 1, "maxSelections": 1,
+                "options": [{"id": "a", "label": "Al\u{202e}pha"}, {"id": "b", "label": "Beta"}]},
+                "state": "open"}),
+            json!({"response": {"kind": "select", "minSelections": 1, "maxSelections": 1,
+                "options": [{"id": "a", "label": format!("{} {SECRET}", "x".repeat(50))},
+                    {"id": "b", "label": "Beta"}]},
+                "state": "open"}),
+            json!({"response": {"kind": "fields",
+                "fields": [{"id": "f", "label": "API key"}]}, "state": "open"}),
+            json!({"response": {"kind": "fields", "fields": [{"id": "f", "label": "Branch"}]},
+                "otherwise": "I go on with main.", "byMs": NOW, "state": "open"}),
+        ] {
+            let shown = shown(message("Which?", json!({ "ask": ask.clone() })));
+            assert_eq!(shown.body, "Which?");
+            assert_eq!(shown.ask, None, "{ask}");
+        }
+    }
+
+    /// A server's agent gets no secret prompt on this computer: its question
+    /// for a secret shows as its words, and the person answers in words.
+    #[test]
+    fn a_server_s_secret_question_shows_as_words() {
+        let ask = json!({"response": {"kind": "secret", "label": "Deploy token",
+            "name": "DEPLOY_TOKEN", "command": "./deploy.sh", "folder": "/srv/app"},
             "state": "open"});
-        let answers = json!({"seq": 1, "value": {"kind": "select", "optionIds": ["a"]}});
-        let shown = shown(message("Which?", json!({ "ask": ask, "answers": answers })));
-        assert_eq!(shown.body, "Which?");
-        assert_eq!((shown.ask, shown.answers), (None, None));
+        let shown = shown(message("May I have the token?", json!({ "ask": ask })));
+        assert_eq!(shown.body, "May I have the token?");
+        assert_eq!(shown.ask, None);
     }
 
     /// A limit does end later than now.

@@ -18,7 +18,6 @@ import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import {
@@ -35,20 +34,10 @@ import {
 
 const backend = vi.hoisted(() => ({
 	schedules: [] as unknown[],
-	tagTasks: [] as unknown[],
 	listSchedules: vi.fn(),
 }));
 vi.mock("@/lib/ipc/dureSchedule", () => ({
 	createScheduleClient: () => ({ list: backend.listSchedules }),
-}));
-vi.mock("@/lib/ipc/slackConnector", () => ({
-	createSlackConnectorClient: () => ({
-		list: async () => ({
-			authority: {},
-			connections: [{ config: { teamId: "T1" } }],
-		}),
-		tasks: async () => backend.tagTasks,
-	}),
 }));
 
 const permissionMocks = vi.hoisted(() => ({
@@ -184,22 +173,6 @@ describe("ActivityRail", () => {
 		expect(useWindowSidebarStore.getState().tab).toBe("files");
 	});
 
-	it("turns the new Work screen off and on with Alt and Shift on Work, and goes nowhere", () => {
-		useWindowSidebarStore.setState({ open: true });
-		useWindowSidebarStore.getState().setTab("files");
-		render(<ActivityRail onOpenSettings={vi.fn()} />);
-		const work = screen.getByRole("button", { name: t("work.title") });
-		const altShiftClick = () =>
-			act(() => {
-				work.dispatchEvent(new MouseEvent("click", { bubbles: true, altKey: true, shiftKey: true }));
-			});
-		altShiftClick();
-		expect(workPreviewOn()).toBe(false);
-		expect(useWindowSidebarStore.getState().tab).toBe("files");
-		altShiftClick();
-		expect(workPreviewOn()).toBe(true);
-	});
-
 	it("leaves Work out of other windows' rails", () => {
 		windows.isMainWindow.mockReturnValue(false);
 		render(<ActivityRail onOpenSettings={vi.fn()} />);
@@ -312,17 +285,6 @@ describe("ActivityRail", () => {
 				screen.getByRole("button", { name: `${t("team.title")} · ${t("team.rail.unread", { count: 1 })}` })
 					.textContent,
 			).toBe("1");
-			// The old Work screen does not read them.
-			act(() => {
-				turnWorkPreview();
-			});
-			expect(screen.getByRole("button", { name: t("work.title") }).textContent).toBe("");
-			expect(
-				screen.getByRole("button", { name: `${t("team.title")} · ${t("team.rail.unread", { count: 3 })}` }),
-			).toBeTruthy();
-			act(() => {
-				turnWorkPreview();
-			});
 			cleanup();
 			windows.isMainWindow.mockReturnValue(false);
 			render(<ActivityRail onOpenSettings={vi.fn()} />);
@@ -600,7 +562,6 @@ describe("ActivityRail", () => {
 	describe("on a rail nobody arranged (#2847)", () => {
 		beforeEach(() => {
 			backend.schedules = [];
-			backend.tagTasks = [];
 			backend.listSchedules.mockReset();
 			backend.listSchedules.mockImplementation(async () => ({
 				schedules: backend.schedules,
@@ -650,7 +611,6 @@ describe("ActivityRail", () => {
 				/>,
 			);
 			expect(await openMore()).toEqual([
-				t("tag.title"),
 				t("common.session"),
 				"SSH",
 				t("automations.title"),
@@ -695,17 +655,14 @@ describe("ActivityRail", () => {
 			expect(screen.getByRole("button", { name: "SSH" })).toBeTruthy();
 		});
 
-		it("adds Automations with the first schedule and Dure Tag with its first task", async () => {
+		it("adds Automations with the first schedule", async () => {
 			backend.schedules = [{ id: "nightly" }];
-			backend.tagTasks = [{ threadTs: "1" }];
 			render(<ActivityRail onOpenSettings={vi.fn()} />);
 			expect(
 				await screen.findByRole("button", { name: t("automations.title") }),
 			).toBeTruthy();
-			expect(await screen.findByRole("button", { name: t("tag.title") })).toBeTruthy();
 			expect(useStore.getState().uiPrefs.railViews).toMatchObject({
 				automations: "shown",
-				tag: "shown",
 			});
 		});
 

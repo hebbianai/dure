@@ -6,13 +6,8 @@ import {
 	type MenuBarFacts,
 	menuBarCopy,
 	menuBarModel,
-	menuBarWorkRows,
-	unreadAsCounted,
 } from "@/lib/menuBar/menuBarModel";
 import { pictureKey } from "@/lib/menuBar/menuBarPictures";
-import type { DirectConversation } from "@/lib/team/direct/directConversations";
-import { type WorkConversationRow, workConversationList } from "@/lib/work/conversationList";
-import { noChoices, type WorkListChoices } from "@/lib/work/workSections";
 
 const row = (name: string, more: Partial<MenuBarConversation> = {}): MenuBarConversation => ({
 	key: `local\n${name}`,
@@ -28,6 +23,7 @@ const facts = (more: Partial<MenuBarFacts> = {}): MenuBarFacts => ({
 	waiting: 0,
 	count: 0,
 	unreadChannels: 0,
+	quickMessageShortcut: null,
 	look: { platform: "macos", dark: false, pixelRatio: 2 },
 	copy: menuBarCopy(),
 	...more,
@@ -37,7 +33,14 @@ const items = (rows: readonly MenuBarRow[]) => rows.flatMap((each) => (each.kind
 const texts = (rows: readonly MenuBarRow[]) => rows.map((each) => (each.kind === "item" ? each.text : "—"));
 
 /** The rows below the list, the same in every menu. */
-const APP_ROWS = ["—", t("app.menuBar.open"), t("app.menuBar.settings"), "—", t("app.menuBar.quit")];
+const APP_ROWS = [
+	"—",
+	t("app.menuBar.quickMessage"),
+	t("app.menuBar.open"),
+	t("app.menuBar.settings"),
+	"—",
+	t("app.menuBar.quit"),
+];
 
 describe("menuBarModel", () => {
 	it("lists Work's rows in Work's order, the avatar marked on those that wait", () => {
@@ -107,6 +110,50 @@ describe("menuBarModel", () => {
 		expect(model.targets.settings).toEqual({ kind: "settings" });
 	});
 
+	it("puts Quick message right above Open Dure in every menu, with its key only while held", () => {
+		const blank = pictureKey({ kind: "blank", size: 36 });
+		for (const model of [menuBarModel(facts()), menuBarModel(facts({ rows: [row("lead")], unreadChannels: 1 }))]) {
+			const ids = items(model.native.items).map((each) => each.id);
+			expect(ids.indexOf("open") - ids.indexOf("quick-message")).toBe(1);
+			expect(items(model.native.items).find((each) => each.id === "quick-message")).toEqual({
+				kind: "item",
+				id: "quick-message",
+				text: t("app.menuBar.quickMessage"),
+				picture: blank,
+				reveal: false,
+			});
+			expect(model.targets["quick-message"]).toEqual({ kind: "quickMessage" });
+		}
+		const held = menuBarModel(facts({ quickMessageShortcut: "Control+Alt+KeyK" }));
+		expect(items(held.native.items).find((each) => each.id === "quick-message")).toMatchObject({
+			text: t("app.menuBar.quickMessage"),
+			accelerator: "Control+Alt+KeyK",
+		});
+		// No other row carries a key.
+		expect(items(held.native.items).filter((each) => each.accelerator !== undefined)).toHaveLength(1);
+	});
+
+	it("leaves the window where it is only for Quick message: every other row opens something in it", () => {
+		const model = menuBarModel(facts({ rows: [row("lead"), row("helper", { waits: true })], unreadChannels: 2 }));
+		const kept = items(model.native.items).filter((each) => each.reveal !== undefined);
+		expect(kept.map((each) => [each.id, each.reveal])).toEqual([["quick-message", false]]);
+	});
+
+	it("gives the row its key only where the menu draws it as that key", () => {
+		const accelerator = (platform: "macos" | "windows" | "linux", shortcut: string) => {
+			const look = { platform, dark: false, pixelRatio: 1 };
+			const model = menuBarModel(facts({ quickMessageShortcut: shortcut, look }));
+			return items(model.native.items).find((each) => each.id === "quick-message")?.accelerator;
+		};
+		expect(accelerator("macos", "Shift+Super+KeyK")).toBe("Shift+Super+KeyK");
+		for (const platform of ["windows", "linux"] as const) {
+			expect(accelerator(platform, "Control+Alt+KeyK"), platform).toBe("Control+Alt+KeyK");
+			// The Windows tray refused a row with the Windows key, and every row
+			// after it went missing.
+			expect(accelerator(platform, "Super+KeyK"), platform).toBeUndefined();
+		}
+	});
+
 	it("lines the rows without an avatar up with the names", () => {
 		const model = menuBarModel(facts({ rows: [row("lead")] }));
 		const blank = pictureKey({ kind: "blank", size: 36 });
@@ -114,7 +161,7 @@ describe("menuBarModel", () => {
 			items(model.native.items)
 				.filter((each) => !each.id.startsWith("conversation:"))
 				.map((each) => each.picture),
-		).toEqual([blank, blank, blank]);
+		).toEqual([blank, blank, blank, blank]);
 	});
 
 	it("opens a row's conversation where its backend keeps it, else its Work row", () => {
@@ -231,95 +278,5 @@ describe("menuBarModel", () => {
 		expect(items(model.native.items)[0].picture).toBe(
 			pictureKey({ kind: "avatar", glyph: "shape:claude", waits: true, dark: true, size: 20 }),
 		);
-	});
-});
-
-describe("unreadAsCounted", () => {
-	const direct = (agentId: string, more: Partial<DirectConversation> & { profile?: string } = {}): DirectConversation => {
-		const { profile = "local", ...rest } = more;
-		return {
-			conversation: `dm-${agentId}`,
-			kind: "dm",
-			with: [
-				{ principal: "p-person", kind: "person" },
-				{ principal: `p-${agentId}`, kind: "agent", agentId },
-			],
-			newest: { seq: 1, atMs: 1, author: `p-${agentId}`, text: "hello", files: 0 },
-			unread: 0,
-			lastReadSeq: 1,
-			key: `${profile} dm-${agentId}`,
-			source: { profile },
-			notSent: false,
-			...rest,
-		};
-	};
-	const waiting = (directs: readonly DirectConversation[]) =>
-		workConversationList([], directs)
-			.rows.filter((each) => each.waits)
-			.map((each) => each.key);
-
-	it("marks words that came while the list rested, the row's own count kept", () => {
-		const counted = unreadAsCounted([direct("lead"), direct("ray", { unread: 3 })], ["lead", "ray"]);
-		expect(counted.map((each) => each.unread)).toEqual([1, 3]);
-		expect(waiting(counted)).toEqual(["local\nlead", "local\nray"]);
-	});
-
-	it("takes the mark off words read elsewhere while the list rested", () => {
-		const counted = unreadAsCounted([direct("lead", { unread: 2 })], []);
-		expect(counted[0].unread).toBe(0);
-		expect(waiting(counted)).toEqual([]);
-	});
-
-	it("leaves a server's conversations as the list last read them", () => {
-		const server = direct("lead", { profile: "build", source: { profile: "build", server: "Build server" }, unread: 2 });
-		const quiet = direct("ray", { profile: "build", source: { profile: "build", server: "Build server" } });
-		const counted = unreadAsCounted([server, quiet], ["ray"]);
-		expect(counted[0]).toBe(server);
-		expect(counted[1]).toBe(quiet);
-	});
-
-	it("keeps the mark of a question still open", () => {
-		const counted = unreadAsCounted([direct("lead", { unread: 1, asking: 1 })], []);
-		expect(counted[0]).toMatchObject({ unread: 0, asking: 1 });
-		expect(waiting(counted)).toEqual(["local\nlead"]);
-	});
-
-	it("orders the rows it marks as the list orders those that wait", () => {
-		const older = direct("lead", { newest: { seq: 1, atMs: 1, author: "p-lead", text: "a", files: 0 } });
-		const newer = direct("ray", { newest: { seq: 1, atMs: 2, author: "p-ray", text: "b", files: 0 } });
-		expect(workConversationList([], unreadAsCounted([newer, older], ["lead"])).rows.map((each) => each.key)).toEqual([
-			"local\nlead",
-			"local\nray",
-		]);
-	});
-});
-
-describe("menuBarWorkRows", () => {
-	const listed = (key: string, more: Partial<WorkConversationRow> = {}): WorkConversationRow => ({
-		key,
-		waits: false,
-		...more,
-	});
-	const order = (rows: WorkConversationRow[], choices: WorkListChoices = noChoices, startedKey?: string) =>
-		menuBarWorkRows({ rows, every: rows }, choices, () => undefined, startedKey).map(
-			({ row, waits }) => `${row.key}${waits ? " waits" : ""}`,
-		);
-
-	it("lists what waits first, as Work shows it at its top", () => {
-		// Work's list puts a pinned row before one that waits; Work's screen
-		// shows what waits at its top.
-		const rows = [listed("pinned"), listed("asks", { waits: true }), listed("rests")];
-		expect(order(rows)).toEqual(["asks waits", "pinned", "rests"]);
-	});
-
-	it("leaves out the rows the person hid, and marks those they marked unread", () => {
-		const rows = [listed("kept"), listed("hidden"), listed("marked")];
-		const choices = { ...noChoices, hidden: { hidden: "no-message" }, unread: { marked: "no-message" } };
-		expect(order(rows, choices)).toEqual(["marked waits", "kept"]);
-	});
-
-	it("lists the conversation New has just started before all", () => {
-		const rows = [listed("asks", { waits: true }), listed("new")];
-		expect(order(rows, noChoices, "new")).toEqual(["new", "asks waits"]);
 	});
 });

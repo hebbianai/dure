@@ -36,12 +36,16 @@ const WORK = [
 	["servers", "work.html?scene=servers"],
 	["computers", "work.html?scene=computers"],
 	["some", "work.html?scene=some"],
+	["some-long", "work.html?scene=some&away=gpu-runner-eu-west-1.corp.example"],
+	["some-down", "work.html?scene=some&down=laptop"],
+	["computers-down", "work.html?scene=computers&down=laptop"],
+	["computers-long", "work.html?scene=computers&away=gpu-runner-eu-west-1.corp.example"],
 	["open", "work.html?scene=open"],
 	["incoming", "work.html?scene=incoming"],
 	["incoming-plain", "work.html?scene=incoming-plain"],
 ];
 // `name=page` names a scene; a bare name picks the Work list's by name.
-const named = args.filter((arg) => arg.includes("=")).map((arg) => arg.split("=", 2));
+const named = args.filter((arg) => arg.includes("=")).map((arg) => [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)]);
 const picked = args.filter((arg) => !arg.includes("="));
 const SCENES = [...named, ...WORK.filter(([name]) => picked.includes(name))];
 if (!args.length) SCENES.push(...WORK);

@@ -232,7 +232,7 @@ mod tests {
 
     /// One agent whose transcript is a real file: the Host is observed
     /// working on it, and everything after — the follow, the reads, the
-    /// listener — is the desktop's own.
+    /// hub — is the desktop's own.
     struct FileConversation {
         path: std::path::PathBuf,
         observed: ObservedAgent,
@@ -299,7 +299,7 @@ mod tests {
     }
 
     /// The phone's chat while a terminal agent works, across the real
-    /// listener: it reads the transcript, holds a watch, and after each
+    /// path: it reads the transcript, holds a watch, and after each
     /// write the provider makes it is told and reads only what was appended.
     #[test]
     fn a_paired_phone_follows_a_working_agents_transcript_over_tls() {

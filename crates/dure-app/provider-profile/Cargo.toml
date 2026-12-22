@@ -14,6 +14,7 @@ dure-git-checkout = { path = "../git-checkout" }
 dure-provider-adapter = { path = "../provider-adapter" }
 dure-provider-transcript = { path = "../provider-transcript" }
 fs2 = "0.4"
+hebbian-bounded-process = { path = "../../hebbian-bounded-process" }
 hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
@@ -21,6 +22,11 @@ serde_json = "1"
 sha2 = "0.10"
 tokio = { version = "1", features = ["sync", "time", "macros"] }
 toml = "1.2"
+
+# The programs this user runs, for the Claude usage check's renewal. The
+# sampler builds on Unix alone, as does this crate's code.
+[target.'cfg(unix)'.dependencies]
+hebbian-process-sampler = { path = "../../hebbian-process-sampler" }
 
 [features]
 # The transcript reader's answers in the phone's conversation shape, for the

@@ -81,6 +81,7 @@ mod personal_phones;
 mod personal_receipts;
 pub(crate) mod personal_replies;
 pub(crate) mod personal_route;
+pub(crate) mod personal_secret;
 mod reads;
 mod recorded_conversations;
 mod recovery;
@@ -342,6 +343,8 @@ pub(crate) struct PhoneHubService {
     closing: tokio::sync::watch::Sender<bool>,
     /// The notices this backend takes, also with no hub hosted here.
     pub(crate) notices: notices::Notices,
+    /// The values the person gave its agents' commands (#2843).
+    pub(crate) secrets: personal_secret::Secrets,
     /// The clock of the rows the hub's readers keep: the wall clock, but in
     /// a test.
     rows_clock: watched_rows::Clock,
@@ -737,6 +740,7 @@ impl PhoneHubService {
             stopped_unsaved: tokio::sync::Notify::new(),
             closing: tokio::sync::watch::Sender::new(false),
             notices: notices::Notices::new(dure_home, notices::offered()),
+            secrets: personal_secret::Secrets::default(),
             rows_clock: Arc::new(alerts::now_ms),
         }
     }

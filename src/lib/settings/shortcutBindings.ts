@@ -150,7 +150,7 @@ export function chordFromEvent(event: {
   };
 }
 
-function chordEquals(a: KeyChord | null, b: KeyChord | null): boolean {
+export function chordEquals(a: KeyChord | null, b: KeyChord | null): boolean {
   if (!a || !b) return false;
   return a.mod === b.mod && a.shift === b.shift && a.alt === b.alt && a.key === b.key;
 }

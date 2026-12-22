@@ -48,6 +48,25 @@ const GHOSTTY_PROOF_MATERIALIZER = path.join(
   REPOSITORY_ROOT,
   "scripts/ensure-ghostty-vt-proof.mjs",
 );
+const LINUX_PROCESS_BOUNDARY = path.join(
+  REPOSITORY_ROOT,
+  "scripts/native/linux-process-boundary.py",
+);
+
+/** The variable that names the runner cargo starts the test programs with, on
+ * Linux: those of the target the run builds (`CARGO_BUILD_TARGET`, such as the
+ * musl target that links the terminal core), else the host's. */
+export function linuxTestRunnerVariable({
+  platform = process.platform,
+  arch = process.arch,
+  buildTarget,
+} = {}) {
+  if (platform !== "linux") return undefined;
+  const target = buildTarget || { arm64: "aarch64-unknown-linux-gnu", x64: "x86_64-unknown-linux-gnu" }[arch];
+  return target && /^[\w.-]+$/u.test(target)
+    ? `CARGO_TARGET_${target.toUpperCase().replaceAll(/[-.]/gu, "_")}_RUNNER`
+    : undefined;
+}
 
 export function hmuxTestRetirementJournalRoot(temporaryBoundary) {
   return path.join(
@@ -427,13 +446,32 @@ export async function runGuardian(
       { temporaryBoundary: temporaryRoot },
     );
 
+  const testRunner = linuxTestRunnerVariable({ buildTarget: environment.CARGO_BUILD_TARGET });
   const previous = {
     discoveryRoot: environment.HMUX_DISCOVERY_ROOT,
     ghosttyProofPrefix: environment.HMUX_GHOSTTY_VT_PROOF_PREFIX,
     stateRoot: environment.DURE_HMUX_TEST_STATE_ROOT,
     temporaryDirectory: environment.TMPDIR,
+    testRunner: testRunner && environment[testRunner],
     zshConfigDirectory: environment.ZDOTDIR,
   };
+  // On Linux the lead adopts orphans as a child subreaper and reaps only its
+  // own children, so an orphan that ended (a Host's descendant, a route's hop)
+  // would stay a zombie until the run ends, and a test that waits for it to
+  // end would fail. There cargo runs each test program under a subreaper that
+  // reaps them, as init does; what still runs when it ends passes to the lead.
+  // A runner set before runs under it. Cargo splits the variable at
+  // whitespace, so the reaper's path must have none.
+  if (testRunner && /\s/u.test(LINUX_PROCESS_BOUNDARY)) {
+    console.error(
+      `hmux_test_guardian_warning: cargo cannot start ${LINUX_PROCESS_BOUNDARY} as its runner, ` +
+        "since the path has whitespace; tests that wait for an orphan to end can fail.",
+    );
+  } else if (testRunner) {
+    environment[testRunner] = ["python3", LINUX_PROCESS_BOUNDARY, "reap-exec", previous.testRunner]
+      .filter(Boolean)
+      .join(" ");
+  }
   environment.DURE_HMUX_TEST_STATE_ROOT = stateRoot;
   environment.HMUX_DISCOVERY_ROOT = discoveryRoot;
   configureLocalGhosttyProof(environment);
@@ -529,6 +567,11 @@ export async function runGuardian(
       delete environment.TMPDIR;
     } else {
       environment.TMPDIR = previous.temporaryDirectory;
+    }
+    if (testRunner && previous.testRunner === undefined) {
+      delete environment[testRunner];
+    } else if (testRunner) {
+      environment[testRunner] = previous.testRunner;
     }
     if (previous.zshConfigDirectory === undefined) {
       delete environment.ZDOTDIR;

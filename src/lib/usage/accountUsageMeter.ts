@@ -2,7 +2,7 @@ import type { UsageRecentReport } from "@/lib/ipc";
 import { codexAccountUsage } from "@/lib/usage/usageAccounts";
 import {
 	accountLoginUsage,
-	accountSnapshotForCredential,
+	accountUsageCheck,
 	type ResetWindow,
 	shownResetWindows,
 	type UncheckedUsage,
@@ -32,7 +32,6 @@ const EMPTY_USAGE: ProviderUsage = {
 	usedPercentWeekly: null,
 	resetsAt: null,
 	weeklyResetsAt: null,
-	usedPercentCapturedAt: null,
 	rateLimits: [],
 };
 
@@ -82,7 +81,7 @@ export function claudeAccountMeter(
 	return {
 		...meter,
 		unchecked: uncheckedUsage(
-			accountSnapshotForCredential(report.claudeAccountSnapshots, credentialId),
+			accountUsageCheck(usage),
 			seconds(usage.capturedAtMs),
 		),
 	};
@@ -155,7 +154,6 @@ export function loginGeneralLimits(
 	| "usedPercentWeekly"
 	| "resetsAt"
 	| "weeklyResetsAt"
-	| "usedPercentCapturedAt"
 > {
 	const fiveHour = current(usage.fiveHour, nowSec);
 	const weekly = current(usage.weekly, nowSec);
@@ -164,7 +162,6 @@ export function loginGeneralLimits(
 		usedPercentWeekly: weekly?.usedPercent ?? null,
 		resetsAt: seconds(fiveHour?.resetsAtMs ?? null),
 		weeklyResetsAt: seconds(weekly?.resetsAtMs ?? null),
-		usedPercentCapturedAt: seconds(usage.capturedAtMs),
 	};
 }
 

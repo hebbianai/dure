@@ -1,22 +1,18 @@
-//! 리스너의 수명. 켜고, 끄고, 지금 상태를 말한다.
+//! What the hub answers on each phone's connection, and what it holds open.
 //!
-//! # 왜 스레드마다 한 연결인가, 그리고 왜 개수를 묶나
+//! A phone reaches the hub only through the relay ([`super::relay_dial`]), which
+//! hands each connection it pairs with this hub to [`serve_one`]. This module has
+//! that answer, the services a host attaches to it ([`HubServices`]) and the
+//! connections the hub holds open ([`LiveConnections`]): their pre-auth deadline,
+//! their places and the removal of a device.
 //!
-//! 이 리스너는 네트워크에 열려 있다. 연결마다 스레드를 무한히 띄우면 아직
-//! 아무것도 증명하지 않은 쪽이 이 프로세스의 스레드를 원하는 만큼 쓰게 만들 수
-//! 있다 — `hmux-runtime` 의 accept 루프가 같은 모양이지만, 그것은 도달 가능성이
-//! 곧 같은 사용자를 뜻하는 유닉스 소켓이라는 단서가 붙어 있다. 여기에는 그
-//! 단서가 없다.
+//! # Why one thread per connection, and why their number is bounded
 //!
-//! 그래서 동시 연결 수를 묶고, 넘으면 **받자마자 닫는다**. 대기열에 쌓지 않는
-//! 이유: 쌓아 두면 메모리로 같은 문제가 되고, 폰은 다시 붙으면 그만이다.
-//!
-//! # 왜 `accept` 를 논블로킹으로 도나
-//!
-//! 끄려면 `accept` 를 깨워야 한다. 자기 자신에게 붙어 깨우는 방법도 있지만,
-//! 그러면 인증 없는 연결이 하나 생기고 "그 연결은 예외" 라는 것을 아는 코드가 두
-//! 곳에 필요해진다. 논블로킹 + 짧은 잠은 끄기 지연이 조금 늘 뿐이고, 그 지연은
-//! 사람이 스위치를 누르는 시간에 묻힌다.
+//! Anyone who reaches the relay can open a connection to this hub. One thread per
+//! connection without a bound would let a peer that has proved nothing take as
+//! many of this process's threads as it likes. So their number is bounded
+//! ([`places`]), and a connection past it is declined at once rather than queued:
+//! a queue would be the same problem in memory, and a phone connects again.
 
 use super::agent_setting;
 use super::catalog::{
@@ -27,7 +23,7 @@ use super::devices::DeviceRegistry;
 use super::file_diff;
 use super::git_status;
 use super::host::{ChatAgents, ListedBox, LocalBox, RemoteBoxes, RemoteGateway, UnplacedAgents};
-use super::identity::{self, DeviceToken, HubCertificate};
+use super::identity::{self, DeviceToken};
 use super::layout::{ChatAgent, SidebarLayout};
 use super::listener;
 use super::pairing_codes::{self, PairingCodes};
@@ -41,21 +37,9 @@ use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::personal::PersonalFailure;
 use dure_hub_protocol::watch::{self, Changes, Ender, WatchPace, WatchSignal};
 use hmux_client::{SessionDescriptor, SessionLifecycle};
-use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-
-/// 논블로킹 `accept` 사이의 잠. 끄기 지연의 상한이기도 하다.
-const ACCEPT_IDLE: std::time::Duration = std::time::Duration::from_millis(50);
-
-/// 방금 이 허브가 놓은 포트를 OS 가 완전히 반환할 때까지 기다리는 상한.
-///
-/// 아무 포트나 재시도하면 실제 충돌을 숨긴다. 아래 재시도는 `HubServer` 가 직전에
-/// 소유했던 정확한 endpoint 에만 적용되고, 그 밖의 `AddrInUse` 는 첫 bind 에서
-/// 그대로 실패한다.
-const OWNED_RESTART_BIND_BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
-const OWNED_RESTART_BIND_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// TLS 핸드셰이크와 인증을 마치기까지 주는 전체 시간.
 ///
@@ -66,17 +50,6 @@ pub(super) const PRE_AUTH_BUDGET: std::time::Duration = std::time::Duration::fro
 
 /// 붙어 놓고 아무것도 보내지 않는 상대가 슬롯을 잡아 두지 못하게 하는 시간.
 pub(super) const CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// Whether the listener runs, and where.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct HubStatus {
-    pub running: bool,
-    /// 실제로 바인딩된 주소. 요청한 포트가 0 이면 OS 가 고른 값이 여기 들어온다.
-    pub address: Option<String>,
-    pub port: Option<u16>,
-    /// 폰이 고정할 인증서 지문.
-    pub fingerprint: Option<String>,
-}
 
 /// How this box's own `hmux mobile-gateway` runs for an `Attach`: the box it
 /// serves, the hmux binary and the discovery root the host chose.
@@ -428,7 +401,7 @@ impl HubServices {
     ///
     /// 둘을 한 번에 받는 이유: 하나만 있으면 폰이 고를 수는 있는데 누를 수 없거나,
     /// 누를 수는 있는데 무엇을 고를지 모르는 화면이 된다. 둘 다 없는 것은 정상이고
-    /// (시험용 리스너), 하나만 있는 것은 배선 실수다.
+    /// (시험용 허브), 하나만 있는 것은 배선 실수다.
     #[must_use]
     pub fn launching(
         mut self,
@@ -581,55 +554,6 @@ impl HubServices {
     }
 }
 
-/// 돌고 있는 허브 하나. Tauri 상태로 관리된다.
-#[derive(Default)]
-pub struct HubServer {
-    state: Mutex<HubServerState>,
-}
-
-#[derive(Default)]
-struct HubServerState {
-    running: Option<Running>,
-    /// 명시적인 `stop` 뒤의 `start` 도 같은 소유권 근거를 쓸 수 있어야 한다.
-    /// 다음 start 한 번이 가져가므로 오래된 포트에 재시도를 계속 허용하지 않는다.
-    last_stopped: Option<StoppedEndpoint>,
-}
-
-struct Running {
-    requested_address: String,
-    requested_port: u16,
-    address: String,
-    port: u16,
-    fingerprint: String,
-    stop: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-    connections: Arc<LiveConnections>,
-}
-
-struct StoppedEndpoint {
-    requested_address: String,
-    requested_port: u16,
-    bound_address: String,
-    bound_port: u16,
-}
-
-impl StoppedEndpoint {
-    fn from_running(running: &Running) -> Self {
-        Self {
-            requested_address: running.requested_address.clone(),
-            requested_port: running.requested_port,
-            bound_address: running.address.clone(),
-            bound_port: running.port,
-        }
-    }
-
-    fn matches(&self, address: &str, port: u16) -> bool {
-        port != 0
-            && ((self.requested_address == address && self.requested_port == port)
-                || (self.bound_address == address && self.bound_port == port))
-    }
-}
-
 /// 지금 붙어 있는 연결들. 끄기와 인증 마감이 둘 다 이것을 통해 손을 뻗는다.
 ///
 /// # 왜 필요한가
@@ -739,13 +663,13 @@ impl ConnectionRegistration {
     }
 
     /// `end` ends what the connection has open elsewhere, once the hub ends the
-    /// connection: at once where it already does.
+    /// connection or closes all of them: at once where it already did.
     pub(super) fn ends_with(&self, end: impl Fn() + Send + Sync + 'static) {
         let end: Arc<dyn Fn() + Send + Sync> = Arc::new(end);
         let ours = Arc::clone(&end);
         self.registry
             .change(self.id, move |entry| entry.end = Some(ours));
-        if self.is_ending() {
+        if self.is_ending() || self.registry.closed.load(Ordering::Acquire) {
             end();
         }
     }
@@ -1016,7 +940,7 @@ impl LiveConnections {
     /// a thread of its own, until [`Self::close_all`]. The thread sleeps until
     /// the earliest deadline still pending, so the budget never depends on a
     /// loop waking for something else: the relay link's loop blocks on its
-    /// control socket, and the listener's on `accept`.
+    /// control socket.
     pub(super) fn enforce_deadlines(self: &Arc<Self>) -> std::io::Result<()> {
         let registry = Arc::clone(self);
         std::thread::Builder::new()
@@ -1057,14 +981,21 @@ impl LiveConnections {
         // 잠금을 쥔 채로 세운다. 그래야 이 뒤에 도착한 `register` 는 잠금을
         // 기다렸다가 깃발을 보고 물러난다.
         self.closed.store(true, Ordering::Release);
-        let mut wakes = Vec::new();
+        let (mut ends, mut wakes) = (Vec::new(), Vec::new());
         for entry in entries.iter_mut() {
             let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+            // What it has open elsewhere, as `close_device` ends it: a terminal on
+            // a quiet box would otherwise hold its thread, and a `join`, until the
+            // box says something.
+            ends.extend(entry.end.take());
             wakes.extend(entry.wake.take());
         }
         self.changed.notify_all();
         // As in `forget`, not under the lock.
         drop(entries);
+        for end in ends {
+            end();
+        }
         for wake in wakes {
             wake();
         }
@@ -1197,7 +1128,7 @@ fn close_expired_in(
 /// 목록을 만들어 주는 것.
 ///
 /// 트레이트로 두는 이유: 진짜 목록은 이 기계의 discovery root 를 읽고, 그건
-/// 시험이 만들 수 없다. 리스너가 목록을 *흘리는지* 와 목록이 *무엇인지* 는 다른
+/// 시험이 만들 수 없다. 허브가 목록을 *흘리는지* 와 목록이 *무엇인지* 는 다른
 /// 질문이고, 여기서 보는 것은 앞의 것이다.
 pub trait CatalogSource: Send + Sync + 'static {
     fn catalog(&self) -> HubCatalog;
@@ -1277,6 +1208,22 @@ const UNPLACED_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How long a list waits for what recovery does for the agents.
 const RECOVERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// This box's sessions as they stand: one whose manifest still says ready
+/// though the box proves its Host and provider gone ended without a record,
+/// and goes to a phone ended, as the desktop shows it. Its row is then left
+/// to Search, as the desktop's Work list leaves it, and no seat is found for it.
+fn ended_where_gone(
+    mut sessions: Vec<SessionDescriptor>,
+    local: &dyn LocalBox,
+) -> Vec<SessionDescriptor> {
+    for session in &mut sessions {
+        if session.lifecycle == SessionLifecycle::Ready && local.session_processes_gone(session) {
+            session.lifecycle = SessionLifecycle::Exited;
+        }
+    }
+    sessions
+}
 
 impl LocalSessions {
     /// Seat this box's running agents that `layout` does not (`seats.rs`).
@@ -1358,7 +1305,10 @@ impl CatalogSource for LocalSessions {
                     let agents = rows.agents();
                     scope.spawn(move || reads.marks(&agents, super::agent_read::MARKS_BUDGET))
                 });
-            let census = self.local.census(std::time::Duration::from_millis(1_500));
+            let census = self
+                .local
+                .census(std::time::Duration::from_millis(1_500))
+                .map(|sessions| ended_where_gone(sessions, self.local.as_ref()));
             let names = self.seat_unplaced(
                 &mut layout,
                 census.as_deref().unwrap_or_default(),
@@ -1502,263 +1452,6 @@ impl CatalogSource for LocalSessions {
     }
 }
 
-impl HubServer {
-    /// 켠다. 이미 돌고 있으면 먼저 끈다 — 두 리스너가 같은 인증서로 다른 포트를
-    /// 듣고 있으면 페어링 QR 이 어느 쪽을 가리키는지 알 수 없다.
-    pub fn start(
-        &self,
-        address: &str,
-        port: u16,
-        certificate: &HubCertificate,
-        registry: Arc<DeviceRegistry>,
-        source: Arc<dyn CatalogSource>,
-    ) -> Result<HubStatus, String> {
-        self.start_with_budget(
-            (address, port),
-            certificate,
-            registry,
-            HubServices::catalog_only(source),
-            PRE_AUTH_BUDGET,
-        )
-    }
-
-    pub fn start_with_gateway(
-        &self,
-        address: &str,
-        port: u16,
-        certificate: &HubCertificate,
-        registry: Arc<DeviceRegistry>,
-        services: HubServices,
-    ) -> Result<HubStatus, String> {
-        self.start_with_budget(
-            (address, port),
-            certificate,
-            registry,
-            services,
-            PRE_AUTH_BUDGET,
-        )
-    }
-
-    /// 인증 마감을 주입하는 형태.
-    ///
-    /// 시험을 위해서만 갈라져 있다. 30 초를 기다리는 시험은 아무도 돌리지
-    /// 않으므로, 마감이 *실제 루프를 지나 집행되는지* 를 보려면 그 값을 바꿔
-    /// 끼울 수 있어야 한다 — 등록부를 직접 만들어 보는 시험은 루프가 그것을
-    /// 부르는지까지는 말해 주지 못한다.
-    fn start_with_budget(
-        &self,
-        endpoint: (&str, u16),
-        certificate: &HubCertificate,
-        registry: Arc<DeviceRegistry>,
-        services: HubServices,
-        pre_auth_budget: std::time::Duration,
-    ) -> Result<HubStatus, String> {
-        let (address, port) = endpoint;
-        self.stop();
-
-        let config = listener::server_config(certificate).map_err(|error| error.to_string())?;
-        let owned_restart = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            state
-                .last_stopped
-                .take()
-                .is_some_and(|endpoint| endpoint.matches(address, port))
-        };
-        let socket = bind_listener(address, port, owned_restart)
-            .map_err(|error| format!("Could not open a listener at {address}:{port}: {error}"))?;
-        let bound = socket.local_addr().map_err(|error| error.to_string())?;
-        socket
-            .set_nonblocking(true)
-            .map_err(|error| error.to_string())?;
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let connections = Arc::new(LiveConnections::default());
-        // 인증 마감은 등록부의 청소 스레드가 집행한다. 그것 없이 연결을 받으면
-        // 마감 없는 슬롯이 생기므로, 띄우지 못하면 켜지 않는다.
-        connections
-            .enforce_deadlines()
-            .map_err(|error| format!("Could not enforce the connection deadline: {error}"))?;
-        let fingerprint = certificate.fingerprint();
-        let handle = std::thread::spawn({
-            let stop = stop.clone();
-            let connections = Arc::clone(&connections);
-            move || {
-                serve_loop(
-                    socket,
-                    config,
-                    registry,
-                    services,
-                    stop,
-                    connections,
-                    pre_auth_budget,
-                )
-            }
-        });
-
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        state.running = Some(Running {
-            requested_address: address.to_string(),
-            requested_port: port,
-            address: bound.ip().to_string(),
-            port: bound.port(),
-            fingerprint: fingerprint.clone(),
-            stop,
-            handle: Some(handle),
-            connections,
-        });
-        Ok(HubStatus {
-            running: true,
-            address: Some(bound.ip().to_string()),
-            port: Some(bound.port()),
-            fingerprint: Some(fingerprint),
-        })
-    }
-
-    /// 끈다. 돌고 있지 않으면 아무 일도 하지 않는다.
-    ///
-    /// 스레드가 끝날 때까지 기다린다. 기다리지 않으면 다음 `start` 가 같은 포트에
-    /// 바인딩하려다 "주소 사용 중" 으로 실패하고, 사용자에게는 "껐다 켰더니 안
-    /// 된다" 로 보인다.
-    pub fn stop(&self) {
-        let taken = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            state.running.take()
-        };
-        if let Some(mut running) = taken {
-            let stopped_endpoint = StoppedEndpoint::from_running(&running);
-            running.stop.store(true, Ordering::Release);
-            // 붙어 있는 연결을 먼저 닫는다. accept 루프만 세우면 그 스레드들은
-            // `read` 안에 남아 앱이 끝날 때까지 계속 서빙한다 — 사용자가 끄기를
-            // 누른 뒤에도.
-            running.connections.close_all();
-            if let Some(handle) = running.handle.take() {
-                let _ = handle.join();
-            }
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            // 동시에 새 start 가 이미 성공했다면 그 리스너의 소유권을 덮지 않는다.
-            if state.running.is_none() {
-                state.last_stopped = Some(stopped_endpoint);
-            }
-        }
-    }
-
-    pub fn status(&self) -> HubStatus {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        match state.running.as_ref() {
-            Some(running) => HubStatus {
-                running: true,
-                address: Some(running.address.clone()),
-                port: Some(running.port),
-                fingerprint: Some(running.fingerprint.clone()),
-            },
-            None => HubStatus::default(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn connections(&self) -> Arc<LiveConnections> {
-        let state = self.state.lock().unwrap();
-        Arc::clone(&state.running.as_ref().unwrap().connections)
-    }
-
-    pub fn disconnect_device(&self, device_id: &str) {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(running) = state.running.as_ref() {
-            running.connections.close_device(device_id);
-        }
-    }
-}
-
-fn bind_listener(address: &str, port: u16, owned_restart: bool) -> std::io::Result<TcpListener> {
-    bind_listener_with_retry(
-        address,
-        port,
-        owned_restart,
-        OWNED_RESTART_BIND_BUDGET,
-        OWNED_RESTART_BIND_INTERVAL,
-        listener::bind,
-    )
-}
-
-fn bind_listener_with_retry(
-    address: &str,
-    port: u16,
-    owned_restart: bool,
-    budget: std::time::Duration,
-    interval: std::time::Duration,
-    mut bind: impl FnMut(&str, u16) -> std::io::Result<TcpListener>,
-) -> std::io::Result<TcpListener> {
-    let deadline = std::time::Instant::now() + budget;
-    loop {
-        match bind(address, port) {
-            Ok(socket) => return Ok(socket),
-            Err(error) if owned_restart && error.kind() == std::io::ErrorKind::AddrInUse => {
-                let now = std::time::Instant::now();
-                if now >= deadline {
-                    return Err(error);
-                }
-                std::thread::sleep(interval.min(deadline.saturating_duration_since(now)));
-            }
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-impl Drop for HubServer {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-fn serve_loop(
-    socket: TcpListener,
-    config: Arc<rustls::ServerConfig>,
-    registry: Arc<DeviceRegistry>,
-    services: HubServices,
-    stop: Arc<AtomicBool>,
-    connections: Arc<LiveConnections>,
-    pre_auth_budget: std::time::Duration,
-) {
-    let live = Arc::new(AtomicUsize::new(0));
-    while !stop.load(Ordering::Acquire) {
-        match socket.accept() {
-            Ok((stream, _)) => {
-                // 상한을 넘으면 받자마자 닫는다. 대기열에 쌓으면 메모리로 같은
-                // 문제가 되고, 폰은 다시 붙으면 그만이다.
-                let Some(place) = Place::take(&live, places::PHONES.threads()) else {
-                    drop(stream);
-                    continue;
-                };
-                // 닫을 손잡이를 못 얻으면 서빙하지 않는다. 그런 연결은 끄기로도
-                // 마감으로도 닫히지 않아서, 받아 두면 아무도 못 끊는 슬롯이 된다.
-                let Some(registration) = connections.register(&stream, pre_auth_budget) else {
-                    drop(stream);
-                    continue;
-                };
-                let config = config.clone();
-                let registry = registry.clone();
-                let services = services.clone();
-                std::thread::spawn(move || {
-                    let _place = place;
-                    serve_one(
-                        stream,
-                        config,
-                        registry.as_ref(),
-                        services.served(&registration),
-                        &registration,
-                    );
-                });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(ACCEPT_IDLE);
-            }
-            // 다른 오류로 루프를 멈추지 않는다. 한 연결이 실패하는 것과 리스너가
-            // 죽는 것은 다르고, 후자는 사용자가 끌 때만 일어나야 한다.
-            Err(_) => std::thread::sleep(ACCEPT_IDLE),
-        }
-    }
-}
-
 /// Give `connection` a place as `device`'s, or say that it has none. From then on it
 /// is cut with its phone, so the list is read again only then: a phone is answered
 /// while it is on the list.
@@ -1781,8 +1474,7 @@ fn takes_a_phones_place(
     }
 }
 
-/// Serve one phone, on a connection the listener accepted or the relay paired
-/// with this hub.
+/// Serve one phone, on a connection the relay paired with this hub.
 pub(super) fn serve_one(
     stream: std::net::TcpStream,
     config: Arc<rustls::ServerConfig>,
@@ -1790,10 +1482,9 @@ pub(super) fn serve_one(
     hub: ServedHub<'_>,
     connection: &ConnectionRegistration,
 ) {
-    // BSD 계열(macOS 포함)에서 `accept` 는 리스너의 O_NONBLOCK 를 물려준다.
-    // 리눅스는 물려주지 않는다. 되돌리지 않으면 첫 `read` 가 `WouldBlock` 으로
-    // 즉시 실패하고, 폰 쪽에서는 "붙자마자 끊긴다" 로만 보인다 — 그리고 그
-    // 증상은 리눅스 CI 에서 재현되지 않는다.
+    // Its reads block, with the timeouts below, whatever made the socket: on
+    // BSD (macOS included) one accepted from a non-blocking listener is
+    // non-blocking too, and its first `read` would fail with `WouldBlock`.
     if stream.set_nonblocking(false).is_err() {
         return;
     }
@@ -1902,39 +1593,8 @@ mod tests {
     use crate::layout::{ChatAgent, LayoutState, RemoteHost, SidebarLayout};
     use dure_hub_protocol::hello;
     use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
 
-    static HUB_TEST_NETWORK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    struct FixedCatalog(HubCatalog);
-
-    impl CatalogSource for FixedCatalog {
-        fn catalog(&self) -> HubCatalog {
-            self.0.clone()
-        }
-    }
-
-    fn empty_catalog() -> Arc<dyn CatalogSource> {
-        Arc::new(FixedCatalog(HubCatalog {
-            boxes: Vec::new(),
-            held_hosts: false,
-            chat_sessions: Vec::new(),
-            hub_catalog_version: HUB_CATALOG_VERSION,
-            layout: None,
-            push_registration: None,
-            sessions: Vec::new(),
-            unreachable: Vec::new(),
-            ssh_key_asks: Vec::new(),
-            ssh_key_answer: false,
-            personal: None,
-            agent_spawn: None,
-        }))
-    }
-
-    /// 소켓이 *닫혔는지*. 타임아웃은 닫힌 것이 아니라 아직 살아 있는 것이다.
-    ///
-    /// `is_err()` 로 판정하면 읽기 타임아웃이 "닫혔다" 로 세어져, 연결이 멀쩡히
-    /// 살아 있을 때도 통과하는 시험이 된다 — 실제로 한 번 그렇게 썼고, 고친 코드를
-    /// 되돌려도 통과하는 것으로 들켰다.
     /// A box with no sessions, and its chat agents.
     struct OnlyChats(ListedChats);
 
@@ -2083,6 +1743,8 @@ mod tests {
     /// was asked.
     struct Census {
         sessions: Vec<hmux_client::SessionDescriptor>,
+        /// The sessions whose Host and provider this box proves gone.
+        gone: Vec<&'static str>,
         chats: ListedChats,
         asked: Mutex<Vec<(Vec<String>, Vec<String>)>>,
     }
@@ -2101,6 +1763,10 @@ mod tests {
 
         fn process_started_unix_ms(&self, _: u32) -> Option<u64> {
             None
+        }
+
+        fn session_processes_gone(&self, session: &hmux_client::SessionDescriptor) -> bool {
+            self.gone.contains(&session.session_id.as_str())
         }
     }
 
@@ -2157,7 +1823,9 @@ mod tests {
                 session("session-placed", SessionLifecycle::Ready),
                 session("session-new", SessionLifecycle::Ready),
                 session("session-ended", SessionLifecycle::Exited),
+                session("session-gone", SessionLifecycle::Ready),
             ],
+            gone: vec!["session-gone"],
             chats: ListedChats {
                 agents: vec![chat("agent-chat", Some("Plan the release"))],
                 unread: None,
@@ -2273,7 +1941,7 @@ mod tests {
             "an exited row is not asked about"
         );
         assert_eq!(catalog.layout, None);
-        assert_eq!(catalog.sessions.len(), 3);
+        assert_eq!(catalog.sessions.len(), 4);
         let entry = |session_id: &str| {
             catalog
                 .sessions
@@ -2299,6 +1967,42 @@ mod tests {
         );
     }
 
+    /// A session whose manifest still says ready though the box proves its
+    /// Host and provider gone, as every one is after its computer restarts,
+    /// goes to a phone ended, as the desktop shows it: it offers what an ended
+    /// session offers, and no seat is looked for. One the box can't prove gone
+    /// goes as its manifest says.
+    #[test]
+    fn a_running_session_whose_processes_are_proven_gone_goes_as_ended() {
+        let (census, catalog) = census_of(SidebarLayout::default());
+        let entry = |session_id: &str| {
+            catalog
+                .sessions
+                .iter()
+                .find(|entry| entry.session_id == session_id)
+                .unwrap()
+        };
+        assert_eq!(entry("session-gone").lifecycle, "exited");
+        assert_eq!(entry("session-new").lifecycle, "ready");
+        let mut gone = entry("session-gone").clone();
+        gone.session_id = "session-ended".into();
+        assert_eq!(&gone, entry("session-ended"));
+        assert!(
+            census
+                .asked
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(sessions, _)| !sessions.contains(&"session-gone".to_string())),
+            "no seat is looked for an ended session"
+        );
+    }
+
+    /// 소켓이 *닫혔는지*. 타임아웃은 닫힌 것이 아니라 아직 살아 있는 것이다.
+    ///
+    /// `is_err()` 로 판정하면 읽기 타임아웃이 "닫혔다" 로 세어져, 연결이 멀쩡히
+    /// 살아 있을 때도 통과하는 시험이 된다 — 실제로 한 번 그렇게 썼고, 고친 코드를
+    /// 되돌려도 통과하는 것으로 들켰다.
     fn is_closed(outcome: &std::io::Result<usize>) -> bool {
         match outcome {
             Ok(0) => true,
@@ -2308,311 +2012,6 @@ mod tests {
                 std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
             ),
         }
-    }
-
-    fn network_test_guard() -> std::sync::MutexGuard<'static, ()> {
-        HUB_TEST_NETWORK
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-    }
-
-    #[test]
-    fn a_stopped_hub_says_so_rather_than_guessing() {
-        let server = HubServer::default();
-
-        let status = server.status();
-
-        assert!(!status.running);
-        assert_eq!(status.address, None);
-        assert_eq!(status.port, None);
-        assert_eq!(status.fingerprint, None);
-    }
-
-    #[test]
-    fn starting_reports_the_address_the_os_actually_chose() {
-        let _network = network_test_guard();
-        let root = tempfile::tempdir().unwrap();
-        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
-        let server = HubServer::default();
-
-        // 포트 0 을 요청하면 OS 가 고른다. 화면은 요청한 값이 아니라 고른 값을
-        // 보여줘야 한다 — 폰이 그 포트로 온다.
-        let status = server
-            .start("127.0.0.1", 0, &certificate, registry, empty_catalog())
-            .expect("리스너가 선다");
-
-        assert!(status.running);
-        assert_eq!(status.address.as_deref(), Some("127.0.0.1"));
-        assert!(status.port.unwrap() > 0);
-        assert_eq!(status.fingerprint, Some(certificate.fingerprint()));
-
-        server.stop();
-        assert!(!server.status().running);
-    }
-
-    /// 껐다 켜는 것이 반복해서 되어야 한다. 스레드를 기다리지 않거나 직전에
-    /// 소유했던 포트의 반환을 기다리지 않으면 다음 `start` 가 같은 포트에
-    /// 바인딩하지 못하고, 사용자에게는 "껐다 켰더니 안 된다" 로 보인다.
-    #[test]
-    fn a_hub_can_be_restarted_on_the_same_port() {
-        let _network = network_test_guard();
-        let root = tempfile::tempdir().unwrap();
-        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
-        let server = HubServer::default();
-
-        let port = server
-            .start(
-                "127.0.0.1",
-                0,
-                &certificate,
-                registry.clone(),
-                empty_catalog(),
-            )
-            .unwrap()
-            .port
-            .unwrap();
-
-        for attempt in 1..=32 {
-            server.stop();
-
-            let restarted = server
-                .start(
-                    "127.0.0.1",
-                    port,
-                    &certificate,
-                    registry.clone(),
-                    empty_catalog(),
-                )
-                .unwrap_or_else(|error| panic!("hub restart {attempt} failed: {error}"));
-            assert_eq!(restarted.port, Some(port));
-        }
-        server.stop();
-    }
-
-    #[test]
-    fn an_owned_restart_retries_the_bind_operation_itself() {
-        let _network = network_test_guard();
-        let mut attempts = 0;
-
-        let socket = bind_listener_with_retry(
-            "127.0.0.1",
-            0,
-            true,
-            std::time::Duration::from_secs(1),
-            std::time::Duration::from_millis(1),
-            |address, port| {
-                attempts += 1;
-                if attempts < 3 {
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::AddrInUse,
-                        "injected transient conflict",
-                    ))
-                } else {
-                    listener::bind(address, port)
-                }
-            },
-        )
-        .expect("직전 소유 포트의 일시 충돌은 bind 자체를 다시 시도한다");
-
-        assert_eq!(attempts, 3);
-        drop(socket);
-    }
-
-    #[test]
-    fn bind_retry_is_bounded_and_requires_prior_ownership() {
-        for (owned_restart, budget) in [
-            (true, std::time::Duration::ZERO),
-            (false, std::time::Duration::from_secs(1)),
-        ] {
-            let mut attempts = 0;
-            let error = bind_listener_with_retry(
-                "127.0.0.1",
-                1,
-                owned_restart,
-                budget,
-                std::time::Duration::ZERO,
-                |_, _| {
-                    attempts += 1;
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::AddrInUse,
-                        "injected persistent conflict",
-                    ))
-                },
-            )
-            .expect_err("재시도 예산 또는 소유권이 없으면 충돌을 그대로 돌려준다");
-
-            assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
-            assert_eq!(attempts, 1);
-        }
-    }
-
-    /// 끄기가 이미 붙어 있는 연결을 끊는다.
-    ///
-    /// 이 시험이 잡는 실패: `stop` 이 accept 루프만 세우고 연결 스레드는 그대로
-    /// 두는 것. 그러면 기기 접근을 취소하고 허브를 껐다 켜도 이미 붙은 폰이 계속
-    /// 서빙되고, 앱을 종료해야 끊긴다 — 사용자에게는 취소가 듣지 않는 것으로
-    /// 보인다.
-    ///
-    /// TLS 를 하지 않고 TCP 로만 붙는다. 여기서 보는 것은 "붙어 있는 소켓이
-    /// 끄기에 닫히는가" 이고, 그 답은 핸드셰이크를 마쳤는지와 무관하다.
-    #[test]
-    fn stopping_closes_a_connection_that_is_already_open() {
-        let _network = network_test_guard();
-        let root = tempfile::tempdir().unwrap();
-        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
-        let server = HubServer::default();
-        let port = server
-            .start("127.0.0.1", 0, &certificate, registry, empty_catalog())
-            .unwrap()
-            .port
-            .unwrap();
-
-        let mut peer = std::net::TcpStream::connect(("127.0.0.1", port)).expect("붙는다");
-        // 등록될 때까지 *관측하며* 기다린다. 고정 시간으로 기다리면, 부하가 걸려
-        // 아직 backlog 에 있을 때 이 시험이 조용히 통과한다 — `stop` 이 리스너를
-        // 떨어뜨리면 macOS 가 backlog 를 RST 로 털고, 그 RST 는 "닫혔다" 로
-        // 읽히기 때문이다. 그러면 시험은 고친 것을 검사하지 않는다.
-        assert!(
-            wait_until(|| registered_count(&server) == 1),
-            "연결이 등록되지 않았다 — 이 뒤의 판정은 아무것도 증명하지 못한다"
-        );
-
-        server.stop();
-
-        // 닫힌 소켓에서의 read 는 0(EOF) 이거나 오류다. 둘 다 "끊겼다" 이고,
-        // 끊기지 않았다면 여기서 읽기 타임아웃까지 막힌다.
-        peer.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-            .unwrap();
-        let mut buffer = [0_u8; 1];
-        let outcome = peer.read(&mut buffer);
-        assert!(
-            is_closed(&outcome),
-            "끄기 뒤에도 연결이 살아 있다: {outcome:?}"
-        );
-    }
-
-    /// 조건이 참이 될 때까지 짧게 기다린다. 참이면 `true`.
-    ///
-    /// 고정 `sleep` 대신 쓰는 이유: 기다림이 짧으면 시험이 흔들리고, 길면 매번
-    /// 그만큼 느려진다. 관측할 수 있는 신호가 있으면 둘 다 피한다.
-    fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while std::time::Instant::now() < deadline {
-            if condition() {
-                return true;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        condition()
-    }
-
-    /// 지금 등록된 연결 수. 돌고 있지 않으면 0.
-    fn registered_count(server: &HubServer) -> usize {
-        let state = server
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        state
-            .running
-            .as_ref()
-            .map_or(0, |running| running.connections.len())
-    }
-
-    /// 마감이 *실제 루프를 지나* 집행된다.
-    ///
-    /// 등록부를 직접 만들어 보는 시험은 `close_expired` 가 옳게 도는지까지만
-    /// 말한다. 이 시험은 그 위를 본다 — accept 루프가 그것을 부르는지, 그리고
-    /// `register` 가 예산을 받는지. 둘 중 하나만 빠져도 조용한 상대가 슬롯을
-    /// 무한히 잡는 상태로 돌아간다.
-    #[test]
-    fn the_accept_loop_closes_a_silent_peer_at_the_deadline() {
-        let _network = network_test_guard();
-        let root = tempfile::tempdir().unwrap();
-        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
-        let server = HubServer::default();
-        let port = server
-            .start_with_budget(
-                ("127.0.0.1", 0),
-                &certificate,
-                registry,
-                HubServices::catalog_only(empty_catalog()),
-                std::time::Duration::from_millis(50),
-            )
-            .unwrap()
-            .port
-            .unwrap();
-
-        // 붙기만 하고 한 바이트도 보내지 않는다. TLS 핸드셰이크조차 시작하지
-        // 않으므로 인증은 영영 일어나지 않는다.
-        let mut peer = std::net::TcpStream::connect(("127.0.0.1", port)).expect("붙는다");
-        peer.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-            .unwrap();
-
-        let mut buffer = [0_u8; 1];
-        let outcome = peer.read(&mut buffer);
-
-        assert!(
-            is_closed(&outcome),
-            "마감이 지나도 조용한 상대가 슬롯을 쥐고 있다: {outcome:?}"
-        );
-        server.stop();
-    }
-
-    #[test]
-    fn completing_tls_without_a_device_token_does_not_escape_the_deadline() {
-        let _network = network_test_guard();
-        let root = tempfile::tempdir().unwrap();
-        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
-        let server = HubServer::default();
-        let port = server
-            .start_with_budget(
-                ("127.0.0.1", 0),
-                &certificate,
-                registry,
-                HubServices::catalog_only(empty_catalog()),
-                std::time::Duration::from_millis(50),
-            )
-            .unwrap()
-            .port
-            .unwrap();
-
-        let mut roots = rustls::RootCertStore::empty();
-        roots
-            .add(rustls::pki_types::CertificateDer::from(
-                certificate.der.clone(),
-            ))
-            .unwrap();
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-        let socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        socket
-            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-            .unwrap();
-        let connection = rustls::ClientConnection::new(
-            Arc::new(config),
-            rustls::pki_types::ServerName::try_from("hebbian-hub.local")
-                .unwrap()
-                .to_owned(),
-        )
-        .unwrap();
-        let mut tls = rustls::StreamOwned::new(connection, socket);
-        while tls.conn.is_handshaking() {
-            tls.conn.complete_io(&mut tls.sock).unwrap();
-        }
-
-        let mut byte = [0_u8; 1];
-        assert!(is_closed(&tls.read(&mut byte)));
-        server.stop();
     }
 
     /// 끄기가 시작된 뒤에 받아진 연결도 닫힌다.
@@ -2946,6 +2345,51 @@ mod tests {
         assert_eq!(of_late.load(Ordering::SeqCst), 1);
     }
 
+    /// What a connection has open elsewhere, such as a terminal on a quiet box,
+    /// ends as its phone is removed and as the hub closes all connections, also
+    /// when it opens only then. Otherwise a stopped link would wait for that
+    /// terminal's thread until the box says something. Another phone's goes on.
+    #[test]
+    fn what_a_connection_has_open_elsewhere_ends_whenever_the_hub_ends_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let connections = Arc::new(LiveConnections::default());
+        let dial = |device: &str| {
+            let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (accepted, _) = listener.accept().unwrap();
+            let minute = std::time::Duration::from_secs(60);
+            let registration = connections.register(&accepted, minute).unwrap();
+            assert!(registration.prove_phone(device));
+            (peer, registration)
+        };
+        let ended = || {
+            let times = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&times);
+            let end = move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            };
+            (times, end)
+        };
+        let ((_one, removed), (_two, left)) = (dial("device-1"), dial("device-2"));
+        let ((of_removed, end), (of_left, end_left)) = (ended(), ended());
+        removed.ends_with(end);
+        left.ends_with(end_left);
+
+        connections.close_device("device-1");
+        assert_eq!(of_removed.load(Ordering::SeqCst), 1);
+        assert_eq!(of_left.load(Ordering::SeqCst), 0);
+
+        let (_three, late) = dial("device-3");
+        connections.close_all();
+        assert_eq!(of_left.load(Ordering::SeqCst), 1, "closing all ends it");
+        let (of_late, end) = ended();
+        late.ends_with(end);
+        assert_eq!(
+            of_late.load(Ordering::SeqCst),
+            1,
+            "opened after, it ends at once"
+        );
+    }
+
     /// The connections of a team link, without the link.
     struct TeamLink {
         listener: TcpListener,
@@ -3155,51 +2599,5 @@ mod tests {
         let mut byte = [0_u8; 1];
         assert!(is_closed(&peer_a.read(&mut byte)));
         assert!(!is_closed(&peer_b.read(&mut byte)));
-    }
-
-    /// 두 리스너가 같은 인증서로 다른 포트를 듣고 있으면 페어링 QR 이 어느 쪽을
-    /// 가리키는지 알 수 없다.
-    #[test]
-    fn starting_twice_replaces_rather_than_stacking() {
-        let _network = network_test_guard();
-        let root = tempfile::tempdir().unwrap();
-        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
-        let server = HubServer::default();
-
-        let first = server
-            .start(
-                "127.0.0.1",
-                0,
-                &certificate,
-                registry.clone(),
-                empty_catalog(),
-            )
-            .unwrap();
-        let second = server
-            .start("127.0.0.1", 0, &certificate, registry, empty_catalog())
-            .unwrap();
-
-        assert_ne!(first.port, second.port);
-        // 상태는 하나만 말한다.
-        assert_eq!(server.status().port, second.port);
-        server.stop();
-    }
-
-    #[test]
-    fn a_port_already_taken_is_reported_rather_than_swallowed() {
-        let _network = network_test_guard();
-        let root = tempfile::tempdir().unwrap();
-        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
-        let taken = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = taken.local_addr().unwrap().port();
-        let server = HubServer::default();
-
-        let error = server
-            .start("127.0.0.1", port, &certificate, registry, empty_catalog())
-            .expect_err("이미 쓰는 포트는 실패해야 한다");
-
-        assert!(error.contains(&port.to_string()), "{error}");
     }
 }

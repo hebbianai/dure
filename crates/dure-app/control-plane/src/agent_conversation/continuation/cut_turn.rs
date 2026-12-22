@@ -176,16 +176,43 @@ fn untold_cut(
 ) -> Option<Cut> {
     // The newest row that starts or ends a turn, or a message the person
     // wrote, which starts one.
-    let end = rows.iter().rposition(|row| {
-        turn_boundary(&row.item.body)
-            || matches!(
-                row.item.body,
-                AgentTimelineItemBodyV1::Message {
-                    role: AgentTimelineMessageRoleV1::User,
-                    ..
-                }
-            )
-    })?;
+    let newest = |rows: &[AgentTimelineRowV1]| {
+        rows.iter().rposition(|row| {
+            turn_boundary(&row.item.body)
+                || matches!(
+                    row.item.body,
+                    AgentTimelineItemBodyV1::Message {
+                        role: AgentTimelineMessageRoleV1::User,
+                        ..
+                    }
+                )
+        })
+    };
+    let mut end = newest(rows)?;
+    // A relaunched Codex reloads its thread and reports the turn the
+    // replacement cut as canceled: a cancel of the same turn after the cut is
+    // the cut. One before it is the person's stop, which is never told.
+    if matches!(
+        rows[end].item.body,
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnCanceled,
+            ..
+        }
+    ) && rows[end].item.turn_id.is_some()
+    {
+        if let Some(before) = newest(&rows[..end]).filter(|&before| {
+            rows[before].item.turn_id == rows[end].item.turn_id
+                && matches!(
+                    rows[before].item.body,
+                    AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::TurnFailed,
+                        ..
+                    }
+                )
+        }) {
+            end = before;
+        }
+    }
     let cut = &rows[end].item;
     let AgentTimelineItemBodyV1::Lifecycle {
         state: AgentTimelineLifecycleStateV1::TurnFailed,
@@ -197,6 +224,21 @@ fn untold_cut(
     if AgentTurnFailureReasonV1::from_token(detail)
         != Some(AgentTurnFailureReasonV1::RuntimeReplaced)
         || now_ms.saturating_sub(cut.created_at_ms) > TOLD_WITHIN_MS
+    {
+        return None;
+    }
+    // A turn the person stopped before the replacement ended there.
+    if cut.turn_id.is_some()
+        && rows[..end].iter().any(|row| {
+            row.item.turn_id == cut.turn_id
+                && matches!(
+                    row.item.body,
+                    AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::TurnCanceled,
+                        ..
+                    }
+                )
+        })
     {
         return None;
     }
@@ -524,6 +566,54 @@ mod tests {
         let rows = cut_turn("message-1", Vec::new());
         assert!(untold_cut(&rows, &session(), NOW - 1_000 + TOLD_WITHIN_MS).is_some());
         assert!(untold_cut(&rows, &session(), NOW - 1_000 + TOLD_WITHIN_MS + 1).is_none());
+    }
+
+    /// `rows` with a cancel of turn `message` put in before row `at`.
+    fn canceled_at(
+        mut rows: Vec<AgentTimelineRowV1>,
+        at: usize,
+        message: &str,
+    ) -> Vec<AgentTimelineRowV1> {
+        rows.insert(
+            at,
+            row(
+                0,
+                Some(message),
+                lifecycle(AgentTimelineLifecycleStateV1::TurnCanceled, None),
+            ),
+        );
+        rows
+    }
+
+    #[test]
+    fn a_cut_turn_its_relaunched_provider_reports_canceled_is_told_as_the_cut() {
+        let steps = || vec![command("sleep 900", AgentTimelineToolStateV1::Running)];
+        let plain = cut_turn("message-1", steps());
+        // After the cut, before the relaunched session's ready row: Codex
+        // reloads its thread and lists the cut turn as interrupted.
+        let replayed = canceled_at(cut_turn("message-1", steps()), plain.len() - 1, "message-1");
+
+        let told = untold_cut(&replayed, &session(), NOW).unwrap();
+
+        assert_eq!(Some(told), untold_cut(&plain, &session(), NOW));
+    }
+
+    #[test]
+    fn a_turn_the_person_stopped_is_not_told_whatever_comes_after() {
+        let steps = || vec![command("sleep 900", AgentTimelineToolStateV1::Running)];
+        // The person's stop, before the replacement's row.
+        let cut_at = cut_turn("message-1", steps()).len() - 2;
+        let stopped = canceled_at(cut_turn("message-1", steps()), cut_at, "message-1");
+        // The person's stop alone.
+        let mut stopped_only = cut_turn("message-1", steps());
+        stopped_only.truncate(cut_at);
+        let stopped_only = canceled_at(stopped_only, cut_at, "message-1");
+        // A cancel of another turn after the cut is not this turn's.
+        let other = canceled_at(cut_turn("message-1", steps()), cut_at + 1, "message-2");
+
+        assert_eq!(untold_cut(&stopped, &session(), NOW), None);
+        assert_eq!(untold_cut(&stopped_only, &session(), NOW), None);
+        assert_eq!(untold_cut(&other, &session(), NOW), None);
     }
 
     #[test]

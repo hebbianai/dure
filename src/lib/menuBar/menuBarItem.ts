@@ -3,54 +3,38 @@
 // the app's alerts keeps it, as it keeps the app icon's badge
 // (alertingWindowServices.ts). This keeps the native item on the menu's model
 // (menuBarModel.ts) and opens what the person chooses in it.
-import { followWaitingCount, waitingCount } from "@/lib/agents/waitingCount";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import {
-	conversationPresentationRevision,
-	subscribeConversationPresentation,
-} from "@/lib/agents/chat/conversationPresentationState";
-import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
-import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
+import { waitingCount } from "@/lib/agents/waitingCount";
 import { runAppCommand } from "@/lib/commands/appCommandRunner";
-import { currentLang, ensureLangLoaded, t } from "@/lib/i18n";
+import { currentLang, ensureLangLoaded } from "@/lib/i18n";
 import { isTauri } from "@/lib/ipc/core";
-import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	type MenuBarNativeModel,
 	type MenuBarPixels,
 	menuBarShow,
 	onMenuBarChosen,
 } from "@/lib/ipc/menuBar";
+import { quickMessageShow } from "@/lib/ipc/quickMessage";
 import {
 	MENU_BAR_ROWS,
-	type MenuBarConversation,
 	type MenuBarCopy,
 	type MenuBarFacts,
 	type MenuBarTarget,
 	menuBarCopy,
 	menuBarModel,
-	menuBarWorkRows,
-	unreadAsCounted,
 } from "@/lib/menuBar/menuBarModel";
 import { drawMenuBarPicture, type MenuBarPicture } from "@/lib/menuBar/menuBarPictures";
 import { disposableListener } from "@/lib/platform/disposableListener";
+import { followHeldQuickMessageShortcut, heldQuickMessageShortcut } from "@/lib/quickMessage/quickMessageShortcut";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { directConversations, watchDirectConversations } from "@/lib/team/direct/appDirectConversations";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
-import { openWorkConversation } from "@/lib/work/openWorkConversation";
-import { useWorkConversationStore } from "@/lib/work/workConversationStore";
-import { useWorkListChoices } from "@/lib/work/workListStore";
-import { startedRowKey, useWorkNewStore } from "@/lib/work/workNewStore";
-import { workPreviewOn } from "@/lib/work/workPreview";
-import { readWorkConversationList, readWorkRowName } from "@/lib/work/workRows";
-import { repositoryProject } from "@/lib/work/workSections";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { openWorkRow } from "@/lib/work/openWorkRow";
+import { followWorkListedRows, readWorkListedRows } from "@/lib/work/workListedRows";
 import { type DesktopPlatform, detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
-import { useStore } from "@/store";
 
-/** What the menu lists, beside how it looks and its words. */
-type MenuBarList = Omit<MenuBarFacts, "look" | "copy">;
+/** What the menu lists, beside the held shortcut, how it looks and its
+ * words. */
+type MenuBarList = Omit<MenuBarFacts, "quickMessageShortcut" | "look" | "copy">;
 
 /** What decides how the pictures look. */
 interface MenuBarLook {
@@ -72,6 +56,10 @@ interface MenuBarItemDeps {
 	/** Calls `changed` whenever what `read` reads may have changed, and keeps
 	 * it current, until the returned function is called. */
 	follow?: (changed: () => void) => () => void;
+	/** The saved quick message shortcut while the native side says it holds
+	 * it, and its changes. */
+	held?: () => string | null;
+	followHeld?: (changed: () => void) => () => void;
 	look?: MenuBarLook;
 	/** Calls `changed` when the app's language changes, once its words are
 	 * there, until the returned function is called. */
@@ -94,7 +82,9 @@ export function installMenuBarItem({
 	onChosen = onMenuBarChosen,
 	draw = drawMenuBarPicture,
 	read = readMenuBarList,
-	follow = followMenuBarList,
+	follow = followWorkListedRows,
+	held = heldQuickMessageShortcut,
+	followHeld = followHeldQuickMessageShortcut,
 	look = windowLook,
 	followLanguage = followAppLanguage,
 	copy = menuBarCopy,
@@ -128,7 +118,12 @@ export function installMenuBarItem({
 
 	const send = async () => {
 		if (over) return;
-		const model = menuBarModel({ ...read(), look: { platform, ...look.read() }, copy: copy() });
+		const model = menuBarModel({
+			...read(),
+			quickMessageShortcut: held(),
+			look: { platform, ...look.read() },
+			copy: copy(),
+		});
 		const signature = JSON.stringify(model.native);
 		if (signature === sent) return;
 		sent = signature;
@@ -165,6 +160,7 @@ export function installMenuBarItem({
 
 	const stops = [
 		follow(sync),
+		followHeld(sync),
 		look.follow(sync),
 		followLanguage(sync),
 		disposableListener(
@@ -191,15 +187,7 @@ async function openMenuBarTarget(target: MenuBarTarget): Promise<void> {
 	const sidebar = useWindowSidebarStore.getState();
 	switch (target.kind) {
 		case "conversation":
-			// It brings the window forward and opens the conversation in Work,
-			// or in Channels while Work shows the old screen.
-			if (target.place) return openWorkConversation(target.place);
-			await bringWindowForward();
-			if (workPreviewOn()) useWorkConversationStore.getState().select(target.key);
-			else if (target.agentId !== undefined) useWorkViewStore.getState().select(target.agentId);
-			// As a conversation opens: a folded sidebar stays folded.
-			sidebar.setTab("work");
-			return;
+			return openWorkRow(target);
 		case "work":
 			await bringWindowForward();
 			sidebar.setTab("work");
@@ -212,124 +200,23 @@ async function openMenuBarTarget(target: MenuBarTarget): Promise<void> {
 			await bringWindowForward();
 			runAppCommand({ command: "open-settings" });
 			return;
+		case "quickMessage":
+			// Over the app in front, as the shortcut opens it: this window stays
+			// where it is.
+			return quickMessageShow();
 		case "open":
 			// The native side brought the window forward already.
 			return;
 	}
 }
 
-let listed: { inputs: readonly unknown[]; rows: MenuBarConversation[]; waiting: number } | undefined;
-
-/** Work's rows as the menu shows them, and the counts beside them. The rows
- * are read again only when something they are made of changed: the count's
- * facts change with every terminal output. */
+/** Work's rows as the menu shows them, and the counts beside them. */
 function readMenuBarList(): MenuBarList {
-	const state = useStore.getState();
-	const direct = directConversations();
-	// The conversations list rests while no window is seen, when the menu is
-	// looked at, and the number does not: the dots read the number's unread.
-	const { unreadFrom } = useTeamUnread.getState();
-	const choices = useWorkListChoices.getState();
-	const inputs = [
-		state.agents,
-		state.pinnedPanes,
-		state.projects,
-		choices,
-		agentRelationsOfState(state),
-		readNeedsPerson(),
-		useAgentAttention.getState().displayStates,
-		state.sessionActivity,
-		state.sessionTitle,
-		state.sessionCwd,
-		conversationPresentationRevision(),
-		direct.getState(),
-		unreadFrom,
-		// The agent New just started, which Work lists first.
-		useWorkNewStore.getState().started,
-		currentLang(),
-	];
-	if (!listed || inputs.some((input, index) => input !== listed?.inputs[index])) {
-		const rows = menuBarWorkRows(
-			readWorkConversationList(unreadAsCounted(direct.getState().rows, unreadFrom)),
-			choices,
-			(row) => repositoryProject(state.projects, row.agent?.app.projectId),
-			startedRowKey(useWorkNewStore.getState()),
-		);
-		const { sources } = direct.getState();
-		const computerOf = (profile: string) =>
-			profile === LOCAL_BACKEND_PROFILE
-				? t("common.backend.thisComputer")
-				: (sources.find((source) => source.profile === profile)?.server ?? t("common.remote"));
-		listed = {
-			inputs,
-			// Only those the menu lists are named.
-			rows: rows.slice(0, MENU_BAR_ROWS).map(({ row, waits }): MenuBarConversation => {
-				const profile = row.agent?.profile ?? row.direct?.source.profile ?? LOCAL_BACKEND_PROFILE;
-				const organization = row.direct && direct.workspaceOf(row.direct.source.profile)?.organization;
-				const app = row.agent?.app;
-				return {
-					key: row.key,
-					name: readWorkRowName(row),
-					computer: row.direct?.source.server ?? computerOf(profile),
-					...(app
-						? {
-								provider: app.provider,
-								agentId: app.id,
-								agent: { name: app.name, branch: app.branch, worktreePath: app.worktreePath },
-							}
-						: {}),
-					waits,
-					...(row.direct && organization ? { place: { organization, conversation: row.direct.conversation } } : {}),
-				};
-			}),
-			waiting: rows.filter(({ waits }) => waits).length,
-		};
-	}
 	return {
-		rows: listed.rows,
-		waiting: listed.waiting,
+		...readWorkListedRows(MENU_BAR_ROWS),
 		// The badge's number, whatever its own switch says.
 		count: waitingCount(),
 		unreadChannels: useTeamUnread.getState().channels,
-	};
-}
-
-/** The facts the badge's number reads and Work's rows are made of. Holds the
- * conversations list's watch, which keeps the person's conversations on
- * every backend current while a window is seen. */
-function followMenuBarList(changed: () => void): () => void {
-	const stops = [
-		followWaitingCount(changed),
-		useStore.subscribe((state, previous) => {
-			if (
-				state.agents !== previous.agents ||
-				state.pinnedPanes !== previous.pinnedPanes ||
-				state.projects !== previous.projects ||
-				state.layouts !== previous.layouts ||
-				state.spaces !== previous.spaces ||
-				state.sessionActivity !== previous.sessionActivity ||
-				state.sessionTitle !== previous.sessionTitle ||
-				state.sessionCwd !== previous.sessionCwd
-			) {
-				changed();
-			}
-		}),
-		useAgentAttention.subscribe((state, previous) => {
-			if (state.displayStates !== previous.displayStates || state.recoveryWaits !== previous.recoveryWaits) {
-				changed();
-			}
-		}),
-		useWorkNewStore.subscribe((state, previous) => {
-			if (state.started !== previous.started) changed();
-		}),
-		// The rows the person hid, marked unread or put in a section.
-		useWorkListChoices.subscribe(changed),
-		subscribeConversationPresentation(changed),
-		directConversations().subscribe(changed),
-		watchDirectConversations(),
-	];
-	return () => {
-		for (const stop of stops) stop();
 	};
 }
 
