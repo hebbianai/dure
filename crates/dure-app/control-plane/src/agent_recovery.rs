@@ -43,7 +43,7 @@ use dure_app::{
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::agent_runtime_transition_apply::source_background_work::{
-    dropped_wakeup, wakeup_notice,
+    dropped_wakeup, only_scheduled_turns_since, wakeup_notice,
 };
 use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBodyV1};
 use crate::hmux_session_inspection::{HmuxSessionInspection, HmuxSessionInspectionFailure};
@@ -448,7 +448,8 @@ async fn may_start(
             // A Host that timed out decides nothing: the attempt stays
             // unfinished and the next wake asks again. Any other answer that
             // is not this Host generation means the failure is not current.
-            let Some((selection, _, inspection)) = stable_native(state, &record.agent_id).await?
+            let Some((selection, authority, inspection)) =
+                stable_native(state, &record.agent_id).await?
             else {
                 return Ok(MayStartV1::Superseded);
             };
@@ -462,11 +463,23 @@ async fn may_start(
             if selection.revision != record.source_selection_revision {
                 return Ok(MayStartV1::Superseded);
             }
-            return Ok(native_may_start(
-                &inspection,
-                &record.provider_id,
-                &record.native_failure,
-            ));
+            let may_start =
+                native_may_start(&inspection, &record.provider_id, &record.native_failure);
+            if may_start == MayStartV1::Superseded
+                && record.target.is_none()
+                && record.resume_at_ms.is_some()
+                && rests_after_scheduled_turns(
+                    state,
+                    &selection,
+                    &authority,
+                    &inspection,
+                    &record.native_failure,
+                )
+                .await
+            {
+                return Ok(MayStartV1::Yes);
+            }
+            return Ok(may_start);
         }
         AgentRecoveryAttemptV1::Conversation(record) => record,
     };
@@ -530,7 +543,8 @@ async fn may_start(
 /// cron prompt up and drops it, which reads as a turn until its Host shows
 /// the same stop again (#2466). So the turn's end decides: that stop lets the
 /// attempt go on, while a finished turn or another failure supersedes it, as
-/// does anything shown in another terminal.
+/// does anything shown in another terminal. A wait for the reset also outlives
+/// finished turns the conversation scheduled (`rests_after_scheduled_turns`).
 fn native_may_start(
     inspection: &HmuxSessionInspection,
     provider_id: &ProviderIdV1,
@@ -538,11 +552,43 @@ fn native_may_start(
 ) -> MayStartV1 {
     if shows_failure(inspection, provider_id, failure) {
         MayStartV1::Yes
-    } else if inspection.terminal_epoch == failure.terminal_epoch && inspection.is_agent_working() {
+    } else if inspection.terminal_epoch == failure.terminal_epoch
+        && inspection.is_agent_working()
+        && !inspection.is_agent_at_rest()
+    {
+        // Work a turn left in the background holds the attempt too.
         MayStartV1::AfterTheTurn
     } else {
         MayStartV1::Superseded
     }
+}
+
+/// Whether the failure's own terminal rests, with nothing asked and nothing
+/// typed, after turns that only prompts the conversation scheduled started. A
+/// cron job that fires between the reset and the continuation runs a real turn
+/// (#2487), which neither resumes the interrupted task nor says that a person
+/// took over. The Host shows such a turn as it does a person's, so the
+/// provider's own records tell them apart.
+async fn rests_after_scheduled_turns(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    inspection: &HmuxSessionInspection,
+    failure: &AgentNativeTurnFailureV1,
+) -> bool {
+    if inspection.terminal_epoch != failure.terminal_epoch
+        || !inspection.is_agent_at_rest()
+        || inspection.controller_input_pending != Some(false)
+    {
+        return false;
+    }
+    let (Some(conversation), Ok(since)) = (
+        agent_runtime_transition_apply::native_source_conversation(authority, inspection),
+        u64::try_from(failure.observed_at_ms),
+    ) else {
+        return false;
+    };
+    only_scheduled_turns_since(state, selection, &conversation, since).await
 }
 
 /// The reset a same-account continuation waits for, while it is still ahead.
@@ -1204,9 +1250,10 @@ fn settles_group_limit(
 /// Sends the conversation its one continuation prompt: on the runtime the
 /// committed account switch selected once it is idle, or after the reset on
 /// the unchanged source while it still shows the recorded failure, which
-/// ended its turn. The prompt is claimed before it is written: a refusal that
-/// proves nothing was written releases it for the next wake, and a prompt
-/// that may have been written is never written again.
+/// ended its turn, or rests after turns the conversation scheduled. The
+/// prompt is claimed before it is written: a refusal that proves nothing was
+/// written releases it for the next wake, and a prompt that may have been
+/// written is never written again.
 async fn continue_native(
     state: &ServiceState,
     record: &AgentNativeRecoveryRecordV1,
@@ -1291,14 +1338,23 @@ async fn continue_native(
             }
             TargetStep::Stop(reason) => return stop(state, &attempt, reason).await,
         }
-    } else if !inspection.as_ref().is_some_and(|inspection| {
-        inspection.attention_id() == Some(record.native_failure.attention_id.as_str())
-            && (inspection.settled_turn_failure().is_some()
-                || settles_group_limit(inspection, &record.provider_id, &record.native_failure))
-    }) {
-        // The source answered `may_start` in this pass, so after a reset the
-        // next wake decides again.
-        return Ok(AgentRecoveryHoldV1::Owned);
+    } else {
+        let failure = &record.native_failure;
+        let stands = match &inspection {
+            Some(inspection) => {
+                shows_failure(inspection, &record.provider_id, failure)
+                    || rests_after_scheduled_turns(
+                        state, &selection, &authority, inspection, failure,
+                    )
+                    .await
+            }
+            None => false,
+        };
+        if !stands {
+            // The source answered `may_start` in this pass, so after a reset
+            // the next wake decides again.
+            return Ok(AgentRecoveryHoldV1::Owned);
+        }
     }
     let Some(provider_conversation_id) = conversation else {
         return Ok(AgentRecoveryHoldV1::Owned);
@@ -1480,7 +1536,10 @@ mod tests {
             "terminal_epoch": terminal_epoch,
             "output_seq": "9",
             "health": "healthy",
-            "capabilities": [hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY],
+            "capabilities": [
+                hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
+                hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY,
+            ],
             "controllerInputPending": false,
             "agentRuntimeState": state,
         }))
@@ -1568,5 +1627,22 @@ mod tests {
             may_start(running_turn("terminal-2", true)),
             MayStartV1::Superseded
         );
+        // The Host publishes what a turn left in the background as work of
+        // its own: work that runs holds the attempt, while a turn that left
+        // only scheduled prompts is over.
+        let left = |scheduled_only: bool| {
+            observed(
+                "terminal-1",
+                serde_json::json!({
+                    "activity": "working",
+                    "attention": "none",
+                    "attention_id": null,
+                    "background_work": true,
+                    "scheduled_only": scheduled_only,
+                }),
+            )
+        };
+        assert_eq!(may_start(left(false)), MayStartV1::AfterTheTurn);
+        assert_eq!(may_start(left(true)), MayStartV1::Superseded);
     }
 }

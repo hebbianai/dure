@@ -228,6 +228,13 @@ impl HmuxSessionInspection {
         })
     }
 
+    /// Whether the provider's turn is over with nothing running and nothing
+    /// asked: idle, or with only prompts it scheduled to run later, which the
+    /// Host publishes as background work of a working provider.
+    pub(crate) fn is_agent_at_rest(&self) -> bool {
+        self.is_agent_quiescent() || self.only_scheduled_work() == Some(true)
+    }
+
     fn supports(&self, capability: &str) -> bool {
         let session_class = if self.session_class == "managed" {
             hmux_session_protocol::discovery::SessionClass::Managed
