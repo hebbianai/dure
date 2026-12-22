@@ -1762,7 +1762,9 @@ mute. The command exits 0 when the message was kept
 or shown, and 1 when neither. `--json` prints the receipt: `status`
 (`delivered`, `kept` for kept with no notification known of, `not_delivered` or
 `rate_limited`), `alerted`, `kept` (where the message is kept, or `null` with
-the reason in `notKept`), `agent`, `desktop.status` and `phone.status`. Desktop
+the reason in `notKept`), `agent`, `desktop.status` and `phone.status`. A message
+with status `kept` is in your conversation with the person even when no app or
+phone could be notified: say that it was kept, and do not send it again. Desktop
 `unconfirmed` means the app was told and has not said whether it showed the
 message, which it may have: do not send it again. A
 `queued` phone part means this computer took it for the phone; past the

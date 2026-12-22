@@ -977,6 +977,12 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
         body.contains("first say in one line what you are going to check"),
         "{body}"
     );
+    // Kept and notified are two things (#3470).
+    assert!(
+        body.contains("even when no app or phone could be notified"),
+        "{body}"
+    );
+    assert!(body.contains("a kept answer is never sent again"), "{body}");
     assert!(!body.contains("--reply-to"), "{body}");
     let wakes = mentioned.wakes.requests();
     assert_eq!(wakes.len(), 1);
