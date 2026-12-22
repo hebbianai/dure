@@ -437,8 +437,9 @@ function FilePreviewPane({
 						key={attachment.id}
 						file={viewed}
 						text={content.text}
-						className="p-4"
+						className={viewed.preview === "html" ? "p-0" : "p-4"}
 						wrap={false}
+						flush={viewed.preview === "html"}
 					/>
 				)}
 				{content.kind === "external" && (

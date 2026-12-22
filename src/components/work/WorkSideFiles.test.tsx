@@ -142,6 +142,18 @@ const CODE_TEXT = [
 	"}",
 ].join("\n");
 
+const HTML_TEXT = [
+	"<!doctype html>",
+	"<html><head><style>body{margin:0;font-family:sans-serif}</style><script>console.log('blocked')</script></head>",
+	"<body><h1>Build Summary</h1><p>All checks passed.</p></body></html>",
+].join("");
+
+const HTML_FULL_TEXT = [
+	"<!doctype html>",
+	"<html><head><style>body{margin:0;font-family:sans-serif}</style></head>",
+	"<body><h1>Build Summary</h1><p>Full report footer.</p></body></html>",
+].join("");
+
 const notesFile: TeamAttachment = {
 	id: "file-notes",
 	name: "release-notes.md",
@@ -172,6 +184,14 @@ const imageFile: TeamAttachment = {
 	mediaType: "image/png",
 	bytes: VALID_PNG_BYTES.length,
 	sha256: "d".repeat(64),
+};
+
+const htmlFile: TeamAttachment = {
+	id: "file-html",
+	name: "summary-report.html",
+	mediaType: "text/plain",
+	bytes: encode(HTML_TEXT).length,
+	sha256: "e".repeat(64),
 };
 
 function buildSource(extraAttachments: TeamAttachment[] = []) {
@@ -342,6 +362,9 @@ function defaultReadHead(
 	}
 	if (attachment.id === codeFile.id) {
 		return Promise.resolve({ bytes: encode(CODE_TEXT), whole: true });
+	}
+	if (attachment.id === htmlFile.id) {
+		return Promise.resolve({ bytes: encode(HTML_TEXT), whole: true });
 	}
 	return Promise.reject(new Error("unknown_file"));
 }
@@ -634,5 +657,85 @@ describe("WorkSideFiles", () => {
 			).toContain("auth-trace.log");
 		});
 		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("renders an HTML attachment inline as a sandboxed card and previews it rendered in the side pane", async () => {
+		useWorkSideStore.setState({ byRow: new Map(), previewByRow: new Map() });
+		render(
+			<TooltipProvider>
+				<TeamChannelsProvider source={buildSource([htmlFile])}>
+					<WorkDirectConversation row={row} />
+				</TeamChannelsProvider>
+			</TooltipProvider>,
+		);
+
+		const inlinePreview = await screen.findByRole("button", {
+			name: t("agents.chat.image.open", { name: "summary-report.html" }),
+		});
+		const inlineFrame = inlinePreview.querySelector("iframe") as HTMLIFrameElement;
+		expect(inlineFrame.getAttribute("sandbox")).toBe("");
+		expect(inlineFrame.getAttribute("srcdoc")).toContain("Build Summary");
+		expect(inlinePreview.closest('[data-slot="text-attachment"]')?.querySelector("pre")).toBeNull();
+
+		// Clicking the inline HTML card opens a flush sandboxed HTML preview in the right side pane.
+		fireEvent.click(inlinePreview);
+		const aside = await screen.findByRole("complementary", {
+			name: t("work.side.label"),
+		});
+		const htmlViewer = await waitFor(() => {
+			const node = aside.querySelector('[data-slot="html-viewer"]');
+			expect(node).toBeTruthy();
+			return node as HTMLElement;
+		});
+		expect(within(htmlViewer).getByText(t("panels.fileViewer.htmlScriptsBlocked"))).toBeTruthy();
+		const viewerFrame = htmlViewer.querySelector("iframe") as HTMLIFrameElement;
+		expect(viewerFrame.getAttribute("sandbox")).toBe("");
+		expect(viewerFrame.getAttribute("srcdoc")).toContain("Content-Security-Policy");
+		expect(viewerFrame.getAttribute("srcdoc")).not.toContain("<script>");
+		expect(aside.querySelector('[data-testid="code-editor"]')).toBeNull();
+		expect(screen.queryByRole("dialog")).toBeNull();
+
+		// Truncated HTML loads full bytes in the side preview via readAttachment.
+		const largeHtml: TeamAttachment = {
+			...htmlFile,
+			id: "file-html-large",
+			name: "full-report.html",
+			bytes: 120_000,
+		};
+		mocks.readAttachmentHead.mockImplementation((_conversation, attachment) => {
+			if (attachment.id === largeHtml.id) {
+				return Promise.resolve({ bytes: encode("<!doctype html><html><body><h1>Head</h1>"), whole: false });
+			}
+			return defaultReadHead(_conversation, attachment);
+		});
+		mocks.readAttachment.mockImplementation((_conversation, attachment) => {
+			if (attachment.id === largeHtml.id) {
+				return Promise.resolve({
+					mime: "text/plain",
+					dataB64: bytesToBase64(encode(HTML_FULL_TEXT)),
+				});
+			}
+			return defaultReadAttachment(_conversation, attachment);
+		});
+
+		cleanup();
+		useWorkSideStore.setState({ byRow: new Map(), previewByRow: new Map() });
+		useWorkSideStore.getState().openTab(row.key, "files");
+		render(
+			<TooltipProvider>
+				<TeamChannelsProvider source={buildSource([largeHtml])}>
+					<WorkDirectConversation row={row} />
+				</TeamChannelsProvider>
+			</TooltipProvider>,
+		);
+		const reopened = screen.getByRole("complementary", {
+			name: t("work.side.label"),
+		});
+		fireEvent.click(within(reopened).getByRole("button", { name: /full-report\.html/ }));
+		await waitFor(() => {
+			const frame = reopened.querySelector('[data-slot="html-viewer"] iframe') as HTMLIFrameElement | null;
+			expect(frame?.getAttribute("srcdoc")).toContain("Full report footer.");
+		});
+		expect(reopened.querySelector('[data-slot="text-viewer-cut"]')).toBeNull();
 	});
 });

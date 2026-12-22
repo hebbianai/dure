@@ -268,6 +268,7 @@ function sameBinding(left, right) {
 		left.permissionMode === right.permissionMode &&
 		left.providerSessionId === right.providerSessionId &&
 		JSON.stringify(left.env) === JSON.stringify(right.env) &&
+		JSON.stringify(left.launchSettings) === JSON.stringify(right.launchSettings) &&
 		JSON.stringify(left.process) === JSON.stringify(right.process)
 	);
 }
@@ -339,6 +340,49 @@ function queryBinding(value) {
 		}
 		env[key] = entry;
 	}
+	let launchSettings;
+	if (value.launchSettings !== undefined) {
+		if (
+			!value.launchSettings ||
+			typeof value.launchSettings !== "object" ||
+			Array.isArray(value.launchSettings)
+		) {
+			throw hostContractError("launch_settings_invalid");
+		}
+		for (const key of Object.keys(value.launchSettings)) {
+			if (key !== "env") {
+				throw hostContractError("launch_settings_invalid");
+			}
+		}
+		if (value.launchSettings.env !== undefined) {
+			if (
+				!value.launchSettings.env ||
+				typeof value.launchSettings.env !== "object" ||
+				Array.isArray(value.launchSettings.env)
+			) {
+				throw hostContractError("launch_settings_invalid");
+			}
+			const settingsEnv = Object.create(null);
+			const keys = Object.keys(value.launchSettings.env).sort();
+			for (const key of keys) {
+				const entry = value.launchSettings.env[key];
+				if (
+					!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) ||
+					typeof entry !== "string" ||
+					entry.includes("\0") ||
+					key === "CLAUDE_AGENT_SDK_VERSION" ||
+					key === "CLAUDE_CODE_ENTRYPOINT" ||
+					(key === "DISABLE_AUTOUPDATER" && entry !== "1")
+				) {
+					throw hostContractError("launch_settings_invalid");
+				}
+				settingsEnv[key] = entry;
+			}
+			if (keys.length > 0) {
+				launchSettings = Object.freeze({ env: Object.freeze(settingsEnv) });
+			}
+		}
+	}
 	let processBinding = null;
 	if (value.process !== undefined) {
 		if (!value.process || typeof value.process !== "object" || Array.isArray(value.process)) {
@@ -381,6 +425,7 @@ function queryBinding(value) {
 		...(value.autoMemoryDirectory === undefined
 			? {}
 			: { autoMemoryDirectory: value.autoMemoryDirectory }),
+		...(launchSettings === undefined ? {} : { launchSettings }),
 		env: Object.freeze(env),
 		instructions: value.instructions,
 		effort: effortSelection(value.effort),

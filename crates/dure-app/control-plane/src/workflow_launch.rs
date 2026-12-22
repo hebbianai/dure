@@ -77,6 +77,18 @@ pub(crate) trait CredentialAwareWorkflowSessionLauncher: Send + Sync {
         None
     }
 
+    /// The Hosts this launcher's runtime started and gave agents, for the
+    /// backend that replaces this one.
+    fn started_hosts_to_carry(&self) -> Vec<started_hosts::Carried> {
+        Vec::new()
+    }
+
+    /// The Hosts the backend this one replaced gave its agents, taken as
+    /// [`started_hosts::StartedHosts::take_carried`] says. How many it took.
+    fn take_carried_hosts(&self, _carried: Vec<started_hosts::Carried>) -> usize {
+        0
+    }
+
     /// Tell the Host that the provider just launched into `session` stops at
     /// a first-run prompt before it reads any input, so its agent runtime
     /// state carries `input_required` instead of a merely waiting agent. A
@@ -276,6 +288,14 @@ impl CredentialAwareWorkflowSessionLauncher for HmuxWorkflowSessionLauncher {
         generation: &started_hosts::Generation,
     ) -> Option<ProcessDescriptor> {
         self.started.of(agent, generation)
+    }
+
+    fn started_hosts_to_carry(&self) -> Vec<started_hosts::Carried> {
+        self.started.to_carry()
+    }
+
+    fn take_carried_hosts(&self, carried: Vec<started_hosts::Carried>) -> usize {
+        self.started.take_carried(carried)
     }
 
     fn report_startup_gate(

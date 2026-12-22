@@ -84,6 +84,17 @@ describe("workConversationList", () => {
 		expect(list.every.map((row) => row.key)).toContain("local\ngone");
 	});
 
+	it("lets a row whose agent isn't running stand by its time while only the person's message waits for it", () => {
+		const mine = (agentId: string, atMs: number) =>
+			direct(agentId, atMs, { newest: { seq: 2, atMs, author: "p-person", text: "still there?", files: 0 }, lastReadSeq: 2 });
+		const list = workConversationList(
+			[agent("older"), agent("stopped", { session: "ended" }), agent("newer")],
+			[direct("older", 100), mine("stopped", 200), direct("newer", 300)],
+		);
+		expect(keys(list)).toEqual(["local\nnewer", "local\nstopped", "local\nolder"]);
+		expect(list.rows.map((row) => row.waits)).toEqual([false, false, false]);
+	});
+
 	it("counts an unread word as waiting", () => {
 		const list = workConversationList([agent("a"), agent("b")], [direct("a", 300), direct("b", 100, { unread: 2 })]);
 		expect(keys(list)).toEqual(["local\nb", "local\na"]);

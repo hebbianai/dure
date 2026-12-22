@@ -691,6 +691,29 @@ impl LocalSessionCatalog {
             .map(LocalSession::from_discovered)
     }
 
+    /// Whether the Host generation `expected` names is still starting: its
+    /// provider may already run, but the session is not Ready, so `open` does
+    /// not find it yet. Only the canonical root creates sessions.
+    #[cfg(feature = "local-runtime")]
+    pub fn generation_is_starting(&self, expected: &SessionFence) -> Result<bool, ClientError> {
+        let Some(root) = Self::open_path_if_present(&self.discovery_root)? else {
+            return Ok(false);
+        };
+        let current = match root
+            .find_current_manifest_by_session(&expected.workspace_id, &expected.session_id)
+        {
+            Ok(current) => current,
+            Err(DiscoveryError::SessionNotFound) => return Ok(false),
+            Err(error) => return Err(ClientError::Discovery(error)),
+        };
+        let common = current.manifest.common();
+        Ok(matches!(current.manifest, DiscoveryManifest::Starting(_))
+            && common.host_instance_id == expected.host_instance_id
+            && common.lifetime.runner_principal == expected.runner_principal
+            && common.lifetime.runner_instance == expected.runner_instance
+            && common.lifetime.channel_epoch == expected.channel_epoch)
+    }
+
     /// Resolve the discovery root that owns one exact managed generation.
     ///
     /// Managed stop is the only runtime transaction, besides confirmed

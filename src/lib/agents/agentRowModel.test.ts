@@ -319,6 +319,14 @@ describe("the activity line", () => {
 		expect(
 			agentRowModel({ ...input, hostWait: { reason: "terminal_dialog" } }).activity,
 		).toEqual({ kind: "terminal_wait", reason: "dialog" });
+		// Claude's one-time question names itself, over an older report.
+		expect(
+			agentRowModel({
+				...input,
+				hostWait: { reason: "first_run_prompt" },
+				programNotice: { kind: "question", app: "Claude Code" },
+			}).activity,
+		).toEqual({ kind: "terminal_wait", reason: "code_mode" });
 		// A failure keeps the program's words, attributed.
 		expect(
 			agentRowModel({

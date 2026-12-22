@@ -1,3 +1,7 @@
+// Nobody reads the backend's error output on a normal start. What it has to say
+// is an event in its log (`backend_log/event.rs`).
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 // The control plane trusts owner-only Unix sockets, files and process groups
 // throughout. A port to another platform belongs behind the existing
 // platform adapters, not in fallbacks here.
@@ -87,6 +91,8 @@ mod interaction_wake;
 mod json_rpc_socket_client;
 mod limit_stop;
 mod listed_sign_ins;
+// Claude reads the error output of a hook.
+#[allow(clippy::print_stderr)]
 pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
 #[cfg(test)]
@@ -110,6 +116,7 @@ mod orchestration_session_observation;
 mod orchestration_wake_inspection;
 mod owned_process_group;
 mod owner_write_access;
+#[allow(clippy::print_stderr)] // Until its lines are events too (#2570).
 mod phone_hub;
 pub mod pi_connection_driver;
 mod pi_session_client;
@@ -128,6 +135,8 @@ mod provider_executable;
 mod provider_login_observation;
 mod provider_recovery_api;
 mod provider_sign_in;
+#[cfg(target_os = "macos")]
+mod release_signature;
 mod release_use;
 pub use release_use::release_use;
 mod workspace_environment;
@@ -141,6 +150,7 @@ mod pull_requests;
 mod request_execution;
 mod reread;
 mod run_links;
+mod runtime_login_failures;
 mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
@@ -159,6 +169,7 @@ mod storage_warning;
 mod store_upkeep;
 mod structured_provider_composition;
 mod structured_provider_runtime;
+#[allow(clippy::print_stderr)] // Until its lines are events too (#2570).
 mod team;
 #[cfg(test)]
 mod timeline_bridge_test_support;
@@ -3376,6 +3387,12 @@ async fn create_existing_session_run(
     }
     let session = neutral_worker_session(&body.session)?;
     verify_exact_orchestration_session(state, &body.session).await?;
+    wait_for_pending_native_transition_publish(
+        state,
+        &body.session,
+        PENDING_TRANSITION_BINDING_WAIT,
+    )
+    .await;
     let run_authority = match state
         .store
         .orchestration_run_authority_for_exact_session(&body.session)
@@ -4077,10 +4094,67 @@ async fn dispatch_of_session(
         .map_err(dispatch_context_error)?;
     if inspection.target.is_none() {
         verify_exact_orchestration_session(state, session).await?;
+        wait_for_pending_native_transition_publish(state, session, PENDING_TRANSITION_BINDING_WAIT)
+            .await;
+        if let Ok(target) = state
+            .store
+            .orchestration_target_for_exact_session(session)
+            .await
+        {
+            return Ok(SessionDispatch::Bound(target));
+        }
         return Ok(SessionDispatch::Unassigned);
     }
     Err(orchestration_store_error(error)
         .with_disposition(BackendFailureDispositionV1::StaleGeneration))
+}
+
+/// How long an orchestration lookup or enrollment waits for an in-flight
+/// native restart/transition to publish its target Session's binding and
+/// commit before refusing with `session_agent_binding_missing` (#1371).
+const PENDING_TRANSITION_BINDING_WAIT: Duration = Duration::from_secs(5);
+const PENDING_TRANSITION_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Waits up to `max_wait` while an active native runtime transition is
+/// publishing `session` as its target Session (`SourceStopped` or
+/// `TargetStarted`). Returns `true` if a pending transition was observed so
+/// the caller can re-check store state; returns `false` immediately when no
+/// transition targets `session`.
+async fn wait_for_pending_native_transition_publish(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+    max_wait: Duration,
+) -> bool {
+    if !state
+        .store
+        .has_pending_native_transition_for_session(session)
+        .await
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    let mut feed = state
+        .agent_runtime_changes
+        .feed_with_coalesce(Duration::ZERO);
+    let deadline = tokio::time::Instant::now() + max_wait;
+    loop {
+        if !state
+            .store
+            .has_pending_native_transition_for_session(session)
+            .await
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+            return true;
+        };
+        if remaining.is_zero() {
+            return true;
+        }
+        let step = remaining.min(PENDING_TRANSITION_POLL_INTERVAL);
+        let _ = tokio::time::timeout(step, feed.next()).await;
+    }
 }
 
 /// Hmux observed this Session generation as live, but no Dispatch binds it,
@@ -4328,7 +4402,9 @@ async fn dispatch_authorized(
                 return Err("backend_shutdown_invalid".into());
             }
             match (body.mode.as_str(), body.target) {
-                ("stop", None) if state.is_mutation_authority() => {}
+                ("stop", None) if state.is_mutation_authority() => {
+                    Ok(json!({ "schemaVersion": 1, "status": "stopping" }))
+                }
                 ("replace", Some(target_hint)) => {
                     let intent = read_shutdown_replacement_intent(state)?;
                     if !valid_replacement_direction(
@@ -4340,10 +4416,20 @@ async fn dispatch_authorized(
                     if intent.target != target_hint {
                         return Err("backend_shutdown_intent_mismatch".into());
                     }
+                    // The Hosts this backend gave its agents go to the one
+                    // that replaces it, which takes them from this process
+                    // only (#2843). Readers of the plain answer read status.
+                    let started_hosts = state
+                        .credential_aware_workflow_launcher
+                        .started_hosts_to_carry();
+                    Ok(json!({
+                        "schemaVersion": 1,
+                        "status": "stopping",
+                        "startedHosts": started_hosts,
+                    }))
                 }
-                _ => return Err("backend_shutdown_invalid".into()),
+                _ => Err("backend_shutdown_invalid".into()),
             }
-            Ok(json!({ "schemaVersion": 1, "status": "stopping" }))
         }
         "backend.ping" => {
             if request.body != json!({ "schemaVersion": 1 }) {
@@ -5007,7 +5093,13 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                         let dispatch_state = Arc::clone(&state);
                         let gone = request_execution::client_gone(reader.get_ref());
                         let started = std::time::Instant::now();
-                        let peer = if serve_secret { peer.clone() } else { None };
+                        // The same process still, now that its request is read:
+                        // on macOS the kernel names who last used its end (#2843).
+                        let peer = peer.clone().filter(|peer| {
+                            serve_secret
+                                && phone_hub::personal_secret::peer_of(reader.get_ref()).as_ref()
+                                    == Some(peer)
+                        });
                         let outcome =
                             request_execution::execute(policy, permit, gone, async move {
                                 // Served on this socket alone, where the
@@ -5066,6 +5158,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         written
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "backend response timed out"))??;
         if should_shutdown {
+            replacement::handover::wait_until_read(&mut reader, &answered).await;
             state.shutdown.notify_one();
             return Ok(());
         }

@@ -436,22 +436,47 @@ fn execute_session_command(
     }
 }
 
+/// Returns this CLI process's own executable path, resolving symlinks so
+/// helper processes and sibling `hmux-runtime` lookups stay pinned to this
+/// build even on macOS where `std::env::current_exe()` keeps an invoking
+/// symlink such as `~/.local/bin/hmux` (which follows `current`).
+///
+/// Falls back to the unresolved path if canonicalizing fails (for example,
+/// when the binary was replaced or removed while this process kept running).
+pub(crate) fn current_hmux_executable() -> std::io::Result<PathBuf> {
+    std::env::current_exe().map(resolve_current_executable)
+}
+
+fn resolve_current_executable(executable: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&executable).unwrap_or(executable)
+}
+
 pub(crate) fn resolve_runtime_executable(configured: Option<PathBuf>) -> Result<PathBuf, CliError> {
+    resolve_runtime_executable_from(
+        configured,
+        std::env::var_os("HMUX_RUNTIME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from),
+        std::env::var_os("HEBBIAN_HMUX_RUNTIME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from),
+        current_hmux_executable().ok(),
+    )
+}
+
+fn resolve_runtime_executable_from(
+    configured: Option<PathBuf>,
+    hmux_runtime_env: Option<PathBuf>,
+    hebbian_runtime_env: Option<PathBuf>,
+    current_exe: Option<PathBuf>,
+) -> Result<PathBuf, CliError> {
     let candidates = configured
         .into_iter()
+        .chain(hmux_runtime_env)
+        .chain(hebbian_runtime_env)
         .chain(
-            std::env::var_os("HMUX_RUNTIME")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from),
-        )
-        .chain(
-            std::env::var_os("HEBBIAN_HMUX_RUNTIME")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from),
-        )
-        .chain(
-            std::env::current_exe()
-                .ok()
+            current_exe
+                .map(resolve_current_executable)
                 .and_then(|path| path.parent().map(|parent| parent.join("hmux-runtime"))),
         )
         // No fallback to `~/.local/share/hmux/current` or `~/.local/bin`: every
@@ -499,5 +524,60 @@ mod tests {
         let cli = Cli::try_parse_from(["hmux", "current", "--json"]).unwrap();
         assert!(matches!(cli.command, Command::Current));
         assert!(cli.json);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_current_executable_follows_symlinks_and_keeps_unresolved_missing_path() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let build_bin = fixture.path().join("versions/build-1/bin");
+        let local_bin = fixture.path().join("local-bin");
+        std::fs::create_dir_all(&build_bin).unwrap();
+        std::fs::create_dir_all(&local_bin).unwrap();
+        let real_hmux = build_bin.join("hmux");
+        std::fs::write(&real_hmux, b"hmux-v1").unwrap();
+        let link = local_bin.join("hmux");
+        symlink(&real_hmux, &link).unwrap();
+
+        assert_eq!(
+            resolve_current_executable(link),
+            std::fs::canonicalize(&real_hmux).unwrap()
+        );
+
+        let missing = fixture.path().join("removed/hmux");
+        assert_eq!(resolve_current_executable(missing.clone()), missing);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_runtime_executable_uses_symlink_targets_own_build_not_current_dir() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let build_1 = fixture.path().join("versions/build-1/bin");
+        let build_2 = fixture.path().join("versions/build-2/bin");
+        let local_bin = fixture.path().join("local-bin");
+        std::fs::create_dir_all(&build_1).unwrap();
+        std::fs::create_dir_all(&build_2).unwrap();
+        std::fs::create_dir_all(&local_bin).unwrap();
+        let hmux_1 = build_1.join("hmux");
+        let runtime_1 = build_1.join("hmux-runtime");
+        let runtime_2 = build_2.join("hmux-runtime");
+        std::fs::write(&hmux_1, b"hmux-v1").unwrap();
+        std::fs::write(&runtime_1, b"runtime-v1").unwrap();
+        std::fs::write(&runtime_2, b"runtime-v2").unwrap();
+
+        // Simulate macOS where `current_exe()` returns the invoking symlink
+        // `~/.local/bin/hmux` while `~/.local/bin/hmux-runtime` already points
+        // at a newer build via `current`.
+        let bin_hmux = local_bin.join("hmux");
+        let bin_runtime = local_bin.join("hmux-runtime");
+        symlink(&hmux_1, &bin_hmux).unwrap();
+        symlink(&runtime_2, &bin_runtime).unwrap();
+
+        let resolved = resolve_runtime_executable_from(None, None, None, Some(bin_hmux)).unwrap();
+        assert_eq!(resolved, std::fs::canonicalize(&runtime_1).unwrap());
     }
 }

@@ -206,7 +206,9 @@ fn what_is_signed_relies_on_a_host_that_checks_it() {
         .iter()
         .filter(|feature| **feature != "signatures.v1");
     let unchecked: Vec<&'static str> = unchecked.copied().collect();
-    team.host = team.host.clone().with_features(unchecked.leak());
+    #[allow(clippy::disallowed_methods)] // A fixture takes fixed texts only.
+    let features = unchecked.leak();
+    team.host = team.host.clone().with_features(features);
     let written = team.host.written();
     let commands = [
         post(&mut team, "again"),

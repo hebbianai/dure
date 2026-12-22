@@ -8,6 +8,7 @@ fn roots(claude_projects: &Path, codex_sessions: &Path) -> TranscriptRoots {
         claude_projects: claude_projects.into(),
         codex_sessions: codex_sessions.into(),
         pi_sessions: claude_projects.join("no-pi-sessions"),
+        antigravity_brain: claude_projects.join("no-antigravity-brain"),
     }
 }
 
@@ -1536,7 +1537,7 @@ fn a_read_after_the_cursor_of_another_file_fails() {
 /// read follows it.
 #[test]
 fn a_tree_transcript_names_no_newer_cursor() {
-    assert!(reads_appended("claude") && reads_appended("codex"));
+    assert!(reads_appended("claude") && reads_appended("codex") && reads_appended("antigravity"));
     assert!(!reads_appended("pi") && !reads_appended("unknown"));
     let cursor = ActivityPage::After(NewerCursor {
         offset: 1,

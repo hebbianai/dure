@@ -68,6 +68,7 @@ export const agents: Record<string, string> = {
 	"agents.row.terminalWait.questionUnnamed": "에이전트 터미널에서 답변을 기다리고 있습니다",
 	"agents.row.terminalWait.auth": "에이전트 터미널의 {app}에서 로그인을 기다리고 있습니다",
 	"agents.row.terminalWait.authUnnamed": "에이전트 터미널에서 로그인을 기다리고 있습니다",
+	"agents.row.terminalWait.codeMode": "Claude가 Code Mode를 켤지 한 번만 묻습니다. 터미널에서 답하세요.",
 	"agents.row.programQuote": "“{message}”",
 	"agents.row.manages": "{n}개 관리",
 	"agents.row.runsOn": "{location}에서",

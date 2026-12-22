@@ -50,7 +50,7 @@ pub(crate) fn execute(
 ) -> Result<(), Box<dyn std::error::Error>> {
     refuse_nested_attach(true)?;
     let identifier = args.identifier()?;
-    let worker = CatalogCensusWorker::new(std::env::current_exe()?);
+    let worker = CatalogCensusWorker::new(crate::current_hmux_executable()?);
     let resolved = match args.name.as_deref() {
         Some(name) => {
             resolve_local_session_name_isolated(catalog, &worker, name, CATALOG_CENSUS_BUDGET)

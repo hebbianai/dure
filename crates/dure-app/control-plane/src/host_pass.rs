@@ -419,7 +419,9 @@ impl HostPass {
                 Some(Between::Nudged) => self.read_nudged(state, readers, nudges).await,
             };
             if let Err(code) = outcome {
-                eprintln!("Dure Host pass failed: {code}");
+                crate::backend_log::record(crate::backend_log::event::host_round_failed(
+                    crate::backend_log::event::Reason::of(code),
+                ));
             }
             if between != Some(Between::Nudged) || quick.is_none() {
                 quick = (!self.working.is_empty()).then(|| Instant::now() + QUICK_INTERVAL);
@@ -464,12 +466,10 @@ impl HostPass {
                 // An Agent only the widening, or its provider's quota groups,
                 // lists costs only its own reading, so recovery's candidates
                 // are read as without them.
-                Err(error) if !agent.recovery_candidate => {
-                    eprintln!(
-                        "Dure Host pass skipped Agent {}: its checkpoint authority is unreadable: \
-                         {error}",
-                        agent.agent_id
-                    );
+                Err(_) if !agent.recovery_candidate => {
+                    crate::backend_log::record(crate::backend_log::event::host_round_skipped(
+                        crate::backend_log::event::AgentId::of(&agent.agent_id),
+                    ));
                     for reader in readers.iter_mut() {
                         reader.unread(state, agent);
                     }

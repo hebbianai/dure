@@ -143,6 +143,22 @@ describe("rowAgentNow (#3407)", () => {
 		expect(rowAgentNow(agentNow("unknown"), { ...idle, mine: true })).toBeUndefined();
 	});
 
+	it("says an agent whose provider exited on its own exited unexpectedly, whatever its last state read", () => {
+		const alone = { ...idle, exitedAlone: true };
+		expect(rowAgentNow(agentNow("exited"), { ...alone, mine: true })).toEqual({
+			kind: "exitedUnexpectedly",
+			messageWaits: true,
+			inPlace: true,
+		});
+		expect(rowAgentNow(agentNow("exited"), alone)).toEqual({ kind: "exitedUnexpectedly", messageWaits: false, inPlace: false });
+		// The process its last state came from is gone.
+		expect(rowAgentNow(agentNow("working"), { ...alone, words: false })).toEqual({
+			kind: "exitedUnexpectedly",
+			messageWaits: false,
+			inPlace: true,
+		});
+	});
+
 	it("says a working agent works unless its own words wait for the person, and nothing for a wait its mark names, a turn at rest or an agent this app doesn't run", () => {
 		expect(rowAgentNow(agentNow("working", { askedAtMs: 1_000 }), idle)).toEqual({ kind: "responding", display: "working", sinceMs: 1_000 });
 		expect(rowAgentNow(agentNow("working"), { ...idle, wordsWait: true })).toBeUndefined();

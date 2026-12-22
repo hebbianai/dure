@@ -37,6 +37,23 @@ describe("native conversation composer", () => {
 		).toEqual({ kind: "ready" });
 	});
 
+	it("names Claude's one-time Code Mode question where it closes the composer", () => {
+		const state = nativeAgentChatComposerState({
+			runtime: {
+				...idle,
+				attention: "input_required",
+				inputReason: "first_run_prompt",
+			},
+			state: "input",
+			sending: false,
+			pending: [],
+		});
+		expect(state).toEqual({ kind: "disabled", reason: "codeMode" });
+		expect(nativeAgentChatComposerReason(state)?.text).toBe(
+			t("agents.row.terminalWait.codeMode"),
+		);
+	});
+
 	it("stays open after a turn that ended on a provider error, as the Host admits it", () => {
 		// An API or network error, an overload or a limit ended the turn: the
 		// provider is back at its own prompt, so a message continues it.

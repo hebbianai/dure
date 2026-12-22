@@ -55,7 +55,7 @@ pub(crate) fn execute(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let budget = Duration::from_millis(args.probe_budget_ms);
     let census_started = Instant::now();
-    let worker = CatalogCensusWorker::new(std::env::current_exe()?);
+    let worker = CatalogCensusWorker::new(crate::current_hmux_executable()?);
     let catalog_query = args
         .catalog_query_json
         .as_deref()

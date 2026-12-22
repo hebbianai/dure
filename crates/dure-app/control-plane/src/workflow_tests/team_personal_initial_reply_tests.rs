@@ -45,7 +45,13 @@ async fn taking_the_first_note_wakes_reply_discovery_after_launch() {
         .unwrap();
     assert!(wake.notified().now_or_never().is_some());
     assert_eq!(opened.start_note(client).await.unwrap(), before);
-    assert!(opened.pending(&home, None, 20).await.unwrap().is_empty());
+    assert!(
+        opened
+            .pending(&home, None, 20, Default::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         crate::phone_hub::personal_replies::discover(&opened, &home)
             .await

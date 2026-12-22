@@ -397,7 +397,9 @@ the session's Host. The receipt ends `prompt_delivery_uncertain` with
 `folder_question` (`input_required` on a backend reached over SSH). Answer the
 prompt in the session; once the folder is trusted
 Dure types the held brief, so never send it again. Dure never answers trust
-prompts. On a Host that cannot hold the brief (Windows, or a remote Host older
+prompts. Antigravity asks again in every folder, so Dure records a worktree it
+makes inside the repository's main folder as trusted there when that login
+already trusts that folder. On a Host that cannot hold the brief (Windows, or a remote Host older
 than the hold) the receipt ends `retry_required` instead: retry once trusted. A Codex Run whose account's login is missing or expired stops the
 same way at Codex's sign-in screen, with `agent_spawn_prompt_behind_login`
 and a `login` startup gate. A Claude Run on such an account gets the same
@@ -1762,7 +1764,9 @@ mute. The command exits 0 when the message was kept
 or shown, and 1 when neither. `--json` prints the receipt: `status`
 (`delivered`, `kept` for kept with no notification known of, `not_delivered` or
 `rate_limited`), `alerted`, `kept` (where the message is kept, or `null` with
-the reason in `notKept`), `agent`, `desktop.status` and `phone.status`. Desktop
+the reason in `notKept`), `agent`, `desktop.status` and `phone.status`. A message
+with status `kept` is in your conversation with the person even when no app or
+phone could be notified: say that it was kept, and do not send it again. Desktop
 `unconfirmed` means the app was told and has not said whether it showed the
 message, which it may have: do not send it again. A
 `queued` phone part means this computer took it for the phone; past the

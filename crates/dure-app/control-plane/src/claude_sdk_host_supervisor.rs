@@ -405,13 +405,6 @@ impl ClaudeSdkHostSupervisor {
                 detail: latched_detail,
             };
             cleanup_runtime_directory(&runtime_directory)?;
-            if let Some(tail) = &stderr_tail {
-                eprintln!(
-                    "dure_claude_sdk_host_supervisor: host {} failed before ready ({}); stderr tail: {tail}",
-                    self.configuration.host_generation,
-                    error.reason(),
-                );
-            }
             return Err(error.with_detail(stderr_tail));
         }
         let lease = ClaudeSdkHostLease {

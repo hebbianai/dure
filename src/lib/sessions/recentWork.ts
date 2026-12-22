@@ -349,6 +349,7 @@ export function projectRecentWork(input: {
 			if (query) {
 				const searchable = normalized(
 					[
+						entry.id,
 						entry.title,
 						name,
 						entry.cwd,

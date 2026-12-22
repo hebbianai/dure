@@ -28,7 +28,13 @@ struct WorkspaceTrustRecord {
     provider: &'static str,
     path: &'static str,
     read: fn(&Path, &Path) -> Result<bool, String>,
+    /// How to carry a trusted repository's trust to one of its linked
+    /// worktrees, for a provider that asks again in each.
+    carry: Option<CarryRepositoryTrust>,
 }
+
+/// Takes the record, the repository's main folder and the worktree.
+type CarryRepositoryTrust = fn(&Path, &Path, &Path) -> Result<bool, String>;
 
 /// Claude's project trust, read with the same bounded, owned-file reader as
 /// managed profile preparation, and Antigravity's `trustedWorkspaces`.
@@ -37,11 +43,14 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
         provider: "claude",
         path: ".claude.json",
         read: claude_shared_state::workspace_trusted,
+        // Claude Code 2.1.354 looks up a worktree's repository itself.
+        carry: None,
     },
     WorkspaceTrustRecord {
         provider: "antigravity",
         path: ".gemini/antigravity-cli/settings.json",
         read: antigravity_trust::workspace_trusted,
+        carry: Some(antigravity_trust::carry_repository_trust),
     },
 ];
 
@@ -64,6 +73,34 @@ pub fn workspace_trusted(
         .iter()
         .find(|record| record.provider == provider)
         .map(|record| (record.read)(&root.join(record.path), workspace))
+}
+
+/// Whether `provider` asks about each worktree of a repository it trusts.
+pub fn asks_in_each_worktree(provider: &str) -> bool {
+    WORKSPACE_TRUST_RECORDS
+        .iter()
+        .any(|record| record.provider == provider && record.carry.is_some())
+}
+
+/// Records `worktree` as trusted in `provider`'s own record in `root` when the
+/// provider already trusts `repository` there, the main folder of the
+/// repository that `worktree` is linked to. Says whether it wrote; an error
+/// says why the record was left as it is. The trust is always the person's
+/// own answer: a repository the record does not name gives none.
+pub fn carry_repository_trust(
+    provider: &str,
+    root: &Path,
+    repository: &Path,
+    worktree: &Path,
+) -> Result<bool, String> {
+    WORKSPACE_TRUST_RECORDS
+        .iter()
+        .find(|record| record.provider == provider)
+        .and_then(|record| Some((record, record.carry?)))
+        .map_or(Ok(false), |(record, carry)| {
+            carry(&root.join(record.path), repository, worktree)
+                .map_err(|error| format!("{}: {error}", record.path))
+        })
 }
 mod codex_approvals;
 #[cfg(test)]

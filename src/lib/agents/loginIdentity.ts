@@ -13,6 +13,19 @@ import type { Provider } from "@/types";
 const TTL_MS = 20_000;
 const cache = new Map<string, { at: number; value: AccountLoginIdentity }>();
 
+function cacheKey(provider: Provider, dir: string | undefined): string {
+  return `${provider}|${dir ?? ""}`;
+}
+
+/** Drops any cached identity for a login that just finished signing in so the
+ * next menu or settings view reads the fresh identity immediately. */
+export function clearLoginIdentityCache(
+  provider: Provider,
+  dir: string | undefined,
+): void {
+  cache.delete(cacheKey(provider, dir));
+}
+
 /** null = 아직 조회 전(또는 실패). dir 미지정 = 시스템 기본 로그인. */
 export function useLoginIdentity(
   provider: Provider,
@@ -20,7 +33,7 @@ export function useLoginIdentity(
 ): AccountLoginIdentity | null {
   const [identity, setIdentity] = useState<AccountLoginIdentity | null>(null);
   useEffect(() => {
-    const key = `${provider}|${dir ?? ""}`;
+    const key = cacheKey(provider, dir);
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < TTL_MS) {
       setIdentity(hit.value);

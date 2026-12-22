@@ -37,6 +37,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversations.notSent": "An answer of yours wasn't sent",
 	"work.conversations.notRunning": "Not running",
 	"work.conversations.notRunningMessageWaits": "Not running · your message waits",
+	"work.conversations.unexpectedExitMessageWaits": "Exited unexpectedly · your message waits",
 	"work.conversations.unreachable": "Can't reach its computer",
 	"work.conversations.unreachableMessageWaits": "Can't reach its computer · your message waits",
 	"work.conversation.showWork": "Show its work",

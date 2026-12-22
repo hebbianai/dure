@@ -11,8 +11,9 @@ use hmux_host::local_discovery::DiscoveryError;
 use hmux_runtime_contract::{
     MANAGED_REHOST_RECOVERY_ACTION, MANAGED_REHOST_RECOVERY_ID_PREFIX,
     ManagedCreateReconcileRequest, ManagedRehostReceipt, ManagedRehostRecipe,
-    ManagedRehostReconcileRequest, ManagedRehostRequest, ManagedRehostSourceRecipe, PermissionMode,
-    PresentationCheckpointPredecessor, ProviderStateEnvironment,
+    ManagedRehostReconcileRequest, ManagedRehostReplacement, ManagedRehostRequest,
+    ManagedRehostSourceRecipe, PermissionMode, PresentationCheckpointPredecessor,
+    ProviderStateEnvironment,
 };
 
 const MANAGED_REHOST_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -624,10 +625,7 @@ fn prepare(
             terminal_default_colors: source_recipe
                 .as_ref()
                 .and_then(ManagedRehostSourceRecipe::terminal_default_colors),
-            first_run_prompts: source_recipe
-                .as_ref()
-                .map(|source| source.first_run_prompts().to_vec())
-                .unwrap_or_default(),
+            first_run_prompts: successor_first_run_prompts(&request, source_recipe.as_ref()),
         },
     )?;
     let presentation_handoff = prepared_presentation.as_ref().and_then(|presentation| {
@@ -1070,6 +1068,21 @@ fn explicit_replacement_conversation(
                 "managed rehost has no exact conversation identity",
             )
         })
+}
+
+/// The successor's first-run prompts: those its replacement launch names, or
+/// its source's when it names none, as a request from an app that predates
+/// the field does.
+fn successor_first_run_prompts(
+    request: &ManagedRehostRequest,
+    source: Option<&ManagedRehostSourceRecipe>,
+) -> Vec<String> {
+    request
+        .replacement()
+        .and_then(ManagedRehostReplacement::first_run_prompts)
+        .or_else(|| source.map(ManagedRehostSourceRecipe::first_run_prompts))
+        .unwrap_or_default()
+        .to_vec()
 }
 
 struct ReplacementLaunch<'a> {
@@ -1803,14 +1816,16 @@ fn require_absent_source_process(
 fn require_absent_source_process_session(
     provider_process: &ProcessDescriptor,
 ) -> std::result::Result<(), ManagedRehostError> {
-    match crate::process_session::observe_process_session_presence(provider_process.process_id) {
-        Ok(crate::process_session::ProcessSessionPresence::Absent) => Ok(()),
-        Ok(crate::process_session::ProcessSessionPresence::Live) => {
-            Err(ManagedRehostError::refused(
-                "hmux_managed_rehost_source_changed",
-                "source provider session still has a live member",
-            ))
-        }
+    match hmux_client::provider_process_session_census(provider_process) {
+        Ok(hmux_client::ProviderSessionCensus::Empty) => Ok(()),
+        Ok(hmux_client::ProviderSessionCensus::ProviderLive) => Err(ManagedRehostError::refused(
+            "hmux_managed_rehost_source_changed",
+            "source provider generation is still live",
+        )),
+        Ok(hmux_client::ProviderSessionCensus::MemberLive(_)) => Err(ManagedRehostError::refused(
+            "hmux_managed_rehost_source_changed",
+            "source provider session still has a live member",
+        )),
         Err(error) => Err(ManagedRehostError::refused(
             "hmux_managed_rehost_unavailable",
             format!("source provider session absence is unproven: {error}"),
@@ -2222,25 +2237,25 @@ mod tests {
             0
         );
         let probed = probe_local_process_generation(&exact).unwrap();
-        let before = crate::process_session::observe_process_session_presence(leader.id());
+        let before = hmux_client::provider_process_session_census(&exact);
 
         let termination = terminate_exact_source_session("provider", &exact);
-        let after = crate::process_session::observe_process_session_presence(leader.id());
+        let after = hmux_client::provider_process_session_census(&exact);
         // SAFETY: cleanup only. Without job control the member stays in the
         // leader's process group, whose id this unreaped leader still pins.
         unsafe { libc::kill(-leader_group, libc::SIGKILL) };
         leader.wait().unwrap();
 
         assert_eq!(probed, LocalProcessGenerationStatus::Absent);
-        assert_eq!(
-            before.unwrap(),
-            crate::process_session::ProcessSessionPresence::Live
+        assert!(
+            matches!(
+                before.unwrap(),
+                hmux_client::ProviderSessionCensus::MemberLive(_)
+            ),
+            "surviving session member must be observed before termination"
         );
         assert!(termination.is_ok(), "{termination:?}");
-        assert_eq!(
-            after.unwrap(),
-            crate::process_session::ProcessSessionPresence::Absent
-        );
+        assert_eq!(after.unwrap(), hmux_client::ProviderSessionCensus::Empty);
     }
 
     #[test]
@@ -2389,10 +2404,91 @@ mod tests {
                 conversation_id: Some("conversation-1"),
                 fresh_command: None,
                 terminal_default_colors: source.terminal_default_colors(),
-                first_run_prompts: source.first_run_prompts().to_vec(),
+                first_run_prompts: successor_first_run_prompts(&request, Some(&source)),
             },
         )
         .unwrap();
         assert_eq!(replacement.first_run_prompts(), ["experimental_code_mode"]);
+
+        // An app that predates the field sends its replacement without it, and
+        // the source's prompts still apply.
+        let launch = source
+            .exact_resume_replacement(source.rehost().command_template().to_vec())
+            .unwrap();
+        let with = |launch: &ManagedRehostReplacement| {
+            request.clone().with_replacement(launch.clone()).unwrap()
+        };
+        assert_eq!(
+            successor_first_run_prompts(&with(&launch), Some(&source)),
+            ["experimental_code_mode"]
+        );
+        assert!(successor_first_run_prompts(&with(&launch), None).is_empty());
+    }
+
+    /// Code Mode turned on or off since the source started: the replacement
+    /// launch says which questions it asks, whatever the source asked.
+    #[test]
+    fn a_replacement_launch_names_its_own_first_run_prompts() {
+        let source = |prompts: Vec<String>| {
+            let create = ManagedCreateRequest::new(
+                "named-create",
+                "named-session",
+                "workspace",
+                "claude",
+                PermissionMode::Default,
+                "/tmp",
+                vec!["claude".into()],
+                24,
+                80,
+            )
+            .unwrap()
+            .with_required_managed_stop_request_version(
+                hmux_runtime_contract::MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
+            )
+            .unwrap()
+            .with_managed_rehost_recipe(
+                ManagedRehostRecipe::new(
+                    vec![
+                        "claude".into(),
+                        "--resume".into(),
+                        hmux_runtime_contract::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
+                    ],
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap()
+            .with_first_run_prompts(prompts)
+            .unwrap();
+            ManagedRehostSourceRecipe::from_create_request(&create)
+                .unwrap()
+                .unwrap()
+        };
+        let successor = |source: &ManagedRehostSourceRecipe, prompts: Vec<String>| {
+            let request = ManagedRehostRequest::new(
+                "move",
+                source.session_id(),
+                source.workspace_id(),
+                "principal",
+                "runner",
+                1,
+                "host",
+                "terminal",
+                true,
+            )
+            .unwrap()
+            .with_replacement(
+                source
+                    .exact_resume_replacement(source.rehost().command_template().to_vec())
+                    .unwrap()
+                    .with_first_run_prompts(prompts)
+                    .unwrap(),
+            )
+            .unwrap();
+            successor_first_run_prompts(&request, Some(source))
+        };
+        let code_mode = || vec!["experimental_code_mode".to_owned()];
+        assert_eq!(successor(&source(Vec::new()), code_mode()), code_mode());
+        assert!(successor(&source(code_mode()), Vec::new()).is_empty());
     }
 }

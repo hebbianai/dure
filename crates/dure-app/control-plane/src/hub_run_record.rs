@@ -23,7 +23,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
-use crate::backend_log::{self, event};
+use crate::backend_log::{
+    self,
+    event::{self, FileStep, OwnFile, SystemRefusal},
+};
 use crate::previous_backend::EndedBackendV1;
 use crate::{
     ControlPlaneError, ensure_owner_subdirectory, generation_lock, now_ms, private_record,
@@ -314,7 +317,7 @@ impl HubRunRecorder {
                 recorded_by_process_id: Some(own_process_id),
             });
             if let Err(error) = private_record::write(&path, &record) {
-                eprintln!("dure-control-plane: hub run record was not settled: {error}");
+                record_failed(FileStep::Write, &error);
                 continue;
             }
             let ran_for = record.last_alive_at_ms.saturating_sub(record.started_at_ms);
@@ -323,6 +326,12 @@ impl HubRunRecorder {
             )));
         }
     }
+}
+
+/// A run record could not be made, written or removed.
+fn record_failed(step: FileStep, error: &impl SystemRefusal) {
+    let errno = error.system_code();
+    backend_log::record(event::own_file_failed(OwnFile::RunRecord, step, errno));
 }
 
 /// The record process `process_id` wrote when it started serving
@@ -405,7 +414,7 @@ fn prune(backend_root: &Path, directory: &Path, own_path: &Path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
-                eprintln!("dure-control-plane: hub run record was not pruned: {error}");
+                record_failed(FileStep::Remove, &error);
             }
         }
     }
@@ -456,7 +465,7 @@ impl HubRun {
         let recorder = match HubRunRecorder::start(backend_root, generation, build_id, launch) {
             Ok(recorder) => Arc::new(recorder),
             Err(error) => {
-                eprintln!("dure-control-plane: hub run record is unavailable: {error}");
+                record_failed(FileStep::Create, &error);
                 return Self {
                     recorder: None,
                     heartbeat: None,
@@ -489,7 +498,7 @@ impl HubRun {
                 if let Ok(Err(error)) =
                     tokio::task::spawn_blocking(move || recorder.heartbeat()).await
                 {
-                    eprintln!("dure-control-plane: hub heartbeat was not recorded: {error}");
+                    record_failed(FileStep::Write, &error);
                 }
             }
         });
@@ -510,7 +519,7 @@ impl HubRun {
             if let (Some(recorder), Some(ended)) = (recorder, ended.await)
                 && let Err(error) = recorder.record_ended_previous(ended)
             {
-                eprintln!("dure-control-plane: the ended backend was not recorded: {error}");
+                record_failed(FileStep::Write, &error);
             }
         }
     }
@@ -534,7 +543,7 @@ impl HubRun {
             Err(error) => recorder.record_exit(HubExitCause::Error, None, Some(&error.to_string())),
         };
         if let Err(error) = recorded {
-            eprintln!("dure-control-plane: hub exit was not recorded: {error}");
+            record_failed(FileStep::Write, &error);
         }
     }
 }
@@ -601,7 +610,7 @@ async fn record_terminating_signal(recorder: Arc<HubRunRecorder>, mut signals: T
         () = received(&mut signals.hangup) => (libc::SIGHUP, "SIGHUP"),
     };
     if let Err(error) = recorder.record_exit(HubExitCause::Signal, Some(name), None) {
-        eprintln!("dure-control-plane: hub exit was not recorded: {error}");
+        record_failed(FileStep::Write, &error);
     }
     backend_log::flush();
     // Restore the default action and deliver the signal again, so the hub
@@ -883,5 +892,24 @@ mod tests {
         let text = bounded_text(&format!("line one\nline two{}", "x".repeat(2_000)));
         assert_eq!(text.chars().count(), MAX_TEXT_CHARS);
         assert!(text.starts_with("line one line two"));
+    }
+
+    #[test]
+    fn run_record_write_failure_logs_own_file_failed_with_errno_only() {
+        let _ = backend_log::take_recorded();
+        let error = io::Error::from_raw_os_error(libc::EACCES);
+        record_failed(FileStep::Write, &error);
+        let events = backend_log::take_recorded();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].name(), "own_file_failed");
+        assert_eq!(
+            events[0].field("file"),
+            Some(&serde_json::json!("run_record"))
+        );
+        assert_eq!(events[0].field("step"), Some(&serde_json::json!("write")));
+        assert_eq!(
+            events[0].field("errno"),
+            Some(&serde_json::json!(libc::EACCES))
+        );
     }
 }

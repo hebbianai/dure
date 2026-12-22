@@ -42,6 +42,13 @@ use super::provider_handover;
 use super::source_background_work::{dropped_wakeup, scheduled_prompts_notice, wakeup_notice};
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::agent_recovery::ACCOUNT_MOVE_ENDED;
+use crate::backend_log::{
+    self,
+    event::{
+        ChangeId, ConversationId, MoveReadStep, SuccessorTarget, move_context_not_read,
+        successor_not_told,
+    },
+};
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
 
 /// What the new session or Chat is told: one prompt, or one Message.
@@ -228,20 +235,20 @@ async fn tell_conversation(
     notice: SuccessorNotice,
     operation_id: &OperationIdV1,
 ) {
-    let title = notice.title;
     let stopped_turn = notice.stopped_turn;
     let mut message = inbox_message(notice, operation_id);
     message.chat_notice = stopped_turn.map(dure_app::AgentNoticeV1::account_move);
-    if let Err(error) = AgentInbox::Conversation(binding.clone())
+    if AgentInbox::Conversation(binding.clone())
         .deliver(state, message)
         .await
+        .is_err()
     {
-        eprintln!(
-            "Runtime change {} could not tell its new conversation {} \"{title}\": {}",
-            operation_id.as_str(),
-            binding.interaction_session_id.as_str(),
-            error.code,
-        );
+        backend_log::record(successor_not_told(
+            SuccessorTarget::Conversation,
+            ChangeId::of(operation_id),
+            ConversationId::of(&binding.interaction_session_id),
+            false,
+        ));
     }
 }
 
@@ -262,11 +269,12 @@ async fn still_stopped(state: &ServiceState, binding: &AgentInteractionBindingV1
         }
         (Ok(None), _) => false,
         (Err(_), _) | (_, Err(_)) => {
-            eprintln!(
-                "Conversation {} is told to continue without knowing whether anything \
-                 runs next: it could not be read",
-                binding.interaction_session_id.as_str()
-            );
+            backend_log::record(move_context_not_read(
+                MoveReadStep::StillStopped,
+                None,
+                ConversationId::of(&binding.interaction_session_id),
+                None,
+            ));
             true
         }
     }
@@ -286,12 +294,13 @@ async fn recovery_continues(state: &ServiceState, intent: &AgentRuntimeTransitio
         Ok(attempts) => attempts.iter().any(|attempt| {
             attempt.stopped().is_none() && attempt.owns_runtime_operation(&intent.operation_id)
         }),
-        Err(error) => {
-            eprintln!(
-                "Runtime change {} does not tell its new session to continue its stopped turn: \
-                 the store could not say whether automatic recovery made it ({error})",
-                intent.operation_id.as_str()
-            );
+        Err(_) => {
+            backend_log::record(move_context_not_read(
+                MoveReadStep::RecoveryOwner,
+                None,
+                None,
+                ChangeId::of(&intent.operation_id),
+            ));
             true
         }
     }
@@ -321,25 +330,20 @@ async fn send_successor_prompt(
     };
     // A notice that may have reached the provider is not repeated as a
     // Message, which would say it twice.
-    let title = notice.title;
-    let inbox = if host.may_have_written {
-        "not_sent".to_owned()
-    } else {
-        match AgentInbox::Session(session.clone())
+    if !host.may_have_written
+        && AgentInbox::Session(session.clone())
             .deliver(state, inbox_message(notice, operation_id))
             .await
-        {
-            Ok(()) => return,
-            Err(error) => error.code,
-        }
-    };
-    eprintln!(
-        "Runtime change {} could not tell its new session {} \"{title}\": the Host answered \
-         {}, its inbox {inbox}",
-        operation_id.as_str(),
-        session.session_id,
-        host.code,
-    );
+            .is_ok()
+    {
+        return;
+    }
+    backend_log::record(successor_not_told(
+        SuccessorTarget::Session,
+        ChangeId::of(operation_id),
+        None,
+        host.may_have_written,
+    ));
 }
 
 /// `notice` as Dure's own Message, heard at the recipient's next step.

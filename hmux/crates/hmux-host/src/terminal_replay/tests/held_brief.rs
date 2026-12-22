@@ -122,3 +122,131 @@ fn a_held_brief_keeps_the_terminal_only_while_the_start_moves_before_a_report() 
         "after the provider's report"
     );
 }
+
+/// When the program's rest report closes a dialog that held a fresh brief and
+/// also makes an inbox wake eligible for that conversation, the brief goes
+/// first: the wake waits through the same terminal reservation rather than
+/// taking the first turn and spending the brief's one attempt (#2448).
+#[test]
+fn an_inbox_wake_waits_for_a_held_fresh_brief_released_on_the_same_report() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let fresh = fresh_agent_prompt_target();
+    let wake = existing_conversation_prompt_target();
+    let while_working_wake = while_working_prompt_target();
+    let other_conversation = AgentPromptTarget::ExistingConversation {
+        expected_provider_id: "codex".into(),
+        expected_conversation_id: "conversation-other".into(),
+        accepts_input_while_working: false,
+        limit_hold_until_unix_ms: None,
+    };
+
+    // Startup dialog holds the fresh brief.
+    replay
+        .ingest_output(b"\x1b]7501;state=blocked:kind=question:app=claude-code\x07")
+        .unwrap();
+    assert_eq!(
+        replay.hold_fresh_prompt(AgentPromptKey::of(b"the brief")),
+        FreshPromptHold::Started
+    );
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Pending
+    );
+    assert_eq!(
+        replay.agent_prompt_admission(&wake),
+        AgentPromptAdmission::Refused
+    );
+
+    // One rest report closes the dialog, freeing the held brief and making
+    // the conversation otherwise ready for the wake.
+    replay
+        .ingest_output(b"\x1b]7501;state=idle:app=claude-code\x07")
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Eligible
+    );
+    assert!(replay.prepare_agent_prompt(&fresh).is_some());
+    assert_eq!(
+        replay.agent_prompt_admission(&wake),
+        AgentPromptAdmission::Pending,
+        "an inbox wake must wait while a held fresh brief has not been delivered"
+    );
+    assert_eq!(replay.prepare_agent_prompt(&wake), None);
+    assert_eq!(
+        replay.agent_prompt_admission(&while_working_wake),
+        AgentPromptAdmission::Pending,
+        "a while-working wake must also wait behind the held fresh brief"
+    );
+    assert_eq!(
+        replay.agent_prompt_admission(&other_conversation),
+        AgentPromptAdmission::Refused,
+        "a wake for another conversation stays refused instead of waiting"
+    );
+
+    // The held brief is delivered and released; its turn runs and completes.
+    replay.fresh_prompt_write_began();
+    replay
+        .record_controller_submit(SubmitWrite::Brief, ProgramStatusRead::Settled)
+        .unwrap();
+    replay.fresh_prompt_write_ended();
+    replay.release_fresh_prompt();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Refused
+    );
+    assert_eq!(replay.prepare_agent_prompt(&wake), None);
+
+    replay
+        .apply_agent_state_report(state_report(
+            AgentRuntimeActivity::Working,
+            AgentRuntimeAttention::None,
+            false,
+        ))
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&wake),
+        AgentPromptAdmission::Refused
+    );
+    replay
+        .apply_agent_state_report(state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            true,
+        ))
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&wake),
+        AgentPromptAdmission::Eligible,
+        "once the brief's turn completes, the wake proceeds in its own turn"
+    );
+    assert!(replay.prepare_agent_prompt(&wake).is_some());
+}
+
+/// An in-flight fresh brief write (even before it is held) reserves the
+/// terminal ahead of an inbox wake, and releasing the write without spending
+/// the brief lets the wake proceed.
+#[test]
+fn an_inbox_wake_waits_while_a_fresh_brief_write_is_in_flight() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let fresh = fresh_agent_prompt_target();
+    let wake = existing_conversation_prompt_target();
+
+    replay.fresh_prompt_write_began();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Eligible
+    );
+    assert_eq!(
+        replay.agent_prompt_admission(&wake),
+        AgentPromptAdmission::Pending
+    );
+    assert_eq!(replay.prepare_agent_prompt(&wake), None);
+
+    replay.fresh_prompt_write_ended();
+    assert_eq!(
+        replay.agent_prompt_admission(&wake),
+        AgentPromptAdmission::Eligible
+    );
+    assert!(replay.prepare_agent_prompt(&wake).is_some());
+}

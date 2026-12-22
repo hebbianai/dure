@@ -100,3 +100,10 @@
   color: var(--muted-foreground);
   font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
 }
+
+/* Whole on its line; one longer than the line still wraps, never cut. */
+.talk-question__word {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}

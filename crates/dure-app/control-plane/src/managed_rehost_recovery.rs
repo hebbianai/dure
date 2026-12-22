@@ -49,7 +49,6 @@
 //! could not answer for is tried at the next few sweeps.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -70,6 +69,13 @@ use hmux_runtime_contract::{
 
 use crate::agent_runtime_native_rehost::request::{publish_completed, publish_successor_of};
 use crate::agent_runtime_session_lookup::session_owners;
+use crate::backend_log::{
+    self,
+    event::{
+        MoveCheckStep, MoveEnd, MoveUnpublished, move_check_failed, move_completed_late,
+        move_given_up, move_not_published, move_published_late, moves_not_recovered,
+    },
+};
 use crate::{BackendFailureDispositionV1, HmuxToolchainIdentity, ServiceState};
 
 #[cfg(test)]
@@ -94,21 +100,16 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
         state.wait_for_mutation_authority().await;
         let resumer: Arc<dyn PendingRehostResumer> =
             Arc::new(RuntimeResumer::new(&state.hmux_identity));
-        match sweep(
+        let swept = sweep(
             state.hmux_identity.discovery_root.clone(),
             resumer,
             state.store.as_ref(),
             state.as_ref(),
             &mut completed,
             MINIMUM_PENDING_AGE,
-        )
-        .await
-        {
-            Ok(report) if report.changed() => {
-                eprintln!("dure-control-plane: managed rehost recovery {report}");
-            }
-            Ok(_) => {}
-            Err(code) => eprintln!("dure-control-plane: managed rehost recovery failed: {code}"),
+        );
+        if swept.await.is_err() {
+            backend_log::record(moves_not_recovered());
         }
         tokio::select! {
             () = state.managed_rehost_recovery_wake.notified() => {}
@@ -504,83 +505,52 @@ pub(crate) struct SweepReport {
 }
 
 impl SweepReport {
-    fn changed(&self) -> bool {
-        self.resumed > 0 || self.published > 0 || self.expired > 0 || self.ended > 0
-    }
-
     /// Counts what became of publishing one rehost this sweep ran.
-    fn note_publication(&mut self, id: &str, published: Result<Publication, String>) {
+    fn note_publication(&mut self, published: Result<Publication, String>) {
         match published {
             Ok(Publication::Published) => self.published += 1,
-            Ok(Publication::NoAgent | Publication::Later) => eprintln!(
-                "dure-control-plane: no Agent is bound to the source of managed rehost {id}; nothing was published"
-            ),
-            Ok(Publication::Declined(error)) | Err(error) => {
+            Ok(Publication::NoAgent | Publication::Later) => {
+                backend_log::record(move_not_published(MoveUnpublished::NoAgent));
+            }
+            Ok(Publication::Declined(_)) | Err(_) => {
                 self.unpublished += 1;
-                eprintln!("dure-control-plane: could not publish managed rehost {id}: {error}");
+                backend_log::record(move_not_published(MoveUnpublished::Failed));
             }
         }
     }
 
     /// Counts what became of publishing one completed rehost. One that was
     /// published already, or that nobody is bound to, is said nothing of.
-    fn note_successor(&mut self, id: &str, published: Result<Publication, String>) {
+    fn note_successor(&mut self, published: Result<Publication, String>) {
         match published {
             Ok(Publication::Published) => {
                 self.published += 1;
-                eprintln!("dure-control-plane: published completed managed rehost {id}");
+                backend_log::record(move_published_late());
             }
             Ok(Publication::NoAgent | Publication::Later) => {}
-            Ok(Publication::Declined(error)) | Err(error) => {
+            Ok(Publication::Declined(_)) | Err(_) => {
                 self.unpublished += 1;
-                eprintln!(
-                    "dure-control-plane: left completed managed rehost {id} unpublished: {error}"
-                );
+                backend_log::record(move_not_published(MoveUnpublished::CompletedFailed));
             }
         }
     }
 
-    /// Counts one retirement attempt for `cause`, and says why it happened.
-    fn retire(
-        &mut self,
-        operation: &PendingManagedRehostOperation,
-        expiry: ManagedRehostExpiry,
-        cause: ManagedRehostExpiryCause,
-        why: &str,
-    ) {
+    /// Counts one retirement attempt for `cause`.
+    fn retire(&mut self, expiry: ManagedRehostExpiry, cause: ManagedRehostExpiryCause) {
         if expiry != ManagedRehostExpiry::Expired {
             self.retained += 1;
             return;
         }
-        let id = &operation.operation_id;
         match cause {
             ManagedRehostExpiryCause::Refused => {
                 self.expired += 1;
-                eprintln!("dure-control-plane: expired stranded managed rehost {id} after {why}");
+                backend_log::record(move_given_up(MoveEnd::Refused));
             }
             ManagedRehostExpiryCause::ConversationWentOn => {
                 self.ended += 1;
-                eprintln!(
-                    "dure-control-plane: ended managed rehost {id}: its conversation went on in another session ({why})"
-                );
+                backend_log::record(move_given_up(MoveEnd::ConversationWentOn));
             }
         }
-    }
-}
-
-impl fmt::Display for SweepReport {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "resumed={} published={} unpublished={} expired={} ended={} retained={} deferred={}",
-            self.resumed,
-            self.published,
-            self.unpublished,
-            self.expired,
-            self.ended,
-            self.retained,
-            self.deferred
-        )
     }
 }
 
@@ -635,10 +605,8 @@ pub(crate) async fn sweep(
     // conversation went on.
     let created_by = match edges.as_deref() {
         Ok(edges) => replacements(edges),
-        Err(error) => {
-            eprintln!(
-                "dure-control-plane: could not read which sessions managed rehosts came from: {error}"
-            );
+        Err(_) => {
+            backend_log::record(move_check_failed(MoveCheckStep::Edges));
             HashMap::new()
         }
     };
@@ -661,16 +629,13 @@ pub(crate) async fn sweep(
                 // One that reserved or created its replacement is resumed as
                 // before: only finishing it releases what it holds.
                 if expiry != ManagedRehostExpiry::ProgressCheckpointed {
-                    report.retire(&operation, expiry, WENT_ON, "a newer binding");
+                    report.retire(expiry, WENT_ON);
                     continue;
                 }
             }
             // The store is a second opinion: without it the runtime still
             // refuses an operation whose conversation another session writes.
-            Err(ref error) => eprintln!(
-                "dure-control-plane: could not read where the conversation of managed rehost {} went: {error}",
-                operation.operation_id
-            ),
+            Err(_) => backend_log::record(move_check_failed(MoveCheckStep::Conversation)),
         }
         let outcome = {
             let resumer = Arc::clone(&resumer);
@@ -682,34 +647,22 @@ pub(crate) async fn sweep(
         match disposition(&outcome) {
             Disposition::Finished => {
                 report.resumed += 1;
-                eprintln!(
-                    "dure-control-plane: resumed stranded managed rehost {}",
-                    operation.operation_id
-                );
+                backend_log::record(move_completed_late());
                 // Only one this sweep ran: a vanished one was finished, and
                 // published, by whoever ran it. One whose conversation went
                 // on ran only to release its replacement.
                 if outcome.is_ok() && went_on == Ok(true) {
-                    eprintln!(
-                        "dure-control-plane: left managed rehost {} unpublished: its conversation went on in another session",
-                        operation.operation_id
-                    );
+                    backend_log::record(move_not_published(MoveUnpublished::ConversationWentOn));
                     completed.settle(&operation.operation_id);
                 } else if outcome.is_ok() {
                     let published = publisher.publish(&operation).await;
-                    report.note_publication(&operation.operation_id, published);
+                    report.note_publication(published);
                 }
             }
             Disposition::Retry => report.retained += 1,
             Disposition::Retire(cause) => {
-                let failure = outcome.expect_err("expiry follows a refused resumption");
                 let expiry = expire(&discovery_root, &operation, minimum_age, cause).await?;
-                report.retire(
-                    &operation,
-                    expiry,
-                    cause,
-                    &format!("{}: {}", failure.code, failure.message),
-                );
+                report.retire(expiry, cause);
             }
         }
     }
@@ -724,12 +677,12 @@ pub(crate) async fn sweep(
             // Asked again at the next sweep, and said only once it gives up.
             Err(error) => {
                 if completed.unanswered(id) {
-                    report.note_successor(id, Err(error));
+                    report.note_successor(Err(error));
                 }
             }
             published => {
                 completed.settle(id);
-                report.note_successor(id, published);
+                report.note_successor(published);
             }
         }
     }

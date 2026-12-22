@@ -5,9 +5,11 @@ import {
 	managedAgentAwaitsFirstStart,
 	startManagedAgentFirstSession,
 } from "@/lib/sessions/launch/managedAgentFirstStart";
+import { canResumeEndedAgent } from "@/lib/sessions/managed/endedAgentResumability";
 import { managedAgentWorktreeRecovery } from "@/lib/sessions/managed/managedAgentWorktreeRecovery";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
+import { openConversationInSessions } from "@/lib/sessions/sessionsPaneTarget";
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
 import { agentPaneContext } from "@/lib/workspace/pane/agentPaneContext";
 import { useStore } from "@/store";
@@ -54,15 +56,16 @@ export function useEndedSessionRecovery(
 		agentAccountName(agent, state.accounts),
 	);
 	const continuation = useConversationContinuation(agent);
-	const project = useStore((state) =>
-		state.projects.find(({ id }) => id === agent.projectId),
-	);
+	const projects = useStore((state) => state.projects);
+	const project = projects.find(({ id }) => id === agent.projectId);
+	const resumable = canResumeEndedAgent(agent, projects);
 	const conversationId = managedConversationId(agent) ?? "";
 	const panelId = paneId ?? `agent:${agent.id}`;
 	const awaitsFirstStart = managedAgentAwaitsFirstStart(agent);
 	const recovery: TerminalAttachRecovery = {
 		ownerKey: JSON.stringify([agent.id, agent.sessionId, conversationId]),
 		intent: "resume",
+		...(resumable ? {} : { unresumable: true }),
 		worktree: managedAgentWorktreeRecovery(agent, project),
 		...(signIn
 			? { signIn: { ...(accountName ? { accountName } : {}), signIn } }
@@ -75,6 +78,23 @@ export function useEndedSessionRecovery(
 		}),
 		checkingContinuation: continuation.state === "checking",
 		heldElsewhere: continuation.state === "held",
+		...(continuation.checkRevision !== undefined
+			? { continuationCheckRevision: continuation.checkRevision }
+			: {}),
+		...(continuation.state === "held" && continuation.holder && conversationId
+			? {
+					openHeldSession: () => {
+						const holder = continuation.holder;
+						if (!holder) return;
+						void openConversationInSessions({
+							provider: agent.provider,
+							conversationId,
+							sessionId: holder.sessionId,
+							workspaceId: holder.workspaceId,
+						});
+					},
+				}
+			: {}),
 		...("agentId" in continuation
 			? {
 					continuation: {

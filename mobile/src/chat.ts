@@ -187,12 +187,13 @@ export function agentReadiness(runtime: AgentRuntimeState | undefined): AgentRea
  * that ended on an error, which is still news though the composer sends
  * (`error`); unsent text in its terminal holding the messages sent to it,
  * which the person sends or clears there (`held_prompts`); a dialog open in
- * its terminal, which the person may have opened themselves (`dialog`); or
+ * its terminal, which the person may have opened themselves (`dialog`);
+ * Claude's one-time question whether to turn on Code Mode (`code_mode`); or
  * something else it asks there, which holds the message on the phone
  * (`asking`).
  */
 export type AttentionNotice =
-  | { readonly kind: "asking" | "dialog" | "error" }
+  | { readonly kind: "asking" | "dialog" | "code_mode" | "error" }
   | { readonly kind: "held_prompts"; readonly count: number };
 
 export function attentionNotice(runtime: AgentRuntimeState | undefined): AttentionNotice | undefined {
@@ -205,6 +206,8 @@ export function attentionNotice(runtime: AgentRuntimeState | undefined): Attenti
       return { kind: "held_prompts", count: wait.count };
     case "terminal_dialog":
       return { kind: "dialog" };
+    case "first_run_prompt":
+      return { kind: "code_mode" };
     default:
       return { kind: "asking" };
   }

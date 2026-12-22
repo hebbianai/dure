@@ -141,7 +141,8 @@ pub use error::{ClientError, HostErrorCode, RetryDirective};
 #[cfg(feature = "local-runtime")]
 pub use exact_discovery::{
     EXACT_DISCOVERY_WORKER_SUBCOMMAND, ExactDiscoveryLookupRequest, ExactDiscoveryLookupResponse,
-    ExactDiscoveryWorker, inspect_local_sessions_exact_isolated, serve_exact_discovery_lookup,
+    ExactDiscoveryWorker, exact_discovery_default_budget, inspect_local_sessions_exact_isolated,
+    inspect_local_sessions_exact_isolated_default, serve_exact_discovery_lookup,
 };
 #[cfg(all(feature = "local-runtime", any(unix, windows)))]
 pub use exited_retirement::CompletedStandaloneTargetLifecycle;
@@ -268,9 +269,10 @@ pub use hmux_session_protocol::{
 pub use host_socket_owner::local_host_socket_owner_absent;
 #[cfg(all(unix, feature = "local-runtime"))]
 pub use legacy_terminate::{
-    LocalProcessGenerationStatus, exact_local_process_generation, exact_local_process_parent,
-    exact_process_start_unix_ms, local_process_exit_finished, local_process_generation_retained,
-    local_process_ids, local_process_session_is_stably_empty, probe_local_process_generation,
+    LocalProcessGenerationStatus, ProviderSessionCensus, exact_local_process_generation,
+    exact_local_process_parent, exact_process_start_unix_ms, local_process_exit_finished,
+    local_process_generation_retained, local_process_ids, local_process_session_is_stably_empty,
+    probe_local_process_generation, provider_process_session_census,
 };
 #[cfg(all(unix, feature = "local-runtime"))]
 mod boot_identity;
