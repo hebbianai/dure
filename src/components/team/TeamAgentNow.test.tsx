@@ -7,6 +7,7 @@ import { OpenAgentWorkProvider, TeamAgentNow } from "@/components/team/TeamAgent
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import type { NeedsPerson } from "@/lib/agents/needsPerson";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { TeamAgent, TeamListedConversation, TeamPrincipal } from "@/lib/team/teamModel";
@@ -16,6 +17,9 @@ import { agentFixture } from "@/test/agentFixtures";
 
 const resume = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("@/components/sessions/useEndedSessionRecovery", () => ({ resumeEndedAgent: resume }));
+const needs = vi.hoisted(() => new Map<string, NeedsPerson>());
+vi.mock("@/components/agents/useNeedsPerson", () => ({ useNeedsPerson: () => needs }));
+afterEach(() => needs.clear());
 
 const viewer = "prn-me";
 const me: TeamPrincipal = { kind: "person", id: viewer, name: "Me", handle: "me" };
@@ -184,6 +188,17 @@ describe("TeamAgentNow", () => {
 		runsHere("unknown");
 		shows();
 		expect(line()).toBe(t("agents.status.unknown"));
+	});
+
+	it("says an agent whose provider exited on its own exited unexpectedly, unless it stopped at its sign-in screen", () => {
+		runsHere("exited");
+		needs.set("agent-helper", { reason: "unexpected_exit" });
+		shows();
+		expect(line()).toBe(`${t("agents.row.unexpectedExit")}${t("common.resumeContinue")}`);
+		cleanup();
+		needs.set("agent-helper", { reason: "unexpected_exit", signIn: true });
+		shows();
+		expect(line()).toBe(`${t("work.conversations.notRunning")}${t("common.resumeContinue")}`);
 	});
 
 	it("offers Resume above the box for an agent of this app whose session ended, and runs the one Resume (#3407)", async () => {

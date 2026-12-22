@@ -133,6 +133,12 @@ export function needsPersonOf(input: NeedsPersonInput): NeedsPerson | undefined 
 		: { reason, sinceMs: input.waitingSinceMs };
 }
 
+/** Its provider exited on its own, as its Host recorded, and not at its
+ * sign-in screen: starting it again is what the person can do. */
+export function exitedOnItsOwn(need: NeedsPerson | undefined): boolean {
+	return need?.reason === "unexpected_exit" && need.signIn !== true;
+}
+
 export function needsPersonReason(
 	input: NeedsPersonInput,
 ): NeedsPersonReason | undefined {

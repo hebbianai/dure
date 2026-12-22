@@ -36,6 +36,7 @@ export const work: Record<string, string> = {
 	"work.conversations.notSent": "Una respuesta tuya no se envió",
 	"work.conversations.notRunning": "No está en ejecución",
 	"work.conversations.notRunningMessageWaits": "No está en ejecución · tu mensaje espera",
+	"work.conversations.unexpectedExitMessageWaits": "Se cerró inesperadamente · tu mensaje espera",
 	"work.conversations.unreachable": "No se puede conectar con su computadora",
 	"work.conversations.unreachableMessageWaits": "No se puede conectar con su computadora · tu mensaje espera",
 	"work.conversation.showWork": "Ver su trabajo",

@@ -36,6 +36,7 @@ export const work: Record<string, string> = {
 	"work.conversations.notSent": "送信できなかった返信あり",
 	"work.conversations.notRunning": "実行していません",
 	"work.conversations.notRunningMessageWaits": "実行していません · メッセージが待っています",
+	"work.conversations.unexpectedExitMessageWaits": "予期せず終了しました · メッセージが待っています",
 	"work.conversations.unreachable": "コンピューターに接続できません",
 	"work.conversations.unreachableMessageWaits": "コンピューターに接続できません · メッセージが待っています",
 	"work.conversation.showWork": "作業を表示",
