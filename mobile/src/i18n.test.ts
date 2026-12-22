@@ -45,6 +45,7 @@ describe("mobile message resolution", () => {
 			"home.row.continuesAt",
 			"home.row.limitReached",
 			"chat.returned.rateLimited",
+			"chat.returned.rateLimitedFor",
 			"chat.copyCode",
 		]) {
 			expect(t(id)).not.toBe(id);

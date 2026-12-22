@@ -75,6 +75,9 @@ let prompt = "";
 // files above, which the computer names as pictures it shows with `=shown`
 // (`=missing`: one of them it cannot show); `&lost=<text>` is a message with two pictures queued before
 // the app closed, whose pictures were not kept.
+// `&again=<ms>` is a computer whose picture limit is reached, which refuses
+// a message with pictures for that long, and `&limit=<minutes>` an agent whose
+// usage limit resets in that many minutes (#2323, #2170).
 // `&server=<label>` draws an agent on a server this phone reaches over SSH:
 // the agent and that server in the header and no picture button, as a
 // server's chat takes none; with `&takes=never` its Host takes no message
@@ -95,6 +98,7 @@ const chatFixture = createChatFixture({
 	tools: query.get("tools") === "many" ? "many" : query.get("tools") === "few" ? "few" : "none",
 	whileWorking: query.get("takes") !== "never",
 	relaysWhileWorking: query.get("takes") !== "unrelayed",
+	picturesAgainInMs: query.has("again") ? Number(query.get("again")) : undefined,
 	compacted: query.has("compacted"),
 	historyPictures: query.has("history-pictures")
 		? ((["shown", "missing"] as const).find((kind) => kind === query.get("history-pictures")) ?? "named")
@@ -174,6 +178,7 @@ function draw() {
 				),
 				history: [],
 				haptics: false,
+				...(query.has("limit") ? { limitResetsAtMs: Date.now() + Number(query.get("limit")) * 60_000 } : {}),
 				...(view === undefined ? {} : { view }),
 			},
 			{

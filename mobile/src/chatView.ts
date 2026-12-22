@@ -79,7 +79,8 @@ import {
   loadChatEntry,
   type PromptTarget,
   type QueuedPrompt,
-  type ReturnReason,
+  type Returned,
+  returnedOf,
   returnToComposer,
   saveQueuedPrompt,
   saveReturnedDraft,
@@ -198,7 +199,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   let sent: SentPrompt | undefined;
   let note: ComposerNote | undefined;
   /** Text given back to the composer stays stored, with why, until sent or cleared. */
-  let returned: ReturnReason | undefined;
+  let returned: Returned | undefined;
   let runtime: AgentRuntimeState | undefined;
   let lastMark: string | undefined;
   let delivering = false;
@@ -316,7 +317,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   /** Keep what the composer holds as given back, with why. */
   const saveReturned = () => {
-    if (returned !== undefined) saveReturnedDraft(options.storage, key, input.value, returned, attached());
+    if (returned) saveReturnedDraft(options.storage, key, input.value, returned.reason, attached(), returned.retryAtMs);
   };
 
   /** Given-back words and pictures stay given back as they are edited; emptied, they are forgotten. */
@@ -330,11 +331,11 @@ export function createChatView(options: ChatViewOptions): ChatController {
   };
 
   /** Put text and pictures back in the composer, in front of the draft, and keep them stored. */
-  const giveBack = (text: string, reason: ReturnReason, given: readonly PromptPicture[] = []) => {
+  const giveBack = (text: string, why: Returned, given: readonly PromptPicture[] = []) => {
     input.value = returnToComposer(text, input.value);
-    returned = reason;
+    returned = returnedOf(why);
     pictures?.putBack(given);
-    note = { kind: "returned", reason };
+    note = { kind: "returned", ...returned };
     saveReturned();
   };
 
@@ -551,10 +552,10 @@ export function createChatView(options: ChatViewOptions): ChatController {
     // The placeholder is true whatever happens to a message. While one sent
     // now would wait, the line over the field says so, and a queued message
     // says it in its own caption. The button names it for a screen reader.
-    const now = sendsNow(admission(), queued !== undefined);
-    send.setAttribute("aria-label", now ? t("chat.composer.send") : t("chat.composer.queue"));
+    const direct = sendsNow(admission(), queued !== undefined);
+    send.setAttribute("aria-label", direct ? t("chat.composer.send") : t("chat.composer.queue"));
     send.disabled = !composerReady();
-    const text = noteText(note);
+    const text = noteText(note, now());
     composerNote.hidden = text === "";
     // Set only when it changes: the line is read out as it changes.
     if (composerNote.textContent !== text) composerNote.textContent = text;
@@ -710,7 +711,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     delivering = false;
     const withdrawn = result.kind === "answer" && result.answer.prompt_while_working_negotiated === false;
     if (withdrawn) whileWorkingWithdrawn = true;
-    const delivery = settleDelivery(flight.prompt, result);
+    const delivery = settleDelivery(flight.prompt, result, now());
     // A send made meanwhile added to the prompt in flight; this splits it again.
     const after = afterDelivery(flight.prompt, queued, delivery);
     queued = after.queued;
@@ -723,10 +724,11 @@ export function createChatView(options: ChatViewOptions): ChatController {
           after.returned.text,
           after.returned.reason,
           after.returned.pictures,
+          after.returned.retryAtMs,
         );
         return;
       }
-      giveBack(after.returned.text, after.returned.reason, after.returned.pictures);
+      giveBack(after.returned.text, after.returned, after.returned.pictures);
     } else {
       persist();
     }
@@ -799,16 +801,17 @@ export function createChatView(options: ChatViewOptions): ChatController {
     void follow(inFlight);
   } else if (entry?.kind === "queued" && entry.prompt.interrupted) {
     // A closed app never heard back, so the computer may have written it.
-    giveBack(entry.prompt.text, entry.picturesLost ? "uncertain_pictures_lost" : "uncertain", entry.prompt.pictures);
+    const reason = entry.picturesLost ? "uncertain_pictures_lost" : "uncertain";
+    giveBack(entry.prompt.text, { reason }, entry.prompt.pictures);
   } else if (entry?.kind === "queued" && entry.picturesLost) {
-    giveBack(entry.prompt.text, "pictures_lost");
+    giveBack(entry.prompt.text, { reason: "pictures_lost" });
   } else if (entry?.kind === "queued") {
     queued = entry.prompt;
   } else if (entry?.kind === "returned") {
     input.value = entry.text;
-    returned = entry.reason;
+    returned = returnedOf(entry);
     pictures?.putBack(entry.pictures ?? []);
-    note = { kind: "returned", reason: entry.reason };
+    note = { kind: "returned", ...returned };
   }
 
   const submit = () => {

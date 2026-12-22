@@ -92,6 +92,16 @@ function talkOf(talk: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
   });
 }
 
+/** The header's line for an agent on `place`, led by the usage limit that
+ * stopped it until that resets (#2170). */
+export function limitedPlace(place: string, presentation: HubProbeSession["presentation"], nowMs: number): string {
+  const limit =
+    presentation?.displayState === "error"
+      ? recoveryText({ limitResetsAtMs: presentation.limitResetsAtMs }, nowMs)
+      : undefined;
+  return limit ? `${limit} · ${place}` : place;
+}
+
 /** The chat a chat-only screen shows, made for its row. */
 function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController {
   if ("talk" in screen) return talkOf(screen.talk, deps);
@@ -180,15 +190,11 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       const { chat } = kept;
       const mount = (container: HTMLElement) => chat.mount(container);
       if (!("talk" in screen)) {
-        const presentation = (screen.session as Partial<HubProbeSession>).presentation;
-        const limit =
-          presentation?.displayState === "error" && presentation.limitResetsAtMs !== undefined
-            ? recoveryText({ limitResetsAtMs: presentation.limitResetsAtMs }, Date.now())
-            : undefined;
+        const { presentation } = screen.session as Partial<HubProbeSession>;
         return renderAgentChatScreen(
           {
             title: sessionTitle(screen.session),
-            machine: [screen.source.label, limit].filter(Boolean).join(" · "),
+            machine: limitedPlace(screen.source.label, presentation, Date.now()),
             waiting,
           },
           { back, chat: mount },

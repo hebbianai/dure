@@ -223,13 +223,34 @@ export type ReturnReason =
 export type Delivery =
   | { readonly kind: "sent"; readonly text: string }
   | { readonly kind: "kept"; readonly prompt: QueuedPrompt }
-  | { readonly kind: "returned"; readonly text: string; readonly reason: ReturnReason };
+  | ({ readonly kind: "returned"; readonly text: string } & Returned);
+
+/** Why a prompt came back and, past the computer's picture limit, when this
+ * phone may send pictures again. */
+export interface Returned {
+  readonly reason: ReturnReason;
+  readonly retryAtMs?: number;
+}
+
+/** The longest wait a computer's picture limit gives: its count covers an
+ * hour (`PASTE_PACE`). A longer one is no wait this phone can tell. */
+const LONGEST_PICTURE_WAIT_MS = 60 * 60_000;
+
+/** When pictures may go again, counted from when the answer arrived. */
+function retryAt({ code, retry_after_ms: wait }: AgentPromptAnswer, nowMs: number): { retryAtMs?: number } {
+  const known = code === "rate_limited" && typeof wait === "number" && wait >= 0 && wait <= LONGEST_PICTURE_WAIT_MS;
+  return known ? { retryAtMs: nowMs + wait } : {};
+}
+
+/** Those two alone, the moment only when there is one. */
+export function returnedOf({ reason, retryAtMs }: Returned): Returned {
+  return retryAtMs === undefined ? { reason } : { reason, retryAtMs };
+}
 
 /** What is given back to the composer, and why. */
-interface GivenBack {
+interface GivenBack extends Returned {
   readonly text: string;
   readonly pictures?: readonly PromptPicture[];
-  readonly reason: ReturnReason;
 }
 
 export type DeliveryResult =
@@ -251,7 +272,7 @@ export const NOT_SENT_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /** What one delivery attempt did with the queued prompt. */
-export function settleDelivery(prompt: QueuedPrompt, result: DeliveryResult): Delivery {
+export function settleDelivery(prompt: QueuedPrompt, result: DeliveryResult, nowMs = Date.now()): Delivery {
   if (result.kind === "error") {
     if (isCommandError(result.error) && NOT_SENT_CODES.has(result.error.code)) {
       return { kind: "kept", prompt: { ...prompt, wait: "unreachable" } };
@@ -270,7 +291,7 @@ export function settleDelivery(prompt: QueuedPrompt, result: DeliveryResult): De
       if (RETRYABLE_REFUSALS.has(code)) {
         return { kind: "kept", prompt: { ...prompt, wait: code as QueueWait } };
       }
-      return { kind: "returned", text: prompt.text, reason: code };
+      return { kind: "returned", text: prompt.text, reason: code, ...retryAt(answer, nowMs) };
     }
     default:
       return { kind: "returned", text: prompt.text, reason: "unknown" };
@@ -331,7 +352,7 @@ export function afterDelivery(
       return { sent: delivery.text, ...(rest ? { queued: rest } : {}) };
     }
     case "returned":
-      return { returned: { text: now.text, ...withPictures(now.pictures), reason: delivery.reason } };
+      return { returned: { text: now.text, ...withPictures(now.pictures), ...returnedOf(delivery) } };
   }
 }
 
@@ -377,7 +398,7 @@ type StoredEntry =
       /** The ids of the pictures it holds (`held`); an older build kept a count. */
       pictures?: readonly string[] | number;
     }
-  | { kind: "returned"; text: string; reason: string; pictures?: readonly string[] | number };
+  | { kind: "returned"; text: string; reason: string; retryAtMs?: number; pictures?: readonly string[] | number };
 
 interface StoredQueue {
   readonly version: 1;
@@ -509,7 +530,7 @@ function storedIds(value: unknown): string {
 
 function storedEntry(value: unknown, pictures: readonly PromptPicture[] | undefined): ChatEntry | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { kind, text, target, queuedAtMs, sending, reason } = value as Record<string, unknown>;
+  const { kind, text, target, queuedAtMs, sending, reason, retryAtMs } = value as Record<string, unknown>;
   if (typeof text !== "string") return undefined;
   const named = storedIds(value);
   const kept = named !== "" && idsOf(pictures) === named ? withPictures(pictures) : {};
@@ -521,6 +542,7 @@ function storedEntry(value: unknown, pictures: readonly PromptPicture[] | undefi
       text,
       ...kept,
       reason: typeof reason === "string" ? (reason as ReturnReason) : "uncertain",
+      ...(typeof retryAtMs === "number" ? { retryAtMs } : {}),
       ...lost,
     };
   }
@@ -617,7 +639,8 @@ export function saveReturnedDraft(
   text: string,
   reason: ReturnReason,
   pictures: readonly PromptPicture[] = [],
+  retryAtMs?: number,
 ): void {
   const empty = text.trim() === "" && pictures.length === 0;
-  writeEntry(storage, key, empty ? undefined : { kind: "returned", text, reason }, pictures);
+  writeEntry(storage, key, empty ? undefined : { kind: "returned", text, ...returnedOf({ reason, retryAtMs }) }, pictures);
 }

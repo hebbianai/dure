@@ -183,7 +183,7 @@ it("reads a reached usage limit for an agent in error and shows it in the sessio
 	};
 	const withFuture = renderSessionScreen({ ...base, limitResetsAtMs: future, now }, actions);
 	expect(withFuture.querySelector(".session__detail")?.textContent).toBe(
-		`Work · Dure · ${recoveryText({ limitResetsAtMs: future }, now)}`,
+		`${recoveryText({ limitResetsAtMs: future }, now)} · Work · Dure`,
 	);
 	const withPast = renderSessionScreen({ ...base, limitResetsAtMs: now - 1_000, now }, actions);
 	expect(withPast.querySelector(".session__detail")?.textContent).toBe("Work · Dure");

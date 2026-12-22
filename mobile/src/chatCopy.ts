@@ -6,15 +6,16 @@
  */
 
 import type { AttentionNotice, ChatFallback, ChatWait } from "./chat";
-import type { PromptProblem, ReturnReason } from "./chatQueue";
+import { compactDurationIn } from "@/lib/ui/compactDuration";
+import type { PromptProblem, Returned } from "./chatQueue";
 import type { ComposerProblem } from "./composerPictures";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import { MAX_PROMPT_PICTURES } from "./promptPictures";
 
 export type ComposerNote =
   | { readonly kind: "problem"; readonly problem: PromptProblem }
   | { readonly kind: "picture"; readonly problem: ComposerProblem }
-  | { readonly kind: "returned"; readonly reason: ReturnReason };
+  | ({ readonly kind: "returned" } & Returned);
 
 export const WAIT_TEXT: Record<ChatWait, string> = {
   conversation_unknown: "chat.wait.conversationUnknown",
@@ -34,7 +35,15 @@ export const FALLBACK_TEXT: Record<ChatFallback, string> = {
   not_available: "chat.fallback.notAvailable",
 };
 
-function returnedText(reason: ReturnReason): string {
+/** Past the computer's picture limit: about how long until pictures may go
+ * again, in whole minutes rounded up, and nothing of it once they may. */
+function rateLimitedText(retryAtMs: number | undefined, nowMs: number): string {
+  if (retryAtMs === undefined || retryAtMs <= nowMs) return t("chat.returned.rateLimited");
+  const minutes = Math.ceil((retryAtMs - nowMs) / 60_000);
+  return t("chat.returned.rateLimitedFor", { wait: compactDurationIn(currentLanguage(), [[minutes, "minute"]]) });
+}
+
+function returnedText({ reason, retryAtMs }: Returned, nowMs: number): string {
   switch (reason) {
     case "identity_changed":
       return t("chat.returned.identityChanged");
@@ -53,7 +62,7 @@ function returnedText(reason: ReturnReason): string {
     case "invalid_request":
       return t("chat.returned.invalid");
     case "rate_limited":
-      return t("chat.returned.rateLimited");
+      return rateLimitedText(retryAtMs, nowMs);
     case "pictures_lost":
       return t("chat.returned.picturesLost");
     case "uncertain_pictures_lost":
@@ -85,7 +94,7 @@ export function composerProblemText(problem: ComposerProblem): string {
   }
 }
 
-export function noteText(note: ComposerNote | undefined): string {
+export function noteText(note: ComposerNote | undefined, nowMs = Date.now()): string {
   if (!note) return "";
   switch (note.kind) {
     case "problem":
@@ -93,7 +102,7 @@ export function noteText(note: ComposerNote | undefined): string {
     case "picture":
       return composerProblemText(note.problem);
     case "returned":
-      return returnedText(note.reason);
+      return returnedText(note, nowMs);
   }
 }
 

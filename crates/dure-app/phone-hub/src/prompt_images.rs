@@ -163,6 +163,11 @@ fn answer_at(
         AgentPromptState::WrittenToPty | AgentPromptState::Unknown
     ) {
         let _ = pictures.keep();
+    } else {
+        // The agent never got it and its pictures go. The phone sends a
+        // prompt again by itself while the agent takes none ("not now"), and
+        // those tries must not use up what the person may send.
+        budget.refund(device, now);
     }
     result
 }
@@ -173,8 +178,8 @@ fn refused(code: ConversationRefusal, detail: impl ToString) -> HubAgentPromptRe
 
 fn rate_limited(wait: Duration) -> HubAgentPromptResult {
     let when = retry_after(wait);
-    refused(
-        ConversationRefusal::RateLimited,
+    HubAgentPromptResult::rate_limited(
+        wait,
         format!(
             "This phone has attached as many pictures as this computer takes for now. Try again in {when}"
         ),
@@ -879,6 +884,10 @@ mod tests {
         let (limited, unread) = ask("phone-1", start, &over_root);
         assert_eq!(limited.state, AgentPromptState::Refused);
         assert_eq!(limited.code, Some(ConversationRefusal::RateLimited));
+        assert_eq!(
+            limited.retry_after_ms,
+            Some(PASTE_PACE.refill.as_millis() as u64)
+        );
         assert!(
             limited
                 .detail
@@ -901,6 +910,46 @@ mod tests {
         let (refilled, unread) = ask("phone-1", start + PASTE_PACE.refill, &root);
         assert_eq!(refilled.state, AgentPromptState::WrittenToPty);
         assert_eq!(unread, 0);
+    }
+
+    /// The phone sends a prompt again by itself while the agent takes none.
+    /// Those tries leave nothing behind, so they use up nothing.
+    #[test]
+    fn a_prompt_the_agent_did_not_take_is_not_counted() {
+        use crate::session_file::PASTE_PACE;
+
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("chat-attachments");
+        let busy = Desk::answering(HubAgentPromptResult::refused(
+            ConversationRefusal::NotIdle,
+            "The agent is working",
+        ));
+        let idle = Desk::answering(HubAgentPromptResult::written("terminal-1", "7"));
+        let budget = PasteBudget::default();
+        let start = Instant::now();
+        let ask = |desk: &Desk| {
+            answer_at(
+                Some(desk),
+                BoxRoute::Local,
+                Some(&root),
+                &budget,
+                "phone-1",
+                start,
+                request("Look"),
+                &[header("image/png", png_shot())],
+                &mut frames(&[png_shot()]).as_slice(),
+                &crate::permission::PhonePermission::always(),
+            )
+            .code
+        };
+        for _ in 0..PASTE_PACE.burst * 3 {
+            assert_eq!(ask(&busy), Some(ConversationRefusal::NotIdle));
+        }
+        assert!(left(&root).is_empty());
+        for _ in 0..PASTE_PACE.burst {
+            assert_eq!(ask(&idle), None);
+        }
+        assert_eq!(ask(&idle), Some(ConversationRefusal::RateLimited));
     }
 
     /// End-to-end through the hub: a burst past the budget is refused with

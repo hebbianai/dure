@@ -190,6 +190,7 @@ export interface ConversationTranscriptAnswer extends ConversationToolsWire {
 /** Rust `HubAgentPromptResult` (plus phone-local `ssh_agent_prompt` fields). */
 export interface AgentPromptAnswer {
   state: "written_to_pty" | "refused" | "unknown"; // unknown: the answer was lost after writing may have started
+  retry_after_ms?: number | null; // only with `rate_limited`: how long until pictures may go again
   record_id?: string | null;
   terminal_epoch?: string | null;
   code?: ConversationRefusal | null;

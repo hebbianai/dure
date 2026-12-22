@@ -112,6 +112,14 @@ impl PasteBudget {
             .unwrap_or_else(PoisonError::into_inner)
             .spend(device, now)
     }
+
+    /// Give back what `device` was counted at `at`: none of it was kept.
+    pub(crate) fn refund(&self, device: &str, at: Instant) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .refund(device, at);
+    }
 }
 
 /// Who saves this hub's pastes, and each phone's budget for them.
