@@ -112,6 +112,6 @@ in one short Message: what happened, the pull requests its answer names and the 
 first paragraph. dure runs response CHILD prints the whole answer. A terminal parent gets it
 in its Session's inbox and is woken; a Chat parent gets it as its next input.
 --notify chooses which of those reach the parent: all (default), attention (everything but
-finished turns) or none. It needs a parent; dure runs notify CHILD MODE changes it later.
+finished turns) or none. all and attention need a parent; dure runs notify CHILD MODE changes it later.
 The link grants no control over either Run.
 spawn --reuse reuses an existing Agent without creating a new provider.`;

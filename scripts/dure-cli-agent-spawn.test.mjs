@@ -2206,6 +2206,23 @@ describe("dure run and spawn CLI", () => {
     }
   });
 
+  it("starts a Run that has no parent with --notify none, and refuses attention before any request (#3523)", () => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const run = (mode) => runCli(root, ["run", "--backend", "remote-a", "--project", "dure", "--provider", "codex",
+      "--no-parent", "--notify", mode, "--json", "hello"],
+    { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` });
+    const refused = run("attention");
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toContain("run_notify_parent_missing");
+    expect(existsSync(remote.log)).toBe(false);
+    const started = run("none");
+    expect(started.status, started.stdout + started.stderr).toBe(0);
+    const operations = JSON.parse(readFileSync(remote.log, "utf8")).map(({ request }) => request.operation);
+    expect(operations).toContain("agent_spawn.start");
+    expect(operations).not.toContain("agent_spawn.child_result_policy.put");
+  });
+
   it.each(["run", "spawn"])("checks argv prompt options before %s starts anything", (command) => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);

@@ -34,6 +34,15 @@ function validPolicy(value, operationId) {
     (value.updatedAtMs === null || (Number.isSafeInteger(value.updatedAtMs) && value.updatedAtMs >= 0));
 }
 
+/** The policy a new Run records with its `parent`, or undefined for nothing
+ * to record: a Run nobody hears of already tells nobody. */
+export function runNotifyPolicy(notify, parent) {
+  if (parent !== undefined || notify === undefined) return notify;
+  if (notify === "none") return undefined;
+  throw Object.assign(new Error(`--notify ${notify} needs a parent, and this Run records none (--no-parent, or no ` +
+    "calling agent the backend can record). Name one with --parent, or drop --notify."), { code: "run_notify_parent_missing" });
+}
+
 /** The Run's notify policy; with `notify`, records it first. */
 export async function requestChildResultPolicy({ backend, requestBackend, operationId, notify }) {
   const refused = childResultPolicyUnsupported(backend);
