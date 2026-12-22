@@ -72,7 +72,7 @@ uses the default backend, normally local.
 forget forgets one account ID on the backend and keeps the account's folder
 with its sign-in, and any other ID the folder has. Agents already on the
 account keep running on it; new agents, account switches and recovery no
-longer pick it. Forgetting an ID that is not registered changes nothing.
+longer take that ID. Forgetting an ID that is not registered changes nothing.
 Registering or adding the folder again brings the account back.
 
 remove removes a ${wordList(REMOVABLE_PROVIDERS, "or")} account, whose sign-in Dure keeps in

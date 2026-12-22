@@ -388,8 +388,8 @@ test("forget asks the backend to forget one account ID, and forgetting it again 
   }));
   assert.deepEqual(f.requests[0].transportOptions, { deadlineMs: 5000 });
   assert.deepEqual(f.output, [
-    "Forgot claude account acc-work on backend vm. Its folder and sign-in stay there, and agents " +
-      "already on it keep running; new agents, switches and recovery no longer pick it.",
+    "Forgot claude account ID acc-work on backend vm: new agents, switches and recovery no longer take " +
+      "this ID. Its folder and sign-in stay there, and agents already on it keep running.",
     "Backend vm has no claude account acc-work registered, so nothing was forgotten.",
   ]);
   assert.deepEqual(f.errors, []);
