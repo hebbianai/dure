@@ -17,25 +17,46 @@ use dure_app::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::agent_change_feed::AgentChangeTopic;
 use crate::agent_spawn_support::store_error;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply};
 
 pub(crate) const LIST: &str = "agent_spawn.folder_questions";
 pub(crate) const SETTLE: &str = "agent_spawn.folder_question.settle";
+pub(crate) const SUBSCRIBE: &str = "agent_spawn.folder_questions.changes.subscribe";
 /// Why a start that waits hasn't launched.
 pub(crate) const WAITING: &str = "agent_spawn_waiting_for_folder_trust";
 /// Why a start ended when the person answered Don't trust.
 pub(crate) const DECLINED: &str = "agent_spawn_folder_not_trusted";
 
-/// Whether an app that shows these questions has asked for them since this
-/// backend started. Until then a start launches as before: on a computer with
-/// no such app nobody could answer.
-#[derive(Default)]
+/// The questions' feed, and whether an app that shows them has listened to it
+/// since this backend started. Until then a start launches as before: on a
+/// computer with no such app nobody could answer.
 pub(crate) struct FolderQuestions {
     shown: AtomicBool,
+    changes: AgentChangeTopic,
+}
+
+impl Default for FolderQuestions {
+    fn default() -> Self {
+        Self {
+            shown: AtomicBool::new(false),
+            changes: AgentChangeTopic::new(
+                "agent_spawn.folder_questions.changes",
+                "agent_spawn_folder_questions_changes_request_invalid",
+                "agent_spawn_folder_questions_changes_closed",
+            ),
+        }
+    }
 }
 
 impl FolderQuestions {
+    /// The feed for an app that shows these questions from now on.
+    pub(crate) fn shown(&self) -> &AgentChangeTopic {
+        self.shown.store(true, Ordering::Release);
+        &self.changes
+    }
+
     /// Whether `operation_id` waits if its folder isn't trusted. One that waits
     /// already goes on waiting, also after a restart of this backend.
     pub(crate) async fn hold(
@@ -81,19 +102,25 @@ async fn held(
         .find(|start| start.operation_id == *operation_id))
 }
 
-/// Forgets the prompt of a start that waits no longer.
+/// Tells the apps of a start that waits, and forgets the prompt of one that
+/// waits no longer.
 pub(crate) async fn settle_held(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Result<(), String> {
-    if waits(receipt) {
-        return Ok(());
+    let changed = waits(receipt)
+        || state
+            .store
+            .release_agent_start(&receipt.operation_id)
+            .await
+            .map_err(store_error)?;
+    if changed {
+        state
+            .folder_questions
+            .changes
+            .announce(&receipt.plan.agent_id);
     }
-    state
-        .store
-        .release_agent_start(&receipt.operation_id)
-        .await
-        .map_err(store_error)
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -110,7 +137,6 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
     if body.schema_version != 1 {
         return Err("agent_spawn_folder_questions_invalid".into());
     }
-    state.folder_questions.shown.store(true, Ordering::Release);
     let mut questions = Vec::new();
     for start in state.store.held_agent_starts().await.map_err(store_error)? {
         let receipt = state
@@ -130,11 +156,25 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
             continue;
         }
         let request = &receipt.plan.request;
+        // One whose account is gone can't start any more, and nobody could
+        // say whom the folder would be trusted for.
+        let Ok(profile) = state
+            .credential_profiles
+            .resolve_bound(&request.provider_id, &request.execution_profile)
+            .await
+        else {
+            continue;
+        };
+        let account = profile
+            .as_ref()
+            .and_then(|profile| profile.directory().file_name()?.to_str());
         questions.push(json!({
             "operationId": start.operation_id,
             "folder": start.folder,
             "providerId": request.provider_id,
-            "executionProfile": request.execution_profile,
+            // The account's folder in the Dure home; none is the person's own
+            // login.
+            "account": account,
             "agentId": receipt.plan.agent_id,
             "agentName": request.agent_name,
             "askedAtMs": start.held_at_ms,

@@ -61,17 +61,18 @@ impl SqliteDomainStore {
         .collect()
     }
 
-    /// Forgets a start that waits no longer, and its prompt.
+    /// Forgets a start that waits no longer, and its prompt. False where none
+    /// waited.
     pub async fn release_agent_start(
         &self,
         operation_id: &OperationIdV1,
-    ) -> Result<(), DomainStoreErrorV1> {
+    ) -> Result<bool, DomainStoreErrorV1> {
         sqlx::query("DELETE FROM held_agent_starts WHERE operation_id = ?1")
             .bind(operation_id.as_str())
             .execute(&self.pool)
             .await
-            .map_err(|error| map_sqlx("release_agent_start", error))?;
-        Ok(())
+            .map(|deleted| deleted.rows_affected() > 0)
+            .map_err(|error| map_sqlx("release_agent_start", error))
     }
 }
 

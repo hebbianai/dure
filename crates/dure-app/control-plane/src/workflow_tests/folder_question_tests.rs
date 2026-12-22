@@ -95,6 +95,8 @@ async fn settle(
 #[tokio::test]
 async fn a_start_waits_only_where_an_app_can_ask() {
     let (_root, state, launcher, _, folder) = untrusting().await;
+    // Reading the questions, as an Agent can, is no app that asks them.
+    assert!(questions(&state).await.is_empty());
     start(&state, claude("nobody-to-ask", &folder))
         .await
         .unwrap();
@@ -105,9 +107,10 @@ async fn a_start_waits_only_where_an_app_can_ask() {
 #[tokio::test]
 async fn a_start_in_an_untrusted_folder_waits_until_the_folder_is_trusted() {
     let (_root, mut state, launcher, given, folder) = untrusting().await;
-    assert!(questions(&state).await.is_empty());
+    let mut changes = state.folder_questions.shown().feed();
     let request = claude("wait-for-trust", &folder);
     let waiting = start(&state, request.clone()).await.unwrap();
+    assert!(changes.queued().is_some(), "the app hears of the question");
     let recovery = &waiting["receipt"]["recovery"];
     assert_eq!(waiting["receipt"]["state"], "retry_required", "{waiting}");
     assert_eq!(recovery["error_code"], WAITING, "{waiting}");
@@ -122,6 +125,7 @@ async fn a_start_in_an_untrusted_folder_waits_until_the_folder_is_trusted() {
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0]["folder"], json!(folder));
     assert_eq!(asked[0]["providerId"], "claude");
+    assert_eq!(asked[0]["account"], Value::Null, "the person's own login");
     assert_eq!(asked[0]["agentName"], "write-release-notes");
     assert_eq!(asked[0]["agentId"], waiting["receipt"]["plan"]["agentId"]);
     assert!(!json!(asked).to_string().contains("Write release notes"));
@@ -137,10 +141,12 @@ async fn a_start_in_an_untrusted_folder_waits_until_the_folder_is_trusted() {
     assert_eq!(questions(&state).await, asked);
 
     given.store(true, Ordering::SeqCst);
+    let mut changes = state.folder_questions.shown().feed();
     let started = settle(&state, &asked[0], "go_on").await.unwrap();
     assert_eq!(started["receipt"]["state"], "succeeded", "{started}");
     assert_eq!(launcher.requests().len(), 1);
     assert_eq!(launcher.requests()[0].working_directory, folder);
+    assert!(changes.queued().is_some(), "the app hears it is answered");
     assert!(state.store.held_agent_starts().await.unwrap().is_empty());
     let gone = settle(&state, &asked[0], "go_on").await.unwrap_err();
     assert_eq!(gone.code, "agent_spawn_folder_question_gone");
@@ -149,7 +155,7 @@ async fn a_start_in_an_untrusted_folder_waits_until_the_folder_is_trusted() {
 #[tokio::test]
 async fn dont_trust_ends_only_that_start() {
     let (_root, state, launcher, _, folder) = untrusting().await;
-    questions(&state).await;
+    state.folder_questions.shown();
     start(&state, claude("first", &folder)).await.unwrap();
     start(&state, claude("second", &folder)).await.unwrap();
     let asked = questions(&state).await;

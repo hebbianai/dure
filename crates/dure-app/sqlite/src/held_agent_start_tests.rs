@@ -33,14 +33,10 @@ async fn a_held_start_keeps_its_prompt_until_it_is_released() {
         store.held_agent_starts().await.unwrap(),
         [first.clone(), second.clone()]
     );
-    store
-        .release_agent_start(&first.operation_id)
-        .await
-        .unwrap();
-    store
-        .release_agent_start(&first.operation_id)
-        .await
-        .unwrap();
+    for released in [true, false] {
+        let answer = store.release_agent_start(&first.operation_id).await;
+        assert_eq!(answer.unwrap(), released);
+    }
     assert_eq!(store.held_agent_starts().await.unwrap(), [second]);
 }
 

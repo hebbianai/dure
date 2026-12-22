@@ -5096,6 +5096,12 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         if request.operation == agent_mute::SUBSCRIBE_OPERATION {
             return agent_mute::handle_subscription(state, reader, request).await;
         }
+        if request.operation == folder_questions::SUBSCRIBE {
+            return agent_change_feed::handle_subscription(state, reader, request, |state| {
+                state.folder_questions.shown()
+            })
+            .await;
+        }
         if request.operation == agent_read::SUBSCRIBE_OPERATION {
             return agent_read::handle_subscription(state, reader, request).await;
         }
