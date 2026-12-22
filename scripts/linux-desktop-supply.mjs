@@ -2,10 +2,11 @@
 
 // Linux desktop packages carry the Hmux sidecars, the Linux SSH host runtimes
 // and the remote Git checkout helper. Each of them links C code compiled with
-// the pinned Ghostty VT toolchain, and that Zig toolchain is a macOS ARM64
-// executable, so a Linux host cannot build them itself today.
+// the pinned Ghostty VT toolchain, which builds the Linux musl proofs with the
+// same bytes on a Mac with Apple silicon and on Linux x86_64, and on no other
+// host.
 //
-// `supply` runs on the macOS ARM64 host and builds all of them for both Linux
+// `supply` runs on one of those hosts and builds all of them for both Linux
 // architectures into one directory with a receipt. `stage` runs on the Linux
 // packaging host at the same clean commit: it checks every digest and places
 // the files where `tauri build` reads them. The sidecars are static musl
@@ -103,8 +104,9 @@ export function supplyLinuxDesktop({
   supplyHelper = supplyCheckoutHelperArtifact,
   verifyStatic = verifyStaticBinary,
 } = {}) {
-  if (!LINUX_ARCHITECTURES.every((linux) => buildsGhosttyProof({ platform, arch, target: muslTarget(linux) }))) {
-    throw new Error(notBuiltHere({ subject: "the Linux desktop supply", platform, arch }));
+  const targets = LINUX_ARCHITECTURES.map(muslTarget);
+  if (!targets.every((target) => buildsGhosttyProof({ platform, arch, target }))) {
+    throw new Error(notBuiltHere({ subject: "the Linux desktop supply", platform, arch, targets }));
   }
   const sourceCommit = cleanCommit(root);
   fs.mkdirSync(output);
@@ -133,7 +135,6 @@ export function supplyLinuxDesktop({
       },
     });
   }
-  const targets = LINUX_ARCHITECTURES.map(muslTarget);
   // An SSH host keeps each Hmux build id immutable. These trees take the id a
   // clean release build gets, `<version>+<revision>.dure`, because the macOS
   // app ships these same bytes rather than a build of its own.
@@ -412,7 +413,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     };
     if (usage[command] === undefined || [directory, ...extra].filter(Boolean).length !== usage[command]) {
       throw new Error(
-        "usage: linux-desktop-supply.mjs supply <new-output-directory> (macOS ARM64) | stage <supply-directory> (Linux) | ssh-programs | check <supply-directory> <resources-directory>",
+        "usage: linux-desktop-supply.mjs supply <new-output-directory> (macOS ARM64 or Linux x86_64) | stage <supply-directory> (Linux) | ssh-programs | check <supply-directory> <resources-directory>",
       );
     }
     if (command === "supply") {

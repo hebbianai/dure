@@ -814,7 +814,9 @@ test("Linux packages build on hosted runners that receive no credentials", () =>
         expect(step.with["persist-credentials"]).toBe(false);
     }
   }
-  expect(linuxWorkflow.jobs.supply["runs-on"]).toBe("macos-15");
+  // The supply needs no Mac (the proof script pins the bytes both build), and
+  // runs on a GitHub-hosted runner, never the queue's own (#2866).
+  expect(linuxWorkflow.jobs.supply["runs-on"]).toBe("ubuntu-24.04");
   expect(linuxWorkflow.jobs.package.strategy.matrix.include).toEqual([
     { arch: "x86_64", runner: "ubuntu-22.04" },
     { arch: "aarch64", runner: "ubuntu-22.04-arm" },

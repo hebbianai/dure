@@ -536,9 +536,11 @@ uses the configured WebView2 download bootstrapper and is not an official
 distribution.
 
 A Linux package needs its Hmux sidecars, Linux SSH host runtimes and remote
-checkout helper from a macOS ARM64 host. There, in a clean checkout, run
+checkout helper from a Mac with Apple silicon or a Linux x86_64 computer. There,
+in a clean checkout, run
 `node scripts/linux-desktop-supply.mjs supply <new-directory>`. Copy that
-directory to the Linux host, check out the same commit cleanly and run
+directory to the Linux host if it is another one, check out the same commit
+cleanly and run
 `DURE_LINUX_SUPPLY_DIR=<directory> pnpm app:linux:build`. It checks the
 supply's receipt and digests, stages the static sidecars, stages the Dure CLI
 payload (a release build of the control-plane backend plus the Node binary that
@@ -561,10 +563,12 @@ that do not require a native desktop build.
 Hmux links the Ghostty VT core from a proof, which
 [ensure-ghostty-vt-proof.mjs](scripts/ensure-ghostty-vt-proof.mjs) builds with a
 hash-checked Zig toolchain. A Mac with Apple silicon builds the proof for every
-target. A Linux x86_64 computer builds the one for `x86_64-unknown-linux-musl`,
-the static target that Dure ships, which is enough to test Hmux. The Windows
-proof also needs a reviewed `rust-objcopy`, a macOS ARM64 executable, and the
-Linux remote checkout helpers and the Linux desktop supply are built on a Mac:
+target. A Linux x86_64 computer builds the ones for `x86_64-unknown-linux-musl`
+and `aarch64-unknown-linux-musl`, the static targets that Dure ships, with the
+same bytes; the proof script pins those bytes, so either host refuses a proof
+with others. That is enough to test Hmux and to build the Linux desktop supply.
+The Windows proof also needs a reviewed `rust-objcopy`, a macOS ARM64
+executable:
 
 | Command | Without a Mac with Apple silicon |
 | --- | --- |
@@ -572,13 +576,14 @@ Linux remote checkout helpers and the Linux desktop supply are built on a Mac:
 | `pnpm app:windows:verify`, `pnpm app:windows:build` | On Windows x86_64, with a Windows supply |
 | `pnpm app:linux:build` | On Linux, with a Linux supply of the same commit |
 | `pnpm app:linux:verify` | Not on Linux yet |
-| `pnpm app:dev`, `pnpm build:app`, `node scripts/linux-desktop-supply.mjs supply` | Only on a Mac with Apple silicon |
+| `node scripts/linux-desktop-supply.mjs supply` | On Linux x86_64 |
+| `pnpm app:dev`, `pnpm build:app` | Only on a Mac with Apple silicon |
 
 Where a host cannot build a proof, the step that prepares it stops and says which
 prepared input works there. The [Windows desktop workflow](.github/workflows/windows-desktop.yml)
 and the [Linux package workflow](.github/workflows/linux-desktop.yml) build
-these inputs on a hosted Mac and upload them as workflow artifacts, kept for 7
-days. The Windows workflow runs every night on `main`. Download an artifact with
+these inputs on a hosted Mac and a hosted Linux runner, and upload them as
+workflow artifacts, kept for 7 and 14 days. The Windows workflow runs every night on `main`. Download an artifact with
 the [GitHub CLI](https://cli.github.com/), signed in to any GitHub account, into
 a folder outside your checkout:
 

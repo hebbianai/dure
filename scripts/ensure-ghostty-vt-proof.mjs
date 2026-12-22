@@ -33,9 +33,11 @@ const ZIG_HOSTS = {
     executableSha256:
       "e6cd688d25664983833aae272f501d4bceeae304875b8f1741209d15fd13a4ec",
   },
+  // Linux x86_64 builds both Linux musl proofs with the same bytes as a Mac
+  // (#3004, #2866), and no other proof.
   "linux x64": {
     name: "a Linux x86_64 computer",
-    target: "x86_64-unknown-linux-musl",
+    targets: ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"],
     url: "https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz",
     archiveSha256: "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00",
     executableSha256: "2317bbb91798556d9d0f38aabdac23db83f0979b25f767259ae474546724087c",
@@ -84,7 +86,41 @@ const PLATFORM_NAMES = { darwin: "macOS", linux: "Linux", win32: "Windows" };
 const ARCH_NAMES = { arm64: "arm64", x64: "x86_64" };
 
 function zigHostBuilds(zigHost, target) {
-  return !zigHost.target || zigHost.target === target;
+  return !zigHost.targets || zigHost.targets.includes(target);
+}
+
+// What a Linux musl proof holds wherever it is built. A hosted Mac and Linux
+// x86_64 build these same bytes from the same pinned inputs (#2866), so a proof
+// with any other library, or headers other than the ones Cargo checks against
+// `headers_sha256` before it links, fails here instead of shipping. A new
+// Ghostty pin brings new values: build both proofs and take them from their
+// receipts.
+export const LINUX_PROOF_BYTES = {
+  "x86_64-unknown-linux-musl": {
+    library: "28548c02161440eac1d01cc115c6b65dae53cc83691dcf42bd9dd88f63b5e3be",
+    headers: "e0c1f75eae1672ed1f39fb6b0557c7fe0ec0aa665f102347d261720ef039f151",
+  },
+  "aarch64-unknown-linux-musl": {
+    library: "50877a90cddfc561e505e01897d6b62106b1c0658cb5179add54f460d9786abc",
+    headers: "e0c1f75eae1672ed1f39fb6b0557c7fe0ec0aa665f102347d261720ef039f151",
+  },
+};
+
+function requireProofBytes(directory, target, expectedBytes) {
+  const expected = expectedBytes[target];
+  if (!expected) return directory;
+  const fields = readReceipt(directory);
+  const library = sha256File(path.join(directory, fields.get("library")));
+  const headers = fields.get("headers_sha256");
+  if (library !== expected.library || headers !== expected.headers) {
+    throw new Error(
+      `The Ghostty VT proof for ${target} in ${directory} holds library ${library} and headers ${headers}, ` +
+        `not the library ${expected.library} and headers ${expected.headers} that every host builds from these pins. ` +
+        "This host's toolchain builds other bytes, so nothing is built from them. " +
+        "If the Ghostty pin changed, update LINUX_PROOF_BYTES in scripts/ensure-ghostty-vt-proof.mjs.",
+    );
+  }
+  return directory;
 }
 
 /** Whether this host builds the proof for `target`. */
@@ -93,23 +129,24 @@ export function buildsGhosttyProof({ platform, arch, target }) {
   return Boolean(zigHost) && zigHostBuilds(zigHost, target);
 }
 
-function withPreparedElsewhere(reason, { platform, arch, target }) {
-  if (buildsGhosttyProof({ platform, arch, target })) return reason;
+function withPreparedElsewhere(reason, { platform, arch, targets }) {
+  if (targets.every((target) => buildsGhosttyProof({ platform, arch, target }))) return reason;
   return [reason, PREPARED_ELSEWHERE[`${platform} ${arch}`] ?? NOTHING_PREPARED, SETUP_GUIDE].join("\n");
 }
 
 /**
- * Why this host cannot build `subject`, which needs the proof for `target` (or,
- * without one, for every target), who can, and what this host uses instead.
+ * Why this host cannot build `subject`, which needs the proofs for `targets`
+ * (or `target`; without either, for every target), who can, and what this host
+ * uses instead.
  */
-export function notBuiltHere({ subject, platform, arch, target }) {
+export function notBuiltHere({ subject, platform, arch, target, targets = [target] }) {
   const host = `${PLATFORM_NAMES[platform] ?? platform} ${ARCH_NAMES[arch] ?? arch}`;
   const builders = Object.values(ZIG_HOSTS)
-    .filter((zigHost) => zigHostBuilds(zigHost, target))
+    .filter((zigHost) => targets.every((one) => zigHostBuilds(zigHost, one)))
     .map((zigHost) => zigHost.name);
   return withPreparedElsewhere(
     `Only ${builders.join(" or ")} builds ${subject}, and this host is ${host}.`,
-    { platform, arch, target },
+    { platform, arch, targets },
   );
 }
 
@@ -467,18 +504,19 @@ export function ensureGhosttyVtProof({
   platform = process.platform,
   runCommand = runDefault,
   target,
+  expectedBytes = LINUX_PROOF_BYTES,
 }) {
   if (!SUPPORTED_TARGETS.has(target)) {
     throw new Error(
       withPreparedElsewhere(
         `unsupported Hmux Host target ${target}: Ghostty VT proofs exist for ${[...SUPPORTED_TARGETS].join(", ")}.`,
-        { platform, arch, target },
+        { platform, arch, targets: [target] },
       ),
     );
   }
   const cacheRoot = defaultCacheRoot(environment, platform);
   const cached = cachedArtifact(cacheRoot, target);
-  if (cached) return cached;
+  if (cached) return requireProofBytes(cached, target, expectedBytes);
   if (!buildsGhosttyProof({ platform, arch, target })) {
     throw new Error(
       notBuiltHere({
@@ -506,6 +544,7 @@ export function ensureGhosttyVtProof({
     environment,
     runCommand,
   );
+  requireProofBytes(artifactRoot, target, expectedBytes);
   publishTargetPointer(cacheRoot, target, artifactRoot);
   return artifactRoot;
 }

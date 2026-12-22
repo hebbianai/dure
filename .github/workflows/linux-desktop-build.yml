@@ -43,10 +43,12 @@ jobs:
   supply:
     name: Hmux for Linux
     # The Hmux sidecars, the Linux SSH host runtimes and the checkout helper
-    # compile C code with the pinned Ghostty Zig toolchain, a macOS ARM64
-    # executable. Build them here for both Linux architectures. A release's
-    # macOS build takes the SSH host runtimes and the helper from here too.
-    runs-on: macos-15
+    # compile C code with the pinned Ghostty Zig toolchain. Its Linux x86_64
+    # build gives both Linux musl proofs the same bytes as a Mac does (the
+    # proof script pins them), so a hosted Linux runner builds them for both
+    # Linux architectures, and no Mac waits for this job. A release's macOS
+    # build takes the SSH host runtimes and the helper from here too.
+    runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
       contents: read
