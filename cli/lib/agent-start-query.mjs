@@ -1,11 +1,13 @@
-import { CONTROL_PLANE_CAPABILITIES } from "./control-plane-contract.mjs";
+import { KNOWN_CONTROL_PLANE_CAPABILITIES } from "./control-plane-contract.mjs";
 import { validCloudEnvironment } from "./contracts/agent-spawn-worktree.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeysWithOptional } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 
 const REMOTE_WRITER = "agent_spawn.cloud_antigravity.v1";
-const supportsRemote = CONTROL_PLANE_CAPABILITIES.includes(REMOTE_WRITER);
+// Whether this build ships the writer at all: the start may go to a backend
+// on another platform.
+const supportsRemote = KNOWN_CONTROL_PLANE_CAPABILITIES.includes(REMOTE_WRITER);
 
 export function cloudRunProblem(providerId, opts) {
   if (providerId === "antigravity") {

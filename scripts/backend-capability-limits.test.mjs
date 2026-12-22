@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   MAX_ACCEPTED_BACKEND_CAPABILITIES_V1,
@@ -7,7 +8,10 @@ import {
   MAX_BACKEND_PROFILES_READ_BYTES,
   MAX_BACKEND_PROFILES_WRITE_BYTES,
 } from "../cli/lib/backend-profiles.mjs";
-import { CONTROL_PLANE_CAPABILITIES } from "../cli/lib/control-plane-contract.mjs";
+import {
+  capabilitiesForPlatform,
+  parseBuildIdentityManifest,
+} from "../cli/lib/control-plane-contract.mjs";
 import {
   OLDER_READER_LIMITS,
   OLDER_READER_NOTICES,
@@ -41,7 +45,17 @@ const RESERVED_CAPABILITY_SLOTS = 16;
 
 describe("backend capability limits", () => {
   it("keeps free capability slots under the advertised limit", () => {
-    const used = CONTROL_PLANE_CAPABILITIES.length;
+    // The platform whose build lists the most, whichever this test runs on.
+    const identity = parseBuildIdentityManifest(
+      JSON.parse(
+        readFileSync(new URL("../cli/lib/control-plane-build-identity.json", import.meta.url), "utf8"),
+      ),
+    );
+    const used = Math.max(
+      ...["linux", "darwin", "win32"].map(
+        (platform) => capabilitiesForPlatform(identity, platform).length,
+      ),
+    );
     const free = MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 - used;
     expect(
       free,
