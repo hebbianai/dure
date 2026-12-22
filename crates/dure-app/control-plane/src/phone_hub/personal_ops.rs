@@ -471,16 +471,47 @@ pub(crate) async fn withdraw_removed(
     }
     // The questions first: a give that holds its value meanwhile is
     // refused at its card, or taken back below.
-    let withdrawn = match existing(state).await {
-        Ok(Some(opened)) => opened
-            .withdraw_questions(&home_of(state)?, agent.clone())
-            .await
-            .map_err(personal_error),
-        Ok(None) => Ok(()),
-        Err(error) => Err(error),
-    };
+    let withdrawn = withdraw_questions_of(state, &agent).await;
     super::personal_secret::take_back_all(state, &agent);
     withdrawn
+}
+
+async fn withdraw_questions_of(
+    state: &ServiceState,
+    agent: &AgentRef,
+) -> Result<(), BackendDispatchError> {
+    let Some(opened) = existing(state).await? else {
+        return Ok(());
+    };
+    opened
+        .withdraw_questions(&home_of(state)?, agent.clone())
+        .await
+        .map_err(personal_error)
+}
+
+/// What agents removed while this backend did not host still ask in the
+/// person's recent direct conversations, withdrawn as hosting begins
+/// (#2843): their removal could not reach the workspace then.
+pub(crate) async fn withdraw_left_open(
+    state: &ServiceState,
+    opened: &Opened,
+    home: &HomeId,
+) -> Result<(), BackendDispatchError> {
+    let recent = super::personal_replies::recent_agents(opened, home)
+        .await
+        .map_err(personal_error)?;
+    for agent in recent {
+        let Ok(agent_id) = AgentIdV1::new(agent.as_str()) else {
+            continue;
+        };
+        if removed(state, &agent_id).await? {
+            opened
+                .withdraw_questions(home, agent)
+                .await
+                .map_err(personal_error)?;
+        }
+    }
+    Ok(())
 }
 
 /// What a request came to. A refusal is an answer, not a failure.

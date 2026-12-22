@@ -100,26 +100,23 @@ pub(super) async fn finish_locked(
     state: &ServiceState,
     close: &AgentRuntimeCloseRecordV1,
 ) -> Result<(), BackendDispatchError> {
-    let removal = state
+    let Some(removal) = state
         .store
         .agent_runtime_removal(&close.intent.operation_id)
         .await
-        .map_err(store_error)?;
-    if removal
-        .as_ref()
-        .is_some_and(|removal| removal.completed_at_ms.is_some())
-    {
-        return Ok(());
-    }
-    // A close that removes its Agent, as its removal or a Dispatch stop,
-    // which keeps no removal of its own, does: what the Agent asks the
-    // person goes now, before its folders do. The removal goes on whatever
-    // this comes to; a give to a card left open is refused there.
-    let _ = crate::phone_hub::personal_ops::withdraw_removed(state, &close.intent.source.agent_id)
-        .await;
-    let Some(removal) = removal else {
+        .map_err(store_error)?
+    else {
         return Ok(());
     };
+    if removal.completed_at_ms.is_some() {
+        return Ok(());
+    }
+    // It reads as removed from here: what it asks the person goes now,
+    // before its folders do. The removal goes on whatever this comes to;
+    // what is left open is withdrawn as hosting begins, and a give to a
+    // card left open is refused.
+    let _ = crate::phone_hub::personal_ops::withdraw_removed(state, &close.intent.source.agent_id)
+        .await;
     CheckoutSessionRuntime::at_root(
         state.store.as_ref().clone(),
         state.hmux_identity.runtime_executable_path.clone(),
