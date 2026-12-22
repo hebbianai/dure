@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { noChoices, organizeWorkRows } from "@/lib/work/workSections";
 import type { WorkRow } from "@/components/work/useWorkConversations";
@@ -34,6 +34,7 @@ vi.mock("@/components/work/useWorkConversations", () => ({
 }));
 
 import { WorkConversationList } from "@/components/work/WorkConversationList";
+import { WORK_ROW_HOVER_DELAY_MS } from "@/components/work/WorkRowHoverCard";
 
 afterEach(() => {
 	cleanup();
@@ -354,5 +355,63 @@ describe("the mark on a Work row (#2651)", () => {
 		expect(sign.compareDocumentPosition(named("kept").querySelector("time") as Element)).toBe(
 			Node.DOCUMENT_POSITION_FOLLOWING,
 		);
+	});
+});
+
+describe("hovering a Work row", () => {
+	it("shows the row's full title, repository, branch, and environment after the hover delay and dismisses on leave", async () => {
+		vi.useFakeTimers();
+		try {
+			useStore.setState({
+				projects: [
+					{
+						id: "proj-dure",
+						name: "dure",
+						path: "/work/dure",
+						kind: "local",
+						isRepo: true,
+						repositoryKey: "github.com/hebbianai/dure",
+					},
+				],
+				sshHosts: [],
+				agentRuntimeLaunchPresentation: {},
+			});
+			const agent = agentFixture({
+				id: "hover-row",
+				provider: "claude",
+				projectId: "proj-dure",
+				branch: "feat/hover-summary",
+			});
+			listed.rows = [
+				{
+					...row("hover-row", 0),
+					agent: {
+						id: "hover-row",
+						profile: "local",
+						managed: false,
+						leads: false,
+						needsPerson: false,
+						session: "live",
+						app: agent,
+					},
+				},
+			];
+			render(<WorkConversationList />);
+			const button = named("hover-row");
+			const wrapper = button.parentElement as HTMLElement;
+			const move = new Event("pointermove", { bubbles: true, cancelable: true });
+			Object.assign(move, { pointerType: "mouse", buttons: 0 });
+			fireEvent(wrapper, move);
+			await act(() => vi.advanceTimersByTimeAsync(WORK_ROW_HOVER_DELAY_MS));
+			const card = document.querySelector("[data-slot='work-row-hover-card']");
+			expect(card?.textContent).toContain("hebbianai/dure");
+			expect(card?.textContent).toContain("feat/hover-summary");
+			expect(card?.textContent).toContain(t("common.backend.thisComputer"));
+			fireEvent.pointerLeave(wrapper);
+			expect(document.querySelector("[data-slot='work-row-hover-card']")).toBeNull();
+		} finally {
+			vi.useRealTimers();
+			useStore.setState({ projects: [], sshHosts: [], agentRuntimeLaunchPresentation: {} });
+		}
 	});
 });
