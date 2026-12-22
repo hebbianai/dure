@@ -114,6 +114,11 @@ describe("readQuickMessageIntent", () => {
 		expect(readQuickMessageIntent(JSON.parse(JSON.stringify(intent)))).toEqual(intent);
 	});
 
+	it("reads what a box says before it heard any main window: it names no state, and still opens", () => {
+		const first: QuickMessageIntent = { from: "box-1", on: { host: "", rev: 0 }, kind: "opened" };
+		expect(readQuickMessageIntent(JSON.parse(JSON.stringify(first)))).toEqual(first);
+	});
+
 	it("drops what does not read", () => {
 		for (const bad of [
 			undefined,

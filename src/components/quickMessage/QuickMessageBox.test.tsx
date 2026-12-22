@@ -522,6 +522,26 @@ describe("the quick message box (#3098)", () => {
 		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: lead.id }]);
 	});
 
+	it("marks no row in a list that takes the place of the one the last showing left chosen: the box came up with them chosen, and the keys were meant for them", async () => {
+		await show();
+		// Hidden with the lead chosen, who went away meanwhile.
+		fireEvent.keyDown(field(), { key: "Escape" });
+		await settleQuickWindow();
+		expect(quickWindow.hide).toHaveBeenCalledOnce();
+		await act(async () => quickWindow.shown?.());
+		expect(document.activeElement).toBe(field());
+		await answerQuickWindow(state({ chosen: null, draft: null }));
+		expect(document.activeElement).toBe(search());
+		const marked = () => screen.getAllByRole("option").map((each) => each.getAttribute("aria-selected") === "true");
+		expect(marked()).toEqual([false, false, false, false, false]);
+		// What was typed for the one the box showed, and its Enter, picks nobody.
+		fireEvent.change(search(), { target: { value: "f" } });
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([]);
+		expect(screen.getByRole("listbox")).toBeTruthy();
+	});
+
 	it("says what the agent's composer says of a send that failed, with its token", async () => {
 		const codex: QuickRecipient = { id: "local\ncodex", name: "codex", waits: false, kind: "prompt", files: true };
 		await show(

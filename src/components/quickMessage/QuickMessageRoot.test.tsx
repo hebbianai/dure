@@ -154,7 +154,7 @@ describe("the quick message box's window (#3098)", () => {
 	});
 
 	it("keeps its words when the main window started again, and gives them to the new one", async () => {
-		await show(state());
+		await show(state({ rev: 4 }));
 		fireEvent.change(field(), { target: { value: "Unsaid" } });
 		await answerQuickWindow({ ...state(), host: "host-2", rev: 1, chosen: null, draft: null, applied: { from: "", seq: 0 } });
 		expect(field()).toHaveProperty("value", "Unsaid");
@@ -163,7 +163,8 @@ describe("the quick message box's window (#3098)", () => {
 			{ kind: "choose", seq: 2, id: lead.id },
 			{ kind: "write", seq: 3, to: lead.id, body: "Unsaid" },
 		]);
-		// Asked on the new one's state, which showed that it is new.
+		// Asked on the new one's state, which showed that it is new: not on
+		// the number of the last state the old one sent.
 		expect(quickAskedOn()).toEqual(["host-2:1", "host-2:1"]);
 	});
 
