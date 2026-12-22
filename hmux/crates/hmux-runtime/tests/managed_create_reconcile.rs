@@ -53,6 +53,8 @@ mod host_exit_before_ready;
 mod observed_conversation;
 #[path = "managed_create_reconcile/prepared_request.rs"]
 mod prepared_request;
+#[path = "support/published_process.rs"]
+mod published_process;
 #[path = "managed_create_reconcile/refused_source_stop.rs"]
 mod refused_source_stop;
 #[path = "managed_create_reconcile/replacement_recovery.rs"]
