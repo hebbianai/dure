@@ -5,7 +5,10 @@
 use hmux_ssh_transport::{
     GatewayLogin, SshAuthentication, SshExecConfig, SshExecDialer, execute_bounded_over_ssh,
 };
-use std::path::PathBuf;
+use russh::keys::PublicKey;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -16,7 +19,11 @@ use sshd_lab::{Lab, keygen};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A private `ssh-agent` holding one key. Only this handle stops it.
+/// More keys than a server takes offers of (`MaxAuthTries`, 6 by default).
+const TOO_MANY_KEYS: usize = 7;
+
+/// A private `ssh-agent`, whose first key is [`TestAgent::key`]. Only this
+/// handle stops it.
 struct TestAgent {
     directory: tempfile::TempDir,
     agent: Child,
@@ -38,17 +45,21 @@ impl TestAgent {
             assert!(Instant::now() < deadline, "ssh-agent never listened");
             std::thread::sleep(Duration::from_millis(20));
         }
-        keygen("ed25519", &started.key());
+        select_agent(&socket);
+        started.add(&started.key());
+        started
+    }
+
+    /// Makes the key `path` and adds it after the agent's others.
+    fn add(&self, path: &Path) {
+        keygen("ed25519", path);
         let added = Command::new("ssh-add")
-            .arg(started.key())
-            .env("SSH_AUTH_SOCK", &socket)
+            .arg(path)
+            .env("SSH_AUTH_SOCK", self.directory.path().join("agent"))
             .stderr(Stdio::null())
             .status()
             .unwrap();
         assert!(added.success(), "ssh-add failed");
-        // SAFETY: this file has one test, and no other thread runs yet.
-        unsafe { std::env::set_var("SSH_AUTH_SOCK", &socket) };
-        started
     }
 
     fn key(&self) -> PathBuf {
@@ -67,6 +78,37 @@ impl Drop for TestAgent {
         let _ = self.agent.kill();
         let _ = self.agent.wait();
     }
+}
+
+fn select_agent(socket: &Path) {
+    // SAFETY: this file has one test, and what runs beside it reads the
+    // environment only through Rust's own lock.
+    unsafe { std::env::set_var("SSH_AUTH_SOCK", socket) };
+}
+
+/// An agent at `socket` that lists `key`, and then waits for a person who
+/// never comes.
+fn unattended_agent(socket: &Path, key: &Path) {
+    let key = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+    let key = PublicKey::from_openssh(&key).unwrap().to_bytes().unwrap();
+    let listener = UnixListener::bind(socket).unwrap();
+    std::thread::spawn(move || {
+        let mut waiting = Vec::new();
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let mut request = [0; 5];
+            client.read_exact(&mut request).unwrap();
+            // SSH_AGENT_IDENTITIES_ANSWER: one key, without a comment.
+            let mut answer = vec![12, 0, 0, 0, 1];
+            answer.extend(u32::try_from(key.len()).unwrap().to_be_bytes());
+            answer.extend(&key);
+            answer.extend([0; 4]);
+            let length = u32::try_from(answer.len()).unwrap().to_be_bytes();
+            client.write_all(&length).unwrap();
+            client.write_all(&answer).unwrap();
+            waiting.push(client);
+        }
+    });
 }
 
 /// The automatic login to `lab`, opened for `login`, holding the lab's client
@@ -98,6 +140,13 @@ fn the_agent_signs_in_for_the_person_only_and_stays_on_this_computer() {
     let lab = Lab::start_sshd("AllowAgentForwarding yes\n");
     assert_eq!(run(automatic(&lab, person, "printf in")).unwrap(), "in");
 
+    // Also where it hangs up before the agent has offered all it holds.
+    let full = Lab::start_sshd("");
+    for index in 1..TOO_MANY_KEYS {
+        agent.add(&agent.directory.path().join(format!("other_{index}")));
+    }
+    assert_eq!(run(automatic(&full, person, "printf in")).unwrap(), "in");
+
     // From here on it knows only the agent's key.
     agent.alone_signs_in_to(&lab);
     assert_eq!(run(automatic(&lab, person, "printf in")).unwrap(), "in");
@@ -125,4 +174,24 @@ fn the_agent_signs_in_for_the_person_only_and_stays_on_this_computer() {
     let refused = SshExecDialer::open_halves(phone.clone()).err().unwrap();
     assert_eq!(refused.code(), "hmux_ssh_authentication_refused");
     assert_eq!(run(phone).unwrap_err(), "hmux_ssh_authentication_refused");
+
+    // An agent that waits for a person leaves the key file its turn, and is
+    // named where there is none.
+    let unattended = agent.directory.path().join("unattended");
+    unattended_agent(&unattended, &agent.key());
+    select_agent(&unattended);
+    let mut known = std::fs::read(lab.path("client_key.pub")).unwrap();
+    known.extend(std::fs::read(agent.key().with_extension("pub")).unwrap());
+    std::fs::write(lab.path("authorized_keys"), known).unwrap();
+    let within = Duration::from_secs(8);
+    let output = execute_bounded_over_ssh(automatic(&lab, person, "printf in"), within);
+    assert_eq!(output.unwrap().stdout, b"in");
+    let mut agent_only = automatic(&lab, person, "printf in");
+    agent_only.authentication = SshAuthentication::Automatic {
+        agent: true,
+        keys: Vec::new(),
+    };
+    let error = execute_bounded_over_ssh(agent_only, within).unwrap_err();
+    assert_eq!(error.code(), "hmux_ssh_agent_unavailable");
+    assert!(error.to_string().contains("waiting for you"), "{error}");
 }

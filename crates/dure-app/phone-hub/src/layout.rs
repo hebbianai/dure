@@ -964,6 +964,28 @@ mod tests {
         assert_eq!(state.get().placements.get("s-unknown"), None);
     }
 
+    /// A phone names a server by the id of a Host the person added. Nothing else
+    /// it sends leads to one, so it never chooses what `ssh` is run with.
+    #[test]
+    fn only_the_id_of_an_added_host_names_a_server() {
+        let state = LayoutState::default();
+        let layout = serde_json::json!({
+            "placements": {}, "desktop_order": [],
+            "remote_hosts": [{
+                "id": "box-1", "name": "Box", "host": "box.example", "port": 22,
+                "user": "me", "auth": "auto", "ssh_config_alias": "box-alias",
+            }],
+        });
+        state.set(serde_json::from_value(layout).unwrap());
+        assert_eq!(state.remote_host("box-1").unwrap().name, "Box");
+        for named in ["", "Box", "box.example", "box-alias", "me@box.example"] {
+            assert_eq!(state.remote_host(named), None, "{named:?}");
+        }
+        for option in ["-box-1", "-oProxyCommand=x"] {
+            assert_eq!(state.remote_host(option), None, "{option:?}");
+        }
+    }
+
     /// 화면이 다시 내려보내면 통째로 갈린다. 합치지 않는 이유: 사이드바에서 지운
     /// 세션이 합치기 때문에 폰에 남으면, 지운 사람이 그것을 다시 지울 방법이 없다.
     #[test]

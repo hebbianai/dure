@@ -17,7 +17,7 @@ use crate::error::SshTransportError;
 use crate::route::{
     Destination, HostKey, OpenSsh, ProxyStream, RejectedKey, SavedHost, ShownKey, SshRoute, name_of,
 };
-use crate::sign_in::sign_in;
+use crate::sign_in::{SignedIn, sign_in};
 pub use hmux_client::gateway_invocation::GatewayLogin;
 use russh::client::{Handle, Msg};
 use russh::keys::{Algorithm, HashAlg, PrivateKey, PublicKeyOrCertificate, decode_secret_key};
@@ -33,8 +33,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-/// The host-key preference shared by the direct russh client and system
-/// OpenSSH operations that mint its pins.
+/// The host-key preference a phone asks with, shared with the system OpenSSH
+/// operations that mint its pins. A computer's asks the same but for the last
+/// ([`algorithms_for`]).
 const HOST_KEY_ALGORITHMS: &[Algorithm] = &[
     Algorithm::Ed25519,
     Algorithm::Ecdsa {
@@ -190,8 +191,7 @@ pub enum SshAuthentication {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum CredentialIdentity {
     PublicKey(String),
-    /// A key this transport cannot read. Its open fails before it can
-    /// authenticate, so it never leaves a connection to share.
+    /// A key this transport cannot read, and so never signs in with.
     UnreadableKey,
     /// Whether the agent may sign is part of it, so a connection that must not
     /// use the agent never shares one that may have.
@@ -215,6 +215,15 @@ fn key_identity(openssh_pem: &str, passphrase: Option<&str>) -> CredentialIdenti
 }
 
 impl SshAuthentication {
+    /// The same login, the person's SSH agent left out.
+    #[must_use]
+    pub(crate) fn without_agent(mut self) -> Self {
+        if let Self::Automatic { agent, .. } = &mut self {
+            *agent = false;
+        }
+        self
+    }
+
     /// Whether it is a private key that a passphrase locks, and none is given.
     #[must_use]
     pub fn needs_passphrase(&self) -> bool {
@@ -668,10 +677,8 @@ impl SshExecConfig {
     /// an automatic login keeps to its keys.
     #[must_use]
     pub fn opened_for(mut self, login: GatewayLogin) -> Self {
-        if let (GatewayLogin::Phone, SshAuthentication::Automatic { agent, .. }) =
-            (login, &mut self.authentication)
-        {
-            *agent = false;
+        if login == GatewayLogin::Phone {
+            self.authentication = self.authentication.without_agent();
         }
         self.gateway.opened_for = Some(login);
         self.command = self.gateway.command();
@@ -789,6 +796,22 @@ async fn connect_wanted(
     config: &SshExecConfig,
     deadline: Instant,
 ) -> Result<Handle<ClientHandler>, SshTransportError> {
+    let (session, signed_in) = connect_as(config, &config.authentication, deadline).await?;
+    let SignedIn::HungUpOnAgent = signed_in else {
+        return Ok(session);
+    };
+    drop(session);
+    let key_files = config.authentication.clone().without_agent();
+    let (session, _) = connect_as(config, &key_files, deadline).await?;
+    Ok(session)
+}
+
+/// One connection, and how `authentication` went on it.
+async fn connect_as(
+    config: &SshExecConfig,
+    authentication: &SshAuthentication,
+    deadline: Instant,
+) -> Result<(Handle<ClientHandler>, SignedIn), SshTransportError> {
     let (destination, proxy) = open_route(config, deadline).await?;
     let target = format!(
         "{}:{}",
@@ -857,14 +880,15 @@ async fn connect_wanted(
     };
 
     config.still_wanted.or_refuse()?;
-    sign_in(
+    let signed_in = sign_in(
         &mut session,
-        &config.authentication,
+        authentication,
         &destination.user,
         &target,
+        deadline,
     )
     .await?;
-    Ok(session)
+    Ok((session, signed_in))
 }
 
 /// Refuses the machine that presented `fingerprint` where a Host's alias leads
@@ -1003,7 +1027,7 @@ async fn open_route(
         Ok((destination, proxy))
     })
     .await
-    .map_err(|error| SshTransportError::Runtime(io::Error::other(error)))?
+    .map_err(|error| SshTransportError::runtime(io::Error::other(error)))?
 }
 
 async fn open_exec_channel(

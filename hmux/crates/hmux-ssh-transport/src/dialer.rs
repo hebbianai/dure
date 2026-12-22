@@ -83,7 +83,7 @@ impl SshExecDialer {
         let deadline = Instant::now()
             .checked_add(config.connect_timeout)
             .ok_or_else(|| {
-                SshTransportError::Runtime(io::Error::other("the SSH connect timeout overflowed"))
+                SshTransportError::runtime(io::Error::other("the SSH connect timeout overflowed"))
             })?;
         Self::open_halves_before(config, deadline)
     }
@@ -158,7 +158,7 @@ pub(crate) fn splice_over_shared_connection(
         // that a dead connection dropped leaves the next attempt the socket.
         let stream = stream
             .try_clone()
-            .map_err(|error| OpenFailure::Refused(SshTransportError::Runtime(error)))?;
+            .map_err(|error| OpenFailure::Refused(SshTransportError::runtime(error)))?;
         connection.submit(deadline, "opening the SSH forward channel", |report| {
             ChannelKind::Forward(ForwardRequest {
                 to: to.clone(),
@@ -200,7 +200,7 @@ fn on_shared_connection<T>(
             }
         }
     }
-    Err(SshTransportError::Runtime(io::Error::other(
+    Err(SshTransportError::runtime(io::Error::other(
         "the shared SSH connection went away twice while opening a channel",
     )))
 }
@@ -230,7 +230,8 @@ impl OpenDeadline {
 /// Everything that decides whether two configs may share a connection.
 ///
 /// A connection is reused only for the same credential it authenticated
-/// with: the same public key, or the same method where there is no key. The
+/// with: the same public key, or the same method where there is no key; for an
+/// automatic login, the same keys and the same say about the agent. The
 /// credential is held as its public identity, never its key material. The
 /// command, timeouts and admission policy are per channel.
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -279,7 +280,7 @@ struct SlotState {
     /// The last handshake the box itself failed. One that only ran out of its
     /// caller's time is not kept: a caller with more time has not heard from
     /// the box yet, and tries for itself.
-    last_failure: Option<(u64, String)>,
+    last_failure: Option<(u64, SshTransportError)>,
 }
 
 enum Connected {
@@ -317,14 +318,11 @@ impl ConnectionSlot {
         {
             return Ok(Connected::Existing(Arc::clone(connection)));
         }
-        if let Some((attempt, detail)) = &state.last_failure {
+        if let Some((attempt, failure)) = &state.last_failure {
             if waited_for.is_some_and(|waiting| *attempt >= waiting) {
                 // The handshake this caller queued behind just failed; the
                 // box is not going to answer differently a moment later.
-                return Err(SshTransportError::Connect {
-                    target: format!("{}:{}", config.endpoint.host, config.endpoint.port),
-                    detail: detail.clone(),
-                });
+                return Err(failure.clone());
             }
         }
         state.attempts += 1;
@@ -352,7 +350,7 @@ impl ConnectionSlot {
                     error,
                     SshTransportError::Timeout { .. } | SshTransportError::NotWanted
                 );
-                state.last_failure = says_of_the_box.then(|| (attempt, error.to_string()));
+                state.last_failure = says_of_the_box.then(|| (attempt, error.clone()));
                 Err(error)
             }
         }
@@ -428,7 +426,7 @@ pub(crate) enum OpenFailure {
 
 impl OpenFailure {
     pub(crate) fn connection_gone(detail: &str) -> Self {
-        Self::ConnectionGone(SshTransportError::Runtime(io::Error::other(
+        Self::ConnectionGone(SshTransportError::runtime(io::Error::other(
             detail.to_string(),
         )))
     }
@@ -506,7 +504,7 @@ impl SharedConnection {
         thread::Builder::new()
             .name("hmux-ssh-transport".to_string())
             .spawn(move || run_connection(config, inbox, &report, deadline))
-            .map_err(SshTransportError::Runtime)?;
+            .map_err(SshTransportError::runtime)?;
         match outcome.recv_timeout(remaining) {
             Ok(Ok(())) => Ok(Self {
                 requests,
@@ -514,7 +512,7 @@ impl SharedConnection {
             }),
             Ok(Err(error)) => Err(error),
             Err(RecvTimeoutError::Timeout) => Err(deadline.expired(SSH_HANDSHAKE)),
-            Err(RecvTimeoutError::Disconnected) => Err(SshTransportError::Runtime(
+            Err(RecvTimeoutError::Disconnected) => Err(SshTransportError::runtime(
                 io::Error::other("the Hmux SSH transport thread stopped before reporting"),
             )),
         }
@@ -592,7 +590,7 @@ fn run_connection(
     {
         Ok(runtime) => runtime,
         Err(error) => {
-            let _ = report.send(Err(SshTransportError::Runtime(error)));
+            let _ = report.send(Err(SshTransportError::runtime(error)));
             return;
         }
     };

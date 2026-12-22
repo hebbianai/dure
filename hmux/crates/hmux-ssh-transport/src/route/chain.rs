@@ -139,7 +139,13 @@ fn hop_arguments(config: &Path, log: &Path, hop: &JumpHost, target: &str) -> Vec
     if let Some(port) = &hop.port {
         arguments.extend(["-p".into(), port.into()]);
     }
-    arguments.extend(["-W".into(), target.into(), (&hop.destination).into()]);
+    // The destination is never read as an option.
+    arguments.extend([
+        "-W".into(),
+        target.into(),
+        "--".into(),
+        (&hop.destination).into(),
+    ]);
     arguments
 }
 
@@ -195,7 +201,7 @@ mod tests {
             "LogLevel=DEBUG1",
         ];
         for (hop, login) in [
-            ("bastion", vec!["-W", "[10.0.0.5]:2222", "bastion"]),
+            ("bastion", vec!["-W", "[10.0.0.5]:2222", "--", "bastion"]),
             (
                 "ops@bastion:2200",
                 vec![
@@ -205,16 +211,17 @@ mod tests {
                     "2200",
                     "-W",
                     "[10.0.0.5]:2222",
+                    "--",
                     "bastion",
                 ],
             ),
             (
                 "[fd00::1]:2200",
-                vec!["-p", "2200", "-W", "[10.0.0.5]:2222", "fd00::1"],
+                vec!["-p", "2200", "-W", "[10.0.0.5]:2222", "--", "fd00::1"],
             ),
             (
                 "ssh://ops@second:2200",
-                vec!["-W", "[10.0.0.5]:2222", "ssh://ops@second:2200"],
+                vec!["-W", "[10.0.0.5]:2222", "--", "ssh://ops@second:2200"],
             ),
         ] {
             assert_eq!(arguments(hop), [own.to_vec(), login].concat(), "{hop}");
@@ -251,6 +258,7 @@ mod tests {
                 "2200",
                 "-W",
                 "[10.0.0.5]:2222",
+                "--",
                 "fd00::1",
             ]
         );
@@ -266,7 +274,7 @@ mod tests {
             route_of("hop-2.conf"),
             format!(
                 "ProxyCommand 'ssh' '-F' '{}' '-E' '{}' '-o' 'LogLevel=DEBUG1' '-l' 'ops' \
-                 '-W' '[%h]:%p' 'second'\nProxyUseFdpass no",
+                 '-W' '[%h]:%p' '--' 'second'\nProxyUseFdpass no",
                 place("hop-1.conf"),
                 place("hop-1.log"),
             )
@@ -275,7 +283,7 @@ mod tests {
             route_of("hop-1.conf"),
             format!(
                 "ProxyCommand 'ssh' '-F' '{}' '-E' '{}' '-o' 'LogLevel=DEBUG1' \
-                 '-W' '[%h]:%p' 'first'\nProxyUseFdpass no\nControlPath \"/cm-5b9a\"",
+                 '-W' '[%h]:%p' '--' 'first'\nProxyUseFdpass no\nControlPath \"/cm-5b9a\"",
                 profile.config().display(),
                 place("hop-0.log"),
             )
@@ -308,7 +316,12 @@ mod tests {
             "",
             "a,",
             "bastion:ssh",
+            "-bastion",
             "-oProxyCommand=x",
+            "bastion,-oProxyCommand=x",
+            "ops@-oProxyCommand=x",
+            "ssh://-oProxyCommand=x",
+            "ssh://ops@-oProxyCommand=x",
             "-l@bastion",
             "[fd00::1",
         ] {

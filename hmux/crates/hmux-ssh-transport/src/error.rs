@@ -12,12 +12,13 @@ use russh::AlgorithmKind;
 use serde::Serialize;
 use std::fmt;
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum SshTransportError {
     /// The owning I/O thread or its runtime could not be started.
-    Runtime(io::Error),
+    Runtime(Arc<io::Error>),
     /// No SSH session could be established with the host.
     Connect { target: String, detail: String },
     /// The server answered, and for `kind` offers only algorithms this client
@@ -203,8 +204,8 @@ impl fmt::Display for SshTransportError {
                 offered,
             } => write!(
                 formatter,
-                "the SSH server at {target} answered, but offers only {kind} too old for Dure, \
-                 so it needs an update: {offered}"
+                "the SSH server at {target} answered, but offers only {kind} that Dure does \
+                 not use: {offered}"
             ),
             Self::Route { alias, detail } => write!(
                 formatter,
@@ -321,7 +322,7 @@ impl fmt::Display for SshTransportError {
 impl std::error::Error for SshTransportError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Runtime(source) => Some(source),
+            Self::Runtime(source) => Some(source.as_ref()),
             _ => None,
         }
     }
@@ -331,6 +332,10 @@ impl std::error::Error for SshTransportError {
 const MAX_OFFERED_BYTES: usize = 300;
 
 impl SshTransportError {
+    pub(crate) fn runtime(source: io::Error) -> Self {
+        Self::Runtime(Arc::new(source))
+    }
+
     /// Why no SSH session began with `target`: the two sides share no
     /// algorithm, or anything else, in the words of `explain`.
     pub(crate) fn not_connected(

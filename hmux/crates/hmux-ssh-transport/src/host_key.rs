@@ -76,10 +76,10 @@ pub fn observe_server_host_key(
     thread::Builder::new()
         .name("hmux-ssh-host-key-observer".to_string())
         .spawn(move || observe_blocking(endpoint, timeout))
-        .map_err(SshTransportError::Runtime)?
+        .map_err(SshTransportError::runtime)?
         .join()
         .map_err(|_| {
-            SshTransportError::Runtime(io::Error::other("SSH host-key observer panicked"))
+            SshTransportError::runtime(io::Error::other("SSH host-key observer panicked"))
         })?
 }
 
@@ -90,7 +90,7 @@ fn observe_blocking(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(SshTransportError::Runtime)?;
+        .map_err(SshTransportError::runtime)?;
     let result = runtime.block_on(async move {
         match tokio::time::timeout(timeout, observe(&endpoint)).await {
             Err(_) => Err(SshTransportError::Timeout {

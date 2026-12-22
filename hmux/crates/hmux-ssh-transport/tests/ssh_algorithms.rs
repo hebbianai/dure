@@ -2,7 +2,7 @@
 //! `sshd` set to offer only those.
 #![cfg(unix)]
 
-use hmux_ssh_transport::{HostKeyPolicy, SshExecConfig, execute_bounded_over_ssh};
+use hmux_ssh_transport::{HostKeyPolicy, SshExecConfig, SshExecDialer, execute_bounded_over_ssh};
 use std::time::Duration;
 
 #[path = "sshd_lab/mod.rs"]
@@ -61,10 +61,23 @@ fn a_server_that_offers_only_old_algorithms_is_told_from_a_broken_network() {
         assert_eq!(
             error.to_string(),
             format!(
-                "the SSH server at 127.0.0.1:{} answered, but offers only {kind} too old for \
-                 Dure, so it needs an update: {algorithm}",
+                "the SSH server at 127.0.0.1:{} answered, but offers only {kind} that Dure does \
+                 not use: {algorithm}",
                 lab.port
             )
         );
+    }
+}
+
+/// Panes that open together wait for one connection, and learn the same.
+#[test]
+fn everyone_who_waited_for_a_refused_connection_learns_why() {
+    let lab = Lab::start_sshd("KexAlgorithms diffie-hellman-group14-sha1\n");
+    let panes = [(); 6].map(|()| {
+        let config = lab.direct_config();
+        std::thread::spawn(move || SshExecDialer::open_halves(config).err().unwrap().code())
+    });
+    for pane in panes {
+        assert_eq!(pane.join().unwrap(), "hmux_ssh_algorithms_unsupported");
     }
 }

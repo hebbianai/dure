@@ -45,7 +45,8 @@ pub(crate) struct RemoteManagedAttachArgs {
     )]
     pub(crate) identity_file: Option<PathBuf>,
 
-    /// Authenticate with the agent selected by SSH_AUTH_SOCK.
+    /// Authenticate with the SSH agent: the one SSH_AUTH_SOCK selects, or on
+    /// Windows Pageant or the OpenSSH agent.
     #[arg(
         long,
         conflicts_with = "identity_file",
