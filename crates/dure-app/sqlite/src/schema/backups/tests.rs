@@ -225,6 +225,48 @@ async fn a_backup_goes_a_day_after_its_upgrade_unless_another_upgrade_is_under_w
     assert_eq!(bak_files(root), vec![unrelated]);
 }
 
+#[tokio::test]
+async fn an_upgrade_stopped_between_two_steps_goes_on_with_the_copy_it_took() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let path = root.join(STORE);
+    v1_store(&path).await;
+    // Fault step 4 -> 5: 3 -> 4 has taken its copy and committed.
+    let mut connection = SqliteConnection::connect_with(&writable_connect_options(&path))
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_upgrade BEFORE UPDATE OF schema_version ON store_metadata \
+         WHEN NEW.schema_version = 5 \
+         BEGIN SELECT RAISE(ABORT, 'fault-injected upgrade failure'); END",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    assert!(SqliteDomainStore::open(&path).await.is_err());
+    // What a stop right after 3 -> 4 committed leaves: no marker.
+    for statement in [
+        "DROP TRIGGER fail_upgrade",
+        "UPDATE store_metadata SET migration_from_version = NULL, \
+         migration_to_version = NULL, migration_backup_path = NULL",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    connection.close().await.unwrap();
+    assert_eq!(schema_of(&path).await, 4);
+    let taken = bak_files(root);
+    assert_eq!(upgrade_backups(&taken, 3).len(), 1, "{taken:?}");
+    finished_ago(&root.join(&taken[0]), super::BACKUP_KEPT_FOR);
+
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    store.remove_spent_migration_backups().await.unwrap();
+    store.close().await;
+    assert_eq!(bak_files(root), taken, "the store as it was before");
+}
+
 #[test]
 fn backup_names_round_trip_and_nothing_else_reads_as_a_backup() {
     let directory = tempfile::tempdir().unwrap();
@@ -238,11 +280,15 @@ fn backup_names_round_trip_and_nothing_else_reads_as_a_backup() {
     assert!(name.starts_with(&format!(
         "{STORE}.schema-7-to-{CURRENT_STORE_SCHEMA_VERSION}."
     )));
-    assert!(super::backup_taken_at(STORE, name).is_some_and(|taken| taken >= before));
+    assert!(super::backup_name(STORE, name).is_some_and(|read| read.taken_at_ms >= before));
 
     assert_eq!(
-        super::backup_taken_at(STORE, &format!("{STORE}.schema-1-to-2.1000.7.0.0.bak")),
-        Some(1000)
+        super::backup_name(STORE, &format!("{STORE}.schema-1-to-2.1000.7.0.0.bak")),
+        Some(super::BackupName {
+            taken_at_ms: 1000,
+            from_version: 1,
+            to_version: 2,
+        })
     );
     for other in [
         "other.sqlite.schema-1-to-2.1000.7.0.0.bak".to_owned(),
@@ -254,7 +300,7 @@ fn backup_names_round_trip_and_nothing_else_reads_as_a_backup() {
         format!("{STORE}.schema-1-to-2.1000.7.0.0.bak-journal"),
         format!("{STORE}.manual.bak"),
     ] {
-        assert_eq!(super::backup_taken_at(STORE, &other), None, "{other}");
+        assert_eq!(super::backup_name(STORE, &other), None, "{other}");
     }
 }
 

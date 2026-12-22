@@ -33,17 +33,27 @@ pub(super) struct UpgradeBackup<'a> {
 }
 
 impl<'a> UpgradeBackup<'a> {
-    pub(super) fn new(database_path: &'a Path) -> Self {
+    /// The copy for an upgrade of a store at `schema_version`. An upgrade that
+    /// stopped between two steps left no marker, so its copy is found by name:
+    /// the store has since left the version it holds, for one not yet reached.
+    pub(super) fn new(database_path: &'a Path, schema_version: u32) -> Self {
         Self {
             database_path,
-            copy: None,
+            copy: store_backups(database_path)
+                .into_iter()
+                .filter(|backup| {
+                    backup.name.from_version < schema_version
+                        && schema_version < backup.name.to_version
+                })
+                .max()
+                .map(|backup| backup.path),
         }
     }
 
-    /// Continues an interrupted upgrade with the copy it recorded, so resuming
-    /// it takes no second one.
+    /// Continues an interrupted step with the copy it recorded, so resuming it
+    /// takes no second one.
     pub(super) fn resume(&mut self, recorded: &Path) {
-        self.copy.get_or_insert_with(|| recorded.to_path_buf());
+        self.copy = Some(recorded.to_path_buf());
     }
 
     /// This upgrade's copy, taken now from a store at `from_version` if the
@@ -135,19 +145,24 @@ pub(crate) async fn remove_spent_backups(
     {
         return Ok(());
     }
-    for backup in store_backups(database_path) {
-        let spent = std::fs::metadata(&backup.path)
-            .and_then(|metadata| metadata.modified())
-            .is_ok_and(|finished| {
-                finished
-                    .elapsed()
-                    .is_ok_and(|elapsed| elapsed >= BACKUP_KEPT_FOR)
-            });
-        if spent {
-            let _ = std::fs::remove_file(backup.path);
+    let database_path = database_path.to_path_buf();
+    // Removing a file of several gigabytes can take a while.
+    tokio::task::spawn_blocking(move || {
+        for backup in store_backups(&database_path) {
+            let spent = std::fs::metadata(&backup.path)
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|finished| {
+                    finished
+                        .elapsed()
+                        .is_ok_and(|elapsed| elapsed >= BACKUP_KEPT_FOR)
+                });
+            if spent {
+                let _ = std::fs::remove_file(backup.path);
+            }
         }
-    }
-    Ok(())
+    })
+    .await
+    .map_err(|error| storage("remove_spent_backups", error.to_string()))
 }
 
 /// Space used by one store's schema-upgrade backup files.
@@ -176,8 +191,16 @@ pub fn migration_backups_summary(database_path: &Path) -> StoreBackupsSummary {
 /// A backup file of one store, ordered by when it was taken.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct StoreBackup {
-    taken_at_ms: u128,
+    name: BackupName,
     path: PathBuf,
+}
+
+/// What a backup's file name says, ordered by when it was taken.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct BackupName {
+    taken_at_ms: u128,
+    from_version: u32,
+    to_version: u32,
 }
 
 fn store_backups(database_path: &Path) -> Vec<StoreBackup> {
@@ -193,9 +216,9 @@ fn store_backups(database_path: &Path) -> Vec<StoreBackup> {
     entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
-            let taken_at_ms = backup_taken_at(database_name, entry.file_name().to_str()?)?;
+            let name = backup_name(database_name, entry.file_name().to_str()?)?;
             entry.file_type().ok()?.is_file().then(|| StoreBackup {
-                taken_at_ms,
+                name,
                 path: entry.path(),
             })
         })
@@ -238,11 +261,11 @@ fn available_backup_path(
     ))
 }
 
-/// When the file `name` was taken as a backup of the store file
+/// Reads the file name `name` as a backup of the store file
 /// `database_name`, or `None` if it is not named as one:
 /// `<database>.schema-<from>-to-<to>.<unix ms>.<pid>.<sequence>.<attempt>.bak`,
 /// as [`available_backup_path`] names it.
-fn backup_taken_at(database_name: &str, name: &str) -> Option<u128> {
+fn backup_name(database_name: &str, name: &str) -> Option<BackupName> {
     let fields = name
         .strip_prefix(database_name)?
         .strip_prefix(".schema-")?
@@ -250,12 +273,14 @@ fn backup_taken_at(database_name: &str, name: &str) -> Option<u128> {
     let [versions, taken_at, process, sequence, attempt] =
         <[&str; 5]>::try_from(fields.split('.').collect::<Vec<_>>()).ok()?;
     let (from, to) = versions.split_once("-to-")?;
-    from.parse::<u32>().ok()?;
-    to.parse::<u32>().ok()?;
     process.parse::<u32>().ok()?;
     sequence.parse::<u64>().ok()?;
     attempt.parse::<u32>().ok()?;
-    taken_at.parse().ok()
+    Some(BackupName {
+        taken_at_ms: taken_at.parse().ok()?,
+        from_version: from.parse().ok()?,
+        to_version: to.parse().ok()?,
+    })
 }
 
 pub(super) fn backup_path_to_text(path: &Path) -> Result<&str, DomainStoreErrorV1> {

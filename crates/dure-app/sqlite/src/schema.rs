@@ -2409,7 +2409,7 @@ async fn inspect_existing_database(path: &Path) -> Result<Option<Metadata>, Doma
 
 async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), DomainStoreErrorV1> {
     let mut metadata = initialize_if_empty(pool).await?;
-    let mut backup = UpgradeBackup::new(path);
+    let mut backup = UpgradeBackup::new(path, metadata.schema_info.schema_version);
     loop {
         metadata.schema_info.validate_for_current_host()?;
         match metadata.schema_info.schema_version {
