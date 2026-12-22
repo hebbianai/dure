@@ -1,7 +1,8 @@
 // Which attachments show inline (#1286 design v2, section 12): PNG, JPEG,
 // GIF and WebP, by the media type the host stored and a check of the bytes
-// themselves; text, Markdown and code as their first lines. SVG and HTML
-// show as their text, never rendered; everything else is a file to download.
+// themselves; text, Markdown and code as their first lines; HTML in a static
+// opaque-origin sandboxed preview. SVG shows as text, never rendered;
+// everything else is a file to download.
 import { type TextPreview, textPreviewOfName } from "@/lib/files/textPreview";
 import type { TeamAttachment } from "@/lib/team/teamModel";
 
@@ -65,7 +66,7 @@ export function fileKindLabel(name: string): string | undefined {
 
 /** How the file shows inline, when it is text. The host marks every file
  * whose bytes read as UTF-8 text `text/plain`, whatever its name; its name
- * then says Markdown or code. */
+ * then says Markdown, HTML, code or text. */
 export function textPreviewOf(attachment: Pick<TeamAttachment, "mediaType" | "name" | "bytes">): TextPreview | undefined {
 	if (attachment.mediaType !== "text/plain" || attachment.bytes === 0) return undefined;
 	return textPreviewOfName(attachment.name);

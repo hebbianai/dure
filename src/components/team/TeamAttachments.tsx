@@ -100,6 +100,7 @@ export function viewedText(
 		key: attachment.id,
 		label: attachment.name,
 		preview: textPreviewOf(attachment) ?? "text",
+		byteSize: attachment.bytes,
 		read: () =>
 			textHead(actions, conversation, seq, attachment).promise.then((text) => {
 				if (!text) throw new Error("team_attachment_not_text");
