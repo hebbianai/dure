@@ -634,6 +634,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.startFailure.folderWaiting": "The agent starts once you answer, in Dure on the computer it runs on, whether to trust its folder.",
 	"agents.startFailure.folderNotTrusted": "The agent didn't start, because its folder wasn't trusted.",
 	"agents.folderTrust.title": "Let {provider} trust this folder?",
+	"agents.folderTrust.account": "Account: {account}",
 	"agents.folderTrust.ownLogin": "Your own login",
 	"agents.folderTrust.forAgent": "To start the agent {agent}",
 	"agents.folderTrust.askedBy": "{asker} asked to start the agent {agent}",

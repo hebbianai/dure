@@ -634,6 +634,7 @@ export const agents: Record<string, string> = {
 	"agents.startFailure.folderWaiting": "에이전트가 실행될 컴퓨터의 Dure에서 폴더를 신뢰할지 답하면 에이전트가 시작됩니다.",
 	"agents.startFailure.folderNotTrusted": "폴더를 신뢰하지 않아 에이전트를 시작하지 않았습니다.",
 	"agents.folderTrust.title": "{provider}가 이 폴더를 신뢰하게 할까요?",
+	"agents.folderTrust.account": "계정: {account}",
 	"agents.folderTrust.ownLogin": "내 기본 로그인",
 	"agents.folderTrust.forAgent": "{agent} 에이전트를 시작하려면 필요합니다",
 	"agents.folderTrust.askedBy": "{asker} 에이전트가 {agent} 에이전트를 시작하려고 합니다",

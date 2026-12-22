@@ -634,6 +634,7 @@ export const agents: Record<string, string> = {
 	"agents.startFailure.folderWaiting": "L'agent démarrera dès que vous aurez répondu, dans Dure sur l'ordinateur où il s'exécute, si vous faites confiance à son dossier.",
 	"agents.startFailure.folderNotTrusted": "L'agent n'a pas démarré, car son dossier n'a pas été approuvé.",
 	"agents.folderTrust.title": "Autoriser {provider} à faire confiance à ce dossier ?",
+	"agents.folderTrust.account": "Compte : {account}",
 	"agents.folderTrust.ownLogin": "Votre propre connexion",
 	"agents.folderTrust.forAgent": "Pour démarrer l'agent {agent}",
 	"agents.folderTrust.askedBy": "{asker} a demandé à démarrer l'agent {agent}",

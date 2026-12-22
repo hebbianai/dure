@@ -635,6 +635,7 @@ export const agents: Record<string, string> = {
 	"agents.startFailure.folderWaiting": "请在运行该智能体的电脑上的 Dure 中回答是否信任其文件夹，之后智能体就会启动。",
 	"agents.startFailure.folderNotTrusted": "由于其文件夹未被信任，智能体没有启动。",
 	"agents.folderTrust.title": "让 {provider} 信任此文件夹吗？",
+	"agents.folderTrust.account": "账户：{account}",
 	"agents.folderTrust.ownLogin": "你自己的登录",
 	"agents.folderTrust.forAgent": "用于启动智能体 {agent}",
 	"agents.folderTrust.askedBy": "{asker} 请求启动智能体 {agent}",

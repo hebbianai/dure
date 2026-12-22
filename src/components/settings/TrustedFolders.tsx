@@ -73,11 +73,13 @@ function TrustedFolder({
 	return (
 		<div className="flex w-full items-start gap-3">
 			<div className="flex min-w-0 flex-1 flex-col gap-1">
-				<p className="font-mono text-xs break-all whitespace-pre-wrap select-text">{folder}</p>
+				<p className="font-mono text-xs break-words whitespace-pre-wrap select-text">{folder}</p>
 				<p className="text-xs break-words text-muted-foreground">
 					{[
 						names.provider,
-						names.account ?? t("agents.folderTrust.ownLogin"),
+						names.account
+							? t("agents.folderTrust.account", { account: names.account })
+							: t("agents.folderTrust.ownLogin"),
 						grant.answeredOn === "window"
 							? t("settings.trustedFolders.here", { date })
 							: t("settings.trustedFolders.phone", { date, phone: grant.answeredOn.phone }),

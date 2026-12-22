@@ -635,6 +635,7 @@ export const agents: Record<string, string> = {
 	"agents.startFailure.folderWaiting": "エージェントを実行するコンピューターの Dure で、フォルダーを信頼するか回答すると、エージェントが開始されます。",
 	"agents.startFailure.folderNotTrusted": "フォルダーが信頼されなかったため、エージェントは開始されませんでした。",
 	"agents.folderTrust.title": "{provider} にこのフォルダーを信頼させますか？",
+	"agents.folderTrust.account": "アカウント：{account}",
 	"agents.folderTrust.ownLogin": "自分の既定のログイン",
 	"agents.folderTrust.forAgent": "エージェント {agent} を開始するために必要です",
 	"agents.folderTrust.askedBy": "{asker} がエージェント {agent} を開始しようとしています",

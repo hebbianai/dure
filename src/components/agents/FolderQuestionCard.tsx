@@ -69,11 +69,13 @@ function FolderQuestionCard({
 						{t("agents.folderTrust.title", { provider: names.provider })}
 					</h2>
 					<p className="text-meta break-words text-muted-foreground">
-						{names.account ?? t("agents.folderTrust.ownLogin")}
+						{names.account
+							? t("agents.folderTrust.account", { account: names.account })
+							: t("agents.folderTrust.ownLogin")}
 					</p>
 				</div>
 			</div>
-			<p className="mt-3 max-h-40 overflow-y-auto rounded-md bg-muted/50 px-2.5 py-2 font-mono text-xs leading-4 break-all whitespace-pre-wrap select-text">
+			<p className="mt-3 max-h-40 overflow-y-auto rounded-md bg-muted px-2.5 py-2 font-mono text-xs leading-4 break-words whitespace-pre-wrap select-text">
 				{folder}
 			</p>
 			<p className="mt-2 text-meta break-words text-muted-foreground">

@@ -634,6 +634,7 @@ export const agents: Record<string, string> = {
 	"agents.startFailure.folderWaiting": "O agente será iniciado quando você responder, no Dure do computador em que ele é executado, se confia na pasta dele.",
 	"agents.startFailure.folderNotTrusted": "O agente não foi iniciado porque a pasta dele não foi considerada confiável.",
 	"agents.folderTrust.title": "Permitir que {provider} confie nesta pasta?",
+	"agents.folderTrust.account": "Conta: {account}",
 	"agents.folderTrust.ownLogin": "Seu próprio login",
 	"agents.folderTrust.forAgent": "Para iniciar o agente {agent}",
 	"agents.folderTrust.askedBy": "{asker} pediu para iniciar o agente {agent}",
