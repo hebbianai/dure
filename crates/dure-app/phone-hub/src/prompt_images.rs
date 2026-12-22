@@ -115,19 +115,20 @@ fn answer_at(
         conversation::checked_prompt(sink, route, request, true).and_then(|(sink, request)| {
             let kinds = prompt_image::check_types(headers)
                 .map_err(|error| refused(ConversationRefusal::InvalidRequest, error))?;
-            budget.take(device, now).map_err(rate_limited)?;
+            let charge = Charge::take(budget, device, now).map_err(rate_limited)?;
             let announced = headers.iter().map(|header| header.bytes).sum();
             let pictures = saving(attachments, announced, attachments.and_then(free_space))?;
-            Ok((sink, request, kinds, pictures))
+            Ok((sink, request, kinds, charge, pictures))
         });
-    let (sink, request, kinds, mut pictures) = match ready {
+    let (sink, request, kinds, charge, mut pictures) = match ready {
         Ok(ready) => ready,
         Err(refusal) => {
             skip(stream, headers);
             return refusal;
         }
     };
-    // An early return drops `pictures` unkept, which removes them.
+    // An early return drops `pictures` unkept, which removes them, and
+    // `charge` unkept, which gives it back.
     for (index, (header, kind)) in headers.iter().zip(kinds).enumerate() {
         let refusal = match prompt_image::read_image(stream, header, kind) {
             Ok(_) if permission.to_write().is_err() => {
@@ -163,13 +164,44 @@ fn answer_at(
         AgentPromptState::WrittenToPty | AgentPromptState::Unknown
     ) {
         let _ = pictures.keep();
-    } else {
-        // The agent never got it and its pictures go. The phone sends a
-        // prompt again by itself while the agent takes none ("not now"), and
-        // those tries must not use up what the person may send.
-        budget.refund(device, now);
+        charge.keep();
     }
     result
+}
+
+/// What one prompt with pictures took from its device's budget. It goes back
+/// unless the agent got the prompt, or may have: the phone sends a prompt
+/// again by itself while the agent takes none ("not now"), and those tries
+/// must not use up what the person may send.
+struct Charge<'a> {
+    budget: &'a PasteBudget,
+    device: &'a str,
+    at: Instant,
+    kept: bool,
+}
+
+impl<'a> Charge<'a> {
+    fn take(budget: &'a PasteBudget, device: &'a str, at: Instant) -> Result<Self, Duration> {
+        budget.take(device, at)?;
+        Ok(Self {
+            budget,
+            device,
+            at,
+            kept: false,
+        })
+    }
+
+    fn keep(mut self) {
+        self.kept = true;
+    }
+}
+
+impl Drop for Charge<'_> {
+    fn drop(&mut self) {
+        if !self.kept {
+            self.budget.refund(self.device, self.at);
+        }
+    }
 }
 
 fn refused(code: ConversationRefusal, detail: impl ToString) -> HubAgentPromptResult {
@@ -927,11 +959,11 @@ mod tests {
         let idle = Desk::answering(HubAgentPromptResult::written("terminal-1", "7"));
         let budget = PasteBudget::default();
         let start = Instant::now();
-        let ask = |desk: &Desk| {
+        let ask_in = |desk: &Desk, root: Option<&Path>| {
             answer_at(
                 Some(desk),
                 BoxRoute::Local,
-                Some(&root),
+                root,
                 &budget,
                 "phone-1",
                 start,
@@ -942,8 +974,11 @@ mod tests {
             )
             .code
         };
+        let ask = |desk: &Desk| ask_in(desk, Some(&root));
         for _ in 0..PASTE_PACE.burst * 3 {
             assert_eq!(ask(&busy), Some(ConversationRefusal::NotIdle));
+            // Nowhere to save them: refused before the agent was asked.
+            assert_eq!(ask_in(&idle, None), Some(ConversationRefusal::Unavailable));
         }
         assert!(left(&root).is_empty());
         for _ in 0..PASTE_PACE.burst {
