@@ -741,6 +741,7 @@ export const en: Record<string, string> = {
   "talk.refused.arrived": "Your earlier message arrived after all. Check it before you send this one.",
   "talk.refused.tooLong": "Your message is too long.",
   "talk.refused.other": "{computer} didn't take your message.",
+  "talk.question.giveOn": "Give it in Work on {computer}",
   "talk.question.update": "Update Dure on {computer} to answer here.",
   "talk.question.server": "Questions from {computer} can't be answered on this phone yet.",
   "talk.question.unreachable": "Can't reach {computer}. Your answer wasn't sent.",

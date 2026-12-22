@@ -282,11 +282,14 @@ export interface TeamAskField {
 }
 
 /** What an agent's message asks for (#2651): choices, in the shape Dure's
- * Decisions use, or up to four fields. `unknown`: a form this build can't
- * draw, which a newer Dure can answer. */
+ * Decisions use, or up to four fields. `secretElsewhere`: a password, key or
+ * code, given in Work on the agent's own computer, which tells a phone no
+ * more of it (#3487). `unknown`: a form this build can't draw, which a newer
+ * Dure can answer. */
 export type TeamAskResponse =
 	| Extract<DecisionResponseProjection, { kind: "select" }>
 	| { kind: "fields"; fields: readonly TeamAskField[] }
+	| { kind: "secretElsewhere" }
 	| { kind: "unknown" };
 
 /** What the person chose or filled in for a question. `unknown`: a form this

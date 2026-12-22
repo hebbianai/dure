@@ -53,6 +53,9 @@ function readResponse(value: unknown): TeamAskResponse {
 		const fields = all(doc.fields, readField);
 		if (fields?.length && fields.length <= MOST_FIELDS) return { kind: "fields", fields };
 	}
+	// All a phone is sent of a secret. One with anything more is a card, which
+	// this build can't draw.
+	if (doc?.kind === "secret" && Object.keys(doc).length === 1) return { kind: "secretElsewhere" };
 	return { kind: "unknown" };
 }
 

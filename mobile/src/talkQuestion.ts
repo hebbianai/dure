@@ -10,6 +10,9 @@
  * and nothing to press. An answer the computer did not take keeps what was
  * chosen or typed; one whose confirmation was lost keeps its name, so sent
  * again it posts once.
+ *
+ * A password, key or code is never given on a phone: under its message one
+ * line says where it is, while it is asked for (#3487).
  */
 
 import "./agentChatView.css";
@@ -100,6 +103,17 @@ interface Card {
 	busy: boolean;
 	/** The field the person was in, while they are. */
 	focused?: HTMLInputElement;
+}
+
+/** `text` as one line that wraps only at its spaces, so that a computer's name
+ * is never broken at a hyphen or parted from its Korean particle. */
+function wholeWords(text: string): HTMLElement {
+	const line = element("p", "talk-question__note");
+	for (const word of text.split(" ")) {
+		if (line.hasChildNodes()) line.append(" ");
+		line.append(element("span", "talk-question__word", word));
+	}
+	return line;
 }
 
 const sameValue = (one: TeamAnswerGiven, other: TeamAnswerGiven) => JSON.stringify(one) === JSON.stringify(other);
@@ -236,6 +250,10 @@ export function createTalkQuestions(options: TalkQuestionsOptions): TalkQuestion
 		const ask = message.ask;
 		const response = ask?.response;
 		if (!ask || !response) return;
+		if (response.kind === "secretElsewhere" && ask.state === "open") {
+			card.root.replaceChildren(wholeWords(t("talk.question.giveOn", { computer: options.computer })));
+			return;
+		}
 		const open = ask.state === "open" && !draft.taken;
 		const unanswered = options.unanswered();
 		const answers = open && unanswered === undefined && draft.line !== UPDATE;

@@ -326,35 +326,48 @@ async fn a_clients_command_neither_asks_for_a_secret_nor_says_one_was_given() {
     );
 }
 
-/// A phone can't draw the card: it reads the message's words alone, and
-/// the desktop the card too.
+/// What a phone is answered.
+async fn on_a_phone(state: &Arc<ServiceState>, operation: &'static str, body: Value) -> Value {
+    let phones = Arc::new(personal_phones(state).await);
+    let reading = move || phones.request(operation, body, Duration::from_secs(10), Asks::Reads);
+    tokio::task::spawn_blocking(reading).await.unwrap().unwrap()
+}
+
+/// A phone gives no secret: of the card it reads that it is one and its
+/// state (#3487), in the conversation and as it watches, and the desktop
+/// the whole card. An alert carries the message's words alone.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_phone_reads_a_secrets_message_without_its_card() {
+async fn a_phone_reads_of_a_secrets_card_only_that_it_is_one_and_its_state() {
     let (_root, state) = setup().await;
+    let watch = |cursor: &Value| json!({ "schemaVersion": 1, "limit": 50, "cursor": cursor });
+    let opened = json!({ "schemaVersion": 1, "limit": 50 });
+    let before = on_a_phone(&state, "team.personal_watch", opened).await;
+    let (_subscriber, mut events) = state.phone_hub.notices.join().unwrap();
     let card = asked(&state).await;
     let query = json!({
         "schemaVersion": 1,
         "query": { "read": "timeline", "conversation": card["conversation"], "range": "latest", "limit": 50 },
     });
-    let phones = Arc::new(personal_phones(&state).await);
-    let reading = move || {
-        phones.request(
-            "team.personal_query",
-            query,
-            Duration::from_secs(10),
-            Asks::Reads,
-        )
-    };
-    let phone = tokio::task::spawn_blocking(reading).await.unwrap().unwrap();
+    let phone = on_a_phone(&state, "team.personal_query", query).await;
     let on_phone = phone["answer"]["with"]["messages"].as_array().unwrap();
     let message = on_phone.iter().find(|it| it["seq"] == card["seq"]).unwrap();
-    assert_eq!(message.get("ask"), None, "{message}");
-    assert!(
-        message["body"]
-            .as_str()
-            .unwrap()
-            .starts_with("Asks for a password")
-    );
+    let left = json!({ "response": { "kind": "secret" }, "state": "open" });
+    assert_eq!(message["ask"], left, "{message}");
+    let body = message["body"].as_str().unwrap();
+    assert!(body.starts_with("Asks for a password"), "{body}");
+
+    let cursor = &before["answer"]["with"]["cursor"];
+    let watched = on_a_phone(&state, "team.personal_watch", watch(cursor)).await;
+    let told = watched["answer"]["with"]["events"].as_array().unwrap();
+    let asks: Vec<_> = told.iter().filter_map(|event| event.get("ask")).collect();
+    assert_eq!(asks, [&left], "{watched}");
+    for held in ["npm token", "NPM_TOKEN", "npm publish", "/work/site"] {
+        assert!(!phone.to_string().contains(held), "{phone}");
+        assert!(!watched.to_string().contains(held), "{watched}");
+    }
+
+    let alert = events.recv().await.unwrap();
+    assert_eq!(alert.text, body);
     let desktop = timeline(&state, &card["conversation"]).await;
     let message = desktop.iter().find(|it| it["seq"] == card["seq"]).unwrap();
     assert_eq!(message["ask"]["response"]["kind"], "secret");
