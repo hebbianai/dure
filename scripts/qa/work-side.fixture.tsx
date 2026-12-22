@@ -455,7 +455,7 @@ useStore.setState({
 		[hmuxSessionMetadataKey("workspace-dure", "session-agent-login-fix")]: {
 			sessionId: "session-agent-login-fix",
 			workspaceId: "workspace-dure",
-			lifecycle: "running",
+			lifecycle: "ready",
 			terminalEpoch: TERMINAL_EPOCH,
 			outputSeq: "12",
 			capabilities: ["agent_prompt_while_working_v1"],

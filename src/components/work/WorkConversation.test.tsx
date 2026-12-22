@@ -180,7 +180,7 @@ describe("WorkConversation", () => {
 				[hmuxSessionMetadataKey("ws-native", "s-native")]: {
 					sessionId: "s-native",
 					workspaceId: "ws-native",
-					lifecycle: "running",
+					lifecycle: "ready",
 					terminalEpoch: "epoch-native",
 					outputSeq: "4",
 					capabilities: ["agent_prompt_while_working_v1"],
