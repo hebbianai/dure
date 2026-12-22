@@ -81,6 +81,12 @@ impl ProjectRoots {
         })
     }
 
+    /// Whether the directory is in a Git checkout; without one, every root is
+    /// the directory itself.
+    pub(crate) fn is_repository(&self) -> bool {
+        self.git_common_dir != self.directory
+    }
+
     /// Every project and local settings file Claude may read for the launch.
     pub(crate) fn settings_layers(&self) -> Vec<PathBuf> {
         let mut layers = Vec::new();

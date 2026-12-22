@@ -15,6 +15,8 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::claude_settings::ProjectRoots;
+
 const SCHEMA_VERSION: u64 = 1;
 const STATE_FILE: &str = ".claude.json";
 const MANIFEST_FILE: &str = ".claude-shared-state-v1.json";
@@ -25,28 +27,30 @@ const MAX_ATTEMPTS: usize = 3;
 /// same flock around its read-modify-write of the default `.claude.json`.
 const LOCK_NAME: &str = "claude-shared-state-v1";
 
-/// Observe a prior user decision without granting trust or rewriting provider state.
-/// Claude accepts trusted ancestors; a nearer explicit refusal remains a refusal.
+/// Whether Claude starts in `workspace` without its folder question, read from
+/// the person's prior answers without granting trust or rewriting its state.
+///
+/// Claude Code 2.1.354 accepts an answer for the folder or one above it, up to
+/// the top of its checkout, and one for the repository's main folder, which
+/// also covers every linked worktree. A folder above a repository covers only
+/// folders outside any repository. An entry of `false` never made it ask.
 pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool, String> {
     let source = read_source("unattended-launch".into(), config.to_path_buf())?;
-    let workspace = workspace.canonicalize().map_err(|_| {
-        error(
-            "credential_shared_state_source_invalid",
-            "workspace is unavailable",
-        )
-    })?;
-    for path in workspace.ancestors() {
-        let Some(path) = path.to_str() else {
-            return Ok(false);
-        };
-        if let Some(value) = source.state.get(&SharedKey::ProjectField(
-            path.into(),
-            "hasTrustDialogAccepted".into(),
-        )) {
-            return Ok(value == &Value::Bool(true));
-        }
-    }
-    Ok(false)
+    let roots = ProjectRoots::locate(workspace)?;
+    let accepted = |folder: &Path| {
+        folder.to_str().is_some_and(|folder| {
+            source.state.get(&SharedKey::ProjectField(
+                folder.into(),
+                "hasTrustDialogAccepted".into(),
+            )) == Some(&Value::Bool(true))
+        })
+    };
+    Ok(accepted(&roots.canonical_root)
+        || roots
+            .directory
+            .ancestors()
+            .take_while(|folder| !roots.is_repository() || folder.starts_with(&roots.toplevel))
+            .any(accepted))
 }
 const PROJECT_FIELDS: &[&str] = &[
     "disabledMcpjsonServers",
