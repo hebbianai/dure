@@ -498,9 +498,19 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			"notifications_muted",
 		]);
 		const wire = JSON.stringify(presentation("hmux-1"));
-		for (const gone of ["heldReason", "heldAccount", "recoveryPinned"]) {
+		for (const gone of ["heldReason", "heldAccount", "recoveryPinned", "limitResetsAtMs"]) {
 			expect(wire).not.toContain(gone);
 		}
+		// Recovery off, model-group limit reached: carried to the phone.
+		act(() =>
+			useAgentAttention.getState().setRecoveryFacts({
+				waits: {},
+				signedOutSwitches: {},
+				unknown: {},
+				limitsReached: { [agent.id]: 1_700_000_900_000 },
+			}),
+		);
+		expect(presentation("hmux-1")?.limitResetsAtMs).toBe(1_700_000_900_000);
 	});
 
 	/** #879: a phone row says when recovery is switching the agent's account,

@@ -50,6 +50,9 @@ export interface HomeRow extends SpacesFacetSource {
 	/** When the computer's backend continues the agent by itself after its
 	 * usage limit resets, while it waits for that. */
 	readonly continuesAtMs?: number;
+	/** When the agent's model group's usage limit resets while recovery is off
+	 * and nothing continues it by itself (#2170). */
+	readonly limitResetsAtMs?: number;
 	/** Why the computer's recovery keeps that waiting agent on its own
 	 * account, and the account it waits for. A reason this phone does not
 	 * know reads as a plain wait. */
@@ -478,6 +481,7 @@ export function homeRows(model: Pick<CensusModel, "census" | "hubs" | "layout" |
 					path: relations.path(view),
 					managed: relations.managed(view),
 					continuesAtMs: view.continuesAtMs,
+					limitResetsAtMs: view.limitResetsAtMs,
 					...(isRecoveryHold(view.heldReason)
 						? { heldReason: view.heldReason, heldAccount: view.heldAccount }
 						: {}),
@@ -486,4 +490,20 @@ export function homeRows(model: Pick<CensusModel, "census" | "hubs" | "layout" |
 			};
 		}),
 	};
+}
+
+/** The future reset time of a reached usage limit for `sessionId` on a
+ * reachable hub while that agent is in error (#2170). */
+export function sessionLimitResetMs(
+	hubs: Readonly<Record<string, { readonly reachable: boolean; readonly sessions: readonly { readonly session_id: string; readonly presentation?: SessionPresentation | null }[] }>>,
+	sessionId: string,
+): number | undefined {
+	for (const hub of Object.values(hubs)) {
+		if (!hub.reachable) continue;
+		const presentation = hub.sessions.find((session) => session.session_id === sessionId)?.presentation;
+		if (presentation?.displayState === "error" && presentation.limitResetsAtMs !== undefined) {
+			return presentation.limitResetsAtMs;
+		}
+	}
+	return undefined;
 }

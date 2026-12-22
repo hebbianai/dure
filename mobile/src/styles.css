@@ -2489,6 +2489,23 @@ html[data-screen="session"] .session > .session__header {
   white-space: nowrap;
 }
 
+/* The terminal's header names the usage limit and then the place (#2170).
+   Names are never cut, so on a narrow phone the line wraps, as the chat-only
+   header's does, and the 8px dot stays on its first line. */
+.session > .session__header .session__details {
+  align-items: flex-start;
+}
+
+.session > .session__header .session__state {
+  margin-top: calc((13 * 1.385 * var(--type-chrome) - 8px) / 2);
+}
+
+.session > .session__header .session__detail {
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  white-space: normal;
+}
+
 /* The transcript takes what the tray leaves. It scrolls; the tray does not
    move, because a control that slides away under a thumb is a control you
    press by accident. */

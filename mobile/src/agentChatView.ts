@@ -53,7 +53,7 @@ import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
 import { messageRow, queuedLook } from "./chatMessageRow";
-import { noticeRow } from "./chatNoticeRow";
+import { noticeRow, queuedNoticeRow } from "./chatNoticeRow";
 import { skippedHooksRow } from "./chatSkippedHooksRow";
 import { summaryRow } from "./chatSummaryRow";
 import { gatherToolRuns, isToolRun } from "./chatTools";
@@ -301,9 +301,15 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       row.classList.add("agent-chat__live");
       outgoing.append(row);
     }
-    for (const queued of timeline?.queued ?? []) {
+    for (const [index, queued] of (timeline?.queued ?? []).entries()) {
+      const queuedNotice = chatItemNotice(queued.notice);
       outgoing.append(
-        queuedLook(messageRow("user", queued.preview, false, options.copyText), t("agentChat.queued")),
+        queuedLook(
+          queuedNotice
+            ? queuedNoticeRow(queuedNotice, queued.preview, options.copyText, openedRows, `queued:${index}`)
+            : messageRow("user", queued.preview, false, options.copyText),
+          t("agentChat.queued"),
+        ),
       );
     }
     if (sending !== undefined) {

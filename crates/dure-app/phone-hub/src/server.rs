@@ -139,6 +139,10 @@ pub(super) struct ServedHub<'a> {
     /// Where the pictures a phone attaches to a prompt are saved: the app's
     /// chat attachments. None saves none, and such a prompt is refused.
     pub attachments: Option<&'a std::path::Path>,
+    /// Each phone's per-device budget for pictures attached to a prompt
+    /// (`AgentPromptV2`, #2323). Shared with `pastes.budget` when pastes are
+    /// configured so one host-wide budget paces both across reconnects.
+    pub prompt_image_budget: &'a super::session_file::PasteBudget,
     /// Where a phone's push subscription is registered. None: this computer
     /// has no push service.
     pub push: Option<&'a super::push::PushService>,
@@ -238,6 +242,8 @@ pub struct HubServices {
     pub(crate) home: Option<PathBuf>,
     /// Where the pictures a phone attaches to a prompt are saved.
     pub(crate) attachments: Option<PathBuf>,
+    /// Fallback per-device budget for prompt pictures when `pastes` is absent.
+    pub(crate) prompt_image_budget: Arc<super::session_file::PasteBudget>,
     /// Where a phone's push subscription is registered.
     pub(crate) push: Option<Arc<super::push::PushService>>,
     /// The one-time codes this hub drew.
@@ -291,6 +297,7 @@ impl HubServices {
             terminal_widths: None,
             home: None,
             attachments: None,
+            prompt_image_budget: Arc::default(),
             push: None,
             codes: None,
             untold: None,
@@ -338,6 +345,12 @@ impl HubServices {
             terminal_widths: self.terminal_widths.as_ref(),
             home: self.home.as_deref(),
             attachments: self.attachments.as_deref(),
+            prompt_image_budget: self
+                .pastes
+                .as_ref()
+                .map_or(self.prompt_image_budget.as_ref(), |pasting| {
+                    pasting.budget.as_ref()
+                }),
             push: self.push.as_deref(),
             codes: self.codes.as_deref(),
             untold: self.untold.as_deref(),

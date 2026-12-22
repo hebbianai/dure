@@ -451,6 +451,8 @@ pub(super) fn serve(
                 hub.conversations,
                 hub.box_route(&box_id),
                 hub.attachments,
+                hub.prompt_image_budget,
+                &device.device_id,
                 conversation::PromptRequest {
                     workspace_id,
                     session_id,

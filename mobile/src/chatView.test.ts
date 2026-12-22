@@ -11,11 +11,11 @@ import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { relativeTime } from "./relativeTime";
 import type { ConversationImage, InboxMessage } from "./conversationEntryWire";
 import type {
-  AgentPromptAnswer,
   ConversationImageAnswer,
   ConversationTranscriptAnswer,
   WatchNotice,
 } from "./ipc";
+import type { AgentPromptAnswer } from "./agentPromptCommands";
 import type { FollowNotice } from "./watchCommands";
 
 /**
@@ -2049,6 +2049,35 @@ describe("pictures with a prompt", () => {
     );
     const { container } = open({ pictures: "offered" });
     expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.returned.uncertainPicturesLost"));
+  });
+
+  it("gives words and pictures back past the computer's limit, says for how long, and sends nothing by itself (#2323)", async () => {
+    vi.useFakeTimers();
+    saveReturnedDraft(localStorage, key, "look", "identity_changed", [shot]);
+    const send = vi.fn(
+      async (): Promise<AgentPromptAnswer> => ({ state: "refused", code: "rate_limited", retry_after_ms: 190_000 }),
+    );
+    const first = open({ pictures: "offered", send });
+    controller?.observe(runtime({ turnCompletedCount: "2" }));
+    controller?.setVisible(true);
+    first.container.querySelector<HTMLButtonElement>(".chat__send")?.click();
+    await vi.advanceTimersByTimeAsync(0);
+    const noteOf = (container: HTMLElement) => container.querySelector(".chat__note")?.textContent;
+    expect(composer(first.container).value).toBe("look");
+    expect(tray(first.container)).toHaveLength(1);
+    expect(noteOf(first.container)).toBe(t("chat.returned.rateLimitedFor", { wait: "4 min" }));
+
+    // Opened again, it still knows until when; once that passed, no wait is said.
+    await vi.advanceTimersByTimeAsync(2 * MINUTE);
+    leave(first);
+    const again = open({ pictures: "offered", send });
+    controller?.observe(runtime({ turnCompletedCount: "3" }));
+    controller?.setVisible(true);
+    expect(tray(again.container)).toHaveLength(1);
+    expect(noteOf(again.container)).toBe(t("chat.returned.rateLimitedFor", { wait: "2 min" }));
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(noteOf(again.container)).toBe(t("chat.returned.rateLimited"));
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it("offers pictures only where the computer takes them", () => {

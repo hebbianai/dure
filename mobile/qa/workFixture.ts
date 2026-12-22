@@ -21,6 +21,8 @@ interface Agent {
 	readonly project: string;
 	readonly pinned?: boolean;
 	readonly manager?: string;
+	/** Its usage limit stopped it, and resets in this many minutes. */
+	readonly resetsIn?: number;
 	readonly ended?: boolean;
 	/** Its provider exited on its own, as its Host recorded. */
 	readonly crashed?: boolean;
@@ -262,6 +264,7 @@ function session(agent: Agent, now: number): HubProbeSession {
 			activityAt: now - agent.minutes * MINUTE,
 			displayState: agent.state,
 			...(agent.manager ? { managerAgentId: agent.manager } : {}),
+			...(agent.resetsIn ? { limitResetsAtMs: now + agent.resetsIn * MINUTE } : {}),
 			...(agent.detail ? { detail: agent.detail, detailSource: "location" } : {}),
 			...(agent.approval
 				? {
@@ -294,21 +297,31 @@ function conversation(agent: Agent, ko: boolean, now: number): TeamRecentConvers
 	};
 }
 
-/** The scene, in Korean words where the agents would write them. */
-export function workFixture(ko: boolean, now = Date.now()): CensusModel {
+/** Agents a usage limit stopped (#2170): one that said something, one that
+ * said nothing, and one whose limit has reset since. */
+const LIMITED: Readonly<Record<string, Partial<Agent>>> = {
+	"login-fix": { state: "error", resetsIn: 95 },
+	"token-tests": { state: "error", resetsIn: 95 },
+	"search-index": { state: "error", resetsIn: -5 },
+};
+
+/** The scene, in Korean words where the agents would write them; `limited`
+ * with usage limits reached. */
+export function workFixture(ko: boolean, now = Date.now(), limited = false): CensusModel {
+	const agents = limited ? AGENTS.map((agent) => ({ ...agent, ...LIMITED[agent.id] })) : AGENTS;
 	const hubs = (["laptop", "studio"] as const).map((hub) => ({
 		hubId: hub,
 		hubLabel: COMPUTERS[hub],
 		reachable: true,
 		personal: true as const,
-		sessions: AGENTS.filter((agent) => agent.hub === hub).map((agent) => session(agent, now)),
+		sessions: agents.filter((agent) => agent.hub === hub).map((agent) => session(agent, now)),
 	}));
 	const said: RecentSource[] = (["laptop", "studio"] as const).map((hub) => ({
 		id: hub,
 		label: COMPUTERS[hub],
 		reachable: true,
 		readAtMs: now,
-		rows: AGENTS.filter((agent) => agent.hub === hub).flatMap((agent) => conversation(agent, ko, now) ?? []),
+		rows: agents.filter((agent) => agent.hub === hub).flatMap((agent) => conversation(agent, ko, now) ?? []),
 	}));
 	return {
 		census: [],
@@ -320,7 +333,7 @@ export function workFixture(ko: boolean, now = Date.now()): CensusModel {
 		layout: {
 			desktop_order: ["Billing", "Docs"],
 			placements: Object.fromEntries(
-				AGENTS.map((agent, index) => [
+				agents.map((agent, index) => [
 					`s-${agent.id}`,
 					{
 						desktop: ["billing", "web"].includes(agent.project) ? "Billing" : "Docs",
