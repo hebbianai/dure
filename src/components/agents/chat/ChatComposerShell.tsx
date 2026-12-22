@@ -2,6 +2,7 @@ import { ArrowUp } from "lucide-react";
 import type { ComponentProps, KeyboardEvent, ReactNode } from "react";
 import type { ChatColumnLayout } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { Button } from "@/components/ui/button";
+import { TextShimmer } from "@/components/ui/text-shimmer";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
 import { noteUserInput } from "@/lib/scheduling/interactionSignals";
@@ -141,6 +142,31 @@ export function ChatComposerShell({
 				</form>
 			</div>
 		</div>
+	);
+}
+
+/** A composer's one quiet line in its control row: why it takes no message
+ * now. It moves only while `active`. A state is read whole: it keeps its
+ * one-line width, so where the controls leave too little room for all of it,
+ * it takes the next line and wraps only there. */
+export function ChatComposerReason({
+	id,
+	active = false,
+	children,
+}: {
+	id?: string;
+	active?: boolean;
+	children: string;
+}) {
+	return (
+		<TextShimmer
+			id={id}
+			role="status"
+			active={active}
+			className="min-w-0 flex-auto break-words pl-1 text-[0.85em] text-muted-foreground"
+		>
+			{children}
+		</TextShimmer>
 	);
 }
 

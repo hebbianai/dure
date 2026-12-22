@@ -31,8 +31,8 @@ pub use hebbian_agent_provider::AgentProvider;
 pub use os::naming::processes_naming;
 pub use os::programs::{RunningProgram, running_programs};
 pub use os::{
-    ProcessResources, foreground_process_argv, process_argv, process_cwd, process_resources,
-    process_start_time, process_start_unix_ms,
+    ProcessResources, foreground_process_argv, process_argv, process_cpu_time, process_cwd,
+    process_resources, process_start_time, process_start_unix_ms,
 };
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use os::{ProcessState, process_state};

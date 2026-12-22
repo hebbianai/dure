@@ -2,8 +2,9 @@
 // main window. The box shows what the person types without waiting for the
 // main window, and takes the main window's words only once it has applied
 // every edit the box sent: an older echo never takes back what was typed
-// since.
-import type { QuickMessageAsk, QuickMessageState } from "@/lib/quickMessage/quickMessageProtocol";
+// since. Shown again, it takes keys at once too, and tells the main window
+// what they changed only once that has said what the draft is now.
+import type { QuickMessageAsk, QuickMessageState, QuickStateRef } from "@/lib/quickMessage/quickMessageProtocol";
 
 /** A file the box added that the main window has not answered for yet:
  * shown at once, by the box's own id, which the main window keeps. */
@@ -14,6 +15,16 @@ export interface QuickMirrorFile {
 	bytes: number;
 	/** The attach that brought it. */
 	seq: number;
+}
+
+/** A showing of the box the main window has not answered yet. */
+interface QuickUnanswered {
+	/** The showing, as the box counts them. */
+	opening: number;
+	/** The box's last edit when it came up: later ones were done in it. */
+	seq: number;
+	/** What the box showed then of the one it writes to (`shownAs`). */
+	was: string;
 }
 
 export interface QuickMirror {
@@ -27,6 +38,17 @@ export interface QuickMirror {
 	/** The run of the main window last heard, and its last state's number. */
 	host?: string;
 	rev: number;
+	/** The state the words shown were taken from: what the person does is
+	 * done on it. Not a later one only heard while they typed. */
+	on: number;
+	/** The box's edits up to this one are not waited for any more: a showing's
+	 * first state took their place. */
+	settled: number;
+	/** The showing the main window has not answered yet: the box takes keys
+	 * at once, on what it showed when it came up, and tells the main window
+	 * nothing that changes a draft until its first state for this showing
+	 * says whether the draft is still that (`mirrorState`). */
+	unanswered: QuickUnanswered | null;
 	/** The recipient shown, and the words. */
 	to: string | null;
 	body: string;
@@ -34,40 +56,144 @@ export interface QuickMirror {
 }
 
 /** What the box takes of a state: its mirror, and what it tells the main
- * window again. */
+ * window again. `first` where the state answered a showing: whether it
+ * shows `same` as the box did when it came up, so that what the person did
+ * since stands, or `other`, and none of that does. */
 export interface QuickMirrorVerdict {
 	mirror: QuickMirror;
 	asks: QuickMessageAsk[];
+	first?: "same" | "other";
 }
 
 export function quickMirror(me: string): QuickMirror {
-	return { me, seq: 0, awaits: null, rev: 0, to: null, body: "", files: [] };
+	return { me, seq: 0, awaits: null, rev: 0, on: 0, settled: 0, unanswered: null, to: null, body: "", files: [] };
 }
 
-/** The box once `state` came, or undefined when the state is no newer than
- * one taken from the same main window: then none of it is shown. The words
- * and the recipient follow the main window's only once it applied the box's
- * last edit; until then they stay as typed. */
+/** What a box shows of the one it writes to, to tell whether a state shows
+ * the same: whom, the words, the files and the reply. */
+function shownAs(
+	to: string | null,
+	body: string,
+	files: readonly { id: string; fileName: string; bytes: number }[],
+	quote: unknown,
+): string {
+	return JSON.stringify([to, body, files.map((file) => [file.id, file.fileName, file.bytes]), quote ?? null]);
+}
+
+/** The box as it comes up for its showing `opening`, and the state it shows
+ * until the main window answers that showing. The words are what the last
+ * showing left, and the person types on them at once.
+ *
+ * Words that were on their way when the box was last shown are shown as
+ * gone: the main window hides the box once they went, and the box hears no
+ * more of them. A choice of then counts as made. Where the showing before
+ * was never answered, what was typed in it is still only here: it stays,
+ * on what the box showed when that one began; a Send or a file of then is
+ * not kept. */
+export function mirrorShown(
+	mirror: QuickMirror,
+	state: QuickMessageState | undefined,
+	opening: number,
+): { mirror: QuickMirror; state: QuickMessageState | undefined } {
+	const before = mirror.unanswered;
+	if (before) {
+		const files = mirror.files.filter((file) => file.seq <= before.seq);
+		return { mirror: { ...mirror, awaits: null, files, unanswered: { ...before, opening } }, state };
+	}
+	const theirs = mirror.to !== null && state?.chosen === mirror.to ? state.draft : null;
+	if (mirrorSending(mirror, state)) {
+		const was = shownAs(mirror.to, "", [], undefined);
+		return {
+			mirror: { ...mirror, awaits: null, body: "", files: [], unanswered: { opening, seq: mirror.seq, was } },
+			state: state && theirs ? { ...state, draft: { body: "", files: [], sending: false } } : state,
+		};
+	}
+	const was = shownAs(mirror.to, mirror.body, mirrorFiles(mirror, theirs?.files ?? []), theirs?.quote);
+	return { mirror: { ...mirror, awaits: null, unanswered: { opening, seq: mirror.seq, was } }, state };
+}
+
+/** Whether the main window has not answered this showing of the box yet. */
+export function mirrorUnanswered(mirror: QuickMirror): boolean {
+	return mirror.unanswered !== null;
+}
+
+/** Whether the person typed, sent or added a file in a showing the main
+ * window has not answered yet. */
+export function mirrorTypedUnanswered(mirror: QuickMirror): boolean {
+	return mirror.unanswered !== null && mirror.seq > mirror.unanswered.seq;
+}
+
+/** The state the box's words were taken from, as it tells the main window
+ * with what the person does. */
+export function mirrorOn(mirror: QuickMirror): QuickStateRef {
+	return { host: mirror.host ?? "", rev: mirror.on };
+}
+
+/** The box once `state` came, or undefined when none of it is shown: it is
+ * no newer than one taken from the same main window, or the box waits for
+ * the answer to its showing and this is not it (a state still on its way
+ * from the showing before is not what the person types on).
+ *
+ * The answer to a showing shows either what the box showed when it came up
+ * (whom, the words, the files, the reply), and then what the person typed
+ * or sent since stands and goes to the main window now, as done on that
+ * state; or something else, and then the box shows the state as it is:
+ * nothing typed on what an earlier showing left is written over a draft
+ * that changed since, and no Send of it goes.
+ *
+ * After that the words and the recipient follow the main window's only once
+ * it applied the box's last edit; until then they stay as typed. Then the
+ * box shows the draft as the main window holds it, also where that draft
+ * took none of the box's last words (a send of it on its way, a draft
+ * between windows): words typed before the box saw that are dropped, so
+ * nothing typed over an older draft is written later over what it became.
+ * Only words whose recipient is gone stay, with nobody chosen. */
 export function mirrorState(mirror: QuickMirror, state: QuickMessageState): QuickMirrorVerdict | undefined {
 	if (state.host === mirror.host && state.rev <= mirror.rev) return undefined;
-	const next = { ...mirror, host: state.host, rev: state.rev };
+	const showing = mirror.unanswered;
+	if (showing && !(state.opening?.from === mirror.me && state.opening.count === showing.opening)) return undefined;
+	const next = { ...mirror, host: state.host, rev: state.rev, unanswered: null, settled: showing?.seq ?? mirror.settled };
+	const shown = { ...next, awaits: null, on: state.rev, to: state.chosen, body: state.draft?.body ?? "" };
+	// A choice made before the answer came is the main window's to answer
+	// like any other, below: the words shown next are the chosen one's.
+	if (showing && mirror.awaits?.for !== "choice") {
+		const draft = state.draft;
+		const same = showing.was === shownAs(state.chosen, draft?.body ?? "", draft?.files ?? [], draft?.quote);
+		const { to, body } = mirror;
+		if (!same || mirror.seq === showing.seq || to === null) {
+			return { mirror: { ...shown, files: [], settled: mirror.seq }, asks: [], first: same ? "same" : "other" };
+		}
+		// Numbered anew: what goes now is the last thing the box did.
+		const seq = mirror.seq + 1;
+		const kept = { ...next, on: state.rev, seq, files: mirror.files.filter((file) => file.seq > showing.seq) };
+		if (mirror.awaits) {
+			const awaits = { seq, for: "send" as const };
+			return { mirror: { ...kept, awaits }, asks: [{ kind: "send", seq, to, body }], first: "same" };
+		}
+		return { mirror: kept, asks: [{ kind: "write", seq, to, body }], first: "same" };
+	}
 	if (mirror.host !== undefined && state.host !== mirror.host) return restarted(next, state);
 	// A file the main window answered for is in its draft, or was refused.
 	const answered = state.applied.from === mirror.me ? state.applied.seq : 0;
 	const files = mirror.files.filter((file) => file.seq > answered);
-	if (mirror.seq > 0 && answered < mirror.seq) return { mirror: { ...next, files }, asks: [] };
-	return {
-		mirror: { ...next, files, awaits: null, to: state.chosen, body: state.draft?.body ?? "" },
-		asks: [],
-	};
+	if (mirror.seq > next.settled && answered < mirror.seq) return { mirror: { ...next, files }, asks: [] };
+	// Words of this box that had nobody to be kept for, theirs gone: they are
+	// only here, and stay shown with nobody to go to until the person picks
+	// someone, whose own draft the box shows then.
+	if (state.applied.from === mirror.me && state.applied.unwritten && state.chosen === null) {
+		return { mirror: { ...next, files, awaits: null, to: null }, asks: [] };
+	}
+	return { mirror: { ...shown, files }, asks: [] };
 }
 
-/** A main window that started again lost its draft with it: the words the
- * box shows are the only copy. They stay, and go to the new one for the
- * recipient shown while it is still listed; a Send it never answered is not
- * sent again by itself. Only a box with no words takes the new one's. */
+/** A main window that started again while the box was shown lost its draft
+ * with it: the words the box shows are the only copy. They stay, and go to
+ * the new one for the recipient shown while it is still listed; a Send it
+ * never answered is not sent again by itself. Only a box with no words
+ * takes the new one's. */
 function restarted(next: QuickMirror, state: QuickMessageState): QuickMirrorVerdict {
-	const kept = { ...next, awaits: null, files: [] };
+	// Given to the new one on the state that showed it is new.
+	const kept = { ...next, awaits: null, on: state.rev, files: [] };
 	if (!next.body.trim()) return { mirror: { ...kept, to: state.chosen, body: state.draft?.body ?? "" }, asks: [] };
 	const to = next.to;
 	const listed = to !== null && state.recipients.some((each) => each.id === to && each.kind !== "opensInDure");
