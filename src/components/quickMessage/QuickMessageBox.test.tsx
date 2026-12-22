@@ -260,6 +260,33 @@ describe("the quick message box (#3098)", () => {
 		expect(quickAsks()).toHaveLength(4);
 	});
 
+	it("takes those words along as well where the box is shown again with no word that it hid, and puts what is typed next after the draft that took them", async () => {
+		await show(state({ draft: draft({ body: "For the lead" }) }));
+		fireEvent.keyDown(field(), { key: "Tab" });
+		fireEvent.change(search(), { target: { value: "fix" } });
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		fireEvent.keyDown(search(), { key: "Enter" });
+		fireEvent.change(field("fixer"), { target: { value: "Hello" } });
+		// The native side says a second time that the box is shown: a new
+		// showing, which the page saw no hide before.
+		await act(async () => quickWindow.shown?.());
+		await act(async () => quickWindow.shown?.());
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([
+			{ kind: "choose", seq: 1, id: far.id },
+			{ kind: "write", seq: 2, to: far.id, body: "Hello", after: true },
+		]);
+		expect(field("fixer")).toHaveProperty("value", "");
+		// Typed on before the main window answered this showing.
+		fireEvent.change(field("fixer"), { target: { value: "there" } });
+		await answerQuickWindow(
+			state({ chosen: far.id, draft: draft({ body: "Fixer's own\nHello" }), applied: { from: quickBoxRun(), seq: 2 } }),
+		);
+		expect(field("fixer")).toHaveProperty("value", "Fixer's own\nHello\nthere");
+		await settleQuickWindow();
+		expect(quickAsks().slice(2)).toEqual([{ kind: "write", seq: 4, to: far.id, body: "Fixer's own\nHello\nthere" }]);
+	});
+
 	it("tells nobody of words typed and taken away again while a choice waits, and shows the chosen one's draft once the main window answers", async () => {
 		await show(state({ draft: draft({ body: "For the lead" }) }));
 		fireEvent.keyDown(field(), { key: "Tab" });

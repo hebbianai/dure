@@ -136,9 +136,10 @@ export function useQuickMessageMirror({
 		state,
 		latest: () => latest.current,
 		shown: (opening) => {
-			// Words typed in a showing that was answered go first, as its own.
-			// Nothing kept in one that was not goes in this one by itself.
-			flush();
+			// Words typed in a showing that was answered go first, as its own,
+			// also where the page never saw the box hide. Nothing kept in one
+			// that was not goes in this one by itself.
+			leave();
 			held.current = [];
 			const next = mirrorShown(latest.current, taken.current, opening);
 			update(next.mirror);

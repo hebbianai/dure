@@ -33,6 +33,9 @@ interface QuickUnanswered {
 	seq: number;
 	/** What the box showed then of the one it writes to (`shownAs`). */
 	was: string;
+	/** It came up for one just chosen, whose draft the main window had not
+	 * told it: an empty field, which is nothing of that draft to compare. */
+	unseen?: true;
 }
 
 export interface QuickMirror {
@@ -99,19 +102,21 @@ function shownAs(
  *
  * Words that were on their way when the box was last shown are shown as
  * gone: the main window hides the box once they went, and the box hears no
- * more of them. A choice of then counts as made. Where the showing before
- * was never answered, what was typed in it is still only here: it stays,
- * on what the box showed when that one began; a Send or a file of then is
- * not kept. */
+ * more of them. A choice of then counts as made; one the main window had
+ * not answered leaves the field empty, of a draft the box has not seen
+ * (`unseen`). Where the showing before was never answered, what was typed
+ * in it is still only here: it stays, on what the box showed when that one
+ * began; a Send or a file of then is not kept. */
 export function mirrorShown(
 	mirror: QuickMirror,
 	state: QuickMessageState | undefined,
 	opening: number,
 ): { mirror: QuickMirror; state: QuickMessageState | undefined } {
 	const before = mirror.unanswered;
+	const unseen = mirrorChoosing(mirror) ? ({ unseen: true } as const) : {};
 	if (before) {
 		const files = mirror.files.filter((file) => file.seq <= before.seq);
-		return { mirror: { ...mirror, awaits: null, files, unanswered: { ...before, opening } }, state };
+		return { mirror: { ...mirror, awaits: null, files, unanswered: { ...before, opening, ...unseen } }, state };
 	}
 	const theirs = mirror.to !== null && state?.chosen === mirror.to ? state.draft : null;
 	if (mirrorSending(mirror, state)) {
@@ -122,7 +127,7 @@ export function mirrorShown(
 		};
 	}
 	const was = shownAs(mirror.to, mirror.body, mirrorFiles(mirror, theirs?.files ?? []), theirs?.quote);
-	return { mirror: { ...mirror, awaits: null, unanswered: { opening, seq: mirror.seq, was } }, state };
+	return { mirror: { ...mirror, awaits: null, unanswered: { opening, seq: mirror.seq, was, ...unseen } }, state };
 }
 
 /** Whether the main window has not answered this showing of the box yet. */
@@ -152,7 +157,10 @@ export function mirrorOn(mirror: QuickMirror): QuickStateRef {
  * or sent since stands and goes to the main window now, as done on that
  * state; or something else, and then the box shows the state as it is:
  * nothing typed on what an earlier showing left is written over a draft
- * that changed since, and no Send of it goes.
+ * that changed since, and no Send of it goes. Where the box came up for one
+ * just chosen, it showed nothing of that one's draft to compare: what was
+ * typed on its empty field goes after the draft the answer tells, and an
+ * Enter of then sends nothing, the person not having seen those words.
  *
  * Words typed while a choice waited for its answer were typed on a field
  * shown empty. The answer says what the chosen one's draft holds: they go
@@ -183,8 +191,24 @@ export function mirrorState(mirror: QuickMirror, state: QuickMessageState): Quic
 	if (showing) {
 		const shown = { ...next, awaits: null, on: state.rev, to: state.chosen, body: state.draft?.body ?? "" };
 		const draft = state.draft;
-		const same = showing.was === shownAs(state.chosen, draft?.body ?? "", draft?.files ?? [], draft?.quote);
 		const { to, body } = mirror;
+		if (showing.unseen) {
+			if (to === null || state.chosen !== to) {
+				return { mirror: { ...shown, files: [], settled: mirror.seq }, asks: [], first: "other" };
+			}
+			// A file added since was added for that one, and goes now.
+			const files = mirror.files.filter((file) => file.seq > showing.seq);
+			if (!body.trim()) return { mirror: { ...shown, files, settled: mirror.seq }, asks: [], first: "same" };
+			const told = quickWordsAfter(draft?.body ?? "", body);
+			// Numbered anew: what goes now is the last thing the box did.
+			const seq = mirror.seq + 1;
+			return {
+				mirror: { ...next, awaits: null, on: state.rev, seq, body: told, files },
+				asks: [{ kind: "write", seq, to, body: told }],
+				first: "same",
+			};
+		}
+		const same = showing.was === shownAs(state.chosen, draft?.body ?? "", draft?.files ?? [], draft?.quote);
 		if (!same || mirror.seq === showing.seq || to === null) {
 			return { mirror: { ...shown, files: [], settled: mirror.seq }, asks: [], first: same ? "same" : "other" };
 		}

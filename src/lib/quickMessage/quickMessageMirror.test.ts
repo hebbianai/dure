@@ -257,6 +257,49 @@ describe("the quick message box's words", () => {
 		expect(mirror).toMatchObject({ to: "ray", body: "For Ray", awaits: null });
 	});
 
+	it("puts what is typed in a box shown again for one just chosen after the draft the answer tells, which the box had never seen, and sends nothing for an Enter of then", () => {
+		const last = state({ rev: 4, body: "For the lead" });
+		// Chosen, typed for and left before the main window answered.
+		let mirror = mirrorChoose(take(quickMirror("box-1"), last), "ray");
+		mirror = mirrorLeaves(mirrorWrite(mirror, "Deploy at 5")).mirror;
+		mirror = shown(mirror, last);
+		expect(mirror).toMatchObject({ to: "ray", body: "", awaits: null });
+		const ray = answer(2, { rev: 5, chosen: "ray", body: "For Ray\nDeploy at 5", applied: { from: "box-1", seq: 2 } });
+		// Nothing typed: the answer is shown as it is, and nothing is told.
+		expect(mirrorState(mirror, ray)).toMatchObject({
+			first: "same",
+			asks: [],
+			mirror: { body: "For Ray\nDeploy at 5", awaits: null },
+		});
+		// Typed on the empty field: after the draft, as typed on that state.
+		const typed = mirrorState(mirrorWrite(mirror, "and tag it"), ray);
+		expect(typed?.asks).toEqual([{ kind: "write", seq: 4, to: "ray", body: "For Ray\nDeploy at 5\nand tag it" }]);
+		expect(typed?.mirror).toMatchObject({ body: "For Ray\nDeploy at 5\nand tag it", awaits: null });
+		expect(typed && mirrorOn(typed.mirror)).toEqual({ host: "host-1", rev: 5 });
+		// An Enter of then is no Send of words the person had not seen.
+		const entered = mirrorState(mirrorSend(mirrorWrite(mirror, "and tag it")), ray);
+		expect(entered?.asks).toEqual([{ kind: "write", seq: 5, to: "ray", body: "For Ray\nDeploy at 5\nand tag it" }]);
+		expect(entered && mirrorWaits(entered.mirror)).toBe(false);
+		// Another is chosen by then: the state as it is.
+		expect(mirrorState(mirrorWrite(mirror, "and tag it"), answer(2, { rev: 5, body: "For the lead" }))).toMatchObject({
+			first: "other",
+			asks: [],
+			mirror: { to: "lead", body: "For the lead" },
+		});
+	});
+
+	it("writes nothing over a draft the box chose away from and back to as it came up, then hid and was shown again: it had not seen that draft since", () => {
+		const last = state({ rev: 4, body: "Old words" });
+		let mirror = shown(take(quickMirror("box-1"), last), last);
+		mirror = mirrorChoose(mirrorChoose(mirror, "ray"), "lead");
+		// Hidden before the main window answered, and shown again.
+		mirror = shown(mirror, last, 3);
+		expect(mirror).toMatchObject({ to: "lead", body: "", awaits: null });
+		const verdict = mirrorState(mirror, answer(3, { rev: 5, body: "Old words", applied: { from: "box-1", seq: 2 } }));
+		expect(verdict?.asks).toEqual([]);
+		expect(verdict?.mirror).toMatchObject({ to: "lead", body: "Old words", awaits: null });
+	});
+
 	it("keeps what was typed in a showing that was never answered for the next one, on what the box showed when the first began; not its Send or its file", () => {
 		const last = state({ rev: 4, body: "Old" });
 		let mirror = shown(take(quickMirror("box-1"), last), last);
