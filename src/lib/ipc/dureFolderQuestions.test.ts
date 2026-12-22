@@ -1,6 +1,51 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { readFolderQuestions, settleFolderQuestion } from "./dureFolderQuestions";
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", async (original) => ({
+	...(await original<typeof import("@tauri-apps/api/core")>()),
+	invoke,
+}));
+
+const answered = (result: object, generation = "generation-1") => ({
+	schemaVersion: 1,
+	backendId: "dure-local",
+	backendGeneration: generation,
+	routeAuthority: {
+		schemaVersion: 1,
+		profileId: "local",
+		revision: `sha256:${"a".repeat(64)}`,
+		backend: { id: "dure-local", generation },
+		target: { kind: "local" },
+	},
+	result: { schemaVersion: 1, ...result },
+});
+
+describe("the person's answer", () => {
+	it("counts though the questions were read again while the Agent started", async () => {
+		let launched: (raw: unknown) => void = () => undefined;
+		invoke.mockImplementation((_command, { operation }: { operation: string }) =>
+			operation === "agent_spawn.folder_question.settle"
+				? new Promise((resolve) => {
+						launched = resolve;
+					})
+				: Promise.resolve(answered({ questions: [] })),
+		);
+		const settled = settleFolderQuestion("run-1", "go_on");
+		await expect(readFolderQuestions()).resolves.toEqual([]);
+		launched(answered({ receipt: { state: "succeeded" } }));
+		await expect(settled).resolves.toEqual({ state: "succeeded" });
+	});
+
+	it("counts after the backend was replaced", async () => {
+		invoke.mockResolvedValue(answered({ questions: [] }));
+		await readFolderQuestions();
+		invoke.mockResolvedValue(answered({ receipt: { state: "succeeded" } }, "generation-2"));
+		await expect(settleFolderQuestion("run-1", "go_on")).resolves.toEqual({ state: "succeeded" });
+	});
+});
 
 /** Every source file under `folder` whose text matches `pattern`. */
 function naming(folder: string, pattern: RegExp): string[] {

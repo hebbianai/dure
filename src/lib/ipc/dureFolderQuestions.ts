@@ -46,15 +46,19 @@ export interface FolderTrustGrant extends FolderTrustScope {
 	readonly atMs: number;
 }
 
-const request = createDureBackendRequester({
-	profileId: "local",
-	invalidResponseCode: "agent_folder_questions_response_invalid",
-	invalidResponseMessage: "ipc.dureRun.invalidResponse",
-	backendChangedCode: "agent_folder_questions_backend_changed",
-	backendChangedMessage: "ipc.dureBackend.generationChanged",
-	requestFailedCode: "agent_folder_questions_transport_failed",
-	requestFailedMessage: "ipc.dureRun.requestFailed",
-});
+/** A new one for each request: an answer launches an Agent, and the questions
+ * are read again before it returns. With one shared, that later read would make
+ * the answer's reply count as outdated. */
+const requester = () =>
+	createDureBackendRequester({
+		profileId: "local",
+		invalidResponseCode: "agent_folder_questions_response_invalid",
+		invalidResponseMessage: "ipc.dureRun.invalidResponse",
+		backendChangedCode: "agent_folder_questions_backend_changed",
+		backendChangedMessage: "ipc.dureBackend.generationChanged",
+		requestFailedCode: "agent_folder_questions_transport_failed",
+		requestFailedMessage: "ipc.dureRun.requestFailed",
+	});
 
 function invalidResponse(): DureBackendRequestError {
 	return new DureBackendRequestError(
@@ -102,7 +106,7 @@ function parseQuestion(value: unknown): FolderQuestion {
 
 /** Every question that waits, oldest first. */
 export async function readFolderQuestions(): Promise<readonly FolderQuestion[]> {
-	const { result } = await request(
+	const { result } = await requester()(
 		"agent_spawn.folder_questions",
 		{ schemaVersion: 1 },
 		{ kind: "complete_selected_snapshot" },
@@ -118,7 +122,7 @@ export async function settleFolderQuestion(
 	operationId: string,
 	outcome: "go_on" | "end",
 ): Promise<Record<string, unknown>> {
-	const { result } = await request("agent_spawn.folder_question.settle", {
+	const { result } = await requester()("agent_spawn.folder_question.settle", {
 		schemaVersion: 1,
 		operationId,
 		outcome,
