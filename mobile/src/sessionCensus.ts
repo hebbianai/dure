@@ -1,6 +1,7 @@
 import type { HubSessions } from "./allSessions";
 import { type RememberedListing, type ServerReport, rememberListings } from "./census";
 import { describeError, errorCode } from "./commandError";
+import { withHubOfflineSince } from "./hubQuiet";
 import { hubListing, lastHubFailure } from "./hubs";
 import { t } from "./i18n";
 import { type HubLayout, type HubProbe, type HubRow, ipc } from "./ipc";
@@ -285,8 +286,14 @@ export function createSessionCensus(options: {
         if (probe.layout) layouts = { ...layouts, [hub.id]: probe.layout };
       }
       const hubErrors = { ...current.hubErrors, [hub.id]: lastHubFailure(current.hubErrors[hub.id], failure) };
-      const patch = { hubSessions: sessions, hubLayouts: layouts, hubErrors };
-      if (explicit || JSON.stringify(patch) !== JSON.stringify({
+      const hubs = withHubOfflineSince(current.hubs, hub.id, failure, Date.now());
+      const patch = {
+        ...(hubs ? { hubs } : {}),
+        hubSessions: sessions,
+        hubLayouts: layouts,
+        hubErrors,
+      };
+      if (explicit || hubs || JSON.stringify(patch) !== JSON.stringify({
         hubSessions: current.hubSessions, hubLayouts: current.hubLayouts, hubErrors: current.hubErrors,
       })) publish(patch);
       // Boxes a computer stopped listing go back to the phone's own census now,

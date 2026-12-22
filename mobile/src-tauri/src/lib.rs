@@ -803,7 +803,7 @@ async fn ssh_agent_prompt(
     expected_terminal_epoch: String,
     expected_conversation_id: Option<String>,
     accepts_input_while_working: bool,
-) -> Result<dure_hub_protocol::conversation::HubAgentPromptResult, CommandError> {
+) -> Result<server_conversation::ServerAgentPromptResult, CommandError> {
     let (entry, keys) = target_for(&app, &server_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let key = identity_store::load(&keys, &entry.id, KeyRole::Attach)?;
@@ -1246,6 +1246,8 @@ async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
             if unpair::takes_back_grant(&refusal.code) {
                 let _guard = device_reset::mutation_guard(generation)?;
                 unpair::take_back_grant(&pairing_stores(&app)?, &id, &asked_with)?;
+            } else if refusal.code == "hub_computer_offline" {
+                remember_hub_offline(&app, &id, generation);
             }
             return Err(refusal);
         }
@@ -1253,6 +1255,25 @@ async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
 
     remember_catalog(&app, &mut probe, generation);
     Ok(remember_layout(&app, probe, generation))
+}
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// Records when this phone first saw `hub_computer_offline` for `id` (#2537).
+fn remember_hub_offline(app: &AppHandle, id: &str, generation: device_reset::ConfigGeneration) {
+    if let Ok(path) = hub_store_path(app) {
+        let at_unix_ms = now_unix_ms();
+        let guard = || device_reset::mutation_guard(generation);
+        hub_store::change(&path, guard, |document| {
+            hub_store::note_offline(document, id, at_unix_ms)
+        });
+    }
 }
 
 /// Keeps what this computer's catalog says of itself on its entry, for the
@@ -2652,6 +2673,7 @@ fn hub_list(app: AppHandle) -> Result<Vec<HubRow>, CommandError> {
             endpoint: entry.endpoint,
             relay_offered: entry.relay_endpoint.is_some(),
             account: entry.account,
+            offline_since_unix_ms: entry.offline_since_unix_ms,
         })
         .collect())
 }
@@ -2925,6 +2947,10 @@ pub struct HubRow {
     /// For a full Host's own hub (#2247), the account it runs as, from its
     /// code: which rows are that account's. None for a computer.
     pub account: Option<dure_hub_protocol::offer::HostMachine>,
+    /// When this phone first found nobody at the relay for this hub since its
+    /// last answer (`hub_computer_offline`, #2537), in Unix milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offline_since_unix_ms: Option<u64>,
 }
 
 /// 폰 화면이 그리는 것.

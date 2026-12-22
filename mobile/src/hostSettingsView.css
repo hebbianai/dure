@@ -91,6 +91,13 @@
   white-space: nowrap;
 }
 
+.host-settings__endpoint--quiet {
+  overflow: visible;
+  font: var(--settings-detail-font);
+  text-overflow: clip;
+  white-space: normal;
+}
+
 .host-settings__chevron {
   color: var(--muted-foreground);
 }
@@ -297,7 +304,7 @@
   min-height: var(--settings-detail-row-height);
   align-items: center;
   gap: var(--settings-inline-gap);
-  padding: 0 var(--settings-inline-gap) 0 var(--settings-gutter);
+  padding: 8px var(--settings-inline-gap) 8px var(--settings-gutter);
 }
 
 /* `.host-settings__remove` sized as an inline trailing control. */
