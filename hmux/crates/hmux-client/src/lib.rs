@@ -141,7 +141,8 @@ pub use error::{ClientError, HostErrorCode, RetryDirective};
 #[cfg(feature = "local-runtime")]
 pub use exact_discovery::{
     EXACT_DISCOVERY_WORKER_SUBCOMMAND, ExactDiscoveryLookupRequest, ExactDiscoveryLookupResponse,
-    ExactDiscoveryWorker, inspect_local_sessions_exact_isolated, serve_exact_discovery_lookup,
+    ExactDiscoveryWorker, exact_discovery_default_budget, inspect_local_sessions_exact_isolated,
+    inspect_local_sessions_exact_isolated_default, serve_exact_discovery_lookup,
 };
 #[cfg(all(feature = "local-runtime", any(unix, windows)))]
 pub use exited_retirement::CompletedStandaloneTargetLifecycle;
