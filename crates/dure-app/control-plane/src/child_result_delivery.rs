@@ -787,9 +787,10 @@ async fn deliver_outcome(
         LinkedParent::Here(parent) => parent.clone(),
         LinkedParent::Client(parent) => {
             // The computer names the outcome in its own words, and quotes
-            // what this backend knows of the limit.
+            // what this backend knows of the limit or the question.
             let said = match &limit {
                 Some(stop) => Some(stop.summary()),
+                None if at_first_run_prompt => Some(format!("It {AT_FIRST_RUN_PROMPT}.")),
                 None => answer.await,
             };
             leave_for_client(state, operation_id, child, &observed, parent, said).await?;
@@ -956,7 +957,8 @@ async fn send_message(
 
 /// Leaves the outcome for an agent of a computer in its client outbox. The
 /// computer writes every word its agent reads, and quotes what the child
-/// `said`: the start of its answer, or the limit it stopped at.
+/// `said`: the start of its answer, the limit it stopped at, or the one-time
+/// question it stands at.
 async fn leave_for_client(
     state: &ServiceState,
     operation_id: &OperationIdV1,
@@ -1494,6 +1496,10 @@ fn outcome_digest(operation_id: &OperationIdV1, parent: &ChildParent, marker: &s
     short_hex(&hash.finalize())
 }
 
+/// What a child at its provider's one-time question does, after its name.
+const AT_FIRST_RUN_PROMPT: &str =
+    "is asking once whether to turn on Code Mode, and only a person decides that";
+
 /// What this backend knows of an outcome beyond its name.
 #[derive(Clone, Copy)]
 pub(crate) enum OutcomeDetail<'a> {
@@ -1534,9 +1540,7 @@ pub(crate) fn result_message(
     let title = format!("{name} {phrase}");
     let state = match outcome {
         ChildOutcomeV1::TurnCompleted => "finished a turn and is waiting for more work",
-        ChildOutcomeV1::InputRequired if at_first_run_prompt => {
-            "is asking once whether to turn on Code Mode, and only a person decides that"
-        }
+        ChildOutcomeV1::InputRequired if at_first_run_prompt => AT_FIRST_RUN_PROMPT,
         ChildOutcomeV1::InputRequired => "is waiting for input",
         ChildOutcomeV1::DialogOpen => "has a dialog open in its terminal, which is answered there",
         ChildOutcomeV1::HeldPrompts => {

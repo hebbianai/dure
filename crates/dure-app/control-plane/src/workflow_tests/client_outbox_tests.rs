@@ -593,6 +593,63 @@ async fn a_result_left_for_a_computer_says_which_limit_stopped_the_child() {
     );
 }
 
+/// A child at Claude's one-time question leaves what it asks for the computer
+/// to quote: the outcome alone says only `input_required` (#3392).
+#[tokio::test]
+async fn a_result_left_for_a_computer_says_that_the_child_asks_about_code_mode() {
+    let (_root, state, _launcher, _prompts) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentClient": { "clientId": COMPUTER, "agentId": "agent-on-the-computer" } }),
+    )
+    .await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let read = || {
+        outbox_request(
+            &state,
+            "client_outbox.read",
+            read_body_accepting(0, &["message", "child_result"]),
+        )
+    };
+    // The read links the computer.
+    read().await.unwrap();
+    report_child(
+        &state,
+        &authority,
+        "ready",
+        "waiting",
+        ("input_required", Some("first-run-1")),
+        "0",
+    );
+    let path = state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{}.json", authority.session_id));
+    let mut report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    report["agentRuntimeState"]["input_reason"] = json!("first_run_prompt");
+    std::fs::write(&path, report.to_string()).unwrap();
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert_eq!(
+        read().await.unwrap()["entries"][0]["content"],
+        json!({
+            "kind": "child_result",
+            "operationId": child.operation_id.as_str(),
+            "outcome": "input_required",
+            "response":
+                "It is asking once whether to turn on Code Mode, and only a person decides that."
+        })
+    );
+}
+
 /// A Run started by an agent on a computer records that agent as its
 /// `parentClient`: validated and kept in the Run's request. A computer ID
 /// that isn't one is refused.
