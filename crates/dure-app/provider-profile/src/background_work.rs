@@ -224,6 +224,43 @@ pub(crate) fn read_claude_pending_wakeup_at(
         .filter(|wakeup| wakeup.due_unix_ms.saturating_add(EARLY_FIRE_ROOM_MS) >= as_of_unix_ms)
 }
 
+/// Whether prompts the conversation scheduled for itself, a cron job's or a
+/// wakeup's, started every turn in `conversation_file` after
+/// `since_unix_ms`, and at least one did. Claude Code (2.1.346 to 2.1.354)
+/// names what started a turn on its prompt's record. A prompt that names
+/// nothing, or anything else, such as a person or Claude Code's own continue
+/// at a limit's reset, is not a scheduled one. With `or_task_reports`, the
+/// report of a task left in the background may have started a turn as well,
+/// which can go on with what the conversation did before. False when the file
+/// can't say.
+pub fn only_scheduled_claude_turns_since(
+    conversation_file: &Path,
+    since_unix_ms: u64,
+    or_task_reports: bool,
+) -> bool {
+    only_scheduled_claude_turns_since_at(
+        conversation_file,
+        since_unix_ms,
+        or_task_reports,
+        &Limits::default(),
+    )
+}
+
+pub(crate) fn only_scheduled_claude_turns_since_at(
+    conversation_file: &Path,
+    since_unix_ms: u64,
+    or_task_reports: bool,
+    limits: &Limits,
+) -> bool {
+    let after = |at: Option<u64>| at.is_some_and(|at| at > since_unix_ms);
+    with_scan(conversation_file, limits, |scan| {
+        after(scan.scheduled_prompt_at)
+            && !after(scan.other_prompt_at)
+            && (or_task_reports || !after(scan.task_report_at))
+    })
+    .unwrap_or(false)
+}
+
 fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -339,6 +376,16 @@ struct Scan {
     /// The prompt of a cron job whose fire record came last: a terminal
     /// session writes the fired prompt right after it.
     cron_fire: Option<u64>,
+    /// When the last prompt the conversation scheduled came.
+    scheduled_prompt_at: Option<u64>,
+    /// When the last prompt came that the conversation neither scheduled nor
+    /// got from its own background work: a person's, another agent's, or one
+    /// of Claude Code's own.
+    other_prompt_at: Option<u64>,
+    /// When the last report of a background task came.
+    task_report_at: Option<u64>,
+    /// The file's start was skipped, and no record read since says when.
+    start_skipped: bool,
 }
 
 const MAX_SCANS: usize = 256;
@@ -360,6 +407,7 @@ impl Scan {
             *self = Scan::default();
             self.offset = length.saturating_sub(main_bytes);
             if self.offset > 0 {
+                self.start_skipped = true;
                 // Start one byte earlier so a record exactly on the boundary
                 // is kept; the partial record before it is skipped below.
                 self.offset -= 1;
@@ -466,10 +514,55 @@ impl Scan {
         }
     }
 
+    /// Keeps when the prompt in `record` came, and whether the conversation
+    /// scheduled it or a task it left in the background reported back. A tool's
+    /// result, what Claude Code adds to a turn (meta, with no origin) and a
+    /// compaction's summary are none.
+    fn note_prompt(&mut self, record: &Value, at: u64) {
+        // The part that was skipped may hold any prompt.
+        if std::mem::take(&mut self.start_skipped) {
+            self.other_prompt_at = Some(at);
+        }
+        let text = |pointer: &str| record.pointer(pointer).and_then(Value::as_str);
+        let origin = match text("/type") {
+            Some("user") => {
+                let answers_a_tool = record
+                    .pointer("/message/content")
+                    .and_then(Value::as_array)
+                    .is_some_and(|blocks| {
+                        blocks.iter().any(|block| {
+                            block.get("type").and_then(Value::as_str) == Some("tool_result")
+                        })
+                    });
+                let origin = text("/turnOrigin");
+                if answers_a_tool
+                    || is_true(record.get("isCompactSummary"))
+                    || (origin.is_none() && is_true(record.get("isMeta")))
+                {
+                    return;
+                }
+                origin
+            }
+            // A prompt sent while a turn ran joins that turn.
+            Some("attachment") if text("/attachment/type") == Some("queued_command") => {
+                (text("/attachment/commandMode") == Some("task-notification"))
+                    .then_some("task_notification")
+            }
+            _ => return,
+        };
+        match origin {
+            Some("scheduled") => self.scheduled_prompt_at = self.scheduled_prompt_at.max(Some(at)),
+            Some("task_notification") => self.task_report_at = self.task_report_at.max(Some(at)),
+            _ => self.other_prompt_at = self.other_prompt_at.max(Some(at)),
+        }
+    }
+
     fn line(&mut self, line: &str) {
         // Most lines are messages and tool output; parse only those that can
-        // start or end background work or a scheduled prompt.
+        // start or end background work or a scheduled prompt, or are a prompt.
         if !(line.contains("\"tool_use\"")
+            || line.contains("\"type\":\"user\"")
+            || line.contains("queued_command")
             || line.contains("\"tool_result\"")
             || line.contains("\"isMeta\":true")
             || line.contains("task-notification")
@@ -485,6 +578,9 @@ impl Scan {
             .get("timestamp")
             .and_then(Value::as_str)
             .and_then(parse_unix_ms);
+        if let Some(at) = at {
+            self.note_prompt(&record, at);
+        }
         match record.get("type").and_then(Value::as_str) {
             Some("assistant") => collect_calls(&record, at, &mut self.calls, &mut self.ended),
             Some("user") => {

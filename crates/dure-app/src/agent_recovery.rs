@@ -617,8 +617,19 @@ pub trait AgentRecoveryStore: Send + Sync {
 
     fn agents_with_recovery(&self) -> DomainStoreFuture<'_, Vec<AgentIdV1>>;
 
+    /// Whether all that followed the failure of an unfinished conversation
+    /// attempt that waits for a reset is turns the provider began by itself,
+    /// ended or still running: nobody wrote to the conversation, and none of
+    /// them failed or was stopped. What began them, the timeline doesn't say.
+    fn agent_recovery_wait_unwritten<'a>(
+        &'a self,
+        attempt_id: &'a str,
+    ) -> DomainStoreFuture<'a, bool>;
+
     /// Atomically retains the exact continuation and admits its existing
-    /// turn effect. Replays never receive a fresh execution claim.
+    /// turn effect. Replays never receive a fresh execution claim. A wait for
+    /// a reset also outlives what `agent_recovery_wait_unwritten` names: the
+    /// caller has checked that the conversation scheduled those turns.
     fn prepare_agent_recovery_turn<'a>(
         &'a self,
         attempt_id: &'a str,

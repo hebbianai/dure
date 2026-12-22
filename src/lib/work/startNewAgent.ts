@@ -351,14 +351,25 @@ async function completeStart(
 			recovery: lifecycle.recovery,
 		};
 		if (lifecycle.state === "retry_required") {
+			const { stage, errorCode, detail } = lifecycle.recovery;
+			const worktree = asRecord(planned.worktree);
+			const sentence =
+				request.cloud && cloudProvider(request.provider)?.failure(errorCode);
 			throw stageFailed(
-				lifecycle.recovery.stage,
-				lifecycle.recovery.errorCode,
-				(request.cloud &&
-					cloudProvider(request.provider)?.failure(
-						lifecycle.recovery.errorCode,
-					)) ??
-					lifecycle.recovery.detail,
+				{
+					stage,
+					errorCode,
+					...(detail ? { detail } : {}),
+					providerId: request.provider,
+					...(worktree?.kind === "dedicated" &&
+					typeof worktree.branch === "string"
+						? { branch: worktree.branch }
+						: {}),
+					...(request.cloud ? { cloud: true } : {}),
+					// New holds the request, and its account with it.
+					sameAccount: true,
+					...(sentence ? { sentence } : {}),
+				},
 				details,
 			);
 		}
@@ -368,7 +379,9 @@ async function completeStart(
 				"agent_run_start_pending",
 			lifecycle.state === "prompt_delivery_uncertain"
 				? t("work.new.promptUncertain")
-				: t("work.new.startPending"),
+				: lifecycle.terminalCode
+					? t("agents.startFailure.general")
+					: t("work.new.startPending"),
 			details,
 		);
 	}

@@ -292,7 +292,7 @@ describe("runQuickDispatch", () => {
 		expect(deps.complete).not.toHaveBeenCalled();
 		expect(deps.fail).toHaveBeenCalledWith("qd_1", {
 			code: "claude_conversation_host_attach_failed",
-			message: "structured_launch failed",
+			message: t("agents.startFailure.general"),
 			atMs: 42,
 		});
 		expect(outcome(deps)).toEqual({ done: 0, failed: 1 });

@@ -22,8 +22,8 @@ use std::path::Path;
 
 use dure_app::{AgentInteractionBindingV1, AgentRuntimeScheduledPromptV1, AgentRuntimeSelectionV1};
 use dure_provider_profile::background_work::{
-    BackgroundWorkList, PendingWakeup, ScheduledPrompt, read_claude_background_work,
-    read_claude_pending_wakeup, read_claude_scheduled_prompts,
+    BackgroundWorkList, PendingWakeup, ScheduledPrompt, only_scheduled_claude_turns_since,
+    read_claude_background_work, read_claude_pending_wakeup, read_claude_scheduled_prompts,
 };
 use dure_provider_profile::transcript::{find_claude_conversation, safe_id};
 use hmux_client::ManagedStopQuiescenceFence;
@@ -175,6 +175,33 @@ pub(crate) async fn dropped_wakeup(
         wakeup_in_projects(projects, &conversation, as_of_unix_ms)
     })
     .await
+}
+
+/// Whether only prompts this Claude conversation scheduled for itself, and with
+/// `or_task_reports` tasks it left in the background, started turns in it since
+/// `since_unix_ms`, by the records of the account it runs on; false when they
+/// can't say.
+pub(crate) async fn only_scheduled_turns_since(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: &str,
+    since_unix_ms: u64,
+    or_task_reports: bool,
+) -> bool {
+    let conversation = conversation.to_owned();
+    read_records(state, source, move |projects| {
+        if !safe_id(&conversation) {
+            return None;
+        }
+        let (_, file) = find_claude_conversation(projects, &conversation)?;
+        Some(only_scheduled_claude_turns_since(
+            &file,
+            since_unix_ms,
+            or_task_reports,
+        ))
+    })
+    .await
+    .unwrap_or(false)
 }
 
 fn wakeup_in_projects(
