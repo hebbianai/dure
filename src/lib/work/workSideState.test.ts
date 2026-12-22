@@ -18,6 +18,12 @@ describe("workSideState", () => {
 			"files",
 			"about",
 		]);
+		expect(workSideTabs({ hasTeam: false, hasTerminal: true })).toEqual([
+			"work",
+			"files",
+			"terminal",
+			"about",
+		]);
 	});
 
 	it("keeps review out of the side tab bar and falls back to work when resolved as a tab", () => {

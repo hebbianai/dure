@@ -202,6 +202,7 @@ async fn a_query_that_ends_by_itself_leaves_input_to_a_relaunch() {
         .attach(ClaudeConversationAttachmentV1 {
             binding: binding(2),
             cwd: temporary.path().to_path_buf(),
+            launch_settings: Default::default(),
             environment: BTreeMap::new(),
             permission_mode: dure_app::ProviderPermissionModeV1::Default,
             model: None,
@@ -225,6 +226,7 @@ async fn a_query_that_ends_by_itself_leaves_input_to_a_relaunch() {
             .attach(ClaudeConversationAttachmentV1 {
                 binding: binding(1),
                 cwd: temporary.path().to_path_buf(),
+                launch_settings: Default::default(),
                 environment: BTreeMap::from([
                     ("DURE_FIXTURE_REFUSES".into(), "In its own words.".into()),
                     ("DURE_FIXTURE_REFUSAL".into(), reason.into()),
@@ -388,6 +390,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
             host.attach(ClaudeConversationAttachmentV1 {
                 binding: binding(index),
                 cwd: temporary.path().to_path_buf(),
+                launch_settings: Default::default(),
                 environment: BTreeMap::from([(
                     "CLAUDE_CONFIG_DIR".into(),
                     config.to_string_lossy().into_owned(),
@@ -421,6 +424,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
         .attach(ClaudeConversationAttachmentV1 {
             binding: binding(3),
             cwd: temporary.path().to_path_buf(),
+            launch_settings: Default::default(),
             environment: BTreeMap::from([("DURE_TEST_HISTORY_INCOMPLETE".into(), "1".into())]),
             permission_mode: dure_app::ProviderPermissionModeV1::Default,
             model: None,
@@ -527,6 +531,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
         .attach(ClaudeConversationAttachmentV1 {
             binding: binding(1),
             cwd: temporary.path().to_path_buf(),
+            launch_settings: Default::default(),
             environment: BTreeMap::from([(
                 "CLAUDE_CONFIG_DIR".into(),
                 temporary
@@ -551,6 +556,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
         .attach(ClaudeConversationAttachmentV1 {
             binding: binding(1),
             cwd: temporary.path().to_path_buf(),
+            launch_settings: Default::default(),
             environment: BTreeMap::from([(
                 "CLAUDE_CONFIG_DIR".into(),
                 temporary
@@ -602,6 +608,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
     host.attach(ClaudeConversationAttachmentV1 {
         binding: ghost_binding.clone(),
         cwd: temporary.path().to_path_buf(),
+        launch_settings: Default::default(),
         environment: BTreeMap::from([(
             "CLAUDE_CONFIG_DIR".into(),
             ghost_config.to_string_lossy().into_owned(),
@@ -635,6 +642,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
         .attach(ClaudeConversationAttachmentV1 {
             binding: ghost_binding.clone(),
             cwd: temporary.path().to_path_buf(),
+            launch_settings: Default::default(),
             environment: BTreeMap::from([(
                 "CLAUDE_CONFIG_DIR".into(),
                 ghost_config.to_string_lossy().into_owned(),

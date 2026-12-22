@@ -55,6 +55,82 @@ export function openHmuxManagedTerminalOn(
 	});
 }
 
+export interface ManagedShellSessionReceipt {
+	readonly created: Awaited<ReturnType<typeof hmux.createManagedShell>>;
+	readonly cwd: string;
+	readonly idempotencyKey: string;
+	readonly stopFence: HmuxManagedStopFenceV1;
+	readonly binding: ReturnType<typeof hmuxManagedBinding> & {
+		readonly createIdempotencyKey: string;
+		readonly stopFence: HmuxManagedStopFenceV1;
+	};
+	readonly compensate: () => Promise<void>;
+}
+
+/** Create a managed Hmux shell Host without coupling it to a Dockview pane. */
+export async function createHmuxManagedShellSession(options: {
+	readonly cwd?: string;
+	readonly terminalEnv?: TerminalEnvironment;
+	readonly requestedSessionId?: string;
+} = {}): Promise<ManagedShellSessionReceipt> {
+	const requestedSessionId =
+		options.requestedSessionId ?? `term-${nanoid(8)}`;
+	const launchCwd = options.cwd || (await homeDir());
+	const idempotencyKey = `shell_${requestedSessionId}`;
+	const created = await hmux.createManagedShell({
+		idempotencyKey,
+		sessionId: requestedSessionId,
+		workspaceId: HMUX_LOCAL_SHELL_WORKSPACE_ID,
+		cwd: launchCwd,
+		columns: 120,
+		rows: 30,
+		terminalEnv: options.terminalEnv,
+		terminalDefaultColors: currentTerminalDefaultColors(),
+	});
+	const compensate = async () => {
+		if (created.outcome === "created") {
+			await hmux
+				.stopManagedCreateChain(
+					idempotencyKey,
+					requestedSessionId,
+					HMUX_LOCAL_SHELL_WORKSPACE_ID,
+				)
+				.catch((cleanupError) => {
+					console.error(
+						`[hmux managed shell] lifetime cleanup failed for ${requestedSessionId}: ${cleanupError}`,
+					);
+				});
+		}
+	};
+	const stopFence = created.session.stopFence;
+	if (
+		created.idempotencyKey !== idempotencyKey ||
+		created.session.sessionId !== requestedSessionId ||
+		created.session.workspaceId !== HMUX_LOCAL_SHELL_WORKSPACE_ID ||
+		created.session.sessionClass !== "managed" ||
+		!stopFence
+	) {
+		await compensate();
+		throw new Error("managed Hmux shell create receipt identity mismatch");
+	}
+	useStore.getState().setHmuxSessionMetadata(created.session);
+	return {
+		created,
+		cwd: launchCwd,
+		idempotencyKey,
+		stopFence,
+		binding: {
+			...hmuxManagedBinding(
+				created.session.sessionId,
+				created.session.workspaceId,
+			),
+			createIdempotencyKey: idempotencyKey,
+			stopFence,
+		},
+		compensate,
+	};
+}
+
 /** Create the managed Host before exposing its pane. Failed presentation
  * compensates only a lifetime created by this exact attempt; an idempotently
  * reused Host is never destroyed. */
@@ -67,31 +143,14 @@ export async function createHmuxManagedShellTerminalOn(
 	requestedSessionId: string = `term-${nanoid(8)}`,
 ) {
 	const desktopId = logicalDesktopId ?? registeredDesktopIdFor(api);
-	const launchCwd = cwd || (await homeDir());
-	const idempotencyKey = `shell_${requestedSessionId}`;
-	const created = await hmux.createManagedShell({
-		idempotencyKey,
-		sessionId: requestedSessionId,
-		workspaceId: HMUX_LOCAL_SHELL_WORKSPACE_ID,
-		cwd: launchCwd,
-		columns: 120,
-		rows: 30,
+	const receipt = await createHmuxManagedShellSession({
+		cwd,
 		terminalEnv,
-		terminalDefaultColors: currentTerminalDefaultColors(),
+		requestedSessionId,
 	});
+	const { created, cwd: launchCwd, idempotencyKey, stopFence } = receipt;
 	let panel: IDockviewPanel;
 	try {
-		const stopFence = created.session.stopFence;
-		if (
-			created.idempotencyKey !== idempotencyKey ||
-			created.session.sessionId !== requestedSessionId ||
-			created.session.workspaceId !== HMUX_LOCAL_SHELL_WORKSPACE_ID ||
-			created.session.sessionClass !== "managed" ||
-			!stopFence
-		) {
-			throw new Error("managed Hmux shell create receipt identity mismatch");
-		}
-		useStore.getState().setHmuxSessionMetadata(created.session);
 		const targetApi = desktopId ? await waitForDesktopDockview(desktopId) : api;
 		if (!targetApi) {
 			throw new PaneCommandError(
@@ -131,19 +190,7 @@ export async function createHmuxManagedShellTerminalOn(
 			);
 		}
 	} catch (error) {
-		if (created.outcome === "created") {
-			await hmux
-				.stopManagedCreateChain(
-					idempotencyKey,
-					requestedSessionId,
-					HMUX_LOCAL_SHELL_WORKSPACE_ID,
-				)
-				.catch((cleanupError) => {
-					console.error(
-						`[hmux managed shell] lifetime cleanup failed for ${requestedSessionId}: ${cleanupError}`,
-					);
-				});
-		}
+		await receipt.compensate();
 		throw error;
 	}
 	return { ...created, panelId: panel.id };
