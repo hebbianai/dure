@@ -405,6 +405,35 @@ describe("projectStructuredRunAgent", () => {
 			interactionProfile: { backendProfileId: "remote-a" },
 		});
 	});
+
+	it("marks an ended Chat Run as exited without incrementing agentsStarted", async () => {
+		let current: CliManagedRunPresentationState = state();
+		const dependencies: StructuredRunPresentationDependencies = {
+			windowLabel: () => "main",
+			readState: () => current,
+			setState: (producer) => {
+				current = { ...current, ...producer(current) };
+			},
+			ensureProject: vi.fn(async () => project),
+			requestSpaceMount: vi.fn(),
+			waitForSpace: vi.fn(async () => ({})),
+			resolveReference: vi.fn(),
+			openAgent: vi.fn(() => "presented-pane"),
+		};
+
+		const agent = await presentStructuredRunInBackground(
+			{ ...run, providerConversationRef: "conversation-stopped-chat" },
+			{ projectPath: project.path, ended: true },
+			dependencies,
+		);
+
+		expect(agent).toMatchObject({
+			id: run.agentId,
+			conversationId: "conversation-stopped-chat",
+		});
+		expect(current.agentActivity[run.agentId]).toBe("exited");
+		expect(current.stats.agentsStarted).toBe(0);
+	});
 });
 
 describe("presentStructuredRun", () => {

@@ -65,6 +65,7 @@ import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import {
 	isDureBackendProfileIdV1,
 	isDureDomainIdV1,
+	isDureProviderConversationRefV1,
 } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	nonEmptyString,
@@ -452,6 +453,10 @@ function parseRuntimeSourceSnapshot(
 	const launchSelection = parseInspectedLaunchSelection(
 		source?.launchSelection,
 	);
+	const executionProfile =
+		source?.executionProfile === undefined
+			? undefined
+			: parseAgentExecutionProfileV1(source.executionProfile);
 	if (
 		!source ||
 		!requiredFields(source, [
@@ -462,7 +467,8 @@ function parseRuntimeSourceSnapshot(
 		!positiveInteger(source.selectionRevision) ||
 		(source.interactionProfile !== "native_cli" &&
 			source.interactionProfile !== "structured_protocol") ||
-		!launchSelection
+		!launchSelection ||
+		(source.executionProfile !== undefined && !executionProfile)
 	) {
 		return undefined;
 	}
@@ -470,6 +476,7 @@ function parseRuntimeSourceSnapshot(
 		selectionRevision: source.selectionRevision,
 		interactionProfile: source.interactionProfile,
 		launchSelection,
+		...(executionProfile ? { executionProfile } : {}),
 	};
 }
 
@@ -761,9 +768,22 @@ function parseInspectResult(
 		return { state: "unmanaged", agentId: expectedAgentId, ...common };
 	}
 	if (result.state === "closed") {
+		const closedBy: "runtime_stop" | "agent_removal" | undefined =
+			result.closedBy === "runtime_stop" || result.closedBy === "agent_removal"
+				? result.closedBy
+				: undefined;
+		const providerConversationRef = isDureProviderConversationRefV1(
+			result.providerConversationRef,
+		)
+			? result.providerConversationRef
+			: undefined;
 		if (
 			!isDureDomainIdV1(result.operationId) ||
-			(result.stage !== "admitted" && result.stage !== "stopped")
+			(result.stage !== "admitted" && result.stage !== "stopped") ||
+			(result.closedBy !== undefined && closedBy === undefined) ||
+			(result.providerConversationRef !== undefined &&
+				result.providerConversationRef !== null &&
+				providerConversationRef === undefined)
 		) {
 			throw contractError();
 		}
@@ -772,6 +792,10 @@ function parseInspectResult(
 			agentId: expectedAgentId,
 			operationId: result.operationId,
 			stage: result.stage,
+			...(closedBy !== undefined ? { closedBy } : {}),
+			...(providerConversationRef !== undefined
+				? { providerConversationRef }
+				: {}),
 			...common,
 		} as const;
 		if (result.projectionContext === undefined) return closed;
