@@ -4,7 +4,6 @@ import {
 	useLayoutEffect,
 	useMemo,
 	useRef,
-	useState,
 	useSyncExternalStore,
 } from "react";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
@@ -62,10 +61,11 @@ function useNativeAgentChatOwned(ownerKey: string) {
  * and offer the composer for it again. The owner is one conversation of one
  * terminal generation (`nativeAgentChatOwnerKey`); a new owner starts empty,
  * and a late write from an older one is dropped. What was sent, a send on
- * its way and a send that failed are the window's for that owner
- * (`nativeAgentChatOwnedStates`): every surface that shows the conversation
- * holds the same, so a prompt one sent is sent for all. The answer to a
- * request stays this surface's own. The transcript read is the
+ * its way, a send that failed and when the agent's rest began are the
+ * window's for that owner (`nativeAgentChatOwnedStates`): every surface that
+ * shows the conversation holds the same, so a prompt one sent is sent for
+ * all, and a queued one is released by the rest the first of them saw. The
+ * answer to a request stays this surface's own. The transcript read is the
  * window's one for that owner (`nativeTranscriptReads`), which the surface
  * keeps while it shows the conversation. */
 export function useNativeAgentChatState(
@@ -111,11 +111,16 @@ export function useNativeAgentChatState(
 	// This chat's answer to the approval or question the agent waits on.
 	const [requestAnswer, setRequestAnswer] =
 		useRuntimeOwnedValue<NativeAgentRequestAnswer>(ownerKey);
-	const [idleSinceMs, setIdleSinceMs] = useState<number>();
-
+	// The rest began when the first surface that holds the owner saw it. One
+	// that shows the conversation later joins that rest: its own mounting says
+	// nothing of a prompt queued since, which the others still wait for.
+	const { idleSinceMs } = owned;
 	useEffect(() => {
-		setIdleSinceMs(idle ? Date.now() : undefined);
-	}, [idle]);
+		if (!idle) setOwned({ idleSinceMs: undefined });
+		else if (nativeAgentChatOwnedStates.read(ownerKey).idleSinceMs === undefined) {
+			setOwned({ idleSinceMs: Date.now() });
+		}
+	}, [idle, ownerKey, setOwned]);
 
 	// A queued prompt no read showed is no longer queued once the Host reports
 	// the turn (including its queued prompts) at rest. A rest from before its

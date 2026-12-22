@@ -1,6 +1,7 @@
 // What every surface of one window shares of a native terminal Agent's
 // conversation, by the conversation's owner (`nativeAgentChatOwnerKey`): the
-// prompts sent and not shown yet, a send on its way, and a send that failed.
+// prompts sent and not shown yet, a send on its way, a send that failed, and
+// when the rest the agent is at began.
 // The pane, a Work column and the quick message box's composer (#3098) send
 // through the same composer; a prompt one of them sent is sent for all of
 // them, so none offers Send for it again. The key names one conversation of
@@ -13,6 +14,10 @@ export interface NativeAgentChatOwned {
 	readonly sent?: readonly NativeAgentChatPendingPrompt[];
 	readonly sendError?: NativeAgentInputFailure;
 	readonly sending?: boolean;
+	/** When the rest the Host reports began, as the first surface that held
+	 * the owner then saw it; none while the agent is not at rest. A surface
+	 * that shows the conversation later joins that rest. */
+	readonly idleSinceMs?: number;
 }
 
 const NONE: NativeAgentChatOwned = Object.freeze({});

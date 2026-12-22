@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useNativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
 import type { NativeAgentChatPendingPrompt } from "@/lib/agents/chat/nativeAgentChat";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
@@ -20,7 +20,10 @@ const prompt: NativeAgentChatPendingPrompt = {
 const surface = (owner: string) =>
 	renderHook(({ ownerKey }) => useNativeAgentChatState(ownerKey, rest), { initialProps: { ownerKey: owner } });
 
-afterEach(() => cleanup());
+afterEach(() => {
+	cleanup();
+	vi.useRealTimers();
+});
 
 describe("useNativeAgentChatState", () => {
 	it("shows every surface of one conversation what one of them sent, is sending, or failed to send", () => {
@@ -48,6 +51,52 @@ describe("useNativeAgentChatState", () => {
 		// The surface that sent goes: the one that stays still waits for it.
 		pane.unmount();
 		expect(work.result.current.pending).toEqual([prompt]);
+	});
+
+	it("tells the surface that stays how a send ended, once the one that sent it has gone", () => {
+		const pane = surface("owner");
+		const box = surface("owner");
+		const { setSending, setPending } = box.result.current;
+		act(() => setSending(true));
+		expect(pane.result.current.sending).toBe(true);
+		// The box closed while its send was on its way.
+		box.unmount();
+		expect(pane.result.current.sending).toBe(true);
+		act(() => {
+			setPending([prompt]);
+			setSending(undefined);
+		});
+		expect(pane.result.current).toMatchObject({ sending: false, pending: [prompt] });
+	});
+
+	it("releases a queued prompt by the rest the first surface saw, not by a later surface's coming", () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(1_000);
+		const atRest = { idle: true, turnCompletedCount: "1" };
+		const shows = () =>
+			renderHook(({ rest }) => useNativeAgentChatState("owner", rest), { initialProps: { rest: atRest } });
+		const pane = shows();
+		// Queued into a turn the Host has not shown this window yet: sent after
+		// the rest the pane saw begin, which says nothing of it.
+		const queued = { ...prompt, sentAtMs: 2_000, whileWorking: true };
+		vi.setSystemTime(2_000);
+		act(() => pane.result.current.setPending([queued]));
+		expect(pane.result.current.pending).toEqual([queued]);
+		// The box's composer, or a Work column, shows the conversation later:
+		// it joins that rest, and its own coming releases nothing.
+		vi.setSystemTime(3_000);
+		const later = shows();
+		expect(later.result.current.pending).toEqual([queued]);
+		expect(pane.result.current.pending).toEqual([queued]);
+		// The turn it was queued into came and went: the rest after it does.
+		pane.rerender({ rest });
+		later.rerender({ rest });
+		expect(pane.result.current.pending).toEqual([queued]);
+		vi.setSystemTime(4_000);
+		pane.rerender({ rest: atRest });
+		later.rerender({ rest: atRest });
+		expect(later.result.current.pending).toMatchObject([{ text: "Ship it", released: true }]);
+		expect(pane.result.current.pending).toEqual(later.result.current.pending);
 	});
 
 	it("keeps each surface's own answer to a request", () => {
