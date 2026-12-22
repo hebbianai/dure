@@ -1,6 +1,6 @@
-import { onAndroid } from "./devicePlatform";
 import { notificationPermission, sendLocalNotification } from "./notificationDelivery";
-import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifications";
+import { createPhoneAlerts } from "./phoneAlerts";
+import { pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { createAlertTaps } from "./alertTaps";
 import { alertActions } from "./pushActivation";
 import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation, shownConversation } from "./lastConversation";
@@ -735,9 +735,9 @@ export function startApp(root: HTMLElement): () => void {
     lastConversation: loadLastConversation(),
   };
   let surface: StructuredTerminalSurface | undefined;
-  const pushSync = createPushSync({
-    permission: () => notificationPermission(false),
-    synchronize: ipc.syncPushNotifications,
+  const alerts = createPhoneAlerts({
+    settings: () => state.settings,
+    asked: (settings, permission) => setState({ settings, notificationPermission: permission }),
     changed: (pushSync) => {
       if (disposed) return;
       writeState({ pushSync });
@@ -751,39 +751,7 @@ export function startApp(root: HTMLElement): () => void {
     return pushSyncNote(state.pushSync,
       state.settings.notifications === "off" ? "granted" : state.notificationPermission);
   }
-  function syncPush(): void {
-    pushSync.request({
-      preference: state.settings.notifications,
-      language: resolveSettingsLanguage(state.settings.language),
-    });
-  }
-  let askedForAlerts = false;
-  /**
-   * Shows the system's notification sheet once by itself, on a phone with a
-   * paired computer that was never asked: until the system allows alerts,
-   * every sync tells the computers to send none (#3462). iPhones only: no
-   * other phone takes alerts from a computer, and Android reads a refusal as
-   * not asked.
-   */
-  async function askForAlerts(): Promise<void> {
-    if (askedForAlerts || state.settings.notifications === "off" || onAndroid(navigator.userAgent)) return;
-    askedForAlerts = true;
-    if ((await notificationPermission(false)) !== "prompt" || disposed) return;
-    const permission = await notificationPermission(true);
-    if (disposed) return;
-    // Picking a choice asks the system, so nobody picked the "approvals" of a
-    // phone that was never asked: it is the default from before "all".
-    const settings: SettingsPreferences = state.settings.notifications === "approvals"
-      ? { ...state.settings, notifications: "all" }
-      : state.settings;
-    saveSettingsPreferences(settings);
-    setState({ settings, notificationPermission: permission });
-    syncPush();
-  }
-  const refreshPushOnForeground = () => {
-    if (document.visibilityState === "visible") syncPush();
-  };
-  document.addEventListener("visibilitychange", refreshPushOnForeground);
+  const syncPush = alerts.sync;
   const stopAppStore = watchAppStore(() => publishHome({}, true, homeVisible()));
   /**
    * Reconnects the terminal on screen whose connection was lost, exactly as
@@ -1060,7 +1028,7 @@ export function startApp(root: HTMLElement): () => void {
       if (epoch !== connectionEpoch) return;
       publish({ hubs, hubLayouts });
       syncPush();
-      if (hubs.length > 0) void askForAlerts();
+      if (hubs.length > 0) void alerts.askOnce();
     } catch (error) {
       if (epoch !== connectionEpoch) return;
       publish({
@@ -2979,7 +2947,7 @@ export function startApp(root: HTMLElement): () => void {
         screen: waiting() ? { kind: "home" } : state.screen,
       });
       syncPush();
-      void askForAlerts();
+      void alerts.askOnce();
       void census();
       // After the census, which starts by clearing the last notice.
       const notice = pairedNotice(probe);
@@ -3222,7 +3190,7 @@ export function startApp(root: HTMLElement): () => void {
         select: (notifications, viaKeyboard) => {
           const refocus = choiceRefocus(viaKeyboard);
           updateSettings({ ...state.settings, notifications }, refocus);
-          // Choosing again is the retry after `askForAlerts`, or the first
+          // Choosing again is the retry after `alerts.askOnce`, or the first
           // ask on a phone with no computer yet.
           if (notifications !== "off") {
             void notificationPermission(true).then((permission) => {
@@ -4483,9 +4451,8 @@ export function startApp(root: HTMLElement): () => void {
     if (disposed) return;
     disposed = true;
     nativeBack.dispose();
-    pushSync.dispose();
+    alerts.dispose();
     stopAppStore();
-    document.removeEventListener("visibilitychange", refreshPushOnForeground);
     document.removeEventListener("visibilitychange", reconnectLostTerminal);
     window.removeEventListener("online", reconnectLostTerminal);
     connectionEpoch += 1;
