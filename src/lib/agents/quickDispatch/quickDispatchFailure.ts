@@ -1,5 +1,6 @@
 import { HostBackendUnavailableError } from "@/lib/agents/hostBackendFailure";
-import { startStepFailure, startStepSentence } from "@/lib/agents/startStepFailure";
+import { startStepFailure } from "@/lib/agents/startStepFailure";
+import { startStepSentence } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import { dureBackendReachFailure } from "@/lib/ipc/dureBackend";
 
@@ -68,7 +69,7 @@ export function quickDispatchFailureMessage(cause: unknown, hostName: string | n
 			: t("agents.hostBackend.unreachable", { host: hostName });
 	}
 	const step = startStepFailure(cause);
-	if (step) return startStepSentence(step, hostName);
+	if (step) return startStepSentence(step, hostName, t);
 	// Only a code came: it is for the details, not for the person.
 	return message === code ? t("agents.startFailure.general") : message;
 }
