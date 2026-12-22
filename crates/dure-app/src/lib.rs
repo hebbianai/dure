@@ -74,6 +74,7 @@ mod schedule;
 mod session_checkout;
 pub mod shell_words;
 mod work_claim;
+mod work_message;
 mod workflow;
 
 pub use agent_bootstrap::{
@@ -396,6 +397,7 @@ pub use session_checkout::{
     SessionCheckoutRecordV1,
 };
 pub use work_claim::*;
+pub use work_message::work_message_preview;
 pub use workflow::{
     DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1, DelegateOncePreparedV1,
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,

@@ -45,3 +45,29 @@ describe("a prompt with attached files", () => {
     ]);
   });
 });
+
+// A message the person wrote in Work reaches a Chat agent with Dure's
+// instructions around it (#3559). The backend's own reader of it
+// (`dure_app::work_message_preview`) is held to the same table.
+const work = JSON.parse(
+  readFileSync(new URL("../crates/dure-app/testdata/work-message-v1.json", import.meta.url), "utf8"),
+);
+
+describe("a message the person wrote in Work", () => {
+  it("reads the shared table", () => {
+    expect(work.schemaVersion).toBe(1);
+    expect(work.messages.length).toBeGreaterThan(0);
+    expect(work.whole.length).toBeGreaterThan(0);
+  });
+
+  it.each(work.messages)("is the person's words and files: $case", ({ prompt, body, files }) => {
+    const split = splitPromptAttachments(prompt);
+    expect(split.body).toBe(body);
+    expect(split.attachments.map(({ path }) => path)).toEqual(files);
+    expect(split.attachments.every(({ received }) => received === true)).toBe(true);
+  });
+
+  it.each(work.whole)("stays whole: $case", ({ prompt }) => {
+    expect(splitPromptAttachments(prompt)).toEqual({ body: prompt, attachments: [] });
+  });
+});

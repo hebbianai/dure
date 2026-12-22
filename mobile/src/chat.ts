@@ -582,7 +582,7 @@ const PASTED_PICTURE = /^image\.(?:png|jpe?g|gif|webp)$/i;
  * number is not part of their name, so it never reaches the screen. A file
  * the computer names as a picture (`named`, by its line's place) carries it.
  */
-function attachedFiles(
+export function attachedFiles(
   attachments: readonly { readonly path: string; readonly fileName: string }[],
   named: readonly Pick<ConversationImage, "record" | "index">[] = [],
 ): ChatFile[] {

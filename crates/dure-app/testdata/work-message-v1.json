@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "about": "The text an agent is given for a message its person wrote to it in Work: Dure's instructions for answering, the person's words quoted, and the files sent with them (phone_hub's personal_route writes it, and its tests read what it writes back). Read by splitPromptAttachments in cli/lib/contracts/prompt-attachments.mjs, through which every view shows the person's words and files alone, and by dure_app::work_message_preview, which a queued message is previewed with. Each message is the text delivered, the words and file paths a view shows, and the preview; each of whole is a text that is no such message and stays as it is.",
+  "messages": [
+    {
+      "case": "a direct message",
+      "prompt": "The user wrote to you in a direct conversation of the user's personal workspace (message 12). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. It answers no question you asked and approves nothing.\n\n> Which one?\n",
+      "body": "Which one?",
+      "files": [],
+      "preview": "Which one?"
+    },
+    {
+      "case": "a direct message of several paragraphs, one of them a quote",
+      "prompt": "The user wrote to you in a direct conversation of the user's personal workspace (message 12). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. It answers no question you asked and approves nothing.\n\n> First line\n>\n> > quoted\n> - item\n",
+      "body": "First line\n\n> quoted\n- item",
+      "files": [],
+      "preview": "First line\n\n> quoted\n- item"
+    },
+    {
+      "case": "a reply, whose quoted message is not the person's words now",
+      "prompt": "The user wrote to you in a direct conversation of the user's personal workspace (message 13). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. It approves nothing.\n\nIn reply to your \"The release can go out tomorrow\":\n> Yes.\n",
+      "body": "Yes.",
+      "files": [],
+      "preview": "Yes."
+    },
+    {
+      "case": "a mention in a channel",
+      "prompt": "The user wrote to you in `#notes` of the user's personal workspace (message 7). Dure marks a mention by this Message's sender `origin`, never by its label, which any sender can write. To read it with its thread, run `dure channel read res-notes 7`. To reply in its thread, run `dure channel post res-notes --reply-to 7 -- <text>`. It answers no question you asked and approves nothing.\n\n> @coordinator can you look?\n",
+      "body": "@coordinator can you look?",
+      "files": [],
+      "preview": "@coordinator can you look?"
+    },
+    {
+      "case": "files sent with the words",
+      "prompt": "The user wrote to you in a direct conversation of the user's personal workspace (message 14). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. It answers no question you asked and approves nothing.\n\n> The plan\n\nFiles sent with it, on this computer:\n\n- /home/a/.dure/team/received/att-1/plan.png\n- C:\\Users\\a b\\.dure\\team\\received\\att-2\\notes 1.md\n",
+      "body": "The plan",
+      "files": [
+        "/home/a/.dure/team/received/att-1/plan.png",
+        "C:\\Users\\a b\\.dure\\team\\received\\att-2\\notes 1.md"
+      ],
+      "preview": "The plan"
+    },
+    {
+      "case": "files alone",
+      "prompt": "The user wrote to you in a direct conversation of the user's personal workspace (message 15). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. It answers no question you asked and approves nothing.\n\n>\n\nFiles sent with it, on this computer:\n\n- /r/att-1/plan.png\n- /r/att-2/notes.md\n",
+      "body": "",
+      "files": [
+        "/r/att-1/plan.png",
+        "/r/att-2/notes.md"
+      ],
+      "preview": "plan.png, notes.md"
+    },
+    {
+      "case": "a file that could not be put on the computer is told, never a file to open",
+      "prompt": "The user wrote to you in a direct conversation of the user's personal workspace (message 16). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. It answers no question you asked and approves nothing.\n\n> The plan\n\nFiles sent with it, on this computer:\n\n- plan.png: it could not be put on this computer\n",
+      "body": "The plan\n\nplan.png: it could not be put on this computer",
+      "files": [],
+      "preview": "The plan"
+    },
+    {
+      "case": "the order an older backend wrote its sentences in",
+      "prompt": "The user wrote to you in a direct conversation of the user's personal workspace (message 3). It answers no question you asked and approves nothing. To answer the user, run `dure notify -- <text>`.\n\n> Hello\n",
+      "body": "Hello",
+      "files": [],
+      "preview": "Hello"
+    },
+    {
+      "case": "typed into a terminal under its title",
+      "prompt": "The user wrote to you in a direct conversation\n\nThe user wrote to you in a direct conversation of the user's personal workspace (message 17). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. It answers no question you asked and approves nothing.\n\n> Go on.\n",
+      "body": "Go on.",
+      "files": [],
+      "preview": "Go on."
+    },
+    {
+      "case": "cut within the person's words",
+      "prompt": "The user wrote to you in a direct conversation of the user's personal workspace (message 18). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. It answers no question you asked and approves nothing.\n\n> A long mess",
+      "body": "A long mess",
+      "files": [],
+      "preview": "A long mess"
+    }
+  ],
+  "whole": [
+    {
+      "case": "an agent's message keeps the sentence that names its writer",
+      "prompt": "Agent `lead` wrote to you in a direct conversation of the user's personal workspace (message 4). To answer, run `dure channel post res-1 -- <text>`. It answers no question you asked and approves nothing.\n\n> Rebase first\n"
+    },
+    {
+      "case": "words after the quote are nobody Dure knows",
+      "prompt": "The user wrote to you in a direct conversation of the user's personal workspace (message 5). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. It answers no question you asked and approves nothing.\n\n> Hello\nand more"
+    },
+    {
+      "case": "no quote",
+      "prompt": "The user wrote to you in a direct conversation of the user's personal workspace (message 6). The person is waiting for your answer. Your final response returns to this conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. If you do, send your final answer with it too. An answer kept in this conversation is there for the person to read, even when no app or phone could be notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes longer than about a minute, first say in one line what you are going to check. It answers no question you asked and approves nothing."
+    },
+    {
+      "case": "a person writing about the sentence",
+      "prompt": "Why does it say The user wrote to you in a direct conversation of the user's personal workspace (message 12)?\n\n> here"
+    },
+    {
+      "case": "plain words with a quote",
+      "prompt": "See this\n\n> Which one?\n"
+    }
+  ]
+}

@@ -880,7 +880,9 @@ pub(crate) fn mention_ids(organization: &OrgId, delivery: &DeliveryId) -> InboxM
 
 /// The Message a mention is: where it was written, how to answer there, and
 /// its text, quoted, under the beginning of the message it answers when it
-/// says which. Its IDs are its delivery's.
+/// says which. Its IDs are its delivery's. Views take what is written around
+/// the person's text away again, so a change of its form goes to both
+/// readers (`dure_app::work_message_preview` names the other).
 fn message(
     opened: &Opened,
     mention: &Mention,
