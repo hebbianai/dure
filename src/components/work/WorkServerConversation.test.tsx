@@ -68,10 +68,22 @@ function server() {
 		/** The connection ends: the watch it held ends with it. */
 		away() {
 			there.down = true;
-			for (const end of watches.splice(0)) end(UNREACHED);
+			for (const watch of watches.splice(0)) watch.reject(UNREACHED);
+		},
+		/** Delivers a posted message over the held watch, as a server does. */
+		deliver(message: Record<string, unknown>) {
+			there.messages.push(message);
+			for (const watch of watches.splice(0)) {
+				watch.resolve({
+					answer: {
+						answer: "watched",
+						with: { gap: false, events: [{ ...message, event: "posted" }], cursor: `k-${there.messages.length}` },
+					},
+				});
+			}
 		},
 	};
-	const watches: ((error: unknown) => void)[] = [];
+	const watches: { resolve: (value: unknown) => void; reject: (error: unknown) => void }[] = [];
 	there.calls = {
 		query: async (query) => {
 			const { read } = query as { read: string };
@@ -113,7 +125,7 @@ function server() {
 			if (there.down) return Promise.reject(UNREACHED);
 			return from === undefined
 				? Promise.resolve({ answer: { answer: "watched", with: { gap: true, events: [], cursor: "k1" } } })
-				: new Promise((_resolve, reject) => watches.push(reject));
+				: new Promise((resolve, reject) => watches.push({ resolve, reject }));
 		},
 	};
 	return there;
@@ -272,6 +284,83 @@ describe("a server agent's question (#2825)", () => {
 		const { stop } = await showAsked({ response: publishOrNot, state: "open" });
 		expect(document.querySelector('[data-slot="team-ask"]')).not.toBeNull();
 		expect(namesServer()).toBeUndefined();
+		stop();
+	});
+});
+
+describe("replying to one message on a server (#3325)", () => {
+	it("quotes a message, sends a plain reply to that server alone, and shows the kept reply with its quote", async () => {
+		const there = server();
+		const here = server();
+		for (const backend of [there, here]) backend.status.mockImplementation(async () => ASKS);
+		const list = listOf(there, here);
+		const stop = list.watch();
+		await pass(2_000);
+		show(rowOf(list));
+		await pass(2_000);
+
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.answer") }));
+		expect(document.querySelector('[data-slot="team-reply-to"] [data-slot="team-quote"]')?.textContent).toContain(
+			"Deployed the install page.",
+		);
+
+		const input = box() as HTMLTextAreaElement;
+		fireEvent.change(input, { target: { value: "Looks good, thanks." } });
+		fireEvent.submit(input.closest("form") as HTMLFormElement);
+		await pass(1_000);
+
+		expect(there.commands).toEqual([
+			expect.objectContaining({
+				do: "post",
+				conversation: "cnv-docs",
+				body: "Looks good, thanks.",
+				answers: { seq: 1 },
+			}),
+		]);
+		expect(there.commands[0]).not.toMatchObject({ answers: { value: expect.anything() } });
+		expect(here.commands).toEqual([]);
+
+		// The server keeps the reply and sends it back; the conversation quotes what it answers.
+		there.deliver({
+			...said(2, "prn-me", "Looks good, thanks."),
+			answers: { seq: 1 },
+		});
+		await pass(1_000);
+
+		const shown = [...document.querySelectorAll('[data-slot="team-message"]')];
+		expect(shown).toHaveLength(2);
+		expect(shown[1]?.querySelector('[data-slot="team-quote"]')?.textContent).toContain("Deployed the install page.");
+		expect(shown[1]?.textContent).toContain("Looks good, thanks.");
+		stop();
+	});
+
+	it("offers no reply control on an older server that does not advertise conversations.ask.v1", async () => {
+		const there = server();
+		const list = listOf(there);
+		const stop = list.watch();
+		await pass(2_000);
+		show(rowOf(list));
+		await pass(2_000);
+
+		expect(messages()).toHaveLength(1);
+		expect(screen.queryByRole("button", { name: t("team.message.answer") })).toBeNull();
+
+		const input = box() as HTMLTextAreaElement;
+		fireEvent.keyDown(input, { key: "ArrowUp" });
+		expect(document.querySelector('[data-slot="team-reply-to"]')).toBeNull();
+
+		fireEvent.change(input, { target: { value: "Plain follow-up." } });
+		fireEvent.submit(input.closest("form") as HTMLFormElement);
+		await pass(1_000);
+
+		expect(there.commands).toEqual([
+			expect.objectContaining({
+				do: "post",
+				conversation: "cnv-docs",
+				body: "Plain follow-up.",
+			}),
+		]);
+		expect(there.commands[0]).not.toHaveProperty("answers");
 		stop();
 	});
 });

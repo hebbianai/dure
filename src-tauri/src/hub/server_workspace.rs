@@ -316,10 +316,11 @@ fn answers(command: &Command) -> bool {
                 && mentions.is_empty()
                 && signed.is_none()
                 && answers.as_ref().is_none_or(|answers| {
-                    matches!(
-                        answers.value,
-                        None | Some(AskAnswer::Select { .. } | AskAnswer::Fields { .. })
-                    )
+                    answers.seq > 0
+                        && matches!(
+                            answers.value,
+                            None | Some(AskAnswer::Select { .. } | AskAnswer::Fields { .. })
+                        )
                 })
         }
         _ => false,
@@ -604,7 +605,7 @@ fn shown_page(
             if page.messages.len() <= MAX_PAGE_ITEMS =>
         {
             for message in &mut page.messages {
-                reader.message(message);
+                shown_message(message, reader);
             }
             Ok(Answer::Messages(page))
         }
@@ -619,11 +620,33 @@ fn shown_page(
             if watched.events.len() <= MAX_PAGE_ITEMS =>
         {
             for event in &mut watched.events {
-                reader.event(event);
+                shown_event(event, reader);
             }
             Ok(Answer::Watched(watched))
         }
         _ => Err(TeamError::host_error()),
+    }
+}
+
+/// Makes `message` fit to show and drops an answer reference that names no
+/// earlier message of the conversation.
+fn shown_message(message: &mut Message, reader: &Foreign<'_>) {
+    reader.message(message);
+    if message
+        .answers
+        .as_ref()
+        .is_some_and(|answers| answers.seq == 0 || answers.seq >= message.seq)
+    {
+        message.answers = None;
+    }
+}
+
+fn shown_event(event: &mut Event, reader: &Foreign<'_>) {
+    match event {
+        Event::Posted(message) | Event::Edited(message) | Event::Deleted(message) => {
+            shown_message(message, reader);
+        }
+        _ => reader.event(event),
     }
 }
 
@@ -909,6 +932,8 @@ mod tests {
             assert_eq!(went["command"]["conversation"], "cnv-1");
         }
         for (field, value) in [
+            ("answers", json!({ "seq": 0 })),
+            ("answers", json!({ "seq": 4, "conversation": "cnv-other" })),
             (
                 "answers",
                 json!({ "seq": 4, "value": { "kind": "secret", "given": true } }),
@@ -922,6 +947,25 @@ mod tests {
         ] {
             let mut body = post();
             body["command"][field] = value;
+            refused(PersonalOperation::Command, &body);
+        }
+        // A plain reply still carries no question, thread, mention or signature (#3325).
+        let signed = json!({
+            "log": { "seq": 1, "hash": "ab".repeat(32) }, "sentAtMs": 9,
+            "signature": "cd".repeat(64),
+        });
+        for fields in [
+            json!({ "mentions": ["prn-other"] }),
+            json!({ "thread": 3 }),
+            json!({ "ask": { "response": { "kind": "fields",
+                "fields": [{ "id": "f", "label": "Branch" }] } } }),
+            signed,
+        ] {
+            let mut body = post();
+            body["command"]["answers"] = json!({ "seq": 4 });
+            for (field, value) in fields.as_object().expect("fields") {
+                body["command"][field] = value.clone();
+            }
             refused(PersonalOperation::Command, &body);
         }
     }
@@ -1185,6 +1229,90 @@ mod tests {
         let shown = &shown["answer"]["with"]["events"][0];
         assert_eq!(shown["body"], "Ready.");
         assert_eq!(shown["createdAtMs"], NOW);
+    }
+
+    /// A plain reply from a server keeps which earlier message it answers, in
+    /// both a timeline page and a watch event; an impossible target (zero,
+    /// self, or a later message) is dropped while the message stays, and a
+    /// malformed answer reference leaves that message out (#3325).
+    #[test]
+    fn a_plain_reply_from_a_server_keeps_only_a_valid_earlier_target() {
+        let mut reply = message(NOW + 5_000, "Ship\u{202e} it.");
+        reply["seq"] = json!(2);
+        reply["answers"] = json!({ "seq": 1 });
+
+        let shown = hear(PersonalOperation::Query, page(vec![reply.clone()])).expect("it reads");
+        let shown = &shown["answer"]["with"]["messages"][0];
+        assert_eq!(shown["body"], "Ship it.");
+        assert_eq!(shown["createdAtMs"], NOW);
+        assert_eq!(shown["answers"], json!({ "seq": 1 }));
+
+        let shown = hear(PersonalOperation::Watch, watched(vec![posted(reply)])).expect("it reads");
+        let shown = &shown["answer"]["with"]["events"][0];
+        assert_eq!(shown["body"], "Ship it.");
+        assert_eq!(shown["answers"], json!({ "seq": 1 }));
+
+        for bad_seq in [0, 2, 9] {
+            let mut bogus = message(NOW, "Still here.");
+            bogus["seq"] = json!(2);
+            bogus["answers"] = json!({ "seq": bad_seq });
+
+            let shown =
+                hear(PersonalOperation::Query, page(vec![bogus.clone()])).expect("it reads");
+            let shown = &shown["answer"]["with"]["messages"][0];
+            assert_eq!(shown["body"], "Still here.");
+            assert_eq!(shown.get("answers"), None, "query bad_seq={bad_seq}");
+
+            let shown =
+                hear(PersonalOperation::Watch, watched(vec![posted(bogus)])).expect("it reads");
+            let shown = &shown["answer"]["with"]["events"][0];
+            assert_eq!(shown["body"], "Still here.");
+            assert_eq!(shown.get("answers"), None, "watch bad_seq={bad_seq}");
+        }
+
+        let mut malformed = message(NOW, "Broken.");
+        malformed["seq"] = json!(3);
+        malformed["answers"] = json!({ "seq": "one" });
+        let shown = hear(
+            PersonalOperation::Query,
+            page(vec![message_at(1, true), malformed.clone()]),
+        )
+        .expect("it reads");
+        assert_eq!(
+            shown["answer"]["with"]["messages"].as_array().map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(shown["answer"]["with"]["missing"], 3);
+
+        let shown = hear(
+            PersonalOperation::Watch,
+            watched(vec![posted(malformed), posted(message_at(1, true))]),
+        )
+        .expect("it reads");
+        assert_eq!(shown["answer"]["with"]["gap"], true);
+        assert_eq!(
+            shown["answer"]["with"]["events"].as_array().map(Vec::len),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn a_plain_reply_post_reaches_the_server_with_its_target() {
+        let server = Scripted::new(Ok(
+            json!({ "schemaVersion": 1, "reply": { "reply": "posted", "seq": 9 } }),
+        ));
+        let mut reply = post();
+        reply["command"]["answers"] = json!({ "seq": 4 });
+        let answered = server
+            .ask(PersonalOperation::Command, &reply)
+            .expect("it is sent");
+        assert_eq!(answered["reply"]["seq"], 9);
+        let asked = server.asked.lock().unwrap();
+        let [(operation, body)] = asked.as_slice() else {
+            panic!("asked once, not {asked:?}");
+        };
+        assert_eq!(*operation, "team.personal_command");
+        assert_eq!(body["command"]["answers"], json!({ "seq": 4 }));
     }
 
     /// The message `seq`, or one of a form this build does not have, as a
