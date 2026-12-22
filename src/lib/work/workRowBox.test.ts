@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { nativeConversationRecord } from "@/lib/agents/nativeConversationView";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
-import { workPromptRecord, workPromptShown, workRowBox } from "@/lib/work/workRowBox";
+import { workPromptListed, workPromptRecord, workPromptShown, workRowBox } from "@/lib/work/workRowBox";
 import { agentFixture, managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
 
 /** A local terminal agent whose provider's conversation is recorded for the
@@ -40,25 +42,55 @@ describe("workRowBox", () => {
 	});
 });
 
+/** The conversation the column reads for the agent, and the one of it that
+ * the column shows the composer for. */
+const recordOf = (runtime: HmuxAgentRuntimeState | undefined, state: AgentDisplayState, agent = codex) =>
+	nativeConversationRecord(agent, runtime, state);
+const promptOf = (runtime: HmuxAgentRuntimeState | undefined, state: AgentDisplayState, agent = codex) =>
+	workPromptRecord(recordOf(runtime, state, agent), state);
+
 describe("workPromptRecord", () => {
 	it("is the running conversation the column shows the agent's composer for, also while that composer takes no prompt", () => {
-		expect(workPromptRecord(codex, running, "waiting")).toMatchObject({ kind: "live", terminalEpoch: "epoch-1" });
+		const record = recordOf(running, "waiting");
+		expect(record).toMatchObject({ kind: "live", terminalEpoch: "epoch-1" });
+		expect(workPromptRecord(record, "waiting")).toBe(record);
 		for (const state of ["working", "blocked", "input", "error"] as const) {
-			expect(workPromptRecord(codex, running, state)?.kind).toBe("live");
+			expect(promptOf(running, state)?.kind).toBe("live");
 		}
 	});
 
 	it("is none where the column shows the terminal alone, an ended session, or that the provider is signed out", () => {
 		// Signed out: the composer's place says so.
-		expect(workPromptRecord(codex, running, "signedOut")).toBeUndefined();
+		expect(recordOf(running, "signedOut")?.kind).toBe("live");
+		expect(promptOf(running, "signedOut")).toBeUndefined();
 		// Ended: its last conversation is only read.
-		expect(workPromptRecord(codex, { ...running, lifecycle: "exited" }, "exited")).toBeUndefined();
-		expect(workPromptRecord(codex, undefined, "exited")).toBeUndefined();
+		expect(recordOf({ ...running, lifecycle: "exited" }, "exited")?.kind).toBe("ended");
+		expect(promptOf({ ...running, lifecycle: "exited" }, "exited")).toBeUndefined();
+		expect(promptOf(undefined, "exited")).toBeUndefined();
 		// Not reported yet, another terminal generation's, or no recorded
 		// conversation: the terminal.
-		expect(workPromptRecord(codex, undefined, "unknown")).toBeUndefined();
-		expect(workPromptRecord(codex, { ...running, terminalEpoch: "epoch-2" }, "waiting")).toBeUndefined();
-		expect(workPromptRecord(managedAgentFixture(), running, "waiting")).toBeUndefined();
+		expect(promptOf(undefined, "unknown")).toBeUndefined();
+		expect(promptOf({ ...running, terminalEpoch: "epoch-2" }, "waiting")).toBeUndefined();
+		expect(promptOf(running, "waiting", managedAgentFixture())).toBeUndefined();
+	});
+});
+
+describe("workPromptListed", () => {
+	const listed = (turnCompletedCount: string | undefined) => {
+		const record = promptOf({ ...running, turnCompletedCount }, "waiting");
+		if (!record) throw new Error("the column shows this agent no composer");
+		return workPromptListed(record);
+	};
+
+	it("offers no composer of a fresh agent, whose Host has finished no turn, without a read", () => {
+		expect(listed("0")).toBe(false);
+		// An older Host reports no count: nothing says a turn finished.
+		expect(listed(undefined)).toBe(false);
+	});
+
+	it("offers the composer once the Host has finished one turn", () => {
+		expect(listed("1")).toBe(true);
+		expect(listed("3")).toBe(true);
 	});
 });
 

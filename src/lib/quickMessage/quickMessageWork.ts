@@ -2,27 +2,32 @@
 // the main window: Work's rows as recipients, and Work's New box.
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
+import { nativeConversationRecord } from "@/lib/agents/nativeConversationView";
 import { requestQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchActivation";
 import { t } from "@/lib/i18n";
 import { type QuickTarget, quickTargets } from "@/lib/quickMessage/quickMessageModel";
 import { type QuickPromptAgent, quickPromptAgent, useQuickPrompt } from "@/lib/quickMessage/quickMessagePrompt";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { followWorkListedRows, readWorkListedRows } from "@/lib/work/workListedRows";
-import { workPromptRecord, workRowBox } from "@/lib/work/workRowBox";
+import { workPromptListed, workPromptRecord, workRowBox } from "@/lib/work/workRowBox";
 import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
 /** The agent whose own composer Work's column shows for it now, as that
  * column reads the agent (WorkConversation.tsx): by the Host's runtime and
- * the display state every surface shows, "unknown" while unobserved. */
+ * the display state every surface shows, "unknown" while unobserved. None
+ * for an agent whose Host has finished no turn: whether its column shows
+ * the composer yet takes a read of its conversation, and the list makes
+ * none (`workPromptListed`). */
 function promptAgent(agent: Agent): QuickPromptAgent | undefined {
 	const store = useStore.getState();
 	const resolved = useAgentAttention.getState().displayStates[agent.id];
 	const activity = store.agentActivity[agent.id];
 	const state = resolved !== undefined || activity !== undefined ? presentedAgentDisplayState(resolved, activity) : "unknown";
-	const record = workPromptRecord(agent, store.sessionAgentRuntimeState[agent.sessionId], state);
-	return record && quickPromptAgent(agent, record);
+	const runtime = store.sessionAgentRuntimeState[agent.sessionId];
+	const record = workPromptRecord(nativeConversationRecord(agent, runtime, state), state);
+	return record && workPromptListed(record) ? quickPromptAgent(agent, record) : undefined;
 }
 
 /** Work's rows, with the box Work shows for each. */

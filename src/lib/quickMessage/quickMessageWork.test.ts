@@ -190,6 +190,29 @@ describe("the quick message box's recipients (#3098)", () => {
 		expect(kind()).toBe("prompt");
 	});
 
+	it("open in Dure a fresh agent, whose Host has finished no turn, from the start", () => {
+		useStore.setState({ agents: [codex] });
+		for (const turnCompletedCount of ["0", undefined]) {
+			codexIs("waiting", { ...running, turnCompletedCount });
+			expect(codexTarget()).toMatchObject({ recipient: { kind: "opensInDure", files: false } });
+			expect(codexTarget()?.prompt).toBeUndefined();
+		}
+		// Nothing was read to say so: no read of its conversation refused it.
+		expect(useQuickPrompt.getState().none).toEqual({});
+	});
+
+	it("write to an agent whose Host has finished one turn, and say so as soon as it has", () => {
+		useStore.setState({ agents: [codex] });
+		codexIs("waiting", { ...running, turnCompletedCount: "0" });
+		const changed = vi.fn();
+		const stop = followQuickTargets(changed);
+		changed.mockClear();
+		useStore.setState({ sessionAgentRuntimeState: { [codex.sessionId]: { ...running, turnCompletedCount: "1" } } });
+		expect(changed).toHaveBeenCalledOnce();
+		expect(codexTarget()).toMatchObject({ recipient: { kind: "prompt" }, prompt: { agentId: "codex" } });
+		stop();
+	});
+
 	it("open in Dure an agent whose conversation, read, showed the terminal alone, until it is read again", () => {
 		useStore.setState({ agents: [codex] });
 		codexIs("waiting");

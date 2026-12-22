@@ -5,7 +5,7 @@ import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
 	type LiveNativeConversationRecordV1,
-	nativeConversationRecord,
+	type NativeConversationRecordV1,
 	nativeConversationViewAvailability,
 } from "@/lib/agents/nativeConversationView";
 import type { Agent } from "@/types";
@@ -24,28 +24,39 @@ export function workRowBox(
 	return nativeConversationViewAvailability(row.app, runtime).offered ? "agentWork" : "writeFirst";
 }
 
-/** The running conversation an `agentWork` row's column can show the agent's
- * own composer for (WorkConversation.tsx): a terminal agent's, recorded for
- * the running terminal generation, and not signed out, where the composer's
- * place says so instead. None for a column that shows the terminal alone or
- * the ended session, nor for a Chat agent, which has no terminal and so no
- * such record: its column shows the chat session's composer. `state` is the
+/** The running conversation an `agentWork` row's column shows the agent's
+ * own composer for (WorkConversation.tsx, which decides by this): of
+ * `record`, the agent's conversation as the column reads it
+ * (`nativeConversationRecord`), the one recorded for the running terminal
+ * generation, and not signed out, where the composer's place says so
+ * instead. None for a column that shows the terminal alone or the ended
+ * session, nor for a Chat agent, which has no terminal and so no such
+ * record: its column shows the chat session's composer. `state` is the
  * agent's display state, "unknown" while unobserved. The composer itself
  * stands once the conversation's first rows are read (`workPromptShown`). */
 export function workPromptRecord(
-	agent: Agent,
-	runtime: HmuxAgentRuntimeState | undefined,
+	record: NativeConversationRecordV1 | undefined,
 	state: AgentDisplayState,
 ): LiveNativeConversationRecordV1 | undefined {
-	if (state === "signedOut") return undefined;
-	const record = nativeConversationRecord(agent, runtime, state);
-	return record?.kind === "live" ? record : undefined;
+	return record?.kind === "live" && state !== "signedOut" ? record : undefined;
 }
 
-/** Whether the column of a running conversation shows it with the composer,
- * by its transcript's page: `reading` before the first read, and `false`
- * where there is nothing of it to show, or it can't be read, so the column
- * shows the terminal in its place. */
+/** Whether a list that reads no conversation (the quick message box's) may
+ * offer the composer of `record`: once the Host has finished a turn of it.
+ * Before that the column may still show the terminal alone, and only a read
+ * of the conversation says (`workPromptShown`); such a list asks for none.
+ * Where the two differ, as for a conversation resumed in a new terminal,
+ * which has rows before its first turn there ends, the list offers less
+ * than the column shows, never more. */
+export function workPromptListed(record: LiveNativeConversationRecordV1): boolean {
+	return Number(record.runtime.turnCompletedCount) > 0;
+}
+
+/** Whether the column of a running conversation shows it with the composer
+ * (WorkConversation.tsx, which decides by this), by its transcript's page:
+ * `reading` before the first read, and `false` where there is nothing of it
+ * to show, or it can't be read, so the column shows the terminal in its
+ * place. */
 export function workPromptShown(
 	page: { rows: readonly unknown[]; liveText: readonly unknown[]; hasMore: boolean } | null | undefined,
 	readFailed: boolean,

@@ -58,7 +58,8 @@ export function quickTargets(
 		boxOf(row: WorkListedRow): WorkRowBox;
 		/** The agent of an `agentWork` row whose column in Work shows the
 		 * agent's own composer; none where it shows the terminal alone, an
-		 * ended or signed-out session, or a composer the box does not run. */
+		 * ended or signed-out session, or a composer the box does not run,
+		 * and none for an agent whose Host has finished no turn. */
 		promptOf(row: WorkListedRow): QuickPromptAgent | undefined;
 		/** The backend keeps files sent with messages. */
 		filesOn(profile: string): boolean;

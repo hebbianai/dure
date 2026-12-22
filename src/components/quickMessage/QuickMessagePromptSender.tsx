@@ -8,7 +8,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeAgentChatRest } from "@/lib/agents/chat/nativeAgentComposer";
 import type { NativeAgentPromptSent } from "@/lib/agents/chat/nativeAgentDraft";
-import type { LiveNativeConversationRecordV1 } from "@/lib/agents/nativeConversationView";
+import { type LiveNativeConversationRecordV1, nativeConversationRecord } from "@/lib/agents/nativeConversationView";
 import { quickPromptRead, useQuickPrompt } from "@/lib/quickMessage/quickMessagePrompt";
 import type { QuickFailure } from "@/lib/quickMessage/quickMessageProtocol";
 import { workPromptRecord, workPromptShown } from "@/lib/work/workRowBox";
@@ -36,7 +36,7 @@ function PromptSender({ row, agent }: { row: string; agent: Agent }) {
 	// An unobserved agent's display defaults to "exited", as in Work.
 	const state = observed ? display : "unknown";
 	const chat = useNativeAgentChatState(nativeAgentChatOwnerKey(agent), nativeAgentChatRest({ runtime, state }));
-	const record = workPromptRecord(agent, runtime, state);
+	const record = workPromptRecord(nativeConversationRecord(agent, runtime, state), state);
 	// Work shows it no composer now: the box's list says so at its next read.
 	if (!record) return null;
 	return (

@@ -9,6 +9,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { nativeAgentChatDraftIdentity, nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeAgentChatRest } from "@/lib/agents/chat/nativeAgentComposer";
 import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
+import { nativeConversationRecord } from "@/lib/agents/nativeConversationView";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import { quickPromptAgent, useQuickPrompt } from "@/lib/quickMessage/quickMessagePrompt";
@@ -86,7 +87,8 @@ const empty = () => ({ ...history(), finalResponse: null, entries: [] });
 /** The box is open with the agent chosen, as the host says it. */
 function wantAgent() {
 	const state = useAgentAttention.getState().displayStates[agent.id] ?? "unknown";
-	const record = workPromptRecord(agent, useStore.getState().sessionAgentRuntimeState[agent.sessionId], state);
+	const runtime = useStore.getState().sessionAgentRuntimeState[agent.sessionId];
+	const record = workPromptRecord(nativeConversationRecord(agent, runtime, state), state);
 	if (!record) throw new Error("Work shows this agent no composer");
 	act(() => useQuickPrompt.getState().want({ ...quickPromptAgent(agent, record), row: ROW }));
 }
