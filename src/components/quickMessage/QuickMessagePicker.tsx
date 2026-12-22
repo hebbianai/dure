@@ -17,13 +17,16 @@ type Item = { is: "recipient"; recipient: QuickRecipient } | { is: "new" };
  * found by name, and last a way to start a new agent. A row whose own box
  * only Work shows is greyed and says so; picking it opens Work on it. The
  * list sits under the box, in the window, and the search field keeps the
- * keyboard: arrows move, Enter picks, Esc closes the list. */
+ * keyboard: arrows move, Enter picks, Esc closes the list. A list the
+ * person did not open (`unasked`) marks no row, so Enter picks none, until
+ * they move in it or type. */
 export function QuickMessagePicker({
 	recipients,
 	chosen,
 	onPick,
 	onNewAgent,
 	onClose,
+	unasked = false,
 	focusKey,
 }: {
 	recipients: readonly QuickRecipient[];
@@ -31,6 +34,9 @@ export function QuickMessagePicker({
 	onPick(recipient: QuickRecipient): void;
 	onNewAgent(): void;
 	onClose(): void;
+	/** It opened by itself, the one written to gone: the keys it takes were
+	 * meant for the field. Read when it opens. */
+	unasked?: boolean;
 	/** Takes the focus again each time this changes: the box was shown. */
 	focusKey?: number;
 }) {
@@ -45,7 +51,8 @@ export function QuickMessagePicker({
 		() => [...found.map((recipient): Item => ({ is: "recipient", recipient })), { is: "new" }],
 		[found],
 	);
-	const [active, setActive] = useState(0);
+	// No row, where the person did not open the list: -1.
+	const [active, setActive] = useState(unasked ? -1 : 0);
 	const at = Math.min(active, items.length - 1);
 	// The row the arrows reach is shown, in the list and in a window too
 	// short for it.
@@ -68,7 +75,8 @@ export function QuickMessagePicker({
 		if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 			event.preventDefault();
 			const step = event.key === "ArrowDown" ? 1 : -1;
-			setActive((at + step + items.length) % items.length);
+			// From no row, down reaches the first and up the last.
+			setActive(at < 0 && step < 0 ? items.length - 1 : (at + step + items.length) % items.length);
 		} else if (event.key === "Enter") {
 			event.preventDefault();
 			pick(items[at]);
@@ -96,7 +104,7 @@ export function QuickMessagePicker({
 				role="combobox"
 				aria-expanded
 				aria-controls={id}
-				aria-activedescendant={composerPaletteOptionId(id, at)}
+				aria-activedescendant={at < 0 ? undefined : composerPaletteOptionId(id, at)}
 				onChange={(event) => {
 					setQuery(event.target.value);
 					setActive(0);

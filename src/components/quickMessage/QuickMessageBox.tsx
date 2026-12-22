@@ -62,9 +62,18 @@ export function QuickMessageBox({
 	// While the words are on their way, what goes with them stays as shown,
 	// and so does whom they go to.
 	const locked = mirrorSending(mirror, state);
-	const readOnly = !state || !recipient || mirrorWaits(mirror) || sending;
+	// The agent's own composer takes no edit of its draft for now: neither
+	// does the box, of its words or its files. Another can still be chosen.
+	const fixed = locked || draft?.readOnly === true;
+	const readOnly = !state || !recipient || mirrorWaits(mirror) || sending || fixed;
 	const chips: QuickChip[] = mirrorFiles(mirror, draft?.files ?? []);
 	const pickerShown = state !== undefined && !locked && (picking || mirror.to === null);
+	// The one written to went away while the box was shown: the list opened
+	// by itself, under keys that were meant for the field.
+	const [had, setHad] = useState({ shown, to: mirror.to !== null });
+	if (had.shown !== shown) setHad({ shown, to: mirror.to !== null });
+	else if (mirror.to !== null && !had.to) setHad({ shown, to: true });
+	const left = mirror.to === null && had.shown === shown && had.to;
 
 	const attachments = usePromptAttachments<QuickChip>({
 		attachments: chips,
@@ -79,7 +88,7 @@ export function QuickMessageBox({
 				if (chip.id !== undefined && !now.includes(chip)) session.detach(chip.id);
 			}
 		},
-		scope: recipient?.files && !locked ? recipient.id : null,
+		scope: recipient?.files && !fixed ? recipient.id : null,
 		unavailable: recipient && !recipient.files ? t("team.notice.noFiles") : undefined,
 		onError: setAttachError,
 		onAttach: () => setAttachError(undefined),
@@ -87,7 +96,7 @@ export function QuickMessageBox({
 		keep: (payload, file) => ({ ...payload, mediaType: file.type, bytes: file.size }),
 	});
 	useAreaFileDrops(
-		recipient?.files && !locked
+		recipient?.files && !fixed
 			? (dropped) => {
 					field.current?.focus();
 					attachments.take(dropped);
@@ -205,7 +214,7 @@ export function QuickMessageBox({
 								onDrop={locked ? undefined : () => session.tell({ kind: "unquote", to })}
 							/>
 						)}
-						<ChatComposerAttachments attachments={chips} onRemove={locked ? undefined : attachments.remove} />
+						<ChatComposerAttachments attachments={chips} onRemove={fixed ? undefined : attachments.remove} />
 					</>
 				}
 				input={{
@@ -234,7 +243,7 @@ export function QuickMessageBox({
 						{recipient?.files && (
 							<IconButton
 								title={t("team.composer.attach")}
-								disabled={locked}
+								disabled={fixed}
 								onClick={() => fileInput.current?.click()}
 							>
 								<Paperclip aria-hidden="true" />
@@ -269,6 +278,7 @@ export function QuickMessageBox({
 				<QuickMessagePicker
 					recipients={state.recipients}
 					chosen={to}
+					unasked={left}
 					focusKey={shown}
 					onPick={pick}
 					onNewAgent={() => session.tell({ kind: "newAgent" })}

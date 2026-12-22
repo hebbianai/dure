@@ -62,6 +62,10 @@ export interface QuickDraft {
 	held?: string;
 	/** What that composer says of a send, or of files, that failed. */
 	failure?: QuickFailure;
+	/** That composer's draft takes no edit for now (it is on its way between
+	 * this window and another): the box's field is read-only and Send is
+	 * off, as the composer's are, with no words for it. */
+	readOnly?: true;
 }
 
 /** A failure as the agent's composer words it (ActionErrorPresentation):
@@ -84,9 +88,12 @@ export interface QuickMessageState {
 	/** None until the person picks one, or while the one picked is gone. */
 	chosen: string | null;
 	draft: QuickDraft | null;
-	/** The latest edit of the box (`from`, `seq`) the host applied: words the
-	 * box wrote since are not in `draft` yet. */
-	applied: { from: string; seq: number };
+	/** The latest edit of the box (`from`, `seq`) the host heard: words the
+	 * box wrote since are not in `draft` yet. `unwritten` where the host could
+	 * not write the box's words (their draft takes no edit now, or the one
+	 * they were for is no longer chosen): they are only in the box, which
+	 * keeps them. */
+	applied: { from: string; seq: number; unwritten?: true };
 }
 
 /** A file the box read in, with its bytes, by the box's own id for it: the
@@ -211,6 +218,7 @@ function readDraft(value: unknown): QuickDraft | undefined {
 	if (draft.held !== undefined && !text(draft.held)) return undefined;
 	const failure = draft.failure === undefined ? undefined : readFailure(draft.failure);
 	if (draft.failure !== undefined && !failure) return undefined;
+	if (draft.readOnly !== undefined && draft.readOnly !== true) return undefined;
 	return {
 		body: draft.body,
 		files,
@@ -219,6 +227,7 @@ function readDraft(value: unknown): QuickDraft | undefined {
 		...(quote ? { quote } : {}),
 		...(draft.held === undefined ? {} : { held: draft.held }),
 		...(failure ? { failure } : {}),
+		...(draft.readOnly ? { readOnly: true as const } : {}),
 	};
 }
 
@@ -229,6 +238,7 @@ export function readQuickMessageState(value: unknown): QuickMessageState | undef
 	const recipients = every(state.recipients, readRecipient);
 	const applied = fields(state.applied);
 	if (!recipients || !applied || !text(applied.from) || !count(applied.seq)) return undefined;
+	if (applied.unwritten !== undefined && applied.unwritten !== true) return undefined;
 	if (state.chosen !== null && !text(state.chosen)) return undefined;
 	const draft = state.draft === null ? null : readDraft(state.draft);
 	if (draft === undefined) return undefined;
@@ -238,7 +248,7 @@ export function readQuickMessageState(value: unknown): QuickMessageState | undef
 		recipients,
 		chosen: state.chosen,
 		draft,
-		applied: { from: applied.from, seq: applied.seq },
+		applied: { from: applied.from, seq: applied.seq, ...(applied.unwritten ? { unwritten: true as const } : {}) },
 	};
 }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { type NativeAgentChatState, useNativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
 import { useNativeAgentPromptSend } from "@/components/agents/useNativeAgentPromptSend";
@@ -6,12 +6,17 @@ import { useNativeAgentTranscriptPage } from "@/components/agents/useNativeAgent
 import { useQuickPromptAgent } from "@/components/quickMessage/useQuickPromptAgent";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
-import { nativeAgentChatRest } from "@/lib/agents/chat/nativeAgentComposer";
+import {
+	nativeAgentChatComposerReason,
+	nativeAgentChatComposerState,
+	nativeAgentChatRest,
+} from "@/lib/agents/chat/nativeAgentComposer";
 import type { NativeAgentPromptSent } from "@/lib/agents/chat/nativeAgentDraft";
+import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
 import { type LiveNativeConversationRecordV1, nativeConversationRecord } from "@/lib/agents/nativeConversationView";
 import { quickPromptRead, useQuickPrompt } from "@/lib/quickMessage/quickMessagePrompt";
 import type { QuickFailure } from "@/lib/quickMessage/quickMessageProtocol";
-import { workPromptRecord, workPromptShown } from "@/lib/work/workRowBox";
+import { workPromptAway, workPromptRecord, workPromptShown } from "@/lib/work/workRowBox";
 import type { Agent } from "@/types";
 
 /** The composer of the agent the quick message box writes to (#3098), run
@@ -24,7 +29,9 @@ import type { Agent } from "@/types";
  * pane, from Work or from the box is sent for all three, and the composer's
  * own send over the same draft. It shows nobody the conversation: it marks
  * nothing read, says no view of it, and reads the transcript only when
- * Work's column would, never following what the provider writes. */
+ * Work's column would, never following what the provider writes. While the
+ * agent's Host says nothing of the conversation for a moment, it stands in
+ * with Send off and the composer's words for that (AwayPromptSender). */
 export function QuickMessagePromptSender() {
 	const wanted = useQuickPromptAgent();
 	if (!wanted) return null;
@@ -36,9 +43,15 @@ function PromptSender({ row, agent }: { row: string; agent: Agent }) {
 	// An unobserved agent's display defaults to "exited", as in Work.
 	const state = observed ? display : "unknown";
 	const chat = useNativeAgentChatState(nativeAgentChatOwnerKey(agent), nativeAgentChatRest({ runtime, state }));
-	const record = workPromptRecord(nativeConversationRecord(agent, runtime, state), state);
-	// Work shows it no composer now: the box's list says so at its next read.
-	if (!record) return null;
+	const conversation = nativeConversationRecord(agent, runtime, state);
+	const record = workPromptRecord(conversation, state);
+	if (!record) {
+		// Its Host says nothing of the conversation for a moment: the agent
+		// stays the one written to, and its composer takes no prompt meanwhile.
+		// Otherwise Work shows it no composer now, and the box's list says so
+		// at its next read.
+		return workPromptAway(conversation, state) ? <AwayPromptSender row={row} sending={chat.sending} /> : null;
+	}
 	return (
 		<LivePromptSender
 			key={`${record.source.conversationId}:${record.terminalEpoch}`}
@@ -49,6 +62,34 @@ function PromptSender({ row, agent }: { row: string; agent: Agent }) {
 			chat={chat}
 		/>
 	);
+}
+
+/** Takes its port back when the composer that handed it goes. */
+function usePortReturned(row: string) {
+	useEffect(
+		() => () => {
+			const prompt = useQuickPrompt.getState();
+			if (prompt.port?.row === row) prompt.hand(undefined);
+		},
+		[row],
+	);
+}
+
+const NOT_SENT = async () => undefined;
+const NOTHING = () => undefined;
+
+/** The agent's composer while its Host says nothing of its conversation: it
+ * takes no prompt, in the words the composer has for an agent that is not
+ * running, and the draft stays to be written. */
+function AwayPromptSender({ row, sending }: { row: string; sending: boolean }) {
+	// The composer's own state for a conversation with no runtime it knows.
+	const composer = nativeAgentChatComposerState({ runtime: undefined, state: "unknown", sending: false, pending: [] });
+	const held = nativeAgentChatComposerReason(composer)?.text ?? "";
+	useEffect(() => {
+		useQuickPrompt.getState().hand({ row, held, sending, submit: NOT_SENT, edited: NOTHING });
+	}, [row, held, sending]);
+	usePortReturned(row);
+	return null;
 }
 
 function LivePromptSender({
@@ -65,7 +106,7 @@ function LivePromptSender({
 	chat: NativeAgentChatState;
 }) {
 	const { ownerKey, snapshot, readFailure, livePending } = chat;
-	const { page } = useNativeAgentTranscriptPage({
+	const { page, cursor } = useNativeAgentTranscriptPage({
 		source: record.source,
 		ownerKey,
 		snapshot,
@@ -91,11 +132,19 @@ function LivePromptSender({
 	});
 
 	// Work shows the terminal alone for what this read came to: so does the
-	// box's list, until the conversation is read again.
+	// box's list, until the conversation is read again. Only this read says
+	// so: rows of an earlier refresh that a surface still holds, or a failure
+	// an earlier read left behind, are what it was asked to replace.
+	const failed = useSyncExternalStore(
+		nativeTranscriptReads.subscribe,
+		useCallback(() => nativeTranscriptReads.failedRead(ownerKey), [ownerKey]),
+	);
+	const [leftover] = useState(failed);
+	const answered = snapshot?.cursor === cursor || (failed !== undefined && failed !== leftover && failed.cursor === cursor);
 	const read = quickPromptRead(agent, record);
 	useEffect(() => {
-		if (composerShown === false) useQuickPrompt.getState().refuse(row, read);
-	}, [composerShown, row, read]);
+		if (composerShown === false && answered) useQuickPrompt.getState().refuse(row, read);
+	}, [composerShown, answered, row, read]);
 
 	// The host writes the box's words into the draft and asks for Send at
 	// once: the send runs after the render that shows that draft, as the
@@ -145,14 +194,13 @@ function LivePromptSender({
 	useEffect(() => {
 		useQuickPrompt.getState().hand({ row, held, failure, sending, submit, edited });
 	}, [row, held, failure, sending, submit, edited]);
+	usePortReturned(row);
 	useEffect(
 		() => () => {
-			const prompt = useQuickPrompt.getState();
-			if (prompt.port?.row === row) prompt.hand(undefined);
 			// A Send it was asked for and never ran took nothing.
 			for (const each of asking.splice(0)) each(undefined);
 		},
-		[row, asking],
+		[asking],
 	);
 	return null;
 }

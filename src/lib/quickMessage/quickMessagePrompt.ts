@@ -32,20 +32,22 @@ export interface QuickPromptAgent {
 	/** Where its composer keeps its draft. */
 	draft: AgentChatDraftIdentity;
 	/** The read of its conversation that shows whether Work has its composer
-	 * (`quickPromptRead`). */
+	 * (`quickPromptRead`); empty while its Host says nothing of that
+	 * conversation for a moment. */
 	read: string;
 	/** Its session takes files with a prompt. */
 	files: boolean;
 }
 
 /** The agent of a row whose column in Work can show the agent's own
- * composer for `record` (`workPromptRecord`). */
-export function quickPromptAgent(agent: Agent, record: LiveNativeConversationRecordV1): QuickPromptAgent {
+ * composer for `record` (`workPromptRecord`), or with none the one the box
+ * keeps while its Host says nothing of it for a moment (`workPromptAway`). */
+export function quickPromptAgent(agent: Agent, record: LiveNativeConversationRecordV1 | undefined): QuickPromptAgent {
 	return {
 		agentId: agent.id,
 		sessionId: agent.sessionId,
 		draft: nativeAgentChatDraftIdentity(agent),
-		read: quickPromptRead(agent, record),
+		read: record ? quickPromptRead(agent, record) : "",
 		files: isHmuxPaneBinding(agent.runtimeBinding),
 	};
 }

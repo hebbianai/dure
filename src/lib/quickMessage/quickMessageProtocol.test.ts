@@ -58,6 +58,17 @@ describe("readQuickMessageState", () => {
 		}
 	});
 
+	it("reads a draft that takes no edit now, and words the main window could not write", () => {
+		const fixed: QuickMessageState = {
+			...state,
+			draft: { body: "Ship", files: [], sending: false, readOnly: true },
+			applied: { from: "box-1", seq: 8, unwritten: true },
+		};
+		expect(readQuickMessageState(JSON.parse(JSON.stringify(fixed)))).toEqual(fixed);
+		expect(readQuickMessageState({ ...fixed, draft: { ...fixed.draft, readOnly: false } })).toBeUndefined();
+		expect(readQuickMessageState({ ...fixed, applied: { ...fixed.applied, unwritten: "no" } })).toBeUndefined();
+	});
+
 	it("leaves out a provider it does not know, and drops what does not read", () => {
 		const unknown = { ...state, recipients: [{ ...state.recipients[0], provider: "made-up" }] };
 		expect(readQuickMessageState(unknown)?.recipients[0]?.provider).toBeUndefined();

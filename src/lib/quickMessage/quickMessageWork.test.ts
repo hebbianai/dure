@@ -121,7 +121,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-	useStore.setState({ agents: initialAgents, sessionAgentRuntimeState: {} });
+	useStore.setState({ agents: initialAgents, sessionAgentRuntimeState: {}, chatDraftMoves: {} });
 	useAgentAttention.setState({ displayStates: {} });
 	useQuickPrompt.setState(useQuickPrompt.getInitialState(), true);
 	useWorkListChoices.setState(useWorkListChoices.getInitialState(), true);
@@ -188,6 +188,64 @@ describe("the quick message box's recipients (#3098)", () => {
 		expect(codexTarget()?.prompt).toBeUndefined();
 		codexIs("waiting");
 		expect(kind()).toBe("prompt");
+	});
+
+	it("keep the agent the box writes to while its Host says nothing of it for a moment, and offer it to nobody else", () => {
+		useStore.setState({ agents: [codex] });
+		const kept = () => readQuickTargets("local\ncodex").find((each) => each.agentId === "codex");
+		// No report of it, a program not running yet, another terminal
+		// generation than its record names: nothing ended by any of them.
+		for (const runtime of [null, { ...running, lifecycle: "starting" as const }, { ...running, terminalEpoch: "epoch-2" }]) {
+			codexIs("waiting", runtime);
+			expect(codexTarget()).toMatchObject({ recipient: { kind: "opensInDure", files: false } });
+			expect(kept()).toMatchObject({
+				recipient: { kind: "prompt", files: true },
+				prompt: { agentId: "codex", sessionId: "session-codex", draft: nativeAgentChatDraftIdentity(codex), read: "" },
+			});
+		}
+		// Back, it is the recipient it was, at a read of its conversation.
+		codexIs("waiting");
+		expect(kept()?.prompt?.read).toBe(codexTarget()?.prompt?.read);
+		expect(kept()?.prompt?.read).not.toBe("");
+	});
+
+	it("let go of the agent the box writes to once Work shows it no composer for good", () => {
+		useStore.setState({ agents: [codex] });
+		const kind = () => readQuickTargets("local\ncodex").find((each) => each.agentId === "codex")?.recipient.kind;
+		// Its session ended, and Work lists it no more; or its provider
+		// signed out.
+		codexIs("exited", { ...running, lifecycle: "exited" });
+		expect(kind()).toBeUndefined();
+		codexIs("signedOut");
+		expect(kind()).toBe("opensInDure");
+		// A new terminal generation's conversation, with no turn finished in it.
+		codexIs("waiting", { ...running, turnCompletedCount: "0" });
+		expect(kind()).toBe("opensInDure");
+		// Its conversation, read, showed the terminal alone.
+		codexIs("waiting");
+		useQuickPrompt.getState().refuse("local\ncodex", readQuickTargets().find((each) => each.agentId === "codex")?.prompt?.read as string);
+		expect(kind()).toBe("opensInDure");
+	});
+
+	it("open in Dure an agent whose draft left this window with its pane, and say so as soon as it has", () => {
+		useStore.setState({ agents: [codex] });
+		codexIs("waiting");
+		const changed = vi.fn();
+		const stop = followQuickTargets(changed);
+		changed.mockClear();
+		const transfer = {} as never;
+		// On its way, the draft is still this window's composer's: read-only
+		// there for now, and the agent stays the recipient it was.
+		useStore.setState({ chatDraftMoves: { codex: { role: "source", transfer } } });
+		expect(changed).not.toHaveBeenCalled();
+		expect(codexTarget()?.recipient.kind).toBe("prompt");
+		// Gone with its pane, Work's composer for the agent here takes no
+		// words: neither does the box, also for one it wrote to.
+		useStore.setState({ chatDraftMoves: { codex: { role: "departed", transfer } } });
+		expect(changed).toHaveBeenCalledOnce();
+		expect(codexTarget()).toMatchObject({ recipient: { kind: "opensInDure", files: false } });
+		expect(readQuickTargets("local\ncodex").find((each) => each.agentId === "codex")?.prompt).toBeUndefined();
+		stop();
 	});
 
 	it("open in Dure a fresh agent, whose Host has finished no turn, from the start", () => {

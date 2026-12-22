@@ -21,7 +21,8 @@ import type { NativeAgentTranscriptSource } from "../../../cli/lib/agent-transcr
  * active Space, and the window is not hidden) it also follows what the
  * provider writes: each change the desktop reports on the transcript's file
  * reads what was appended. Neither runs on a timer. `page` is undefined
- * before the first read and null when the transcript cannot be projected. */
+ * before the first read and null when the transcript cannot be projected;
+ * `cursor` is the refresh cursor it reads at now. */
 export function useNativeAgentTranscriptPage({
 	source,
 	ownerKey,
@@ -114,5 +115,5 @@ export function useNativeAgentTranscriptPage({
 		working,
 		pending,
 	]);
-	return { page, older };
+	return { page, older, cursor };
 }

@@ -330,6 +330,90 @@ describe("the quick message box (#3098)", () => {
 		expect(quickAsks()).toEqual([{ kind: "send", seq: 1, to: codex.id, body: "Next, the tests" }]);
 	});
 
+	it("is read-only, with Send and its files as they are, while the agent's composer takes no edit of its draft, and still offers another", async () => {
+		const codex: QuickRecipient = { id: "local\ncodex", name: "codex", waits: false, kind: "prompt", files: true };
+		const shown = (readOnly?: true) =>
+			state({
+				recipients: [lead, codex],
+				chosen: codex.id,
+				draft: draft({ body: "Ship it", files: [file("file-1", "a.txt")], ...(readOnly ? { readOnly } : {}) }),
+			});
+		// Its draft is on its way between windows.
+		await show(shown(true));
+		const send = () => screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
+		expect(field("codex")).toHaveProperty("readOnly", true);
+		expect(send().disabled).toBe(true);
+		// As in the composer, with no words for it.
+		expect(screen.queryByRole("status")).toBeNull();
+		fireEvent.change(field("codex"), { target: { value: "Ship it now" } });
+		fireEvent.keyDown(field("codex"), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([]);
+		expect(screen.queryByRole("button", { name: t("agents.chat.attachmentRemove") })).toBeNull();
+		expect(screen.getByRole("button", { name: t("team.composer.attach") })).toHaveProperty("disabled", true);
+		// Nothing is on its way: another can be written to.
+		expect(toButton()).toHaveProperty("disabled", false);
+		fireEvent.click(toButton());
+		expect(screen.getByRole("listbox")).toBeTruthy();
+		fireEvent.keyDown(search(), { key: "Escape" });
+		// The move over, the field and Send are back by themselves.
+		await answerQuickWindow(shown());
+		expect(field("codex")).toHaveProperty("readOnly", false);
+		expect(send().disabled).toBe(false);
+		expect(screen.getByRole("button", { name: t("agents.chat.attachmentRemove") })).toBeTruthy();
+	});
+
+	it("keeps the words the main window could not write, and takes its words again once it wrote some", async () => {
+		vi.useFakeTimers();
+		await show(state({ draft: draft({ body: "Ship" }) }));
+		fireEvent.change(field(), { target: { value: "Ship it" } });
+		act(() => vi.advanceTimersByTime(150));
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "write", seq: 1, to: lead.id, body: "Ship it" }]);
+		// Heard, and not written: its draft still holds what it held.
+		await answerQuickWindow(state({ draft: draft({ body: "Ship" }), applied: { from: quickBoxRun(), seq: 1, unwritten: true } }));
+		expect(field()).toHaveProperty("value", "Ship it");
+		// The one written to is gone too: the words stay, with nobody to go to.
+		await answerQuickWindow(state({ chosen: null, draft: null, applied: { from: quickBoxRun(), seq: 1, unwritten: true } }));
+		expect(screen.getByDisplayValue("Ship it")).toHaveProperty("readOnly", true);
+		expect(screen.getByRole("listbox")).toBeTruthy();
+	});
+
+	it("takes no Enter in a list that opened by itself, the one written to gone, until the person moves or types in it", async () => {
+		await show();
+		expect(document.activeElement).toBe(field());
+		// The one written to went away under the person's hands.
+		await answerQuickWindow(state({ chosen: null, draft: null }));
+		expect(document.activeElement).toBe(search());
+		expect(screen.getAllByRole("option").some((each) => each.getAttribute("aria-selected") === "true")).toBe(false);
+		expect(search().getAttribute("aria-activedescendant")).toBeNull();
+		// An Enter that was meant as Send picks nobody, opens nothing.
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([]);
+		expect(screen.getByRole("listbox")).toBeTruthy();
+		// Moved in, it is a list as any other: up reaches its last row, down
+		// from there its first.
+		const marked = () => screen.getAllByRole("option").map((each) => each.getAttribute("aria-selected") === "true");
+		fireEvent.keyDown(search(), { key: "ArrowUp" });
+		expect(marked()).toEqual([false, false, false, false, true]);
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		expect(marked()).toEqual([true, false, false, false, false]);
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: lead.id }]);
+	});
+
+	it("marks the first agent found once the person types in a list that opened by itself", async () => {
+		await show();
+		await answerQuickWindow(state({ chosen: null, draft: null }));
+		fireEvent.change(search(), { target: { value: "fix" } });
+		expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: near.id }]);
+	});
+
 	it("says what the agent's composer says of a send that failed, with its token", async () => {
 		const codex: QuickRecipient = { id: "local\ncodex", name: "codex", waits: false, kind: "prompt", files: true };
 		await show(

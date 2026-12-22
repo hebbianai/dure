@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { nativeConversationRecord } from "@/lib/agents/nativeConversationView";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
-import { workPromptListed, workPromptRecord, workPromptShown, workRowBox } from "@/lib/work/workRowBox";
+import { workPromptAway, workPromptListed, workPromptRecord, workPromptShown, workRowBox } from "@/lib/work/workRowBox";
 import { agentFixture, managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
 
 /** A local terminal agent whose provider's conversation is recorded for the
@@ -72,6 +72,30 @@ describe("workPromptRecord", () => {
 		expect(promptOf(undefined, "unknown")).toBeUndefined();
 		expect(promptOf({ ...running, terminalEpoch: "epoch-2" }, "waiting")).toBeUndefined();
 		expect(promptOf(running, "waiting", managedAgentFixture())).toBeUndefined();
+	});
+});
+
+describe("workPromptAway", () => {
+	const away = (runtime: HmuxAgentRuntimeState | undefined, state: AgentDisplayState) =>
+		workPromptAway(recordOf(runtime, state), state);
+
+	it("is a column without its composer only while the agent's Host says nothing of its running conversation", () => {
+		// No report yet, a program not running yet, another terminal generation
+		// than the agent's record names: nothing ended by any of them.
+		expect(away(undefined, "waiting")).toBe(true);
+		expect(away(undefined, "unknown")).toBe(true);
+		expect(away({ ...running, lifecycle: "starting" }, "connecting")).toBe(true);
+		expect(away({ ...running, terminalEpoch: "epoch-2" }, "working")).toBe(true);
+	});
+
+	it("is not one that shows its composer, nor one whose session ended or signed out", () => {
+		expect(away(running, "waiting")).toBe(false);
+		expect(away(running, "signedOut")).toBe(false);
+		expect(away(undefined, "signedOut")).toBe(false);
+		expect(away({ ...running, lifecycle: "exited" }, "exited")).toBe(false);
+		// Also one that ended, or signed out, with no conversation to show.
+		expect(workPromptAway(undefined, "exited")).toBe(false);
+		expect(workPromptAway(undefined, "signedOut")).toBe(false);
 	});
 });
 

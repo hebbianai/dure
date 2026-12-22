@@ -41,6 +41,17 @@ export function workPromptRecord(
 	return record?.kind === "live" && state !== "signedOut" ? record : undefined;
 }
 
+/** Whether the column shows no composer only because the agent's Host says
+ * nothing of its running conversation for a moment (`record` is none): its
+ * runtime is not known yet, not running yet, or names another terminal
+ * generation than the agent's record (a reconnect, a transition). Nothing
+ * ended by that, so a surface that wrote to the agent keeps it, with Send
+ * off, until its Host says more. Not once the session ended or signed out:
+ * then the column shows no composer until something else changes. */
+export function workPromptAway(record: NativeConversationRecordV1 | undefined, state: AgentDisplayState): boolean {
+	return record === undefined && state !== "exited" && state !== "signedOut";
+}
+
 /** Whether a list that reads no conversation (the quick message box's) may
  * offer the composer of `record`: once the Host has finished a turn of it.
  * Before that the column may still show the terminal alone, and only a read

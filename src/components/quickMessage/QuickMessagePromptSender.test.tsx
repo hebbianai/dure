@@ -3,10 +3,15 @@
 import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useNativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
+import { useNativeAgentTranscriptPage } from "@/components/agents/useNativeAgentTranscriptPage";
 import { QuickMessagePromptSender } from "@/components/quickMessage/QuickMessagePromptSender";
 import { isAgentUnread, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { nativeAgentChatDraftIdentity, nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
+import {
+	nativeAgentChatDraftIdentity,
+	nativeAgentChatOwnerKey,
+	nativeAgentChatRefreshCursor,
+} from "@/lib/agents/chat/nativeAgentChat";
 import { nativeAgentChatRest } from "@/lib/agents/chat/nativeAgentComposer";
 import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
 import { nativeConversationRecord } from "@/lib/agents/nativeConversationView";
@@ -113,6 +118,55 @@ async function sendBy(submit: () => Promise<unknown>): Promise<unknown> {
 		sent = await asked;
 	});
 	return sent;
+}
+const noComposer = (): never => {
+	throw new Error("Work shows this agent no composer");
+};
+/** Work's column for the agent as its Host reports it now, reading its
+ * conversation as that column reads it (WorkConversation.tsx): on screen,
+ * so it also follows what the provider writes while the agent works. */
+function workColumn() {
+	return renderHook(() => {
+		const state = useAgentAttention((attention) => attention.displayStates[agent.id]) ?? "unknown";
+		const runtime = useStore((store) => store.sessionAgentRuntimeState[agent.sessionId]);
+		const chat = useNativeAgentChatState(OWNER, nativeAgentChatRest({ runtime, state }));
+		const record = workPromptRecord(nativeConversationRecord(agent, runtime, state), state) ?? noComposer();
+		const { page } = useNativeAgentTranscriptPage({
+			source: record.source,
+			ownerKey: OWNER,
+			snapshot: chat.snapshot,
+			terminalEpoch: record.terminalEpoch,
+			turnCompletedCount: record.runtime.turnCompletedCount,
+			working: record.working,
+			busy: record.runtime.activity === "working",
+			pending: chat.livePending,
+		});
+		return { chat, page };
+	});
+}
+/** The refresh every surface reads the agent's conversation at, while it
+ * waits with `count` turns finished. */
+const refreshAt = (count: string) => ({
+	source: { provider: "codex", conversationId: "conversation-one" },
+	cursor: nativeAgentChatRefreshCursor({
+		conversationId: "conversation-one",
+		terminalEpoch: "epoch-one",
+		turnCompletedCount: count,
+		working: false,
+	}),
+	turnCompletedCount: count,
+});
+/** A read that answers when the test says. */
+function laterRead() {
+	let answer: (value: unknown) => void = () => {};
+	let fail: (reason: unknown) => void = () => {};
+	mocks.read.mockReturnValueOnce(
+		new Promise((resolve, reject) => {
+			answer = resolve;
+			fail = reject;
+		}),
+	);
+	return { answer: (value: unknown) => act(async () => answer(value)), fail: () => act(async () => fail(new Error("unreadable"))) };
 }
 const write = (text: string) => act(() => useStore.getState().updateChatDraft(DRAFT, (draft) => ({ ...draft, text })));
 const draftText = () => useStore.getState().chatDrafts[agent.id]?.[JSON.stringify([DRAFT.backendProfileId, DRAFT.interactionSessionId])]?.text ?? "";
@@ -225,6 +279,9 @@ describe("QuickMessagePromptSender", () => {
 		expect(port()?.held).toBeUndefined();
 	});
 
+	// Nothing the composer runs marks an agent read today. This guards
+	// against a later addition, by the function the agent's pane acknowledges
+	// with (useAgentPaneAttentionAck) and by the marks themselves.
 	it("marks nothing read", async () => {
 		useAgentAttention.setState({
 			turns: { [agent.id]: { terminalEpoch: "epoch-one", completed: 2 } },
@@ -243,6 +300,9 @@ describe("QuickMessagePromptSender", () => {
 		expect(isAgentUnread(useAgentAttention.getState(), agent.id)).toBe(true);
 	});
 
+	// Nothing the composer runs says a view today either. This guards against
+	// a later addition, by the function every window says what it shows with
+	// (chatViews.ts) and by the layout no pane of the agent is added to.
 	it("does not count as the person viewing the conversation", async () => {
 		const said = vi.spyOn(windowChatViews, "said");
 		const panes = useStore.getState().layouts;
@@ -272,24 +332,77 @@ describe("QuickMessagePromptSender", () => {
 		expect(mocks.follow).not.toHaveBeenCalled();
 	});
 
-	it("adds no read to the one Work's column for the agent made", async () => {
-		// Work's column shows the agent: it holds the conversation's read.
-		const release = nativeTranscriptReads.retain(OWNER);
-		const work = renderHook(() =>
-			useNativeAgentChatState(OWNER, nativeAgentChatRest({ runtime: runtimeOf("waiting"), state: "waiting" })),
-		);
+	it("adds no read to the ones Work's column for the agent makes, at any refresh", async () => {
+		// Work's column shows the agent while it works: it reads it, and
+		// follows it, which reads once more as it begins.
+		const settled = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+		agentIs("working");
+		const work = workColumn();
+		await waitFor(() => expect(work.result.current.page?.rows.length).toBeGreaterThan(0));
+		await settled();
+		const made = mocks.read.mock.calls.length;
+		expect(made).toBeGreaterThan(0);
 		render(<QuickMessagePromptSender />);
 		wantAgent();
-		await composer();
-		expect(mocks.read).toHaveBeenCalledOnce();
-		const before = mocks.read.mock.calls.length;
+		expect((await composer()).held).toBe(t("agents.nativeChat.reason.working"));
+		await settled();
+		// The reads the column made are the ones the box's composer uses: it
+		// asks at the column's own refresh, so for none of its own.
+		expect(mocks.read.mock.calls.length).toBe(made);
+		// The turn ended: one read for both, at the refresh both moved to.
+		agentIs("waiting", "2");
+		await waitFor(() => expect(port()?.held).toBeUndefined());
+		await settled();
+		expect(mocks.read.mock.calls.length).toBe(made + 1);
+		// The box closed and opened again on the agent: still none of its own.
 		act(() => useQuickPrompt.getState().want(undefined));
 		wantAgent();
 		await composer();
-		// The read Work's column keeps is the one the box's composer uses.
-		expect(mocks.read.mock.calls.length).toBe(before);
-		expect(work.result.current.snapshot).toBeDefined();
-		release();
+		await settled();
+		expect(mocks.read.mock.calls.length).toBe(made + 1);
+		expect(work.result.current.chat.snapshot).toBeDefined();
+	});
+
+	it("takes a Send it was asked for and never ran as not sent, when it goes first", async () => {
+		render(<QuickMessagePromptSender />);
+		wantAgent();
+		const { submit } = await composer();
+		write("Ship it");
+		let sent: unknown = "unanswered";
+		// The box closed, or chose another, before the composer drew the draft.
+		act(() => {
+			void submit().then((how) => {
+				sent = how;
+			});
+			useQuickPrompt.getState().want(undefined);
+		});
+		await act(async () => {});
+		expect(sent).toBeUndefined();
+		expect(mocks.send).not.toHaveBeenCalled();
+		expect(draftText()).toBe("Ship it");
+	});
+
+	it("keeps its composer, taking no prompt and saying so as the composer does, while the agent's Host says nothing of it", async () => {
+		render(<QuickMessagePromptSender />);
+		wantAgent();
+		await composer();
+		write("Ship it");
+		// The Host's report of the session is gone for a moment (a reconnect).
+		act(() => useStore.setState({ sessionAgentRuntimeState: {} }));
+		expect(port()).toMatchObject({ row: ROW, held: t("agents.nativeChat.reason.unavailable"), sending: false });
+		expect(port()?.failure).toBeUndefined();
+		expect(await sendBy((port() as NonNullable<ReturnType<typeof port>>).submit)).toBeUndefined();
+		expect(mocks.send).not.toHaveBeenCalled();
+		expect(draftText()).toBe("Ship it");
+		// Another terminal generation than the agent's record names: the same.
+		act(() =>
+			useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: { ...runtimeOf("waiting"), terminalEpoch: "epoch-two" } } }),
+		);
+		expect(port()?.held).toBe(t("agents.nativeChat.reason.unavailable"));
+		// Back: Send opens by itself.
+		agentIs("waiting");
+		await waitFor(() => expect(port()?.held).toBeUndefined());
+		expect(useQuickPrompt.getState().none).toEqual({});
 	});
 
 	it("tells the list that Work shows the terminal alone where the conversation has nothing to show", async () => {
@@ -300,5 +413,60 @@ describe("QuickMessagePromptSender", () => {
 		await waitFor(() => expect(useQuickPrompt.getState().none).toEqual({ [ROW]: read }));
 		// Send stays off, without words, for the moment the list takes to say so.
 		expect(port()?.held).toBe("");
+	});
+
+	it("does not take a failure an earlier read left behind for what Work shows now", async () => {
+		// The agent's pane keeps the conversation's reads, and reads none of
+		// them in its terminal view: one that failed is still there.
+		const release = nativeTranscriptReads.retain(OWNER);
+		mocks.read.mockRejectedValueOnce(new Error("unreadable"));
+		act(() => nativeTranscriptReads.readAt(OWNER, refreshAt("1")));
+		await waitFor(() => expect(nativeTranscriptReads.readFailure(OWNER)).toBeDefined());
+		const now = laterRead();
+		render(<QuickMessagePromptSender />);
+		wantAgent();
+		await waitFor(() => expect(port()).toBeDefined());
+		// The read it asked for has not answered: Send is off, and nothing is
+		// said of what Work shows.
+		expect(port()?.held).toBe("");
+		expect(useQuickPrompt.getState().none).toEqual({});
+		await now.answer(history());
+		expect((await composer()).held).toBeUndefined();
+		expect(useQuickPrompt.getState().none).toEqual({});
+		release();
+	});
+
+	it("does not take the rows of an earlier refresh for what Work shows now", async () => {
+		// Read while the agent was fresh: nothing of its conversation to show.
+		const release = nativeTranscriptReads.retain(OWNER);
+		mocks.read.mockResolvedValueOnce(empty());
+		act(() => nativeTranscriptReads.readAt(OWNER, refreshAt("0")));
+		await waitFor(() => expect(nativeTranscriptReads.snapshot(OWNER)).toBeDefined());
+		const now = laterRead();
+		render(<QuickMessagePromptSender />);
+		wantAgent();
+		await waitFor(() => expect(port()).toBeDefined());
+		expect(port()?.held).toBe("");
+		expect(useQuickPrompt.getState().none).toEqual({});
+		await now.answer(history());
+		expect((await composer()).held).toBeUndefined();
+		expect(useQuickPrompt.getState().none).toEqual({});
+		release();
+	});
+
+	it("tells the list that Work shows the terminal alone when the read it asked for fails, also after an earlier one failed", async () => {
+		const release = nativeTranscriptReads.retain(OWNER);
+		mocks.read.mockRejectedValueOnce(new Error("unreadable"));
+		act(() => nativeTranscriptReads.readAt(OWNER, refreshAt("1")));
+		await waitFor(() => expect(nativeTranscriptReads.readFailure(OWNER)).toBeDefined());
+		const now = laterRead();
+		render(<QuickMessagePromptSender />);
+		wantAgent();
+		const read = useQuickPrompt.getState().wanted?.read as string;
+		await waitFor(() => expect(port()).toBeDefined());
+		expect(useQuickPrompt.getState().none).toEqual({});
+		await now.fail();
+		await waitFor(() => expect(useQuickPrompt.getState().none).toEqual({ [ROW]: read }));
+		release();
 	});
 });

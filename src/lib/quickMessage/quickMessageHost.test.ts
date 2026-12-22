@@ -44,6 +44,7 @@ const codex: QuickTarget = {
 };
 const codexDraft = () => quickPromptDraftAt(useStore.getState().chatDrafts, CODEX_DRAFT);
 const WORKING = "The agent is working. You can send when the current turn ends.";
+const UNAVAILABLE = "The agent is not running.";
 
 /** Codex's composer as the main window runs it for the box: what it says
  * now is `say`, and each Send it is asked for waits for `answer`. */
@@ -81,7 +82,7 @@ const started: (() => void)[] = [];
 
 /** A host over fakes: the box's side is `tell`, what it was told `states`. */
 function rig() {
-	let targets: QuickTarget[] = [lead, ray, pi];
+	let targets: QuickTarget[] | ((chosen?: string) => QuickTarget[]) = [lead, ray, pi];
 	let changed = () => {};
 	let heard: (intent: QuickMessageIntent) => void = () => {};
 	const states: QuickMessageState[] = [];
@@ -109,7 +110,7 @@ function rig() {
 			return () => {};
 		},
 		hide: vi.fn(async () => {}),
-		read: () => targets,
+		read: (chosen?: string) => (typeof targets === "function" ? targets(chosen) : targets),
 		follow: (listener: () => void) => {
 			changed = listener;
 			return () => {
@@ -145,7 +146,7 @@ function rig() {
 			await flush();
 		},
 		answer: (outcome: TeamOutcome) => answers.shift()?.(outcome),
-		setTargets(next: QuickTarget[]) {
+		setTargets(next: QuickTarget[] | ((chosen?: string) => QuickTarget[])) {
 			targets = next;
 			changed();
 		},
@@ -157,7 +158,7 @@ afterEach(() => {
 	for (const stop of started.splice(0)) stop();
 	useComposerDrafts.setState(useComposerDrafts.getInitialState());
 	useQuickPrompt.setState(useQuickPrompt.getInitialState(), true);
-	useStore.setState({ chatDrafts: {} });
+	useStore.setState({ chatDrafts: {}, chatDraftMoves: {} });
 });
 
 describe("installQuickMessageHost", () => {
@@ -190,10 +191,25 @@ describe("installQuickMessageHost", () => {
 		await host.tell({ kind: "write", seq: 2, to: lead.recipient.id, body: "Ship" });
 		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("Ship");
 		expect(host.last()).toMatchObject({ draft: { body: "Ship" }, applied: { from: "box-1", seq: 2 } });
-		// Words for one the box no longer shows land nowhere, and are answered.
-		await host.tell({ kind: "write", seq: 3, to: ray.recipient.id, body: "Lost" });
+		// Words for one the box no longer shows land nowhere: they are answered
+		// as not written, so the box keeps them, and a Send of them sends none.
+		await host.tell({ kind: "write", seq: 3, to: ray.recipient.id, body: "Kept in the box" });
 		expect(draftAt(useComposerDrafts.getState(), RAY_PLACE).body).toBe("");
-		expect(host.last().applied).toEqual({ from: "box-1", seq: 3 });
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 3, unwritten: true });
+		await host.tell({ kind: "send", seq: 4, to: ray.recipient.id, body: "Kept in the box" });
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 4, unwritten: true });
+		expect(host.deps.sendFirst).not.toHaveBeenCalled();
+		expect(host.post).not.toHaveBeenCalled();
+		// The next words it writes are written again.
+		await host.tell({ kind: "write", seq: 5, to: lead.recipient.id, body: "Ship it" });
+		expect(host.last().draft?.body).toBe("Ship it");
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 5 });
+		// So are another's, once the box chose them: it shows their words then.
+		await host.tell({ kind: "write", seq: 6, to: ray.recipient.id, body: "Kept in the box" });
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 6, unwritten: true });
+		await host.tell({ kind: "choose", seq: 7, id: ray.recipient.id });
+		expect(host.last()).toMatchObject({ chosen: ray.recipient.id, draft: { body: "" } });
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 7 });
 	});
 
 	it("shows what is written in Work's box", async () => {
@@ -488,9 +504,11 @@ describe("installQuickMessageHost", () => {
 		// The words the composer sends are the draft's, written before it is asked.
 		expect(codexDraft().text).toBe("Ship it");
 		expect(host.last().draft).toMatchObject({ body: "Ship it", sending: true });
-		// What goes is what the box showed at Send.
+		// What goes is what the box showed at Send: words written since are
+		// not in the draft, and the box is not told they are.
 		await host.tell({ kind: "write", seq: 4, to: codex.recipient.id, body: "Ship it now" });
 		expect(codexDraft().text).toBe("Ship it");
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 4, unwritten: true });
 		expect(host.post).not.toHaveBeenCalled();
 		expect(host.deps.sendFirst).not.toHaveBeenCalled();
 		codexComposer.answer("sent");
@@ -547,6 +565,95 @@ describe("installQuickMessageHost", () => {
 		});
 		await host.tell({ kind: "send", seq: 3, to: codex.recipient.id, body: "Ship it" });
 		expect(codexComposer.submit).toHaveBeenCalledOnce();
+	});
+
+	it("takes no edit of a draft on its way between windows, says so, and never says it wrote what it did not", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		codexComposer.say();
+		await host.tell({ kind: "write", seq: 2, to: codex.recipient.id, body: "Ship" });
+		await host.tell({ kind: "attach", seq: 3, to: codex.recipient.id, files: [file("box-1:3:0", "a.txt")] });
+		// The agent's pane is being moved to another window, its draft with it:
+		// the composer is read-only meanwhile, and so is the box.
+		useStore.setState({ chatDraftMoves: { [CODEX_DRAFT.agentId]: { role: "source", transfer: {} as never } } });
+		await host.flush();
+		expect(host.last().draft).toMatchObject({ body: "Ship", sending: false, readOnly: true });
+		// Words that left the box before it knew stay there: the draft has none
+		// of them, and the box is told so.
+		await host.tell({ kind: "write", seq: 4, to: codex.recipient.id, body: "Ship it" });
+		expect(codexDraft().text).toBe("Ship");
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 4, unwritten: true });
+		// A Send of them sends nothing, and its files stay as they were.
+		await host.tell({ kind: "send", seq: 5, to: codex.recipient.id, body: "Ship it" });
+		await host.tell({ kind: "detach", to: codex.recipient.id, id: "box-1:3:0" });
+		await host.tell({ kind: "attach", seq: 6, to: codex.recipient.id, files: [file("box-1:6:0", "b.txt")] });
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		expect(codexDraft()).toMatchObject({ text: "Ship", attachments: [{ fileName: "a.txt" }] });
+		// The attach is answered, with the words still the box's alone.
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 6, unwritten: true });
+		// The move was called off: the draft takes the box's words again.
+		useStore.setState({ chatDraftMoves: {} });
+		await host.flush();
+		expect(host.last().draft?.readOnly).toBeUndefined();
+		await host.tell({ kind: "write", seq: 7, to: codex.recipient.id, body: "Ship it" });
+		expect(codexDraft().text).toBe("Ship it");
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 7 });
+	});
+
+	it("takes no edit of a draft another surface is sending, and never says it wrote what it did not", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		codexComposer.say();
+		await host.tell({ kind: "write", seq: 2, to: codex.recipient.id, body: "Ship" });
+		// Sent from the pane or from Work: read-only in every composer.
+		codexComposer.say({ sending: true, held: "Sending" });
+		await host.flush();
+		expect(host.last().draft).toMatchObject({ body: "Ship", sending: true });
+		await host.tell({ kind: "write", seq: 3, to: codex.recipient.id, body: "Ship it" });
+		expect(codexDraft().text).toBe("Ship");
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 3, unwritten: true });
+		// The same words as the draft holds were written: nothing is the box's alone.
+		await host.tell({ kind: "write", seq: 4, to: codex.recipient.id, body: "Ship" });
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 4 });
+	});
+
+	it("keeps the agent it writes to, with its draft, while the list keeps it for the one that writes to it", async () => {
+		const host = rig();
+		// Its Host says nothing of it for a moment: the list offers it to
+		// nobody but the one that writes to it (`readQuickTargets`).
+		let away = false;
+		const { prompt: _own, ...row } = codex;
+		const unoffered: QuickTarget = { ...row, recipient: { ...codex.recipient, kind: "opensInDure", files: false } };
+		host.setTargets((chosen) => [lead, !away || chosen === codex.recipient.id ? codex : unoffered]);
+		const codexComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		codexComposer.say();
+		await host.tell({ kind: "write", seq: 2, to: codex.recipient.id, body: "Ship" });
+		away = true;
+		codexComposer.say({ held: UNAVAILABLE });
+		host.changed();
+		await host.flush();
+		expect(host.last()).toMatchObject({ chosen: codex.recipient.id, draft: { body: "Ship", held: UNAVAILABLE } });
+		expect(host.last().recipients.find((each) => each.id === codex.recipient.id)?.kind).toBe("prompt");
+		expect(useQuickPrompt.getState().wanted?.row).toBe(codex.recipient.id);
+		// Send is off; the draft stays to be written.
+		await host.tell({ kind: "send", seq: 3, to: codex.recipient.id, body: "Ship it" });
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		expect(codexDraft().text).toBe("Ship it");
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 3 });
+		// Back, Send opens by itself.
+		away = false;
+		codexComposer.say();
+		host.changed();
+		await host.flush();
+		expect(host.last().draft).toEqual({ body: "Ship it", files: [], sending: false });
 	});
 
 	it("takes nothing from a composer that is another agent's, or that went with the choice", async () => {

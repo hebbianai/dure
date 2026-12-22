@@ -47,7 +47,8 @@ export function quickMirror(me: string): QuickMirror {
 /** The box once `state` came, or undefined when the state is no newer than
  * one taken from the same main window: then none of it is shown. The words
  * and the recipient follow the main window's only once it applied the box's
- * last edit; until then they stay as typed. */
+ * last edit; until then they stay as typed, and so do words it says it could
+ * not write. */
 export function mirrorState(mirror: QuickMirror, state: QuickMessageState): QuickMirrorVerdict | undefined {
 	if (state.host === mirror.host && state.rev <= mirror.rev) return undefined;
 	const next = { ...mirror, host: state.host, rev: state.rev };
@@ -56,6 +57,13 @@ export function mirrorState(mirror: QuickMirror, state: QuickMessageState): Quic
 	const answered = state.applied.from === mirror.me ? state.applied.seq : 0;
 	const files = mirror.files.filter((file) => file.seq > answered);
 	if (mirror.seq > 0 && answered < mirror.seq) return { mirror: { ...next, files }, asks: [] };
+	// Words the main window heard and could not write are only here: they stay
+	// as typed, a Send of them is over, and they have nobody to go to once
+	// theirs is no longer the one chosen.
+	if (mirror.seq > 0 && state.applied.unwritten) {
+		const to = state.chosen === mirror.to ? mirror.to : null;
+		return { mirror: { ...next, files, awaits: null, to }, asks: [] };
+	}
 	return {
 		mirror: { ...next, files, awaits: null, to: state.chosen, body: state.draft?.body ?? "" },
 		asks: [],
