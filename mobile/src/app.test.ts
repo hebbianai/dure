@@ -4738,7 +4738,7 @@ describe("홈 화면", () => {
     settingsRow(root, "face-id").focus();
     settingsRow(root, "face-id").click();
     await settle();
-    expect(settingsRow(root, "face-id").getAttribute("aria-checked")).toBe("true");
+    expect(settingsRow(root, "face-id").getAttribute("aria-checked")).toBe("false");
     expect(document.activeElement).toBe(settingsRow(root, "face-id"));
   });
 

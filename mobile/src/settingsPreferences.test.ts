@@ -45,7 +45,12 @@ describe("settingsPreferences", () => {
 		let stored = JSON.stringify({
 			language, notifications, fontSize, scrollSpeed, haptics, approvalBiometric: false, alertDetails,
 		});
-		const storage = { getItem: () => stored, setItem: (_key: string, value: string) => void (stored = value) };
+		const storage = {
+			getItem: () => stored,
+			setItem: (_key: string, value: string) => {
+				stored = value;
+			},
+		};
 		expect(loadSettingsPreferences(storage).approvalBiometric).toBe(true);
 
 		// Another setting is saved first: still on, and now recorded.
