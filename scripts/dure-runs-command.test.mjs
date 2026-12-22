@@ -3769,6 +3769,192 @@ describe("Unfinished runtime changes", () => {
     expect(text).not.toContain("Retry");
   });
 
+  it("leads a stopped Agent's resume refused for a conversation writer conflict to the Agent holding it", async () => {
+    const f = fixture();
+    const holderSession = { sessionId: "session-observer", workspaceId: "workspace-observer" };
+    const source = f.runtime.receipt.authority.authority;
+    const closed = {
+      schemaVersion: 1, state: "closed", agentId: f.entry.agentId,
+      projectionContext: f.runtime.projectionContext, operationId: "stop-operation", stage: "stopped",
+      closedBy: "user", providerConversationRef: "conversation-1",
+      source: { selectionRevision: 1, interactionProfile: "native_cli",
+        executionProfile: { kind: "provider_default" } },
+    };
+    const parked = {
+      schemaVersion: 1, state: "transitioning", agentId: f.entry.agentId,
+      projectionContext: f.runtime.projectionContext, operationId: "restart-operation",
+      stage: "repair_required", journalRevision: 2, targetInteractionProfile: "native_cli",
+      targetExecutionProfile: { kind: "provider_default" }, providerConversationRef: "conversation-1",
+      targetFailure: { kind: "launch_failed", providerCode: "hmux_managed_conversation_writer_conflict" },
+    };
+    const observerRuntime = {
+      ...f.runtime,
+      projectionContext: { ...f.runtime.projectionContext,
+        agent: { ...f.runtime.projectionContext.agent, agentId: "agent-observer" } },
+      receipt: { ...f.runtime.receipt, agentId: "agent-observer", authority: { ...f.runtime.receipt.authority,
+        authority: { ...source, runtimeWorkspaceId: holderSession.workspaceId,
+          binding: { ...source.binding, agentId: "agent-observer", sessionId: holderSession.sessionId } } } },
+    };
+    let switched = false;
+    const backend = { profile: { id: "local", transport: { kind: "local" }, expected: {
+      capabilities: ["agent_spawn.list", "agent_runtime.projection.inspect", "agent_runtime.transition",
+        NATIVE_SESSION_RESOLVE_CAPABILITY] } }, transportOptions: {} };
+    f.requestBackend.mockImplementation(async (_profile, request) => {
+      if (request.operation === "agent_spawn.list") return { result: f.page };
+      if (request.operation === "agent_runtime.transition") {
+        switched = true;
+        throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "agent_runtime_repair_required", disposition: "terminal" } });
+      }
+      if (request.operation === "agent_runtime.projection.inspect") {
+        if (request.body.agentId === "agent-observer") return { result: observerRuntime };
+        return { result: switched ? parked : closed };
+      }
+      if (request.operation === NATIVE_SESSION_RESOLVE_CAPABILITY) {
+        return { result: { schemaVersion: 1, sessionId: holderSession.sessionId, complete: true,
+          agents: [{ agentId: "agent-observer", workspaceId: holderSession.workspaceId, bindingGeneration: 1 }] } };
+      }
+      throw new Error(`Unexpected operation ${request.operation}`);
+    });
+    const run = vi.fn(async (argv) => {
+      if (argv[2] === "session" && argv[3] === "conversation" && argv[4] === "conversation-1") {
+        return { kind: "success", stdout: JSON.stringify({ schema: "hmux-conversation-sessions-v1", complete: true,
+          sessions: [{ ...holderSession, health: "healthy", conversation: "this" }] }) };
+      }
+      throw new Error(`Unexpected native command: ${argv.join(" ")}`);
+    });
+    const report = await collectRunsCommand({ ...f, resolveBackend: async () => backend,
+      opts: { rest: ["resume", f.entry.name], confirmRestart: true }, command: "hmux", run });
+    expect(report).toMatchObject({ ok: false, recovery: { state: "refused", backendExecution: "refused",
+      publication: "unchanged", writer: holderSession,
+      heldBy: { agentId: "agent-observer", ...holderSession, state: "running" },
+      error: { remoteCode: "agent_runtime_repair_required",
+        targetFailure: "launch_failed (hmux_managed_conversation_writer_conflict)" } } });
+    expect(runsCommandExitCode(report)).toBe(2);
+    const text = formatRunsCommand(report);
+    expect(text).toContain("Agent agent-observer runs this conversation now: " +
+      `its session ${holderSession.workspaceId}/${holderSession.sessionId} wrote it after this Agent's, ` +
+      "so Hmux started nothing here. Open that Agent, below, to continue there.");
+    expect(text).toContain(`${f.entry.name}: refused (backend refused)`);
+    expect(text).toContain("Open: dure runs open agent-observer --space <space-id>");
+    expect(text).not.toContain("The restart did not start the provider");
+    expect(text).not.toContain("dure feedback");
+    expect(text).not.toContain("Resume again:");
+    expect(text).not.toContain("Retry");
+    const named = formatManagedRehostNamed(report.recovery, "local");
+    expect(named).toContain("Open: dure runs open agent-observer --backend local --space <space-id>");
+    expect(named).not.toContain("Retry the original request");
+  });
+
+  it("refuses a stopped Agent's writer conflict without repair or feedback copy when no single holder can be named", async () => {
+    const f = fixture();
+    const holderSession = { sessionId: "session-unowned", workspaceId: "workspace-unowned" };
+    const closed = {
+      schemaVersion: 1, state: "closed", agentId: f.entry.agentId,
+      projectionContext: f.runtime.projectionContext, operationId: "stop-operation", stage: "stopped",
+      closedBy: "user", providerConversationRef: "conversation-1",
+      source: { selectionRevision: 1, interactionProfile: "native_cli",
+        executionProfile: { kind: "provider_default" } },
+    };
+    const parked = {
+      schemaVersion: 1, state: "transitioning", agentId: f.entry.agentId,
+      projectionContext: f.runtime.projectionContext, operationId: "restart-operation",
+      stage: "repair_required", journalRevision: 2, targetInteractionProfile: "native_cli",
+      targetExecutionProfile: { kind: "provider_default" }, providerConversationRef: "conversation-1",
+      targetFailure: { kind: "launch_failed", providerCode: "hmux_managed_conversation_writer_conflict" },
+    };
+    const backend = { profile: { id: "local", transport: { kind: "local" }, expected: {
+      capabilities: ["agent_spawn.list", "agent_runtime.projection.inspect", "agent_runtime.transition",
+        NATIVE_SESSION_RESOLVE_CAPABILITY] } }, transportOptions: {} };
+    const runCase = async (run) => {
+      let switched = false;
+      f.requestBackend.mockImplementation(async (_profile, request) => {
+        if (request.operation === "agent_spawn.list") return { result: f.page };
+        if (request.operation === "agent_runtime.transition") {
+          switched = true;
+          throw new BackendTransportError("backend_transport_remote_error",
+            { details: { code: "agent_runtime_repair_required", disposition: "terminal" } });
+        }
+        if (request.operation === "agent_runtime.projection.inspect") return { result: switched ? parked : closed };
+        if (request.operation === NATIVE_SESSION_RESOLVE_CAPABILITY) {
+          return { result: { schemaVersion: 1, sessionId: holderSession.sessionId, complete: true, agents: [] } };
+        }
+        throw new Error(`Unexpected operation ${request.operation}`);
+      });
+      return collectRunsCommand({ ...f, resolveBackend: async () => backend,
+        opts: { rest: ["resume", f.entry.name], confirmRestart: true }, command: "hmux", run });
+    };
+    const namedSession = await runCase(vi.fn(async () => ({ kind: "success", stdout: JSON.stringify({
+      schema: "hmux-conversation-sessions-v1", complete: true,
+      sessions: [{ ...holderSession, health: "healthy", conversation: "this" }] }) })));
+    expect(namedSession).toMatchObject({ ok: false, recovery: { state: "refused", backendExecution: "refused",
+      writer: holderSession } });
+    expect(namedSession.recovery.heldBy).toBeUndefined();
+    const namedText = formatRunsCommand(namedSession);
+    expect(namedText).toContain(`Another session ${holderSession.workspaceId}/${holderSession.sessionId}`);
+    expect(namedText).toContain("dure ls");
+    expect(namedText).not.toContain("dure feedback");
+    expect(namedText).not.toContain("Resume again:");
+
+    const unknownSession = await runCase(vi.fn(async () => ({ kind: "timeout" })));
+    expect(unknownSession).toMatchObject({ ok: false, recovery: { state: "refused", backendExecution: "refused" } });
+    expect(unknownSession.recovery.writer).toBeUndefined();
+    expect(unknownSession.recovery.heldBy).toBeUndefined();
+    const unknownText = formatRunsCommand(unknownSession);
+    expect(unknownText).toContain("Another session holds this conversation now, so Hmux started nothing here.");
+    expect(unknownText).toContain("dure ls");
+    expect(unknownText).not.toContain("dure feedback");
+    expect(unknownText).not.toContain("Resume again:");
+  });
+
+  it("leads a repeated resume of a writer-conflict parked Agent to the holding Agent too", async () => {
+    const f = parkedFixture({
+      intent: (intent) => { intent.sourceInteractionProfile = "native_cli"; },
+    });
+    f.parked.providerConversationRef = "conversation-1";
+    f.parked.targetFailure = { kind: "launch_failed", providerCode: "hmux_managed_conversation_writer_conflict" };
+    const holderSession = { sessionId: "session-observer", workspaceId: "workspace-observer" };
+    const source = f.runtime.receipt.authority.authority;
+    const observerRuntime = {
+      ...f.runtime,
+      projectionContext: { ...f.runtime.projectionContext,
+        agent: { ...f.runtime.projectionContext.agent, agentId: "agent-observer" } },
+      receipt: { ...f.runtime.receipt, agentId: "agent-observer", providerId: "claude",
+        authority: { ...f.runtime.receipt.authority,
+          authority: { ...source, runtimeWorkspaceId: holderSession.workspaceId,
+            binding: { ...source.binding, agentId: "agent-observer", sessionId: holderSession.sessionId } } } },
+    };
+    const answer = f.requestBackend.getMockImplementation();
+    const backend = { profile: { id: "local", transport: { kind: "local" }, expected: {
+      capabilities: ["agent_spawn.list", "agent_runtime.projection.inspect", "agent_runtime.transition",
+        REPAIR_INTENT, NATIVE_SESSION_RESOLVE_CAPABILITY] } }, transportOptions: {} };
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_runtime.transition") {
+        throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "agent_runtime_repair_required", disposition: "terminal" } });
+      }
+      if (request.operation === "agent_runtime.projection.inspect" && request.body.agentId === "agent-observer") {
+        return { result: observerRuntime };
+      }
+      if (request.operation === NATIVE_SESSION_RESOLVE_CAPABILITY) {
+        return { result: { schemaVersion: 1, sessionId: holderSession.sessionId, complete: true,
+          agents: [{ agentId: "agent-observer", workspaceId: holderSession.workspaceId, bindingGeneration: 1 }] } };
+      }
+      return answer(profile, request);
+    });
+    const run = vi.fn(async () => ({ kind: "success", stdout: JSON.stringify({
+      schema: "hmux-conversation-sessions-v1", complete: true,
+      sessions: [{ ...holderSession, health: "healthy", conversation: "this" }] }) }));
+    const report = await collectRunsCommand({ ...f, resolveBackend: async () => backend,
+      opts: { ...f.opts, confirmRestart: true }, command: "hmux", run });
+    expect(report).toMatchObject({ ok: false, recovery: { state: "refused", backendExecution: "refused",
+      writer: holderSession, heldBy: { agentId: "agent-observer", ...holderSession, state: "running" } } });
+    const text = formatRunsCommand(report);
+    expect(text).toContain("Open: dure runs open agent-observer --space <space-id>");
+    expect(text).not.toContain("dure feedback");
+    expect(text).not.toContain("Resume again:");
+  });
+
   it("starts nothing on a backend that cannot describe the failed change", async () => {
     const f = parkedFixture();
     const answer = f.requestBackend.getMockImplementation();

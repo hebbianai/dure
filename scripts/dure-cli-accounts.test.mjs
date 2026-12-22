@@ -67,9 +67,9 @@ test("running register again repeats the same request and account ID", async () 
   assert.equal(await runAccountsCommand(args, f.options), true);
   assert.equal(await runAccountsCommand(args, f.options), true);
   assert.deepEqual(f.requests[1].request, f.requests[0].request);
-  assert.deepEqual(f.output.map((text) => JSON.parse(text)), [
-    registered("claude", "claude-work"), registered("claude", "claude-work"),
-  ]);
+  const report = { schemaVersion: 1, kind: "dure.accounts.register", complete: true, backend: "vm",
+    providerId: "claude", accountId: "claude-work", profile: registered("claude", "claude-work").profile };
+  assert.deepEqual(f.output.map((text) => JSON.parse(text)), [report, report]);
 });
 
 test("without --backend the command leaves backend selection to the default", async () => {

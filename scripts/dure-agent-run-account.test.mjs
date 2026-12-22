@@ -217,6 +217,15 @@ describe("Run account while the app is closed", () => {
     await expect(resolved).rejects.toMatchObject({code:"agent_launch_account_unavailable"});
     expect(requestBackend).not.toHaveBeenCalled();
   });
+  it("says what to choose when the app's selected account has no folder on the Run's backend (#3523)", async () => {
+    // The backend's own words for the registration the app asked it for.
+    const notThere = async () => { throw new AppControlClientError("agent_launch_account_unavailable", "provider_credential_profile_unavailable"); };
+    const { resolved, requestBackend } = resolve(backendWith("vm"), { requestClient: notThere });
+    await expect(resolved).rejects.toMatchObject({ code: "agent_launch_account_unavailable",
+      message: "The codex account selected in the app has no usable profile directory on backend vm. Nothing was started. " +
+        "Choose an account with --account (dure accounts list codex --backend vm shows them), or use the provider's own login with --account default." });
+    expect(requestBackend).not.toHaveBeenCalled();
+  });
   it("is described by dure run --help", () => {
     const help=execFileSync(process.execPath,[fileURLToPath(new URL("../cli/dure.mjs",import.meta.url)),"run","--help"],{encoding:"utf8"});
     expect(help.replace(/\s+/gu," ")).toContain("While the app is closed it uses the account the app last selected, or the provider's default login");
