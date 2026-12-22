@@ -1,0 +1,149 @@
+//! Removing this backend's own agents for a paired phone (#3587).
+//!
+//! The same operation the desktop's Remove runs here, `agent_runtime.remove`:
+//! the same admission, journal and recovery, which keep the workspace, the
+//! worktree and the history. Only the record differs: it names the phone.
+
+use super::chats::BackendChats;
+use crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1;
+use crate::agent_runtime_remove_apply::{NOT_REMOVABLE, UNKNOWN_AGENT, apply_from};
+use crate::agent_runtime_stop_boundary::SOURCE_RETAINED_CODE;
+use dure_app::{AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AgentIdV1, AgentRuntimeRemovalRequesterV1};
+use dure_hub_protocol::agent_remove::{AgentRemoveRefusal, HubAgentRemoveResult};
+use dure_phone_hub::agent_remove::{AgentRemoval, AgentRemovals};
+use dure_phone_hub::permission::{Asks, PhonePermission};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::time::Duration;
+
+const OPERATION: &str = "agent_runtime.remove";
+
+impl AgentRemovals for BackendChats {
+    fn removable(&self, agent_ids: &[&str], within: Duration) -> HashSet<String> {
+        let Ok(backend) = self.backend() else {
+            return HashSet::new();
+        };
+        self.wait(within, backend.store.removable_agents(agent_ids))
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .collect()
+    }
+
+    fn remove(
+        &self,
+        removal: AgentRemoval<'_>,
+        within: Duration,
+        permission: &PhonePermission,
+    ) -> HubAgentRemoveResult {
+        let Ok(agent_id) = AgentIdV1::new(removal.agent_id) else {
+            return answer(Err(UNKNOWN_AGENT));
+        };
+        let requested_by = AgentRuntimeRemovalRequesterV1 {
+            device_id: removal.device_id.to_owned(),
+            device_label: removal.device_label.to_owned(),
+            action_id: removal.action_id.to_owned(),
+        };
+        let attempt = attempt_id(&agent_id, &requested_by);
+        let body = AgentRuntimeStopBodyV1 {
+            schema_version: AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+            agent_id,
+        };
+        let removed: Result<Value, _> = self.run_full(
+            OPERATION,
+            within,
+            Asks::Writes(permission),
+            |backend| async move {
+                apply_from(&backend, &attempt, body, Some(&requested_by)).await
+            },
+        );
+        answer(
+            removed
+                .as_ref()
+                .map(drop)
+                .map_err(|error| error.code.as_str()),
+        )
+    }
+}
+
+/// One name for each press of each phone. JSON keeps the parts apart whatever
+/// a phone puts in them.
+fn attempt_id(agent_id: &AgentIdV1, requested_by: &AgentRuntimeRemovalRequesterV1) -> String {
+    serde_json::json!([
+        "phone-remove",
+        requested_by.device_id,
+        agent_id.as_str(),
+        requested_by.action_id
+    ])
+    .to_string()
+}
+
+fn answer(removed: Result<(), &str>) -> HubAgentRemoveResult {
+    let (detail, code) = match removed {
+        Ok(()) => return HubAgentRemoveResult::removed(),
+        Err(UNKNOWN_AGENT) => (
+            "This computer has no such agent",
+            AgentRemoveRefusal::AgentUnknown,
+        ),
+        Err(NOT_REMOVABLE) => (
+            "The agent is already removed or being removed",
+            AgentRemoveRefusal::NotRemovable,
+        ),
+        Err(SOURCE_RETAINED_CODE) => (
+            "The agent's process did not stop",
+            AgentRemoveRefusal::SourceRetained,
+        ),
+        Err("backend_request_deadline_exceeded") => (
+            "The agent is still being removed",
+            AgentRemoveRefusal::ScreenSilent,
+        ),
+        Err(_) => (
+            "This computer could not remove the agent",
+            AgentRemoveRefusal::RemoveFailed,
+        ),
+    };
+    HubAgentRemoveResult::refused(detail, code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_failure_has_its_own_reason() {
+        let code = |failure| answer(Err(failure)).code.unwrap();
+        assert_eq!(code(UNKNOWN_AGENT), AgentRemoveRefusal::AgentUnknown);
+        assert_eq!(code(NOT_REMOVABLE), AgentRemoveRefusal::NotRemovable);
+        assert_eq!(
+            code(SOURCE_RETAINED_CODE),
+            AgentRemoveRefusal::SourceRetained
+        );
+        assert_eq!(
+            code("backend_request_deadline_exceeded"),
+            AgentRemoveRefusal::ScreenSilent
+        );
+        assert_eq!(
+            code("agent_runtime_stop_conflict"),
+            AgentRemoveRefusal::RemoveFailed
+        );
+    }
+
+    #[test]
+    fn an_attempt_is_one_press_of_one_phone() {
+        let agent = AgentIdV1::new("agent-1").unwrap();
+        let named = |device: &str, action: &str| {
+            attempt_id(
+                &agent,
+                &AgentRuntimeRemovalRequesterV1 {
+                    device_id: device.into(),
+                    device_label: "Phone".into(),
+                    action_id: action.into(),
+                },
+            )
+        };
+        assert_eq!(named("a", "1"), named("a", "1"));
+        assert_ne!(named("a", "1"), named("b", "1"));
+        assert_ne!(named("a", "1"), named("a", "2"));
+        assert_ne!(named("a:agent-1", "1"), named("a", "agent-1:1"));
+    }
+}

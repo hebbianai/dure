@@ -359,6 +359,25 @@ function foldToolSnapshots(
 	return projected;
 }
 
+/** Whether a turn's loaded rows show all of it, and it holds only the one
+ * message that opened it. Sending that message again would otherwise repeat
+ * work the agent had begun, or leave out what else the turn was given. Any
+ * row this does not know counts as work. */
+function onlyItsMessage(
+	{ startedAtMs }: PendingTurn,
+	rows: readonly AgentChatProjectedRow[],
+): boolean {
+	const held = rows
+		.map(({ timeline }) => timeline.item.body)
+		.filter(({ type }) => type !== "lifecycle" && type !== "queued_input");
+	return (
+		startedAtMs !== null &&
+		held.length === 1 &&
+		held[0]?.type === "message" &&
+		held[0].role === "user"
+	);
+}
+
 /** `timeline` is the whole projected page: a failed turn's cause rows
  * include provider evidence, which never joins a turn's rows. */
 function finishTurn(
@@ -375,17 +394,23 @@ function finishTurn(
 	const failedMessageId = failureReason
 		? (terminalRow?.item.clientMessageId ?? null)
 		: null;
-	const failure = failureReason &&
-		terminalRow && {
-			itemId: terminalRow.item.itemId,
-			...presentTurnFailure(
-				failureReason,
-				turnFailureCause(timeline, failedMessageId),
-			),
-		};
 	const rows = foldToolSnapshots(
 		turn.rows.filter((row) => !isTurnFailureCauseRow(row, failedMessageId)),
 	);
+	const presented =
+		failureReason &&
+		presentTurnFailure(
+			failureReason,
+			turnFailureCause(timeline, failedMessageId),
+		);
+	const failure = presented &&
+		terminalRow && {
+			itemId: terminalRow.item.itemId,
+			...presented,
+			recoveries: onlyItsMessage(turn, rows)
+				? presented.recoveries
+				: presented.recoveries.filter((recovery) => recovery !== "retry"),
+		};
 	return {
 		kind: "turn",
 		key: turn.key,

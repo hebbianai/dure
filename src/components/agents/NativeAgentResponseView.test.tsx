@@ -1951,7 +1951,12 @@ describe("Pro conversation view", () => {
 		await screen.findByText("First answer");
 		fireEvent.change(composer(), { target: { value: "Only once" } });
 		fireEvent.click(send());
-		await screen.findByText(t("agents.nativeChat.reason.sending"));
+		// The line of a send on its way shows once it has lasted.
+		await screen.findByText(
+			t("agents.nativeChat.reason.sending"),
+			undefined,
+			{ timeout: 3_000 },
+		);
 
 		// A transition (resume / runtime switch) hides the conversation view
 		// while the Host write is still in flight.

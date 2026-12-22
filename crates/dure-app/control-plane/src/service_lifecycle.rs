@@ -420,6 +420,9 @@ impl PreparedControlPlane {
         background_tasks.spawn(idle::run(Arc::clone(&state)));
         background_tasks.spawn(replacement::finish(Arc::clone(&state)));
         background_tasks.spawn(crate::client_link::keep_links(Arc::clone(&state)));
+        background_tasks.spawn(
+            crate::provider_credential_profile::prune_worktree_trust_hourly(Arc::clone(&state)),
+        );
         background_tasks.spawn(crate::agent_conversation::continuation::run(Arc::clone(
             &state,
         )));

@@ -27,7 +27,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dure_app::{AgentIdV1, DomainStore as _};
+use dure_app::{
+    AgentIdV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore as _, DomainStore as _,
+};
 use dure_team::frame::Cursor;
 use dure_team::host::{Answer, Command, PERSONAL_FEATURES, Query};
 use dure_team::id::{AgentRef, HomeId, PrincipalId};
@@ -37,9 +39,10 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{PhoneHubService, personal_direct, personal_files, switch_not_kept};
-use crate::agent_runtime_projection::read_from;
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+use crate::backend_log::event::WorkStep;
 use crate::caller_agent_claim::CallerAgentClaimV1;
-use crate::team::{Decided, Opened, PersonalError, PersonalWorkspace, Who};
+use crate::team::{Decided, Opened, PersonalError, PersonalWorkspace, Who, record_work_failed};
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const STATUS: &str = "team.status";
@@ -293,16 +296,20 @@ pub(crate) async fn opened(
     state: &ServiceState,
     given: Option<&Arc<PersonalWorkspace>>,
 ) -> Result<(Opened, HomeId), BackendDispatchError> {
-    // The backend's own data scope names it as the home of its agents: it
-    // is the one id this backend's data has wherever it runs.
-    let home = HomeId::new(state.scope_id.as_str())
-        .map_err(|_| BackendDispatchError::from("team_storage_failed: no home id"))?;
+    let home = home_of(state)?;
     let workspace = match given {
         Some(workspace) => Arc::clone(workspace),
         None => state.phone_hub.personal().await?.0,
     };
     let opened = workspace.opened().await.map_err(personal_error)?;
     Ok((opened, home))
+}
+
+/// The home of this backend's agents: its own data scope names it, the one
+/// id this backend's data has wherever it runs.
+pub(crate) fn home_of(state: &ServiceState) -> Result<HomeId, BackendDispatchError> {
+    HomeId::new(state.scope_id.as_str())
+        .map_err(|_| BackendDispatchError::from("team_storage_failed: no home id"))
 }
 
 /// Reads an existing workspace without founding it for a status request.
@@ -422,7 +429,7 @@ async fn present(
 }
 
 /// Whether this backend runs the agent it names so.
-pub(super) async fn here(
+pub(crate) async fn here(
     state: &ServiceState,
     agent: &AgentRef,
 ) -> Result<bool, BackendDispatchError> {
@@ -433,7 +440,8 @@ pub(super) async fn here(
 }
 
 /// Whether this backend no longer has `agent`: it keeps no record of it, or
-/// its removal has stopped it, after which it never runs here again. Until
+/// its removal has stopped it, or its start was discarded before it ran
+/// (#3532), after which it never runs here again. Until
 /// then the stop can be refused, and the agent runs on. A removed agent's
 /// record stays until its removal is finished.
 pub(super) async fn removed(
@@ -447,7 +455,79 @@ pub(super) async fn removed(
         return Ok(true);
     }
     let observed = read_from(&state.store, agent).await.map_err(failed)?;
-    Ok(observed.is_removed())
+    if !matches!(observed, AgentRuntimeObservedV1::Unmanaged) {
+        return Ok(observed.is_removed());
+    }
+    let run = state.store.agent_spawn_receipt_by_agent_id(agent).await;
+    Ok(run
+        .map_err(|error| failed(error.to_string()))?
+        .is_some_and(|run| run.state == AgentSpawnJournalStateV1::Failed))
+}
+
+/// What an agent this backend removed leaves its person (#2843): its open
+/// questions are withdrawn at once, as it never reads an answer, so nobody
+/// gives a value that no command of it can fetch; and what was held for it
+/// is taken back. One that can run again keeps them. A backend that never
+/// kept a workspace has no question of it.
+pub(crate) async fn withdraw_removed(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<(), BackendDispatchError> {
+    let Ok(agent) = AgentRef::new(agent_id.as_str()) else {
+        return Ok(());
+    };
+    if !removed(state, agent_id).await? {
+        return Ok(());
+    }
+    // The questions first: a give that holds its value meanwhile is
+    // refused at its card, or taken back below.
+    let withdrawn = withdraw_questions_of(state, &agent).await;
+    super::personal_secret::take_back_all(state, &agent);
+    withdrawn
+}
+
+async fn withdraw_questions_of(
+    state: &ServiceState,
+    agent: &AgentRef,
+) -> Result<(), BackendDispatchError> {
+    let Some(opened) = existing(state).await? else {
+        return Ok(());
+    };
+    opened
+        .withdraw_questions(&home_of(state)?, agent.clone())
+        .await
+        .map_err(personal_error)
+}
+
+/// What agents removed while this backend did not host still ask in the
+/// person's recent direct conversations, withdrawn as hosting begins
+/// (#2843): their removal could not reach the workspace then.
+pub(crate) async fn withdraw_left_open(
+    state: &ServiceState,
+    opened: &Opened,
+    home: &HomeId,
+) -> Result<(), BackendDispatchError> {
+    let recent = super::personal_replies::recent_agents(opened, home)
+        .await
+        .map_err(personal_error)?;
+    for agent in recent {
+        let Ok(agent_id) = AgentIdV1::new(agent.as_str()) else {
+            continue;
+        };
+        // One that can't be read or withdrawn now is passed over, not the rest.
+        let withdrawn = match removed(state, &agent_id).await {
+            Ok(true) => opened
+                .withdraw_questions(home, agent)
+                .await
+                .map_err(personal_error),
+            Ok(false) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = withdrawn {
+            record_work_failed(WorkStep::WithdrawQuestions, Some(&agent_id), &error);
+        }
+    }
+    Ok(())
 }
 
 /// What a request came to. A refusal is an answer, not a failure.
@@ -476,6 +556,9 @@ pub(super) fn personal_error(error: PersonalError) -> BackendDispatchError {
         PersonalError::Closed | PersonalError::Store(StoreError::Closed) => not_hosted(),
         PersonalError::Unavailable(why) => {
             BackendDispatchError::from(format!("team_personal_unavailable: {why}"))
+        }
+        PersonalError::Unopened(error) => {
+            BackendDispatchError::from(format!("team_personal_unavailable: {error}"))
         }
         PersonalError::Store(error) => {
             BackendDispatchError::from(format!("team_storage_failed: {error}"))

@@ -1,13 +1,13 @@
 use dure_app::{
-    AGENT_SPAWN_SCHEMA_VERSION_V1, AgentIdV1, AgentProviderRegistry,
-    AgentProviderStructuredSessionRequestV1, AgentRecordV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeSelectionV1, AgentSpawnAuthorityV1, AgentSpawnExistingWorkspaceAuthorityV1,
-    AgentSpawnInteractionPreferenceV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStore,
-    AgentSpawnLaunchPlanV1, AgentSpawnPlanIntentDraftV1, AgentSpawnPreviewIntentV1,
-    AgentSpawnRuntimePlanV1, AgentSpawnSourceRuntimeAuthorityV1,
-    AgentSpawnSourceSelectionAuthorityV1, CapabilityIdV1, DomainStoreErrorV1, OperationEventIdV1,
-    OperationIdV1, ProjectIdV1, RuntimeKindIdV1, WorkspaceIdV1, WorkspaceRecordV1,
-    validate_agent_spawn_plan_intent_v1,
+    AGENT_SPAWN_SCHEMA_VERSION_V1, AgentIdV1, AgentProviderOperationErrorV1, AgentProviderRegistry,
+    AgentProviderStructuredSessionPlanV1, AgentProviderStructuredSessionRequestV1, AgentRecordV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentSpawnAuthorityV1,
+    AgentSpawnExistingWorkspaceAuthorityV1, AgentSpawnInteractionPreferenceV1,
+    AgentSpawnJournalReceiptV1, AgentSpawnJournalStore, AgentSpawnLaunchPlanV1,
+    AgentSpawnPlanIntentDraftV1, AgentSpawnPreviewIntentV1, AgentSpawnRuntimePlanV1,
+    AgentSpawnSourceRuntimeAuthorityV1, AgentSpawnSourceSelectionAuthorityV1, CapabilityIdV1,
+    DomainStoreErrorV1, OperationEventIdV1, OperationIdV1, ProjectIdV1, ProviderPermissionModeV1,
+    RuntimeKindIdV1, WorkspaceIdV1, WorkspaceRecordV1, validate_agent_spawn_plan_intent_v1,
 };
 use dure_app_sqlite::{AgentSpawnListing, SqliteDomainStore};
 use serde::Deserialize;
@@ -360,25 +360,19 @@ async fn preview_inner(
                 if matches!(plan.launch, AgentSpawnLaunchPlanV1::StructuredProtocol) {
                     return Ok(plan);
                 }
-                match if plan.request.interaction_preference
-                    == Some(AgentSpawnInteractionPreferenceV1::NativeCli)
-                {
-                    // Caller pinned the PTY surface (basic interface mode) — do
-                    // not consult the structured session plan at all.
-                    Ok(None)
-                } else {
-                    agent_providers.structured_session_plan(
-                        AgentProviderStructuredSessionRequestV1 {
-                            provider_id: &plan.request.provider_id,
-                            execution_profile: &plan.request.execution_profile,
-                            permission_mode: &plan.request.permission_mode,
-                            model: plan.request.model.as_ref(),
-                            effort: plan.request.effort.as_ref(),
-                            has_setup_command: plan.request.setup_command.is_some(),
-                            provider_conversation_ref: &plan.request.provider_conversation_ref,
-                        },
-                    )
-                } {
+                match structured_plan(
+                    agent_providers,
+                    plan.request.interaction_preference,
+                    AgentProviderStructuredSessionRequestV1 {
+                        provider_id: &plan.request.provider_id,
+                        execution_profile: &plan.request.execution_profile,
+                        permission_mode: &plan.request.permission_mode,
+                        model: plan.request.model.as_ref(),
+                        effort: plan.request.effort.as_ref(),
+                        has_setup_command: plan.request.setup_command.is_some(),
+                        provider_conversation_ref: &plan.request.provider_conversation_ref,
+                    },
+                ) {
                     Ok(Some(_)) => plan
                         .with_launch(AgentSpawnLaunchPlanV1::StructuredProtocol)
                         .map_err(|_| DomainStoreErrorV1::InvalidRecord {
@@ -436,6 +430,44 @@ async fn preview_inner(
             (error, _) => store_error(error),
         }),
     }
+}
+
+/// The Chat plan a start gets, or none for a terminal. A caller that pinned
+/// the terminal gets one without the provider being asked.
+fn structured_plan(
+    agent_providers: &AgentProviderRegistry,
+    preference: Option<AgentSpawnInteractionPreferenceV1>,
+    request: AgentProviderStructuredSessionRequestV1<'_>,
+) -> Result<Option<AgentProviderStructuredSessionPlanV1>, AgentProviderOperationErrorV1> {
+    if preference == Some(AgentSpawnInteractionPreferenceV1::NativeCli) {
+        return Ok(None);
+    }
+    agent_providers.structured_session_plan(request)
+}
+
+/// Whether `request` would start as a Chat. Its permission mode is resolved
+/// only when the plan is recorded, and can refuse the plan but never turn a
+/// Chat into a terminal.
+pub(crate) fn starts_as_chat(
+    agent_providers: &AgentProviderRegistry,
+    request: &AgentSpawnPreviewIntentV1,
+) -> bool {
+    matches!(
+        structured_plan(
+            agent_providers,
+            request.interaction_preference,
+            AgentProviderStructuredSessionRequestV1 {
+                provider_id: &request.provider_id,
+                execution_profile: &request.execution_profile,
+                permission_mode: &ProviderPermissionModeV1::Default,
+                model: request.model.as_ref(),
+                effort: request.effort.as_ref(),
+                has_setup_command: request.setup_command.is_some(),
+                provider_conversation_ref: &request.provider_conversation_ref,
+            },
+        ),
+        Ok(Some(_))
+    )
 }
 
 /// The provider check named by a preview's `code:reason` preflight refusal.

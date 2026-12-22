@@ -2,7 +2,7 @@ import { type CSSProperties, Fragment, memo, type ReactNode, useMemo } from "rea
 import { CopyableCodeBlock } from "@/components/common/MarkdownCodeBlock";
 import { MarkdownTableCell } from "@/components/common/MarkdownTableCell";
 import { type FileLinkOpener, MarkdownLink } from "@/components/common/SafeMarkdown";
-import { TeamExternalLink } from "@/components/team/TeamExternalLink";
+import { ExternalTextLink } from "@/components/common/ExternalTextLink";
 import { filePathOfCode, filePathsInWords } from "@/lib/files/markdownFilePaths";
 import {
 	type ContentBlock,
@@ -77,7 +77,7 @@ const INLINE: Renderers<ContentInline> = {
 	strike: (node, context) => <del>{inlines(node.children, context)}</del>,
 	// A link's own words stay as written: one press opens one thing.
 	link: (node, context) => (
-		<TeamExternalLink href={node.href}>{inlines(node.children, { ...context, files: undefined })}</TeamExternalLink>
+		<ExternalTextLink href={node.href}>{inlines(node.children, { ...context, files: undefined })}</ExternalTextLink>
 	),
 	// A link to a file opens it as the agent's Chat does (#2908). Where its
 	// author's files cannot be read, it is the text it was written as.
@@ -111,8 +111,8 @@ const INLINE: Renderers<ContentInline> = {
 	},
 };
 
-/** A heading keeps its level for the outline; `.prose-message` gives the
- * six of them three sizes that fit a message. */
+/** A heading keeps its level for the outline; `.prose-message` scales h1–h4
+ * clearly above body prose so sections stand out in a message. */
 const HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
 
 const BLOCK: Renderers<ContentBlock> = {

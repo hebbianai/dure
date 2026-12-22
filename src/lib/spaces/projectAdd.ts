@@ -6,7 +6,7 @@
 import { nanoid } from "nanoid";
 import { pathBasename, withoutTrailingSlash } from "@/lib/files/paths";
 import {
-	codexTrustWorkspace,
+	trustProjectFolder,
 	gitExecLocal,
 	gitStatus,
 	inspectLocalDirectory,
@@ -191,13 +191,15 @@ export async function inspectLocalProject(path: string): Promise<Project> {
  * Create a local project for a folder the user explicitly selected. A folder
  * that a Run or a CLI names is registered through `inspectLocalProject` alone.
  *
- * Trusting the folder lets Codex load the repository's own `.codex` settings,
- * and keeps a Codex started outside Dure from asking first. Trust remains
- * best-effort because a failed trust write must not make an otherwise usable
- * folder impossible to open.
+ * Choosing the folder is the person's answer to each provider's own folder
+ * question, so it is recorded with every provider. The folder itself is handed
+ * over, not `project.path`, which is what Git reports there. It remains best-effort
+ * because a failed write must not make an otherwise usable folder impossible to
+ * open: that provider then asks for itself.
  */
 export async function createLocalProject(path: string): Promise<Project> {
-	const project = await inspectLocalProject(path);
-	await codexTrustWorkspace(project.path).catch(() => false);
+	const directory = await inspectLocalDirectory(path);
+	const project = await inspectLocalProject(directory);
+	await trustProjectFolder(directory).catch(() => undefined);
 	return project;
 }

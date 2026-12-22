@@ -154,8 +154,19 @@ function sha256File(file) {
   return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
+// Another build may take a damaged artifact away while this one reads it, so a
+// file that is gone by the time it is read counts as absent.
+function unlessAbsent(operation) {
+  try {
+    return operation();
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+    throw error;
+  }
+}
+
 function isHashedFile(file, expected) {
-  return fs.existsSync(file) && sha256File(file) === expected;
+  return unlessAbsent(() => sha256File(file) === expected) ?? false;
 }
 
 function defaultCacheRoot(environment, platform) {
@@ -178,11 +189,10 @@ function defaultCacheRoot(environment, platform) {
 }
 
 function readReceipt(directory) {
-  const receipt = path.join(directory, RECEIPT_NAME);
-  if (!fs.existsSync(receipt)) return undefined;
+  const receipt = unlessAbsent(() => fs.readFileSync(path.join(directory, RECEIPT_NAME), "utf8"));
+  if (receipt === undefined) return undefined;
   return new Map(
-    fs
-      .readFileSync(receipt, "utf8")
+    receipt
       .split("\n")
       .filter(Boolean)
       .map((line) => {
@@ -194,8 +204,7 @@ function readReceipt(directory) {
   );
 }
 
-function receiptMatches(directory, target) {
-  const fields = readReceipt(directory);
+function receiptMatches(fields, target) {
   if (fields?.get("target") !== target) return false;
   if (target !== "x86_64-pc-windows-msvc") {
     return fields.get("schema") === UNIX_RECEIPT_SCHEMA;
@@ -211,8 +220,7 @@ function receiptMatches(directory, target) {
 // The files of an artifact, as its receipt names them, each with its hash: a
 // field with a relative path, and its name with _sha256. The source archive's
 // hash is the one field with a name of its own.
-function receiptFiles(directory) {
-  const fields = readReceipt(directory);
+function receiptFiles(directory, fields) {
   return [...fields].flatMap(([name, file]) => {
     const sha256 = fields.get(name === "ghostty_source_archive" ? "ghostty_source_sha256" : `${name}_sha256`);
     // The headers are a directory, which Cargo checks.
@@ -225,11 +233,12 @@ function receiptFiles(directory) {
 // could only fail. The builder never replaces an artifact, so a damaged one has to
 // go before it is built again.
 function reusable(directory, target) {
-  if (!receiptMatches(directory, target)) return false;
-  if (receiptFiles(directory).every(({ file, sha256 }) => isHashedFile(file, sha256))) return true;
+  const fields = readReceipt(directory);
+  if (!receiptMatches(fields, target)) return false;
+  if (receiptFiles(directory, fields).every(({ file, sha256 }) => isHashedFile(file, sha256))) return true;
   console.error(`The Ghostty VT proof in ${directory} is damaged and is built again.`);
   const aside = `${directory}.damaged-${process.pid}`;
-  fs.renameSync(directory, aside);
+  unlessAbsent(() => fs.renameSync(directory, aside));
   fs.rmSync(aside, { force: true, recursive: true });
   return false;
 }
@@ -484,7 +493,7 @@ function stageArtifact(cacheRoot, target, inputs, environment, runCommand) {
   if (!artifactRoot || !path.isAbsolute(artifactRoot)) {
     throw new Error("Ghostty VT supply builder did not return an artifact root");
   }
-  if (!receiptMatches(artifactRoot, target)) {
+  if (!receiptMatches(readReceipt(artifactRoot), target)) {
     throw new Error("Ghostty VT supply builder returned the wrong target");
   }
   return artifactRoot;

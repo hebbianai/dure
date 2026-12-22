@@ -392,9 +392,9 @@ pub use schedule::{
     ScheduleTriggerV1, ScheduleWorkspacePolicyV1,
 };
 pub use session_checkout::{
-    AgentRuntimeRemovalPlanV1, AgentRuntimeRemovalV1, SessionCheckoutAdmissionV1,
-    SessionCheckoutBindingV1, SessionCheckoutIdentityV1, SessionCheckoutOwnerV1,
-    SessionCheckoutRecordV1,
+    AgentRuntimeRemovalPlanV1, AgentRuntimeRemovalRequesterV1, AgentRuntimeRemovalV1,
+    SessionCheckoutAdmissionV1, SessionCheckoutBindingV1, SessionCheckoutIdentityV1,
+    SessionCheckoutOwnerV1, SessionCheckoutRecordV1,
 };
 pub use work_claim::*;
 pub use work_message::work_message_preview;

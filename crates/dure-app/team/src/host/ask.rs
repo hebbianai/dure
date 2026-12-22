@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::decide::Draft;
 use super::post::Posting;
 use super::{Change, Host, Refusal, Reply};
-use crate::ask::{Answers, Ask, AskAnswer, AskResponse, AskState};
+use crate::ask::{Answers, Ask, AskAnswer, AskResponse, AskState, MAX_BY_AHEAD_MS};
 use crate::conversation::Conversation;
 use crate::id::{PrincipalId, ResourceId};
 use crate::names::action;
@@ -31,6 +31,9 @@ pub enum AskTo {
     /// question back: it waits for them again. Never one they answered with
     /// a choice or the fields that still stand.
     Open,
+    /// Its time came with no answer, and the agent goes on with what it
+    /// said it would. Only once its time has come.
+    Passed,
     /// One this build does not know. It is refused.
     #[serde(other)]
     Unknown,
@@ -87,6 +90,12 @@ impl Draft<'_> {
         question.check().map_err(refused)?;
         let question = question.redacted();
         question.check().map_err(refused)?;
+        // Its time is ahead, and not too far.
+        let now_ms = self.context.now_ms;
+        let ahead = |by: i64| by > now_ms && by - now_ms <= MAX_BY_AHEAD_MS;
+        if question.by_ms.is_some_and(|by| !ahead(by)) {
+            return Err(refused("otherwise_by"));
+        }
         // A secret's card comes from `dure secret run` alone, through the
         // backend that will hold the value (#2843). Asked any other way, a
         // client that can't draw it would show it as words, and the person
@@ -220,14 +229,26 @@ impl Draft<'_> {
         let now_ms = self.context.now_ms;
         let ask = match (to, ask.state) {
             (AskTo::Unknown, _) => return Err(Refusal::Unsupported),
-            (AskTo::Withdrawn, AskState::Withdrawn) | (AskTo::Open, AskState::Open) => {
+            (AskTo::Withdrawn, AskState::Withdrawn)
+            | (AskTo::Open, AskState::Open)
+            | (AskTo::Passed, AskState::Passed) => {
                 return Ok(Reply::Done);
             }
             (AskTo::Answered { by }, AskState::Answered) if ask.settled_by == Some(by) => {
                 return Ok(Reply::Done);
             }
-            (AskTo::Withdrawn, AskState::Open) => ask.settled(AskState::Withdrawn, None, now_ms),
-            (AskTo::Answered { by }, AskState::Open) => {
+            // One that passed still waits for the person on its card: its
+            // agent may withdraw it, or settle it with their words (#2843).
+            (AskTo::Withdrawn, AskState::Open | AskState::Passed) => {
+                ask.settled(AskState::Withdrawn, None, now_ms)
+            }
+            (AskTo::Passed, AskState::Open) => {
+                if !ask.question.by_ms.is_some_and(|by| by <= now_ms) {
+                    return Err(refused("not_due"));
+                }
+                ask.settled(AskState::Passed, None, now_ms)
+            }
+            (AskTo::Answered { by }, AskState::Open | AskState::Passed) => {
                 if !ask.takes_words() {
                     return Err(refused("not_in_words"));
                 }

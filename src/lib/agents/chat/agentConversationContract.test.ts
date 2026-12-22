@@ -627,3 +627,52 @@ it("projects the goal of this agent and rejects another agent's goal", () => {
 		),
 	).toBeUndefined();
 });
+
+it("clips legacy oversized tool names from older backends instead of invalidating the timeline", () => {
+	const initial = read();
+	const oversizedName = `python3 -c 'print("${"가".repeat(300)}")'\nsecond line`;
+	const snapshot = {
+		...initial,
+		page: {
+			...initial.page,
+			rows: [
+				{
+					cursor: { epoch: "timeline-1", sequence: 1 },
+					item: {
+						itemId: "item-tool-legacy",
+						turnId: null,
+						clientMessageId: null,
+						providerMessageId: null,
+						body: {
+							type: "tool",
+							tool_call_id: "call-1",
+							name: oversizedName,
+							state: "completed",
+							input: { CommandLine: "echo hi" },
+							output: "hi",
+						},
+						createdAtMs: 10,
+					},
+				},
+			],
+			finalCursor: { epoch: "timeline-1", sequence: 1 },
+		},
+	};
+	const parsed = parseAgentTimelineReadV1(snapshot, request());
+	expect(parsed?.type).toBe("page");
+	if (parsed?.type !== "page") return;
+	const body = parsed.page.rows[0]?.item.body;
+	expect(body?.type).toBe("tool");
+	if (body?.type !== "tool") return;
+	expect(new TextEncoder().encode(body.name).byteLength).toBeLessThanOrEqual(
+		512,
+	);
+	expect(body.name.endsWith("…")).toBe(true);
+	expect(body.name).not.toContain("\n");
+	expect(body.input).toEqual({ CommandLine: "echo hi" });
+
+	// Empty tool names are still rejected.
+	const emptyTool = structuredClone(snapshot);
+	(emptyTool.page.rows[0]!.item.body as { name: string }).name = "";
+	expect(parseAgentTimelineReadV1(emptyTool, request())).toBeUndefined();
+});

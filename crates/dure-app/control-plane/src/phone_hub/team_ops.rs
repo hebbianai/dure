@@ -189,6 +189,7 @@ fn team_error(error: TeamHostError) -> BackendDispatchError {
     BackendDispatchError::from(match error {
         TeamHostError::Unknown => "team_organization_unknown".to_string(),
         TeamHostError::Unavailable(why) => format!("team_organization_unavailable: {why}"),
+        TeamHostError::Unopened(error) => format!("team_organization_unavailable: {error}"),
         TeamHostError::Unfounded => {
             "team_organization_unavailable: no organization is stored here".to_string()
         }

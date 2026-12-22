@@ -12,6 +12,7 @@ import { currentLang, t } from "@/lib/i18n";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { useStore } from "@/store";
 import { agentLaunchSelectionFixture } from "@/test/agentLaunchSelectionFixture";
+import { heldLiveText } from "@/test/chatLiveTextFixture";
 import { chatComposerSessionFixture as session } from "@/test/chatComposerSessionFixture";
 
 const mocks = vi.hoisted(() => ({
@@ -328,25 +329,100 @@ describe("a failed turn's actions", () => {
 		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
 	});
 
-	// The shared table offers to send a transient failure's message again; a
-	// surface offers only what it performs, and this one has no retry yet.
-	it("offer nothing of their own for a transient failure the desktop cannot retry", () => {
-		render(
+	const overloaded = { error: "server_error", status: 529 };
+
+	it.each([
+		["the provider is unavailable", overloaded, "providerUnavailable"],
+		[
+			"the connection was lost",
+			{ error: "server_error", status: null },
+			"connectionLost",
+		],
+	])("offer to send the message again when %s", (_name, cause, copy) => {
+		const value = failedSession(
+			failedTurns({ reason: "provider_error", cause }),
+		);
+		const view = render(<AgentChatSurface session={value} />);
+		expect(
+			screen.getByText(t(`agents.chat.turnFailure.${copy}`)),
+		).toBeTruthy();
+		const again = button(t("common.retry"));
+		expect(again?.closest("[data-turn-failure-actions]")).toBeTruthy();
+		// Only the person's press sends it.
+		expect(value.resendFailedTurn).not.toHaveBeenCalled();
+		fireEvent.click(again!);
+		expect(value.resendFailedTurn).toHaveBeenCalledOnce();
+		// The session says it was sent, for every surface that shows it.
+		view.rerender(
 			<AgentChatSurface
-				session={failedSession(
-					failedTurns({
-						reason: "provider_error",
-						cause: { error: "server_error", status: 529 },
-						words: "API Error: 529 Overloaded.",
-					}),
-				)}
-				recovery={recoveryHandlers()}
+				session={{
+					...value,
+					resentFailureItemId: value.page!.latestFailure!.itemId,
+				}}
 			/>,
 		);
-		expect(
-			screen.getByText(t("agents.chat.turnFailure.providerUnavailable")),
-		).toBeTruthy();
-		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
+		expect(button(t("common.retry"))).toBeNull();
+	});
+
+	it.each([
+		["was answered", { reason: null, answered: true }],
+		[
+			"failed on something nobody can send again",
+			{ reason: "context_window_exceeded" as const, answered: false },
+		],
+	])("never offer to send an older message again once a newer turn %s", (_name, newer) => {
+		const rows = failedTurns(
+			{ reason: "provider_error", cause: overloaded },
+			{ reason: newer.reason },
+		);
+		if (newer.answered)
+			rows[rows.length - 1]!.item.body = {
+				type: "lifecycle",
+				state: "turn_completed",
+				detail: null,
+			};
+		const older = t("agents.chat.turnFailure.providerUnavailable");
+		// Opened, then opened again as after a reload: a new view and a session
+		// that remembers no press.
+		for (let opened = 0; opened < 2; opened++) {
+			render(<AgentChatSurface session={failedSession(rows)} />);
+			expect(screen.getByText(older)).toBeTruthy();
+			expect(button(t("common.retry"))).toBeNull();
+			cleanup();
+		}
+	});
+
+	it("do not offer to send it again beside an answer the failure cut off", () => {
+		const value = failedSession(
+			failedTurns({ reason: "provider_error", cause: overloaded }),
+		);
+		const liveText = heldLiveText([
+			{
+				streamId: "stream-1",
+				itemId: "stream-1",
+				kind: "assistant",
+				text: "Reading",
+				turnId: null,
+				clientMessageId: "message-1",
+				providerMessageId: "answer-1",
+				updatedAtMs: 3,
+			},
+		]);
+		render(<AgentChatSurface session={{ ...value, liveText }} />);
+		expect(screen.getByText("Reading")).toBeTruthy();
+		expect(button(t("common.retry"))).toBeNull();
+	});
+
+	it("do not offer to send it again while the surface closes its composer", () => {
+		const value = failedSession(
+			failedTurns({ reason: "provider_error", cause: overloaded }),
+		);
+		const view = render(<AgentChatSurface session={value} disabled />);
+		expect(button(t("common.retry"))).toBeNull();
+		view.rerender(<AgentChatSurface session={value} replacing />);
+		expect(button(t("common.retry"))).toBeNull();
+		view.rerender(<AgentChatSurface session={value} />);
+		expect(button(t("common.retry"))).toBeTruthy();
 	});
 
 	it("offer nothing more once a move to another account answered the failure", () => {

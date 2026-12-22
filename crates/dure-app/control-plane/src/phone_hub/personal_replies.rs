@@ -42,6 +42,24 @@ pub(crate) async fn discover(
     home: &HomeId,
 ) -> Result<BTreeSet<AgentRef>, PersonalError> {
     let mut agents = BTreeSet::new();
+    for agent in recent_agents(opened, home).await? {
+        if !opened
+            .reply_candidates(home.clone(), agent.clone())
+            .await?
+            .is_empty()
+        {
+            agents.insert(agent);
+        }
+    }
+    Ok(agents)
+}
+
+/// The agents of the person's 200 most recent direct conversations.
+pub(crate) async fn recent_agents(
+    opened: &Opened,
+    home: &HomeId,
+) -> Result<BTreeSet<AgentRef>, PersonalError> {
+    let mut agents = BTreeSet::new();
     let mut after = None;
     for _ in 0..4 {
         let query = Query::Recent {
@@ -62,15 +80,7 @@ pub(crate) async fn discover(
             break;
         };
         for item in page.items {
-            for agent in item.with.into_iter().filter_map(|party| party.agent_id) {
-                if !opened
-                    .reply_candidates(home.clone(), agent.clone())
-                    .await?
-                    .is_empty()
-                {
-                    agents.insert(agent);
-                }
-            }
+            agents.extend(item.with.into_iter().filter_map(|party| party.agent_id));
         }
         after = page.next;
         if after.is_none() {
@@ -322,7 +332,10 @@ pub(crate) async fn conclude(
         let ids = mention_ids(&opened.organization, &delivery.id);
         let mut taken = wakes.contains(&(delivery.id.as_str().to_owned(), delivery.seq))
             || inputs.contains(ids.input_id.as_str())
-            || inputs.contains(dure_app::refused_steer_queue_id(&ids.input_id).as_str());
+            || inputs.contains(dure_app::refused_steer_queue_id(&ids.input_id).as_str())
+            || inputs
+                .iter()
+                .any(|input| dure_app::is_edited_input_of(input, &ids.input_id));
         // A wake may be coalesced while the first is unread. The inbox's
         // own observation time proves which further messages that same
         // turn read, even when they needed no second wake.

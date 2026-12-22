@@ -412,7 +412,8 @@ where
         }
     }
     if let Some(starting_generation) = starting_generation {
-        if super::managed_starting_generation::retire_if_abandoned(
+        use super::managed_starting_generation::StartingRetirement;
+        let transition = match super::managed_starting_generation::retire_if_abandoned(
             discovery_root,
             request,
             &starting_generation,
@@ -421,16 +422,16 @@ where
         )
         .map_err(|error| error.to_string())?
         {
-            inject_reconcile_fault(
-                "after_checkpointed_starting_retirement_before_create_ledger_transition",
-            );
-            return finish_abandoned_create(
-                reservation,
-                Some(&starting_generation),
-                abandoned_transition,
-            );
-        }
-        return Ok(StartedReconcileResolution::Pending);
+            StartingRetirement::NotRetired => return Ok(StartedReconcileResolution::Pending),
+            StartingRetirement::HostLost => abandoned_transition,
+            // The provider ran to its own end. A retry of the same create must
+            // not run it again; only an advance or a Refresh starts a successor.
+            StartingRetirement::ProviderExited => AbandonedCreateTransition::Terminalize,
+        };
+        inject_reconcile_fault(
+            "after_checkpointed_starting_retirement_before_create_ledger_transition",
+        );
+        return finish_abandoned_create(reservation, Some(&starting_generation), transition);
     }
     if super::managed_starting_generation::retire_provider_unreleased_if_abandoned(
         discovery_root,

@@ -101,6 +101,7 @@ import { useHubResume } from "@/components/hub/useHubResume";
 import { useHubLaunchOffer } from "@/components/hub/useHubLaunchOffer";
 import { useHubStartAgent } from "@/components/hub/useHubStartAgent";
 import { useHubSessionAccount } from "@/components/hub/useHubSessionAccount";
+import { useHubAgentRemove } from "@/components/hub/useHubAgentRemove";
 import { useHubAgentSetting } from "@/components/hub/useHubAgentSetting";
 import { hubPublishLaunchOffer } from "@/lib/ipc/system";
 
@@ -182,6 +183,7 @@ export default function App() {
   useHubStartAgent();
   useHubSessionAccount();
   useHubAgentSetting();
+  useHubAgentRemove();
   useFleetHmuxCurrency();
   useHubResume();
   useHmuxControlPlaneCensus();

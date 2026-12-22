@@ -23,6 +23,8 @@ use dure_team::id::{ClientId, DeviceId, OrgId, PrincipalId};
 use serde::{Deserialize, Serialize};
 
 use super::cursor::CURSOR_KEY_BYTES;
+use crate::backend_log::event::{FileStep, OwnFile, own_file_failed};
+use crate::backend_log::{record, record_file_failed};
 use crate::{ControlPlaneError, assert_owner_directory, ensure_owner_subdirectory, private_record};
 
 /// Beside an organization's store: which request of the home owner's app
@@ -316,7 +318,7 @@ impl TeamHome {
                 fs::remove_file(&path)
             };
             if let Err(error) = removed {
-                eprintln!("[team-host] Could not remove {}: {error}", path.display());
+                record_file_failed(OwnFile::RemovedTeam, FileStep::Remove, &error);
             }
         }
     }
@@ -341,16 +343,12 @@ impl TeamHome {
         match private_record::read_bounded(&path, bound) {
             Ok(Some(bytes)) => match <[u8; CURSOR_KEY_BYTES]>::try_from(bytes.as_slice()) {
                 Ok(key) => return Ok(key),
-                Err(_) => eprintln!(
-                    "[team-host] The watch cursor key is {} bytes, not {CURSOR_KEY_BYTES}; a new one replaces it",
-                    bytes.len()
-                ),
+                // Of another length: a new one replaces it.
+                Err(_) => record(own_file_failed(OwnFile::WatchKey, FileStep::Read, None)),
             },
             Ok(None) => {}
             Err(error) => {
-                eprintln!(
-                    "[team-host] The watch cursor key does not read ({error}); a new one replaces it"
-                );
+                record_file_failed(OwnFile::WatchKey, FileStep::Read, &error);
             }
         }
         let mut key = [0_u8; CURSOR_KEY_BYTES];

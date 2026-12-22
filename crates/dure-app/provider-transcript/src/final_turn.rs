@@ -224,14 +224,18 @@ fn timestamp(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Whether a Claude record is the answer that ended its turn.
+#[must_use]
+pub fn claude_turn_ended(value: &Value) -> bool {
+    value
+        .pointer("/message/stop_reason")
+        .and_then(Value::as_str)
+        == Some("end_turn")
+}
+
 fn ended(provider: &str, value: &Value) -> bool {
     match provider {
-        "claude" => {
-            value
-                .pointer("/message/stop_reason")
-                .and_then(Value::as_str)
-                == Some("end_turn")
-        }
+        "claude" => claude_turn_ended(value),
         "codex" => {
             let payload = value.get("payload").unwrap_or(value);
             payload.get("type").and_then(Value::as_str) == Some("task_complete")
@@ -246,16 +250,9 @@ fn ended(provider: &str, value: &Value) -> bool {
 /// Preserve explicit final markers; a tool preamble is not a final response.
 pub fn provider_final_response(provider: &str, value: &Value) -> Option<String> {
     match provider {
-        "claude"
-            if value
-                .pointer("/message/stop_reason")
-                .and_then(Value::as_str)
-                == Some("end_turn") =>
-        {
-            crate::claude_turn(value)
-                .filter(|(role, _)| *role == ConversationTurnRole::Agent)
-                .map(|(_, text)| text)
-        }
+        "claude" if claude_turn_ended(value) => crate::claude_turn(value)
+            .filter(|(role, _)| *role == ConversationTurnRole::Agent)
+            .map(|(_, text)| text),
         "codex" => {
             let payload = value.get("payload").unwrap_or(value);
             if payload.get("type").and_then(Value::as_str) == Some("task_complete") {

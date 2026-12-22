@@ -273,10 +273,10 @@ export function toProbeSession(hub: DemoHub, session: DemoSession, now: number):
       detailSource: "activity",
       activityAt: now - session.agoMinutes * MINUTE,
       displayState: session.display,
-      // An agent row names its agent and the settings a computer applies, so
-      // the row menu offers each one as a real computer's would.
+      // An agent row names its agent and the settings a computer applies, and
+      // may be removed, so the row menu offers each one as a real computer's would.
       ...(session.kind === "agent"
-        ? { agentId: session.id, agentSettings: HUB_AGENT_SETTING_KINDS }
+        ? { agentId: session.id, agentSettings: HUB_AGENT_SETTING_KINDS, removable: true }
         : {}),
       ...(session.notificationsMuted ? { notificationsMuted: true } : {}),
       ...(session.recoveryPinned ? { recoveryPinned: true } : {}),

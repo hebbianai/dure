@@ -2,6 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CHAT_COMPOSER_REASON_SHOW_MS } from "@/components/agents/chat/ChatComposerShell";
 import { t } from "@/lib/i18n";
 import type { QuickMessageState, QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
 import {
@@ -99,6 +100,32 @@ describe("the quick message box (#3098)", () => {
 		fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: t("common.close") }));
 		await settleQuickWindow();
 		expect(quickAsks()).toEqual([{ kind: "dismiss", to: lead.id }]);
+	});
+
+	it("says that its words are on their way once that has lasted, from Enter on, and nothing for a send that ended sooner", async () => {
+		vi.useFakeTimers();
+		await show();
+		fireEvent.change(field(), { target: { value: "Ship it" } });
+		fireEvent.keyDown(field(), { key: "Enter" });
+		expect(screen.queryByRole("status")).toBeNull();
+		await answerQuickWindow(state({ draft: draft({ body: "Ship it", sending: true }), applied: { from: quickBoxRun(), seq: 2 } }));
+		act(() => void vi.advanceTimersByTime(CHAT_COMPOSER_REASON_SHOW_MS - 1));
+		expect(screen.queryByRole("status")).toBeNull();
+		act(() => void vi.advanceTimersByTime(1));
+		const line = screen.getByRole("status");
+		expect(line.textContent).toBe(t("agents.nativeChat.reason.sending"));
+		expect(field().getAttribute("aria-describedby")).toBe(line.id);
+		// Sent: the line goes with the words.
+		await answerQuickWindow(state({ applied: { from: quickBoxRun(), seq: 2 } }));
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(field().getAttribute("aria-describedby")).toBeNull();
+		// A send that ended sooner showed none.
+		fireEvent.change(field(), { target: { value: "And tag it" } });
+		fireEvent.keyDown(field(), { key: "Enter" });
+		act(() => void vi.advanceTimersByTime(CHAT_COMPOSER_REASON_SHOW_MS - 1));
+		await answerQuickWindow(state({ applied: { from: quickBoxRun(), seq: 4 } }));
+		act(() => void vi.advanceTimersByTime(CHAT_COMPOSER_REASON_SHOW_MS));
+		expect(screen.queryByRole("status")).toBeNull();
 	});
 
 	it("closes the list on Esc first, then hides the box, saying last that it closed", async () => {

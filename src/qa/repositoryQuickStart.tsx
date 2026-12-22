@@ -83,7 +83,7 @@ export function RepositoryQuickStartQaRoot() {
 					endpoint.slice(endpoint.lastIndexOf("/") + 1),
 				);
 				if (
-					!/^(git_|codex_trust_workspace|dure_backend_|plugin:dialog|hmux_session_inspect|hmux_managed_shell_create|hmux_standalone_create)/.test(
+					!/^(git_|trust_project_folder|dure_backend_|plugin:dialog|hmux_session_inspect|hmux_managed_shell_create|hmux_standalone_create)/.test(
 						command,
 					)
 				)

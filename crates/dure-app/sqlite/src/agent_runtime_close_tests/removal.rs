@@ -1,7 +1,7 @@
 use super::*;
 use dure_app::{
-    AgentRuntimeRemovalPlanV1, SessionCheckoutBindingV1, SessionCheckoutIdentityV1,
-    SessionCheckoutOwnerV1,
+    AgentRuntimeRemovalPlanV1, AgentRuntimeRemovalRequesterV1, SessionCheckoutBindingV1,
+    SessionCheckoutIdentityV1, SessionCheckoutOwnerV1,
 };
 
 #[tokio::test]
@@ -532,4 +532,70 @@ async fn refused_stop_keeps_removal_out_of_recovery_and_allows_a_new_attempt() {
         .admit_agent_runtime_removal(&next, &plan())
         .await
         .unwrap();
+}
+
+/// An ordinary stop leaves the Agent removable; a removal ends that, and its
+/// record keeps the phone that asked first (#3587).
+#[tokio::test]
+async fn a_removal_names_the_phone_that_asked_and_ends_removable() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&root.path().join("domain.sqlite")).await;
+    let intent = close_intent();
+    let agent_id = &intent.source.agent_id;
+    let removable = async || {
+        store
+            .removable_agents(&[agent_id.as_str(), "nobody"])
+            .await
+            .unwrap()
+    };
+    let asked_by = |device: &str, action: &str| AgentRuntimeRemovalRequesterV1 {
+        device_id: device.into(),
+        device_label: "Test phone".into(),
+        action_id: action.into(),
+    };
+    let first = asked_by("device-1", "press-1");
+    store.admit_agent_runtime_close(&intent).await.unwrap();
+    assert_eq!(removable().await, [agent_id.as_str()]);
+    assert!(!store.agent_removal_asked(agent_id, &first).await.unwrap());
+
+    for requester in [&first, &asked_by("device-2", "press-2")] {
+        store
+            .admit_agent_runtime_removal_from(&intent, &plan(), Some(requester))
+            .await
+            .unwrap();
+    }
+    assert_eq!(removable().await, Vec::<String>::new());
+    stop(&store, &intent).await;
+    store
+        .finish_agent_runtime_removal(&intent.operation_id, 130)
+        .await
+        .unwrap();
+    let recorded = store.agent_runtime_removal(&intent.operation_id).await;
+    let recorded = recorded.unwrap().unwrap();
+    assert_eq!(recorded.completed_at_ms, Some(130));
+    assert_eq!(recorded.requested_by.as_ref(), Some(&first));
+    for (requester, asked) in [
+        (&first, true),
+        (&asked_by("device-1", "press-2"), false),
+        (&asked_by("device-2", "press-1"), false),
+    ] {
+        assert_eq!(
+            store
+                .agent_removal_asked(agent_id, requester)
+                .await
+                .unwrap(),
+            asked
+        );
+    }
+}
+
+/// A record from before phones could ask, or from the desktop, has no such
+/// field, and one is not written for it.
+#[test]
+fn a_removal_nobody_asked_for_from_a_phone_reads_and_writes_as_before() {
+    let before =
+        r#"{"schemaVersion":1,"plan":{"checkout":null,"managedRoots":[]},"completedAtMs":null}"#;
+    let read: dure_app::AgentRuntimeRemovalV1 = serde_json::from_str(before).unwrap();
+    assert_eq!(read.requested_by, None);
+    assert_eq!(serde_json::to_string(&read).unwrap(), before);
 }

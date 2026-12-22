@@ -97,3 +97,55 @@ async fn work_keeps_its_delivery_notice_when_a_drain_is_unconfirmed_after_recove
         assert!(chat.queue().await.is_empty());
     }
 }
+
+/// The person took the message back from the queue and discarded it: the Work
+/// conversation stops saying that it waits.
+#[tokio::test]
+async fn an_edited_queued_message_that_is_discarded_no_longer_waits_in_work() {
+    let chat = Chat::working().await;
+    let binding = &chat.conversation.binding;
+    chat.state
+        .agent_conversation_runtimes
+        .retire(&binding.interaction_session_id, &binding.runtime)
+        .unwrap();
+    chat.state
+        .phone_hub
+        .host(std::sync::Weak::new())
+        .await
+        .unwrap();
+    personal::switch(&chat.state, true).await;
+    let notes = personal::notes(&chat.state).await;
+    let principal = personal::add(&chat.state, binding.agent_id.as_str(), &notes).await;
+    let mut post = personal::post(&notes, TEXT, "work-discarded");
+    if let dure_team::host::Command::Post { mentions, .. } = &mut post {
+        mentions.push(principal);
+    }
+    personal::command(&chat.state, None, &post).await.unwrap();
+    let opened = crate::phone_hub::personal_ops::opened_at_home(&chat.state).await;
+    pass(&chat.state, &opened, &mut Route::default(), &Runtimes)
+        .await
+        .unwrap();
+    let message = || async {
+        personal::query(&chat.state, None, &personal::latest(&notes))
+            .await
+            .unwrap()["answer"]["with"]["messages"][0]
+            .clone()
+    };
+    assert_eq!(message().await["notDelivered"][0]["limit"], "agent.step");
+
+    let queue = chat.queue().await;
+    assert_eq!(queue.len(), 1);
+    chat.state
+        .agent_conversations
+        .cancel_queued(&AgentCancelQueuedTurnV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            client_message_id: AgentClientMessageIdV1::new(queue[0].as_str()).unwrap(),
+            notice_revision: None,
+        })
+        .await
+        .unwrap();
+    let message = message().await;
+    assert_eq!(message["body"], TEXT);
+    assert!(message["notDelivered"].get(0).is_none(), "{message}");
+}

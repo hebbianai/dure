@@ -29,21 +29,21 @@ use target_wait::{TargetFacts, TargetStep};
 
 use dure_app::{
     AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
-    AgentInteractionProfileV1, AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1,
-    AgentNativeTurnFailureV1, AgentQueuedTurnStore, AgentRecoveryAttemptV1,
-    AgentRecoverySetAsideV1, AgentRecoveryStopV1, AgentRecoveryStore,
-    AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
-    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
-    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
-    AgentTimelineStore, AgentTurnEffectStateV1, AgentTurnFailureReasonV1, OperationIdV1,
-    ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryStore, RuntimeKindIdV1,
+    AgentInteractionProfileV1, AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
+    AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentQueuedTurnStore,
+    AgentRecoveryAttemptV1, AgentRecoveryRecordV1, AgentRecoverySetAsideV1, AgentRecoveryStopV1,
+    AgentRecoveryStore, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
+    AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
+    AgentRuntimeTransitionStore, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
+    AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1, AgentTurnFailureReasonV1,
+    OperationIdV1, ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryStore, RuntimeKindIdV1,
     WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::agent_runtime_transition_apply::source_background_work::{
-    dropped_wakeup, wakeup_notice,
+    dropped_wakeup, last_turn_finished_at, only_scheduled_turns_since, wakeup_notice,
 };
 use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBodyV1};
 use crate::hmux_session_inspection::{HmuxSessionInspection, HmuxSessionInspectionFailure};
@@ -345,9 +345,16 @@ async fn check_target(
             .await
             .map_err(|_| "agent_recovery_store_failed")?;
     }
+    let last_turn_finished_at_ms = native_turn_finished_at(state, &record).await?;
     let mut record = state
         .store
-        .reselect_agent_recovery_target(record.attempt_id(), &pool.set_aside, None, observed_at_ms)
+        .reselect_agent_recovery_target(
+            record.attempt_id(),
+            &pool.set_aside,
+            None,
+            observed_at_ms,
+            last_turn_finished_at_ms,
+        )
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
     while let Some(target) = record.target().filter(|_| record.stopped().is_none()) {
@@ -373,6 +380,7 @@ async fn set_aside_target(
     record: &AgentRecoveryAttemptV1,
     code: &str,
 ) -> Result<AgentRecoveryAttemptV1, &'static str> {
+    let last_turn_finished_at_ms = native_turn_finished_at(state, record).await?;
     let set_aside = AgentRecoverySetAsideV1 {
         unusable: record
             .target()
@@ -387,6 +395,7 @@ async fn set_aside_target(
             &set_aside,
             Some(code),
             now_ms().map_err(|_| "agent_recovery_clock_unavailable")?,
+            last_turn_finished_at_ms,
         )
         .await
         .map_err(|_| "agent_recovery_store_failed")
@@ -427,7 +436,7 @@ enum MayStartV1 {
     /// The failure is no longer current, or the policy no longer covers the
     /// attempt: a person, a new turn or another failure took over.
     Superseded,
-    /// The failure's own terminal runs a turn, whose end decides.
+    /// The failure's own terminal or Chat runs a turn, whose end decides.
     AfterTheTurn,
 }
 
@@ -448,7 +457,8 @@ async fn may_start(
             // A Host that timed out decides nothing: the attempt stays
             // unfinished and the next wake asks again. Any other answer that
             // is not this Host generation means the failure is not current.
-            let Some((selection, _, inspection)) = stable_native(state, &record.agent_id).await?
+            let Some((selection, authority, inspection)) =
+                stable_native(state, &record.agent_id).await?
             else {
                 return Ok(MayStartV1::Superseded);
             };
@@ -462,11 +472,23 @@ async fn may_start(
             if selection.revision != record.source_selection_revision {
                 return Ok(MayStartV1::Superseded);
             }
-            return Ok(native_may_start(
-                &inspection,
-                &record.provider_id,
-                &record.native_failure,
-            ));
+            let may_start =
+                native_may_start(&inspection, &record.provider_id, &record.native_failure);
+            if may_start == MayStartV1::Superseded
+                && record.target.is_none()
+                && record.resume_at_ms.is_some()
+                && rests_after_scheduled_turns(
+                    state,
+                    &selection,
+                    &authority,
+                    &inspection,
+                    &record.native_failure,
+                )
+                .await
+            {
+                return Ok(MayStartV1::Yes);
+            }
+            return Ok(may_start);
         }
         AgentRecoveryAttemptV1::Conversation(record) => record,
     };
@@ -481,18 +503,50 @@ async fn may_start(
         })
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
-    let current = matches!(&read, AgentTimelineReadV1::Page { page }
+    let same_conversation = matches!(&read, AgentTimelineReadV1::Page { page }
         if page.binding.interaction_session_id == record.source.interaction_session_id
             && page.binding.agent_id == record.source.agent_id
             && page.binding.provider_id == record.source.provider_id
             && page.binding.execution_profile == record.source.execution_profile
             && page.binding.timeline_epoch == record.source.timeline_epoch
             && page.binding.provider_conversation_ref == record.source.provider_conversation_ref
-            && page.latest_failure.as_ref() == Some(&record.failure)
-            && page.active_turn.is_none() && page.pending_requests.is_empty()
             && page.goal.as_ref().map(|goal| goal.revision) == record.goal_revision);
-    if !current {
+    let AgentTimelineReadV1::Page { page } = &read else {
         return Ok(MayStartV1::Superseded);
+    };
+    if !same_conversation {
+        return Ok(MayStartV1::Superseded);
+    }
+    let resting = page.active_turn.is_none() && page.pending_requests.is_empty();
+    if !resting || page.latest_failure.as_ref() != Some(&record.failure) {
+        // A turn Claude began by itself ends the wait only once it has ended
+        // and its records don't say that the conversation scheduled it.
+        if !state
+            .store
+            .agent_recovery_wait_unwritten(&record.attempt_id)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?
+        {
+            return Ok(MayStartV1::Superseded);
+        }
+        // Without its provider that turn never ends, and an attempt that held
+        // it would keep the conversation from being relaunched.
+        if !resting
+            && state
+                .agent_conversation_runtimes
+                .resolve(&page.binding)
+                .is_ok()
+        {
+            return Ok(MayStartV1::AfterTheTurn);
+        }
+        if !resting
+            || crate::agent_conversation_outcome::ConversationOutcome::from_page(page)
+                .provider_exit
+                .is_some()
+            || !chat_ran_only_scheduled_turns(state, record).await?
+        {
+            return Ok(MayStartV1::Superseded);
+        }
     }
     // A saved failed turn is not queued work. In particular, the old
     // conversation may outlive the process its owner replaced elsewhere.
@@ -505,20 +559,18 @@ async fn may_start(
             .await
             .map_err(|_| "agent_recovery_store_failed")?
     {
-        if let AgentTimelineReadV1::Page { page } = &read {
-            if crate::agent_conversation_outcome::ConversationOutcome::from_page(page)
-                .provider_exit
-                .is_some()
-            {
-                return Ok(MayStartV1::OnNextStart);
-            }
-            if state
-                .agent_conversation_runtimes
-                .resolve(&page.binding)
-                .is_err()
-            {
-                return Err("agent_recovery_host_unavailable");
-            }
+        if crate::agent_conversation_outcome::ConversationOutcome::from_page(page)
+            .provider_exit
+            .is_some()
+        {
+            return Ok(MayStartV1::OnNextStart);
+        }
+        if state
+            .agent_conversation_runtimes
+            .resolve(&page.binding)
+            .is_err()
+        {
+            return Err("agent_recovery_host_unavailable");
         }
     }
     Ok(MayStartV1::Yes)
@@ -530,7 +582,8 @@ async fn may_start(
 /// cron prompt up and drops it, which reads as a turn until its Host shows
 /// the same stop again (#2466). So the turn's end decides: that stop lets the
 /// attempt go on, while a finished turn or another failure supersedes it, as
-/// does anything shown in another terminal.
+/// does anything shown in another terminal. A wait for the reset also outlives
+/// finished turns the conversation scheduled (`rests_after_scheduled_turns`).
 fn native_may_start(
     inspection: &HmuxSessionInspection,
     provider_id: &ProviderIdV1,
@@ -538,11 +591,68 @@ fn native_may_start(
 ) -> MayStartV1 {
     if shows_failure(inspection, provider_id, failure) {
         MayStartV1::Yes
-    } else if inspection.terminal_epoch == failure.terminal_epoch && inspection.is_agent_working() {
+    } else if inspection.terminal_epoch == failure.terminal_epoch
+        && inspection.is_agent_working()
+        && !inspection.is_agent_at_rest()
+    {
+        // Work a turn left in the background holds the attempt too.
         MayStartV1::AfterTheTurn
     } else {
         MayStartV1::Superseded
     }
+}
+
+/// Whether the failure's own terminal rests, with nothing asked and nothing
+/// typed, after turns that only prompts the conversation scheduled started. A
+/// cron job that fires between the reset and the continuation runs a real turn
+/// (#2487), which neither resumes the interrupted task nor says that a person
+/// took over. The Host shows such a turn as it does a person's, so the
+/// provider's own records tell them apart.
+async fn rests_after_scheduled_turns(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    inspection: &HmuxSessionInspection,
+    failure: &AgentNativeTurnFailureV1,
+) -> bool {
+    if inspection.terminal_epoch != failure.terminal_epoch
+        || !inspection.is_agent_at_rest()
+        || inspection.controller_input_pending != Some(false)
+    {
+        return false;
+    }
+    let (Some(conversation), Ok(since)) = (
+        agent_runtime_transition_apply::native_source_conversation(authority, inspection),
+        u64::try_from(failure.observed_at_ms),
+    ) else {
+        return false;
+    };
+    only_scheduled_turns_since(state, selection, &conversation, since, true).await
+}
+
+/// `rests_after_scheduled_turns` for a Chat, whose timeline shows a turn that
+/// Claude began by itself without what began it: a prompt the conversation
+/// scheduled, or a background task that reported back. After a report Claude
+/// may have gone on with the failed turn, which a Chat would send again whole.
+async fn chat_ran_only_scheduled_turns(
+    state: &ServiceState,
+    record: &AgentRecoveryRecordV1,
+) -> Result<bool, &'static str> {
+    let (Some(conversation), Ok(since)) = (
+        record.source.provider_conversation_ref.as_deref(),
+        u64::try_from(record.failure.created_at_ms),
+    ) else {
+        return Ok(false);
+    };
+    let Some(selection) = state
+        .store
+        .agent_runtime_selection(&record.source.agent_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?
+    else {
+        return Ok(false);
+    };
+    Ok(only_scheduled_turns_since(state, &selection, conversation, since, false).await)
 }
 
 /// The reset a same-account continuation waits for, while it is still ahead.
@@ -604,22 +714,35 @@ async fn advance_locked(
     agent_id: &AgentIdV1,
 ) -> Result<AgentRecoveryHoldV1, &'static str> {
     let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
-    let (native, group_limit) =
+    let (native, last_turn_finished_at_ms, group_limit) =
         match observe_native_failure(state, agent_id, observed_at_ms).await? {
-            NativeObservationV1::Failure { failure, group } => (Some(failure), group),
-            NativeObservationV1::Nothing => (None, None),
+            NativeObservationV1::Failure {
+                failure,
+                last_turn_finished_at_ms,
+                group,
+            } => (Some(failure), last_turn_finished_at_ms, group),
+            NativeObservationV1::Nothing => (None, None, None),
             // Nothing new decides the Agent's episode: unless an earlier attempt
             // still owns work, there is nothing to write.
             NativeObservationV1::Unchanged => {
                 if !owns_unfinished_attempt(state, agent_id).await? {
                     return Ok(AgentRecoveryHoldV1::Released);
                 }
-                (None, None)
+                (None, None, None)
             }
         };
     let prepared = state
         .store
-        .prepare_agent_recovery(agent_id, observed_at_ms, native.as_ref())
+        .prepare_agent_recovery(
+            agent_id,
+            observed_at_ms,
+            native
+                .as_ref()
+                .map(|failure| AgentNativeFailureObservationV1 {
+                    failure,
+                    last_turn_finished_at_ms,
+                }),
+        )
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
     if let (Some(failure), Some(group)) = (&native, group_limit) {
@@ -897,6 +1020,32 @@ async fn stable_native(
     Ok(Some((*selection, authority, inspection)))
 }
 
+/// When the conversation of a native attempt's terminal last finished a turn;
+/// see `AgentNativeFailureObservationV1`. Read as an account is selected again,
+/// since the pass that does so may have seen no failure when it began.
+async fn native_turn_finished_at(
+    state: &ServiceState,
+    record: &AgentRecoveryAttemptV1,
+) -> Result<Option<i64>, &'static str> {
+    if !matches!(record, AgentRecoveryAttemptV1::Native(_)) {
+        return Ok(None);
+    }
+    let Some((selection, authority, inspection)) = stable_native(state, record.agent_id()).await?
+    else {
+        return Ok(None);
+    };
+    let conversation = match &inspection {
+        Ok(inspection) => {
+            agent_runtime_transition_apply::native_source_conversation(&authority, inspection)
+        }
+        Err(_) => authority.binding.provider_conversation_id.clone(),
+    };
+    Ok(match conversation {
+        Some(conversation) => last_turn_finished_at(state, &selection, &conversation).await,
+        None => None,
+    })
+}
+
 /// What the owner observes of a native terminal Agent's Host now.
 enum NativeObservationV1 {
     /// No failure the owner acts on, or a Host that could not answer.
@@ -908,6 +1057,8 @@ enum NativeObservationV1 {
     /// when a usage reading made an error with no reason a group's limit.
     Failure {
         failure: AgentNativeTurnFailureV1,
+        /// See `AgentNativeFailureObservationV1`.
+        last_turn_finished_at_ms: Option<i64>,
         group: Option<GroupLimitReadV1>,
     },
 }
@@ -1016,7 +1167,7 @@ async fn observe_native_failure(
         return Ok(NativeObservationV1::Unchanged);
     }
     // A Host that cannot answer shows no failure; the next wake looks again.
-    let Some((_, _, Ok(inspection))) = stable_native(state, agent_id).await? else {
+    let Some((source, authority, Ok(inspection))) = stable_native(state, agent_id).await? else {
         return Ok(NativeObservationV1::Nothing);
     };
     let Some(attention_id) = inspection.attention_id() else {
@@ -1058,8 +1209,8 @@ async fn observe_native_failure(
         }
         return Ok(NativeObservationV1::Nothing);
     };
-    // Only a continuation after a limit's reset needs the Host's completed
-    // turns and the login's reset, which the Host does not report but the
+    // Only a continuation after a limit's reset needs the completed turns
+    // and the login's reset, which the Host does not report but the
     // login's recorded limit windows do; other observations keep their
     // stored shape. A signed-out login has no reset to wait for. A group's
     // limit always keeps the reset that made it one.
@@ -1068,6 +1219,15 @@ async fn observe_native_failure(
     let turn_completed_count = continues_after_reset
         .then(|| inspection.turn_completed_count())
         .flatten();
+    let conversation = continues_after_reset
+        .then(|| {
+            agent_runtime_transition_apply::native_source_conversation(&authority, &inspection)
+        })
+        .flatten();
+    let last_turn_finished_at_ms = match conversation {
+        Some(conversation) => last_turn_finished_at(state, &source, &conversation).await,
+        None => None,
+    };
     let limit_resets_at_ms = match &group {
         Some(used_up) => Some(used_up.resets_at_ms),
         None if continues_after_reset => {
@@ -1103,6 +1263,7 @@ async fn observe_native_failure(
             limit_resets_at_ms,
             source_credential_generation,
         },
+        last_turn_finished_at_ms,
         group: group.map(|used_up| GroupLimitReadV1 {
             read_at_ms: used_up.captured_at_ms,
             stamp,
@@ -1204,9 +1365,10 @@ fn settles_group_limit(
 /// Sends the conversation its one continuation prompt: on the runtime the
 /// committed account switch selected once it is idle, or after the reset on
 /// the unchanged source while it still shows the recorded failure, which
-/// ended its turn. The prompt is claimed before it is written: a refusal that
-/// proves nothing was written releases it for the next wake, and a prompt
-/// that may have been written is never written again.
+/// ended its turn, or rests after turns the conversation scheduled. The
+/// prompt is claimed before it is written: a refusal that proves nothing was
+/// written releases it for the next wake, and a prompt that may have been
+/// written is never written again.
 async fn continue_native(
     state: &ServiceState,
     record: &AgentNativeRecoveryRecordV1,
@@ -1291,14 +1453,23 @@ async fn continue_native(
             }
             TargetStep::Stop(reason) => return stop(state, &attempt, reason).await,
         }
-    } else if !inspection.as_ref().is_some_and(|inspection| {
-        inspection.attention_id() == Some(record.native_failure.attention_id.as_str())
-            && (inspection.settled_turn_failure().is_some()
-                || settles_group_limit(inspection, &record.provider_id, &record.native_failure))
-    }) {
-        // The source answered `may_start` in this pass, so after a reset the
-        // next wake decides again.
-        return Ok(AgentRecoveryHoldV1::Owned);
+    } else {
+        let failure = &record.native_failure;
+        let stands = match &inspection {
+            Some(inspection) => {
+                shows_failure(inspection, &record.provider_id, failure)
+                    || rests_after_scheduled_turns(
+                        state, &selection, &authority, inspection, failure,
+                    )
+                    .await
+            }
+            None => false,
+        };
+        if !stands {
+            // The source answered `may_start` in this pass, so after a reset
+            // the next wake decides again.
+            return Ok(AgentRecoveryHoldV1::Owned);
+        }
     }
     let Some(provider_conversation_id) = conversation else {
         return Ok(AgentRecoveryHoldV1::Owned);
@@ -1480,7 +1651,10 @@ mod tests {
             "terminal_epoch": terminal_epoch,
             "output_seq": "9",
             "health": "healthy",
-            "capabilities": [hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY],
+            "capabilities": [
+                hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
+                hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY,
+            ],
             "controllerInputPending": false,
             "agentRuntimeState": state,
         }))
@@ -1568,5 +1742,22 @@ mod tests {
             may_start(running_turn("terminal-2", true)),
             MayStartV1::Superseded
         );
+        // The Host publishes what a turn left in the background as work of
+        // its own: work that runs holds the attempt, while a turn that left
+        // only scheduled prompts is over.
+        let left = |scheduled_only: bool| {
+            observed(
+                "terminal-1",
+                serde_json::json!({
+                    "activity": "working",
+                    "attention": "none",
+                    "attention_id": null,
+                    "background_work": true,
+                    "scheduled_only": scheduled_only,
+                }),
+            )
+        };
+        assert_eq!(may_start(left(false)), MayStartV1::AfterTheTurn);
+        assert_eq!(may_start(left(true)), MayStartV1::Superseded);
     }
 }

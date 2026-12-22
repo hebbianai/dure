@@ -296,6 +296,34 @@ describe("New's shared start adapter", () => {
 			fixture.request.mock.calls[0],
 		);
 	});
+	it("tells a failed cloud start from one on a computer", async () => {
+		const cloud = { kind: "cloud" as const, environmentId: "ws~asenvcfg_qa" };
+		const executionProfile = {
+			kind: "credential_reference",
+			reference_id: "codex-personal",
+			credential_generation: "credential-1",
+		};
+		fixture.credential.mockResolvedValueOnce(executionProfile);
+		fixture.request.mockResolvedValueOnce(
+			response({
+				state: "retry_required",
+				recovery: {
+					kind: "retry_required",
+					stage: "structured_launch",
+					error_code: "cloud_runtime_unsupported",
+				},
+				plan: {
+					...response().result.receipt.plan,
+					request: { agentName: "review", providerId: "codex", worktree: cloud, executionProfile },
+					launch: { interactionProfile: "structured_protocol" },
+				},
+			}),
+		);
+		await expect(startNewAgent(request({ cloud, folderPath: "/repo", accountId: "codex-personal" }))).rejects.toMatchObject({
+			code: "agent_run_stage_failed",
+			details: { errorCode: "cloud_runtime_unsupported", cloud: true, sameAccount: true },
+		});
+	});
 	it("rejects a receipt from another backend without opening a conversation", async () => {
 		fixture.request.mockResolvedValue(
 			response({
@@ -391,6 +419,25 @@ describe("New's shared start adapter", () => {
 		expect(fixture.status).toHaveBeenCalledWith(sent.requestId, route);
 		expect(readNewAgentAttempt()).toBeNull();
 	});
+	it.each(["status", "start"])(
+		"gives the draft back once %s says the agent was removed before it started",
+		async (reader) => {
+			fixture.request.mockRejectedValueOnce(new Error("Response lost"));
+			const sent = request();
+			await expect(startNewAgent(sent)).rejects.toThrow();
+			expect(readNewAgentAttempt()).not.toBeNull();
+			const removed = response({
+				state: "failed",
+				terminalCode: "agent_spawn_discarded",
+			});
+			if (reader === "status") fixture.status.mockResolvedValue(removed);
+			else fixture.request.mockResolvedValueOnce(removed);
+			const again = await startNewAgent(sent).catch((cause) => cause);
+			expect(again).toBeInstanceOf(NewAgentNotStarted);
+			expect(again.message).toBe(t("work.new.notStarted"));
+			expect(readNewAgentAttempt()).toBeNull();
+		},
+	);
 	it("checks the retained key on a successor generation of the same backend", async () => {
 		fixture.request.mockRejectedValueOnce(new Error("Response lost"));
 		const sent = request();

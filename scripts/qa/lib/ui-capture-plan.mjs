@@ -29,13 +29,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
-    scenes: ["empty", "project", "menu", "narrow", "limit"],
-    about: "Work New with the shared composer, its run menu, a narrow pane, and a limited account",
+    scenes: ["empty", "project", "menu", "narrow", "limit", "failed"],
+    about: "Work New with the shared composer, its run menu, a narrow pane, a limited account, and a start that failed",
   },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
     viewport: { width: 900, height: 360 },
-    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "late"],
+    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "chat", "branch", "late"],
     about: "The line about an agent that New agent is starting, and the agent list beside it",
   },
   "backend-host-setup": {

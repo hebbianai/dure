@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
+import { rightClickSelection } from "@/components/common/rightClickSelection";
 import { TeamAttachments } from "@/components/team/TeamAttachments";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
@@ -34,7 +35,6 @@ import {
 } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 import { clockTime } from "@/lib/ui/moment";
-import { dropPressSelection, type PressedSelection, selectionAtPress } from "@/lib/ui/pressedSelection";
 import type { ThreadSummary } from "@/lib/team/timelineRows";
 import { workspaceLabel } from "@/lib/team/workspaceLabel";
 import { ITALIC_CLASS } from "@/lib/ui/uprightItalic";
@@ -117,8 +117,6 @@ export function TeamMessageRow({
 	// taken after the person already left it must not move focus again.
 	const modeNow = useRef(mode);
 	modeNow.current = mode;
-	// What was selected when the button of a right-click went down.
-	const pressed = useRef<PressedSelection>(undefined);
 	const author = directory.get(message.author);
 	// Given where the conversation is one agent's, and its files can be read.
 	const fileLinks = useChatFileLinks();
@@ -243,19 +241,7 @@ export function TeamMessageRow({
 				!grouped && "mt-3",
 				mode !== "read" && "bg-glass-tint-hover/60",
 			)}
-			onPointerDownCapture={(event) => {
-				pressed.current =
-					event.button === 2 || event.ctrlKey
-						? selectionAtPress(document.getSelection(), event.clientX, event.clientY)
-						: undefined;
-			}}
-			onContextMenuCapture={(event) => {
-				const before = pressed.current;
-				pressed.current = undefined;
-				// Words the person selected keep the system's menu (#2965).
-				if (before?.onWords) event.stopPropagation();
-				else dropPressSelection(document.getSelection(), before);
-			}}
+			{...rightClickSelection}
 		>
 			{!grouped && (
 				<TeamAvatar principal={author} unnamed={unnamed} size={24} live={false} className="row-span-2 mt-0.5" />
@@ -291,7 +277,7 @@ export function TeamMessageRow({
 						quote={messageQuote(snapshot.messages.get(conversation), answered)}
 						onGo={() => useChannelsView.getState().goToMessage(conversation, answered)}
 						// As wide as its own words, and no wider than those it stands above.
-						className="w-fit max-w-[min(75ch,100%)]"
+						className="w-fit max-w-[min(var(--prose-message-max-width,75ch),100%)]"
 					/>
 				)}
 				{deleted ? (
@@ -321,7 +307,7 @@ export function TeamMessageRow({
 						// mean any.
 						files={author?.kind === "agent" ? fileLinks : undefined}
 						// A reading line length, whatever the column's width.
-						className="max-w-[75ch]"
+						className="max-w-[var(--prose-message-max-width,75ch)]"
 					/>
 				)}
 				{!deleted && <TeamAttachments conversation={conversation} message={message} />}

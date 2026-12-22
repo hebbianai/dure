@@ -6,7 +6,8 @@
 mod support;
 
 use dure_team::ask::{
-    Answers, Ask, AskAnswer, AskField, AskOption, AskResponse, AskState, FieldValue, Question,
+    Answers, Ask, AskAnswer, AskField, AskOption, AskResponse, AskState, FieldValue,
+    MAX_BY_AHEAD_MS, Question,
 };
 use dure_team::conversation::{ConversationKind, Message};
 use dure_team::host::feature::PERSONAL_FEATURES;
@@ -507,16 +508,18 @@ fn what_cannot_be_asked_is_refused_with_why() {
         }),
         ..Question::default()
     };
-    let default = Question {
+    let by = |by_ms: Option<i64>| Question {
         otherwise: Some("go on".to_string()),
-        by_ms: Some(NOW + 3_600_000),
+        by_ms,
         ..Question::default()
     };
     for (question, why) in [
         (one_option, "not_2_to_6_options"),
         (password, "asks_for_secret"),
         (key, "key_in_command"),
-        (default, "no_default_yet"),
+        (by(Some(NOW)), "otherwise_by"),
+        (by(Some(NOW + MAX_BY_AHEAD_MS + 1)), "otherwise_by"),
+        (by(None), "otherwise_by"),
         (secret(), "by_dure_secret_run"),
     ] {
         let asked = ws.post(&agent, "?", Some(question), None);
@@ -677,6 +680,84 @@ fn an_agent_says_what_became_of_a_question_of_its_own() {
     assert_eq!(ws.set_ask(&agent, asked, AskTo::Open), settled);
     let answer = ws.post(&person, "", None, Some(chose(asked, "fresh")));
     assert_eq!(answer, Err(Refusal::InvalidAnswer("settled".into())));
+}
+
+/// A question that says what the agent goes on with passes once its time
+/// has come, by its agent alone; the person may still choose after.
+#[test]
+fn a_question_passes_once_its_time_has_come() {
+    let mut ws = workspace();
+    let by = NOW + 60_000;
+    let question = Question {
+        otherwise: Some("I'll keep the old tokens".to_string()),
+        by_ms: Some(by),
+        ..choice()
+    };
+    let asked = ws.asks("Which tokens?", question);
+    let at = |caller: Caller| Caller {
+        context: Context {
+            now_ms: by,
+            ..caller.context
+        },
+        ..caller
+    };
+    let not_due = Err(Refusal::InvalidAsk("not_due".into()));
+    assert_eq!(ws.set_ask(&ws.agent(), asked, AskTo::Passed), not_due);
+    let person = ws.person();
+    let denied = ws.set_ask(&at(ws.person()), asked, AskTo::Passed);
+    assert!(matches!(denied, Err(Refusal::Denied(_))), "{denied:?}");
+
+    let agent = at(ws.agent());
+    assert_eq!(ws.set_ask(&agent, asked, AskTo::Passed), Ok(Reply::Done));
+    assert_eq!(stands(&ws, asked), (AskState::Passed, None));
+    assert_eq!(ws.set_ask(&agent, asked, AskTo::Passed), Ok(Reply::Done));
+    let kept = ws.message(asked).ask.expect("the question");
+    assert_eq!(kept.settled_at_ms, Some(by));
+    assert_eq!(
+        kept.question.otherwise.as_deref(),
+        Some("I'll keep the old tokens")
+    );
+    assert_eq!(ws.asking(), 0);
+
+    let answer = ws.post(&person, "", None, Some(chose(asked, "fresh")));
+    assert!(answer.is_ok(), "{answer:?}");
+    assert_eq!(stands(&ws, asked).0, AskState::Answered);
+}
+
+/// One that passed still waits for the person on its card: its agent may
+/// withdraw it, and the person's words in reply to it settle it (#2843).
+#[test]
+fn a_question_that_passed_is_withdrawn_or_settled_in_words() {
+    let mut ws = workspace();
+    let by = NOW + 60_000;
+    let question = Question {
+        otherwise: Some("I'll keep the old tokens".to_string()),
+        by_ms: Some(by),
+        ..choice()
+    };
+    let first = ws.asks("Which tokens?", question.clone());
+    let second = ws.asks("Which branch?", question);
+    let agent = Caller {
+        context: Context {
+            now_ms: by,
+            ..ws.agent().context
+        },
+        ..ws.agent()
+    };
+    for asked in [first, second] {
+        assert_eq!(ws.set_ask(&agent, asked, AskTo::Passed), Ok(Reply::Done));
+    }
+    assert_eq!(ws.set_ask(&agent, first, AskTo::Withdrawn), Ok(Reply::Done));
+    assert_eq!(stands(&ws, first), (AskState::Withdrawn, None));
+
+    let person = ws.person();
+    let words = Answers {
+        seq: second,
+        value: None,
+    };
+    let reply = ws.post(&person, "the old ones, please", None, Some(words));
+    let reply = reply.expect("she answers in words");
+    assert_eq!(stands(&ws, second), (AskState::Answered, Some(reply)));
 }
 
 #[test]

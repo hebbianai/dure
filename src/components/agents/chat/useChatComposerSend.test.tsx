@@ -1,0 +1,754 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useChatComposerSend } from "@/components/agents/chat/useChatComposerSend";
+import { AgentChatSessionController } from "@/lib/agents/chat/agentChatSessionController";
+import { openWorkMessage } from "@/lib/agents/attachmentPrompt";
+import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import type {
+	AgentTimelinePageV1,
+	AgentTimelineRowV1,
+} from "@/lib/agents/chat/agentConversationContract";
+import { CHAT_ATTACHMENTS_UNAVAILABLE } from "@/lib/agents/chat/chatAttachmentTarget";
+import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
+import { t } from "@/lib/i18n";
+import { saveChatAttachments } from "@/lib/ipc";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { track } from "@/lib/ipc/telemetry";
+import { useStore } from "@/store";
+import {
+	conversationClientFixture,
+	memorySubmissionStore,
+} from "@/test/agentConversationClientFixture";
+import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
+import { pastedPictureLater } from "@/test/webkitPaste";
+import workMessages from "../../../../crates/dure-app/testdata/work-message-v1.json";
+
+vi.mock("@/lib/ipc", () => ({
+	saveChatAttachments: vi.fn(async () => ["/saved/image.png"]),
+}));
+vi.mock("@/lib/ipc/telemetry", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/telemetry")>()),
+	track: vi.fn(),
+}));
+
+type Options = Parameters<typeof useChatComposerSend>[0];
+type Send = ReturnType<typeof useChatComposerSend>;
+type Sent = Awaited<ReturnType<Send["submit"]>>;
+
+const PICTURE: DroppedFilePayload = { fileName: "image.png", dataB64: "QUJD" };
+/** Whose draft the fixture's session composes. */
+const IDENTITY = chatComposerSessionFixture("claude").draftIdentity;
+
+/** The hook as a part that draws nothing but a field runs it: the field
+ * only takes what is pasted on it. */
+function mount(options: Partial<Options> = {}) {
+	const initial: Options = {
+		session: chatComposerSessionFixture("claude"),
+		disabled: false,
+		...options,
+	};
+	let current!: Send;
+	function Probe(props: Options) {
+		current = useChatComposerSend(props);
+		return <textarea {...current.attachmentInput} />;
+	}
+	const view = render(<Probe {...initial} />);
+	return {
+		session: initial.session,
+		get send() {
+			return current;
+		},
+		rerender: (next: Partial<Options>) =>
+			view.rerender(<Probe {...initial} {...next} />),
+	};
+}
+
+function writeDraft(text: string, attachments: DroppedFilePayload[] = []) {
+	act(() =>
+		useStore.getState().updateChatDraft(IDENTITY, () => ({ text, attachments })),
+	);
+}
+
+/** One Send, and what it said once it was over. */
+async function submit(mounted: { send: Send }, override?: string) {
+	const said: Sent[] = [];
+	await act(async () => {
+		said.push(await mounted.send.submit(override));
+	});
+	expect(said).toHaveLength(1);
+	return said[0];
+}
+
+/** A Send that is left on its way, and the promise of what it says: held in
+ * an object, as returning the promise itself would wait for the send. */
+async function startSubmit(mounted: { send: Send }) {
+	let over!: Promise<Sent>;
+	await act(async () => {
+		over = mounted.send.submit();
+		await Promise.resolve();
+	});
+	return { over };
+}
+
+function sessionLifecycleRow(
+	sequence: number,
+	state: "session_ready" | "session_exited",
+	detail: string | null,
+): AgentTimelineRowV1 {
+	return {
+		cursor: { epoch: "timeline-1", sequence },
+		item: {
+			itemId: `lifecycle-${sequence}`,
+			turnId: null,
+			clientMessageId: null,
+			providerMessageId: null,
+			createdAtMs: sequence,
+			body: { type: "lifecycle", state, detail },
+		},
+	};
+}
+
+/** A session view whose timeline ends with its provider's exit. */
+function exitedSession() {
+	const value = chatComposerSessionFixture("claude");
+	value.page!.rows = [
+		...value.page!.rows,
+		sessionLifecycleRow(2, "session_exited", '{"code":143,"signal":null}'),
+	];
+	value.page!.finalCursor = { epoch: "timeline-1", sequence: 2 };
+	return value;
+}
+
+/** Starts a move of the agent's draft to another window, which holds it. */
+function beginDraftMove(session: AgentChatSessionView) {
+	const drafts = useStore.getState().chatDrafts[session.draftIdentity.agentId];
+	act(() =>
+		useStore.getState().applyChatDraftMove({
+			action: "begin",
+			expected: drafts,
+			packet: {
+				drafts,
+				transfer: {
+					id: "move",
+					digest: `sha256:${"0".repeat(64)}`,
+					target: {
+						identity: session.draftIdentity,
+						sessionId: "runtime",
+						projectId: "project",
+						provider: "claude",
+						worktreePath: "/repo",
+						project: undefined,
+					},
+					source: {
+						schemaVersion: 1,
+						desktopId: "source",
+						dockviewId: "dock-1",
+						windowLabel: "main",
+						windowGeneration: "boot-1",
+						paneId: "agent:agent-1",
+					},
+					destination: {
+						schemaVersion: 1,
+						desktopId: "target",
+						dockviewId: "dock-2",
+						windowLabel: "peer",
+						windowGeneration: "boot-2",
+					},
+				},
+			},
+		}),
+	);
+}
+
+beforeEach(() => {
+	vi.mocked(track).mockClear();
+	vi.mocked(saveChatAttachments).mockClear();
+});
+afterEach(() => {
+	cleanup();
+	useStore.setState({
+		chatDrafts: {},
+		chatDraftMoves: {},
+		chatDraftEpochs: {},
+		chatDraftMoveReceipts: {},
+	});
+});
+
+describe("useChatComposerSend results", () => {
+	it("says sent once the session took the message, and takes it from the draft", async () => {
+		const mounted = mount();
+		writeDraft("hello");
+
+		expect(await submit(mounted)).toBe("sent");
+
+		expect(mounted.session.send).toHaveBeenCalledExactlyOnceWith(
+			"hello",
+			expect.any(Function),
+		);
+		expect(mounted.send.draft).toBe("");
+		expect(track).toHaveBeenCalledExactlyOnceWith("message_sent", {
+			provider: "claude",
+		});
+	});
+
+	it("says failed when the session gave the message back, and returns it to the draft with the reason", async () => {
+		const session = chatComposerSessionFixture("claude");
+		session.send = vi.fn(async (input, restore) => {
+			const error = new Error("Delivery response lost");
+			restore?.(input, error);
+			throw error;
+		});
+		const mounted = mount({ session });
+		writeDraft("hello");
+
+		expect(await submit(mounted)).toBe("failed");
+
+		expect(mounted.send.draft).toBe("hello");
+		expect(mounted.send.attachmentError).toEqual({
+			message: "Delivery response lost",
+		});
+		expect(track).not.toHaveBeenCalled();
+	});
+
+	it("says unconfirmed when the session rejected the send and kept the message", async () => {
+		const session = chatComposerSessionFixture("claude");
+		session.send = vi.fn(async () => {
+			throw new Error("agent_conversation_turn_unconfirmed");
+		});
+		const mounted = mount({ session });
+		writeDraft("hello");
+
+		expect(await submit(mounted)).toBe("unconfirmed");
+
+		// The session offers it as Retry or Edit: the draft does not get it back.
+		expect(mounted.send.draft).toBe("");
+		expect(mounted.send.attachmentError).toBeNull();
+		expect(track).not.toHaveBeenCalled();
+	});
+
+	it("says failed when the message's files could not be saved, and keeps the draft", async () => {
+		vi.mocked(saveChatAttachments).mockRejectedValueOnce(new Error("disk full"));
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const mounted = mount();
+		writeDraft("look at this", [PICTURE]);
+
+		expect(await submit(mounted)).toBe("failed");
+
+		expect(warn).toHaveBeenCalledWith(
+			"[chat] attachments not saved",
+			expect.any(Error),
+		);
+		warn.mockRestore();
+		expect(mounted.session.send).not.toHaveBeenCalled();
+		expect(mounted.send.draft).toBe("look at this");
+		expect(mounted.send.attachments).toEqual([PICTURE]);
+		expect(mounted.send.attachmentError).not.toBeNull();
+	});
+
+	it("sends the message with its files saved where the agent runs", async () => {
+		const mounted = mount();
+		writeDraft("look at this", [PICTURE]);
+
+		expect(await submit(mounted)).toBe("sent");
+
+		expect(saveChatAttachments).toHaveBeenCalledExactlyOnceWith("interaction-1", [
+			PICTURE,
+		]);
+		expect(vi.mocked(mounted.session.send).mock.calls[0]?.[0]).toBe(
+			"look at this\n\nRead the attached image 1 before starting: /saved/image.png",
+		);
+		expect(mounted.send.attachments).toEqual([]);
+	});
+});
+
+describe("useChatComposerSend results from the session's own send", () => {
+	it("says unconfirmed for a send the session retains as Retry or Edit", async () => {
+		const base = chatComposerSessionFixture("claude");
+		const page: AgentTimelinePageV1 = {
+			...base.page!,
+			liveText: [],
+			rows: [sessionLifecycleRow(1, "session_ready", null)],
+		};
+		const client = conversationClientFixture(() => page, {
+			// The provider process is gone; the host refuses the turn.
+			startTurn: vi.fn(async () => {
+				throw new DureBackendRequestError(
+					"agent_conversation_provider_failed",
+					"remote_query_exited",
+					{ kind: "operation", disposition: "terminal" },
+				);
+			}),
+		});
+		const { store, stored } = memorySubmissionStore();
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1",
+			interactionSessionId: "interaction-1",
+			client,
+			submissionStore: store,
+		});
+		controller.start();
+		try {
+			await vi.waitFor(() =>
+				expect(controller.getSnapshot().phase).toBe("ready"),
+			);
+			const mounted = mount({
+				session: {
+					...base,
+					...controller.getSnapshot(),
+					send: (input, restore) => controller.send(input, restore),
+				},
+			});
+			writeDraft("hello");
+
+			expect(await submit(mounted)).toBe("unconfirmed");
+
+			expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+			expect(stored.size).toBe(1);
+			expect(mounted.send.draft).toBe("");
+		} finally {
+			controller.stop();
+		}
+	});
+
+	it("says failed for a steer the session neither delivered nor retained", async () => {
+		const base = chatComposerSessionFixture("codex");
+		const page: AgentTimelinePageV1 = { ...base.page!, liveText: [] };
+		page.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
+		const client = conversationClientFixture(() => page, {
+			startTurn: vi.fn(async () => "accepted" as const),
+			steerTurn: vi.fn(async () => {
+				throw new Error("Delivery response lost");
+			}),
+		});
+		const controller = new AgentChatSessionController({
+			agentId: page.binding.agentId,
+			interactionSessionId: page.binding.interactionSessionId,
+			client,
+		});
+		controller.start();
+		await act(async () => {});
+		try {
+			base.activeTurn = page.activeTurn;
+			base.send = (input, restore) => controller.send(input, restore);
+			const mounted = mount({ session: base });
+			writeDraft("change direction");
+
+			expect(await submit(mounted)).toBe("failed");
+
+			expect(controller.getSnapshot().retryTurnAvailable).toBe(false);
+			expect(mounted.send.draft).toBe("change direction");
+			expect(mounted.send.attachmentError).toEqual({
+				message: "Delivery response lost",
+			});
+			expect(client.steerTurn).toHaveBeenCalledTimes(1);
+			expect(client.startTurn).not.toHaveBeenCalled();
+		} finally {
+			controller.stop();
+		}
+	});
+});
+
+describe("useChatComposerSend refusals", () => {
+	const refused: [string, () => Partial<Options>][] = [
+		["the surface closed the conversation", () => ({ disabled: true })],
+		[
+			"a pick waits for the backend's answer",
+			() => ({ launchSelection: { presentation: { switching: true } } }),
+		],
+		[
+			"the session keeps a send it could not confirm",
+			() => {
+				const session = chatComposerSessionFixture("claude");
+				session.retryTurnAvailable = true;
+				return { session };
+			},
+		],
+		[
+			"the session shows another conversation's binding",
+			() => {
+				const session = chatComposerSessionFixture("claude");
+				session.page!.binding.interactionSessionId = "interaction-2";
+				return { session };
+			},
+		],
+		[
+			"the session is not ready",
+			() => {
+				const session = chatComposerSessionFixture("claude");
+				session.phase = "connecting";
+				return { session };
+			},
+		],
+		["the runtime is being replaced", () => ({ replacing: true })],
+		["the provider has exited", () => ({ session: exitedSession() })],
+	];
+	it.each(refused)("sends nothing and keeps the draft while %s", async (_name, options) => {
+		const mounted = mount(options());
+		writeDraft("hello");
+
+		expect(await submit(mounted)).toBeUndefined();
+
+		expect(mounted.session.send).not.toHaveBeenCalled();
+		expect(mounted.send.draft).toBe("hello");
+		expect(mounted.send.submissionInFlight).toBe(false);
+	});
+
+	it("sends nothing while nothing is written or attached", async () => {
+		const mounted = mount();
+		writeDraft("  \n");
+
+		expect(await submit(mounted)).toBeUndefined();
+
+		expect(mounted.session.send).not.toHaveBeenCalled();
+		expect(mounted.send.gate.send).toEqual({ kind: "closed", reason: "empty" });
+	});
+
+	it("sends nothing and keeps the draft while the draft moves between windows", async () => {
+		const mounted = mount();
+		writeDraft("hello");
+		beginDraftMove(mounted.session);
+
+		expect(mounted.send.draftMoving).toBe(true);
+		expect(await submit(mounted)).toBeUndefined();
+
+		expect(mounted.session.send).not.toHaveBeenCalled();
+	});
+
+	it("takes no second send while one of its own is on its way, and says so while it is", async () => {
+		const session = chatComposerSessionFixture("claude");
+		let finish!: () => void;
+		session.send = vi.fn(
+			() =>
+				new Promise<void>((resolve) => {
+					finish = resolve;
+				}),
+		);
+		const onSubmittingChange = vi.fn();
+		const mounted = mount({ session, onSubmittingChange });
+		writeDraft("hello");
+		expect(mounted.send.gate).toEqual({
+			input: { kind: "ready" },
+			send: { kind: "ready" },
+		});
+
+		const { over: first } = await startSubmit(mounted);
+		expect(mounted.send.submissionInFlight).toBe(true);
+		expect(mounted.send.gate).toEqual({
+			input: { kind: "closed", reason: "submitting" },
+			send: { kind: "closed", reason: "submitting" },
+		});
+		expect(onSubmittingChange.mock.calls).toEqual([[true]]);
+
+		expect(await submit(mounted, "again")).toBeUndefined();
+		expect(session.send).toHaveBeenCalledTimes(1);
+
+		await act(async () => {
+			finish();
+			await first;
+		});
+		expect(await first).toBe("sent");
+		expect(mounted.send.submissionInFlight).toBe(false);
+		expect(onSubmittingChange.mock.calls).toEqual([[true], [false]]);
+	});
+
+	it("waits for a pasted file that is still being read, then sends once", async () => {
+		const later = pastedPictureLater();
+		const mounted = mount();
+		writeDraft("Describe");
+		fireEvent.paste(screen.getByRole("textbox"), later.paste);
+
+		expect(await submit(mounted)).toBeUndefined();
+		expect(await submit(mounted)).toBeUndefined();
+		expect(mounted.session.send).not.toHaveBeenCalled();
+
+		await act(async () => {
+			later.finish();
+		});
+		await vi.waitFor(() =>
+			expect(mounted.session.send).toHaveBeenCalledTimes(1),
+		);
+		expect(mounted.session.send).toHaveBeenCalledWith(
+			"Describe\n\nRead the attached image 1 before starting: /saved/image.png",
+			expect.any(Function),
+		);
+	});
+
+	it("keeps a command this conversation does not have in the draft, with the reason", async () => {
+		const mounted = mount();
+		writeDraft("/nope now");
+
+		expect(await submit(mounted)).toBeUndefined();
+
+		expect(mounted.session.send).not.toHaveBeenCalled();
+		expect(mounted.send.draft).toBe("/nope now");
+		expect(mounted.send.commandNotice).toBe(
+			t("agents.chat.commandUnknown", { name: "nope" }),
+		);
+		act(() => mounted.send.dismissCommandNotice());
+		expect(mounted.send.commandNotice).toBeNull();
+	});
+
+	it("has no /model or /clear where the surface gives neither", async () => {
+		const mounted = mount();
+		for (const name of ["model", "clear"]) {
+			writeDraft(`/${name}`);
+			expect(await submit(mounted)).toBeUndefined();
+			expect(mounted.send.commandNotice).toBe(
+				t("agents.chat.commandUnknown", { name }),
+			);
+		}
+		expect(mounted.session.send).not.toHaveBeenCalled();
+	});
+
+	it("holds a command that waits for the turn while the session sends", async () => {
+		const session = chatComposerSessionFixture("claude");
+		session.sending = true;
+		const onOpenModelPicker = vi.fn();
+		const mounted = mount({ session, onOpenModelPicker });
+		writeDraft("/model");
+
+		expect(await submit(mounted)).toBeUndefined();
+
+		expect(onOpenModelPicker).not.toHaveBeenCalled();
+		expect(session.send).not.toHaveBeenCalled();
+		expect(mounted.send.draft).toBe("/model");
+		expect(mounted.send.commandNotice).toBe(
+			t("agents.chat.commandBusy", { name: "model" }),
+		);
+	});
+
+	it("runs Dure's own commands on the surface in place of a send, also once the provider has exited", async () => {
+		const onOpenModelPicker = vi.fn();
+		const onNewConversation = vi.fn();
+		const mounted = mount({
+			session: exitedSession(),
+			onOpenModelPicker,
+			onNewConversation,
+		});
+
+		writeDraft("/model");
+		expect(await submit(mounted)).toBeUndefined();
+		expect(onOpenModelPicker).toHaveBeenCalledOnce();
+		expect(mounted.send.draft).toBe("");
+
+		writeDraft("/clear");
+		expect(await submit(mounted)).toBeUndefined();
+		expect(onNewConversation).toHaveBeenCalledOnce();
+		expect(mounted.send.draft).toBe("");
+
+		expect(mounted.session.send).not.toHaveBeenCalled();
+	});
+
+	it("sends no files where the conversation takes none, and says so", async () => {
+		const mounted = mount({ attachmentTarget: CHAT_ATTACHMENTS_UNAVAILABLE });
+		writeDraft("look at this", [PICTURE]);
+
+		expect(await submit(mounted)).toBeUndefined();
+
+		expect(saveChatAttachments).not.toHaveBeenCalled();
+		expect(mounted.session.send).not.toHaveBeenCalled();
+		expect(mounted.send.draft).toBe("look at this");
+		expect(mounted.send.attachmentError).toEqual({
+			message: t("agents.chat.attachmentUnavailable"),
+		});
+	});
+
+	const changedWhileSaving: [
+		string,
+		(session: AgentChatSessionView) => Partial<Options> | undefined,
+	][] = [
+		[
+			"the conversation stopped taking files",
+			() => ({ attachmentTarget: CHAT_ATTACHMENTS_UNAVAILABLE }),
+		],
+		[
+			"its runtime was replaced",
+			() => {
+				const session = chatComposerSessionFixture("claude");
+				session.page!.binding.runtime.runtimeGeneration = "replacement";
+				return { session };
+			},
+		],
+		["the surface closed the conversation", () => ({ disabled: true })],
+		[
+			"the session came to keep a send it could not confirm",
+			(session) => ({ session: { ...session, retryTurnAvailable: true } }),
+		],
+		[
+			"the session stopped being ready",
+			(session) => ({ session: { ...session, phase: "connecting" } }),
+		],
+		[
+			"its provider exited",
+			(session) => ({ session: { ...exitedSession(), send: session.send } }),
+		],
+		[
+			"the draft was changed",
+			() => {
+				writeDraft("look at that", [PICTURE]);
+				return undefined;
+			},
+		],
+	];
+	it.each(changedWhileSaving)(
+		"sends nothing when %s while its files were being saved",
+		async (_name, change) => {
+			let finishSave!: (paths: string[]) => void;
+			vi.mocked(saveChatAttachments).mockImplementationOnce(
+				() =>
+					new Promise<string[]>((resolve) => {
+						finishSave = resolve;
+					}),
+			);
+			const mounted = mount();
+			writeDraft("look at this", [PICTURE]);
+			const { over } = await startSubmit(mounted);
+			await vi.waitFor(() => expect(saveChatAttachments).toHaveBeenCalled());
+
+			const next = change(mounted.session);
+			if (next) mounted.rerender(next);
+			await act(async () => {
+				finishSave(["/saved/image.png"]);
+				await over;
+			});
+
+			expect(await over).toBeUndefined();
+			expect(mounted.session.send).not.toHaveBeenCalled();
+			expect(mounted.send.attachments).toEqual([PICTURE]);
+			expect(mounted.send.submissionInFlight).toBe(false);
+		},
+	);
+});
+
+describe("useChatComposerSend after the provider exited", () => {
+	it("returns a send left unconfirmed to the draft, once for that exit", async () => {
+		const session = exitedSession();
+		session.retryTurnAvailable = true;
+		session.editRetryableTurn = vi.fn(async (restore) =>
+			restore("original input"),
+		);
+		const mounted = mount({ session });
+		await act(async () => {});
+
+		expect(session.editRetryableTurn).toHaveBeenCalledOnce();
+		expect(mounted.send.draft).toBe("original input");
+		expect(mounted.send.exitedSendReturning).toBe(false);
+
+		// The view still keeps the turn, as a return that failed would: the
+		// person can return it again, and the hook does not by itself.
+		mounted.rerender({ session: { ...session } });
+		await act(async () => {});
+		expect(session.editRetryableTurn).toHaveBeenCalledOnce();
+		await act(async () => {
+			mounted.send.restoreRetryableTurn();
+		});
+		expect(session.editRetryableTurn).toHaveBeenCalledTimes(2);
+		expect(mounted.send.draft).toBe("original input\noriginal input");
+	});
+});
+
+describe("useChatComposerSend with a queued message sent in Work", () => {
+	const ID = "team-mention-0123456789abcdef0123456789abcdef";
+	const [{ prompt }] = workMessages.messages;
+	const { instructions, words } = openWorkMessage(prompt)!;
+	const queued = () => {
+		const session = chatComposerSessionFixture("claude");
+		session.dequeueMessage = vi.fn(async (_id, restore) => {
+			restore?.(prompt);
+			return prompt;
+		});
+		return session;
+	};
+
+	it("opens the words alone and sends them inside the same instructions", async () => {
+		const mounted = mount({ session: queued() });
+		await act(async () => mounted.send.editQueuedMessage(ID));
+		expect(mounted.send.draft).toBe(words);
+		expect(mounted.send.editsWorkMessage).toBe(true);
+
+		// In Work a slash starts no command.
+		act(() => mounted.send.setDraft("/nope, use the other one"));
+		expect(await submit(mounted)).toBe("sent");
+		expect(mounted.session.send).toHaveBeenCalledExactlyOnceWith(
+			`${instructions}> /nope, use the other one\n`,
+			expect.any(Function),
+			ID,
+		);
+		expect(mounted.send.editsWorkMessage).toBe(false);
+	});
+
+	it("still goes back to Work when its words are deleted and written anew", async () => {
+		const mounted = mount({ session: queued() });
+		await act(async () => mounted.send.editQueuedMessage(ID));
+		act(() => mounted.send.setDraft(""));
+		expect(mounted.send.editsWorkMessage).toBe(true);
+		expect(await submit(mounted)).toBeUndefined();
+		act(() => mounted.send.setDraft("New words"));
+		expect(await submit(mounted)).toBe("sent");
+		expect(mounted.session.send).toHaveBeenCalledExactlyOnceWith(
+			`${instructions}> New words\n`,
+			expect.any(Function),
+			ID,
+		);
+	});
+
+	it("is dropped when the person discards it", async () => {
+		const mounted = mount({ session: queued() });
+		await act(async () => mounted.send.editQueuedMessage(ID));
+		act(() => mounted.send.discardWorkMessage());
+		expect(mounted.send.draft).toBe("");
+		expect(mounted.send.editsWorkMessage).toBe(false);
+	});
+
+	it("keeps a message that is only a file that is not on the computer", async () => {
+		const only = `${instructions}>\n\nFiles sent with it, on this computer:\n\n- a.png: it could not be put on this computer\n`;
+		const session = queued();
+		session.dequeueMessage = vi.fn(async (_id, restore) => {
+			restore?.(only);
+			return only;
+		});
+		const mounted = mount({ session });
+		await act(async () => mounted.send.editQueuedMessage(ID));
+		expect(mounted.send.editsWorkMessage).toBe(true);
+		expect(await submit(mounted)).toBe("sent");
+		expect(session.send).toHaveBeenCalledExactlyOnceWith(only, expect.any(Function), ID);
+	});
+
+	it("comes back as the same edit when the session gives it back", async () => {
+		const session = queued();
+		session.send = vi.fn(async (input, restore) => {
+			restore?.(input, new Error("refused"));
+			throw new Error("refused");
+		});
+		const mounted = mount({ session });
+		await act(async () => mounted.send.editQueuedMessage(ID));
+		act(() => mounted.send.setDraft("Changed"));
+		expect(await submit(mounted)).toBe("failed");
+		expect(mounted.send.draft).toBe("Changed");
+		expect(mounted.send.editsWorkMessage).toBe(true);
+	});
+
+	it("stays in the queue while the composer holds something else", async () => {
+		const mounted = mount({ session: queued() });
+		writeDraft("half a thought");
+		await act(async () => mounted.send.editQueuedMessage(ID));
+		expect(mounted.session.dequeueMessage).not.toHaveBeenCalled();
+		expect(mounted.send.draft).toBe("half a thought");
+		expect(mounted.send.commandNotice).toBe(t("agents.chat.takeBackNeedsEmptyInput"));
+	});
+
+	it("leaves an unconfirmed Work message retained while the composer holds something else", async () => {
+		const session = queued();
+		const answers: unknown[] = [];
+		session.editRetryableTurn = vi.fn(async (restore) => {
+			answers.push(restore(prompt, ID));
+		});
+		const mounted = mount({ session });
+		writeDraft("half a thought");
+		await act(async () => mounted.send.restoreRetryableTurn());
+		expect(answers).toEqual([false]);
+		expect(mounted.send.draft).toBe("half a thought");
+	});
+});

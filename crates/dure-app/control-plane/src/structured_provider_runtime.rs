@@ -262,6 +262,19 @@ pub(crate) fn replacement_target_conversation_matches(
 /// Provider-private process ownership behind the provider-neutral spawn,
 /// inspect, and runtime-transition journals.
 pub(crate) trait StructuredProviderRuntime: Send + Sync {
+    /// Refuses a login that the provider itself says a new conversation
+    /// can't use, without starting one. A provider that can't be asked, or
+    /// doesn't answer `within` the time given, refuses nothing: the launch
+    /// checks again.
+    fn confirm_login<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+        _within: std::time::Duration,
+    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {
         Box::pin(async {
             Err(StructuredProviderRuntimeErrorV1::new(
@@ -460,6 +473,16 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         &'a self,
         binding: &'a AgentInteractionBindingV1,
     ) -> StructuredStopFuture<'a>;
+
+    /// Stops what a failed start may have left running for `binding`, which
+    /// no record names as its agent's runtime. Having started nothing is as
+    /// good as stopped.
+    fn stop_unrecorded<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+        Box::pin(async move { self.stop_current(binding).await.map(drop) })
+    }
 }
 
 /// Bindings read per page, and in all, for Sessions no live Chat runtime
@@ -945,6 +968,20 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
                 return self.stop_cloud(binding).await;
             }
             ClaudeStructuredRuntimeManager::stop_terminal(self, binding)
+                .await
+                .map_err(claude_error)
+        })
+    }
+
+    fn stop_unrecorded<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+        Box::pin(async move {
+            if self.cloud_run(&binding.agent_id).await?.is_some() {
+                return self.stop_cloud(binding).await.map(drop);
+            }
+            ClaudeStructuredRuntimeManager::stop_unrecorded(self, binding)
                 .await
                 .map_err(claude_error)
         })

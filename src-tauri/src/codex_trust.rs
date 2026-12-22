@@ -6,7 +6,7 @@
 
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
@@ -120,7 +120,48 @@ fn trust_plan(config: &str, path: &str) -> Result<CodexTrustPlan, String> {
     Ok(CodexTrustPlan::Append(next))
 }
 
-fn replace_config(path: &Path, content: &str) -> Result<(), String> {
+/// The config as it is now, with the permissions it has.
+fn read_config(path: &Path) -> Result<Option<(String, std::fs::Permissions)>, String> {
+    let failed = |error| format!("read Codex config.toml failed: {error}");
+    match std::fs::read_to_string(path) {
+        Ok(content) => {
+            let metadata = std::fs::metadata(path).map_err(failed)?;
+            Ok(Some((content, metadata.permissions())))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(failed(error)),
+    }
+}
+
+/// Only the user's own regular file under one name is replaced: a new file in
+/// place of a link would leave the file it names behind.
+fn require_replaceable(path: &Path) -> Result<(), String> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("read Codex config.toml failed: {error}")),
+    };
+    #[cfg(unix)]
+    let own = {
+        use std::os::unix::fs::MetadataExt;
+        metadata.nlink() == 1 && metadata.uid() == unsafe { libc::geteuid() }
+    };
+    #[cfg(not(unix))]
+    let own = true;
+    if metadata.is_file() && own {
+        Ok(())
+    } else {
+        Err("Codex config.toml is not the user's own regular file under one name".to_string())
+    }
+}
+
+fn replace_config(
+    path: &Path,
+    content: &str,
+    before: Option<&(String, std::fs::Permissions)>,
+    before_publish: impl FnOnce(),
+) -> Result<(), String> {
+    require_replaceable(path)?;
     let parent = path
         .parent()
         .ok_or_else(|| "Codex config.toml has no parent directory".to_string())?;
@@ -135,6 +176,19 @@ fn replace_config(path: &Path, content: &str) -> Result<(), String> {
         .as_file_mut()
         .sync_all()
         .map_err(|error| format!("sync Codex config.toml failed: {error}"))?;
+    // Windows keeps the replaced file's own attributes and access list.
+    #[cfg(not(windows))]
+    if let Some((_, permissions)) = before {
+        temporary
+            .as_file()
+            .set_permissions(permissions.clone())
+            .map_err(|error| format!("keep Codex config.toml's mode failed: {error}"))?;
+    }
+    before_publish();
+    require_replaceable(path)?;
+    if read_config(path)?.as_ref() != before {
+        return Err("Codex config.toml changed meanwhile".to_string());
+    }
     persist_config(temporary, path)
 }
 
@@ -192,9 +246,14 @@ fn persist_config(temporary: tempfile::NamedTempFile, path: &Path) -> Result<(),
     Ok(())
 }
 
-pub(crate) fn ensure_workspace_trusted(
+fn ensure_workspace_trusted(home: &Path, workspace: &Path) -> Result<CodexWorkspaceTrust, String> {
+    ensure_trusted_with_hook(home, workspace, || {})
+}
+
+fn ensure_trusted_with_hook(
     home: &Path,
     workspace: &Path,
+    before_publish: impl FnOnce(),
 ) -> Result<CodexWorkspaceTrust, String> {
     let workspace = normalize_workspace_path(workspace)?;
     let config_dir = home.join(".codex");
@@ -210,32 +269,84 @@ pub(crate) fn ensure_workspace_trusted(
     fs2::FileExt::lock_exclusive(&lock_file)
         .map_err(|error| format!("lock Codex config failed: {error}"))?;
     let path = config_dir.join("config.toml");
-    let current = match std::fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(format!("read Codex config.toml failed: {error}")),
-    };
-    match trust_plan(&current, &workspace)? {
+    let before = read_config(&path)?;
+    let current = before.as_ref().map_or("", |(content, _)| content.as_str());
+    match trust_plan(current, &workspace)? {
         CodexTrustPlan::Current(trust) => Ok(trust),
         CodexTrustPlan::Append(next) => {
-            replace_config(&path, &next)?;
+            replace_config(&path, &next, before.as_ref(), before_publish)?;
             Ok(CodexWorkspaceTrust::Added)
         }
     }
 }
 
+/// The folder to trust when the person picked `folder`: that folder itself, or
+/// the main folder of the repository it is a worktree of. Only the repository's
+/// own record says so; what Git reports there follows files in the folder.
+///
+/// None for the home folder and those above it. Claude trusts what lies below a
+/// trusted plain folder, so one pick would cover almost everything.
+fn folder_to_trust(home: &Path, folder: &Path) -> Result<Option<PathBuf>, String> {
+    let resolve = |path: &Path| {
+        std::fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let folder = resolve(folder)?;
+    let folder = dure_git_checkout::linked_worktree_repository(&folder)
+        .map_or(Ok(folder), |repository| resolve(&repository))?;
+    Ok((!resolve(home)?.starts_with(&folder)).then_some(folder))
+}
+
+/// What Codex's config says of the folder a managed start works in, on Windows.
+/// Adding a location is what records a project; a start only passes that on to a
+/// worktree the project's repository names back. None for any other folder:
+/// nothing is recorded, and Codex asks for itself.
+#[cfg(any(windows, test))]
+pub(crate) fn trust_started_folder(
+    home: &Path,
+    folder: &Path,
+) -> Result<Option<CodexWorkspaceTrust>, String> {
+    let config = read_config(&home.join(".codex/config.toml"))?
+        .map_or_else(String::new, |(content, _)| content);
+    let recorded = |folder: &Path| existing_trust(&config, &normalize_workspace_path(folder)?);
+    if let Some(trust) = recorded(folder)? {
+        return Ok(Some(trust));
+    }
+    match folder_to_trust(home, folder)? {
+        Some(project) if recorded(&project)? == Some(CodexWorkspaceTrust::AlreadyTrusted) => {
+            ensure_workspace_trusted(home, folder).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Records a folder the person picked in the app as trusted by each provider.
+/// One provider's failure does not keep the others from being written.
+fn trust_picked_folder(home: &Path, dure_home: &Path, folder: &Path) -> Result<(), String> {
+    let Some(folder) = folder_to_trust(home, folder)? else {
+        return Ok(());
+    };
+    let codex = ensure_workspace_trusted(home, &folder).map(|_| ());
+    #[cfg(not(windows))]
+    let others = dure_provider_profile::trust_project(dure_home, home, &folder);
+    // The other providers' records are only written on macOS and Linux.
+    #[cfg(windows)]
+    let others = {
+        let _ = dure_home;
+        Ok(())
+    };
+    codex.and(others)
+}
+
 #[tauri::command(async)]
-pub fn codex_trust_workspace(path: String) -> Result<bool, String> {
-    let workspace = std::fs::canonicalize(path)
-        .map_err(|error| format!("resolve Codex workspace failed: {error}"))?;
+pub fn trust_project_folder(path: String) -> Result<(), String> {
     let home = dirs::home_dir().ok_or_else(|| "home directory is unavailable".to_string())?;
-    ensure_workspace_trusted(&home, &workspace).map(|outcome| outcome == CodexWorkspaceTrust::Added)
+    let (dure_home, _) = crate::app_home::app_root_resolution()?;
+    trust_picked_folder(&home, &dure_home, Path::new(&path))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     const EXISTING: &str =
         "model = \"gpt-5.6\"\n\n[projects.\"/a/b\"]\ntrust_level = \"trusted\"\n";
@@ -350,6 +461,256 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .starts_with(".config.toml.tmp-")));
+    }
+
+    #[test]
+    fn a_config_that_changes_meanwhile_is_left_as_it_is() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join(".codex/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, EXISTING).unwrap();
+        let theirs = "model = \"theirs\"\n";
+        let refused = ensure_trusted_with_hook(temp.path(), &temp.path().join("workspace"), || {
+            std::fs::write(&config, theirs).unwrap();
+        });
+        assert_eq!(
+            refused,
+            Err("Codex config.toml changed meanwhile".to_string())
+        );
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), theirs);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_keeps_its_mode_and_a_linked_one_is_left_as_it_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join(".codex/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, EXISTING).unwrap();
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o640)).unwrap();
+        ensure_workspace_trusted(temp.path(), &temp.path().join("one")).unwrap();
+        let written = std::fs::read_to_string(&config).unwrap();
+        let mode = std::fs::metadata(&config).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o640);
+
+        let target = temp.path().join("dotfiles.toml");
+        std::fs::rename(&config, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &config).unwrap();
+        assert!(ensure_workspace_trusted(temp.path(), &temp.path().join("two")).is_err());
+        assert!(config.is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), written);
+        // Nothing to write, so nothing to refuse.
+        assert_eq!(
+            ensure_workspace_trusted(temp.path(), &temp.path().join("one")),
+            Ok(CodexWorkspaceTrust::AlreadyTrusted)
+        );
+        std::fs::remove_file(&config).unwrap();
+        std::fs::hard_link(&target, &config).unwrap();
+        assert!(ensure_workspace_trusted(temp.path(), &temp.path().join("two")).is_err());
+    }
+
+    /// A home where all three providers have a record, and what each trusts.
+    #[cfg(unix)]
+    struct Homes {
+        _root: tempfile::TempDir,
+        home: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl Homes {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path().canonicalize().unwrap().join("home");
+            for (file, content) in [
+                (".codex/config.toml", ""),
+                (".claude.json", "{}"),
+                (".gemini/antigravity-cli/settings.json", "{}"),
+            ] {
+                let path = home.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, content).unwrap();
+            }
+            Self { _root: root, home }
+        }
+
+        fn folder(&self, name: &str) -> PathBuf {
+            let folder = self.home.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            folder
+        }
+
+        fn git(&self, folder: &Path, arguments: &[&str]) {
+            let mut command = std::process::Command::new("git");
+            for (name, _) in std::env::vars_os() {
+                if name.to_string_lossy().starts_with("GIT_") {
+                    command.env_remove(name);
+                }
+            }
+            let status = command
+                .args(["-c", "user.name=QA", "-c", "user.email=qa@example.test"])
+                .args(arguments)
+                .current_dir(folder)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{arguments:?}");
+        }
+
+        fn repository(&self, name: &str) -> PathBuf {
+            let folder = self.folder(name);
+            self.git(&folder, &["init", "--quiet"]);
+            self.git(
+                &folder,
+                &["commit", "--quiet", "--allow-empty", "-m", "one"],
+            );
+            folder
+        }
+
+        fn pick(&self, folder: &Path) {
+            trust_picked_folder(&self.home, &self.home.join(".dure"), folder).unwrap();
+        }
+
+        /// The folders Codex, Claude and agy trust, in that order.
+        fn trusted(&self) -> [Vec<PathBuf>; 3] {
+            let read = |file: &str| std::fs::read_to_string(self.home.join(file)).unwrap();
+            let codex: toml::Table = toml::from_str(&read(".codex/config.toml")).unwrap();
+            let claude: serde_json::Value = serde_json::from_str(&read(".claude.json")).unwrap();
+            let agy: serde_json::Value =
+                serde_json::from_str(&read(".gemini/antigravity-cli/settings.json")).unwrap();
+            [
+                codex.get("projects").map_or(Vec::new(), |projects| {
+                    projects
+                        .as_table()
+                        .unwrap()
+                        .keys()
+                        .map(PathBuf::from)
+                        .collect()
+                }),
+                claude["projects"]
+                    .as_object()
+                    .map_or(Vec::new(), |projects| {
+                        projects.keys().map(PathBuf::from).collect()
+                    }),
+                agy["trustedWorkspaces"]
+                    .as_array()
+                    .map_or(Vec::new(), |folders| {
+                        folders
+                            .iter()
+                            .map(|one| one.as_str().unwrap().into())
+                            .collect()
+                    }),
+            ]
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_picked_folder_is_trusted_by_every_provider_and_a_worktree_as_its_project() {
+        let homes = Homes::new();
+        let project = homes.repository("code/project");
+        homes.git(
+            &project,
+            &["worktree", "add", "--quiet", "-b", "side", "../side"],
+        );
+        homes.pick(&project.with_file_name("side"));
+        assert_eq!(homes.trusted(), [(); 3].map(|()| vec![project.clone()]));
+        let inside = homes.folder("code/project/package");
+        homes.pick(&inside);
+        let [codex, claude, agy] = homes.trusted();
+        assert_eq!(
+            claude,
+            std::slice::from_ref(&project),
+            "Claude opens it without asking"
+        );
+        for trusted in [codex, agy] {
+            assert_eq!(trusted, [project.clone(), inside.clone()]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_picked_folder_whose_git_files_name_another_repository_gives_that_one_nothing() {
+        let homes = Homes::new();
+        let other = homes.repository("code/other");
+        homes.git(
+            &other,
+            &["worktree", "add", "--quiet", "-b", "real", "../real"],
+        );
+        let git = other.join(".git");
+        let mut picked = Vec::new();
+        for (name, pointer) in [
+            ("repository", git.display().to_string()),
+            ("record", git.join("worktrees/real").display().to_string()),
+            ("common", "meta".to_string()),
+        ] {
+            let folder = homes.folder(&format!("downloads/{name}"));
+            std::fs::write(folder.join(".git"), format!("gitdir: {pointer}\n")).unwrap();
+            picked.push(folder);
+        }
+        let meta = homes.folder("downloads/common/meta");
+        std::fs::write(meta.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(meta.join("commondir"), format!("{}\n", git.display())).unwrap();
+        std::fs::write(
+            meta.join("gitdir"),
+            format!("{}\n", picked[2].join(".git").display()),
+        )
+        .unwrap();
+        for folder in &picked {
+            homes.pick(folder);
+        }
+        picked.sort();
+        for mut trusted in homes.trusted() {
+            trusted.sort();
+            assert_eq!(trusted, picked, "only what was picked");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_start_records_only_a_worktree_of_a_project_that_was_added() {
+        let homes = Homes::new();
+        let start = |folder: &Path| trust_started_folder(&homes.home, folder).unwrap();
+        let project = homes.repository("code/project");
+        homes.git(
+            &project,
+            &["worktree", "add", "--quiet", "-b", "side", "../side"],
+        );
+        let side = project.with_file_name("side");
+        let planted = homes.folder("downloads/planted");
+        std::fs::copy(side.join(".git"), planted.join(".git")).unwrap();
+        for folder in [&project, &side, &planted, &homes.home] {
+            assert_eq!(start(folder), None, "nobody added the project");
+        }
+        assert_eq!(homes.trusted()[0], Vec::<PathBuf>::new());
+
+        homes.pick(&project);
+        assert_eq!(start(&project), Some(CodexWorkspaceTrust::AlreadyTrusted));
+        assert_eq!(start(&side), Some(CodexWorkspaceTrust::Added));
+        for folder in [&planted, &homes.repository("code/other")] {
+            assert_eq!(start(folder), None);
+        }
+        assert_eq!(homes.trusted()[0], [project.clone(), side]);
+
+        let config = homes.home.join(".codex/config.toml");
+        let refused = project_header(project.to_str().unwrap()) + "\ntrust_level = \"untrusted\"\n";
+        std::fs::write(&config, &refused).unwrap();
+        assert_eq!(
+            start(&project),
+            Some(CodexWorkspaceTrust::ExistingUntrusted)
+        );
+        assert_eq!(start(&project.with_file_name("side")), None);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), refused);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_home_folder_and_those_above_it_are_not_trusted() {
+        let homes = Homes::new();
+        let empty = homes.trusted();
+        for folder in homes.home.ancestors() {
+            homes.pick(folder);
+        }
+        assert_eq!(homes.trusted(), empty);
     }
 
     #[test]

@@ -3,6 +3,10 @@
 import { hostSignInCommand } from "./accounts-by-hand.mjs";
 import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
 
+/** Codex's answer that it has no login it can use for a chat: none is stored,
+ * or Codex can no longer renew the stored one. */
+export const CODEX_LOGIN_UNAVAILABLE = "codex_app_server_credential_unavailable";
+
 // The backend refused the request: the login of a provider that keeps it in
 // the account's folder, settings files that can't be written, or a mistake in
 // the provider's own. A backend that names no entries of the folder's own
@@ -30,6 +34,13 @@ const ACCOUNT_REFUSALS = {
     "dure accounts remove.",
   provider_account_login_untrusted: "The account's sign-in is not a private file of this user, so Dure won't " +
     "start the provider with it. Remove the account with dure accounts remove and add it again.",
+  // Codex was asked before the Run was recorded (#3532).
+  [CODEX_LOGIN_UNAVAILABLE]: "No one is signed in to Codex on the account this Run would use, so nothing was " +
+    "started. Sign in to it (see dure accounts help) or choose another one with --account ACCOUNT, then run the " +
+    "command again. dure accounts list codex shows the accounts; give it the same --backend as the Run.",
+  codex_app_server_credential_stale: "Codex on that computer is using a different sign-in than the account's, so " +
+    "nothing was started. Choose another account with --account ACCOUNT, or sign in to this one again (see dure accounts help), then run " +
+    "the command again.",
 };
 
 /** Only reviewed codes select advice. The remote `message` stays private,
@@ -47,12 +58,8 @@ export function spawnUnavailableText(error) {
   return `Dure agent spawn unavailable: ${code}${said ? `\n${said}` : ""}`;
 }
 
-/** Codex's answer at a chat launch that it has no login it can use: none is
- * stored, or Codex can no longer renew the stored one. */
-export const CODEX_LOGIN_UNAVAILABLE = "codex_app_server_credential_unavailable";
-
 /** The text for a `dure run` whose launch stopped at a Codex login that can't
- * be used, from its report: which login, how to start on another and how to
+ * be used after the Run was recorded, from its report: which login, how to start on another and how to
  * keep the Run. Null for any other Run. A key keeps the account it was used
  * with, and the Run's branch stays, so another account takes new ones. */
 export function runLoginGuidance({ receipt, source }) {

@@ -269,7 +269,7 @@ function InviteLink({
 						)}
 						{status === "copied"
 							? t("team.flows.link.copied")
-							: t("team.flows.link.copy")}
+							: t("common.copyLink")}
 					</Button>
 					{status === "failed" && (
 						<span role="status" className="text-meta text-status-warn">

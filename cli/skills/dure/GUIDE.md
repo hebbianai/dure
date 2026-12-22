@@ -19,6 +19,8 @@ keeps its stricter options-before-text rule). A separate own option after the
 text is refused with exit 2 if it would become message words, including after
 `--`. Quote it inside the message to send it as words:
 `dure notify --json -- "use --json here"`.
+`dure send NAME --help` prints the usage and sends nothing. A message that is only
+a flag-shaped word goes after `--`: `dure send NAME -- --version`.
 
 ## Browser tasks
 
@@ -141,6 +143,9 @@ someone removes it, and `dure runs resume AGENT --confirm-restart` starts it
 again on the same conversation. Its children go on, and their results wait in
 its inbox. Its worktree stays registered to it, so reclaiming the worktree needs
 `dure remove` first; `dure storage` says which Agent holds it.
+
+`dure remove` also takes an Agent whose start failed: its Run ends as `failed`, and
+its worktree and branch are kept.
 
 `dure remove` stops the selected Agent through its owning runtime, then removes
 its registration and panes. Use it for a finished temporary worker you started.
@@ -414,9 +419,11 @@ the prompt.
 With `--json` the receipt's `summary.startupGate` names the gate, and
 `summary.error.message` gives the commands that show a person the waiting
 terminal and says what becomes of the brief once they answer.
-A Codex Chat Run has no sign-in screen: when its login is missing or expired the
-receipt ends `retry_required` with `codex_app_server_credential_unavailable`, and
-the output says how to start on another account or keep the Run.
+A Codex Chat Run has no sign-in screen: when Codex says its login is signed out,
+the command is refused with `codex_app_server_credential_unavailable` and no Run
+is made. A login that fails only at the launch ends the receipt `retry_required`
+with the same code, and the output says how to start on another account or keep
+the Run.
 
 Generated worktrees inside a checkout are excluded through Git's local
 `info/exclude`, shared by interactive and scheduled Runs. This preserves tracked
@@ -1722,9 +1729,16 @@ question's message: once it needs no answer any more, withdraw it with
 `dure notify --withdraw SEQ`. Never ask for a password, a key or a token in a
 message or a field: a command that needs one gets it with `dure secret run`.
 
+When you can go on without an answer, say with what: `--otherwise TEXT` with
+`--by TIME` (`18:00`, or a date and time with its zone) or `--in DURATION`
+(`30m`, `2h`, `1d`), within 7 days. The card shows the person both. If no
+answer came by then, the question passes and Dure tells you: go on as you
+said. The person may still answer it later; that comes as their message.
+
 ```sh
 dure notify --option "Add the column now" --option "Wait for the backfill" "Which migration should I run?"
 dure notify --field "Day=Monday" --field "Time" "When should the release go out?"
+dure notify --option "Monday" --option "Tuesday" --otherwise "I'll take Monday" --in 2h "Which day for the release?"
 ```
 
 The person can keep an answer as decided for the project, for every agent of

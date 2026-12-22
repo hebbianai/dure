@@ -8,6 +8,8 @@ import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
 import { formatShortcutLabels } from "@/lib/settings/shortcutBindings";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { DEFAULT_WORK_LIST_VIEW_OPTIONS } from "@/lib/work/workListViewOptions";
+import { useWorkListViewStore } from "@/lib/work/workListViewStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useStore } from "@/store";
 import { focusByKeyboard } from "@/test/keyboardFocus";
@@ -22,6 +24,7 @@ describe("WorkListHead (#2651)", () => {
 	beforeEach(() => {
 		useStore.setState(initialStore, true);
 		useWorkConversationStore.setState({ query: null, all: false });
+		useWorkListViewStore.setState(DEFAULT_WORK_LIST_VIEW_OPTIONS);
 		useWorkNewStore.setState({ open: false, choices: null });
 		useWindowSidebarStore.getState().setTab("work");
 	});
@@ -30,10 +33,11 @@ describe("WorkListHead (#2651)", () => {
 		cleanup();
 		useStore.setState(initialStore, true);
 		useWorkConversationStore.setState({ query: null, all: false });
+		useWorkListViewStore.setState(DEFAULT_WORK_LIST_VIEW_OPTIONS);
 		useWorkNewStore.setState({ open: false, choices: null });
 	});
 
-	it("puts Search then New in the single Work header row, with no separate New row", () => {
+	it("puts Search, Organize list, then New in the single Work header row, with no separate New row", () => {
 		renderList();
 
 		const heading = screen.getByRole("heading", {
@@ -45,10 +49,13 @@ describe("WorkListHead (#2651)", () => {
 		const searchBtn = screen.getByRole("button", {
 			name: t("work.conversations.search"),
 		});
+		const organizeBtn = screen.getByRole("button", {
+			name: t("work.list.view.label"),
+		});
 		const newBtn = screen.getByRole("button", { name: t("work.new.title") });
 
-		// Both actions live in the single header row in keyboard order: Search, then New.
-		expect(buttons).toEqual([searchBtn, newBtn]);
+		// All three actions live in the single header row in keyboard order.
+		expect(buttons).toEqual([searchBtn, organizeBtn, newBtn]);
 		// No separate visible "New" row below the header.
 		expect(screen.queryByText(t("work.new.title"))).toBeNull();
 	});

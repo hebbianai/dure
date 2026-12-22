@@ -61,6 +61,7 @@ mod open;
 #[cfg(test)]
 mod recovery_tests;
 mod retirement;
+mod unrecorded;
 
 pub use open::{ClaudeStructuredOpenReceiptV1, ClaudeStructuredOpenRequestV1};
 
@@ -922,7 +923,9 @@ where
     ) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
         self.release_failed_target_predecessor(prepared).await?;
         if let Some(descriptor) = prepared.journal.descriptor() {
-            stop_exact(
+            // Hmux refuses a stop for a session it no longer knows; without the
+            // absence proof every later open would repeat that refusal.
+            stop_exact_or_confirm_absent(
                 &self.configuration,
                 cwd,
                 descriptor,

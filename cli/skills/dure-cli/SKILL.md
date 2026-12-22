@@ -199,10 +199,11 @@ to it again once a newer usage reading shows that.
 Without another account, or when `dure runs recovery NAME` says recovery keeps
 the agent on its account, someone signs it in with `/login` in the session.
 
-A Codex Chat Run has no sign-in screen. When its login is missing or expired the
-receipt ends `retry_required` with `codex_app_server_credential_unavailable`,
-nothing was sent, and the output says how to start on another account or keep
-the Run.
+A Codex Chat Run has no sign-in screen. When Codex says its login is signed out,
+the command is refused with `codex_app_server_credential_unavailable` and no Run
+is made: sign in or choose another account, and run it again. A login that fails
+only at the launch ends the receipt `retry_required` with the same code, and the
+output says how to start on another account or keep the Run.
 
 ## Choose a Run account
 

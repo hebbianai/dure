@@ -1,8 +1,9 @@
 /* The floating notice — `toast.ts` says why it is the desktop's toast Alert.
  *
- * Material: the design system's menu (`--glass-menu*`, the same tokens the
- * view menu's cards wear), radius 8, 12×10 padding, 8px between glyph and
- * copy: `Alert surface="toast"` in alert.tsx, sized for a thumb. The copy is
+ * Material: the row menu card's opaque surface, so the list behind it never
+ * reads through its words, with the menu's hairline, radius 8, 12×10 padding,
+ * 8px between glyph and copy: `Alert surface="toast"` in alert.tsx, sized for
+ * a thumb. The copy is
  * 13/18 where the desktop's is 11/15 — a phone reads it at arm's length —
  * and a second line, when there is one, is on the meta tier.
  *
@@ -23,10 +24,8 @@
   padding: 10px 12px;
   border: 1px solid var(--glass-menu-hairline);
   border-radius: 8px;
-  background: var(--glass-menu);
+  background: var(--glass-tray-surface);
   box-shadow: var(--glass-shadow-menu);
-  -webkit-backdrop-filter: var(--glass-menu-blur);
-  backdrop-filter: var(--glass-menu-blur);
   color: var(--foreground);
   font-family: var(--font-ui);
   text-align: left;

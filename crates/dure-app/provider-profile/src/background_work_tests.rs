@@ -1317,3 +1317,133 @@ fn a_cron_job_firing_with_the_wakeups_prompt_leaves_it() {
     );
     assert_eq!(pending_wakeup(&s, at + 3_000), None);
 }
+
+/// A prompt as Claude Code (2.1.353) records it, with what started its turn.
+fn prompt(session: &mut Session, at: u64, origin: Option<&str>, more: serde_json::Value) {
+    let mut record = json!({"type":"user","timestamp":iso(at),"message":{"role":"user","content":"Check the deploy"}});
+    if let Some(origin) = origin {
+        record["turnOrigin"] = origin.into();
+    }
+    for (field, value) in more.as_object().unwrap() {
+        record[field] = value.clone();
+    }
+    session.push(record);
+}
+
+fn only_scheduled(session: &Session, limits: &Limits) -> bool {
+    session.write();
+    only_scheduled_claude_turns_since_at(&session.file, T0, true, limits)
+}
+
+#[test]
+fn only_prompts_the_conversation_scheduled_leave_its_turns_scheduled() {
+    let limits = Limits::default();
+    let mut s = Session::new();
+    prompt(&mut s, T0 - 1_000, Some("human"), json!({}));
+    assert!(!only_scheduled(&s, &limits), "no turn came since");
+    prompt(
+        &mut s,
+        T0 + 1_000,
+        Some("scheduled"),
+        json!({"isMeta": true}),
+    );
+    s.tool_use(T0 + 2_000, "tu-1", "Bash", json!({"command":"true"}))
+        .tool_result(T0 + 3_000, "tu-1", json!({}));
+    // What the turn adds of its own, and the work it left running.
+    prompt(&mut s, T0 + 4_000, None, json!({"isMeta": true}));
+    prompt(&mut s, T0 + 5_000, None, json!({"isCompactSummary": true}));
+    prompt(&mut s, T0 + 6_000, Some("task_notification"), json!({}));
+    s.push(json!({"type":"attachment","timestamp":iso(T0 + 7_000),"attachment":{"type":"queued_command","commandMode":"task-notification","prompt":"done"}}));
+    assert!(only_scheduled(&s, &limits));
+    let without_reports =
+        |s: &Session| only_scheduled_claude_turns_since_at(&s.file, T0, false, &limits);
+    assert!(!without_reports(&s), "a task reported back");
+    let mut scheduled_alone = Session::new();
+    prompt(
+        &mut scheduled_alone,
+        T0 + 1_000,
+        Some("scheduled"),
+        json!({"isMeta": true}),
+    );
+    scheduled_alone.write();
+    assert!(without_reports(&scheduled_alone));
+
+    let queued = json!({"type":"attachment","timestamp":iso(T0 + 8_000),"attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":"Stop"}});
+    let interrupted = json!({"type":"user","timestamp":iso(T0 + 8_000),"interruptedMessageId":"msg-1","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}});
+    let own_continue = json!({"type":"user","timestamp":iso(T0 + 8_000),"turnOrigin":"system","isMeta":true,"message":{"role":"user","content":"Your usage limit has reset."}});
+    let typed = json!({"type":"user","timestamp":iso(T0 + 8_000),"turnOrigin":"human","message":{"role":"user","content":"Go on"}});
+    // An older Claude Code names no origin.
+    let unnamed = json!({"type":"user","timestamp":iso(T0 + 8_000),"message":{"role":"user","content":"Go on"}});
+    for other in [queued, interrupted, own_continue, typed, unnamed] {
+        let mut after = Session::new();
+        after.lines.clone_from(&s.lines);
+        after.push(other.clone());
+        // A scheduled turn after it changes nothing.
+        prompt(
+            &mut after,
+            T0 + 9_000,
+            Some("scheduled"),
+            json!({"isMeta": true}),
+        );
+        assert!(!only_scheduled(&after, &limits), "{other}");
+    }
+}
+
+/// An answer as Claude Code (2.1.353) records it, with why it stopped.
+fn answer(session: &mut Session, at: u64, stop_reason: &str, more: serde_json::Value) {
+    let mut record = json!({"type":"assistant","timestamp":iso(at),"message":{"role":"assistant","stop_reason":stop_reason,"content":[{"type":"text","text":"Done"}]}});
+    for (field, value) in more.as_object().unwrap() {
+        record[field] = value.clone();
+    }
+    session.push(record);
+}
+
+#[test]
+fn only_an_answer_that_ends_its_turn_finishes_one() {
+    let mut s = Session::new();
+    let finished_at = |s: &Session| {
+        s.write();
+        last_claude_turn_finished_at(&s.file)
+    };
+    prompt(&mut s, T0, Some("human"), json!({}));
+    assert_eq!(finished_at(&s), None);
+    answer(&mut s, T0 + 1_000, "end_turn", json!({}));
+    assert_eq!(finished_at(&s), Some(T0 + 1_000));
+
+    prompt(&mut s, T0 + 2_000, Some("scheduled"), json!({}));
+    answer(&mut s, T0 + 3_000, "tool_use", json!({}));
+    answer(&mut s, T0 + 4_000, "end_turn", json!({"isSidechain": true}));
+    // A usage limit refused the rest of the turn.
+    for stop_reason in ["stop_sequence", "end_turn"] {
+        answer(
+            &mut s,
+            T0 + 5_000,
+            stop_reason,
+            json!({"isApiErrorMessage": true, "error": "rate_limit"}),
+        );
+    }
+    assert_eq!(finished_at(&s), Some(T0 + 1_000));
+}
+
+#[test]
+fn a_part_of_the_file_that_was_skipped_may_hold_any_prompt() {
+    let mut s = Session::new();
+    prompt(&mut s, T0 + 1_000, Some("human"), json!({}));
+    prompt(
+        &mut s,
+        T0 + 2_000,
+        Some("scheduled"),
+        json!({"isMeta": true}),
+    );
+    prompt(
+        &mut s,
+        T0 + 3_000,
+        Some("scheduled"),
+        json!({"isMeta": true}),
+    );
+    let limits = Limits {
+        main_bytes: s.lines[1].len() as u64 * 2 + 10,
+        ..Limits::default()
+    };
+    assert!(!only_scheduled(&s, &limits));
+}

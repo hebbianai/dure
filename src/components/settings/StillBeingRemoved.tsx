@@ -7,7 +7,7 @@
 import { QrCode, Smartphone } from "lucide-react";
 import { Fragment, useState } from "react";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
-import { FailureLine } from "@/components/settings/FailureLine";
+import { FailureLine } from "@/components/common/FailureLine";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,

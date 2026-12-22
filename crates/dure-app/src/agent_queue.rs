@@ -141,6 +141,16 @@ pub fn refused_steer_queue_id(client_message_id: &str) -> String {
     format!("{client_message_id}-queued")
 }
 
+/// Whether `client_message_id` is an edit of the input `original`: a Work
+/// message its person took back from the queue and sent again. The desktop
+/// makes the ID (`editedInputIdScope` in `workMessageDraft.ts`).
+#[must_use]
+pub fn is_edited_input_of(client_message_id: &str, original: &str) -> bool {
+    client_message_id
+        .strip_prefix(original)
+        .is_some_and(|rest| rest.starts_with("-edited-"))
+}
+
 /// Where the backend delivered one input.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

@@ -347,7 +347,7 @@ pub fn run() {
             crate::spawn::spawn_receipt_find,
             crate::spawn::spawn_receipts_list_running,
             crate::session_checkout::session_checkout_reconcile_managed_close_v1,
-            crate::codex_trust::codex_trust_workspace,
+            crate::codex_trust::trust_project_folder,
             crate::windows_hmux::provider_preflight,
             crate::windows_hmux::hmux_list_sessions,
             crate::windows_hmux::hmux_inspect_sessions_exact,

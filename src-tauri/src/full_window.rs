@@ -161,6 +161,7 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "hub_start_agent_result",
     "hub_session_account_result",
     "hub_agent_setting_result",
+    "hub_agent_remove_result",
     "hub_git_status_result",
     "hub_file_diff_result",
     "hub_push_agent_notification",
@@ -215,7 +216,7 @@ pub(crate) const PANE_WINDOW_COMMANDS: &[&str] = &[
     "ssh_copy_account",
     "ssh_prepare_account_overlay",
     // A folder that becomes a project is trusted in Codex.
-    "codex_trust_workspace",
+    "trust_project_folder",
 ];
 
 /// `handler`, with the listed commands answered only to the windows their list

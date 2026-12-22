@@ -38,11 +38,13 @@
 import "./chatView.css";
 import { type AgentApprovalChoice, type PendingApproval, pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
+import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { PROVIDER_TASK_STATUS } from "@/lib/agents/providerTaskStatus";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { type AllowShown, allowShown, approvalUnshownLine } from "./approvalUnshown";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { type BackgroundWorkAnswer, backgroundWorkView } from "./backgroundWork";
+import { createQuestionCard } from "./chatQuestionCard";
 import { type Clock, computerClock } from "./computerClock";
 import {
   type ApprovalAnswer,
@@ -258,6 +260,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     approvalActions,
   );
   approval.hidden = true;
+  const question = createQuestionCard(() => options.openTerminal());
 
   // The agent's subagents, workflows, shells and monitors: one line,
   // collapsed, over what runs and what ended beside it. Its chevron says it
@@ -283,7 +286,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     : undefined;
   const frame = createChatFrame({
     top: older,
-    aboveComposer: [approval, attention, background],
+    aboveComposer: [approval, question.node, attention, background],
     ...(pictures ? { composerTray: pictures.tray } : {}),
     ...(pictures?.attach ? { composerLeading: [pictures.attach] } : {}),
     refresh: () => void refresh(true),
@@ -543,8 +546,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   const paintAttention = () => {
     paintApproval();
+    question.show(pendingQuestion(runtime));
     const notice = attentionNotice(runtime);
-    attention.hidden = notice === undefined || !approval.hidden;
+    attention.hidden = notice === undefined || !approval.hidden || !question.node.hidden;
     attentionText.textContent = notice ? attentionNoticeText(notice) : "";
   };
 
@@ -845,6 +849,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   return {
     mount(container) {
       frame.mount(container);
+      question.moved();
     },
     observe(next) {
       runtime = next;

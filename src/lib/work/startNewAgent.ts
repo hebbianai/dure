@@ -184,6 +184,11 @@ function missingReceipt(call: DureBackendResponse): boolean {
 	return call.result.receipt === null;
 }
 
+/** Whoever removed the agent ended its Run, so this key starts nothing more. */
+function removedRun(call: DureBackendResponse): boolean {
+	return asRecord(call.result.receipt)?.state === "failed";
+}
+
 async function unlock(
 	attempt: NewAgentAttempt,
 	cause: unknown,
@@ -226,6 +231,8 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			if (!attempt.uncertain)
 				return unlock(attempt, new Error(t("work.new.notStarted")));
 			if (request.checkOnly) throw new Error(t("work.new.startPending"));
+		} else if (removedRun(status)) {
+			return unlock(attempt, new Error(t("work.new.notStarted")));
 		} else {
 			if (!attempt.uncertain) {
 				attempt.uncertain = true;
@@ -302,6 +309,8 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			}
 			throw agentRunTransportError(cause);
 		});
+	if (removedRun(call))
+		return unlock(attempt, new Error(t("work.new.notStarted")));
 	return completeStart(request, attempt.prepared, call);
 };
 
@@ -351,14 +360,25 @@ async function completeStart(
 			recovery: lifecycle.recovery,
 		};
 		if (lifecycle.state === "retry_required") {
+			const { stage, errorCode, detail } = lifecycle.recovery;
+			const worktree = asRecord(planned.worktree);
+			const sentence =
+				request.cloud && cloudProvider(request.provider)?.failure(errorCode);
 			throw stageFailed(
-				lifecycle.recovery.stage,
-				lifecycle.recovery.errorCode,
-				(request.cloud &&
-					cloudProvider(request.provider)?.failure(
-						lifecycle.recovery.errorCode,
-					)) ??
-					lifecycle.recovery.detail,
+				{
+					stage,
+					errorCode,
+					...(detail ? { detail } : {}),
+					providerId: request.provider,
+					...(worktree?.kind === "dedicated" &&
+					typeof worktree.branch === "string"
+						? { branch: worktree.branch }
+						: {}),
+					...(request.cloud ? { cloud: true } : {}),
+					// New holds the request, and its account with it.
+					sameAccount: true,
+					...(sentence ? { sentence } : {}),
+				},
 				details,
 			);
 		}
@@ -368,7 +388,9 @@ async function completeStart(
 				"agent_run_start_pending",
 			lifecycle.state === "prompt_delivery_uncertain"
 				? t("work.new.promptUncertain")
-				: t("work.new.startPending"),
+				: lifecycle.terminalCode
+					? t("agents.startFailure.general")
+					: t("work.new.startPending"),
 			details,
 		);
 	}

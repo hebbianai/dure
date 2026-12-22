@@ -153,6 +153,17 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         Err("workspace_trust_unavailable")
     }
 
+    /// Carry the person's trust in `folder` from their other homes to the
+    /// record `workspace_trusted` reads.
+    fn carry_account_trust(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _directory: Option<&Path>,
+        _folder: &Path,
+    ) -> Result<bool, &'static str> {
+        Err("workspace_trust_unavailable")
+    }
+
     fn check_unattended_claude_workspace(
         &self,
         directory: Option<&Path>,
@@ -332,21 +343,39 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         repository: &Path,
         worktree: &Path,
     ) -> Result<bool, &'static str> {
-        let root = directory
-            .or(self.platform_home.as_deref())
+        let home = self
+            .platform_home
+            .as_deref()
             .ok_or("workspace_trust_unavailable")?;
         dure_provider_profile::carry_repository_trust(
             provider_id.as_str(),
-            root,
+            directory.unwrap_or(home),
+            &self.dure_home,
+            home,
             repository,
             worktree,
         )
-        .map_err(|_| {
-            backend_log::record(event::worktree_trust_not_carried(event::LeftOut::named(
-                provider_id.as_str(),
-            )));
-            "workspace_trust_unavailable"
-        })
+        .map_err(|_| trust_not_carried(provider_id))
+    }
+
+    fn carry_account_trust(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: Option<&Path>,
+        folder: &Path,
+    ) -> Result<bool, &'static str> {
+        let home = self
+            .platform_home
+            .as_deref()
+            .ok_or("workspace_trust_unavailable")?;
+        dure_provider_profile::carry_account_trust(
+            provider_id.as_str(),
+            directory.unwrap_or(home),
+            &self.dure_home,
+            home,
+            folder,
+        )
+        .map_err(|_| trust_not_carried(provider_id))
     }
 
     fn check_links(
@@ -1145,6 +1174,8 @@ where
                 detail: Some("provider_account_not_found".into()),
             });
         }
+        // Trust answered in that account goes from the others too.
+        self.prune_worktree_trust().await;
         Ok(RemovedProviderCredentialProfileV1 {
             provider_id: provider_id.as_str().to_owned(),
             account_id: body.account_id,
@@ -1663,6 +1694,8 @@ where
         let (provider_id, worktree) = (provider_id.clone(), worktree.to_path_buf());
         // It may wait for another agent's write to the same record.
         tokio::task::spawn_blocking(move || {
+            // The person may have trusted the repository on another account.
+            let _ = preparer.carry_account_trust(&provider_id, directory.as_deref(), &repository);
             preparer.carry_repository_trust(
                 &provider_id,
                 directory.as_deref(),
@@ -1673,6 +1706,63 @@ where
         .await
         .map_err(|error| error.to_string())?
         .map_err(str::to_string)
+    }
+
+    /// Records `folder` as trusted in the profile this launch uses when the
+    /// person trusted it on another of their accounts, for a provider whose
+    /// accounts each keep their own record. Says whether it wrote.
+    pub(crate) async fn carry_account_trust(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+        folder: &Path,
+    ) -> Result<bool, String> {
+        if !dure_provider_profile::asks_in_each_worktree(provider_id.as_str()) {
+            return Ok(false);
+        }
+        let prepared = self
+            .prepare_for_launch(provider_id, execution_profile)
+            .await
+            .map_err(|error| error.code().to_string())?;
+        self.carry_account_trust_to(provider_id, &prepared, folder)
+            .await
+    }
+
+    /// `carry_account_trust` for a launch whose profile is prepared.
+    pub(crate) async fn carry_account_trust_to(
+        &self,
+        provider_id: &ProviderIdV1,
+        prepared: &PreparedProviderCredentialLaunchV1,
+        folder: &Path,
+    ) -> Result<bool, String> {
+        let directory = prepared
+            .resolved()
+            .map(|profile| profile.directory().to_path_buf());
+        let preparer = Arc::clone(&self.launch_preparer);
+        let (provider_id, folder) = (provider_id.clone(), folder.to_path_buf());
+        // It may wait for another agent's write to the same record.
+        tokio::task::spawn_blocking(move || {
+            preparer.carry_account_trust(&provider_id, directory.as_deref(), &folder)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(str::to_string)
+    }
+
+    /// Takes back the trust carried to worktrees that are gone or replaced, and
+    /// from where the person has taken it back since. The backend log says when an entry had to stay; the next call tries again.
+    pub(crate) async fn prune_worktree_trust(&self) {
+        let Some(platform_home) = self.launch_preparer.platform_home() else {
+            return;
+        };
+        let (dure_home, platform_home) = (self.home.clone(), platform_home.to_path_buf());
+        // It may wait for another agent's write to the same record.
+        let pruned = tokio::task::spawn_blocking(move || {
+            dure_provider_profile::prune_worktree_trust(&dure_home, &platform_home)
+        });
+        if !matches!(pruned.await, Ok(Ok(()))) {
+            backend_log::record(event::worktree_trust_not_removed());
+        }
     }
 
     /// Prepares the profile a launch uses, as the launch itself would, and
@@ -2371,6 +2461,24 @@ pub(crate) fn map_store_error(error: DomainStoreErrorV1) -> ProviderCredentialPr
     }
 }
 
+fn trust_not_carried(provider_id: &ProviderIdV1) -> &'static str {
+    backend_log::record(event::worktree_trust_not_carried(event::LeftOut::named(
+        provider_id.as_str(),
+    )));
+    "workspace_trust_unavailable"
+}
+
+/// Takes back the trust of worktrees removed outside Dure, and what the person
+/// took back in agy, at the backend's start and hourly.
+pub(crate) async fn prune_worktree_trust_hourly(state: Arc<crate::ServiceState>) {
+    let mut hourly = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+    hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        hourly.tick().await;
+        state.credential_profiles.prune_worktree_trust().await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// Removal first asks the provider to sign the account out, then deletes
@@ -2715,18 +2823,55 @@ mod tests {
         }
         trust(&repository);
         let read = |worktree| registry.workspace_trusted(&antigravity, &default, worktree);
-        assert_eq!(read(&inner).await, Ok(false));
-        assert_eq!(carry(&inner).await, Ok(true));
-        assert_eq!(read(&inner).await, Ok(true));
-        // A worktree outside the trusted folder still asks.
-        assert!(carry(&beside).await.is_err());
-        assert_eq!(read(&beside).await, Ok(false));
+        for worktree in [&inner, &beside] {
+            assert_eq!(read(worktree).await, Ok(false));
+            assert_eq!(carry(worktree).await, Ok(true));
+            assert_eq!(read(worktree).await, Ok(true));
+        }
+        // Removed by something other than Dure.
+        git(&["worktree", "remove", "../beside"]);
+        registry.prune_worktree_trust().await;
+        let listed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(
+            listed["trustedWorkspaces"],
+            serde_json::json!([repository, inner])
+        );
         // Claude and Codex look a worktree's repository up themselves.
         for provider in ["claude", "codex"] {
             let provider = ProviderIdV1::new(provider).unwrap();
             let carried = registry.carry_repository_trust(&provider, &default, &inner);
             assert_eq!(carried.await, Ok(false));
         }
+
+        // Another account of the person's has its own record.
+        let folder = home.join("dure/accounts/antigravity-work");
+        owner_directory_at(&home.join("dure/accounts"));
+        owner_directory_at(&folder);
+        let work = registry
+            .register(RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: "antigravity".into(),
+                reference_id: "acc-agy".into(),
+                profile_directory_name: "antigravity-work".into(),
+            })
+            .await
+            .unwrap();
+        let work = AgentExecutionProfileV1::CredentialReference {
+            reference_id: work.reference_id,
+            credential_generation: Some(work.credential_generation),
+        };
+        let settings = folder.join(".gemini/antigravity-cli/settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, "{}").unwrap();
+        let read = |folder| registry.workspace_trusted(&antigravity, &work, folder);
+        assert_eq!(read(&inner).await, Ok(false));
+        let carried = registry.carry_repository_trust(&antigravity, &work, &inner);
+        assert_eq!(carried.await, Ok(true), "with the repository's trust");
+        assert_eq!(read(&inner).await, Ok(true));
+        assert_eq!(read(&repository).await, Ok(true));
+        let carried = registry.carry_account_trust(&antigravity, &work, &home);
+        assert_eq!(carried.await, Ok(false));
     }
 
     #[tokio::test]
