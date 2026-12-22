@@ -480,10 +480,41 @@ pub fn inspect_local_sessions_exact(
     maximum_workers: usize,
     total_budget: Duration,
 ) -> Result<Vec<ExactSessionProbeResult>, ExactSessionProbeBatchError> {
+    let mut results = selectors
+        .iter()
+        .cloned()
+        .map(ExactSessionProbeResult::Unprobed)
+        .collect::<Vec<_>>();
+    inspect_local_sessions_exact_streaming(
+        catalog,
+        selectors,
+        maximum_workers,
+        total_budget,
+        |index, result| {
+            results[index] = result;
+            true
+        },
+    )?;
+    Ok(results)
+}
+
+/// Probe exact targets in parallel and invoke `on_result` as soon as each
+/// target finishes, stopping early if `on_result` returns `false` or the
+/// budget elapses.
+pub(crate) fn inspect_local_sessions_exact_streaming<F>(
+    catalog: &LocalSessionCatalog,
+    selectors: Vec<SessionSelector>,
+    maximum_workers: usize,
+    total_budget: Duration,
+    on_result: F,
+) -> Result<(), ExactSessionProbeBatchError>
+where
+    F: FnMut(usize, ExactSessionProbeResult) -> bool,
+{
     let exact_catalog = Arc::new(catalog.clone());
     let resolve_catalog = Arc::clone(&exact_catalog);
     let probe_catalog = Arc::clone(&exact_catalog);
-    inspect_local_sessions_exact_with_probe(
+    inspect_local_sessions_exact_streaming_with_probe(
         selectors,
         maximum_workers,
         total_budget,
@@ -495,9 +526,11 @@ pub fn inspect_local_sessions_exact(
                 deadline,
             ))
         },
+        on_result,
     )
 }
 
+#[cfg(test)]
 fn inspect_local_sessions_exact_with_probe<R, P>(
     selectors: Vec<SessionSelector>,
     maximum_workers: usize,
@@ -509,9 +542,41 @@ where
     R: Fn(&SessionSelector) -> Result<SessionDescriptor, ClientError> + Send + Sync + 'static,
     P: Fn(&SessionDescriptor, Instant) -> Option<SessionProbeObservation> + Send + Sync + 'static,
 {
+    let mut results = selectors
+        .iter()
+        .cloned()
+        .map(ExactSessionProbeResult::Unprobed)
+        .collect::<Vec<_>>();
+    inspect_local_sessions_exact_streaming_with_probe(
+        selectors,
+        maximum_workers,
+        total_budget,
+        resolve,
+        probe,
+        |index, result| {
+            results[index] = result;
+            true
+        },
+    )?;
+    Ok(results)
+}
+
+fn inspect_local_sessions_exact_streaming_with_probe<R, P, F>(
+    selectors: Vec<SessionSelector>,
+    maximum_workers: usize,
+    total_budget: Duration,
+    resolve: R,
+    probe: P,
+    mut on_result: F,
+) -> Result<(), ExactSessionProbeBatchError>
+where
+    R: Fn(&SessionSelector) -> Result<SessionDescriptor, ClientError> + Send + Sync + 'static,
+    P: Fn(&SessionDescriptor, Instant) -> Option<SessionProbeObservation> + Send + Sync + 'static,
+    F: FnMut(usize, ExactSessionProbeResult) -> bool,
+{
     validate_exact_probe_targets(&selectors)?;
     if selectors.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let workers = maximum_workers.clamp(1, 8).min(selectors.len());
     let deadline = Instant::now().checked_add(total_budget);
@@ -519,13 +584,8 @@ where
     let selectors = Arc::new(selectors);
     let resolve = Arc::new(resolve);
     let probe = Arc::new(probe);
-    let mut results = selectors
-        .iter()
-        .cloned()
-        .map(ExactSessionProbeResult::Unprobed)
-        .collect::<Vec<_>>();
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        return Ok(results);
+        return Ok(());
     }
     let (sender, receiver) = mpsc::channel();
     for _ in 0..workers {
@@ -647,11 +707,15 @@ where
             },
         };
         match message {
-            ExactProbeWorkerMessage::Result(index, result) => results[index] = result,
+            ExactProbeWorkerMessage::Result(index, result) => {
+                if !on_result(index, result) {
+                    break;
+                }
+            }
             ExactProbeWorkerMessage::Done => active_workers -= 1,
         }
     }
-    Ok(results)
+    Ok(())
 }
 
 enum ExactProbeWorkerMessage {

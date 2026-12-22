@@ -96,7 +96,7 @@ use hmux_client::{
     SessionSelector, StandaloneCreateRequest, StandaloneResurrectionRecipe,
     MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
     TerminalEnvironment,
-    inspect_local_sessions_exact_isolated, list_local_sessions_isolated,
+    inspect_local_sessions_exact_isolated_default, list_local_sessions_isolated,
     resolve_local_session_name_isolated,
 };
 
@@ -136,7 +136,6 @@ pub(crate) use product_catalog::product_catalog;
 const MAX_CENSUS_WORKERS: usize = 4;
 const CENSUS_TOTAL_BUDGET: Duration = Duration::from_millis(1_500);
 const CENSUS_PROBE_QUANTUM: Duration = Duration::from_millis(500);
-const MAX_EXACT_DISCOVERY_WORKERS: usize = 8;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -548,25 +547,16 @@ impl HmuxManager {
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let batch_count = selectors.len().div_ceil(MAX_EXACT_DISCOVERY_WORKERS);
-        let total_budget = CENSUS_PROBE_QUANTUM * u32::try_from(batch_count).unwrap_or(u32::MAX)
-            + Duration::from_secs(1);
         let catalog = product_catalog().map_err(|error| error.to_string())?;
         let worker = exact_discovery_worker()?;
-        inspect_local_sessions_exact_isolated(
-            &catalog,
-            &worker,
-            selectors,
-            MAX_EXACT_DISCOVERY_WORKERS,
-            total_budget,
-        )
-        .map(|results| {
-            results
-                .into_iter()
-                .map(project_exact_session_inspection)
-                .collect()
-        })
-        .map_err(|error| error.to_string())
+        inspect_local_sessions_exact_isolated_default(&catalog, &worker, selectors)
+            .map(|results| {
+                results
+                    .into_iter()
+                    .map(project_exact_session_inspection)
+                    .collect()
+            })
+            .map_err(|error| error.to_string())
     }
 
     /// Run the hmux local-state GC with its default retention policy.

@@ -103,7 +103,7 @@ pub(crate) fn execute(
     json: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let selectors = parse_selectors(&args)?;
-    let worker = ExactDiscoveryWorker::new(std::env::current_exe()?);
+    let worker = ExactDiscoveryWorker::new(crate::current_hmux_executable()?);
     let results = inspect_local_sessions_exact_isolated(
         catalog,
         &worker,

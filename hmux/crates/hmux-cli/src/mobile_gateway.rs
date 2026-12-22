@@ -539,7 +539,7 @@ fn list<W: Write>(
             vec![session.descriptor().clone()]
         }
         None => {
-            let executable = std::env::current_exe().map_err(|error| {
+            let executable = crate::current_hmux_executable().map_err(|error| {
                 CliError(format!(
                     "mobile-gateway could not resolve its census worker: {error}"
                 ))
@@ -2278,7 +2278,7 @@ fn prepare_command_bridge(
             "mobile-gateway command bridge escaped its private root".into(),
         ));
     }
-    let executable = std::env::current_exe()
+    let executable = crate::current_hmux_executable()
         .map_err(|error| CliError(format!("mobile-gateway could not resolve itself: {error}")))?;
     for intercept in &request.command_intercepts {
         let script = format!(
@@ -3166,7 +3166,7 @@ fn resolve_session(
             Some(workspace_id.to_string()),
         ))?),
         None => {
-            let worker = CatalogCensusWorker::new(std::env::current_exe()?);
+            let worker = CatalogCensusWorker::new(crate::current_hmux_executable()?);
             Ok(resolve_local_session_isolated(
                 catalog,
                 &worker,
