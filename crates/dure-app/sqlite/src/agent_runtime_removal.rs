@@ -1,12 +1,14 @@
 use dure_app::{
-    AgentRuntimeCloseIntentV1, AgentRuntimeCloseRecordV1, AgentRuntimeCloseStateV1,
-    AgentRuntimeRemovalPlanV1, AgentRuntimeRemovalV1, DomainStoreErrorV1, OperationIdV1,
-    SessionCheckoutOwnerV1,
+    AgentIdV1, AgentRuntimeCloseIntentV1, AgentRuntimeCloseRecordV1, AgentRuntimeCloseStateV1,
+    AgentRuntimeRemovalPlanV1, AgentRuntimeRemovalRequesterV1, AgentRuntimeRemovalV1,
+    DomainStoreErrorV1, OperationIdV1, SessionCheckoutOwnerV1,
 };
-use sqlx::SqliteConnection;
+use sqlx::{AssertSqlSafe, SqliteConnection};
 
 use crate::agent_runtime_checkout::{adopt_on, checkout_on};
-use crate::agent_runtime_close::{admit_on, effective_close_for_agent_on};
+use crate::agent_runtime_close::{
+    EFFECTIVE_CLOSE, REMOVAL_OWNS_CLOSE, admit_on, effective_close_for_agent_on,
+};
 use crate::error::{identity_conflict, map_sqlx, serialization};
 use crate::schema::{begin_immediate, finish_transaction};
 
@@ -26,6 +28,18 @@ impl crate::SqliteDomainStore {
         &self,
         intent: &AgentRuntimeCloseIntentV1,
         plan: &AgentRuntimeRemovalPlanV1,
+    ) -> Result<AgentRuntimeCloseRecordV1, DomainStoreErrorV1> {
+        self.admit_agent_runtime_removal_from(intent, plan, None)
+            .await
+    }
+
+    /// [`Self::admit_agent_runtime_removal`], recording the phone that asked.
+    /// A replay keeps the requester first recorded.
+    pub async fn admit_agent_runtime_removal_from(
+        &self,
+        intent: &AgentRuntimeCloseIntentV1,
+        plan: &AgentRuntimeRemovalPlanV1,
+        requested_by: Option<&AgentRuntimeRemovalRequesterV1>,
     ) -> Result<AgentRuntimeCloseRecordV1, DomainStoreErrorV1> {
         let mut connection = self
             .pool
@@ -82,6 +96,7 @@ impl crate::SqliteDomainStore {
                 schema_version: 1,
                 plan: retained_plan,
                 completed_at_ms: None,
+                requested_by: requested_by.cloned(),
             };
             let serialized = serde_json::to_string(&removal)
                 .map_err(|error| serialization("agent_runtime_removal", error))?;
@@ -109,6 +124,45 @@ impl crate::SqliteDomainStore {
             .await
             .map_err(|error| map_sqlx("read_agent_runtime_removal", error))?;
         read_on(&mut connection, operation).await
+    }
+
+    /// Those of `agent_ids` this store can still remove: it has the Agent's
+    /// runtime, and no removal owns the close in effect for it.
+    pub async fn removable_agents(
+        &self,
+        agent_ids: &[&str],
+    ) -> Result<Vec<String>, DomainStoreErrorV1> {
+        let agent_ids = serde_json::to_string(agent_ids)
+            .map_err(|error| serialization("agent_runtime_removal", error))?;
+        sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT selections.agent_id FROM agent_runtime_selections AS selections \
+             WHERE selections.agent_id IN (SELECT value FROM json_each(?1)) \
+             AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes \
+             WHERE {EFFECTIVE_CLOSE} AND {REMOVAL_OWNS_CLOSE})"
+        )))
+        .bind(agent_ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_removable_agents", error))
+    }
+
+    /// Whether this press of this phone already asked to remove the Agent.
+    pub async fn agent_removal_asked(
+        &self,
+        agent_id: &AgentIdV1,
+        requested_by: &AgentRuntimeRemovalRequesterV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM agent_runtime_closes WHERE agent_id = ?1 \
+             AND json_extract(removal_json, '$.requestedBy.deviceId') = ?2 \
+             AND json_extract(removal_json, '$.requestedBy.actionId') = ?3)",
+        )
+        .bind(agent_id.as_str())
+        .bind(&requested_by.device_id)
+        .bind(&requested_by.action_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agent_runtime_removal", error))
     }
 
     /// Called only after all frozen runtime roots and checkout cleanup finish.

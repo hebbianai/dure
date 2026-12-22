@@ -1,0 +1,122 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { agentRemoveRefusalText, createAgentRemover, removableAgentOf } from "./agentRemove";
+import { type AgentRemoveOutcome, agentRemoveCommands } from "./agentRemoveWire";
+import type { HubSessions } from "./allSessions";
+import { createApprovalGate } from "./approvalGate";
+import type { BiometricCheck } from "./biometricLock";
+import { t } from "./i18n";
+
+function hub(reachable: boolean, removable?: boolean, agentId?: string): HubSessions {
+  return {
+    hubId: "hub-1",
+    hubLabel: "MacBook",
+    reachable,
+    sessions: [
+      {
+        session_id: "sess-1",
+        workspace_id: "ws-1",
+        terminal_epoch: "ep-1",
+        lifecycle: "ready",
+        ready: true,
+        provider_id: "claude",
+        box_id: "this-laptop",
+        box_label: "MacBook",
+        presentation: {
+          ...(agentId ? { agentId } : {}),
+          ...(removable !== undefined ? { removable } : {}),
+        },
+      } as HubSessions["sessions"][number],
+    ],
+  };
+}
+
+describe("removableAgentOf", () => {
+  it("returns the removal target only when a reachable computer advertises removable", () => {
+    expect(removableAgentOf([hub(true, true, "agent-1")], "sess-1", "worker-1")).toEqual({
+      hubId: "hub-1",
+      agentId: "agent-1",
+      sessionId: "sess-1",
+      title: "worker-1",
+    });
+    expect(removableAgentOf([hub(true, false, "agent-1")], "sess-1", "worker-1")).toBeUndefined();
+    expect(removableAgentOf([hub(true, undefined, "agent-1")], "sess-1", "worker-1")).toBeUndefined();
+    expect(removableAgentOf([hub(false, true, "agent-1")], "sess-1", "worker-1")).toBeUndefined();
+    expect(removableAgentOf([hub(true, true, undefined)], "sess-1", "worker-1")).toBeUndefined();
+  });
+
+  it("maps refusal codes to localized user copy", () => {
+    expect(agentRemoveRefusalText("source_retained")).toBe(t("agentRemove.refused.sourceRetained"));
+    expect(agentRemoveRefusalText("agent_unknown")).toBe(t("agentRemove.refused.agentUnknown"));
+    expect(agentRemoveRefusalText("not_removable")).toBe(t("agentRemove.refused.notRemovable"));
+    expect(agentRemoveRefusalText("screen_unreachable")).toBe(t("hub.refused.screenUnreachable"));
+    expect(agentRemoveRefusalText(null)).toBe(t("agentRemove.refused.unknown"));
+  });
+});
+
+describe("createAgentRemover", () => {
+  const target = { hubId: "hub-1", agentId: "agent-1", sessionId: "sess-1", title: "worker-1" };
+  const removed: AgentRemoveOutcome = { removed: true, detail: null, code: null };
+  const refused = (code: AgentRemoveOutcome["code"]): AgentRemoveOutcome => ({ removed: false, detail: null, code });
+  const sent = vi.spyOn(agentRemoveCommands, "hubRemoveAgent");
+  beforeEach(() => void sent.mockReset());
+
+  const setUp = (check: BiometricCheck = "passed", enabled = true) => {
+    const confirm = vi.fn(async (): Promise<BiometricCheck> => check);
+    const gate = createApprovalGate({ enabled: () => enabled, confirm, refused: vi.fn() });
+    let press = 0;
+    const port = {
+      gate: () => gate,
+      newActionId: () => `press-${++press}`,
+      describeError: () => "Lost the connection",
+      report: vi.fn(),
+      finish: vi.fn(),
+      refresh: vi.fn(async () => {}),
+      onRefusal: vi.fn(),
+    };
+    return { confirm, port, remover: createAgentRemover(port) };
+  };
+  const presses = () => sent.mock.calls.map(([, , actionId]) => actionId);
+
+  it("removes after the owner check, then reads the lists again", async () => {
+    const { confirm, port, remover } = setUp();
+    sent.mockResolvedValue(removed);
+    await remover.remove(target);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(sent.mock.calls).toEqual([["hub-1", "agent-1", "press-1"]]);
+    expect(port.finish).toHaveBeenCalledWith(true);
+    expect(port.report).toHaveBeenCalledWith(t("agentRemove.done"));
+    expect(port.refresh).toHaveBeenCalledTimes(1);
+    expect(port.onRefusal).not.toHaveBeenCalled();
+  });
+
+  it.each(["cancelled", "failed"] as const)("sends nothing when the owner check is %s", async (check) => {
+    const { port, remover } = setUp(check as BiometricCheck);
+    await remover.remove(target);
+    expect(sent).not.toHaveBeenCalled();
+    expect(port.finish).toHaveBeenCalledWith(false);
+    expect(port.refresh).not.toHaveBeenCalled();
+    expect(port.report).not.toHaveBeenCalled();
+  });
+
+  it("repeats the press while its outcome is unknown, without asking for the owner again", async () => {
+    const { confirm, port, remover } = setUp();
+    sent.mockRejectedValueOnce(new Error("lost")).mockResolvedValueOnce(refused("screen_silent")).mockResolvedValue(removed);
+    for (let press = 0; press < 3; press += 1) await remover.remove(target);
+    expect(presses()).toEqual(["press-1", "press-1", "press-1"]);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(port.onRefusal.mock.calls).toEqual([["Lost the connection"], [t("agentRemove.refused.screenSilent")]]);
+    // The outcome is known, so the next one is a new press.
+    await remover.remove(target);
+    expect(presses()).toEqual(["press-1", "press-1", "press-1", "press-2"]);
+    expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it("makes a new press after a refusal, and for another agent", async () => {
+    const { remover } = setUp("passed", false);
+    sent.mockResolvedValueOnce(refused("source_retained")).mockRejectedValueOnce(new Error("lost")).mockResolvedValue(removed);
+    await remover.remove(target);
+    await remover.remove(target);
+    await remover.remove({ ...target, agentId: "agent-2" });
+    expect(presses()).toEqual(["press-1", "press-2", "press-3"]);
+  });
+});

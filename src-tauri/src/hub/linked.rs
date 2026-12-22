@@ -35,6 +35,7 @@ impl LinkedRoundTrips {
             linked(app, &state.pending_diff),
             linked(app, &state.pending_account),
             linked(app, &state.pending_agent_setting),
+            linked(app, &state.pending_agent_remove),
             (
                 OLDER_SESSION_FILE,
                 Box::new(|stream| refuse_older_session_file(stream, &older_backend())),
@@ -88,6 +89,7 @@ fn linked<T: ScreenKind + 'static, R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
     use dure_hub_protocol::agent_setting::HubAgentSettingResult;
     use dure_hub_protocol::frame;
     use dure_hub_protocol::session_account::HubSessionAccountResult;
@@ -131,6 +133,7 @@ mod tests {
             HubFileDiffResult::PREFIX,
             HubSessionAccountResult::PREFIX,
             HubAgentSettingResult::PREFIX,
+            HubAgentRemoveResult::PREFIX,
             OLDER_SESSION_FILE,
         ];
         expected.sort_unstable();
@@ -228,8 +231,12 @@ mod tests {
             Some(HubSessionAccountResult::undeliverable())
         );
         assert_eq!(
-            ask::<HubAgentSettingResult>(&answers, 8_000, json),
+            ask::<HubAgentSettingResult>(&answers, 8_000, json.clone()),
             Some(HubAgentSettingResult::undeliverable())
+        );
+        assert_eq!(
+            ask::<HubAgentRemoveResult>(&answers, 8_000, json),
+            Some(HubAgentRemoveResult::undeliverable())
         );
         assert!(
             started.elapsed() < Duration::from_secs(1),

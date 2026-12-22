@@ -316,6 +316,10 @@ pub struct SessionPresentation {
     /// record. An older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read: Option<SessionRead>,
+    /// Whether this computer accepts `RemoveAgentV1` for this row's agent.
+    /// Absent or false from older computers; an older phone ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removable: bool,
 }
 
 /// How far the person has read an agent's turns, in the count its runtime
@@ -972,6 +976,32 @@ mod tests {
         let older: SessionPresentation =
             serde_json::from_str(r#"{"displayState":"input"}"#).unwrap();
         assert_eq!(older.terminal_dialog, None);
+    }
+
+    #[test]
+    fn removable_is_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            agent_id: Some("agent-1".into()),
+            removable: true,
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "agentId": "agent-1", "removable": true })
+        );
+
+        let older: SessionPresentation = serde_json::from_str(r#"{"agentId":"agent-1"}"#).unwrap();
+        assert!(!older.removable);
+        assert!(
+            serde_json::to_value(older)
+                .unwrap()
+                .get("removable")
+                .is_none()
+        );
     }
 
     /// The messages unsent text holds travel under the name the phone
