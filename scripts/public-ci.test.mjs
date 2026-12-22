@@ -1343,7 +1343,7 @@ describe("public CI workflow wiring", () => {
     expect(partlyMacos.map(([, key]) => key)).toEqual(PARTLY_MACOS_JOBS);
   });
 
-  it("checks the phone crate on Linux with its local gate's commands, and compiles it for iOS on macOS", () => {
+  it("checks the phone crate on Linux with its local gate's commands and Android compile check, and compiles it for iOS on macOS", () => {
     const job = workflow.jobs["mobile-rust"];
     const on = (system) => job.steps.filter((step) => step.if === undefined || evaluateExpression(step.if, { runner: { os: system, environment: "github-hosted" } }));
     const commands = (system) => on(system).map((step) => step.run).filter(Boolean);
@@ -1359,6 +1359,7 @@ describe("public CI workflow wiring", () => {
       // The libraries the desktop's lints build against, from one script.
       workflow.jobs["linux-lints"].steps.find((step) => step.run?.includes("ci-install-tauri-libraries")).run,
       "pnpm verify:push:mobile-rust:implementation",
+      "pnpm mobile-rust:android",
     ]);
     expect(commands("macOS")).toEqual([
       "rustup show active-toolchain",
@@ -1369,9 +1370,13 @@ describe("public CI workflow wiring", () => {
     expect(packageScripts["mobile-rust:ios"]).toBe(
       "cargo check --locked --manifest-path mobile/src-tauri/Cargo.toml --target aarch64-apple-ios",
     );
-    // rustup installs the iOS standard library with the pinned toolchain.
+    expect(packageScripts["mobile-rust:android"]).toBe(
+      "node scripts/mobile-rust-android.mjs",
+    );
+    // rustup installs the Android and iOS standard libraries with the pinned toolchain.
     const { toolchain } = parseToml(readFileSync(resolve(repositoryRoot, "rust-toolchain.toml"), "utf8"));
     expect(toolchain.targets).toContain("aarch64-apple-ios");
+    expect(toolchain.targets).toContain("aarch64-linux-android");
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(cache.if).toBe("runner.environment == 'github-hosted'");
     for (const step of job.steps.filter((step) => step.if && step !== cache)) expect(["runner.os == 'Linux'", "runner.os == 'macOS'", "runner.os == 'Linux' && runner.environment == 'github-hosted'"]).toContain(step.if);
