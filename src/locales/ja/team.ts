@@ -77,6 +77,8 @@ export const team: Record<string, string> = {
 	"team.question.answeredInWords": "あなたの言葉で回答しました",
 	"team.question.withdrawn": "エージェントがこの質問を取り下げました",
 	"team.question.passed": "時間内に回答がありませんでした",
+	"team.question.otherwise": "{time}までに回答がなければ、エージェントは次のように進めます: {otherwise}",
+	"team.question.wentOnWith": "エージェントは次のように進めました: {otherwise}",
 	"team.question.newerDure": "新しいバージョンの Dure で回答できます",
 	"team.question.permissionOn": "{server} での許可を求めています",
 	"team.secret.as": "このコマンドだけが {name} として受け取ります。エージェントにはコマンドの出力が見えます。",

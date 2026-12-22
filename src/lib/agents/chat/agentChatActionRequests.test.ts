@@ -46,6 +46,17 @@ describe("agent chat action requests", () => {
 		);
 	});
 
+	it("starts a turn under the message ID scope it is given", () => {
+		const requests = createAgentChatActionRequests({
+			interactionSessionId: "interaction-1",
+			now: () => 123,
+			id: (scope) => `${scope}-id`,
+		});
+		expect(
+			requests.startTurn(runtime, parseAgentChatInput("hello"), "team-mention-1-edited"),
+		).toMatchObject({ turnId: "chat-turn-id", clientMessageId: "team-mention-1-edited-id" });
+	});
+
 	it("builds every action request from one injected session identity", () => {
 		const id = vi.fn((scope: string) => `${scope}-id`);
 		const requests = createAgentChatActionRequests({

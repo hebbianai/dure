@@ -43,7 +43,7 @@ mod route;
 mod secret;
 mod stretch;
 
-pub(crate) use direct::Said;
+pub(crate) use direct::{Due, Said};
 pub(crate) use files::{Beginning, Carried, UploadError};
 pub(crate) use route::{AnsweredBy, Mention, Planned, Reading};
 
@@ -348,16 +348,25 @@ impl PersonalWorkspace {
                 wake.rise();
             }
             // The first Run note is held before its agent launches. Its
-            // successful delivery must rediscover that agent afterwards.
-            if changes.iter().any(|change| {
-                matches!(
+            // successful delivery must rediscover that agent afterwards. A
+            // question with a time, asked or opened again, sets when the
+            // route next passes (#2843).
+            if changes.iter().any(|change| match change {
+                Change::AppendMessage(message) => message
+                    .ask
+                    .as_ref()
+                    .is_some_and(|ask| ask.question.by_ms.is_some()),
+                Change::SetAsk { ask, .. } => {
+                    ask.state == dure_team::ask::AskState::Open && ask.question.by_ms.is_some()
+                }
+                change => matches!(
                     change,
                     Change::AddDelivery(_)
                         | Change::SettleDelivery {
                             state: DeliveryState::Taken,
                             ..
                         }
-                )
+                ),
             }) {
                 route.notify_one();
             }

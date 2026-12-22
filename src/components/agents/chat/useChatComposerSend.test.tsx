@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChatComposerSend } from "@/components/agents/chat/useChatComposerSend";
 import { AgentChatSessionController } from "@/lib/agents/chat/agentChatSessionController";
+import { openWorkMessage } from "@/lib/agents/attachmentPrompt";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type {
 	AgentTimelinePageV1,
@@ -22,6 +23,7 @@ import {
 } from "@/test/agentConversationClientFixture";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { pastedPictureLater } from "@/test/webkitPaste";
+import workMessages from "../../../../crates/dure-app/testdata/work-message-v1.json";
 
 vi.mock("@/lib/ipc", () => ({
 	saveChatAttachments: vi.fn(async () => ["/saved/image.png"]),
@@ -644,5 +646,109 @@ describe("useChatComposerSend after the provider exited", () => {
 		});
 		expect(session.editRetryableTurn).toHaveBeenCalledTimes(2);
 		expect(mounted.send.draft).toBe("original input\noriginal input");
+	});
+});
+
+describe("useChatComposerSend with a queued message sent in Work", () => {
+	const ID = "team-mention-0123456789abcdef0123456789abcdef";
+	const [{ prompt }] = workMessages.messages;
+	const { instructions, words } = openWorkMessage(prompt)!;
+	const queued = () => {
+		const session = chatComposerSessionFixture("claude");
+		session.dequeueMessage = vi.fn(async (_id, restore) => {
+			restore?.(prompt);
+			return prompt;
+		});
+		return session;
+	};
+
+	it("opens the words alone and sends them inside the same instructions", async () => {
+		const mounted = mount({ session: queued() });
+		await act(async () => mounted.send.editQueuedMessage(ID));
+		expect(mounted.send.draft).toBe(words);
+		expect(mounted.send.editsWorkMessage).toBe(true);
+
+		// In Work a slash starts no command.
+		act(() => mounted.send.setDraft("/nope, use the other one"));
+		expect(await submit(mounted)).toBe("sent");
+		expect(mounted.session.send).toHaveBeenCalledExactlyOnceWith(
+			`${instructions}> /nope, use the other one\n`,
+			expect.any(Function),
+			ID,
+		);
+		expect(mounted.send.editsWorkMessage).toBe(false);
+	});
+
+	it("still goes back to Work when its words are deleted and written anew", async () => {
+		const mounted = mount({ session: queued() });
+		await act(async () => mounted.send.editQueuedMessage(ID));
+		act(() => mounted.send.setDraft(""));
+		expect(mounted.send.editsWorkMessage).toBe(true);
+		expect(await submit(mounted)).toBeUndefined();
+		act(() => mounted.send.setDraft("New words"));
+		expect(await submit(mounted)).toBe("sent");
+		expect(mounted.session.send).toHaveBeenCalledExactlyOnceWith(
+			`${instructions}> New words\n`,
+			expect.any(Function),
+			ID,
+		);
+	});
+
+	it("is dropped when the person discards it", async () => {
+		const mounted = mount({ session: queued() });
+		await act(async () => mounted.send.editQueuedMessage(ID));
+		act(() => mounted.send.discardWorkMessage());
+		expect(mounted.send.draft).toBe("");
+		expect(mounted.send.editsWorkMessage).toBe(false);
+	});
+
+	it("keeps a message that is only a file that is not on the computer", async () => {
+		const only = `${instructions}>\n\nFiles sent with it, on this computer:\n\n- a.png: it could not be put on this computer\n`;
+		const session = queued();
+		session.dequeueMessage = vi.fn(async (_id, restore) => {
+			restore?.(only);
+			return only;
+		});
+		const mounted = mount({ session });
+		await act(async () => mounted.send.editQueuedMessage(ID));
+		expect(mounted.send.editsWorkMessage).toBe(true);
+		expect(await submit(mounted)).toBe("sent");
+		expect(session.send).toHaveBeenCalledExactlyOnceWith(only, expect.any(Function), ID);
+	});
+
+	it("comes back as the same edit when the session gives it back", async () => {
+		const session = queued();
+		session.send = vi.fn(async (input, restore) => {
+			restore?.(input, new Error("refused"));
+			throw new Error("refused");
+		});
+		const mounted = mount({ session });
+		await act(async () => mounted.send.editQueuedMessage(ID));
+		act(() => mounted.send.setDraft("Changed"));
+		expect(await submit(mounted)).toBe("failed");
+		expect(mounted.send.draft).toBe("Changed");
+		expect(mounted.send.editsWorkMessage).toBe(true);
+	});
+
+	it("stays in the queue while the composer holds something else", async () => {
+		const mounted = mount({ session: queued() });
+		writeDraft("half a thought");
+		await act(async () => mounted.send.editQueuedMessage(ID));
+		expect(mounted.session.dequeueMessage).not.toHaveBeenCalled();
+		expect(mounted.send.draft).toBe("half a thought");
+		expect(mounted.send.commandNotice).toBe(t("agents.chat.takeBackNeedsEmptyInput"));
+	});
+
+	it("leaves an unconfirmed Work message retained while the composer holds something else", async () => {
+		const session = queued();
+		const answers: unknown[] = [];
+		session.editRetryableTurn = vi.fn(async (restore) => {
+			answers.push(restore(prompt, ID));
+		});
+		const mounted = mount({ session });
+		writeDraft("half a thought");
+		await act(async () => mounted.send.restoreRetryableTurn());
+		expect(answers).toEqual([false]);
+		expect(mounted.send.draft).toBe("half a thought");
 	});
 });

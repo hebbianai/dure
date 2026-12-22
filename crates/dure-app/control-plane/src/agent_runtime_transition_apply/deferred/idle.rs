@@ -13,7 +13,8 @@ use super::{HibernateBodyV1, ObservedIdleV1, hibernate, idle_policy};
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::agent_runtime_transition_apply::{
-    converge_native_provider_conversation, inspect_native_source, runtime_operation_identity,
+    converge_native_provider_conversation, inspect_native_source, refusal_reason,
+    runtime_operation_identity,
 };
 
 const POLICY_ENV: &str = "DURE_SESSION_IDLE_AFTER_MS";
@@ -490,7 +491,9 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                 };
                 match result {
                     Ok(_) => observation.state = "hibernate_requested",
-                    Err(error) => observation.reason_code = Some(error.code),
+                    Err(error) => {
+                        observation.reason_code = Some(refusal_reason(&error).to_owned());
+                    }
                 }
             }
             status.agents.push(observation);
@@ -517,7 +520,7 @@ pub(crate) async fn hibernate_if_host_idle(
     hibernate(state, &attempt, body)
         .await
         .map(|_| ())
-        .map_err(|error| error.code)
+        .map_err(|error| refusal_reason(&error).to_owned())
 }
 
 /// Take the Agent's operation lock within an idle scan's budget and read its

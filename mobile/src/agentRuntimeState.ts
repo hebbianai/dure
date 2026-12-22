@@ -11,6 +11,7 @@
 
 import { type AgentApprovalRequest, parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { type AgentInputReason, parseInputReason } from "@/lib/agents/inputReason";
+import { type AgentQuestionRequest, parseAgentQuestionRequest } from "@/lib/agents/questionRequest";
 import { type AgentStartupGate, parseStartupGate } from "@/lib/agents/startupGate";
 
 type AgentAttention = "none" | "input_required" | "approval_required" | "error";
@@ -38,6 +39,12 @@ export interface AgentRuntimeState {
    * Missing from older computers, and for prompts that are not a plain approval.
    */
   readonly approvalRequest?: AgentApprovalRequest;
+  /**
+   * What the pending question asks, while the terminal shows its dialog. Only
+   * beside `input_required`; a new question comes with a new `attentionId`.
+   * Missing from older computers, and for any other wait.
+   */
+  readonly questionRequest?: AgentQuestionRequest;
   /**
    * `login` when the agent's account is signed out (its sign-in is missing or
    * expired) and it runs nothing until someone signs in. Only beside
@@ -146,6 +153,8 @@ export function parseAgentRuntimeRecord(bytes: Uint8Array): AgentRuntimeState | 
   if (attentionId === null || turnCompletedCount === null) return null;
   const approvalRequest =
     attention === "approval_required" ? parseApprovalRequest(payload.approval_request) : undefined;
+  const questionRequest =
+    attention === "input_required" ? parseQuestionRequest(payload.question_request) : undefined;
   const startupGate = parseStartupGate({ lifecycle, attention, startupGate: payload.startup_gate });
   const programStatus = parseProgramStatus(payload.program_status);
   const backgroundWork = payload.background_work === true && activity === "working";
@@ -160,6 +169,7 @@ export function parseAgentRuntimeRecord(bytes: Uint8Array): AgentRuntimeState | 
     revision,
     turnCompletedCount: turnCompletedCount ?? "0",
     ...(approvalRequest ? { approvalRequest } : {}),
+    ...(questionRequest ? { questionRequest } : {}),
     ...(startupGate ? { startupGate } : {}),
     ...(inputReason ? { inputReason } : {}),
     ...(heldPrompts ? { heldPrompts } : {}),
@@ -204,6 +214,19 @@ function parseApprovalRequest(value: unknown): AgentApprovalRequest | undefined 
     whole: value.whole,
     alwaysRule: isRecord(value.always) ? value.always.rule : undefined,
     reason: value.reason,
+  });
+}
+
+/** The question's content, or none, by the rule of [`parseApprovalRequest`]. */
+function parseQuestionRequest(value: unknown): AgentQuestionRequest | undefined {
+  if (!isRecord(value) || !Array.isArray(value.questions)) return undefined;
+  return parseAgentQuestionRequest({
+    questions: value.questions.map((question: unknown) =>
+      isRecord(question)
+        ? { ...question, multiSelect: question.multi_select, otherAnswer: question.other_answer }
+        : question,
+    ),
+    dialogName: value.dialog_name,
   });
 }
 

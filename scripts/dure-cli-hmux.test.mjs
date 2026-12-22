@@ -392,7 +392,7 @@ describe("Dure Hmux IDE CLI", () => {
     expect(requests).toHaveLength(1);
   });
 
-  it.each(["status", "--help", "-h"])("sends %s through the authenticated semantic app broker", async (text) => {
+  it.each([["status"], ["--", "--help"], ["--", "-h"]])("sends %s %s through the authenticated semantic app broker", async (...message) => {
     let request;
     const port = await startAppServer(
       withBody((incoming, response, body) => {
@@ -420,7 +420,7 @@ describe("Dure Hmux IDE CLI", () => {
     writeManagedAgentRegistry(dureDir);
 
     const result = await runCli(
-      ["send", "hebbian-frontend", text],
+      ["send", "hebbian-frontend", ...message],
       colorCapableEnvironment({ HOME: home }),
     );
 
@@ -440,7 +440,7 @@ describe("Dure Hmux IDE CLI", () => {
           sessionId: "managed-session-1",
           workspaceId: "workspace-1",
         },
-        text: SEND_HEADER + text,
+        text: SEND_HEADER + message.at(-1),
         enter: true,
         idempotencyKey: expect.stringMatching(
           /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,

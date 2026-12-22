@@ -103,6 +103,7 @@ function resumeSession(
 		reobserve: vi.fn(async () => {
 			snapshot = { ...snapshot, ...next() };
 		}),
+		send: vi.fn(async () => {}),
 	};
 	return { port, states, current: () => snapshot };
 }

@@ -574,6 +574,7 @@ log_codes! {
         AgentRuntimeRepair => "agent_runtime.repair",
         AgentSpawnStart => "agent_spawn.start",
         AgentSpawnApply => "agent_spawn.apply",
+        AgentSpawnDiscard => "agent_spawn.discard",
         AgentSpawnList => "agent_spawn.list",
         SessionsShow => "sessions.show",
         StorageInspect => "storage.inspect",
@@ -720,6 +721,7 @@ impl BackendOperation {
             "agent_runtime.repair" => Self::AgentRuntimeRepair,
             "agent_spawn.start" => Self::AgentSpawnStart,
             "agent_spawn.apply" => Self::AgentSpawnApply,
+            "agent_spawn.discard" => Self::AgentSpawnDiscard,
             "agent_spawn.list" => Self::AgentSpawnList,
             "sessions.show" => Self::SessionsShow,
             "storage.inspect" => Self::StorageInspect,
@@ -982,10 +984,12 @@ log_events! {
     /// to its settings could not be written.
     provider_left_out(provider: LeftOut, errno: Option<SystemCode>);
 
-    /// A new worktree could not inherit its repository's provider folder trust.
+    /// A folder could not take on the provider trust the person gave its
+    /// repository, or gave it on another account.
     worktree_trust_not_carried(provider: LeftOut);
 
-    /// Folder trust Dure added for a worktree that is gone could not be removed.
+    /// Folder trust Dure added could not be removed after its worktree went or
+    /// the person took back the trust it came from.
     worktree_trust_not_removed();
 
     /// What Dure adds to the providers' settings stays as it was.

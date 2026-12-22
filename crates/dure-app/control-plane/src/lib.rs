@@ -43,6 +43,7 @@ mod agent_runtime_stop_boundary;
 mod agent_runtime_transition_apply;
 mod agent_spawn_api;
 mod agent_spawn_children;
+mod agent_spawn_discard;
 mod agent_spawn_host_check;
 mod agent_spawn_parent_claim;
 mod agent_spawn_parents;
@@ -98,6 +99,7 @@ pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
 #[cfg(test)]
 mod managed_create_recovery_test_support;
+mod managed_launch_left;
 mod managed_provider_connection;
 mod managed_rehost_preflight;
 pub mod slow_statement_log;
@@ -2996,6 +2998,16 @@ async fn delegate_once(
             .await
             .map_err(workflow_store_error)?;
         drop(binding_guard);
+        // The worker runs on the person's own login, also when the coordinator
+        // doesn't. Where the trust can't be carried, the provider asks.
+        let _ = state
+            .credential_profiles
+            .carry_account_trust(
+                &launch.provider_id,
+                &AgentExecutionProfileV1::ProviderDefault,
+                Path::new(&launch.working_directory),
+            )
+            .await;
         let launched = match workflow_launch::launch_independent(
             state,
             launch.clone(),
@@ -4500,6 +4512,9 @@ async fn dispatch_authorized(
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "agent_spawn_apply_request_invalid".to_string())?;
             boxed_operation(|| apply_agent_spawn(state, &authority, body)).await
+        }
+        agent_spawn_discard::OPERATION => {
+            boxed_operation(|| agent_spawn_discard::discard(state, &authority, &request.body)).await
         }
         "agent_spawn.list" => {
             let body: agent_spawn_api::AgentSpawnListBody =

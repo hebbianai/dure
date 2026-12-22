@@ -15,15 +15,16 @@
 //! A restart someone asked for goes ahead when such prompts are all that is
 //! pending, which is the Host's fact too: the provider said that nothing runs.
 //! The records then only name them, for the restarted conversation. A restart
-//! asked to wait for them reads the records too, for the prompts the Host
-//! doesn't report.
+//! asked to wait for them, and an idle hibernation, read the records too, for
+//! the work the Host can't report (`refuse_recorded_work`).
 
 use std::path::Path;
 
 use dure_app::{AgentInteractionBindingV1, AgentRuntimeScheduledPromptV1, AgentRuntimeSelectionV1};
 use dure_provider_profile::background_work::{
-    BackgroundWorkList, PendingWakeup, ScheduledPrompt, only_scheduled_claude_turns_since,
-    read_claude_background_work, read_claude_pending_wakeup, read_claude_scheduled_prompts,
+    BackgroundWorkList, PendingWakeup, ScheduledPrompt, last_claude_turn_finished_at,
+    only_scheduled_claude_turns_since, read_claude_background_work, read_claude_pending_wakeup,
+    read_claude_scheduled_prompts,
 };
 use dure_provider_profile::transcript::{find_claude_conversation, safe_id};
 use hmux_client::ManagedStopQuiescenceFence;
@@ -116,25 +117,44 @@ pub(crate) async fn pending_scheduled_prompts(
     .await
 }
 
-/// Refuses a restart that waits for the prompts its conversation scheduled
-/// to run later, when the records of the account it runs on name any still
-/// pending: Claude Code brings them back as it resumes the conversation, and
-/// its Host reports plain waiting until a turn ends. The refusal names those
-/// prompts as the source's only work, from that same read, earlier processes'
-/// too. Records that can't be read hold nothing, as for an idle hibernation.
-pub(super) async fn refuse_pending_scheduled_prompts(
+/// Refuses to take a source nobody asked to end now, an idle hibernation's
+/// or a waiting restart's, when the records of the account it runs on name
+/// work its Host can't report. A turn's end alone tells the Host what is
+/// left, and a turn the person interrupted has none (#1714); nor has a
+/// conversation just resumed, whose cron jobs Claude Code brings back, so
+/// earlier processes' jobs count. An idle hibernation gives `running_since`,
+/// when its session started: what it left running since then holds it too, and
+/// so does a wakeup the records name, though a resume may have dropped that
+/// one, until its time has passed. Records that can't be read hold nothing.
+pub(super) async fn refuse_recorded_work(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     conversation: Option<&str>,
+    running_since: Option<u64>,
 ) -> Result<(), crate::BackendDispatchError> {
     let Some(conversation) = conversation.map(str::to_owned) else {
         return Ok(());
     };
-    let mut scheduled = read_records(state, source, move |projects| {
-        pending_prompts_in_projects(projects, &conversation, None)
+    let now_unix_ms = crate::now_ms().ok().and_then(|now| u64::try_from(now).ok());
+    let work = read_records(state, source, move |projects| {
+        recorded_work_in_projects(projects, &conversation, running_since, now_unix_ms)
     })
-    .await
-    .unwrap_or_default();
+    .await;
+    work.map_or(Ok(()), |work| {
+        Err(source_busy(AgentBusyReason::BackgroundWork, Some(&work)))
+    })
+}
+
+/// The work `refuse_recorded_work` holds a source for, or `None`. A wakeup
+/// has no id to name, so alone it leaves both lists empty.
+fn recorded_work_in_projects(
+    projects: &Path,
+    conversation_id: &str,
+    running_since: Option<u64>,
+    now_unix_ms: Option<u64>,
+) -> Option<SourceBackgroundWork> {
+    let mut scheduled =
+        pending_prompts_in_projects(projects, conversation_id, None).unwrap_or_default();
     // Only what `pending_scheduled_prompts` names holds it, as for a Chat's
     // idle hibernation.
     scheduled.retain(|prompt| {
@@ -145,18 +165,23 @@ pub(super) async fn refuse_pending_scheduled_prompts(
         )
         .is_ok()
     });
-    if scheduled.is_empty() {
-        return Ok(());
-    }
     scheduled.truncate(MAX_REFUSAL_BACKGROUND_ITEMS);
-    Err(source_busy(
-        AgentBusyReason::BackgroundWork,
-        Some(&SourceBackgroundWork {
-            running: BackgroundWorkList::default(),
-            scheduled,
-            scheduled_only: Some(true),
-        }),
-    ))
+    let running = running_since
+        .and_then(|since| background_work_in_projects(projects, conversation_id, Some(since)))
+        .map(|work| work.running)
+        .unwrap_or_default();
+    let wakeup = running_since
+        .and(now_unix_ms)
+        .and_then(|now| wakeup_in_projects(projects, conversation_id, now));
+    let only_scheduled = running.items.is_empty();
+    if only_scheduled && scheduled.is_empty() && wakeup.is_none() {
+        return None;
+    }
+    Some(SourceBackgroundWork {
+        running,
+        scheduled,
+        scheduled_only: Some(only_scheduled),
+    })
 }
 
 /// The wakeup a restarted Claude conversation had set, which Claude Code
@@ -202,6 +227,24 @@ pub(crate) async fn only_scheduled_turns_since(
     })
     .await
     .unwrap_or(false)
+}
+
+/// When this Claude conversation last finished a turn, by the records of the
+/// account it runs on; `None` when they can't say.
+pub(crate) async fn last_turn_finished_at(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: &str,
+) -> Option<i64> {
+    let conversation = conversation.to_owned();
+    read_records(state, source, move |projects| {
+        if !safe_id(&conversation) {
+            return None;
+        }
+        let (_, file) = find_claude_conversation(projects, &conversation)?;
+        i64::try_from(last_claude_turn_finished_at(&file)?).ok()
+    })
+    .await
 }
 
 fn wakeup_in_projects(

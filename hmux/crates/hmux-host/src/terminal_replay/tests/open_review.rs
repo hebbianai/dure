@@ -49,7 +49,10 @@ fn launching() -> TerminalReplay {
                 .current_until(Instant::now() + Duration::from_secs(2)),
         )
         .unwrap();
-    replay.recognize_open_reviews(|status| status.message.as_deref() == Some("Approve plan"));
+    replay.read_program_status_with(ProgramStatusAdapter {
+        is_open_review: |status| status.message.as_deref() == Some("Approve plan"),
+        ends_turn: |_| false,
+    });
     replay
         .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
             PROVIDER,

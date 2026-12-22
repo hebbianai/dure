@@ -26,6 +26,15 @@ use super::{Decided, Home, Opened, PersonalError, Who, local_caller, refused_as_
 /// them: a line on what it checks, the answer, and one more (#3151).
 const ANSWERING: usize = 3;
 
+/// A question whose time came with no answer (#2843): where it is, the
+/// agent that asked it, and what that agent said it goes on with.
+pub(crate) struct Due {
+    pub(crate) conversation: ResourceId,
+    pub(crate) seq: u64,
+    pub(crate) agent: AgentRef,
+    pub(crate) otherwise: String,
+}
+
 /// What an agent says to its person: its words, the files it uploaded for
 /// them, and what it asks (#2843).
 #[derive(Clone)]
@@ -403,12 +412,14 @@ impl Opened {
         .await
     }
 
-    /// Only the spawn journal's successful delivery settles this held note.
-    /// An old Run has no such delivery and needs no new record.
+    /// Only the spawn journal's outcome settles this held note: its agent has
+    /// it, or never will. An old Run has no such delivery and needs no new
+    /// record.
     pub(crate) async fn finish_start_note(
         &self,
         home: &HomeId,
         client: ClientId,
+        settlement: dure_team::host::Settlement,
     ) -> Result<(), PersonalError> {
         let delivery = dure_team::id::DeliveryId::new(client.as_str())
             .map_err(|_| PersonalError::Unavailable("invalid first-note identity".into()))?;
@@ -433,7 +444,7 @@ impl Opened {
                         caller,
                         &Command::Settle {
                             delivery,
-                            settlement: dure_team::host::Settlement::Taken,
+                            settlement,
                         },
                     )
                 },
@@ -478,6 +489,36 @@ impl Opened {
             self.run(home, Who::Agent(agent.clone()), command).await?;
         }
         Ok(())
+    }
+
+    /// The questions whose time has come by this workspace's clock, at
+    /// most `limit`, soonest first, and when the next one comes (#2843).
+    /// Only one an agent of this home asked: nothing here acts as another.
+    pub(crate) async fn due_questions(
+        &self,
+        home: &HomeId,
+        limit: usize,
+    ) -> Result<(Vec<Due>, Option<i64>), PersonalError> {
+        let (now_ms, at) = ((self.clock)(), home.clone());
+        self.look(move |facts| {
+            let due =
+                facts
+                    .due_asks(now_ms, limit)
+                    .into_iter()
+                    .filter_map(|(conversation, seq)| {
+                        let message = facts.message(&conversation, seq)?;
+                        let otherwise = message.ask?.question.otherwise?;
+                        let (kept, agent) = facts.agent_home(&message.author)?;
+                        (kept == at).then_some(Due {
+                            conversation,
+                            seq,
+                            agent,
+                            otherwise,
+                        })
+                    });
+            (due.collect(), facts.next_due(now_ms))
+        })
+        .await
     }
 
     /// The names this backend last knew `agents` by, of those it kept one

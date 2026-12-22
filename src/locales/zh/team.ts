@@ -77,6 +77,8 @@ export const team: Record<string, string> = {
 	"team.question.answeredInWords": "已用你自己的话回答",
 	"team.question.withdrawn": "代理已撤回此问题",
 	"team.question.passed": "未能及时收到回答",
+	"team.question.otherwise": "如果到 {time} 仍未回答，代理将这样继续：{otherwise}",
+	"team.question.wentOnWith": "代理已这样继续：{otherwise}",
 	"team.question.newerDure": "更新版本的 Dure 可以回答此问题",
 	"team.question.permissionOn": "在 {server} 上请求权限",
 	"team.secret.as": "只有这条命令以 {name} 接收它。代理能看到命令输出的内容。",

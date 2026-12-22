@@ -66,7 +66,15 @@ async fn no_statement_reads_a_whole_table_or_sorts_and_no_index_is_idle() {
             let whole_table = step.starts_with("SCAN") && !step.starts_with("SCAN (subquery");
             let sorted = step.contains("TEMP B-TREE");
             let made_up = step.contains("AUTOMATIC");
-            assert!(!whole_table && !sorted && !made_up, "{name}: {steps:#?}");
+            // `open_ask` holds only the questions still open, at most 20 a
+            // conversation: the ones that wait with a time are read from all
+            // of it, as no store step is worth an index there (#2843).
+            let open_asks = matches!(*name, "DUE_ASKS" | "NEXT_DUE")
+                && (step.starts_with("SCAN open_ask") || step == "USE TEMP B-TREE FOR ORDER BY");
+            assert!(
+                open_asks || (!whole_table && !sorted && !made_up),
+                "{name}: {steps:#?}"
+            );
         }
     }
     // An index no statement uses costs every write and says that some

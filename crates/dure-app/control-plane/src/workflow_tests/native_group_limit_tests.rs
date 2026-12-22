@@ -571,7 +571,11 @@ async fn a_groups_passed_reset_continues_the_same_conversation_once() {
     let Some(AgentRecoveryAttemptV1::Native(waiting)) = agy
         .state()
         .store
-        .prepare_agent_recovery(&agy.agent_id, failure.observed_at_ms, Some(&failure))
+        .prepare_agent_recovery(
+            &agy.agent_id,
+            failure.observed_at_ms,
+            Some((&failure).into()),
+        )
         .await
         .unwrap()
     else {
