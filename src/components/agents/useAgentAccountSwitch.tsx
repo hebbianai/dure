@@ -6,6 +6,7 @@ import { useAccountServersOffer } from "@/components/agents/useAccountServersOff
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
+import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import {
 	type AccountToShare,
 	readAccountsToShare,
@@ -28,14 +29,14 @@ import {
 import {
 	managedCredentialSwitchFailureMessage,
 	managedCredentialSwitchIdentityBlock,
-	switchesWithoutBackend,
+	usesBackendCredentialSwitch,
 } from "@/lib/agents/freshCredentialSwitch";
 import {
 	supportsAccounts,
-	supportsBackendRuntime,
 	supportsStructuredChat,
 } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
+import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import type { TerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { type AccountProfile, type Agent, PROVIDERS } from "@/types";
 
@@ -43,7 +44,7 @@ import { type AccountProfile, type Agent, PROVIDERS } from "@/types";
 export interface AgentAccountPort {
 	switch(
 		accountId: string | null,
-		options?: { shareConversations?: true },
+		options?: { shareConversations?: true; stopAtRevision?: number },
 	): Promise<unknown>;
 	applyPending(): Promise<unknown>;
 	cancelPending(): Promise<unknown>;
@@ -65,6 +66,7 @@ export interface AgentAccountSwitch {
 	readonly mustShow: boolean;
 	/** The accounts dialog the switcher opens, while it is open. */
 	readonly dialog: ReactNode;
+	readonly confirmation?: ReactNode;
 }
 
 /** A switch that waits for the person to agree that accounts share. */
@@ -128,6 +130,11 @@ export function useAgentAccountSwitch({
 
 	const [sharing, setSharing] =
 		useRuntimeOwnedValue<SharingRequest>(sessionKey);
+	const [busyChat, setBusyChat] = useRuntimeOwnedValue<{
+		accountId: string | null;
+		revision: number;
+		agreed?: SharingRequest;
+	}>(runtimeOwnerKey);
 	// Servers are offered for an agent whose accounts are on this computer.
 	const servers = useAccountServersOffer({
 		agentId: agent.id,
@@ -142,9 +149,7 @@ export function useAgentAccountSwitch({
 	});
 
 	const sourceUnavailable = sourceUnavailableTitle !== undefined;
-	const backendManaged = binding?.runtime === "hmux_managed_v1";
-	const structuredRuntimeActionsAvailable =
-		backendManaged && supportsBackendRuntime(agent.provider);
+	const backendSwitch = usesBackendCredentialSwitch(agent);
 	const credentialMutation = evaluateAgentProviderMutation(
 		binding,
 		"credential",
@@ -156,7 +161,7 @@ export function useAgentAccountSwitch({
 	// A launch-selection-only intent keeps its credential; the launch pills
 	// present it, not the account switcher.
 	const pendingCredentialSwitch =
-		backendManaged &&
+		binding?.runtime === "hmux_managed_v1" &&
 		(!agent.pendingCredentialSwitch?.targetLaunchSelection ||
 			agent.pendingCredentialSwitch.targetCredentialId !==
 				agent.pendingCredentialSwitch.sourceCredentialId)
@@ -165,11 +170,9 @@ export function useAgentAccountSwitch({
 	// Over SSH without a backend a provider with Chat still moves its
 	// conversation; one that finds it by its account can't, Chat or not.
 	const identityBlock =
-		backendManaged &&
-		(!structuredRuntimeActionsAvailable ||
-			(switchesWithoutBackend(agent) &&
-				(!supportsStructuredChat(agent.provider) ||
-					PROVIDERS[agent.provider].accountsThroughDure === true)))
+		!backendSwitch &&
+		(!supportsStructuredChat(agent.provider) ||
+			PROVIDERS[agent.provider].accountsThroughDure === true)
 			? managedCredentialSwitchIdentityBlock(agent, agentRuntimeState)
 			: undefined;
 	const openAccountRecovery = (recovery: CredentialProfileRecovery) => {
@@ -185,7 +188,7 @@ export function useAgentAccountSwitch({
 			setAccountFailure(worded);
 			return;
 		}
-		if (structuredRuntimeActionsAvailable) {
+		if (backendSwitch) {
 			setAccountFailure(error instanceof Error ? error.message : String(error));
 			return;
 		}
@@ -204,17 +207,22 @@ export function useAgentAccountSwitch({
 	const runAccountSwitch = (
 		accountId: string | null,
 		agreed?: SharingRequest,
+		stopAtRevision?: number,
 	) => {
+		setBusyChat(undefined);
 		setAccountFailure(undefined);
-		setSharing(agreed && { ...agreed, busy: true, failure: undefined });
+		setSharing(
+			stopAtRevision === undefined && agreed
+				? { ...agreed, busy: true, failure: undefined }
+				: undefined,
+		);
 		setRemoteRecoveryAccount(undefined);
 		// A login on a remote backend has no folder here: nothing to repair
 		// or sign in on this computer's side.
 		const localTarget = accountChoices.localAccount(accountId);
 		void runCredentialSwitchWithFeedback({
 			execute: async () => {
-				// Only a managed Host can replace the running provider process.
-				if (!credentialMutation.allowed || !backendManaged) {
+				if (!credentialMutation.allowed) {
 					throw new Error(standaloneMutationMessage);
 				}
 				if (accountId && !accountChoices.choiceOf(accountId)) {
@@ -222,6 +230,14 @@ export function useAgentAccountSwitch({
 				}
 				await whileTransitioning(async () => {
 					try {
+						// Any ticked servers were copied on the first attempt.
+						if (stopAtRevision !== undefined) {
+							await port.switch(accountId, {
+								stopAtRevision,
+								...(agreed && { shareConversations: true }),
+							});
+							return;
+						}
 						await servers.switchTo(accountId, () =>
 							agreed
 								? port.switch(accountId, { shareConversations: true })
@@ -246,6 +262,17 @@ export function useAgentAccountSwitch({
 				openAccountRecovery(recovery);
 			},
 			onFailure: (error) => {
+				if (
+					agent.interactionProfile?.kind === "structured_protocol" &&
+					stopAtRevision === undefined &&
+					error instanceof DureAgentRuntimeSourceActiveError &&
+					error.waitable &&
+					error.expectedSourceRevision !== undefined
+				) {
+					setSharing(undefined);
+					setBusyChat({ accountId, revision: error.expectedSourceRevision, agreed });
+					return;
+				}
 				if (agreed) {
 					// Said where the person is looking, and where they can try again.
 					const text = error instanceof Error ? error.message : String(error);
@@ -298,6 +325,19 @@ export function useAgentAccountSwitch({
 			: undefined;
 
 	return {
+		confirmation: busyChat && (
+			<InlineConfirmRow
+				wholeQuestion
+				question={`${t("agents.runtime.discardSourceTitle", {
+					target: nameOfAccount(busyChat.accountId),
+				})} ${t("agents.runtime.discardSourceDescription")}`}
+				confirmLabel={t("agents.runtime.discardSourceAction")}
+				onCancel={() => setBusyChat(undefined)}
+				onConfirm={() =>
+					runAccountSwitch(busyChat.accountId, busyChat.agreed, busyChat.revision)
+				}
+			/>
+		),
 		switcher: supportsAccounts(agent.provider)
 			? {
 					agentId: agent.id,

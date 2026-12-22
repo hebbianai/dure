@@ -9,9 +9,13 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { useAgentAccountSwitch } from "@/components/agents/useAgentAccountSwitch";
+import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
 import { t } from "@/lib/i18n";
-import { DureAgentRuntimeChangeRefusal } from "@/lib/ipc/dureAgentRuntime";
+import {
+	DureAgentRuntimeChangeRefusal,
+	DureAgentRuntimeSourceActiveError,
+} from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -61,17 +65,29 @@ const port = {
 	cancelPending: vi.fn(),
 };
 
-function Control() {
-	const { switcher, dialog } = useAgentAccountSwitch({
-		agent,
-		binding,
-		port,
+const chat = agentFixture({
+	...agent,
+	credentialId: "home",
+	runtimeBinding: undefined,
+	interactionProfile: {
+		schemaVersion: 1,
+		kind: "structured_protocol",
+		backendProfileId: "local",
+		interactionSessionId: "chat-1",
+	},
+});
+
+function Control({ work = false }: { work?: boolean }) {
+	const { switcher, dialog, confirmation } = useAgentAccountSwitch({
+		agent: work ? chat : agent,
+		binding: work ? undefined : binding,
+		port: work ? agentCredentialPort(chat.id, "local") : port,
 		transitioning: false,
 		setTransitioning: () => {},
 	});
 	return (
 		<>
-			{switcher && <AgentCredentialSwitcher {...switcher} />}
+			{confirmation ?? (switcher && <AgentCredentialSwitcher {...switcher} />)}
 			{dialog}
 		</>
 	);
@@ -102,6 +118,61 @@ describe("a switch whose new account's login the backend refused (#2662)", () =>
 		});
 	});
 	afterEach(cleanup);
+
+	it.each(["cancel", "confirm"])("lets the person %s a busy Chat switch", async (action) => {
+		useStore.setState({ agents: [chat] });
+		switchRuntime.mockRejectedValueOnce(new DureAgentRuntimeSourceActiveError(
+			new DureBackendRequestError("agent_runtime_source_busy", "busy", {
+				kind: "operation",
+				disposition: "terminal",
+			}),
+			7,
+		)).mockResolvedValue({ providerConversationRef: "conversation-1" });
+		render(<Control work />);
+		openMenu();
+		fireEvent.click(await screen.findByRole("menuitem", { name: /Work/ }));
+		const prompt = await screen.findByRole("alertdialog");
+		expect(prompt.textContent).toContain("Work");
+		expect(switchRuntime).toHaveBeenCalledExactlyOnceWith(chat.id, "work", {
+			backendProfileId: "local",
+		});
+		if (action === "cancel") {
+			fireEvent.keyDown(prompt, { key: "Escape" });
+			expect(screen.queryByRole("alertdialog")).toBeNull();
+			expect(switchRuntime).toHaveBeenCalledOnce();
+			return;
+		}
+		fireEvent.click(screen.getByRole("button", {
+			name: t("agents.runtime.discardSourceAction"),
+		}));
+		await waitFor(() => expect(switchRuntime).toHaveBeenCalledTimes(2));
+		expect(switchRuntime).toHaveBeenLastCalledWith(chat.id, "work", {
+			backendProfileId: "local",
+			sourceStopPolicy: "discard",
+			expectedSourceRevision: 7,
+		});
+	});
+
+	it("switches a Work Chat without a terminal on its own computer", async () => {
+		const other = agentFixture({
+			...chat,
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "server",
+				interactionSessionId: "chat-2",
+			},
+		});
+		useStore.setState({ agents: [other, chat] });
+		switchRuntime.mockResolvedValue({ providerConversationRef: "conversation-1" });
+		render(<Control work />);
+		openMenu();
+		fireEvent.click(await screen.findByRole("menuitem", { name: /Work/ }));
+		await waitFor(() => expect(switchRuntime).toHaveBeenCalledOnce());
+		expect(switchRuntime).toHaveBeenCalledWith(chat.id, "work", {
+			backendProfileId: "local",
+		});
+	});
 
 	it.each([
 		"provider_credential_profile_unavailable",

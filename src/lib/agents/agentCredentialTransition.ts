@@ -5,11 +5,11 @@ import {
 	unqueuedSwitchFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import { switchAgentRuntimeCredential } from "@/lib/agents/agentRuntimeTransitionAction";
+import { resolveTargetAgent } from "@/lib/agents/agentRuntimeTransitionTarget";
 import {
 	managedCredentialSwitchIdentityBlock,
-	switchesWithoutBackend,
+	usesBackendCredentialSwitch,
 } from "@/lib/agents/freshCredentialSwitch";
-import { supportsBackendRuntime } from "@/lib/agents/providers";
 import {
 	DureAgentRuntimeSourceActiveError,
 	type DureAgentRuntimeTransitionResultV1,
@@ -20,6 +20,7 @@ import {
 } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
 import { withManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
 
 export type AgentCredentialTransitionResult =
 	| {
@@ -32,28 +33,28 @@ export type AgentCredentialTransitionResult =
 /** Route credential changes to the runtime authority owning the Agent. */
 export function requestAgentCredentialTransition({
 	agentId,
+	backendProfileId,
 	targetCredentialId,
 	sourcePanelId,
 	shareConversations,
+	stopAtRevision,
 }: {
 	agentId: string;
+	backendProfileId?: string;
 	targetCredentialId: string | null;
-	sourcePanelId: string;
+	sourcePanelId: string | ((agent: Agent) => string);
 	/** The person agreed that accounts share their conversations for this
 	 * switch (`accountConversationSharing`). */
 	shareConversations?: true;
+	/** A person chose Stop and switch for this exact busy Chat. */
+	stopAtRevision?: number;
 }): Promise<AgentCredentialTransitionResult> {
 	return withManagedCredentialSwitchTransition(agentId, async () => {
-		const agent = useStore
-			.getState()
-			.agents.find((candidate) => candidate.id === agentId);
-		if (!agent) {
-			throw new Error("client_agent_runtime_transition_unavailable");
-		}
-		if (
-			supportsBackendRuntime(agent.provider) &&
-			!switchesWithoutBackend(agent)
-		) {
+		const agent = resolveTargetAgent(agentId, backendProfileId);
+		// A pane is needed only for a native replacement or its deferred queue.
+		const panel = () =>
+			typeof sourcePanelId === "string" ? sourcePanelId : sourcePanelId(agent);
+		if (usesBackendCredentialSwitch(agent)) {
 			// Asked before anything is sent or queued, for every surface: a
 			// switch that waits for a turn can't ask the person later.
 			if (
@@ -67,20 +68,32 @@ export function requestAgentCredentialTransition({
 				result = await switchAgentRuntimeCredential(
 					agentId,
 					targetCredentialId,
-					{ shareConversations },
+					{
+						shareConversations,
+						backendProfileId,
+						...(stopAtRevision !== undefined && {
+							sourceStopPolicy: "discard",
+							expectedSourceRevision: stopAtRevision,
+						}),
+					},
 				);
 			} catch (error) {
 				if (!(error instanceof DureAgentRuntimeSourceActiveError)) {
 					throw await accountSwitchFailure(agentId, targetCredentialId, error);
 				}
-				// Only a busy session, or one the stop kept unsaid, can be
-				// waited out; one the stop kept for a named cause says so now
-				// (#2662).
-				if (error.waitable && error.expectedSourceRevision !== undefined) {
+				// The deferred queue belongs to a local terminal. Never enqueue
+				// another computer's matching ID or a confirmed immediate change.
+				if (
+					error.waitable &&
+					error.expectedSourceRevision !== undefined &&
+					stopAtRevision === undefined &&
+					agent.runtimeBinding?.source === "local" &&
+					resolveTargetAgent(agentId).sessionId === agent.sessionId
+				) {
 					const scheduled = await scheduleBusyAgentCredentialSwitch(
 						agentId,
 						targetCredentialId,
-						sourcePanelId,
+						panel(),
 						error.expectedSourceRevision,
 						undefined,
 						shareConversations,
@@ -111,7 +124,7 @@ export function requestAgentCredentialTransition({
 		return requestManagedCredentialSwitch(
 			agentId,
 			targetCredentialId,
-			sourcePanelId,
+			panel(),
 		);
 	});
 }

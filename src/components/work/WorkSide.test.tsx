@@ -1218,6 +1218,7 @@ describe("WorkSide right panel", () => {
 			expect(mocks.inspectLaunch).toHaveBeenCalledWith("shared-id", "ssh-dev");
 		});
 		// Remote's inspected selection renders; local's cached presentation does not leak.
+		expect(within(aside).getByTestId("account-switcher")).toBeTruthy();
 		expect(await within(aside).findByText("Sonnet 4.6")).toBeTruthy();
 		expect(within(aside).queryByText("Opus 4.6")).toBeNull();
 
