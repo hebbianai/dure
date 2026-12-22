@@ -43,6 +43,7 @@ mod agent_runtime_stop_boundary;
 mod agent_runtime_transition_apply;
 mod agent_spawn_api;
 mod agent_spawn_children;
+mod agent_spawn_host_check;
 mod agent_spawn_parent_claim;
 mod agent_spawn_parents;
 mod agent_spawn_preview;
@@ -4503,6 +4504,9 @@ async fn dispatch_authorized(
             })
             .await
             .map_err(Into::into)
+        }
+        agent_spawn_host_check::OPERATION => {
+            boxed_operation(|| agent_spawn_host_check::read(state, &request.body)).await
         }
         agent_spawn_children::OPERATION => {
             boxed_operation(|| agent_spawn_children::list(state, &request.body)).await

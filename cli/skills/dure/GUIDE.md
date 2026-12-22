@@ -474,7 +474,8 @@ A Codex agent that asks even before `ls` or `git rev-parse` runs on a host where
 Codex can't start its sandbox, so every command in it fails. Ubuntu 24.04 is one
 until its AppArmor allows the sandbox. `codex sandbox -- true` (with Codex
 0.128, `codex sandbox linux -- true`) fails on such a host, often with a `bwrap`
-error. Setting the host up needs the user: see
+error. `dure run` checks this before the Run starts and warns on stderr, and in
+`hostWarnings` with `--json`; tell the user. Setting the host up needs the user: see
 [Codex's sandbox page](https://learn.chatgpt.com/docs/sandboxing). `auto_edit`
 alone doesn't help there, since it uses the same sandbox.
 
