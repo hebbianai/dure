@@ -3,15 +3,15 @@ import {
   publicAppControlIdentity,
   requestAppControl,
 } from "./app-control-client.mjs";
+import { formatGroupHelp } from "./command-help.mjs";
+import { PERF_COMMANDS } from "./perf-commands-help.mjs";
 
 let pageWorkNames;
 const INPUT_REPORT_CAPABILITY = "performance_report.terminal_input_v1";
 const MAX_SUMMARY_WINDOWS = 8;
-const HELP = "dure perf report [--projection terminal-input] [--json]\n" +
-  "dure perf summary [--json]";
 
 export async function runPerformanceCommand(action, options, descriptor) {
-  if (action !== "report" && action !== "summary") return HELP;
+  if (action !== "report" && action !== "summary") return formatGroupHelp(PERF_COMMANDS);
   if (options.projectionSpecified && options.projection !== "terminal-input") {
     throw new Error("--projection must be terminal-input");
   }
