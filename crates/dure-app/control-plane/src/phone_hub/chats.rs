@@ -149,12 +149,28 @@ impl BackendChats {
     }
 }
 
-/// Whether the Agent is on the chat runtime. One that was stopped takes no
-/// message, and one in a terminal is listed by its session.
-async fn on_chat(backend: &ServiceState, agent_id: &AgentIdV1) -> Result<bool, String> {
+/// Whether the Agent should be listed in the phone catalog's active chat list.
+/// Stopped and dormant (hibernated) agents are omitted so sleeping scheduled
+/// runs do not flood the mobile Work list; direct lookups still reach dormant
+/// agents so opening or messaging them wakes their runtime.
+async fn listed_on_chat(backend: &ServiceState, agent_id: &AgentIdV1) -> Result<bool, String> {
     Ok(match chat_runtime(&backend.store, agent_id).await? {
         Some(
             ChatRuntime::Running(_) | ChatRuntime::Changing(_) | ChatRuntime::RepairRequired(_),
+        ) => true,
+        Some(ChatRuntime::Stopped(_) | ChatRuntime::Dormant(_)) | None => false,
+    })
+}
+
+/// Whether a direct chat request may reach this Agent, including one that is
+/// dormant and wakes on the next message.
+async fn reachable_on_chat(backend: &ServiceState, agent_id: &AgentIdV1) -> Result<bool, String> {
+    Ok(match chat_runtime(&backend.store, agent_id).await? {
+        Some(
+            ChatRuntime::Running(_)
+            | ChatRuntime::Changing(_)
+            | ChatRuntime::RepairRequired(_)
+            | ChatRuntime::Dormant(_),
         ) => true,
         Some(ChatRuntime::Stopped(_)) | None => false,
     })
@@ -166,7 +182,7 @@ async fn all(backend: &ServiceState) -> ListedChats {
     };
     let mut listed = ListedChats::default();
     for agent in possible {
-        match on_chat(backend, &agent.agent_id).await {
+        match listed_on_chat(backend, &agent.agent_id).await {
             Ok(true) => listed.agents.push(chat_agent(agent)),
             Ok(false) => {}
             // The others are still listed, and the phone is told that this
@@ -178,7 +194,7 @@ async fn all(backend: &ServiceState) -> ListedChats {
 }
 
 async fn one(backend: &ServiceState, agent_id: &AgentIdV1) -> Result<Option<ChatAgent>, String> {
-    if !on_chat(backend, agent_id).await? {
+    if !reachable_on_chat(backend, agent_id).await? {
         return Ok(None);
     }
     let agent = backend.store.agent(agent_id).await;

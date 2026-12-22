@@ -885,3 +885,68 @@ async fn a_message_from_the_phone_leaves_a_waiting_approval_alone() {
     assert_eq!(waiting.len(), 1, "{waiting:?}");
     state.phone_hub.shutdown().await;
 }
+
+/// A hibernated (dormant) scheduled Chat agent is excluded from the phone's
+/// active `chat_sessions` catalog so sleeping runs never flood the mobile
+/// Work list as `connecting`, while direct chat timeline reads still reach it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dormant_chat_agent_is_omitted_from_the_phone_catalog_but_still_reachable() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (conversation, _provider) = chat_coordinator(&state).await;
+    let agent_id = conversation.binding.agent_id.clone();
+    let selection = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let operation_id = OperationIdV1::new("dormant-phone-catalog-1").unwrap();
+    let intent = AgentRuntimeTransitionIntentV1 {
+        schema_version: 1,
+        operation_id: operation_id.clone(),
+        idempotency_key: "dormant-phone-catalog-key-1".into(),
+        source: selection.clone(),
+        source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+            binding: conversation.binding.clone(),
+        },
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::from_option(
+            conversation.binding.provider_conversation_ref.clone(),
+        )
+        .unwrap(),
+        target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+        target_execution_profile: selection.execution_profile,
+        target_launch_selection: None,
+        workspace_move: None,
+        requested_at_ms: conversation.binding.updated_at_ms + 1,
+        pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
+        target_provider_id: None,
+    };
+    let admitted = state
+        .store
+        .admit_deferred_agent_runtime_transition(&intent)
+        .await
+        .unwrap();
+    let dormant = state
+        .store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id,
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: conversation.binding.updated_at_ms + 2,
+        })
+        .await
+        .unwrap();
+    assert!(dormant.is_dormant());
+
+    let (state, phone) = hosted(state).await;
+    assert_eq!(phone.catalog().await.chat_sessions, []);
+    let read = timeline(&phone).await;
+    assert!(
+        read.timeline.is_some(),
+        "dormant chat must stay reachable: {read:?}"
+    );
+    state.phone_hub.shutdown().await;
+}
