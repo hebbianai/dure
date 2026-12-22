@@ -24,7 +24,7 @@ const ZIG_ARCHIVE = "zig.tar.xz";
 // The pinned Zig release for each computer that builds a proof, by platform and
 // arch. exact_pin_build.rs pins the same hashes. The provenance asset carries
 // the one for a Mac with Apple silicon, which builds every proof. A Linux
-// computer downloads its own and builds the proof it runs, `target`.
+// x86_64 computer downloads its own and builds the proofs in its `targets`.
 const ZIG_HOSTS = {
   "darwin arm64": {
     name: "a Mac with Apple silicon",

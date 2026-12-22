@@ -523,8 +523,9 @@ pnpm app:linux:doctor
 
 The Linux doctor prints the missing commands/packages and its Ubuntu install
 command. A successful doctor verifies host prerequisites, not the complete
-native artifact supply. A Windows or Linux desktop build also needs native
-inputs that only a Mac with Apple silicon builds; see
+native artifact supply. A Windows desktop build also needs native inputs that
+only a Mac with Apple silicon builds, and a Linux desktop build needs a Linux
+supply, which a Mac with Apple silicon or Linux x86_64 builds; see
 [without a Mac with Apple silicon](#without-a-mac-with-apple-silicon) for the
 prepared ones to use. Once those inputs are in place, run the matching
 `pnpm app:windows:verify` / `pnpm app:windows:build` commands. The build command
@@ -625,8 +626,8 @@ fetch, so use a run started by hand for the commit you want.
 
 To build your own branch, enable Actions on your fork and start a workflow there,
 for example `gh workflow run windows-desktop.yml -R <owner>/dure --ref <branch>`
-or `gh workflow run linux-desktop.yml -R <owner>/dure --ref <branch>`. Both take a
-hosted macOS runner for their inputs. Frontend and shared-code checks need none
+or `gh workflow run linux-desktop.yml -R <owner>/dure --ref <branch>`. The
+Windows one takes a hosted macOS runner for its inputs. Frontend and shared-code checks need none
 of this. In your pull request, say which native checks you could not run.
 
 #### Hmux tests on Linux

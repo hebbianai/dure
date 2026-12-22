@@ -283,7 +283,9 @@ minute or more for a hosted Linux or Windows machine; the Macs have [their own
 line](#the-line-for-hosted-macos-runners). It goes on once no such job waits, 15
 minutes after the run started at the latest, or at once when GitHub can't be
 read, and it never fails the run. Its step summary names what it gave way to
-([script](../../scripts/pull-request-turn.mjs)).
+([script](../../scripts/pull-request-turn.mjs)). A pull request's run of the
+Linux package workflow gives way the same way before it builds, in a job of its
+own and without a lane.
 
 On a calm day a lane costs a pull request about half a minute. When the machines
 are full, a run also waits behind the others in its lane, each of which still
@@ -358,10 +360,9 @@ passes.
 
 Every workflow that pull requests run keeps one run in flight per pull request:
 a newer update cancels the older run. Merging or closing the pull request also
-starts a run of the three that can wait for hosted macOS runners (public
+starts a run of the three that can wait in a line for hosted runners (public
 repository checks, Windows and Linux desktop): it runs no job and only cancels
-the run still going, which GitHub would leave going and in the line for those
-runners. Runs for pushes,
+the run still going, which GitHub would leave going and in that line. Runs for pushes,
 dispatches, releases and schedules are never cancelled by a newer run. When an
 entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
 the entries behind it with new runs; the

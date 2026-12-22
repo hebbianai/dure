@@ -9,7 +9,7 @@ const workflow = parse(readFileSync(resolve(repositoryRoot, ".github/workflows/l
 const repository = "hebbianai/dure";
 // Evaluates a GitHub expression as JavaScript, with its status functions.
 const evaluate = (source, context) =>
-  runInNewContext(String(source).replace(/^\$\{\{\s*|\s*\}\}$/g, ""), { always: () => true, ...context });
+  runInNewContext(String(source).replace(/^\$\{\{\s*|\s*\}\}$/g, ""), { always: () => true, cancelled: () => false, ...context });
 
 describe("the nightly Linux package build of main (#2269)", () => {
   it("builds main every night in this repository, and on pull requests and request as before", () => {
@@ -27,7 +27,25 @@ describe("the nightly Linux package build of main (#2269)", () => {
     expect(workflow.jobs.packages.with.ref).toBe("${{ inputs.ref || github.sha }}");
     // Its jobs run on hosted Linux alone, so it waits for no hosted macOS turn.
     expect(workflow.jobs).not.toHaveProperty("macos-turn");
-    expect(workflow.jobs.packages.needs).toBeUndefined();
+    // It builds whether or not a pull request's run gave way first, but not once
+    // the run is cancelled.
+    expect(workflow.jobs.packages.needs).toBe("give-way");
+    expect(evaluate(workflow.jobs.packages.if, { cancelled: () => true, github: { event_name: "pull_request", event: {}, repository } })).toBe(false);
+  });
+
+  it("gives way on a pull request while main or release work waits for a hosted Linux machine, and never fails for it (#2866)", () => {
+    const giveWay = workflow.jobs["give-way"];
+    const gives = (github, vars = {}) => evaluate(giveWay.if, { github: { event: {}, repository, ...github }, vars });
+    expect(gives({ event_name: "pull_request" })).toBe(true);
+    expect(gives({ event_name: "pull_request" }, { PULL_REQUESTS_GIVE_WAY: "off" })).toBe(false);
+    expect(gives({ event_name: "pull_request", event: { action: "closed" } })).toBe(false);
+    for (const event_name of ["schedule", "workflow_dispatch"]) expect(gives({ event_name }), event_name).toBe(false);
+    expect(giveWay["runs-on"]).toBe("ubuntu-24.04");
+    expect(giveWay.permissions).toEqual({ contents: "read", actions: "read" });
+    const step = giveWay.steps.at(-1);
+    expect(step).toMatchObject({ "continue-on-error": true, env: { GH_TOKEN: "${{ github.token }}" }, run: "node scripts/pull-request-turn.mjs" });
+    // The step ends 15 minutes after the run started; the job has room for its setup.
+    expect(giveWay["timeout-minutes"]).toBeGreaterThanOrEqual(step["timeout-minutes"] + 5);
   });
 
   it("keeps one issue open while a night fails to build or start the packages", () => {

@@ -48,12 +48,43 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Every job runs on hosted Linux, so none waits for a hosted macOS turn.
+  # Every job runs on hosted Linux. A pull request's run first gives way while
+  # main or release work waits for a hosted Linux machine, as the public checks
+  # do: the release's Linux supply is such work (#2866). It never fails the run
+  # and ends 15 minutes after the run started at the latest
+  # (scripts/pull-request-turn.mjs).
+  give-way:
+    name: Give way to merges and releases
+    if: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' && vars.PULL_REQUESTS_GIVE_WAY != 'off' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Give way to merges and releases
+        continue-on-error: true
+        timeout-minutes: 19
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/pull-request-turn.mjs
+
   packages:
     name: Linux packages
+    needs: give-way
     # A fork's copy of the schedule, and a closed pull request's run, build
-    # nothing.
-    if: ${{ github.event.action != 'closed' && (github.event_name != 'schedule' || github.repository == 'hebbianai/dure') }}
+    # nothing. Every other run builds once the step above is done or skipped.
+    if: ${{ !cancelled() && github.event.action != 'closed' && (github.event_name != 'schedule' || github.repository == 'hebbianai/dure') }}
     permissions:
       contents: read
       # The build reads a release's compiled dependencies only for a release.

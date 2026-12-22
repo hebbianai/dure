@@ -3,8 +3,9 @@ name: Linux desktop package build
 # Builds unsigned Linux x86_64 and arm64 AppImage and Debian packages and starts
 # each one under a virtual display. The release workflow calls this with the
 # version-only tag commit; its own signing job adds the updater signatures. Pull
-# requests and dispatches call it through linux-desktop.yml, which first waits
-# its hosted macOS turn; the release never waits.
+# requests and dispatches call it through linux-desktop.yml, where a pull
+# request's run first gives way to main and release work; the release never
+# waits.
 on:
   workflow_call:
     inputs:
@@ -46,8 +47,8 @@ jobs:
     # compile C code with the pinned Ghostty Zig toolchain. Its Linux x86_64
     # build gives both Linux musl proofs the same bytes as a Mac does (the
     # proof script pins them), so a hosted Linux runner builds them for both
-    # Linux architectures, and no Mac waits for this job. A release's macOS
-    # build takes the SSH host runtimes and the helper from here too.
+    # Linux architectures instead of a Mac. A release's macOS build waits for
+    # this job and takes the SSH host runtimes and the helper from here too.
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
