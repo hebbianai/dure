@@ -51,7 +51,7 @@ const remoteBuildId = (target) => `0.2.63+fixture.dure.${target}.release`;
  * Builds that write labelled bytes where the real scripts write binaries. An
  * SSH tree's binaries hold the id `binaryId` names, as Cargo embeds it.
  */
-function supply(root, output, calls = [], host = { platform: "darwin", arch: "arm64" }, { binaryId = remoteBuildId, fail } = {}) {
+function supply(root, output, calls = [], host = { platform: "darwin", arch: "arm64" }, { binaryId = remoteBuildId, fail, environment = {} } = {}) {
   return supplyLinuxDesktop({
     root,
     output,
@@ -60,6 +60,7 @@ function supply(root, output, calls = [], host = { platform: "darwin", arch: "ar
       PATH: process.env.PATH,
       CARGO_BUILD_TARGET: "inherited-target",
       CARGO_BUILD_BUILD_DIR: "inherited-build-directory",
+      ...environment,
     },
     execute(command, args, options) {
       const buildDirectory = options.env.CARGO_BUILD_BUILD_DIR;
@@ -160,6 +161,16 @@ test("an SSH tree whose binary lacks its own build id fails the supply", () => {
   // As if Cargo had reused the sidecar build's crate for the tree's runtime.
   expect(() => supply(root, path.join(parent, "supply"), [], undefined, { binaryId: () => "0.2.63+fixture" }))
     .toThrow(`${path.join(parent, "supply/hmux-remote", targets[0])} hmux-runtime was not built with its build id ${remoteBuildId(targets[0])}`);
+});
+
+test("the build directory is made in the Cargo target directory the caller names", () => {
+  const { parent, root } = repository();
+  const calls = [];
+  const targetDirectory = path.join(parent, "cargo-target");
+  supply(root, path.join(parent, "supply"), calls, undefined, { environment: { CARGO_TARGET_DIR: targetDirectory } });
+  expect(path.dirname(calls[2].buildDirectory)).toBe(targetDirectory);
+  expect(fs.readdirSync(targetDirectory)).toEqual([]);
+  expect(fs.existsSync(path.join(root, "hmux/target"))).toBe(false);
 });
 
 test("a failed build still removes the shared build directory", () => {

@@ -52,20 +52,22 @@ function undeclaredInputs(sources) {
   const reads = new Set();
   const problems = [];
   const declared = new Set();
-  for (const { file, source } of sources) {
-    for (const [call, argument] of source.matchAll(/\benv::var(?:_os)?\s*\(([^)]*)\)/g)) {
-      const name = /^\s*"(\w+)"\s*$/.exec(argument)?.[1];
-      if (name) reads.add(name);
-      else problems.push(`${file} reads a variable it does not name: ${call}`);
+  for (const { file, source: text } of sources) {
+    // Code only: a comment neither reads nor declares anything.
+    const source = text.replace(/^\s*\/\*[\s\S]*?\*\//gm, "").replace(/^\s*\/\/.*$/gm, "");
+    // Every mention of a read must be a call that names its variable, so a
+    // read passed along as a function (`.map(env::var)`) fails too.
+    for (const [mention, function_, name] of source.matchAll(/\benv::(vars?(?:_os)?)\b(?:\s*\(\s*"(\w+)"\s*\))?/g)) {
+      if (function_.startsWith("vars")) problems.push(`${file} reads every variable: ${mention}`);
+      else if (name) reads.add(name);
+      else problems.push(`${file} reads a variable it does not name: ${mention}`);
     }
-    for (const [call] of source.matchAll(/\benv::vars(?:_os)?\s*\(/g)) {
-      problems.push(`${file} reads every variable: ${call}`);
-    }
-    for (const [use] of source.matchAll(/\buse\s+std::env::[^;]+;/g)) {
+    // Reads under another name; `use std::env;` keeps them as env::var.
+    for (const [use] of source.matchAll(/\buse\s+[^;]*\benv\s*(?:::|as\b)[^;]*;/g)) {
       problems.push(`${file} imports an environment read the scan cannot follow: ${use}`);
     }
     for (const [, name] of source.matchAll(/\b(?:option_env|env)!\s*\(\s*"(\w+)"/g)) reads.add(name);
-    for (const [, name] of source.matchAll(/cargo::?rerun-if-env-changed=(\w+)/g)) declared.add(name);
+    for (const [, name] of source.matchAll(/\bprintln!\s*\(\s*"cargo::?rerun-if-env-changed=(\w+)"\s*\)/g)) declared.add(name);
   }
   for (const name of [...reads].sort()) {
     if (!cargoSet(name) && !declared.has(name)) problems.push(`reads ${name} without cargo:rerun-if-env-changed=${name}`);
@@ -104,12 +106,21 @@ test("a build id input without its rerun line fails the scan", () => {
 
 test("reads the scan cannot name fail it", () => {
   const file = "build.rs";
-  expect(undeclaredInputs([{ file, source: 'let name = "HMUX_X"; std::env::var(name);' }]).problems)
-    .toEqual(["build.rs reads a variable it does not name: env::var(name)"]);
-  expect(undeclaredInputs([{ file, source: "for (key, _) in std::env::vars() {}" }]).problems)
-    .toEqual(["build.rs reads every variable: env::vars("]);
-  expect(undeclaredInputs([{ file, source: 'use std::env::var;\nvar("HMUX_X");' }]).problems)
-    .toEqual(["build.rs imports an environment read the scan cannot follow: use std::env::var;"]);
-  expect(undeclaredInputs([{ file, source: 'option_env!("HMUX_X"); env::var_os("TARGET");' }]).problems)
+  const problems = (source) => undeclaredInputs([{ file, source }]).problems;
+  expect(problems('let name = "HMUX_X"; std::env::var(name);'))
+    .toEqual(["build.rs reads a variable it does not name: env::var"]);
+  expect(problems('["HMUX_X"].map(env::var_os);'))
+    .toEqual(["build.rs reads a variable it does not name: env::var_os"]);
+  expect(problems("for (key, _) in std::env::vars() {}")).toEqual(["build.rs reads every variable: env::vars"]);
+  for (const use of ["use std::env::var;", "use std::{env::var_os, fs};", "use std::env as environment;"]) {
+    expect(problems(`${use}\nfn main() {}`)).toContain(`build.rs imports an environment read the scan cannot follow: ${use}`);
+  }
+  expect(problems("use std::env;\nuse std::{env, fs};")).toEqual([]);
+  expect(problems('option_env!("HMUX_X"); env::var_os("TARGET");'))
     .toEqual(["reads HMUX_X without cargo:rerun-if-env-changed=HMUX_X"]);
+  // A declaration counts only as code that prints it.
+  for (const comment of ['// println!("cargo:rerun-if-env-changed=HMUX_X");', '/* cargo:rerun-if-env-changed=HMUX_X */']) {
+    expect(problems(`${comment}\nenv::var("HMUX_X");`)).toEqual(["reads HMUX_X without cargo:rerun-if-env-changed=HMUX_X"]);
+  }
+  expect(problems('println!("cargo::rerun-if-env-changed=HMUX_X"); env::var("HMUX_X");')).toEqual([]);
 });
