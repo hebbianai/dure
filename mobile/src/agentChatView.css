@@ -109,6 +109,13 @@
   overflow-wrap: anywhere;
 }
 
+.agent-chat__card-problem {
+  margin: 0;
+  color: var(--error);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
 /* The files a request changes: what happens to each beside its path, which
  * takes as many lines as it needs. */
 .agent-chat__file-group {
@@ -201,14 +208,47 @@
   gap: 8px;
 }
 
+.agent-chat__options--described {
+  flex-direction: column;
+}
+
+.agent-chat__options--described > .agent-chat__option {
+  width: 100%;
+  border-radius: 12px;
+}
+
 .agent-chat__option {
   min-height: 36px;
-  padding: 0 12px;
+  max-width: 100%;
+  padding: 6px 12px;
   border: 1px solid var(--glass-edge);
   border-radius: 18px;
   background: none;
   color: var(--foreground);
   font: 400 calc(14 * var(--type))/1.429 var(--font-ui);
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.agent-chat__option--described {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 12px;
+}
+
+.agent-chat__option-label {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.agent-chat__option-description {
+  color: var(--muted-foreground);
+  font: 400 calc(12 * var(--type))/1.38 var(--font-ui);
+  overflow-wrap: anywhere;
 }
 
 .agent-chat__option[aria-pressed="true"] {

@@ -301,4 +301,69 @@ describe("createHomeChatRequests", () => {
 		expect(act).toHaveBeenCalledTimes(1);
 		requests.dispose();
 	});
+
+	it("marks answer_on_computer, blocks further Allow sends, and keeps that state if Deny is cancelled (#3560)", async () => {
+		const read = vi.fn(async () => timeline([permission]));
+		const act = vi.fn(
+			async (): Promise<AgentChatActionAnswer> => ({
+				state: "refused",
+				code: "rejected",
+				reason: "answer_on_computer",
+			}),
+		);
+		let gateOutcome: "passed" | "cancelled" = "passed";
+		const requests = requestsWith({
+			read,
+			act,
+			approvalGate: () =>
+				createApprovalGate({
+					enabled: () => true,
+					confirm: async () => gateOutcome,
+					refused: () => {},
+				}),
+			changed: vi.fn(),
+			readAgain: vi.fn(),
+			actionId: () => "act-1",
+		});
+
+		const sessions = [session("chat-1", "blocked")];
+		requests.observe(cardsFor(sessions));
+		await flush();
+		const [card] = cardsFor(sessions, requests.pending());
+		const key = needsYouKey(card);
+
+		expect(await requests.answer(card, "req-1", { kind: "permission", allow: true, shown: { scope: "once" } })).toBe(
+			false,
+		);
+		await flush();
+		expect(requests.answers()[key]).toMatchObject({
+			requestId: "req-1",
+			state: "failed",
+			answerOnComputer: true,
+			problem: { key: "agentChat.refused.answerOnComputer" },
+		});
+
+		// A second Allow attempt for the same request is blocked locally.
+		expect(await requests.answer(card, "req-1", { kind: "permission", allow: true, shown: { scope: "once" } })).toBe(
+			false,
+		);
+		expect(act).toHaveBeenCalledTimes(1);
+
+		// Cancelling the approval sheet on Deny keeps answerOnComputer and the reason intact.
+		gateOutcome = "cancelled";
+		expect(await requests.answer(card, "req-1", { kind: "permission", allow: false })).toBe(false);
+		expect(requests.answers()[key]).toMatchObject({
+			requestId: "req-1",
+			state: "failed",
+			answerOnComputer: true,
+			problem: { key: "agentChat.refused.answerOnComputer" },
+		});
+
+		// Deny still goes through when confirmed.
+		gateOutcome = "passed";
+		act.mockResolvedValueOnce({ state: "done" });
+		expect(await requests.answer(card, "req-1", { kind: "permission", allow: false })).toBe(true);
+		expect(act).toHaveBeenCalledTimes(2);
+		requests.dispose();
+	});
 });

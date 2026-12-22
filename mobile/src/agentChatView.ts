@@ -48,9 +48,12 @@ import {
 } from "./agentChat";
 import { requestFiles } from "./agentChatFiles";
 import {
+  canAllowPermission,
+  hasOptionDescriptions,
   permissionAnswer,
   permissionRules,
   permissionTitle,
+  questionOptionButton,
   sendAgentChatAnswer,
 } from "./agentChatPending";
 import { parsePendingReconnect } from "@/lib/agents/chat/agentPendingPresentation";
@@ -238,6 +241,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const drafts = new Map<string, { selections: ReadonlySet<number>[]; others: string[] }>();
   /** The connectors whose page was opened from here, by request. */
   const opened = new Set<string>();
+  /** Permission requests the computer refused Allow on (`answer_on_computer`, #3560). */
+  const refusedAllow = new Map<string, AgentChatNotice>();
 
   const older = element("button", "agent-chat__older", t("agentChat.older"));
   older.type = "button";
@@ -371,8 +376,14 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       if (outcome.state === "done") {
         notice = undefined;
         drafts.delete(pending.request_id);
+        refusedAllow.delete(pending.request_id);
       } else if (outcome.state === "failed") {
-        notice = outcome.notice;
+        if (outcome.answerOnComputer) {
+          refusedAllow.set(pending.request_id, outcome.notice);
+          notice = undefined;
+        } else {
+          notice = outcome.notice;
+        }
       } else {
         cancelled = true;
       }
@@ -387,9 +398,16 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     const card = element("div", "agent-chat__card");
     const files = requestFiles(pending);
     const rules = permissionRules(pending);
+    const refusedNotice = refusedAllow.get(pending.request_id);
+    const allowOffered = canAllowPermission(rules, refusedNotice !== undefined);
     card.append(element("p", "agent-chat__card-title", permissionTitle(rules, files.length > 0)), ...files);
     if (rules.summary) card.append(element("pre", "chat__approval-summary", rules.summary));
     if (!rules.allowable) card.append(element("p", "agent-chat__card-hint", t("agentChat.permission.hint")));
+    if (refusedNotice) {
+      const problem = element("p", "agent-chat__card-problem", t(refusedNotice.key, refusedNotice.values));
+      problem.setAttribute("role", "alert");
+      card.append(problem);
+    }
     const actions = element("div", "agent-chat__card-actions");
     const choose = (allow: boolean, className: string, label: string) => {
       const button = element("button", `pair-button ${className}`, label);
@@ -400,7 +418,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       actions.append(button);
     };
     choose(false, "pair-button--outline", t("agentChat.permission.deny"));
-    if (rules.allowable && rules.allowLabel) choose(true, "pair-button--solid", t(rules.allowLabel));
+    if (allowOffered && rules.allowLabel) choose(true, "pair-button--solid", t(rules.allowLabel));
     card.append(actions);
     return card;
   };
@@ -430,13 +448,15 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       card.append(
         withMessageLang(element("p", "agent-chat__card-title", question.question), question.question),
       );
-      const options = element("div", "agent-chat__options");
+      const described = hasOptionDescriptions(question.options);
+      const options = element(
+        "div",
+        described ? "agent-chat__options agent-chat__options--described" : "agent-chat__options",
+      );
       question.options.forEach((option, optionIndex) => {
-        const button = withMessageLang(element("button", "agent-chat__option", option.label), option.label);
-        button.type = "button";
+        const button = questionOptionButton(option, "agent-chat");
         const selected = draft.selections[index]?.has(optionIndex) === true;
         button.setAttribute("aria-pressed", String(selected));
-        if (option.description) button.title = option.description;
         presses.wire(button, pending.request_id, () => false, () => {
           draft.selections[index] = choose(draft.selections[index], optionIndex, question.multi_select);
           for (const [other, node] of [...options.children].entries()) {
@@ -511,7 +531,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   let cardsDrawn = "";
   const paintCards = () => {
     const pending = fallback ? [] : (timeline?.pending ?? []);
-    const drawn = JSON.stringify([pending, answering, [...opened]]);
+    const drawn = JSON.stringify([pending, answering, [...opened], [...refusedAllow.entries()]]);
     if (drawn === cardsDrawn) return;
     cardsDrawn = drawn;
     presses.place(pending.map((request) => request.request_id));
@@ -533,7 +553,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       );
       cards.hidden = pending.length === 0;
     });
-    for (const kept of [drafts, opened]) {
+    for (const kept of [drafts, opened, refusedAllow]) {
       for (const id of kept.keys()) {
         if (!pending.some((request) => request.request_id === id)) kept.delete(id);
       }

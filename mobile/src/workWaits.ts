@@ -15,9 +15,12 @@ import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
 import { requestFiles } from "./agentChatFiles";
 import {
+	canAllowPermission,
 	type ChatRequestAnswer,
+	hasOptionDescriptions,
 	permissionAnswer,
 	permissionTitle,
+	questionOptionButton,
 	singleChoiceAnswer,
 } from "./agentChatPending";
 import type { AgentChatAnswer } from "./agentChatPendingWire";
@@ -164,6 +167,22 @@ export function waitExited(card: NeedsYouCard): boolean {
 }
 
 /**
+ * Tapping anywhere on a Needs you card outside its own interactive controls
+ * opens that agent's conversation, never triggering an answer button (#3573).
+ */
+export function wireCardOpen(item: HTMLElement, open: () => void): void {
+	item.classList.add("needs-you__card--openable");
+	item.addEventListener("click", (event) => {
+		const target = event.target;
+		if (target instanceof Element && target.closest("button, a, input, textarea, select, [role='button']")) {
+			return;
+		}
+		if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
+		open();
+	});
+}
+
+/**
  * The approval as its row draws it, under the row's `head`: what it asks, all
  * of the request's text, and the answers. Allow and Deny where the computer
  * takes them; elsewhere why not, and Open the terminal.
@@ -193,6 +212,9 @@ export function renderApprovalRow(
 	// answered.
 	const chat = opensChatOnly(row.source.session);
 	const inTerminal = !chat && choices.length === 0;
+	const terminal = actions.openTerminal ?? actions.open;
+	const openCard = () => (inTerminal ? terminal : actions.open)(row.source);
+	wireCardOpen(item, openCard);
 	// The head's badge already says it waits for an approval; only a request
 	// read in full adds its question.
 	if (approval)
@@ -213,7 +235,6 @@ export function renderApprovalRow(
 	if (inTerminal) item.append(element("p", "needs-you__elsewhere", t("chat.approval.inTerminal")));
 
 	const buttons = element("div", "needs-you__actions");
-	const terminal = actions.openTerminal ?? actions.open;
 	// What the row leaves to the terminal, read on the way to the answers.
 	const unshown = approval && approvalUnshownLine(approval.request, () => terminal(row.source));
 	if (unshown) buttons.append(unshown);
@@ -223,7 +244,7 @@ export function renderApprovalRow(
 		inTerminal ? t("chat.openTerminal") : (actions.openLabel ?? t("home.needsYou.open")),
 	);
 	open.type = "button";
-	open.addEventListener("click", () => (inTerminal ? terminal : actions.open)(row.source));
+	open.addEventListener("click", openCard);
 	buttons.append(open);
 	for (const choice of approval && answerApproval ? choices : []) {
 		const button = element(
@@ -256,9 +277,13 @@ function renderChatPermissionRow(
 	const key = needsYouKey(card);
 	const answer = chatAnswers[key];
 	const answerChat = actions.answerChat;
+	const refusedOnComputer = answer?.requestId === pending.request_id && answer.answerOnComputer === true;
+	const allowOffered = canAllowPermission(rules, refusedOnComputer);
 	const item = element("li", "needs-you__card work-approval");
 	item.dataset.needsYou = row.sessionId;
 	item.dataset.request = key;
+	const openCard = () => actions.open(row.source);
+	wireCardOpen(item, openCard);
 	item.append(head);
 
 	const files = requestFiles(pending);
@@ -282,7 +307,7 @@ function renderChatPermissionRow(
 		actions.openLabel ?? t("home.needsYou.open"),
 	);
 	open.type = "button";
-	open.addEventListener("click", () => actions.open(row.source));
+	open.addEventListener("click", openCard);
 	buttons.append(open);
 	if (answerChat) {
 		const choose = (allow: boolean, className: string, label: string) => {
@@ -297,7 +322,7 @@ function renderChatPermissionRow(
 			buttons.append(button);
 		};
 		choose(false, "needs-you__action", t("agentChat.permission.deny"));
-		if (rules.allowable && rules.allowLabel) {
+		if (allowOffered && rules.allowLabel) {
 			choose(true, "needs-you__action needs-you__action--primary", t(rules.allowLabel));
 		}
 	}
@@ -322,6 +347,8 @@ export function renderChatQuestionRow(
 	const item = element("li", "needs-you__card work-approval work-question");
 	item.dataset.needsYou = row.sessionId;
 	item.dataset.request = key;
+	const openCard = () => actions.open(row.source);
+	wireCardOpen(item, openCard);
 	item.append(head);
 
 	const header = question.header?.trim();
@@ -333,13 +360,15 @@ export function renderChatQuestionRow(
 		item.append(problem);
 	}
 
-	const options = element("div", "needs-you__options");
+	const described = hasOptionDescriptions(question.options);
+	const options = element(
+		"div",
+		described ? "needs-you__options needs-you__options--described" : "needs-you__options",
+	);
 	options.setAttribute("role", "group");
 	options.setAttribute("aria-label", t("team.question.options"));
 	question.options.forEach((option, index) => {
-		const button = withMessageLang(element("button", "needs-you__option", option.label), option.label);
-		button.type = "button";
-		if (option.description) button.title = option.description;
+		const button = questionOptionButton(option, "needs-you");
 		const payload = singleChoiceAnswer(question, index);
 		if (answerChat && payload) {
 			presses.wire(
@@ -362,7 +391,7 @@ export function renderChatQuestionRow(
 		actions.openLabel ?? t("home.needsYou.open"),
 	);
 	open.type = "button";
-	open.addEventListener("click", () => actions.open(row.source));
+	open.addEventListener("click", openCard);
 	buttons.append(open);
 	item.append(buttons);
 	return item;

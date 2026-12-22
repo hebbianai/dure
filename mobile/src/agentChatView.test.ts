@@ -1099,6 +1099,141 @@ describe("the chat of a chat-owned agent", () => {
     });
   });
 
+  it("shows option descriptions whole on the chat's question card without hover (#3560)", async () => {
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            pending: [
+              {
+                request_id: "request-desc",
+                kind: "question",
+                questions: [
+                  {
+                    id: "db",
+                    question: "Which database?",
+                    options: [
+                      { label: "SQLite", description: "Fast local file store with zero external dependencies." },
+                      { label: "Postgres", description: "Shared network database for multi-node deployments." },
+                    ],
+                    multi_select: false,
+                    allow_other: false,
+                    is_secret: false,
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      ),
+    });
+    await flush();
+
+    const list = container.querySelector(".agent-chat__options");
+    expect(list?.classList.contains("agent-chat__options--described")).toBe(true);
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__option")];
+    expect(buttons).toHaveLength(2);
+    expect(buttons.map((button) => button.title)).toEqual(["", ""]);
+    expect(buttons.map((button) => button.querySelector(".agent-chat__option-label")?.textContent)).toEqual([
+      "SQLite",
+      "Postgres",
+    ]);
+    expect(buttons.map((button) => button.querySelector(".agent-chat__option-description")?.textContent)).toEqual([
+      "Fast local file store with zero external dependencies.",
+      "Shared network database for multi-node deployments.",
+    ]);
+  });
+
+  it("drops Allow on the chat's permission card after answer_on_computer and keeps Deny and the reason (#3560)", async () => {
+    vi.useFakeTimers();
+    try {
+      let pending: AgentChatTimeline["pending"] = [
+        {
+          request_id: "request-computer",
+          kind: "permission",
+          tool_name: "Bash",
+          display_name: null,
+          summary: "npm publish",
+          whole: true,
+        },
+      ];
+      const act = vi.fn(
+        async (action: Parameters<AgentChatViewOptions["act"]>[0]): Promise<AgentChatActionAnswer> => {
+          if (action.kind === "answer" && action.answer.kind === "permission" && action.answer.allow) {
+            return { state: "refused", code: "rejected", reason: "answer_on_computer" };
+          }
+          pending = [];
+          return { state: "done" };
+        },
+      );
+      const { container } = open({
+        fetch: vi.fn(async () => answer(timeline({ pending }))),
+        act,
+      });
+      await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+
+      const cardButtons = () =>
+        [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__card button")].map((b) => b.textContent);
+      expect(cardButtons()).toEqual([t("agentChat.permission.deny"), t("agentChat.permission.allow")]);
+
+      const allow = [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__card button")].find(
+        (button) => button.textContent === t("agentChat.permission.allow"),
+      )!;
+      allow.dispatchEvent(new Event("pointerdown"));
+      allow.dispatchEvent(new MouseEvent("click", { detail: 1 }));
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(cardButtons()).toEqual([t("agentChat.permission.deny")]);
+      const problem = container.querySelector(".agent-chat__card-problem");
+      expect(problem?.getAttribute("role")).toBe("alert");
+      expect(problem?.textContent).toBe(t("agentChat.refused.answerOnComputer"));
+      // Reason stays on the card rather than duplicating in the composer note.
+      expect(container.querySelector<HTMLElement>(".chat__note")?.hidden).toBe(true);
+
+      // Deny still works on the same request.
+      const deny = [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__card button")].find(
+        (button) => button.textContent === t("agentChat.permission.deny"),
+      )!;
+      deny.dispatchEvent(new Event("pointerdown"));
+      deny.dispatchEvent(new MouseEvent("click", { detail: 1 }));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(act).toHaveBeenCalledTimes(2);
+      expect(container.querySelectorAll(".agent-chat__card")).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("draws quoted lines in an opened child-results notice without raw > (#2321)", async () => {
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              {
+                sequence: 1,
+                kind: "message",
+                role: "user",
+                text: "Final response:\n> `pnpm changelog` failed: no tag for 0.2.",
+                notice: {
+                  kind: "child_results",
+                  parts: [{ name: "release-check", outcome: "error" }],
+                },
+              },
+            ],
+          }),
+        ),
+      ),
+    });
+    await flush();
+
+    const quote = container.querySelector('[data-notice="child_results"] blockquote.chat__quote');
+    expect(quote).not.toBeNull();
+    expect(quote?.textContent).toBe("pnpm changelog failed: no tag for 0.2.");
+    expect(quote?.querySelector("code.chat__inline-code")?.textContent).toBe("pnpm changelog");
+    expect(quote?.textContent).not.toContain(">");
+  });
+
   /** A turn that failed on an overloaded provider, as a computer since #2010 sends it. */
   const overloaded = (overrides: Partial<AgentChatTimeline> = {}) =>
     timeline({

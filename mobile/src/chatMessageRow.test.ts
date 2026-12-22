@@ -174,4 +174,28 @@ describe("an agent's message on the phone", () => {
 		expect(row("agent", "It is _done_ and *checked*.").querySelectorAll("em")).toHaveLength(2);
 		expect(row("agent", "call snake_case_name or 2 * 3 * 4").querySelector("em")).toBeNull();
 	});
+
+	it("draws Markdown quote blocks with inset blockquote elements and no raw > (#2321)", () => {
+		const drawn = row(
+			"agent",
+			[
+				"Summary:",
+				"> `pnpm changelog` failed: no tag for 0.2.",
+				"> Check **release** tags.",
+			].join("\n"),
+		);
+		const quotes = drawn.querySelectorAll("blockquote.chat__quote");
+		expect(quotes).toHaveLength(1);
+		expect(quotes[0].querySelector("br")).not.toBeNull();
+		expect(quotes[0].textContent).toContain("pnpm changelog failed: no tag for 0.2.");
+		expect(quotes[0].textContent).toContain("Check release tags.");
+		expect(quotes[0].querySelector("code.chat__inline-code")?.textContent).toBe("pnpm changelog");
+		expect(quotes[0].querySelector("strong")?.textContent).toBe("release");
+		expect(quotes[0].textContent).not.toContain(">");
+
+		// Nested quotes stay one blockquote deep.
+		const nested = row("agent", "> outer\n> > inner");
+		expect(nested.querySelectorAll("blockquote.chat__quote")).toHaveLength(1);
+		expect(nested.querySelector("blockquote blockquote")).toBeNull();
+	});
 });

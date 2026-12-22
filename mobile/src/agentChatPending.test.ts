@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+	canAllowPermission,
+	hasOptionDescriptions,
 	homeChatRequestFor,
 	inlineChatQuestion,
+	optionDescription,
 	permissionAnswer,
 	permissionRules,
 	permissionTitle,
+	questionOptionButton,
 	sendAgentChatAnswer,
 	singleChoiceAnswer,
 } from "./agentChatPending";
@@ -223,5 +227,59 @@ describe("sendAgentChatAnswer", () => {
 			state: "failed",
 			notice: { key: "agentChat.notReached", giveBack: false },
 		});
+
+		const answerOnComputer = await sendAgentChatAnswer(
+			"req-5",
+			{ kind: "permission", allow: true, shown: { scope: "once" } },
+			{
+				act: vi.fn(async () => ({
+					state: "refused" as const,
+					code: "rejected" as const,
+					reason: "answer_on_computer",
+				})),
+				actionId: () => "a-6",
+			},
+		);
+		expect(answerOnComputer).toEqual({
+			state: "failed",
+			notice: { key: "agentChat.refused.answerOnComputer", giveBack: false },
+			answerOnComputer: true,
+		});
+	});
+});
+
+describe("option descriptions and computer-only refusal (#3560)", () => {
+	it("draws an option's description whole inside its button without relying on hover title", () => {
+		expect(optionDescription({ label: "SQLite", description: "  " })).toBeUndefined();
+		expect(hasOptionDescriptions([{ label: "SQLite" }, { label: "Postgres", description: "Managed" }])).toBe(true);
+		expect(hasOptionDescriptions([{ label: "SQLite" }, { label: "Postgres" }])).toBe(false);
+
+		const plain = questionOptionButton({ label: "SQLite" }, "needs-you");
+		expect(plain.className).toBe("needs-you__option");
+		expect(plain.textContent).toBe("SQLite");
+		expect(plain.title).toBe("");
+
+		const described = questionOptionButton(
+			{ label: "Postgres", description: "Use the shared production cluster with read replicas." },
+			"agent-chat",
+		);
+		expect(described.className).toBe("agent-chat__option agent-chat__option--described");
+		expect(described.title).toBe("");
+		expect(described.querySelector(".agent-chat__option-label")?.textContent).toBe("Postgres");
+		expect(described.querySelector(".agent-chat__option-description")?.textContent).toBe(
+			"Use the shared production cluster with read replicas.",
+		);
+	});
+
+	it("drops Allow once the computer refused it for that request", () => {
+		const rules = permissionRules({
+			request_id: "req-1",
+			kind: "permission",
+			tool_name: "Bash",
+			summary: "npm publish",
+			whole: true,
+		});
+		expect(canAllowPermission(rules, false)).toBe(true);
+		expect(canAllowPermission(rules, true)).toBe(false);
 	});
 });

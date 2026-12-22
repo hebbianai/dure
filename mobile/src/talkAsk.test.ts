@@ -207,6 +207,12 @@ describe("the card above the box (#3113)", () => {
 		node?.querySelector("button")?.click();
 		expect(act.openTerminal).toHaveBeenCalledWith(card.view.row.source);
 		expect(act.answerApproval).not.toHaveBeenCalled();
+
+		// Tapping the card outside its button also opens the terminal (#3573).
+		act.openTerminal.mockClear();
+		node?.querySelector<HTMLElement>(".needs-you__ask")?.click();
+		expect(act.openTerminal).toHaveBeenCalledTimes(1);
+		expect(act.openTerminal).toHaveBeenCalledWith(card.view.row.source);
 	});
 
 	it("renders a chat-owned agent's approval and single-choice question inline above the box (#2471)", async () => {

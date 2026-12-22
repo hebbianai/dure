@@ -28,7 +28,9 @@ import { renderHomeScreen, type CensusModel } from "./censusView";
 import { recoveryText } from "./agentRowText";
 import { homeRows, needsYou, type NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
-import { needsYouKey } from "./workWaits";
+import { projectWork, workItems } from "./workList";
+import { renderWorkList } from "./workListView";
+import { needsYouKey, placeWaits, type WaitActions } from "./workWaits";
 import { preserveHomeScroll } from "./homeScroll";
 import type { PushActivation } from "./pushActivation";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
@@ -1301,12 +1303,176 @@ describe("answering from home", () => {
 				pressIn("chat-refused", t("agentChat.permission.allow"));
 				await settle();
 
-				const problem = chatCard("chat-refused")?.querySelector(".needs-you__problem");
+				const card = chatCard("chat-refused")!;
+				const problem = card.querySelector(".needs-you__problem");
 				expect(problem?.getAttribute("role")).toBe("alert");
 				expect(problem?.textContent).toBe(t("agentChat.refused.answerOnComputer"));
+				// Allow is dropped after answer_on_computer; Open and Deny stay (#3560).
+				expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+					t("home.needsYou.open"),
+					t("agentChat.permission.deny"),
+				]);
 			} finally {
 				saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
 			}
+		});
+
+		it("shows option descriptions whole on the Needs you question card without hover (#3560)", async () => {
+			native.hubOpen.mockResolvedValue(probe([chatSession("chat-qdesc", "input")]));
+			native.hubAgentChatTimeline.mockResolvedValue(
+				chatTimeline([
+					{
+						request_id: "q-desc",
+						kind: "question",
+						questions: [
+							{
+								id: "strategy",
+								question: "How should we migrate?",
+								options: [
+									{ label: "In place", description: "Update existing rows without downtime." },
+									{ label: "Backfill", description: "Write into a shadow table, then swap." },
+								],
+								multi_select: false,
+								allow_other: false,
+								is_secret: false,
+							},
+						],
+					},
+				]),
+			);
+			native.hubAgentChatAction.mockResolvedValue({ state: "done" });
+
+			dispose = startApp(root);
+			await settle();
+
+			const card = chatCard("chat-qdesc")!;
+			expect(card.querySelector(".needs-you__options")?.classList.contains("needs-you__options--described")).toBe(true);
+			const optionButtons = [...card.querySelectorAll<HTMLButtonElement>(".needs-you__option")];
+			expect(optionButtons).toHaveLength(2);
+			expect(optionButtons.map((button) => button.title)).toEqual(["", ""]);
+			expect(optionButtons.map((button) => button.querySelector(".needs-you__option-label")?.textContent)).toEqual([
+				"In place",
+				"Backfill",
+			]);
+			expect(
+				optionButtons.map((button) => button.querySelector(".needs-you__option-description")?.textContent),
+			).toEqual(["Update existing rows without downtime.", "Write into a shadow table, then swap."]);
+
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			optionButtons[1].click();
+			await settle();
+			expect(native.hubAgentChatAction).toHaveBeenCalledWith(
+				"qa-hub",
+				{ boxId: "this-laptop", agentId: "chat-qdesc" },
+				expect.objectContaining({
+					requestId: "q-desc",
+					answer: { kind: "question", answers: { strategy: "Backfill" } },
+				}),
+			);
+		});
+	});
+
+	describe("tapping a Needs you card and styling Open as a button (#3573)", () => {
+		it("opens the agent when tapping anywhere on an approval, chat permission, or chat question card without answering", () => {
+			vi.useFakeTimers();
+			const chatPerm = session("chat-p", "blocked", {
+				session_class: "chat_owned",
+				agent_chat: true,
+				approval_answer: false,
+			});
+			const chatQ = session("chat-q", "input", {
+				session_class: "chat_owned",
+				agent_chat: true,
+				approval_answer: false,
+			});
+			const termApproval = session("term-a", "blocked", { presentation: { approval } });
+			const termElsewhere = session("term-e", "blocked", {
+				presentation: { approval: answeredElsewhere[0] },
+			});
+			const open = vi.fn<WaitActions["open"]>();
+			const openTerminal = vi.fn<NonNullable<WaitActions["openTerminal"]>>();
+			const answerApproval = vi.fn<NonNullable<WaitActions["answerApproval"]>>();
+			const answerChat = vi.fn<NonNullable<WaitActions["answerChat"]>>();
+
+			const sessions = [termApproval, termElsewhere, chatPerm, chatQ];
+			const hub = { hubId: "qa-hub", hubLabel: "QA Mac", reachable: true, sessions };
+			const keyOf = (id: string) =>
+				homeRows({ census: [], hubs: [hub], layout: { desktop_order: [], placements: {} } }).rows.find(
+					(entry) => entry.row.sessionId === id,
+				)!.row.key;
+
+			const list = projectWork({
+				census: [],
+				hubs: [hub],
+				layout: { desktop_order: [], placements: {} },
+				chatPending: {
+					[keyOf("chat-p")]: [
+						{ request_id: "req-p", kind: "permission", tool_name: "Bash", summary: "pnpm test", whole: true },
+					],
+					[keyOf("chat-q")]: [
+						{
+							request_id: "req-q",
+							kind: "question",
+							questions: [
+								{
+									id: "db",
+									question: "Which database?",
+									options: [{ label: "SQLite" }, { label: "Postgres" }],
+									multi_select: false,
+									allow_other: false,
+									is_secret: false,
+								},
+							],
+						},
+					],
+				},
+			}).list;
+			placeWaits(
+				workItems(list).flatMap((item) => (item.card ? [item.card] : [])),
+				[],
+			);
+			document.body.replaceChildren(
+				...renderWorkList(
+					{ list, now, approvalAnswers: {} },
+					{ open, openTerminal, answerApproval, answerChat },
+				),
+			);
+
+			// Tapping card surface opens the agent (never answers).
+			document.querySelector<HTMLElement>('[data-needs-you="term-a"] .needs-you__ask')!.click();
+			document.querySelector<HTMLElement>('[data-needs-you="chat-p"] .needs-you__summary')!.click();
+			document.querySelector<HTMLElement>('[data-needs-you="chat-q"] .work-approval__head')!.click();
+			expect(open.mock.calls.map(([source]) => source.session.session_id)).toEqual(["term-a", "chat-p", "chat-q"]);
+			expect(answerApproval).not.toHaveBeenCalled();
+			expect(answerChat).not.toHaveBeenCalled();
+
+			// A terminal-only approval card opens the terminal when tapped.
+			document.querySelector<HTMLElement>('[data-needs-you="term-e"] .needs-you__elsewhere')!.click();
+			expect(openTerminal.mock.calls.map(([source]) => source.session.session_id)).toEqual(["term-e"]);
+
+			// Tapping a disabled answer button during NEW_CARD_HOLD_MS neither answers nor opens.
+			open.mockClear();
+			const disabledAllow = buttonIn(
+				document.querySelector('[data-needs-you="term-a"]')!,
+				t("home.needsYou.approve"),
+			);
+			expect(disabledAllow.disabled).toBe(true);
+			disabledAllow.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+			expect(open).not.toHaveBeenCalled();
+			expect(answerApproval).not.toHaveBeenCalled();
+
+			// Tapping Open fires open once (never double-fires through the card handler).
+			const openBtn = buttonIn(document.querySelector('[data-needs-you="chat-p"]')!, t("home.needsYou.open"));
+			expect(openBtn.classList.contains("needs-you__action")).toBe(true);
+			openBtn.click();
+			expect(open).toHaveBeenCalledTimes(1);
+
+			// Pressing an answer button after the hold fires only the answer, never open.
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			open.mockClear();
+			buttonIn(document.querySelector('[data-needs-you="chat-q"]')!, "Postgres").click();
+			expect(answerChat).toHaveBeenCalledTimes(1);
+			expect(open).not.toHaveBeenCalled();
 		});
 	});
 });
