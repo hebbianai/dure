@@ -182,7 +182,9 @@ export function sessionPresentation(
 		...(row.heldReason && row.heldAccount ? { heldAccount: row.heldAccount } : {}),
 		...(row.recoveryPinned ? { recoveryPinned: true as const } : {}),
 		...(row.switchingAccount ? { switchingAccount: true as const } : {}),
-		...(row.hostWait?.reason === "terminal_dialog"
+		// The question is a dialog in that terminal as well.
+		...(row.hostWait?.reason === "terminal_dialog" ||
+		row.hostWait?.reason === "first_run_prompt"
 			? { terminalDialog: true as const }
 			: {}),
 		...(row.hostWait?.reason === "held_prompts"

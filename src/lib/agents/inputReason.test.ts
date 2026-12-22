@@ -17,6 +17,12 @@ describe("parseInputReason", () => {
 				HELD,
 			),
 		).toBe("held_prompts");
+		expect(
+			parseInputReason(
+				{ attention: "input_required", inputReason: "first_run_prompt" },
+				undefined,
+			),
+		).toBe("first_run_prompt");
 	});
 
 	it("reads anything else as a plain input wait", () => {
@@ -41,6 +47,9 @@ describe("hostWaitOf", () => {
 		expect(
 			hostWaitOf({ lifecycle: "running", inputReason: "terminal_dialog" }),
 		).toEqual({ reason: "terminal_dialog" });
+		expect(
+			hostWaitOf({ lifecycle: "running", inputReason: "first_run_prompt" }),
+		).toEqual({ reason: "first_run_prompt" });
 		expect(
 			hostWaitOf({
 				lifecycle: "running",
