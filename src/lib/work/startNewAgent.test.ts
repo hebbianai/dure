@@ -500,16 +500,12 @@ describe("New's shared start adapter", () => {
 		).rejects.not.toBeInstanceOf(NewAgentNotStarted);
 		expect(fixture.request).toHaveBeenCalledOnce();
 	});
-	it("lists a newly started local agent in the app store so the conversation opens with its header and side panel", async () => {
+	it("finishes the start without waiting for a separate local listing", async () => {
 		const started = await startNewAgent(request());
 		expect(started.agentId).toBe("agent-1");
-		expect(fixture.listAgent).toHaveBeenCalledWith("agent-1");
-	});
-	it("still finishes the start when listing the newly started agent fails", async () => {
-		fixture.listAgent.mockRejectedValueOnce(new Error("inspection busy"));
-		const started = await startNewAgent(request());
-		expect(started.agentId).toBe("agent-1");
-		expect(fixture.listAgent).toHaveBeenCalledWith("agent-1");
+		expect(started.conversation).toBe("dm-1");
+		expect(fixture.open).toHaveBeenCalledExactlyOnceWith("local", "agent-1");
+		expect(fixture.listAgent).not.toHaveBeenCalled();
 	});
 	it("does not call the local agent lister for remote SSH starts", async () => {
 		const remoteRoute = testDureBackendRouteAuthority(
