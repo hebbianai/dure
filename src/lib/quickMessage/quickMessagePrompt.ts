@@ -1,10 +1,11 @@
 // The quick message box's way to an agent whose box in Work is the agent's
 // own composer (#3098): a terminal agent's conversation, which takes a
-// prompt. The box's host (quickMessageHost.ts) keeps no composer of its own.
-// While the box is open with such an agent chosen, the main window runs that
-// agent's composer with nothing drawn (QuickMessagePromptSender.tsx) and
-// hands the host what it says and its Send. The draft is the composer's own,
-// in the app's chat drafts, so the pane, Work and the box show one.
+// prompt, or a Chat agent's, which its session sends. The box's host
+// (quickMessageHost.ts) keeps no composer of its own. While the box is open
+// with such an agent chosen, the main window runs that agent's composer with
+// nothing drawn (QuickMessagePromptSender.tsx, QuickMessageChatSender.tsx)
+// and hands the host what it says and its Send. The draft is the composer's
+// own, in the app's chat drafts, so the pane, Work and the box show one.
 import { create } from "zustand";
 import {
 	type AgentChatDraft,
@@ -18,6 +19,7 @@ import {
 	nativeAgentChatRefreshCursor,
 } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeAgentChatComposerReason, nativeAgentChatComposerState } from "@/lib/agents/chat/nativeAgentComposer";
+import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import type { NativeAgentPromptSent } from "@/lib/agents/chat/nativeAgentDraft";
 import type { LiveNativeConversationRecordV1 } from "@/lib/agents/nativeConversationView";
 import { type DroppedFilePayload, draftFileBytes, draftFilesToAdd } from "@/lib/files/externalFileDrop";
@@ -34,10 +36,13 @@ export interface QuickPromptAgent {
 	draft: AgentChatDraftIdentity;
 	/** The read of its conversation that shows whether Work has its composer
 	 * (`quickPromptRead`); empty while its Host says nothing of that
-	 * conversation for a moment. */
+	 * conversation for a moment, and for a Chat agent, which has no Host. */
 	read: string;
 	/** Its session takes files with a prompt. */
 	files: boolean;
+	/** A Chat agent: the composer is its Chat composer, which its session
+	 * runs (QuickMessageChatSender.tsx). Absent for a terminal agent. */
+	chat?: true;
 }
 
 /** The agent of a row whose column in Work can show the agent's own
@@ -50,6 +55,29 @@ export function quickPromptAgent(agent: Agent, record: LiveNativeConversationRec
 		draft: nativeAgentChatDraftIdentity(agent),
 		read: record ? quickPromptRead(agent, record) : "",
 		files: isHmuxPaneBinding(agent.runtimeBinding),
+	};
+}
+
+/** The Chat agent of a row whose column in Work shows its Chat composer
+ * (WorkConversation.tsx): the draft is that composer's, of the agent's
+ * interaction session `profile`. `files`: its messages take files where it
+ * runs. */
+export function quickChatPromptAgent(
+	agent: Agent,
+	profile: AgentStructuredInteractionProfileV1,
+	files: boolean,
+): QuickPromptAgent {
+	return {
+		agentId: agent.id,
+		sessionId: agent.sessionId,
+		draft: {
+			agentId: agent.id,
+			backendProfileId: profile.backendProfileId,
+			interactionSessionId: profile.interactionSessionId,
+		},
+		read: "",
+		files,
+		chat: true,
 	};
 }
 
@@ -81,6 +109,9 @@ export interface QuickPromptPort {
 	unread?: true;
 	/** What it says of a send, or of files, that failed. */
 	failure?: QuickFailure;
+	/** What only Dure can do for the agent now, in the composer's words: the
+	 * box shows that one line with a button that opens Dure on the agent. */
+	inDure?: string;
 	/** A send is on its way, from here or from another of its surfaces. */
 	sending: boolean;
 	/** The composer's Send, of its draft as it is now. Nothing where it took
@@ -113,10 +144,16 @@ export const useQuickPrompt = create<QuickPromptStore>()((set) => ({
 	want: (wanted) =>
 		set((state) => {
 			const now = state.wanted;
-			if (wanted?.row === now?.row && wanted?.agentId === now?.agentId && wanted?.sessionId === now?.sessionId) {
+			if (
+				wanted?.row === now?.row &&
+				wanted?.agentId === now?.agentId &&
+				wanted?.sessionId === now?.sessionId &&
+				wanted?.chat === now?.chat
+			) {
 				return state;
 			}
-			// Another recipient's composer says nothing of this one.
+			// Another recipient's composer says nothing of this one, nor does the
+			// one an agent had before it became a Chat agent.
 			return { wanted, port: undefined };
 		}),
 	hand: (port) => set((state) => (port !== undefined && port.row !== state.wanted?.row ? state : { port })),
@@ -151,7 +188,8 @@ export function quickPromptSilent(port: QuickPromptPort | undefined): boolean {
  * so a person who types and presses Enter as the box comes up loses
  * neither. Not where the box `lost` a composer that had said: one that is
  * gone, or reads the conversation of a terminal started again. Send is off
- * then in the composer's words for an agent it can't send to. */
+ * then in the composer's words for an agent it can't send to. What only Dure
+ * can do (`inDure`) is told once the composer says something, and by it. */
 export function quickPromptDraft(
 	draft: AgentChatDraft,
 	{
@@ -160,7 +198,8 @@ export function quickPromptDraft(
 		lost = false,
 	}: { fileId(file: DroppedFilePayload): string; port: QuickPromptPort | undefined; lost?: boolean },
 ): QuickDraft {
-	const held = lost ? quickPromptUnavailable() : quickPromptSilent(port) ? undefined : port?.held;
+	const says = lost || quickPromptSilent(port) ? undefined : port;
+	const held = lost ? quickPromptUnavailable() : says?.held;
 	return {
 		body: draft.text,
 		files: draft.attachments.map((file) => ({
@@ -173,6 +212,7 @@ export function quickPromptDraft(
 		sending: port?.sending === true,
 		...(held === undefined ? {} : { held }),
 		...(port?.failure ? { failure: port.failure } : {}),
+		...(says?.inDure ? { inDure: says.inDure } : {}),
 	};
 }
 

@@ -13,10 +13,13 @@ export type {
 
 import {
 	isPendingPlanApproval,
+	parsePendingPermissionPresentation,
 	parsePendingQuestions,
+	parsePendingReconnect,
 } from "../../../../cli/lib/contracts/agent-pending-presentation.mjs";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
+import { t } from "@/lib/i18n";
 
 /** The display state a pending request holds its agent in: a permission is
  * an approval, a question asks for input. The request card draws its mark
@@ -114,4 +117,23 @@ export function parsePendingPlanApproval(
 		plan: nonEmptyText(input.plan),
 		planFilePath: nonEmptyText(input.planFilePath) ?? nonEmptyText(input.filePath),
 	};
+}
+
+/** What a waiting request is called in one line: the heading of its card,
+ * and what a surface that shows no card says is waiting (the quick message
+ * box, #3098). A plan to review, a permission by the title its provider gave
+ * it, the connector to reconnect, or that the agent needs an answer. */
+export function pendingRequestHeading(
+	request: Pick<AgentPendingRequestV1["request"], "kind" | "payload">,
+): string {
+	if (request.kind === "permission") {
+		return parsePendingPlanApproval(request.payload)
+			? t("agents.chat.planApprovalTitle")
+			: (parsePendingPermissionPresentation(request.payload).title ??
+					t("agents.chat.permissionRequired"));
+	}
+	const reconnect = parsePendingReconnect(request.payload);
+	return reconnect
+		? t("agents.chat.reconnect.title", { connector: reconnect.connector })
+		: t("agents.chat.questionRequired");
 }

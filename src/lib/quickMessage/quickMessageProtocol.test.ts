@@ -72,6 +72,28 @@ describe("readQuickMessageState", () => {
 		expect(readQuickMessageState({ ...fixed, applied: { ...fixed.applied, unwritten: "no" } })).toBeUndefined();
 	});
 
+	it("reads the line of what only Dure can do, with Send on or off, and a draft that has none", () => {
+		const waits: QuickMessageState = {
+			...state,
+			recipients: [{ id: "local\nclaude", name: "Claude", waits: true, kind: "prompt", files: true }],
+			chosen: "local\nclaude",
+			draft: { body: "Go on", files: [], sending: false, inDure: "Permission required" },
+		};
+		expect(readQuickMessageState(JSON.parse(JSON.stringify(waits)))).toEqual(waits);
+		const ended: QuickMessageState = { ...waits, draft: { ...waits.draft!, held: "", inDure: "This session ended." } };
+		expect(readQuickMessageState(JSON.parse(JSON.stringify(ended)))).toEqual(ended);
+		// A main window from before the line sends none, and the box shows none:
+		// the same draft, with Send as `held` says.
+		const { inDure: _, ...before } = ended.draft!;
+		expect(readQuickMessageState({ ...ended, draft: before })).toEqual({ ...ended, draft: before });
+		expect(readQuickMessageState({ ...ended, draft: before })?.draft).not.toHaveProperty("inDure");
+		// No words are no line, and anything but words is not a draft.
+		expect(readQuickMessageState({ ...ended, draft: { ...before, inDure: "" } })?.draft).not.toHaveProperty("inDure");
+		for (const inDure of [true, 3, { words: "Permission required" }, null]) {
+			expect(readQuickMessageState({ ...ended, draft: { ...before, inDure } })).toBeUndefined();
+		}
+	});
+
 	it("reads the showing a state names, and one that names none", () => {
 		const named: QuickMessageState = { ...state, opening: { from: "box-1", count: 3 } };
 		expect(readQuickMessageState(JSON.parse(JSON.stringify(named)))).toEqual(named);

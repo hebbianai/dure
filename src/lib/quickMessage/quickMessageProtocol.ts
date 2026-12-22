@@ -19,8 +19,9 @@ export const QUICK_MESSAGE_SHOWN_EVENT = "quick-message:shown";
 /** How the box writes to an agent, as Work's screen decides it
  * (workRowBox): into their conversation (`message`), with the first words
  * that open it (`first`), as a prompt through the agent's own composer,
- * which the main window runs for it (`prompt`), or not at all: Work shows
- * that agent no composer, or one the box can't run (`opensInDure`). */
+ * which the main window runs for it (`prompt`: a terminal agent's, or a
+ * Chat agent's), or not at all: Work shows that agent no composer, or one
+ * the box can't run (`opensInDure`). */
 export type QuickRecipientKind = "message" | "first" | "prompt" | "opensInDure";
 
 /** One of Work's rows, as the box's picker lists it. */
@@ -66,6 +67,12 @@ export interface QuickDraft {
 	 * this window and another): the box's field is read-only and Send is
 	 * off, as the composer's are, with no words for it. */
 	readOnly?: true;
+	/** What only Dure can do for this recipient now, in words: the box shows
+	 * that one line with a button that opens Dure on the recipient
+	 * (`openInDure`). Send is on or off by `held`, as without it: on while the
+	 * agent waits for an approval or an answer, off where the composer takes
+	 * nothing until Dure has acted. */
+	inDure?: string;
 }
 
 /** A failure as the agent's composer words it (ActionErrorPresentation):
@@ -242,6 +249,7 @@ function readDraft(value: unknown): QuickDraft | undefined {
 	const failure = draft.failure === undefined ? undefined : readFailure(draft.failure);
 	if (draft.failure !== undefined && !failure) return undefined;
 	if (draft.readOnly !== undefined && draft.readOnly !== true) return undefined;
+	if (draft.inDure !== undefined && !text(draft.inDure)) return undefined;
 	return {
 		body: draft.body,
 		files,
@@ -251,6 +259,8 @@ function readDraft(value: unknown): QuickDraft | undefined {
 		...(draft.held === undefined ? {} : { held: draft.held }),
 		...(failure ? { failure } : {}),
 		...(draft.readOnly ? { readOnly: true as const } : {}),
+		// A line with no words is no line: the button says nothing alone.
+		...(draft.inDure ? { inDure: draft.inDure } : {}),
 	};
 }
 

@@ -52,6 +52,23 @@ export function workPromptAway(record: NativeConversationRecordV1 | undefined, s
 	return record === undefined && state !== "exited" && state !== "signedOut";
 }
 
+/** Whether a list that reads no session (the quick message box's) may offer
+ * the composer of a Chat agent's `agentWork` row. A Chat agent has no
+ * terminal and no Host: its column shows the chat session's composer
+ * whatever that session says (WorkConversation.tsx), and only the session
+ * says whether it takes a message. So the list goes by the agent's display
+ * state, "unknown" while unobserved. Not once its runtime ended (stopped,
+ * parked for repair, or asleep until input wakes it): Work leaves such an
+ * agent out of its list, and a surface that offered it would hold its
+ * session open. `away` while nothing says how it is, as for a moment after
+ * the app starts or while its backend is not reached: nothing ended by
+ * that, so a surface that wrote to the agent keeps it, and it is offered to
+ * no other. */
+export function workChatPrompt(state: AgentDisplayState): "listed" | "away" | undefined {
+	if (state === "exited") return undefined;
+	return state === "unknown" ? "away" : "listed";
+}
+
 /** Whether a list that reads no conversation (the quick message box's) may
  * offer the composer of `record`: once the Host has finished a turn of it.
  * Before that the column may still show the terminal alone, and only a read

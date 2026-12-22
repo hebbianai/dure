@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { agentChatDraftKey } from "@/lib/agents/chat/agentChatDraftStoreSlice";
+import type { Agent } from "@/types";
 import {
 	type QuickPromptPort,
+	quickChatPromptAgent,
 	quickPromptDraft,
 	quickPromptDraftAt,
 	quickPromptFilesToAdd,
+	quickPromptUnavailable,
 	useQuickPrompt,
 } from "@/lib/quickMessage/quickMessagePrompt";
 
@@ -45,6 +48,16 @@ describe("useQuickPrompt", () => {
 		expect(useQuickPrompt.getState().wanted).toBeUndefined();
 	});
 
+	it("lets go of the composer an agent had before it became a Chat agent", () => {
+		const prompt = useQuickPrompt.getState();
+		prompt.want({ ...codex, row: "local\ncodex" });
+		prompt.hand(port("local\ncodex"));
+		// The same row, agent and session, with another composer now.
+		prompt.want({ ...codex, row: "local\ncodex", chat: true });
+		expect(useQuickPrompt.getState().port).toBeUndefined();
+		expect(useQuickPrompt.getState().wanted?.chat).toBe(true);
+	});
+
 	it("remembers at which read a recipient showed no composer", () => {
 		const heard = vi.fn();
 		const stop = useQuickPrompt.subscribe(heard);
@@ -80,6 +93,49 @@ describe("quickPromptDraft", () => {
 		expect(shown({ held: "The agent is working." }).held).toBe("The agent is working.");
 		expect(shown({ held: "", sending: true })).toMatchObject({ held: "", sending: true });
 		expect(shown({ failure: { message: "Not sent." } }).failure).toEqual({ message: "Not sent." });
+	});
+
+	it("says what only Dure can do, with Send as the composer says: on, or off", () => {
+		const shown = (more: Partial<QuickPromptPort>, lost = false) =>
+			quickPromptDraft({ text: "Go on", attachments: [] }, { fileId: () => "", port: port("local\nclaude", more), lost });
+		expect(shown({ inDure: "Permission required" })).toEqual({
+			body: "Go on",
+			files: [],
+			sending: false,
+			inDure: "Permission required",
+		});
+		expect(shown({ held: "", inDure: "This session ended." })).toMatchObject({ held: "", inDure: "This session ended." });
+		// Not before the composer says anything, nor of one the box lost: what
+		// it said of Dure then is not what holds Send now.
+		expect(shown({ held: "", unread: true, inDure: "Permission required" })).not.toHaveProperty("inDure");
+		expect(shown({ held: "", unread: true, inDure: "Permission required" }, true)).toEqual({
+			body: "Go on",
+			files: [],
+			sending: false,
+			held: quickPromptUnavailable(),
+		});
+		expect(shown({ inDure: "" })).not.toHaveProperty("inDure");
+	});
+});
+
+describe("quickChatPromptAgent", () => {
+	it("is the Chat agent with the draft its Chat composer keeps", () => {
+		const agent = { id: "agent-claude", sessionId: "session-claude" } as Agent;
+		const profile = {
+			schemaVersion: 1 as const,
+			kind: "structured_protocol" as const,
+			backendProfileId: "local",
+			interactionSessionId: "interaction-claude",
+		};
+		expect(quickChatPromptAgent(agent, profile, true)).toEqual({
+			agentId: "agent-claude",
+			sessionId: "session-claude",
+			draft: { agentId: "agent-claude", backendProfileId: "local", interactionSessionId: "interaction-claude" },
+			read: "",
+			files: true,
+			chat: true,
+		});
+		expect(quickChatPromptAgent(agent, profile, false).files).toBe(false);
 	});
 });
 
