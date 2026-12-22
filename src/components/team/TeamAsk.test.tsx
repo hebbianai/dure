@@ -281,8 +281,9 @@ describe("keeping an answer for the project (#2846)", () => {
 		fireEvent.click(await screen.findByRole("button", { name: t("team.decisions.keep") }));
 		fireEvent.click(await screen.findByRole("button", { name: t("team.decisions.kept", { project: "dure" }) }));
 		const list = await screen.findByRole("dialog", { name: t("team.decisions.title", { project: "dure" }) });
-		// A right click in the list is not one on the message.
-		fireEvent.contextMenu(list);
+		// A right click in the list is not one on the message, nor on the page:
+		// the web view's own menu stays closed too.
+		expect(fireEvent.contextMenu(list)).toBe(false);
 		expect(onContextMenu).not.toHaveBeenCalled();
 		fireEvent.click(await screen.findByRole("button", { name: t("team.decisions.remove") }));
 		await screen.findByText(t("team.decisions.removed"));

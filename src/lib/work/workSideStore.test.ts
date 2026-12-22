@@ -58,11 +58,11 @@ describe("Work side panels", () => {
 
 	it("restores each open tab by backend and agent, keeping a closed panel closed", () => {
 		const first = createWorkSideStore(localStorage).getState();
-		first.openTab(local, "about");
+		first.openTab(local, "terminal");
 		first.openTab(remote, "work");
 
 		const next = createWorkSideStore(localStorage).getState();
-		expect(next.byRow.get(local)).toEqual({ open: true, tab: "about" });
+		expect(next.byRow.get(local)).toEqual({ open: true, tab: "terminal" });
 		expect(next.byRow.get(remote)).toEqual({ open: true, tab: "work" });
 		next.close(local);
 

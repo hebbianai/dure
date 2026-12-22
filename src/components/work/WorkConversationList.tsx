@@ -26,7 +26,7 @@ import { dayLabel } from "@/lib/team/teamTime";
 import { showErrorToast } from "@/lib/toast";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
-import { rowAgentNow } from "@/lib/work/agentNow";
+import { rowAgentNow } from "@/lib/work/rowAgentNow";
 import { rowMarkState } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { workShortIds } from "@/lib/work/workIdentity";

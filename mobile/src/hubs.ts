@@ -10,6 +10,7 @@
  */
 
 import type { HubSessions } from "./allSessions";
+import { quietNotice, quietSince } from "./hubQuiet";
 import type { HubProbe, HubRow } from "./ipc";
 import type { KeyAskWire } from "./keyAskWire";
 import type { PersonalWire } from "./personalCommands";
@@ -137,6 +138,11 @@ export interface UnreadHubs {
    * or not (`phoneUpdate.ts`).
    */
   readonly outdated: readonly { readonly hubId: string; readonly hubLabel: string }[];
+  /**
+   * Set only when every computer in `awaiting` has gone quiet (#2537):
+   * their titles and the earliest `offline_since_unix_ms` among them.
+   */
+  readonly quiet?: { readonly computers: readonly string[]; readonly sinceMs: number };
 }
 
 /**
@@ -149,18 +155,48 @@ export function unreadHubs(
   hubs: readonly HubRow[],
   answered: Readonly<Record<string, unknown>>,
   errors: Readonly<Record<string, string>>,
+  nowMs: number = Date.now(),
 ): UnreadHubs {
   const sorted = sortHubs(hubs);
   const unread = sorted.filter((hub) => !(hub.id in answered));
+  const awaitingHubs = unread.filter((hub) => !LOST.has(errors[hub.id]) && errors[hub.id] !== PHONE_OUTDATED);
+  const quietTimes = awaitingHubs.map((hub) => quietSince(hub, errors[hub.id], nowMs));
+  const quiet =
+    awaitingHubs.length > 0 && quietTimes.every((since): since is number => since !== undefined)
+      ? { computers: awaitingHubs.map(hubTitle), sinceMs: Math.min(...quietTimes) }
+      : undefined;
   return {
-    awaiting: unread
-      .filter((hub) => !LOST.has(errors[hub.id]) && errors[hub.id] !== PHONE_OUTDATED)
-      .map(hubTitle),
+    awaiting: awaitingHubs.map(hubTitle),
     lost: unread.some((hub) => LOST.has(errors[hub.id])),
     outdated: sorted
       .filter((hub) => errors[hub.id] === PHONE_OUTDATED)
       .map((hub) => ({ hubId: hub.id, hubLabel: hubTitle(hub) })),
+    ...(quiet ? { quiet } : {}),
   };
+}
+
+/** Rows for Settings › Computers, replacing the reach line for any quiet hub (#2537). */
+export function computerListItems(
+  hubs: readonly HubRow[],
+  hubErrors: Readonly<Record<string, string>>,
+  nowMs: number = Date.now(),
+): {
+  readonly id: string;
+  readonly label: string;
+  readonly endpoint?: string;
+  readonly reach: string;
+  readonly quiet?: string;
+}[] {
+  return sortHubs(hubs).map((hub) => {
+    const since = quietSince(hub, hubErrors[hub.id], nowMs);
+    return {
+      id: hub.id,
+      label: hubListLabel(hub),
+      endpoint: shownEndpoint(hub),
+      reach: hubReach(hub),
+      ...(since === undefined ? {} : { quiet: quietNotice(since, nowMs) }),
+    };
+  });
 }
 
 /**

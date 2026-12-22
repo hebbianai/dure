@@ -46,7 +46,7 @@ import {
 import { createHomeListing } from "./homeListing";
 import type { RecentListRow } from "@/lib/team/recentConversations";
 import {
-  forgetQuestion, hubListLabel, hubListing, hubReach, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
+  computerListItems, forgetQuestion, hubListing, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
 } from "./hubs";
 import { newActionId } from "./actionId";
 import { createNewAgentView } from "./newAgentView";
@@ -1434,14 +1434,7 @@ export function startApp(root: HTMLElement): () => void {
         const computers = state.screen;
         view.append(
           renderComputerListScreen(
-            {
-              computers: sortHubs(state.hubs).map((hub) => ({
-                id: hub.id,
-                label: hubListLabel(hub),
-                endpoint: shownEndpoint(hub),
-                reach: hubReach(hub),
-              })),
-            },
+            { computers: computerListItems(state.hubs, state.hubErrors) },
             {
               back: nativeBack.bind(() => setState({ screen: { kind: "settings" } })),
               forget: (id) => setState({ screen: { kind: "computers", forget: { id, busy: false } } }),

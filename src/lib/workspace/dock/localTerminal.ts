@@ -9,7 +9,10 @@ import {
 } from "@/lib/hmux/standalone/hmuxStandaloneRollout";
 import { t } from "@/lib/i18n";
 import { errorMessage } from "@/lib/payloadGuards";
-import { createHmuxManagedShellTerminalOn } from "@/lib/sessions/managed/managedShellTerminal";
+import {
+	createHmuxManagedShellSession,
+	createHmuxManagedShellTerminalOn,
+} from "@/lib/sessions/managed/managedShellTerminal";
 import {
 	type HmuxManagedPaneBindingV1,
 	type HmuxStandalonePaneBindingV1,
@@ -17,7 +20,10 @@ import {
 	hmuxStandaloneBinding,
 } from "@/lib/terminal/terminalBinding";
 import { registeredDesktopIdFor } from "@/lib/workspace/dock/dockRegistry";
-import { createHmuxStandaloneTerminalOn } from "@/lib/workspace/dock/standaloneShellTerminal";
+import {
+	createHmuxStandaloneShellSession,
+	createHmuxStandaloneTerminalOn,
+} from "@/lib/workspace/dock/standaloneShellTerminal";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
 
@@ -51,6 +57,64 @@ function localTerminalFailure(causes: readonly unknown[]): Error {
 	return last instanceof PaneCommandError
 		? new PaneCommandError(last.code, detail)
 		: new Error(detail);
+}
+
+export interface LocalShellSessionReceipt {
+	readonly sessionId: string;
+	readonly workspaceId: string;
+	readonly cwd: string;
+	readonly binding: HmuxManagedPaneBindingV1 | HmuxStandalonePaneBindingV1;
+	readonly compensate: () => Promise<void>;
+}
+
+/** Create a local shell Host without coupling it to a Dockview Space pane:
+ * managed-first when the backend offers one, otherwise standalone. */
+export async function createLocalShellSession(request: {
+	readonly cwd?: string;
+	readonly sessionId?: string;
+} = {}): Promise<LocalShellSessionReceipt> {
+	const sessionId = request.sessionId ?? reserveTerminalSessionId();
+	const causes: unknown[] = [];
+	try {
+		if (await hmuxManagedShellReady()) {
+			try {
+				const receipt = await createHmuxManagedShellSession({
+					cwd: request.cwd,
+					requestedSessionId: sessionId,
+				});
+				return {
+					sessionId: receipt.created.session.sessionId,
+					workspaceId: receipt.created.session.workspaceId,
+					cwd: receipt.cwd,
+					binding: receipt.binding,
+					compensate: receipt.compensate,
+				};
+			} catch (error) {
+				causes.push(error);
+				console.warn(`[hmux managed shell] ${errorMessage(error)}`);
+			}
+		}
+		if (!(await hmuxStandaloneReady())) {
+			throw new PaneCommandError(
+				"invalid_request",
+				t("terminal.failure.unavailable"),
+			);
+		}
+		const receipt = await createHmuxStandaloneShellSession({
+			cwd: request.cwd,
+			operationId: sessionId,
+		});
+		return {
+			sessionId: receipt.created.sessionId,
+			workspaceId: receipt.created.workspaceId,
+			cwd: receipt.cwd,
+			binding: receipt.binding,
+			compensate: receipt.abandon,
+		};
+	} catch (error) {
+		causes.push(error);
+		throw localTerminalFailure(causes);
+	}
 }
 
 /** Create a local shell pane: a managed Host when the backend offers one,
