@@ -518,3 +518,214 @@ async fn unregistering_a_directory_forgets_it_with_its_aliases_and_nothing_else(
         .await
         .unwrap();
 }
+
+/// The store with `claude-work` registered under its own ID `acc-profile-a`
+/// and the aliases `others`, named "Work".
+async fn named_login_with(others: &[&str]) -> (TempDir, SqliteDomainStore) {
+    let temporary = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(&temporary.path().join("domain.sqlite"))
+        .await
+        .unwrap();
+    let original = registration();
+    store
+        .register_provider_credential_profile(None, &original)
+        .await
+        .unwrap();
+    for other in others {
+        let mut alias = original.clone();
+        alias.profile.reference_id = (*other).into();
+        store
+            .register_provider_credential_profile(None, &alias)
+            .await
+            .unwrap();
+    }
+    store
+        .rename_provider_account(
+            &original.profile.provider_id,
+            "acc-profile-a",
+            &dure_app::ProviderAccountNameInputV1::new("Work").unwrap(),
+        )
+        .await
+        .unwrap();
+    (temporary, store)
+}
+
+async fn canonical_ids(store: &SqliteDomainStore) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT reference_id FROM provider_credential_profiles ORDER BY reference_id",
+    )
+    .fetch_all(&store.pool)
+    .await
+    .unwrap()
+}
+
+async fn names(store: &SqliteDomainStore) -> Vec<String> {
+    store
+        .provider_account_names(&registration().profile.provider_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|name| name.name)
+        .collect()
+}
+
+#[tokio::test]
+async fn forgetting_an_alias_keeps_the_folder_under_its_other_ids() {
+    let (_temporary, store) = named_login_with(&["acc-other-client"]).await;
+    let original = registration();
+    let provider_id = &original.profile.provider_id;
+    assert!(
+        store
+            .forget_provider_credential_profile_reference(provider_id, "acc-other-client")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .provider_credential_profile(provider_id, "acc-other-client")
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .provider_credential_profile_for_launch_reference(provider_id, "claude-work")
+            .await
+            .unwrap(),
+        Some(original.clone())
+    );
+    assert_eq!(
+        store
+            .provider_credential_profiles(provider_id)
+            .await
+            .unwrap(),
+        vec![original.profile.clone()]
+    );
+    assert_eq!(names(&store).await, ["Work"]);
+}
+
+#[tokio::test]
+async fn forgetting_the_canonical_id_hands_the_folder_to_the_next_id_with_its_generation_and_name()
+{
+    let (_temporary, store) = named_login_with(&["acc-zeta-client", "acc-beta-client"]).await;
+    let original = registration();
+    let provider_id = &original.profile.provider_id;
+    assert!(
+        store
+            .forget_provider_credential_profile_reference(provider_id, "acc-profile-a")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .provider_credential_profile(provider_id, "acc-profile-a")
+            .await
+            .unwrap(),
+        None
+    );
+    // The lowest other ID owns the folder now; the rest name it.
+    assert_eq!(canonical_ids(&store).await, ["acc-beta-client"]);
+    for reference_id in ["acc-beta-client", "acc-zeta-client"] {
+        let mut expected = original.clone();
+        expected.profile.reference_id = reference_id.into();
+        assert_eq!(
+            store
+                .provider_credential_profile(provider_id, reference_id)
+                .await
+                .unwrap(),
+            Some(expected),
+            "{reference_id}"
+        );
+    }
+    let mut heir = original.clone();
+    heir.profile.reference_id = "acc-beta-client".into();
+    assert_eq!(
+        store
+            .provider_credential_profile_for_launch_reference(provider_id, "claude-work")
+            .await
+            .unwrap(),
+        Some(heir.clone())
+    );
+    assert_eq!(names(&store).await, ["Work"]);
+    // The forgotten ID registers again as another ID of the same login.
+    store
+        .register_provider_credential_profile(None, &original)
+        .await
+        .unwrap();
+    assert_eq!(canonical_ids(&store).await, ["acc-beta-client"]);
+    assert_eq!(
+        store
+            .provider_credential_profile_for_launch_reference(provider_id, "claude-work")
+            .await
+            .unwrap(),
+        Some(heir)
+    );
+}
+
+#[tokio::test]
+async fn forgetting_the_last_id_drops_the_folder_and_its_name() {
+    let (_temporary, store) = named_login_with(&[]).await;
+    let original = registration();
+    let provider_id = &original.profile.provider_id;
+    assert!(
+        store
+            .forget_provider_credential_profile_reference(provider_id, "acc-profile-a")
+            .await
+            .unwrap()
+    );
+    assert!(canonical_ids(&store).await.is_empty());
+    assert!(names(&store).await.is_empty());
+    assert_eq!(
+        store
+            .provider_credential_profile_for_launch_reference(provider_id, "claude-work")
+            .await
+            .unwrap(),
+        None
+    );
+    // Forgetting it again finds nothing, and the folder can be registered anew.
+    assert!(
+        !store
+            .forget_provider_credential_profile_reference(provider_id, "acc-profile-a")
+            .await
+            .unwrap()
+    );
+    store
+        .register_provider_credential_profile(None, &original)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn forgetting_an_unknown_id_or_a_folder_name_changes_nothing() {
+    let (_temporary, store) = named_login_with(&["acc-other-client"]).await;
+    let original = registration();
+    let provider_id = &original.profile.provider_id;
+    let before = store
+        .provider_credential_profiles(provider_id)
+        .await
+        .unwrap();
+    for (provider_id, reference_id) in [
+        (provider_id.clone(), "acc-unknown"),
+        // The folder name selects the login as a launch reference, but it
+        // is no ID of it.
+        (provider_id.clone(), "claude-work"),
+        (ProviderIdV1::new("codex").unwrap(), "acc-profile-a"),
+    ] {
+        assert!(
+            !store
+                .forget_provider_credential_profile_reference(&provider_id, reference_id)
+                .await
+                .unwrap(),
+            "{reference_id}"
+        );
+    }
+    assert_eq!(
+        store
+            .provider_credential_profiles(provider_id)
+            .await
+            .unwrap(),
+        before
+    );
+    assert_eq!(canonical_ids(&store).await, ["acc-profile-a"]);
+    assert_eq!(names(&store).await, ["Work"]);
+}
