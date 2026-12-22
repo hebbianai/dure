@@ -343,7 +343,7 @@ export const en: Record<string, string> = {
   "이 서버에서 세션을 시작하지 못했습니다": "Could not start a session on this server",
   "호스트 제거": "Remove host",
   "보안": "Security",
-  "settings.security.approvalBiometric": "Biometric authentication for approvals",
+  "settings.security.approvalBiometric": "Biometrics for approvals",
   "settings.security.alertDetails": "Agent details in notifications",
   "이 기기에서 사용할 수 없음": "Not available on this device",
   "settings.security.enableApprovalBiometricReason":

@@ -8,8 +8,9 @@
  */
 
 import { newActionId } from "./actionId";
-import { type ChatRequestAnswer, sendAgentChatAnswer } from "./agentChatPending";
+import { canAllowPermission, type ChatRequestAnswer, sendAgentChatAnswer } from "./agentChatPending";
 import type { AgentChatAnswer, AgentChatPending } from "./agentChatPendingWire";
+import { allowRefusals } from "./allowRefusals";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import { isCommandError } from "./commandError";
@@ -195,13 +196,19 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 		async answer(card, requestId, value) {
 			const { source } = card.view.row;
 			if (source.kind !== "hub" || source.session.agent_chat !== true) return false;
+			const agent = {
+				hubId: source.hubId,
+				target: { boxId: source.session.box_id, agentId: source.session.session_id },
+				terminalEpoch: source.session.terminal_epoch,
+			};
+			const refusals = allowRefusals({ ...agent, agentId: agent.target.agentId });
 			if (
 				value.kind === "permission" &&
 				value.allow &&
 				!(
 					card.chatRequest?.kind === "permission" &&
 					card.chatRequest.pending.request_id === requestId &&
-					card.chatRequest.rules.allowable
+					canAllowPermission(card.chatRequest.rules, refusals.of(requestId) !== undefined)
 				)
 			) {
 				return false;
@@ -214,11 +221,6 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 				if (!disposed) port.changed();
 			};
 			settle({ requestId, state: "sending" });
-			const agent = {
-				hubId: source.hubId,
-				target: { boxId: source.session.box_id, agentId: source.session.session_id },
-				terminalEpoch: source.session.terminal_epoch,
-			};
 			const outcome = await sendAgentChatAnswer(requestId, value, {
 				act: (action) => sendChatAction(port.approvalGate, agent, action),
 				actionId,
@@ -229,6 +231,7 @@ export function createHomeChatRequests(port: HomeChatRequestsPort): HomeChatRequ
 				return false;
 			}
 			if (outcome.state === "failed") {
+				if (outcome.answerOnComputer) refusals.keep(requestId, outcome.notice);
 				settle({ requestId, state: "failed", problem: outcome.notice });
 				// It may have been answered elsewhere, with another one waiting now.
 				reread(card.view.row.key);

@@ -40,6 +40,7 @@ import { createAgentChatView, renderAgentChatScreen } from "../src/agentChatView
 import type { AgentChatItem } from "../src/agentChatItemWire";
 import type { AgentChatFile, AgentChatPending } from "../src/agentChatPendingWire";
 import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
+import { allowRefusals } from "../src/allowRefusals";
 import { limitedPlace } from "../src/chatOnlyScreen";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
@@ -311,6 +312,7 @@ const limited = query.has("limit")
   ? { displayState: "error" as const, limitResetsAtMs: Date.now() + Number(query.get("limit")) * 60_000 }
   : undefined;
 const chat = createAgentChatView({
+  refusals: allowRefusals({ hubId: "laptop", agentId: "qa", terminalEpoch: "qa" }),
   fetch: async () => ({ outcome: "timeline", timeline }),
   act: async () => ({ state: "done", delivery: "started" }),
   copyText: async () => true,

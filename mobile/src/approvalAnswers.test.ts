@@ -293,6 +293,20 @@ describe("a chat-owned agent's own card", () => {
 		expect(answers()).toHaveLength(1);
 	});
 
+	/** #3572: on by default, the setting must not hold a phone with nothing to ask with out of its approvals. */
+	it("sends the answer from a phone with no passcode, and nothing where the sheet could not be asked", async () => {
+		biometric.authenticate.mockRejectedValueOnce(new Error("plugin biometric not found"));
+		asks(permission("request-1"));
+		await openChat(true);
+		await press(t("agentChat.permission.allow"));
+		expect(native.hubAgentChatAction).not.toHaveBeenCalled();
+		expect(root.querySelector(".toast--destructive")?.textContent).toBe(t("approval.biometricUnavailable"));
+
+		biometric.authenticate.mockRejectedValue({ code: "passcodeNotSet", message: "Passcode not set." });
+		await press(t("agentChat.permission.allow"));
+		expect(answers()).toEqual([["request-1", { kind: "permission", allow: true, shown: { scope: "once" } }]]);
+	});
+
 	/** On `card`: a cancelled sheet sends nothing and leaves the card, and an
 	 * answer past the sheet goes out once. */
 	const passesTheSheet = async (card: string) => {
@@ -356,6 +370,48 @@ describe("a chat-owned agent's own card", () => {
 			dispose = undefined;
 			for (const mock of [query, watch, beside]) mock.mockRestore();
 		}
+	});
+
+	it("offers Allow on neither card once the computer refused it on one (#3560)", async () => {
+		const refused = { state: "refused", code: "rejected", reason: "answer_on_computer" };
+		const labels = (card: string) =>
+			[...root.querySelectorAll(`${card} button`)].map((button) => button.textContent);
+		const [home, own] = ['[data-needs-you="chat"]', ".agent-chat__card"];
+		const reason = t("agentChat.refused.answerOnComputer");
+
+		// Refused on home's card, then opened by a tap on that card.
+		asks(permission("refused-on-home"));
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });
+		dispose = startApp(root);
+		await settle();
+		native.hubAgentChatAction.mockResolvedValueOnce(refused);
+		await press(t("agentChat.permission.allow"), home);
+		expect(labels(home)).toEqual([t("home.needsYou.open"), t("agentChat.permission.deny")]);
+		root.querySelector<HTMLElement>(`${home} .needs-you__summary`)!.click();
+		await settle();
+		expect(labels(own)).toEqual([t("agentChat.permission.deny")]);
+		expect(root.querySelector(own)?.textContent).toContain(reason);
+		expect(answers()).toHaveLength(1);
+		dispose();
+
+		// Refused on the chat's card, then seen on home's.
+		asks(permission("refused-in-chat"));
+		await openChat(false);
+		native.hubAgentChatAction.mockResolvedValueOnce(refused);
+		await press(t("agentChat.permission.allow"));
+		expect(labels(own)).toEqual([t("agentChat.permission.deny")]);
+		dispose();
+		dispose = startApp(root);
+		await settle();
+		expect(labels(home)).toEqual([t("home.needsYou.open"), t("agentChat.permission.deny")]);
+		expect(root.querySelector(home)?.textContent).toContain(reason);
+
+		// A later Deny that fails says so, and why Allow is gone stays.
+		native.hubAgentChatAction.mockResolvedValueOnce({ state: "refused", code: "unavailable" });
+		await press(t("agentChat.permission.deny"), home);
+		const problems = [...root.querySelectorAll(`${home} .needs-you__problem`)].map((line) => line.textContent);
+		expect(problems).toHaveLength(2);
+		expect(problems[0]).toBe(reason);
 	});
 
 	it("asks for nobody with the setting off, nor for a question", async () => {

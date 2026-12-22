@@ -38,7 +38,9 @@ From your phone or your desktop, to agents on this computer and on your servers.
 
 Claude Code, Codex, Gemini CLI and others run side by side in one list, each signed in as you. Add every Claude Code and Codex account you have, pick one for each agent, and see how much of each limit is left. When an account reaches its limit, move the agent to another one and the same conversation goes on. Dure can make that move for you (Beta).
 
-[Coding agents and accounts →](https://docs.dureai.dev/en/providers) · [Automatic account recovery](https://docs.dureai.dev/en/providers#read-usage-and-limits)
+If you currently split multiple Claude Code or Codex accounts manually with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` shell aliases, Dure keeps those accounts in one settings panel with live 5-hour and weekly quota meters, organization isolation for team/enterprise plans, and same-conversation failover.
+
+[Coding agents and accounts →](https://docs.dureai.dev/en/providers) · [Automatic account recovery](https://docs.dureai.dev/en/providers#read-usage-and-limits) · [Multiple Claude Code accounts guide](https://www.dureai.dev/guides/claude-code-multiple-accounts/) · [Multiple Codex accounts guide](https://www.dureai.dev/guides/codex-multiple-accounts/)
 
 ### Give work the way you message a person
 

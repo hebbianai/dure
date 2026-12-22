@@ -169,4 +169,9 @@ export const work: Record<string, string> = {
 	"work.side.terminal.noCheckout": "Nenhuma pasta de checkout está disponível para este agente.",
 	"work.side.terminal.computerLabel": "Computador",
 	"work.side.terminal.folderLabel": "Pasta",
+	"work.recoveryRisk.message": "{server} · {provider} ({login}) limite {window} em {pct}% — {count} em execução ({names}) sem recuperação automática.",
+	"work.recoveryRisk.messageWithReset": "{server} · {provider} ({login}) limite {window} em {pct}% ({reset}) — {count} em execução ({names}) sem recuperação automática.",
+	"work.recoveryRisk.quickEnable": "Permitir {account} e ativar",
+	"work.recoveryRisk.configure": "Configurar…",
+	"work.recoveryRisk.more": "+{count} mais",
 };

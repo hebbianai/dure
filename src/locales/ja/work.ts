@@ -169,4 +169,9 @@ export const work: Record<string, string> = {
 	"work.side.terminal.noCheckout": "このエージェントのチェックアウトフォルダーが利用できません。",
 	"work.side.terminal.computerLabel": "コンピューター",
 	"work.side.terminal.folderLabel": "フォルダー",
+	"work.recoveryRisk.message": "{server} · {provider}（{login}）{window}上限 {pct}% — {count}件実行中（{names}）ですが自動復旧が未適用です。",
+	"work.recoveryRisk.messageWithReset": "{server} · {provider}（{login}）{window}上限 {pct}%（{reset}）— {count}件実行中（{names}）ですが自動復旧が未適用です。",
+	"work.recoveryRisk.quickEnable": "{account}を許可して有効化",
+	"work.recoveryRisk.configure": "設定…",
+	"work.recoveryRisk.more": "ほか{count}件",
 };

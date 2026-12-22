@@ -169,4 +169,9 @@ export const work: Record<string, string> = {
 	"work.side.terminal.noCheckout": "No hay una carpeta de checkout disponible para este agente.",
 	"work.side.terminal.computerLabel": "Equipo",
 	"work.side.terminal.folderLabel": "Carpeta",
+	"work.recoveryRisk.message": "{server} · {provider} ({login}) límite {window} al {pct}% — {count} en ejecución ({names}) sin recuperación automática.",
+	"work.recoveryRisk.messageWithReset": "{server} · {provider} ({login}) límite {window} al {pct}% ({reset}) — {count} en ejecución ({names}) sin recuperación automática.",
+	"work.recoveryRisk.quickEnable": "Permitir {account} y activar",
+	"work.recoveryRisk.configure": "Configurar…",
+	"work.recoveryRisk.more": "+{count} más",
 };
