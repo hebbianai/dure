@@ -89,8 +89,11 @@ export function changeNewAgentChoices(
 		...(moved || providerChanged
 			? { cloud: undefined }
 			: current.cloud &&
-					patch.accountId !== undefined &&
-					patch.accountId !== current.accountId
+					((patch.accountId !== undefined &&
+						patch.accountId !== current.accountId) ||
+						(patch.projectId !== undefined &&
+							patch.projectId !== current.projectId) ||
+						("folderPath" in patch && patch.folderPath !== current.folderPath))
 				? { cloud: { kind: "cloud" as const } }
 				: {}),
 		...patch,

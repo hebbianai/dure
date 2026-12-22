@@ -290,6 +290,12 @@ fn admission_request(
         provider_state_environment,
         recipe,
     )
+    .and_then(|replacement| {
+        replacement.with_first_run_prompts(crate::launch_features::local_first_run_prompts(
+            provider_id,
+            &launch.launch_features,
+        ))
+    })
     .map_err(|_| "managed_recovery_launch_invalid")?;
     let rehost = rehost
         .with_expected_provider_id(provider_id)
@@ -619,7 +625,12 @@ mod tests {
             let crate::hmux::LocalRecovery(request) = tauri::async_runtime::block_on(
                 crate::hmux::LocalRecovery::of(app.handle(), request),
             );
-            admission_request(None, &request).unwrap();
+            let rehost = admission_request(None, &request).unwrap();
+            assert_eq!(
+                rehost.replacement().unwrap().first_run_prompts().unwrap(),
+                features,
+                "the new Host hears what this launch asks once"
+            );
             let mut environments = composed_claude_environments(&home);
             environments.sort_by_key(serde_json::Value::to_string);
             environments

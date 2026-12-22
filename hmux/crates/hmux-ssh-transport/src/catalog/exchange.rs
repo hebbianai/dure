@@ -9,8 +9,10 @@
 
 use super::CatalogError;
 use super::response::{finish_answer, read_answer};
+use crate::dialer::SharedConnection;
 use crate::{SshExecConfig, SshExecDialer, SshTransportError, SshTransportHalves};
 use hmux_session_protocol::transport::FrameWriter;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How one caller's error names each way an exchange can fail. Reading the
@@ -64,23 +66,37 @@ fn deadline_after<E: ExchangeError>(timeout: Duration) -> Result<Instant, E> {
         .ok_or_else(|| E::request("the timeout overflowed".into()))
 }
 
-/// Dials, writes `request` whole and closes the write side. The returned
-/// reader is bounded by the exchange's deadline.
-pub(crate) fn send<E: ExchangeError>(
+/// Opens one exec channel and returns it alongside the exact shared SSH
+/// connection that owns it and the exchange's deadline.
+pub(crate) fn open_with_connection<E: ExchangeError>(
     ssh: SshExecConfig,
-    request: &[u8],
     limit: Limit,
-) -> Result<SshTransportHalves, E> {
-    let (mut transport, deadline) = match limit {
-        Limit::Until(deadline) => (
-            SshExecDialer::open_halves_before(ssh, deadline).map_err(E::ssh)?,
-            deadline,
-        ),
-        Limit::OnceOpen(timeout) => {
-            let transport = SshExecDialer::open_halves(ssh).map_err(E::ssh)?;
-            (transport, deadline_after(timeout)?)
+) -> Result<(SshTransportHalves, Arc<SharedConnection>, Instant), E> {
+    match limit {
+        Limit::Until(deadline) => {
+            let (transport, connection) =
+                SshExecDialer::open_halves_with_connection_before(ssh, deadline).map_err(E::ssh)?;
+            Ok((transport, connection, deadline))
         }
-    };
+        Limit::OnceOpen(timeout) => {
+            let connect_deadline = Instant::now()
+                .checked_add(ssh.connect_timeout)
+                .ok_or_else(|| E::request("the connect timeout overflowed".into()))?;
+            let (transport, connection) =
+                SshExecDialer::open_halves_with_connection_before(ssh, connect_deadline)
+                    .map_err(E::ssh)?;
+            Ok((transport, connection, deadline_after(timeout)?))
+        }
+    }
+}
+
+/// Writes `request` whole to an already-open exec channel, closes the write
+/// side, and bounds subsequent reads by `deadline`.
+pub(crate) fn write_request<E: ExchangeError>(
+    transport: &mut SshTransportHalves,
+    request: &[u8],
+    deadline: Instant,
+) -> Result<(), E> {
     transport
         .writer
         .write_frame_before(request, Some(deadline))
@@ -90,6 +106,18 @@ pub(crate) fn send<E: ExchangeError>(
         .close_write()
         .map_err(|error| E::unknown_outcome(error.to_string()))?;
     transport.reader.set_absolute_deadline(Some(deadline));
+    Ok(())
+}
+
+/// Dials, writes `request` whole and closes the write side. The returned
+/// reader is bounded by the exchange's deadline.
+pub(crate) fn send<E: ExchangeError>(
+    ssh: SshExecConfig,
+    request: &[u8],
+    limit: Limit,
+) -> Result<SshTransportHalves, E> {
+    let (mut transport, _connection, deadline) = open_with_connection::<E>(ssh, limit)?;
+    write_request::<E>(&mut transport, request, deadline)?;
     Ok(transport)
 }
 

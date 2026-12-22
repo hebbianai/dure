@@ -4,6 +4,16 @@ use dure_app::{
     structured_prompt_identity,
 };
 
+pub(crate) async fn environments(
+    provider: &ProviderIdV1,
+    directory: &std::path::Path,
+) -> Option<Vec<serde_json::Value>> {
+    match provider.as_str() {
+        "codex" => codex_cloud::catalog::list(directory).await,
+        _ => None,
+    }
+}
+
 pub(crate) fn diagnostic(code: &str) -> Option<&'static str> {
     match code {
         "cloud_runtime_unsupported" => Some("Update Dure to run agents in the cloud."),
@@ -171,7 +181,10 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
             return Ok(binding);
         }
         let provider = &self.configuration.provider;
-        let (workspace, cwd) = self.runtime_place(&binding, false, None).await?;
+        let codex_cwd = match provider.kind {
+            ManagedProviderKind::Codex => Some(self.runtime_place(&binding, false, None).await?.1),
+            _ => None,
+        };
         let (_, first_message) =
             structured_prompt_identity(&plan.operation_id).ok_or_else(invalid)?;
         let journal = crate::provider_timeline_journal::ProviderTimelineJournal::new(
@@ -189,8 +202,7 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
                     agy_cloud::Remote::new(
                         self,
                         Arc::new(journal),
-                        workspace,
-                        cwd,
+                        plan.authority.project_id,
                         environment_id.ok_or_else(invalid)?,
                         first_message,
                     )
@@ -198,7 +210,7 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
                 ),
                 ManagedProviderKind::Codex => Arc::new(codex_cloud::CodexCloud::new(
                     executable(provider)?,
-                    cwd,
+                    codex_cwd.ok_or_else(invalid)?,
                     self.credential_profiles.clone(),
                     environment_id,
                     first_message,

@@ -523,8 +523,9 @@ pnpm app:linux:doctor
 
 The Linux doctor prints the missing commands/packages and its Ubuntu install
 command. A successful doctor verifies host prerequisites, not the complete
-native artifact supply. A Windows or Linux desktop build also needs native
-inputs that only a Mac with Apple silicon builds; see
+native artifact supply. A Windows desktop build also needs native inputs that
+only a Mac with Apple silicon builds, and a Linux desktop build needs a Linux
+supply, which a Mac with Apple silicon or Linux x86_64 builds; see
 [without a Mac with Apple silicon](#without-a-mac-with-apple-silicon) for the
 prepared ones to use. Once those inputs are in place, run the matching
 `pnpm app:windows:verify` / `pnpm app:windows:build` commands. The build command
@@ -536,9 +537,11 @@ uses the configured WebView2 download bootstrapper and is not an official
 distribution.
 
 A Linux package needs its Hmux sidecars, Linux SSH host runtimes and remote
-checkout helper from a macOS ARM64 host. There, in a clean checkout, run
+checkout helper from a Mac with Apple silicon or a Linux x86_64 computer. There,
+in a clean checkout, run
 `node scripts/linux-desktop-supply.mjs supply <new-directory>`. Copy that
-directory to the Linux host, check out the same commit cleanly and run
+directory to the Linux host if it is another one, check out the same commit
+cleanly and run
 `DURE_LINUX_SUPPLY_DIR=<directory> pnpm app:linux:build`. It checks the
 supply's receipt and digests, stages the static sidecars, stages the Dure CLI
 payload (a release build of the control-plane backend plus the Node binary that
@@ -561,10 +564,12 @@ that do not require a native desktop build.
 Hmux links the Ghostty VT core from a proof, which
 [ensure-ghostty-vt-proof.mjs](scripts/ensure-ghostty-vt-proof.mjs) builds with a
 hash-checked Zig toolchain. A Mac with Apple silicon builds the proof for every
-target. A Linux x86_64 computer builds the one for `x86_64-unknown-linux-musl`,
-the static target that Dure ships, which is enough to test Hmux. The Windows
-proof also needs a reviewed `rust-objcopy`, a macOS ARM64 executable, and the
-Linux remote checkout helpers and the Linux desktop supply are built on a Mac:
+target. A Linux x86_64 computer builds the ones for `x86_64-unknown-linux-musl`
+and `aarch64-unknown-linux-musl`, the static targets that Dure ships, with the
+same bytes; the proof script pins those bytes, so either host refuses a proof
+with others. That is enough to test Hmux and to build the Linux desktop supply.
+The Windows proof also needs a reviewed `rust-objcopy`, a macOS ARM64
+executable:
 
 | Command | Without a Mac with Apple silicon |
 | --- | --- |
@@ -572,13 +577,14 @@ Linux remote checkout helpers and the Linux desktop supply are built on a Mac:
 | `pnpm app:windows:verify`, `pnpm app:windows:build` | On Windows x86_64, with a Windows supply |
 | `pnpm app:linux:build` | On Linux, with a Linux supply of the same commit |
 | `pnpm app:linux:verify` | Not on Linux yet |
-| `pnpm app:dev`, `pnpm build:app`, `node scripts/linux-desktop-supply.mjs supply` | Only on a Mac with Apple silicon |
+| `node scripts/linux-desktop-supply.mjs supply` | On Linux x86_64 |
+| `pnpm app:dev`, `pnpm build:app` | Only on a Mac with Apple silicon |
 
 Where a host cannot build a proof, the step that prepares it stops and says which
 prepared input works there. The [Windows desktop workflow](.github/workflows/windows-desktop.yml)
 and the [Linux package workflow](.github/workflows/linux-desktop.yml) build
-these inputs on a hosted Mac and upload them as workflow artifacts, kept for 7
-days. The Windows workflow runs every night on `main`. Download an artifact with
+these inputs on a hosted Mac and a hosted Linux runner, and upload them as
+workflow artifacts, kept for 7 and 14 days. The Windows workflow runs every night on `main`. Download an artifact with
 the [GitHub CLI](https://cli.github.com/), signed in to any GitHub account, into
 a folder outside your checkout:
 
@@ -620,27 +626,24 @@ fetch, so use a run started by hand for the commit you want.
 
 To build your own branch, enable Actions on your fork and start a workflow there,
 for example `gh workflow run windows-desktop.yml -R <owner>/dure --ref <branch>`
-or `gh workflow run linux-desktop.yml -R <owner>/dure --ref <branch>`. Both take a
-hosted macOS runner for their inputs. Frontend and shared-code checks need none
-of this. In your pull request, say which native checks you could not run.
+or `gh workflow run linux-desktop.yml -R <owner>/dure --ref <branch>`. The
+Windows one takes a hosted macOS runner for its inputs. Frontend and
+shared-code checks need none of this. In your pull request, say which native
+checks you could not run.
 
 #### Hmux tests on Linux
 
 On Linux x86_64 with Node, `curl`, `xz`, `python3` and `shasum`, install the
-Rust version that builds the proof once, then run cargo through the wrapper that
-prepares it. This runs the Host's tests, which use the terminal core. Its one
-timing test runs alone, as `pnpm hmux:test` runs it, since other tests running
-at the same time slow it down:
+Rust version that builds the proof once. Then run the tests of the crates that
+link the terminal core as CI's `Hmux tests on Linux` does: as static programs of
+the musl target, through the wrapper that prepares the core. `pnpm
+hmux:test:workspace` runs the other crates' tests:
 
 ```sh
 rustup toolchain install 1.85.0 --profile minimal
-stall=terminal_replay::ghostty_core::worst_legal_capture_does_not_stall_concurrent_pty_ingest
-sh scripts/with-hmux-build-environment.sh x86_64-unknown-linux-musl -- \
-  cargo test --locked --manifest-path hmux/Cargo.toml \
-  --target x86_64-unknown-linux-musl -p hmux-host --lib -- --skip "$stall"
-sh scripts/with-hmux-build-environment.sh x86_64-unknown-linux-musl -- \
-  cargo test --locked --manifest-path hmux/Cargo.toml \
-  --target x86_64-unknown-linux-musl -p hmux-host --lib -- --exact "$stall"
+CARGO_BUILD_TARGET=x86_64-unknown-linux-musl \
+  sh scripts/with-hmux-build-environment.sh x86_64-unknown-linux-musl -- \
+  pnpm hmux:test:ghostty
 ```
 
 The first run downloads about 115 MB and builds the core; later runs take it from
@@ -992,10 +995,10 @@ formats, tests and lints the Hmux workspace, including the exact-pin Ghostty
 terminal core, and lints the core-free `hmux-host` build that the desktop app
 and the CLI link. It also lints the Windows Hmux runtime for
 `x86_64-pc-windows-msvc`, with the Ghostty core but not its C shim, which needs
-the Windows SDK. CI runs the tests of the crates that need no terminal core on
-Linux; a Mac runs those of the crates that link it or start the runtime, the
-tests of the code that differs on macOS and the lints; `Rust lints on Linux`
-formats and lints for Linux and Windows. `app:verify`
+the Windows SDK. CI runs every Hmux crate's tests on Linux, those that link the
+terminal core as `x86_64-unknown-linux-musl` programs; a Mac runs the tests of
+the code that differs on macOS, the test guardian's fault matrix and the lints;
+`Rust lints on Linux` formats and lints for Linux and Windows. `app:verify`
 checks the generated extension contracts and formats, lints and tests the
 `crates/dure-app` workspace and its provider driver; CI runs the lints and the
 tests, in five parts, side by side.

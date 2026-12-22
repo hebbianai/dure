@@ -32,6 +32,13 @@ export type MenuBarRow =
 			/** A key into the model's pictures. */
 			picture?: string;
 			enabled?: boolean;
+			/** A shortcut the system shows beside the text, as accelerator text
+			 * ("Control+Alt+KeyK"); one it can't read is left out. */
+			accelerator?: string;
+			/** Whether choosing the row brings the window that hears the choice
+			 * forward first. Unset: it does; `false`: the window stays where it
+			 * is. */
+			reveal?: boolean;
 	  }
 	| { kind: "separator" };
 

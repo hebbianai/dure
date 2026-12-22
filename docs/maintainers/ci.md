@@ -138,14 +138,18 @@ the commands of `pnpm verify:push:sampler`, on the pull request too. Its census
 code differs on macOS, so the desktop checks also run `pnpm sampler:test` and
 `pnpm sampler:clippy` there when the plan selects the sampler: a step of a job that takes a hosted Mac
 anyway, instead of a job that would take another.
-Hmux checks run on macOS
-ARM64, the only host on which the pinned Ghostty build inputs can prepare the
-terminal core that Hmux links. They run what needs that Mac (`pnpm
-hmux:verify:ci`): the tests of the crates that link the Ghostty core or start
-the runtime (the runtime, the Host, the CLI and the core), the tests of the
-modules whose code differs on macOS, and the lints, which also read that code.
-The job `Hmux tests on Linux` runs the other crates' tests (`pnpm
-hmux:test:workspace`); the local `pnpm hmux:test` runs both halves. The desktop
+The job `Hmux tests on Linux` runs every Hmux crate's tests in three parts. The
+`workspace` part runs the crates that neither link the Ghostty core nor start the
+runtime (`pnpm hmux:test:workspace`). The two `ghostty` parts run the other four
+(the runtime, the Host, the CLI and the core) as static `x86_64-unknown-linux-musl`
+programs, linked with the core that Linux x86_64 prepares. They are cut by test
+program: `hmux:test:ghostty:managed` runs the programs whose names start with
+`m`, `hmux:test:ghostty:rest` the others, the unit tests, the doctests and the
+Host's timing test alone. The Hmux checks on macOS ARM64 run what only a Mac
+checks (`pnpm hmux:verify:ci`): the tests of the modules whose code differs on
+macOS, the broker's descriptor census among them, and the lints, which also
+read that code. They also run the guardian's fault matrix, as main did. The
+local `pnpm hmux:test` runs every crate's tests and the fault matrix. The desktop
 checks run the desktop app's tests on macOS without either Hmux program:
 tauri-build copies both into the app, so CI stands in for them with programs
 that fail the job if a check runs one, and Hmux's own tests run the runtime.
@@ -235,8 +239,8 @@ verdict never fails the check.
 Hosted macOS runners are the account's scarcest runners, and main and release
 work gets them first: the Release workflow on `main`, and the public checks on
 `main`, on an entry of its merge queue or on a release tag. Every other run with
-a job on a hosted macOS runner (the macOS supply of the Windows installer and
-of the Linux packages, a dispatch on another branch such as the checks the
+a job on a hosted macOS runner (the macOS supply of the Windows installer, a
+dispatch on another branch such as the checks the
 Dependabot jobs start, a control-plane build for macOS QA, and a pull request
 that runs its macOS checks itself, such as one with the label `ci: macos`)
 first waits for its [hosted macOS turn](../../.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
@@ -279,7 +283,9 @@ minute or more for a hosted Linux or Windows machine; the Macs have [their own
 line](#the-line-for-hosted-macos-runners). It goes on once no such job waits, 15
 minutes after the run started at the latest, or at once when GitHub can't be
 read, and it never fails the run. Its step summary names what it gave way to
-([script](../../scripts/pull-request-turn.mjs)).
+([script](../../scripts/pull-request-turn.mjs)). A pull request's run of the
+Linux package workflow gives way the same way before it builds, in a job of its
+own and without a lane.
 
 On a calm day a lane costs a pull request about half a minute. When the machines
 are full, a run also waits behind the others in its lane, each of which still
@@ -354,10 +360,9 @@ passes.
 
 Every workflow that pull requests run keeps one run in flight per pull request:
 a newer update cancels the older run. Merging or closing the pull request also
-starts a run of the three that can wait for hosted macOS runners (public
-repository checks, Windows and Linux desktop): it runs no job and only cancels
-the run still going, which GitHub would leave going and in the line for those
-runners. Runs for pushes,
+starts a run of the three that can wait for their turn before they take hosted
+runners (public repository checks, Windows and Linux desktop): it runs no job and
+only cancels the run still going, which GitHub would leave going and waiting. Runs for pushes,
 dispatches, releases and schedules are never cancelled by a newer run. When an
 entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
 the entries behind it with new runs; the

@@ -154,6 +154,42 @@ describe("the Work list's groups (#2651)", () => {
 		expect(repositoryProject(projects, undefined)).toBeUndefined();
 	});
 
+	it("disambiguates local and SSH projects with the same name while keeping unique names plain (#2174)", () => {
+		const hosts = [{ id: "h1", name: "build-box" }];
+		const projects = [
+			{ id: "p-local-dure", name: "dure", path: "/Users/dev/dure" },
+			{ id: "p-ssh-dure", name: "dure", path: "/srv/dure", sshHostId: "h1" },
+			{ id: "p-solo", name: "solo", path: "/Users/dev/solo" },
+		];
+		expect(repositoryProject(projects, "p-local-dure", hosts)).toEqual({
+			id: "p-local-dure",
+			name: "dure",
+			hint: "dev/dure",
+		});
+		expect(repositoryProject(projects, "p-ssh-dure", hosts)).toEqual({
+			id: "p-ssh-dure",
+			name: "dure",
+			hint: "build-box",
+		});
+		expect(repositoryProject(projects, "p-solo", hosts)).toEqual({
+			id: "p-solo",
+			name: "solo",
+		});
+		const rows = [
+			agent("a-local", "p-local-dure"),
+			agent("a-ssh", "p-ssh-dure"),
+			agent("a-solo", "p-solo"),
+		];
+		const view = organizeWorkRows({ rows, every: rows }, noChoices, (each) =>
+			repositoryProject(projects, each.project, hosts),
+		);
+		expect(view.groups.map(({ name, hint }) => [name, hint])).toEqual([
+			["dure", "build-box"],
+			["dure", "dev/dure"],
+			["solo", undefined],
+		]);
+	});
+
 	it("puts the pinned rows first among the groups, in the order they were pinned", () => {
 		/** The row with its agent pinned at that place among the pinned ones. */
 		const pinnedAt = (each: ProjectRow, at: number): ProjectRow =>

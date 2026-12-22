@@ -1,5 +1,6 @@
 use super::*;
 
+mod commit_refusal_tests;
 mod limit_stop_tests;
 mod publication_observation_tests;
 mod recorded_rehost_fixture;

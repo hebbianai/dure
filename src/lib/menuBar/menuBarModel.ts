@@ -1,8 +1,9 @@
 // What the menu bar item shows (#3098): Work's list in Work's order, those
 // that wait first, a way to the rest and to Channels, then the app's own
-// rows; beside the icon, the number the Dock shows. One native row takes one
-// picture and one line, so a row is the agent's avatar, with the amber dot
-// while it waits (unread words or an open question alike), and its name.
+// rows, Quick message first; beside the icon, the number the Dock shows. One
+// native row takes one picture and one line, so a row is the agent's avatar,
+// with the amber dot while it waits (unread words or an open question
+// alike), and its name.
 import { t } from "@/lib/i18n";
 import { MENU_BAR_QUIT_ID, type MenuBarNativeModel, type MenuBarRow } from "@/lib/ipc/menuBar";
 import {
@@ -13,6 +14,7 @@ import {
 	providerGlyph,
 	trayBadge,
 } from "@/lib/menuBar/menuBarPictures";
+import { menuBarAccelerator } from "@/lib/quickMessage/systemShortcut";
 import { type NamedWorkRow, workRowDetails } from "@/lib/work/conversationList";
 import type { WorkConversationPlace } from "@/lib/work/workConversationStore";
 import type { DesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
@@ -41,6 +43,7 @@ export interface MenuBarCopy {
 	more(count: number): string;
 	channels: string;
 	empty: string;
+	quickMessage: string;
 	open: string;
 	settings: string;
 	quit: string;
@@ -54,6 +57,7 @@ export function menuBarCopy(): MenuBarCopy {
 		more: (count) => t("app.menuBar.more", { count }),
 		channels: t("team.title"),
 		empty: t("app.menuBar.empty"),
+		quickMessage: t("app.menuBar.quickMessage"),
 		open: t("app.menuBar.open"),
 		settings: t("app.menuBar.settings"),
 		quit: t("app.menuBar.quit"),
@@ -71,6 +75,8 @@ export interface MenuBarFacts {
 	/** The number the Dock shows (waitingCount). */
 	count: number;
 	unreadChannels: number;
+	/** The saved quick message shortcut while the native side holds it. */
+	quickMessageShortcut: string | null;
 	look: { platform: DesktopPlatform; dark: boolean; pixelRatio: number };
 	copy: MenuBarCopy;
 }
@@ -80,6 +86,7 @@ export type MenuBarTarget =
 	| { kind: "conversation"; key: string; place?: WorkConversationPlace; agentId?: string }
 	| { kind: "work" }
 	| { kind: "channels" }
+	| { kind: "quickMessage" }
 	| { kind: "open" }
 	| { kind: "settings" };
 
@@ -114,7 +121,15 @@ function conversationId(key: string): string {
 	return `conversation:${encodeURIComponent(key)}`;
 }
 
-export function menuBarModel({ rows, waiting, count, unreadChannels, look, copy }: MenuBarFacts): MenuBarModel {
+export function menuBarModel({
+	rows,
+	waiting,
+	count,
+	unreadChannels,
+	quickMessageShortcut,
+	look,
+	copy,
+}: MenuBarFacts): MenuBarModel {
 	const sizes = menuBarPictureSizes(look.platform, look.pixelRatio);
 	const pictures: Record<string, MenuBarPicture> = {};
 	const targets: Record<string, MenuBarTarget> = {};
@@ -127,8 +142,26 @@ export function menuBarModel({ rows, waiting, count, unreadChannels, look, copy 
 	// Rows without a picture of their own keep the place of one, so their words
 	// line up with the names above them.
 	const blank = () => picture({ kind: "blank", size: sizes.row });
-	const item = (id: string, text: string, image: string, target?: MenuBarTarget, enabled = true) => {
-		items.push({ kind: "item", id, text, picture: image, ...(enabled ? {} : { enabled: false }) });
+	const item = (
+		id: string,
+		text: string,
+		image: string,
+		target?: MenuBarTarget,
+		{
+			enabled = true,
+			accelerator,
+			reveal = true,
+		}: { enabled?: boolean; accelerator?: string | null; reveal?: boolean } = {},
+	) => {
+		items.push({
+			kind: "item",
+			id,
+			text,
+			picture: image,
+			...(enabled ? {} : { enabled: false }),
+			...(accelerator ? { accelerator } : {}),
+			...(reveal ? {} : { reveal: false }),
+		});
 		if (target) targets[id] = target;
 	};
 	const avatar = (glyph: string, waits: boolean) =>
@@ -156,11 +189,17 @@ export function menuBarModel({ rows, waiting, count, unreadChannels, look, copy 
 	}
 	const unlisted = waiting - listed.filter((row) => row.waits).length;
 	if (unlisted > 0) item("more", copy.more(unlisted), blank(), { kind: "work" });
-	if (rows.length === 0) item("empty", copy.empty, blank(), undefined, false);
+	if (rows.length === 0) item("empty", copy.empty, blank(), undefined, { enabled: false });
 	// The Dock's number counts unread channel messages too, and this row says
 	// where they are.
 	if (unreadChannels > 0) item("channels", copy.channels, avatar(CHANNELS_GLYPH, true), { kind: "channels" });
 	items.push({ kind: "separator" });
+	// Always there: the box opens from here also where no key can be held. The
+	// system draws the key beside it while the key is held, where it can draw
+	// it as that key. The box floats over the app the person is in, so Dure's
+	// window stays where it is.
+	const accelerator = menuBarAccelerator(quickMessageShortcut, look.platform);
+	item("quick-message", copy.quickMessage, blank(), { kind: "quickMessage" }, { accelerator, reveal: false });
 	item("open", copy.open, blank(), { kind: "open" });
 	item("settings", copy.settings, blank(), { kind: "settings" });
 	items.push({ kind: "separator" });

@@ -604,9 +604,28 @@ const TERMINAL_ENVIRONMENT_KEYS: &[&str] = &[
 /// variable. An absent key inherits the interactive profile: TERM/COLORTERM
 /// defaults are set, inherited NO_COLOR and FORCE_COLOR are removed, and other
 /// color variables remain untouched.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct TerminalEnvironment(BTreeMap<String, Option<String>>);
+
+/// Names only, as for [`ProviderStateEnvironment`]: a value, even one not yet
+/// validated, never reaches a log, a panic or a failed test.
+impl fmt::Debug for TerminalEnvironment {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let keys = |set: bool| {
+            self.0
+                .iter()
+                .filter(|(_, value)| value.is_some() == set)
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>()
+        };
+        formatter
+            .debug_struct("TerminalEnvironment")
+            .field("set_keys", &keys(true))
+            .field("removed_keys", &keys(false))
+            .finish()
+    }
+}
 
 impl TerminalEnvironment {
     pub fn new(values: BTreeMap<String, Option<String>>) -> Result<Self, RuntimeContractError> {
@@ -823,10 +842,22 @@ impl<'de> Deserialize<'de> for ProviderStateEnvironment {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Shown by name alone, as [`TerminalEnvironment`] is: it carries that
+/// environment's values, checked or not.
+#[derive(Clone, Eq, PartialEq)]
 pub struct TerminalEnvironmentPolicy {
     set: BTreeMap<String, String>,
     remove: BTreeSet<String>,
+}
+
+impl fmt::Debug for TerminalEnvironmentPolicy {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TerminalEnvironmentPolicy")
+            .field("set_keys", &self.set.keys().collect::<Vec<_>>())
+            .field("removed_keys", &self.remove)
+            .finish()
+    }
 }
 
 impl TerminalEnvironmentPolicy {
@@ -4603,6 +4634,13 @@ pub struct ManagedRehostReplacement {
     rehost: ManagedRehostRecipe,
     #[serde(default, skip_serializing_if = "ManagedRehostLaunch::is_exact_resume")]
     launch: ManagedRehostLaunch,
+    /// The replacement launch's first-run prompts, as
+    /// `ManagedCreateRequest::first_run_prompts`; empty when it asks none.
+    /// Absent, the successor keeps its source's. Advisory: it changes no
+    /// launch and no schema, and a runtime that predates it reads past it
+    /// and keeps the source's too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_run_prompts: Option<Vec<String>>,
 }
 
 /// The one launch decision carried by a managed replacement. Exact rehost and
@@ -4672,6 +4710,7 @@ impl ManagedRehostReplacement {
             provider_state_environment,
             rehost,
             launch: ManagedRehostLaunch::ExactResume,
+            first_run_prompts: None,
         };
         replacement.validate()?;
         Ok(replacement)
@@ -4736,6 +4775,22 @@ impl ManagedRehostReplacement {
         &self.launch
     }
 
+    /// Names the replacement launch's first-run prompts (see
+    /// `first_run_prompts`).
+    pub fn with_first_run_prompts(
+        mut self,
+        prompts: Vec<String>,
+    ) -> Result<Self, RuntimeContractError> {
+        self.first_run_prompts = Some(prompts);
+        self.validate()?;
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn first_run_prompts(&self) -> Option<&[String]> {
+        self.first_run_prompts.as_deref()
+    }
+
     pub fn validate(&self) -> Result<(), RuntimeContractError> {
         validate_identifier(&self.provider_id, "managed rehost replacement provider id")?;
         if !self.provider_cwd.is_absolute() {
@@ -4755,6 +4810,9 @@ impl ManagedRehostReplacement {
         self.provider_state_environment.validate()?;
         self.rehost.validate()?;
         self.launch.validate()?;
+        if let Some(prompts) = &self.first_run_prompts {
+            validate_first_run_prompts(prompts)?;
+        }
         if self.rehost.launch_reference() != self.launch_reference.as_deref() {
             return Err(RuntimeContractError::new(
                 "managed rehost replacement recipe launch reference changed",
@@ -6321,6 +6379,27 @@ mod tests {
             serde_json::to_value(ManagedCreateBrokerResponse::refused("code", "no")).unwrap();
         assert_eq!(spawned_host_in_answer(&refused), None);
     }
+    #[test]
+    fn a_terminal_environment_and_its_policy_show_their_names_alone() {
+        let environment = TerminalEnvironment(BTreeMap::from([
+            ("TERM".to_owned(), Some("fixture-secret-term".to_owned())),
+            ("NO_COLOR".to_owned(), None),
+        ]));
+        let policy = interactive_terminal_environment_policy(&environment);
+        for shown in [
+            format!("{environment:?}"),
+            format!("{environment:#?}"),
+            format!("{policy:?}"),
+            format!("{policy:#?}"),
+        ] {
+            assert!(
+                shown.contains("TERM") && shown.contains("NO_COLOR"),
+                "{shown}"
+            );
+            assert!(!shown.contains("fixture-secret-term"), "{shown}");
+        }
+    }
+
     #[test]
     fn managed_agent_state_report_broker_preserves_the_exact_source_fence() {
         let fence = SessionFence {

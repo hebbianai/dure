@@ -1916,11 +1916,10 @@ async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
 }
 
 async function cmdRun(opts, { legacySpawn = false } = {}) {
+  if (opts.listEnvironments && !opts.cloud) fail("--list-environments requires --cloud.", 2);
   if (opts.environmentId !== undefined && !opts.cloud) fail("--env requires --cloud.", 2);
   const positionalPrompt = opts.rest.join(" ");
   const prompt = legacySpawn ? opts.prompt || positionalPrompt : positionalPrompt;
-  const legacyOptionStyle =
-    legacySpawn && (Boolean(opts.agent) || Boolean(opts.prompt));
   const requestedProviderId = legacySpawn
     ? opts.provider || opts.agent || undefined
     : opts.provider || undefined;
@@ -1945,7 +1944,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   const { AGENT_SPAWN_SEND_DELIVERIES } = await import("./lib/agent-spawn-query.mjs");
   if (
     (opts.account !== undefined && !opts.account) ||
-    (!legacySpawn && !prompt) ||
+    (opts.listEnvironments ? Boolean(prompt || opts.environmentId !== undefined || opts.lead) : !legacySpawn && !prompt) ||
     (legacySpawn && opts.lead === true) ||
     (opts.mergePolicy !== undefined &&
       (opts.lead !== true ||
@@ -1989,6 +1988,19 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   ) {
     fail(RUN_HELP);
   }
+  if (opts.listEnvironments) {
+    const { listCloudEnvironments } = await import("./lib/run-cloud-environments.mjs");
+    const backend = await backendProfileQueryContext(opts);
+    try {
+      const result = await listCloudEnvironments(opts, { providerId, descriptor: loadServer(), backend,
+        projectPath: opts.projectSpecified ? undefined : backendProjectPathSelector(opts, backend, true),
+        resolveAppBackend: appBackendContext });
+      process.stdout.write(result + "\n");
+    } catch (error) {
+      writeCliActionError(error, opts, "dure.cloud-environments/v1", "dure.run.error", "cloud_environments_unavailable");
+    }
+    return;
+  }
   // --lead: the prompt is the goal; the Run carries the bundled
   // lead brief in front of it. Composed here, after validation, so an empty
   // goal is refused by the usage check above like any missing prompt.
@@ -2021,7 +2033,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   const {
     agentRunExitCode,
     collectAgentRun,
-    defaultAgentRunName,
+    runDestination,
     formatAgentRun,
     interactionFallbackNotice,
     resolveAgentRunInterface,
@@ -2042,28 +2054,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
     return;
   }
-  const explicitWorktreeName =
-    typeof opts.worktree === "string" ? opts.worktree : undefined;
-  // New delegates naming to the backend; legacy spawn keeps its old rule.
-  const suppliedName = opts.name || explicitWorktreeName;
-  const agentName = suppliedName || (legacySpawn ? defaultAgentRunName(providerId, idempotencyKey) : undefined);
-  const worktreeName =
-    explicitWorktreeName
-      ? explicitWorktreeName
-      : legacyOptionStyle && opts.worktree !== false
-        ? agentName ?? defaultAgentRunName(providerId, idempotencyKey)
-        : undefined;
-  const worktree = opts.cloud
-    ? { kind: "cloud", ...(opts.environmentId === undefined ? {} : { environmentId: opts.environmentId }) }
-    : worktreeName
-    ? {
-        kind: "dedicated",
-        ...(opts.baseCommit !== undefined
-          ? { base_commit_sha: opts.baseCommit }
-          : {}),
-        branch: opts.branch ?? `agent/${worktreeName}`,
-      }
-    : { kind: "project_root" };
+  const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
   const projectPath = opts.projectSpecified
     ? undefined
     : backendProjectPathSelector(opts, backend, true);
@@ -4046,7 +4037,7 @@ async function main() {
       resolveBackend: (backend) => backendProfileQueryContext(backend === undefined ? {} : { backendSpecified: true, backend }) });
   }
   let opts = runOptions ?? (cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest));
-  if (cmd === "spawn" && (opts.cloud || opts.environmentId !== undefined)) {
+  if (cmd === "spawn" && (opts.cloud || opts.listEnvironments || opts.environmentId !== undefined)) {
     fail("Use dure run --cloud to start a Cloud agent.", 2);
   }
   opts = await sessionPairOptions(cmd, opts, (load) => sessionQueryContext(opts, load), fail);

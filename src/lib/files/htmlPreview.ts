@@ -14,6 +14,13 @@ const SCRIPT_ATTRIBUTE = /^on/i;
  * navigations, and nothing relative resolves against the app. */
 const PREVIEW_BASE_URL = "about:srcdoc";
 const XLINK_NAMESPACE = "http://www.w3.org/1999/xlink";
+/** Strict policy for untrusted HTML attachments: no scripts, no network
+ * subresource fetches, no nested frames or forms; inline styles and embedded
+ * data URIs stay allowed so self-contained HTML reports render cleanly. */
+const ATTACHMENT_PREVIEW_CSP =
+	"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none';";
+const INLINE_PREVIEW_STYLE =
+	"html,body{overflow:hidden!important;scrollbar-width:none!important;}html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important;}";
 
 /** Distinct local images one preview reads; references beyond it stay as written. */
 export const HTML_PREVIEW_IMAGE_LIMIT = 64;
@@ -74,6 +81,39 @@ function keepFrameInPlace(doc: Document): void {
 function serialize(doc: Document): string {
 	const doctype = doc.doctype ? `<!DOCTYPE ${doc.doctype.name}>` : "";
 	return doctype + doc.documentElement.outerHTML;
+}
+
+function stripScripts(doc: Document): void {
+	for (const script of doc.querySelectorAll("script")) script.remove();
+	for (const element of doc.querySelectorAll("*")) {
+		for (const name of element.getAttributeNames()) {
+			if (SCRIPT_ATTRIBUTE.test(name)) element.removeAttribute(name);
+		}
+	}
+}
+
+/** Static preview document for an HTML message attachment. Unlike local file
+ * previews, attachments may come from untrusted messages: scripts and inline
+ * handlers are stripped, external subresource loads are blocked by a strict
+ * CSP meta tag, and the caller renders the result inside `sandbox=""`. */
+export function buildAttachmentHtmlPreview(
+	html: string,
+	options?: { inline?: boolean },
+): HtmlPreview {
+	const doc = new DOMParser().parseFromString(html, "text/html");
+	const hasScripts = containsScripts(doc);
+	stripScripts(doc);
+	keepFrameInPlace(doc);
+	const csp = doc.createElement("meta");
+	csp.setAttribute("http-equiv", "Content-Security-Policy");
+	csp.setAttribute("content", ATTACHMENT_PREVIEW_CSP);
+	doc.head.prepend(csp);
+	if (options?.inline) {
+		const style = doc.createElement("style");
+		style.textContent = INLINE_PREVIEW_STYLE;
+		doc.head.append(style);
+	}
+	return { srcdoc: serialize(doc), hasScripts };
 }
 
 /** The preview document for `html` read from `documentPath`. Parsing never

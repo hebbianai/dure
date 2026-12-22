@@ -774,12 +774,11 @@ jobs:
     name: Hmux checks
     needs: [plan, macos-turn]
     if: ${{ needs.plan.outputs.run_hmux_checks == 'true' && needs.macos-turn.outputs.stop == '' }}
-    # The runtime and the Host link the exact-pin Ghostty core for macOS, which
-    # only a Mac prepares and runs. This job runs what needs the Mac: the tests
-    # of the crates that link it or start the runtime, the tests of the code
-    # that differs on macOS, and the lints, which also read that code.
-    # `hmux-linux` runs the other crates' tests, and `linux-lints` formats the
-    # workspace and lints it for Linux and Windows (#2866).
+    # What only a Mac checks: the tests of the code that differs on macOS and
+    # the lints, which also read that code. The runtime and the Host link the
+    # exact-pin Ghostty core, which this job prepares for macOS. `hmux-linux`
+    # runs every crate's tests, and `linux-lints` formats the workspace and lints
+    # it for Linux and Windows (#2866).
     runs-on: macos-15
     # The merge queue merges nothing while the entry at its front waits for
     # this job, so a hang stops here (#1598).
@@ -854,12 +853,23 @@ jobs:
       - name: Verify Hmux
         run: pnpm hmux:verify:ci
 
-  # Hmux's tests that need no Mac: the crates that neither link the Ghostty core
-  # nor start the runtime. The plan selects it with the Hmux checks.
+  # Hmux's tests. `workspace` runs the crates that neither link the Ghostty core
+  # nor start the runtime. The two `ghostty` parts run the four that do, as static
+  # musl programs linked with the core this host prepares (#3004), cut by test
+  # program as `hmux:test:ghostty` is. The plan selects them with the Hmux checks.
   hmux-linux:
-    name: Hmux tests on Linux
+    name: Hmux tests on Linux (${{ matrix.part }})
     needs: plan
     if: ${{ needs.plan.outputs.run_hmux_checks == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: workspace
+          - part: ghostty:managed
+            target: x86_64-unknown-linux-musl
+          - part: ghostty:rest
+            target: x86_64-unknown-linux-musl
     runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
@@ -872,10 +882,12 @@ jobs:
         # Persistent runners keep their caches; this action's post step removes
         # existing cargo/bin files, including the runner's rustup executable.
         if: runner.environment == 'github-hosted'
+        # The two ghostty parts build the same dependencies, so they share one copy.
         with:
           workspaces: hmux -> target
+          key: ${{ matrix.target || 'host' }}
           # Pull requests restore main's cache without evicting it.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part != 'ghostty:rest' }}
       - name: Fetch the pinned Node
         shell: bash
         run: bash scripts/fetch-pinned-node.sh
@@ -886,14 +898,66 @@ jobs:
       - name: Enable the pinned package manager
         run: node scripts/ci-prepare-pnpm.mjs
       - name: Provide the OpenSSH server the route tests start
-        # The SSH transport's tests run private sshds on loopback.
+        # The SSH transport's tests, and the CLI's, run private sshds on loopback.
         run: |
           if [ ! -x /usr/sbin/sshd ]; then
             sh scripts/ci-apt-update.sh
             sudo apt-get install -y --no-install-recommends openssh-server
           fi
+      - name: Name the caches only main keeps
+        # As in the Hmux checks.
+        if: matrix.target && runner.environment == 'github-hosted'
+        id: main-cache-keys
+        run: node scripts/public-ci.mjs cache-keys
+      - name: Restore the finished Ghostty VT proof
+        # As in the Hmux checks, for the musl target this host builds. The
+        # maintainers' queue runners keep the proof in their own cache root.
+        if: matrix.target && runner.environment == 'github-hosted'
+        id: ghostty-proof
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dure-ghostty-vt/artifacts
+            ${{ runner.temp }}/dure-ghostty-vt/targets
+          key: hmux-ghostty-vt-proof-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.main-cache-keys.outputs.ghostty-proof }}
+      - name: Restore the pinned Ghostty VT build inputs
+        # They include the Linux Zig the proof carries.
+        if: matrix.target && runner.environment == 'github-hosted' && steps.ghostty-proof.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dure-ghostty-vt/inputs/v2
+          key: hmux-ghostty-vt-provenance-v2-${{ runner.os }}-${{ runner.arch }}
+      - name: Prepare the pinned Ghostty VT proof
+        # The proof builder compiles with its reviewed Rust baseline.
+        if: matrix.target
+        env:
+          # Empty on a queue runner: the script's default root persists there.
+          DURE_GHOSTTY_VT_CACHE_ROOT: ${{ runner.environment == 'github-hosted' && format('{0}/dure-ghostty-vt', runner.temp) || '' }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install 1.85.0 --profile minimal
+          proof="$(node scripts/ensure-ghostty-vt-proof.mjs --target "$TARGET")"
+          test -d "$proof"
+          printf 'HMUX_GHOSTTY_VT_PROOF_PREFIX=%s\n' "$proof" >> "$GITHUB_ENV"
+      - name: Keep the finished Ghostty VT proof
+        # As in the Hmux checks; one part keeps it.
+        if: matrix.part == 'ghostty:managed' && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.ghostty-proof.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dure-ghostty-vt/artifacts
+            ${{ runner.temp }}/dure-ghostty-vt/targets
+          key: ${{ steps.ghostty-proof.outputs.cache-primary-key }}
       - name: Test Hmux
+        if: ${{ !matrix.target }}
         run: pnpm hmux:test:workspace
+      - name: Test Hmux with the Ghostty core
+        # The wrapper gives cargo the Zig C compiler for the core's C shim.
+        if: matrix.target
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
+          PART: ${{ matrix.part }}
+        run: sh scripts/with-hmux-build-environment.sh "$CARGO_BUILD_TARGET" -- pnpm "hmux:test:$PART"
 
   app-lints:
     name: App core checks (lints)

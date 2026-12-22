@@ -676,9 +676,10 @@ fn prepare_local_managed_create_launch(
         terminal_env,
         terminal_default_colors,
     } = payload;
-    let terminal_environment =
-        hmux_client::TerminalEnvironment::new(terminal_env.unwrap_or_default())
-            .map_err(|error| error.to_string())?;
+    let terminal_environment = terminal_env.unwrap_or_default();
+    terminal_environment
+        .validate()
+        .map_err(|error| error.to_string())?;
     let home = std::env::var("HOME").map_err(|error| error.to_string())?;
     let selected_provider_state_environment = accounts::prepare_managed_provider_profile(
         &provider_id,
@@ -2606,8 +2607,10 @@ pub fn run() {
             transcript_follow_page,
             unfollow_provider_conversation_transcript,
             read_agent_background_work,
+            conv::provider_conversation_record,
             conv::provider_conversation_details,
             list_remote_provider_conversations,
+            conv::remote_provider_conversation_record,
             conv::remote_provider_conversation_details,
             ssh_list_conversations,
             ssh_provider_conversation_metadata,

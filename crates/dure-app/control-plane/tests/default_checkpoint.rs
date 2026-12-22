@@ -178,6 +178,11 @@ fn start_backend_fixture_with_shutdown_fault(
             BufReader::new(stream.try_clone().unwrap())
                 .read_line(&mut line)
                 .unwrap();
+            // A new backend proves who serves here before it asks anything
+            // (#2843): it dials, reads the other end, and hangs up.
+            if line.is_empty() {
+                continue;
+            }
             let request: Value = serde_json::from_str(&line).unwrap();
             let operation = request["operation"].as_str().unwrap();
             if operation == "backend.shutdown" && drop_first_shutdown_response && !dropped_shutdown
@@ -261,6 +266,11 @@ fn start_schema_four_backend(
             BufReader::new(stream.try_clone().unwrap())
                 .read_line(&mut line)
                 .unwrap();
+            // A new backend proves who serves here before it asks anything
+            // (#2843): it dials, reads the other end, and hangs up.
+            if line.is_empty() {
+                continue;
+            }
             let request: Value = serde_json::from_str(&line).unwrap();
             let operation = request["operation"].as_str().unwrap();
             let result = match operation {

@@ -11,6 +11,16 @@ export const AGENT_LOGIN_FAILURES = Object.freeze([
   "codex_app_server_credential_stale",
 ]);
 
+/** Why the session's own login can't be used, by its failure: the words the
+ * CLI says for each, one line each. A Rust test reads them too, so the
+ * backend tells a parent Agent the same (#2662). */
+export const OWN_LOGIN_WORDS = Object.freeze({
+  managed_provider_credential_unavailable: "The session's account can't be used on this backend: its folder is missing from the accounts in this backend's Dure home, or the account isn't registered here.",
+  managed_provider_credential_stale: "The session's account was registered again since the session started, so the session no longer runs on the login it names.",
+  codex_app_server_credential_unavailable: "The session's provider says nobody is signed in to its account.",
+  codex_app_server_credential_stale: "The session's provider runs on another account folder than the one the session names.",
+});
+
 /** A change that restarts the session on its own login, such as a project
  * move, checks that login before anything stops. The account registry's
  * refusal then names one of the failures above, as the backend maps it for a

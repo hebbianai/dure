@@ -1,5 +1,5 @@
 import { SquareTerminal } from "lucide-react";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
@@ -49,6 +49,7 @@ import {
 } from "@/lib/agents/chat/nativeAgentInputFailure";
 import { describeExternalFileDropError } from "@/lib/files/externalFileDrop";
 import { saveTerminalSessionAttachments } from "@/lib/files/sessionFileTransfer";
+import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
 import { t } from "@/lib/i18n";
 import { sendNativeAgentPrompt } from "@/lib/ipc/dureAgentNativeInput";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
@@ -87,6 +88,9 @@ export function NativeAgentChatComposer({
 	launchSelection,
 	onOpenLaunchPane,
 	onContinueInTerminal,
+	placeholder,
+	ariaLabel,
+	hideRequestCards = false,
 }: {
 	agent: Agent;
 	runtime: HmuxAgentRuntimeState;
@@ -110,6 +114,15 @@ export function NativeAgentChatComposer({
 	/** Shows the terminal itself, for what the conversation cannot answer;
 	 * absent where no terminal can be shown from here. */
 	onContinueInTerminal?: () => void;
+	/** Optional placeholder override, used where the composer sits beside
+	 * another conversation box. */
+	placeholder?: string;
+	/** Optional accessible name override so assistive technology distinguishes
+	 * this box from an adjacent conversation box even after text is typed. */
+	ariaLabel?: string;
+	/** Suppresses the inline request card when the host surface pins that same
+	 * answerable card at the top of the panel. */
+	hideRequestCards?: boolean;
 }) {
 	const reasonId = useId();
 	const terminalEpoch = runtime.terminalEpoch;
@@ -130,6 +143,24 @@ export function NativeAgentChatComposer({
 	const sessionBinding = isHmuxPaneBinding(agent.runtimeBinding)
 		? agent.runtimeBinding
 		: undefined;
+	const savedAttachmentsRef = useRef<ReturnType<typeof createPromptAttachmentSave> | null>(null);
+	if (!savedAttachmentsRef.current) {
+		savedAttachmentsRef.current = createPromptAttachmentSave();
+	}
+	const attachmentScope = sessionBinding
+		? JSON.stringify([
+				agent.id,
+				sessionBinding.source,
+				sessionBinding.hostId ?? "",
+				sessionBinding.workspaceId,
+				sessionBinding.sessionId,
+				terminalEpoch,
+			])
+		: "";
+	useEffect(() => {
+		savedAttachmentsRef.current?.clear();
+		return () => savedAttachmentsRef.current?.clear();
+	}, [attachmentScope]);
 	const [attachmentError, setAttachmentError] = useState<string>();
 	const attachments = usePromptAttachments({
 		attachments: chatDraft.draft.attachments,
@@ -150,6 +181,7 @@ export function NativeAgentChatComposer({
 	const seenUnconfirmed = nativeAgentChatSeenUnconfirmed(pending);
 	useEffect(() => {
 		if (seenUnconfirmed === undefined) return;
+		savedAttachmentsRef.current?.clear();
 		chatDraft.updateDraft((current) =>
 			nativeAgentDraftAfterSend(current, seenUnconfirmed.draft),
 		);
@@ -202,14 +234,17 @@ export function NativeAgentChatComposer({
 
 	// The prompt a send writes for the draft it takes: its files saved first
 	// where the session's program reads them and the conversation can show
-	// them, routed as a paste into its terminal is.
+	// them, routed as a paste into its terminal is. A retry of the same
+	// unchanged draft for the same terminal generation reuses the saved paths
+	// instead of writing another attachment folder (#1209).
 	const promptFor = async (sent: AgentChatDraft) => {
 		if (sent.attachments.length === 0) return sent.text;
 		if (!sessionBinding) throw new Error("session_file_session_unavailable");
-		const paths = await saveTerminalSessionAttachments(
-			sessionBinding,
-			terminalEpoch,
-			[...sent.attachments],
+		const paths = await savedAttachmentsRef.current!.save(
+			attachmentScope,
+			sent.attachments,
+			(files) =>
+				saveTerminalSessionAttachments(sessionBinding, terminalEpoch, files),
 		);
 		return nativeAgentPromptText(sent.text, paths);
 	};
@@ -269,6 +304,7 @@ export function NativeAgentChatComposer({
 							receipt.admittedRevision !== renderedRevision),
 				}),
 			);
+			savedAttachmentsRef.current?.clear();
 			chatDraft.updateDraft((current) =>
 				nativeAgentDraftAfterSend(current, taken),
 			);
@@ -293,11 +329,13 @@ export function NativeAgentChatComposer({
 			onSubmit={() => void submit()}
 			notices={
 				<>
-					<NativeAgentRequestCards
-						requests={requests}
-						onContinueInTerminal={onContinueInTerminal}
-						className="mb-2"
-					/>
+					{!hideRequestCards && (
+						<NativeAgentRequestCards
+							requests={requests}
+							onContinueInTerminal={onContinueInTerminal}
+							className="mb-2"
+						/>
+					)}
 					{notices}
 					{error && (
 						<ChatAlert
@@ -354,6 +392,8 @@ export function NativeAgentChatComposer({
 			input={{
 				...attachments.inputProps,
 				value: draft,
+				...(placeholder ? { placeholder } : {}),
+				...(ariaLabel ? { "aria-label": ariaLabel } : {}),
 				onValueChange: (value) => {
 					setAttachmentError(undefined);
 					chatDraft.setText(value);

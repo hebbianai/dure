@@ -32,6 +32,7 @@ import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { usePaneInputFocus } from "@/components/workspace/usePaneInputFocus";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
+import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
 import {
 	type ActionErrorPresentation,
 	presentActionError,
@@ -119,6 +120,8 @@ export function ChatComposer({
 	attachmentTarget = CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
 	onNewConversation,
 	runtimeRepair,
+	placeholder,
+	ariaLabel,
 }: {
 	session: AgentChatSessionView;
 	paneApi?: IDockviewPanelProps["api"];
@@ -140,6 +143,12 @@ export function ChatComposer({
 	/** A runtime change, such as an account switch, did not start the
 	 * session; its Resume. */
 	runtimeRepair?: ChatRuntimeRepairView;
+	/** Optional placeholder override, used where the composer sits beside
+	 * another conversation box. */
+	placeholder?: string;
+	/** Optional accessible name override so assistive technology distinguishes
+	 * this box from an adjacent conversation box even after text is typed. */
+	ariaLabel?: string;
 }) {
 	const identity = session.draftIdentity;
 	const chatDraft = useAgentChatDraft(identity);
@@ -216,6 +225,14 @@ export function ChatComposer({
 		authority: string;
 		host: string;
 	} | null>(null);
+	const savedAttachmentsRef = useRef<ReturnType<typeof createPromptAttachmentSave> | null>(null);
+	if (!savedAttachmentsRef.current) {
+		savedAttachmentsRef.current = createPromptAttachmentSave();
+	}
+	useEffect(() => {
+		savedAttachmentsRef.current?.clear();
+		return () => savedAttachmentsRef.current?.clear();
+	}, [authority]);
 	// The conversation shows its provider exited and no Resume relaunched it:
 	// nothing is running to receive input, so the composer says so, keeps
 	// what is written and offers Resume.
@@ -370,11 +387,21 @@ export function ChatComposer({
 				let paths: string[];
 				if (target.kind === "host")
 					setUploadingTo({ authority, host: target.hostName });
+				const saveScope = JSON.stringify([
+					binding.interactionSessionId,
+					target.kind,
+					target.kind === "host" ? target.hostId : "",
+				]);
 				try {
-					paths = await saveChatSessionAttachments(
-						target,
-						binding.interactionSessionId,
+					paths = await savedAttachmentsRef.current!.save(
+						saveScope,
 						attachments,
+						(files) =>
+							saveChatSessionAttachments(
+								target,
+								binding.interactionSessionId,
+								files,
+							),
 					);
 				} catch (cause) {
 					// The person sees the sentence and the system's words; the
@@ -413,6 +440,7 @@ export function ChatComposer({
 				return;
 			}
 			setAttachmentError(null);
+			savedAttachmentsRef.current?.clear();
 			// The session steers the running turn, starts a new one, or queues the
 			// message when a turn starts or ends meanwhile.
 			setDraft("");
@@ -745,6 +773,8 @@ export function ChatComposer({
 			input={{
 				ref: inputRef,
 				value: draft,
+				...(placeholder ? { placeholder } : {}),
+				...(ariaLabel ? { "aria-label": ariaLabel } : {}),
 				onValueChange: (value) => {
 					beginInputLatencySample();
 					setDraft(value);

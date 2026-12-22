@@ -387,6 +387,8 @@ async function completeStart(
 	);
 	if ("refused" in opened || opened.conversation !== conversation.conversation)
 		throw new Error(t("work.conversation.reading"));
+	// The main window joins this receipt and the conversation feed. Never
+	// hold a successful start open for a second read of the running agent.
 	await forgetNewAgentAttempt(request.requestId);
 	savedFiles.delete(request.requestId);
 	return {

@@ -909,6 +909,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "chrono-tz",
+ "core-foundation",
  "dure-agent-transcripts",
  "dure-app",
  "dure-app-protocol",
@@ -953,6 +954,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tracing",
+ "ureq",
 ]
 
 [[package]]

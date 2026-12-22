@@ -1,5 +1,5 @@
 //! What a phone asks of its computer's agents' messages, through the real
-//! listener, and what of it reaches the backend.
+//! path, and what of it reaches the backend.
 
 use super::*;
 use crate::test_hub::{BOX_ID, TestHub};

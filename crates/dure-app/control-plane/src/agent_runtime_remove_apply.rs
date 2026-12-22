@@ -37,6 +37,11 @@ pub(super) async fn apply(
         .await
         .map_err(store_error)?;
     state.agent_runtime_recovery_wake.notify_one();
+    // An Agent stopped before reads as removed once its removal is admitted,
+    // and no close step announces it: those who read it learn it here.
+    if matches!(close.state, dure_app::AgentRuntimeCloseStateV1::Stopped) {
+        crate::agent_runtime_changes::announce(state, &body.agent_id).await;
+    }
     match agent_runtime_close_apply::drive_locked(state, &close).await? {
         CloseDriveOutcome::Stopped => Ok(json!({ "schemaVersion": 1, "stopped": true })),
         CloseDriveOutcome::SourceRetained(reason) => Err(source_retained(reason)),

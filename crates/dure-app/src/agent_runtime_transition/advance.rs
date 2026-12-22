@@ -127,9 +127,11 @@ pub fn advance_agent_runtime_transition_v1(
                 replacement_authority,
                 replacement_workspace,
             },
-        ) if current.intent.workspace_move.is_some() => {
-            // Retain the exact uncommitted target before attempting cleanup.
-            // A lost stop response must never hide its generation from repair.
+        ) => {
+            failure.validate()?;
+            // Retain the exact uncommitted target before leaving TargetStarted.
+            // A lost stop response or unstopped native target must never hide
+            // its generation from repair, close, or native rehost.
             let expected = current
                 .target_authority
                 .clone()
@@ -140,7 +142,7 @@ pub fn advance_agent_runtime_transition_v1(
             {
                 return Err(invalid(
                     "replacementAuthority",
-                    "must retain the rejected workspace target",
+                    "must retain the rejected target",
                 ));
             }
             next.state = AgentRuntimeTransitionStateV1::RepairRequired;

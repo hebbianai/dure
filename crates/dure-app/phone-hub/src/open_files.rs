@@ -65,14 +65,10 @@ impl Link {
 /// and the refusals it may be dialling.
 const RELAY_OWN: usize = 2 + MAX_DECLINES;
 
-/// The hub's links. The desktop app hosts the phones' two, and the backend the
-/// phones' relay link. The team's is the backend's to host once it hosts
-/// organizations (#1433). Counting all three covers either, and a process that
-/// hosts them all.
-const LINKS: [Link; 3] = [
-    // The phones' listener on the local network: its socket, and one it
-    // accepted past its places and closes again at once.
-    Link::through(PHONES, PHONE_CONNECTION, 2),
+/// The hub's links: the phones' relay link, and the team's, which the backend
+/// hosts once it hosts organizations (#1433). Counting both covers a process
+/// that hosts them all.
+const LINKS: [Link; 2] = [
     // The phones' relay link.
     Link::through(PHONES, PHONE_CONNECTION, RELAY_OWN),
     // The team's relay link.

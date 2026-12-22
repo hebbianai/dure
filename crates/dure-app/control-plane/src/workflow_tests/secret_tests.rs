@@ -445,6 +445,64 @@ async fn a_command_under_the_host_started_for_the_agents_session_is_the_agents()
     assert_eq!(reason(others), none);
 }
 
+/// After an update, the new backend has the Host the old one started for
+/// the lead's session, here this test process, as the old one's answer to
+/// `backend.shutdown` carried it: the value given for the lead's command
+/// reaches it with no restart of the lead's terminal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_value_given_after_an_update_reaches_the_agent_without_a_terminal_restart() {
+    use crate::replacement::handover::{self, test_support};
+    if !test_support::exact_peers() {
+        return;
+    }
+    use crate::workflow_launch::started_hosts::Generation;
+    use crate::workflow_launch::{
+        CredentialAwareWorkflowSessionLauncher as _, HmuxWorkflowSessionLauncher,
+    };
+    let before = HmuxWorkflowSessionLauncher::new("/nowhere/runtime".into(), "/nowhere".into());
+    let lead_terminal = format!("terminal-{LEAD}");
+    let generation = Generation::new("lead-workspace", "lead-session", "host", &lead_terminal);
+    let host = exact_local_process_generation(std::process::id()).unwrap();
+    before.started_hosts().started(generation.clone(), host);
+    before.started_hosts().give(LEAD, &generation);
+    let (root, mut state) = backend().await;
+    let socket = root.path().join("before-the-update.sock");
+    let stopping = json!({
+        "schemaVersion": 1,
+        "status": "stopping",
+        "startedHosts": before.started_hosts_to_carry(),
+    });
+    let served = test_support::answering(&socket, stopping);
+
+    let replaced = test_support::served_here(root.path(), &socket);
+    let proven = handover::prove(&socket, &replaced, &std::env::current_exe().unwrap()).await;
+    let (answer, from_proven) = handover::exchange(&socket, "{}\n", proven.as_ref(), 128 * 1024)
+        .await
+        .unwrap();
+    served.abort();
+    assert!(from_proven);
+    let after = HmuxWorkflowSessionLauncher::new("/nowhere/runtime".into(), "/nowhere".into());
+    assert_eq!(after.take_carried_hosts(handover::hosts_in(&answer)), 1);
+    state.credential_aware_workflow_launcher = Arc::new(after);
+    state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
+    let state = Arc::new(state);
+    seed_native_owner(&state, LEAD, "lead-session", "lead-workspace").await;
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let command = Peer(exact_local_process_generation(child.id()).unwrap());
+
+    let asked = personal_secret::dispatch(&state, Some(&command), &lead_run()).await;
+    let card = asked.unwrap()["asked"].clone();
+    let given = personal_secret::dispatch(&state, None, &give(&card, MARKER)).await;
+    let served = personal_secret::dispatch(&state, Some(&command), &lead_run()).await;
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(given.unwrap()["given"]["state"], "held");
+    assert_eq!(served.unwrap()["value"], MARKER);
+}
+
 /// Until Dure's Work screen draws the card (#2843 PR 2b), this build
 /// advertises no `team.personal_secret` and serves none over its socket.
 #[tokio::test(flavor = "multi_thread")]
@@ -467,4 +525,76 @@ async fn recent_dms(state: &ServiceState) -> Value {
     });
     let answered = personal(state, "team.personal_query", body).await.unwrap();
     answered["answer"]["with"]["items"].clone()
+}
+
+/// The backend being replaced, once it has answered with its agents' Hosts,
+/// keeps the connection until the one replacing it has read them and closed
+/// it, and stops then: that one checks then who answered (#2843).
+#[tokio::test]
+async fn a_replaced_backend_holds_its_answer_with_hosts_until_it_is_read() {
+    use crate::replacement::handover::{self, test_support};
+    use crate::workflow_launch::HmuxWorkflowSessionLauncher;
+    use crate::workflow_launch::started_hosts::Generation;
+    use std::os::unix::fs::PermissionsExt as _;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let (root, mut state) = backend().await;
+    let launcher = HmuxWorkflowSessionLauncher::new("/nowhere/runtime".into(), "/nowhere".into());
+    let generation = Generation::new("lead-workspace", "lead-session", "host", "terminal-lead");
+    let host = exact_local_process_generation(std::process::id()).unwrap();
+    launcher.started_hosts().started(generation.clone(), host);
+    launcher.started_hosts().give(LEAD, &generation);
+    state.credential_aware_workflow_launcher = Arc::new(launcher);
+    // What the one replacing it was started for.
+    let identity = test_support::served_here(root.path(), &root.path().join("unused.sock"));
+    let target = BackendShutdownTarget {
+        generation: "local-v1-22222222222222222222222222222222".into(),
+        build_id: control_plane_build_id().into(),
+        control_plane_identity: identity.control_plane_identity.unwrap(),
+        hmux_identity: state.hmux_identity.clone(),
+    };
+    let intent = PersistedReplacementIntent {
+        schema_version: 1,
+        kind: REPLACEMENT_INTENT_KIND.into(),
+        source: PersistedReplacementSource {
+            generation: state.descriptor.generation.clone(),
+            build_id: state.descriptor.build_id.clone(),
+            hmux_identity: Some(state.hmux_identity.clone()),
+        },
+        target: target.clone(),
+        created_at_ms: 1,
+    };
+    let durable = state.canonical_descriptor_path.parent().unwrap();
+    let intents = durable.join("replacement-intents");
+    std::fs::create_dir_all(&intents).unwrap();
+    std::fs::set_permissions(&intents, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = intents.join(format!("{}.json", state.descriptor.generation));
+    std::fs::write(&path, serde_json::to_vec(&intent).unwrap()).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let state = Arc::new(state);
+    let (mut client, server) = UnixStream::pair().unwrap();
+    let handled = tokio::spawn(handle_connection(Arc::clone(&state), server));
+    let body = json!({ "schemaVersion": 2, "mode": "replace", "target": target });
+    let line = crate::replacement::request_line(
+        &state.descriptor.generation,
+        "finish-replacement",
+        "backend.shutdown",
+        &body,
+    );
+
+    client.write_all(line.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    client.read_to_end(&mut answer).await.unwrap();
+    assert_eq!(
+        handover::hosts_in(&answer).len(),
+        1,
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!handled.is_finished());
+    drop(client);
+    handled.await.unwrap().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), state.shutdown.notified())
+        .await
+        .unwrap();
 }

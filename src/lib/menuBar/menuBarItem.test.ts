@@ -1,21 +1,29 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
 import type { MenuBarNativeModel, MenuBarPixels } from "@/lib/ipc/menuBar";
 
 const mocks = vi.hoisted(() => ({
 	openWorkConversation: vi.fn(async (_place: { organization: string; conversation: string }) => undefined),
 	bringWindowForward: vi.fn(async () => undefined),
 	runAppCommand: vi.fn((_request: { command: string }) => undefined),
+	quickMessageShow: vi.fn(async () => undefined),
 }));
 
 vi.mock("@/lib/work/openWorkConversation", () => ({ openWorkConversation: mocks.openWorkConversation }));
 vi.mock("@/lib/workspace/window/bringWindowForward", () => ({ bringWindowForward: mocks.bringWindowForward }));
 vi.mock("@/lib/commands/appCommandRunner", () => ({ runAppCommand: mocks.runAppCommand }));
+vi.mock("@/lib/ipc/quickMessage", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/quickMessage")>()),
+	quickMessageShow: mocks.quickMessageShow,
+}));
 
 import { installMenuBarItem } from "@/lib/menuBar/menuBarItem";
 import { type MenuBarConversation, type MenuBarCopy, menuBarCopy } from "@/lib/menuBar/menuBarModel";
 import { type MenuBarPicture, pictureKey } from "@/lib/menuBar/menuBarPictures";
+import { useQuickMessageShortcutState } from "@/lib/quickMessage/quickMessageShortcut";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useStore } from "@/store";
 
 interface List {
 	rows: MenuBarConversation[];
@@ -40,15 +48,25 @@ function install({
 	available = true,
 	answer = async (): Promise<"shown" | "unavailable"> => "shown",
 	side = 1,
-}: { available?: boolean; answer?: () => Promise<"shown" | "unavailable">; side?: number } = {}) {
+	heldFromApp = false,
+}: {
+	available?: boolean;
+	answer?: () => Promise<"shown" | "unavailable">;
+	side?: number;
+	/** Reads the held shortcut from the saved key and what the native side
+	 * says it holds, not from `facts`. */
+	heldFromApp?: boolean;
+} = {}) {
 	const sent: MenuBarNativeModel[] = [];
 	const facts = {
 		list: { rows: [], waiting: 0, count: 0, unreadChannels: 0 } as List,
+		held: null as string | null,
 		look: { dark: false, pixelRatio: 2 },
 		copy: menuBarCopy() as MenuBarCopy,
 	};
-	const heard: Record<"list" | "look" | "language", (() => void) | undefined> = {
+	const heard: Record<"list" | "held" | "look" | "language", (() => void) | undefined> = {
 		list: undefined,
+		held: undefined,
 		look: undefined,
 		language: undefined,
 	};
@@ -81,6 +99,7 @@ function install({
 		draw,
 		read: () => facts.list,
 		follow,
+		...(heldFromApp ? {} : { held: () => facts.held, followHeld: hear("held") }),
 		look: { read: () => facts.look, follow: hear("look") },
 		followLanguage: hear("language"),
 		copy: () => facts.copy,
@@ -101,7 +120,12 @@ function install({
 		chosen?.(id);
 		await settle();
 	};
-	return { sent, facts, heard, show, draw, follow, unlisten, stop, change, idOf, choose };
+	/** Holds this quick message shortcut, or none, and says so. */
+	const hold = (accelerator: string | null) => {
+		facts.held = accelerator;
+		heard.held?.();
+	};
+	return { sent, facts, heard, show, draw, follow, unlisten, stop, change, hold, idOf, choose };
 }
 
 const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -142,6 +166,53 @@ describe("installMenuBarItem", () => {
 		item.stop();
 	});
 
+	it("sends again when the quick message shortcut is held or let go", async () => {
+		const item = install();
+		await settle();
+		const quickMessage = (model: MenuBarNativeModel) =>
+			model.items.find((each) => each.kind === "item" && each.id === "quick-message");
+		item.hold("Control+Alt+KeyK");
+		await settle();
+		item.hold(null);
+		await settle();
+		expect(item.sent.map((model) => quickMessage(model))).toEqual([
+			expect.not.objectContaining({ accelerator: expect.anything() }),
+			expect.objectContaining({ accelerator: "Control+Alt+KeyK" }),
+			expect.not.objectContaining({ accelerator: expect.anything() }),
+		]);
+		item.stop();
+	});
+
+	it("shows the saved key while the native side says it holds that key, and sends again as that changes", async () => {
+		const K = "Control+Alt+KeyK";
+		const native = (accelerator: string | null, answer: "off" | "registered" | "taken") =>
+			useQuickMessageShortcutState.setState({ native: { accelerator, answer }, followed: true });
+		useStore.setState({ quickMessageShortcut: null });
+		native(null, "off");
+		const item = install({ heldFromApp: true });
+		await settle();
+		// Saved, and not held yet: the row claims nothing.
+		useStore.getState().setQuickMessageShortcut(K);
+		await settle();
+		native(K, "registered");
+		await settle();
+		native(K, "taken");
+		await settle();
+		// Another key saved while K is held: K is no key of this menu's.
+		native(K, "registered");
+		await settle();
+		useStore.getState().setQuickMessageShortcut("Control+Alt+KeyJ");
+		await settle();
+		item.stop();
+		useStore.setState({ quickMessageShortcut: null });
+		native(null, "off");
+		const accelerators = item.sent.map((model) => {
+			const found = model.items.find((each) => each.kind === "item" && each.id === "quick-message");
+			return found?.kind === "item" ? found.accelerator : "missing";
+		});
+		expect(accelerators).toEqual([undefined, K, undefined, K, undefined]);
+	});
+
 	it("draws the avatars again for the other menu look", async () => {
 		const item = install();
 		item.change({ rows: [row("lead", { waits: true })], waiting: 1, count: 1 });
@@ -174,7 +245,7 @@ describe("installMenuBarItem", () => {
 		const item = install({ answer: async () => "unavailable" });
 		await settle();
 		expect(item.sent).toHaveLength(1);
-		expect(item.heard).toEqual({ list: undefined, look: undefined, language: undefined });
+		expect(item.heard).toEqual({ list: undefined, held: undefined, look: undefined, language: undefined });
 		expect(item.unlisten).toHaveBeenCalledOnce();
 		item.change({ count: 4 });
 		await settle();
@@ -225,7 +296,7 @@ describe("installMenuBarItem", () => {
 		await settle();
 		expect(item.sent).toHaveLength(1);
 		expect(item.unlisten).toHaveBeenCalledOnce();
-		expect(item.heard).toEqual({ list: undefined, look: undefined, language: undefined });
+		expect(item.heard).toEqual({ list: undefined, held: undefined, look: undefined, language: undefined });
 	});
 });
 
@@ -275,6 +346,16 @@ describe("what the person chooses", () => {
 		item.stop();
 	});
 
+	it("shows the quick message box where the window is", async () => {
+		const item = install();
+		await settle();
+		await item.choose(item.idOf(t("app.menuBar.quickMessage")));
+		expect(mocks.quickMessageShow).toHaveBeenCalledOnce();
+		expect(mocks.bringWindowForward).not.toHaveBeenCalled();
+		expect(useWindowSidebarStore.getState().tab).toBe("spaces");
+		item.stop();
+	});
+
 	it("needs nothing for Open Dure, and nothing for a row it never sent", async () => {
 		const item = install();
 		await settle();
@@ -284,6 +365,7 @@ describe("what the person chooses", () => {
 		expect(mocks.bringWindowForward).not.toHaveBeenCalled();
 		expect(mocks.openWorkConversation).not.toHaveBeenCalled();
 		expect(mocks.runAppCommand).not.toHaveBeenCalled();
+		expect(mocks.quickMessageShow).not.toHaveBeenCalled();
 		expect(useWindowSidebarStore.getState().tab).toBe("spaces");
 		item.stop();
 	});
