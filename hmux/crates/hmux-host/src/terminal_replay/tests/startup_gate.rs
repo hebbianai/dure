@@ -884,9 +884,32 @@ fn a_sign_in_after_a_failed_turn_waits_on_its_confirmation() {
             AgentPromptAdmission::Refused
         );
 
+        // At a limit, a subagent the turn left running meets the same stop, so
+        // its next tool call does not end the failure behind the confirmation.
+        if reason == Some(AgentTurnFailure::UsageLimit) {
+            let mut subagent = state_report(
+                AgentRuntimeActivity::Working,
+                AgentRuntimeAttention::None,
+                false,
+            );
+            subagent.background_work = true;
+            subagent.working_ttl_ms = Some(AGENT_STATE_REPORT_MAX_WORKING_TTL_MS);
+            assert!(matches!(
+                replay
+                    .apply_agent_state_report_at(sequenced(subagent, 3, Some("prompt-0001")), now)
+                    .unwrap(),
+                AgentStateReportFold::NoOp
+            ));
+        }
+
         // The key that answers it is not pressed by `answer`, so what ends
         // the hold below was pressed before the confirmation showed.
         answer(&mut replay, closed_with);
+        assert_eq!(
+            replay.agent_prompt_admission(&existing),
+            AgentPromptAdmission::Refused,
+            "the provider may still draw the confirmation"
+        );
         let settled = settle_answer(&mut replay).expect("the settled answer ends the wait");
         assert_eq!(settled.attention, AgentRuntimeAttention::Error);
         assert_eq!(settled.attention_id, failed.attention_id);
