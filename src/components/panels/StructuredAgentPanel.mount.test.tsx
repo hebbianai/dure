@@ -146,7 +146,9 @@ vi.mock("@/lib/ipc/dureAccountRecovery", async (importOriginal) => {
 			...args: Parameters<typeof real.createAccountRecoveryClient>
 		) => ({
 			...real.createAccountRecoveryClient(...args),
-			...(args[0] === "build-box" ? { get: registry.get } : {}),
+			...(["build-box", "sign-in-box"].includes(args[0] ?? "")
+				? { get: registry.get }
+				: {}),
 		}),
 	};
 });
@@ -1298,7 +1300,7 @@ describe("StructuredAgentPanel mount", () => {
 			sshHostId: "host-1",
 			isRepo: true,
 		};
-		const remoteProfile = { ...profile, backendProfileId: "build-box" };
+		const remoteProfile = { ...profile, backendProfileId: "sign-in-box" };
 		render(
 			<StructuredAgentPanel
 				agent={{
@@ -1320,7 +1322,7 @@ describe("StructuredAgentPanel mount", () => {
 		);
 		const label = t("agents.chat.recovery.signInToOn", {
 			account: "Work",
-			host: "build-box",
+			host: "sign-in-box",
 		});
 		await vi.waitFor(() =>
 			expect(mocks.chatProps?.recovery).toMatchObject({ signIn: { label } }),
@@ -1332,7 +1334,7 @@ describe("StructuredAgentPanel mount", () => {
 			panelProps.containerApi,
 			{
 				title: label,
-				command: "dure accounts add codex --name 'work' --backend 'build-box'",
+				command: "dure accounts add codex --name 'work' --backend 'sign-in-box'",
 				closeOnSuccess: true,
 			},
 		);

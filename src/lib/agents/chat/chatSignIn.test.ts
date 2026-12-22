@@ -105,7 +105,7 @@ it("names the account, its provider for the default login, and another computer"
 	);
 	expect(chatSignInLabel("claude", undefined, "build-box")).toBe(
 		t("agents.chat.recovery.signInToOn", {
-			account: "Claude",
+			account: "Claude Code",
 			host: "build-box",
 		}),
 	);

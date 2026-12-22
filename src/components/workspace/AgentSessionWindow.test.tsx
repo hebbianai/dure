@@ -1563,7 +1563,7 @@ describe("AgentSessionWindowRoot", () => {
 			onNewConversation?: () => void;
 			recovery?: {
 				switchAccount?: { targetName: string; run: () => void };
-				signIn?: () => void;
+				signIn?: { label: string; run: () => void };
 				answered?: boolean;
 			};
 		};
@@ -1572,7 +1572,7 @@ describe("AgentSessionWindowRoot", () => {
 
 		props.onNewConversation?.();
 		props.recovery?.switchAccount?.run();
-		props.recovery?.signIn?.();
+		props.recovery?.signIn?.run();
 
 		const sent = mocks.requestAgentSessionChatPane.mock.calls.map(
 			([request]) => (request.command as { kind: string }).kind,

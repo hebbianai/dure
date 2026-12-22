@@ -79,12 +79,22 @@ export function ChatRuntimeRepairNotice({
 	};
 	return (
 		<>
-			<ChatAlert
-				tone="warn"
-				surface="strip"
-				role="status"
-				action={
-					<div className="flex flex-wrap items-center justify-end gap-1.5">
+			<ChatAlert tone="warn" surface="strip" role="status">
+				{/* The controls sit beside the words while both fit, and under them
+				    otherwise: a sign-in names an account and a computer, which can
+				    take a narrow pane's whole width. */}
+				<div className="flex flex-wrap items-center gap-x-3 gap-y-2.5">
+					<div className="min-w-0 flex-[1_1_14em]">
+						<span data-selectable className="block">
+							{t(CHANGE_SENTENCE[change ?? "unknown"])}
+						</span>
+						{said.length > 0 && (
+							<span className="mt-0.5 block text-[0.85em] text-muted-foreground">
+								{said.join(" ")}
+							</span>
+						)}
+					</div>
+					<div className="-my-1 ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
 						{steps.map((step, index) => (
 							<Button
 								key={step}
@@ -92,7 +102,6 @@ export function ChatRuntimeRepairNotice({
 								size="xs"
 								variant={index === 0 ? "attention" : "outline"}
 								wrap
-								className="min-h-6"
 								disabled={disabled || resuming}
 								onClick={() => run(step)}
 							>
@@ -105,16 +114,7 @@ export function ChatRuntimeRepairNotice({
 							onToggle={() => setDetailsOpen(!detailsOpen)}
 						/>
 					</div>
-				}
-			>
-				<span data-selectable className="block">
-					{t(CHANGE_SENTENCE[change ?? "unknown"])}
-				</span>
-				{said.length > 0 && (
-					<span className="mt-0.5 block text-[0.85em] text-muted-foreground">
-						{said.join(" ")}
-					</span>
-				)}
+				</div>
 			</ChatAlert>
 			{/* Below the strip, so opening it moves none of the strip's controls. */}
 			{detailsOpen && (
