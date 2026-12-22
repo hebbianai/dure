@@ -19,6 +19,8 @@ keeps its stricter options-before-text rule). A separate own option after the
 text is refused with exit 2 if it would become message words, including after
 `--`. Quote it inside the message to send it as words:
 `dure notify --json -- "use --json here"`.
+`dure send NAME --help` prints the usage and sends nothing. A message that is only
+a flag-shaped word goes after `--`: `dure send NAME -- --version`.
 
 ## Browser tasks
 
@@ -141,6 +143,9 @@ someone removes it, and `dure runs resume AGENT --confirm-restart` starts it
 again on the same conversation. Its children go on, and their results wait in
 its inbox. Its worktree stays registered to it, so reclaiming the worktree needs
 `dure remove` first; `dure storage` says which Agent holds it.
+
+`dure remove` also takes an Agent whose start failed: its Run ends as `failed`, and
+its worktree and branch are kept.
 
 `dure remove` stops the selected Agent through its owning runtime, then removes
 its registration and panes. Use it for a finished temporary worker you started.

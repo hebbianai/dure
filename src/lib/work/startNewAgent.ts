@@ -184,6 +184,11 @@ function missingReceipt(call: DureBackendResponse): boolean {
 	return call.result.receipt === null;
 }
 
+/** Whoever removed the agent ended its Run, so this key starts nothing more. */
+function removedRun(call: DureBackendResponse): boolean {
+	return asRecord(call.result.receipt)?.state === "failed";
+}
+
 async function unlock(
 	attempt: NewAgentAttempt,
 	cause: unknown,
@@ -226,6 +231,8 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			if (!attempt.uncertain)
 				return unlock(attempt, new Error(t("work.new.notStarted")));
 			if (request.checkOnly) throw new Error(t("work.new.startPending"));
+		} else if (removedRun(status)) {
+			return unlock(attempt, new Error(t("work.new.notStarted")));
 		} else {
 			if (!attempt.uncertain) {
 				attempt.uncertain = true;
@@ -302,6 +309,8 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			}
 			throw agentRunTransportError(cause);
 		});
+	if (removedRun(call))
+		return unlock(attempt, new Error(t("work.new.notStarted")));
 	return completeStart(request, attempt.prepared, call);
 };
 

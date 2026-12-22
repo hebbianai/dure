@@ -22,8 +22,9 @@ use std::path::Path;
 
 use dure_app::{AgentInteractionBindingV1, AgentRuntimeScheduledPromptV1, AgentRuntimeSelectionV1};
 use dure_provider_profile::background_work::{
-    BackgroundWorkList, PendingWakeup, ScheduledPrompt, only_scheduled_claude_turns_since,
-    read_claude_background_work, read_claude_pending_wakeup, read_claude_scheduled_prompts,
+    BackgroundWorkList, PendingWakeup, ScheduledPrompt, last_claude_turn_finished_at,
+    only_scheduled_claude_turns_since, read_claude_background_work, read_claude_pending_wakeup,
+    read_claude_scheduled_prompts,
 };
 use dure_provider_profile::transcript::{find_claude_conversation, safe_id};
 use hmux_client::ManagedStopQuiescenceFence;
@@ -226,6 +227,24 @@ pub(crate) async fn only_scheduled_turns_since(
     })
     .await
     .unwrap_or(false)
+}
+
+/// When this Claude conversation last finished a turn, by the records of the
+/// account it runs on; `None` when they can't say.
+pub(crate) async fn last_turn_finished_at(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: &str,
+) -> Option<i64> {
+    let conversation = conversation.to_owned();
+    read_records(state, source, move |projects| {
+        if !safe_id(&conversation) {
+            return None;
+        }
+        let (_, file) = find_claude_conversation(projects, &conversation)?;
+        i64::try_from(last_claude_turn_finished_at(&file)?).ok()
+    })
+    .await
 }
 
 fn wakeup_in_projects(

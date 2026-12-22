@@ -1207,6 +1207,33 @@ fn with_exiting_provider(
     (serde_json::from_value(request).unwrap(), runs)
 }
 
+/// Waits until nothing of a generation runs, however far its launch got.
+fn wait_for_generation_to_end(fixture: &RefreshFixture, identity: &ManagedCreateReconcileRequest) {
+    let catalog = LocalSessionCatalog::new(&fixture.discovery_root);
+    let selector = SessionSelector::new(
+        identity.session_id(),
+        Some(identity.workspace_id().to_string()),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let ended = match reconcile_identity(&fixture.discovery_root, identity).unwrap() {
+            ManagedCreateReconcileLedgerState::LaunchReleased { host_process, .. } => {
+                probe_local_process_generation(&host_process).unwrap()
+                    == LocalProcessGenerationStatus::Absent
+            }
+            ManagedCreateReconcileLedgerState::Completed(_) => catalog
+                .find(&selector)
+                .is_ok_and(|session| session.lifecycle == SessionLifecycle::Exited),
+            _ => true,
+        };
+        if ended {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the generation did not end");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The launch is cut before it can see its Host Ready, so only the provider's
 /// own exit is on record: what a launch that polls too late finds.
 fn assert_next_refresh_replaces_an_exited_target(name: &'static str, corrected: bool) {
@@ -1234,6 +1261,8 @@ fn assert_next_refresh_replaces_an_exited_target(name: &'static str, corrected: 
             "the exited target still blocks Refresh: {again:?}"
         );
         assert_eq!(fs::read_to_string(&runs).unwrap(), "run\nrun\n");
+        // That Refresh can return while its provider still runs.
+        wait_for_generation_to_end(&fixture, &chain_tip(&fixture, &exited));
     }
     let target = advanced(
         fixture
@@ -1412,6 +1441,52 @@ fn a_corrected_refresh_passes_a_successor_that_got_ready_and_exited() {
 #[test]
 fn a_corrected_refresh_after_a_cut_one_passes_a_successor_that_got_ready_and_exited() {
     assert_corrected_refresh_passes_an_exited_successor("exited-successor-cut", true, true);
+}
+
+/// The successor's Host was killed, so no exit was ever published for it.
+#[test]
+fn a_corrected_refresh_passes_a_successor_whose_host_was_killed() {
+    let fixture = RefreshFixture::new("killed-successor-host");
+    let hold_open = fixture.state.path().join("hold-open");
+    fixture.source();
+    let first = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the first Refresh must start"),
+    );
+    fs::remove_file(&hold_open).unwrap();
+    fixture.wait_for_exited(&first);
+    fs::write(&hold_open, b"1").unwrap();
+    let successor = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the second Refresh must start a successor"),
+    );
+    let found = DiscoveryRoot::open(&fixture.discovery_root)
+        .unwrap()
+        .find_manifest_by_session(&successor.workspace_id, &successor.session_id)
+        .unwrap();
+    let DiscoveryManifest::Ready(ready) = found.manifest else {
+        panic!("the successor must be Ready")
+    };
+    let process = |proof: ProcessProof| ProcessDescriptor {
+        process_id: proof.process_id,
+        start_marker: proof.start_marker,
+    };
+    terminate_exact_process(&process(ready.common.host_process), "successor Host");
+    terminate_exact_provider_session(&process(ready.provider_process), "successor provider");
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(with_another_permission_mode(&fixture.request))
+            .expect("the corrected Refresh must start"),
+    );
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    assert_ne!(target.session_id, successor.session_id);
+    fixture.release(&target);
 }
 
 #[test]

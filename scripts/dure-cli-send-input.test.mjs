@@ -246,6 +246,27 @@ describe("scriptable dure send input", () => {
     expect(requests[0].payload.text).toBe(`${HEADER}--stdin --file --json`);
   });
 
+  it.each([["--help"], ["-h"], ["--json", "--help"]])("prints the usage instead of sending %s %s", async (...args) => {
+    const { run, requests } = await fixture();
+    const result = await run(["worker", ...args]);
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(result.stdout).toContain("Usage: dure send <name> [options] [--] <text...>");
+    expect(requests).toEqual([]);
+  });
+
+  it("refuses a message that is only a flag-shaped word unless it follows --", async () => {
+    const { run, requests } = await fixture();
+    const refused = await run(["worker", "--json", "--version"]);
+    expect(refused.code).toBe(2);
+    expect(failedReport(refused, "not_sent").message).toContain("--version reads as an option, not a message");
+    expect(requests).toEqual([]);
+
+    for (const args of [["--", "--version"], ["--version prints what?"], ["--version", "fails"]]) {
+      expect(await run(["worker", ...args])).toMatchObject({ code: 0 });
+      expect(requests.pop().payload.text).toBe(HEADER + args.filter((arg) => arg !== "--").join(" "));
+    }
+  });
+
   it.each(["missing", "directory", "invalid-utf8", "oversized", "empty"])(
     "rejects a %s file without contacting the input broker", async (kind) => {
       const { root, run, requests } = await fixture();
@@ -525,7 +546,7 @@ describe("dure enter", () => {
     expect(result.stderr).toContain("Restart that session");
   });
 
-  it.each([[["--help"]], [["-h"]]])("prints its own help for %j", async (args) => {
+  it.each([[["--help"]], [["-h"]], [["worker", "--help"]], [["worker", "--draft-wait", "-h"]]])("prints its own help for %j", async (args) => {
     const { enter, requests } = await fixture();
     const result = await enter(args);
     expect(result).toMatchObject({ code: 0, stderr: "" });

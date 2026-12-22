@@ -406,15 +406,18 @@ async fn recovery_attempt(state: &ServiceState) -> dure_app::AgentRecoveryAttemp
         .prepare_agent_recovery(
             &agent_id,
             observed_at_ms,
-            Some(&AgentNativeTurnFailureV1 {
-                terminal_epoch: "coordinator-terminal".into(),
-                attention_id: "error-1".into(),
-                reason: AgentTurnFailureReasonV1::RateLimit,
-                observed_at_ms,
-                turn_completed_count: Some(1),
-                limit_resets_at_ms: None,
-                source_credential_generation: None,
-            }),
+            Some(
+                (&AgentNativeTurnFailureV1 {
+                    terminal_epoch: "coordinator-terminal".into(),
+                    attention_id: "error-1".into(),
+                    reason: AgentTurnFailureReasonV1::RateLimit,
+                    observed_at_ms,
+                    turn_completed_count: Some(1),
+                    limit_resets_at_ms: None,
+                    source_credential_generation: None,
+                })
+                    .into(),
+            ),
         )
         .await
         .unwrap()

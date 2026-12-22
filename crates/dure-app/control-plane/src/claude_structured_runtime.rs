@@ -61,6 +61,7 @@ mod open;
 #[cfg(test)]
 mod recovery_tests;
 mod retirement;
+mod unrecorded;
 
 pub use open::{ClaudeStructuredOpenReceiptV1, ClaudeStructuredOpenRequestV1};
 

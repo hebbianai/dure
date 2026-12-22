@@ -1,3 +1,6 @@
+/** A word a command line reads as an option: a dash or two, then a letter. */
+const FLAG_SHAPED = /^--?[A-Za-z]\S*$/;
+
 /** The shared argv message boundary. Options the command still parses may
  * follow text; feedback keeps its existing closed, options-before-text grammar.
  * Option values and leading selectors are not message words. In literal text, only
@@ -22,13 +25,11 @@ export function classifyMessageArgs(args, {
     if (!literal) {
       if (own) {
         const acceptsHelp = help && (!sawMessage || helpAfterMessage);
-        if (acceptsHelp && (token === "--help" || token === "-h")) return { outcome: "help" };
+        if (acceptsHelp && isHelpFlag(token)) return { outcome: "help" };
         const consume = options[token];
         if (acceptsHelp && consume > 0) {
           for (let step = 1; step <= consume; step++) {
-            if (args[index + step] === "--help" || args[index + step] === "-h") {
-              return { outcome: "help" };
-            }
+            if (isHelpFlag(args[index + step])) return { outcome: "help" };
           }
         }
         index += consume;
@@ -38,7 +39,7 @@ export function classifyMessageArgs(args, {
       // token, so it is never the misplaced-option case above.
       const equals = token.indexOf("=");
       if (inlineValues && equals > 0 && options[token.slice(0, equals)] === 1) continue;
-      if (closed && /^--?[A-Za-z]\S*$/.test(token)) return { outcome: "error", token };
+      if (closed && FLAG_SHAPED.test(token)) return { outcome: "error", token };
     }
     if (leadingPositionals > 0) leadingPositionals--;
     else sawMessage = true;
@@ -53,6 +54,18 @@ export function classifyMessageArgs(args, {
     }
   }
   return { outcome: "ok" };
+}
+
+export const isHelpFlag = (token) => token === "--help" || token === "-h";
+
+/** The word that makes a parsed message (`rest` and `literalStart` as
+ * parseOpts leaves them) an option its writer meant instead of text: a help
+ * flag it starts with, or a flag-shaped word it consists of. After `--` every
+ * word is text. */
+export function flagTakenAsMessage({ rest, literalStart = rest.length }, leadingPositionals = 0) {
+  const [word = ""] = rest.slice(leadingPositionals, literalStart);
+  const alone = rest.length === leadingPositionals + 1;
+  return isHelpFlag(word) || (alone && FLAG_SHAPED.test(word)) ? word : undefined;
 }
 
 export const misplacedMessageOption = (token) =>

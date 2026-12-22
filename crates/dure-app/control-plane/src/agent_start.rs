@@ -5,8 +5,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use dure_app::{
-    AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStore, AgentSpawnPromptDigestV1,
+    AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
+    AgentSpawnPromptDigestV1,
 };
+use dure_team::host::Settlement;
 use dure_team::id::{AgentRef, ClientId};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -266,6 +268,19 @@ pub(crate) async fn start(
     // so an interrupted launch can never lose the person's first note.
     let (opened, home) = crate::phone_hub::personal_ops::opened(state, None).await?;
     let note_guard = state.agent_operations.acquire(&receipt.plan.agent_id).await;
+    // A discarded Run keeps its note and starts nothing again. A discard takes
+    // the same lock, so one that came after the plan is seen here.
+    let current = state
+        .store
+        .agent_spawn_receipt(&receipt.operation_id)
+        .await
+        .map_err(crate::agent_spawn_support::store_error)?;
+    if let Some(ended) = current.filter(|run| run.state == AgentSpawnJournalStateV1::Failed) {
+        let mut result = planned;
+        result["receipt"] = json!(ended);
+        add_status(state, &ended, &mut result).await?;
+        return Ok(result);
+    }
     place::materialize(state, &resolved).await?;
     let client = note_client_id(&receipt)?;
     let kept = opened
@@ -337,7 +352,23 @@ pub(crate) async fn finish_note(
 ) -> Result<(), BackendDispatchError> {
     let (opened, home) = crate::phone_hub::personal_ops::opened(state, None).await?;
     opened
-        .finish_start_note(&home, note_client_id(receipt)?)
+        .finish_start_note(&home, note_client_id(receipt)?, Settlement::Taken)
+        .await
+        .map_err(|_| BackendDispatchError::from("agent_spawn_first_note_settlement_failed"))
+}
+
+/// The person's first note stays in its conversation, as never read, once
+/// its Run is discarded.
+pub(crate) async fn drop_note(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Result<(), BackendDispatchError> {
+    if !is_start(receipt) || !note_exists(state, receipt).await? {
+        return Ok(());
+    }
+    let (opened, home) = crate::phone_hub::personal_ops::opened(state, None).await?;
+    opened
+        .finish_start_note(&home, note_client_id(receipt)?, Settlement::Dropped)
         .await
         .map_err(|_| BackendDispatchError::from("agent_spawn_first_note_settlement_failed"))
 }

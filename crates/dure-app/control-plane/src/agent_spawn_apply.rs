@@ -387,6 +387,11 @@ pub(crate) trait StructuredAgentSessionLauncher: Send + Sync {
     fn start_turn(&self, request: StructuredAgentPromptRequest) -> StructuredPromptFuture<'_>;
 }
 
+/// The key Hmux's launch ledger holds a Run's terminal launch under.
+pub(crate) fn launch_key(operation_id: &OperationIdV1) -> String {
+    format!("spawn-runtime:{}", operation_id.as_str())
+}
+
 pub(crate) async fn authorize(
     store: &SqliteDomainStore,
     backend_id: &str,
@@ -555,7 +560,7 @@ fn requires_client_action(recovery: &AgentSpawnRecoveryDirectiveV1) -> bool {
     )
 }
 
-async fn prepare_stage(
+pub(crate) async fn prepare_stage(
     store: &SqliteDomainStore,
     receipt: &AgentSpawnJournalReceiptV1,
     stage: AgentSpawnStageV1,
@@ -738,10 +743,7 @@ async fn execute_prepared_stage(
             let launch_prompt_carried = initial_prompt.is_some();
             let launch = WorkflowSessionLaunchRequestV1 {
                 runtime_kind_id: runtime.runtime_kind_id.clone(),
-                launch_idempotency_key: format!(
-                    "spawn-runtime:{}",
-                    receipt.plan.operation_id.as_str()
-                ),
+                launch_idempotency_key: launch_key(&receipt.plan.operation_id),
                 session_id: session_id.into(),
                 workspace_id: receipt.plan.workspace_id.as_str().into(),
                 provider_id: receipt.plan.request.provider_id.clone(),
@@ -1768,7 +1770,7 @@ fn delivery_evidence_id(evidence: &dure_app::WorkflowPromptDeliveryEvidenceV1) -
     format!("delivery-{}", &digest[..32])
 }
 
-async fn append(
+pub(crate) async fn append(
     store: &SqliteDomainStore,
     receipt: &AgentSpawnJournalReceiptV1,
     body: AgentSpawnJournalEventBodyV1,
