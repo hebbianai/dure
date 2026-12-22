@@ -290,6 +290,10 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
 /// conversation's queue has no capability of its own for them; it asks for
 /// the read's, which only a backend with typed queued notices declares.
 const NEWER_FORMS: &[(&str, &str)] = &[
+    (
+        "agent_conversation.activity.v1",
+        "agent_conversation.activity.reason_code.v1",
+    ),
     ("agent_conversation.read.v7", "agent_conversation.read.v10"),
     ("agent_conversation.read.v7", "agent_conversation.read.v9"),
     ("agent_conversation.read.v7", "agent_conversation.read.v8"),
@@ -376,6 +380,24 @@ mod tests {
         assert_eq!(
             super::declared_form("agent_conversation.inspect_input", &newer),
             "agent_conversation.inspect_input"
+        );
+    }
+
+    #[test]
+    fn activity_feed_asks_for_reason_codes_only_when_the_backend_declares_them() {
+        let declared = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let newer = declared(&[
+            "agent_conversation.activity.v1",
+            "agent_conversation.activity.reason_code.v1",
+        ]);
+        let older = declared(&["agent_conversation.activity.v1"]);
+        assert_eq!(
+            super::declared_form("agent_conversation.activity.v1", &newer),
+            "agent_conversation.activity.reason_code.v1"
+        );
+        assert_eq!(
+            super::declared_form("agent_conversation.activity.v1", &older),
+            "agent_conversation.activity.v1"
         );
     }
 

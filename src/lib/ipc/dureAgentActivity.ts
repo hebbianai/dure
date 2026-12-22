@@ -24,6 +24,10 @@ export interface DureAgentActivityV1 {
 	attention: "none" | "input_required" | "approval_required" | "error";
 	/** The open request a person must answer, or the failed turn. */
 	attentionId?: string;
+	/** The runtime's code for the own login its runtime could not be
+	 * reattached on, beside `attention: "error"` (#3475). Present only when
+	 * the backend declared `agent_conversation.activity.reason_code.v1`. */
+	reasonCode?: string;
 	timelineEpoch: string;
 	/** The newest finished turn's row (decimal); grows exactly when a turn
 	 * finishes. */
@@ -65,6 +69,7 @@ export function parseDureAgentActivityV1(
 			"activity",
 			"attention",
 			"attentionId",
+			"reasonCode",
 			"timelineEpoch",
 			"turnCompletedSequence",
 		]) ||
@@ -85,6 +90,9 @@ export function parseDureAgentActivityV1(
 				candidate.attentionId.length > 0 &&
 				candidate.attentionId.length <= 512)
 		) ||
+		!(
+			candidate.reasonCode === undefined || domainId(candidate.reasonCode)
+		) ||
 		typeof candidate.turnCompletedSequence !== "string" ||
 		!DECIMAL.test(candidate.turnCompletedSequence)
 	) {
@@ -99,6 +107,9 @@ export function parseDureAgentActivityV1(
 		...(candidate.attentionId === undefined
 			? {}
 			: { attentionId: candidate.attentionId }),
+		...(candidate.reasonCode === undefined
+			? {}
+			: { reasonCode: candidate.reasonCode }),
 		timelineEpoch: candidate.timelineEpoch,
 		turnCompletedSequence: candidate.turnCompletedSequence,
 	};
