@@ -4,6 +4,7 @@
 // The app icon's badge and the menu bar item (#3098) show this one number.
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNextUp } from "@/lib/agents/nextUpNavigation";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { needYouOnly } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useStore } from "@/store";
@@ -42,9 +43,13 @@ export function followWaitingCount(changed: () => void): () => void {
 		}
 	});
 	const stopTeam = useTeamUnread.subscribe(changed);
+	// An exit counts while the person's message waits for its agent
+	// (`workNeedsPerson`): the conversations say when it does.
+	const stopDirect = directConversations().subscribe(changed);
 	return () => {
 		stopApp();
 		stopAttention();
 		stopTeam();
+		stopDirect();
 	};
 }

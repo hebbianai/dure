@@ -929,10 +929,18 @@ describe("a row whose agent isn't running (#3407)", () => {
     expect(spoken(rowOf(screen, "works"))).toBeUndefined();
     // The Host's record of the exit wins over the state it last read.
     expect(words(screen, "midturn")).toBe(t("work.row.unexpectedExitMessageWaits"));
-    const mark = rowOf(screen, "midturn")?.querySelector(".agent-status-dot");
+    // An exit cut off the person's message: it waits for them, as the
+    // desktop's row does (#3407), so its mark wears no state, the working one
+    // least of all.
+    for (const id of ["crashed", "signin", "midturn"])
+      expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(true);
+    expect(rowOf(screen, "midturn")?.querySelector(".agent-status-dot")).toBeNull();
+    // Where its own words came last, nothing the person asked was lost: the
+    // plain ended look. A stop leaves the person's message waiting for the
+    // agent, not the agent for the person.
+    const mark = rowOf(screen, "done")?.querySelector(".agent-status-dot");
     for (const [name, value] of Object.entries(agentStatusMarkData("exited"))) expect(mark?.getAttribute(name)).toBe(value);
-    // The person's message waits for the agent, not the agent for the person.
-    for (const id of ["stopped", "crashed", "signin", "done"])
+    for (const id of ["stopped", "done"])
       expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(false);
   });
 

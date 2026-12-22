@@ -1,6 +1,9 @@
 // Which agents only a person can move forward, and why — the ONE authority.
 // The rail badge, Next up, the Dock badge and the Spaces rollups all read the
 // map this module derives; a second inline rule would let them disagree.
+// Work's rows and the counts that lead to them hold an exit only while the
+// person's message waits for its agent (`workNeedsPerson`, #3407); the
+// agent's own pane and Spaces keep its notice.
 //
 // "Needs a person" is limited to what only a person can resolve: an approval,
 // an answer, a sign-in, an error, or a provider that exited on its own. An error the

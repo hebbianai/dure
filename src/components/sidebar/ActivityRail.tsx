@@ -34,7 +34,7 @@ import {
 import { Titled, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { resolveLang, t } from "@/lib/i18n";
 import { useEffectiveSidebarTab } from "@/components/workspace/useInterfaceMode";
-import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
+import { useNeedsPerson, useWorkNeedsPerson } from "@/components/agents/useNeedsPerson";
 import {
 	pluginLocalizedText,
 	type DurePluginViewContainer,
@@ -180,10 +180,12 @@ export function ActivityRail({
 		(state) => state.pluginSelection?.containerKey ?? null,
 	);
 	const toggleSidebar = useWindowSidebarStore((state) => state.toggle);
-	// The same needs-person map as Next up, the Dock badge and the Spaces
-	// rollups, so the count never disagrees with the list it leads to: Work's
-	// Needs you. Without Work (another window) it stays on Spaces.
+	// The count never disagrees with the list it leads to: Work's rows wait on
+	// the map Next up and the Dock badge count (an exit only while the
+	// person's message waits for its agent), Spaces' rollups on the whole map.
+	// Without Work (another window) it stays on Spaces.
 	const needsPerson = useNeedsPerson();
+	const workNeeds = useWorkNeedsPerson();
 	// Work belongs to the main window, like Next up: it reveals agents into
 	// that window's Spaces, and only it observes attention for notifications.
 	const attentionTab: RailViewId = isMainWindow() ? "work" : "spaces";
@@ -195,7 +197,7 @@ export function ActivityRail({
 	const teamUnread = useTeamUnread();
 	const agentsOnWork = attentionTab === "work";
 	const attentionCount = agentsOnWork
-		? needYouOnly(needsPerson.keys(), teamUnread)
+		? needYouOnly(workNeeds.keys(), teamUnread)
 		: needsPerson.size;
 	const workUnread = agentsOnWork ? teamUnread.agents : 0;
 	const channelsUnread = teamUnread.channels + (agentsOnWork ? 0 : teamUnread.agents);

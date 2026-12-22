@@ -7,9 +7,12 @@
  * Its rows are the agents home lists (`homeRows`) and the conversations their
  * computers keep (`personalInbox.ts`, #2824). An agent only a person can move
  * forward carries its Needs you card (`needsYou`), whose approval the row
- * answers in place. Only a card whose agent is still there waits
- * (`cardWaits`): an exit only says what happened. Agents the desktop's list
- * leaves out, ended ones that said nothing, are found by Search, and none of
+ * answers in place. `needsYou` makes a card from the needs-person authority
+ * (`needsPersonOf`) for an agent on a computer that answers, and the row
+ * waits on it as the desktop's does (`needsPersonOnWork`, #3407): an exit
+ * its Host recorded for the process only while the person's message is the
+ * newest in their conversation with it. Agents the desktop's list leaves
+ * out, ones that ended and said nothing, are found by Search, and none of
  * them waits. This file decides and draws nothing on screen.
  */
 
@@ -31,6 +34,7 @@ import {
 	workConversationList,
 } from "@/lib/work/conversationList";
 import { type RowAgentNow, rowAgentNow } from "@/lib/work/rowAgentNow";
+import { messageWaitsOn, needsPersonOnWork } from "@/lib/work/workNeedsPerson";
 import { noChoices, organizeWorkRows, type WorkRowProject } from "@/lib/work/workSections";
 import type { UnifiedSource } from "./allSessions";
 import { opensChatOnly } from "./chat";
@@ -38,7 +42,6 @@ import type { CensusModel } from "./censusView";
 import { type KeyAskCard, keyAskCards } from "./homeKeyAsk";
 import { homeNodeOf, managerNodeOf } from "./homeRelations";
 import {
-	cardWaits,
 	type HomeRow,
 	homeRowDisplayState,
 	homeRows,
@@ -143,6 +146,8 @@ function workList(
 	const idOfNode = new Map<string, string>();
 	for (const { view, id } of listed) if (!idOfNode.has(homeNodeOf(view))) idOfNode.set(homeNodeOf(view), id);
 	const projectOfAgent = new Map<string, string>();
+	const talked = recentList(said);
+	const messageWaits = messageWaitsOn(talked.map((talk) => talk.row));
 	const agents = listed.map(({ view, id }): WorkAgent => {
 		const manager = managerNodeOf(view);
 		const lead = manager === undefined ? undefined : idOfNode.get(manager);
@@ -157,14 +162,14 @@ function workList(
 			managed: (view.agent?.path?.length ?? 0) > 0,
 			...(lead === undefined || lead === id ? {} : { lead: agentKey("", lead) }),
 			leads: view.agent?.managed !== undefined,
-			needsPerson: card !== undefined && cardWaits(card),
+			needsPerson: card !== undefined && needsPersonOnWork(card.view.need, messageWaits.has(id)),
 			session: sessionOf(view),
 			...(view.activityAt === undefined ? {} : { activityAt: view.activityAt }),
 			view,
 		};
 	});
 	const talks = new Map<string, RecentListRow>();
-	const directs = recentList(said).map((talk): ListDirect => {
+	const directs = talked.map((talk): ListDirect => {
 		talks.set(talk.key, talk);
 		return { ...talk.row, key: talk.key, source: { profile: "" } };
 	});
