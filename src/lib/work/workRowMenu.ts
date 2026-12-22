@@ -4,7 +4,7 @@
 import { t } from "@/lib/i18n";
 
 export type WorkRowMenuAction =
-	| "resume" | "pin" | "unpin" | "copySessionId" | "openBeside" | "mute" | "unmute" | "openWindow"
+	| "resume" | "retryStart" | "removeStart" | "pin" | "unpin" | "copySessionId" | "openBeside" | "mute" | "unmute" | "openWindow"
 	| "read" | "unread" | "copy" | "hide" | "restore" | "delete";
 
 export interface WorkRowMenuEntry {
@@ -20,6 +20,8 @@ export interface WorkRowMenuContext {
 	/** Its agent isn't running, and Resume brings it back (#3407). The list
 	 * draws it first of all, before the agent's own entries. */
 	readonly resumable?: boolean;
+	/** Its agent never started, and these are the two ways out (#3532). */
+	readonly failedStart?: boolean;
 	/** The title offers the session ID. The list offers the conversation ID. */
 	readonly inHeader?: boolean;
 	readonly hasSessionId?: boolean;
@@ -41,6 +43,7 @@ export interface WorkRowMenuContext {
 export function workRowMenuEntries(context: WorkRowMenuContext): readonly WorkRowMenuEntry[] {
 	const entries: WorkRowMenuEntry[] = [];
 	if (context.appAgent && context.resumable) entries.push({ action: "resume", label: t("common.resumeContinue") });
+	if (context.failedStart) entries.push({ action: "retryStart", label: t("common.retry") });
 	if (context.appAgent) {
 		entries.push(context.pinned
 			? { action: "unpin", label: t("workspace.pane.unpin") }
@@ -80,5 +83,6 @@ export function workRowMenuEntries(context: WorkRowMenuContext): readonly WorkRo
 	if (context.hidden) entries.push({ action: "restore", label: t("work.row.restore") });
 	else if (context.canHide) entries.push({ action: "hide", label: t("common.hideFromList") });
 	if (context.appAgent) entries.push({ action: "delete", label: t("common.deleteAgent") });
+	else if (context.failedStart) entries.push({ action: "removeStart", label: t("common.removeAgent") });
 	return entries;
 }

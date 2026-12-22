@@ -13,6 +13,8 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { compactDuration } from "@/lib/ui/moment";
+import type { FailedStart } from "@/lib/work/failedStart";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
@@ -100,6 +102,24 @@ describe("the Work list's rows (#2970)", () => {
 			expect(named(key).querySelector(".bg-status-warn")).toBeNull();
 			expect(named(key).textContent).not.toContain(t("work.conversations.unread", { count: 0 }));
 		}
+	});
+});
+
+describe("a Work row whose agent never started (#3532)", () => {
+	afterEach(() => useFailedStarts.setState(useFailedStarts.getInitialState(), true));
+
+	it("says so in place of the newest words, never as running, and tries again from the row", () => {
+		const retry = vi.fn(async () => {});
+		listed.rows = [row("lost", 0), row("fine", 0)];
+		useFailedStarts.setState({ starts: new Map([["lost", {} as FailedStart]]), retry });
+		render(<WorkConversationList />);
+		const button = screen.getByText(t("work.conversations.notStarted")).closest("button") as HTMLButtonElement;
+		expect(button.textContent).toContain("lost");
+		expect(button.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe("danger");
+		expect(screen.queryByText("lost says")).toBeNull();
+		expect(dotTone("fine")).toBeUndefined();
+		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
+		expect(retry).toHaveBeenCalledExactlyOnceWith("lost", "local");
 	});
 });
 

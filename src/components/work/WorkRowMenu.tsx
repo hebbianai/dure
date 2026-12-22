@@ -1,4 +1,4 @@
-import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, LayoutGrid, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, SquareArrowOutUpRight, SquareTerminal, Trash2 } from "lucide-react";
+import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, LayoutGrid, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, RotateCw, SquareArrowOutUpRight, SquareTerminal, Trash2 } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { AgentContextMenu } from "@/components/agents/AgentContextMenu";
 import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
@@ -19,6 +19,7 @@ import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { showErrorToast } from "@/lib/toast";
 import { openContextMenuFromKey } from "@/lib/ui/keyboardContextMenu";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { hasRoomBeside } from "@/lib/work/openConversations";
 import { openWorkRowBeside } from "@/lib/work/openWorkRowBeside";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -30,6 +31,8 @@ import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 
 const ICONS: Readonly<Record<WorkRowMenuAction, LucideIcon>> = {
 	resume: Play,
+	retryStart: RotateCw,
+	removeStart: Trash2,
 	pin: Pin,
 	unpin: PinOff,
 	copySessionId: Copy,
@@ -111,9 +114,18 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 	const notifications = useAgentNotificationsMute(agent?.id);
 	const select = useWorkConversationStore((state) => state.select);
 	const roomBeside = useWorkConversationStore((state) => hasRoomBeside(state, row.key, state.room));
+	const failedStart = useFailedStarts((state) => !dropdown && state.starts.has(row.key));
 	const run: Readonly<Record<WorkRowMenuAction, () => void>> = {
 		resume: () => {
 			if (!dropdown) place.onResume?.();
+		},
+		retryStart: () => {
+			if (row.direct) void useFailedStarts.getState().retry(row.key, row.direct.source.profile);
+		},
+		// The conversation asks first, over its box.
+		removeStart: () => {
+			select(row.key);
+			useFailedStarts.getState().ask(row.key);
 		},
 		pin: () => setWorkRowPinned(row, true),
 		unpin: () => setWorkRowPinned(row, false),
@@ -140,6 +152,7 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 	const drawn = workRowMenuEntries({
 		appAgent: agent !== undefined,
 		resumable: !dropdown && place.onResume !== undefined,
+		failedStart,
 		inHeader: dropdown,
 		hasSessionId: Boolean(sessionId),
 		pinned: row.agent?.pinned !== undefined,
@@ -154,8 +167,8 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 		const Icon = ICONS[action];
 		return (
 			<Fragment key={action}>
-				{(action === "copy" || action === "delete") && <ContextMenuSeparator />}
-				<Item onSelect={run[action]} disabled={disabled} variant={action === "delete" ? "destructive" : "default"}>
+				{(action === "copy" || action === "delete" || action === "removeStart") && <ContextMenuSeparator />}
+				<Item onSelect={run[action]} disabled={disabled} variant={action === "delete" || action === "removeStart" ? "destructive" : "default"}>
 					<Icon /> {label}
 				</Item>
 			</Fragment>

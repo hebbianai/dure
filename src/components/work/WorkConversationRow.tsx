@@ -1,4 +1,4 @@
-import { Paperclip, Pin, Play, TriangleAlert } from "lucide-react";
+import { Paperclip, Pin, Play, RotateCw, TriangleAlert } from "lucide-react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAppAgentNow, useWorkedFor } from "@/components/team/useAgentNow";
@@ -20,6 +20,7 @@ import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { rowMarkState } from "@/lib/work/conversationList";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import type { WorkListChoices } from "@/lib/work/workSections";
 
 /** The newest words are the person's own. */
@@ -144,11 +145,19 @@ export function WorkConversationRow({
 		row.agent ? state.displayStates[row.agent.id] : undefined,
 	);
 	const said = useAgentWords(row, markedUnread);
-	const words = said.words ?? rowWords(row);
-	// Resume, in the time's place while the row is pointed at or in focus,
+	const failedStart = useFailedStarts((state) => state.starts.has(row.key));
+	const retrying = useFailedStarts((state) => state.busy.has(row.key));
+	const words = failedStart ? t("work.conversations.notStarted") : (said.words ?? rowWords(row));
+	// Resume, or another try of a start that failed, in the time's place while the row is pointed at or in focus,
 	// and first in its menu.
 	const app = said.ended ? row.agent?.app : undefined;
 	const { resume, resuming } = useWorkResume(app);
+	const profile = row.direct?.source.profile;
+	const retry =
+		failedStart && profile !== undefined
+			? () => void useFailedStarts.getState().retry(row.key, profile)
+			: undefined;
+	const goOn = resume ?? retry;
 	const files = row.direct?.newest.files ?? 0;
 	const unread = Math.max(row.direct?.unread ?? 0, markedUnread ? 1 : 0);
 	const waits = row.waits || markedUnread;
@@ -185,7 +194,7 @@ export function WorkConversationRow({
 							agent
 							size={14}
 							provider={row.agent?.app.provider}
-							activity={rowMarkState(waits, session)}
+							activity={failedStart ? "error" : rowMarkState(waits, session)}
 							className="h-4 items-center"
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -224,7 +233,7 @@ export function WorkConversationRow({
 									<time
 										className={cn(
 											"shrink-0 text-meta text-muted-foreground tabular-nums",
-											resume &&
+											goOn &&
 												"group-focus-within/work-row:opacity-0 group-hover/work-row:opacity-0",
 										)}
 									>
@@ -232,7 +241,7 @@ export function WorkConversationRow({
 									</time>
 								)}
 								{/* Room for Resume where no time stands. */}
-								{resume && row.atMs === undefined && (
+								{goOn && row.atMs === undefined && (
 									<span aria-hidden="true" className="w-3.5 shrink-0" />
 								)}
 							</span>
@@ -253,20 +262,20 @@ export function WorkConversationRow({
 							)}
 						</span>
 					</button>
-					{resume && (
+					{goOn && (
 						<Button
 							type="button"
 							variant="ghost"
 							size="icon-xs"
-							title={t("common.resumeContinue")}
-							aria-busy={resuming || undefined}
+							title={t(resume ? "common.resumeContinue" : "common.retry")}
+							aria-busy={resuming || retrying || undefined}
 							className={cn(
 								"invisible absolute right-1 text-muted-foreground group-focus-within/work-row:visible group-hover/work-row:visible",
 								compact ? "top-0" : "top-0.5",
 							)}
-							onClick={resume}
+							onClick={goOn}
 						>
-							<Play className="fill-current" />
+							{resume ? <Play className="fill-current" /> : <RotateCw />}
 						</Button>
 					)}
 				</div>

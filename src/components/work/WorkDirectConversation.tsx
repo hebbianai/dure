@@ -44,6 +44,7 @@ import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
+import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkSide";
@@ -269,6 +270,7 @@ function ConversationArea({
 						<TeamAttachmentPreviewProvider onPreview={previewInSide}>
 							{listed ? (
 								<DirectTimeline
+									row={row}
 									profile={row.direct.source.profile}
 									listed={listed}
 									name={name}
@@ -600,6 +602,7 @@ function useListedConversation(conversation?: string) {
 }
 
 function DirectTimeline({
+	row,
 	profile,
 	listed,
 	name,
@@ -608,6 +611,7 @@ function DirectTimeline({
 	reviewAction,
 	fileContext,
 }: {
+	row: WorkRow;
 	profile: string;
 	listed: TeamListedConversation;
 	name: string;
@@ -681,7 +685,7 @@ function DirectTimeline({
 			<WorkAgentAsks
 				agent={asking}
 				title={name}
-				line={<TeamAgentNow listed={listed} />}
+				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} />} />}
 				onOpenTerminal={onOpenTerminal}
 			/>
 			{startedHere && <p className="m-0 px-4 pb-2 text-meta text-muted-foreground">{t("work.new.started", { name: started.name, place: started.place })}</p>}

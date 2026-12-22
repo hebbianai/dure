@@ -1,8 +1,10 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { listUnlistedAgent } from "@/lib/agents/unlistedAgentListing";
 import type { DirectConversation, DirectConversationsState } from "@/lib/team/direct/directConversations";
 import { agentKey } from "@/lib/work/conversationList";
 import { installWorkAgentListing } from "@/lib/work/workAgentListing";
+import type { FailedStart, readStart } from "@/lib/work/failedStart";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { readWorkConversationList } from "@/lib/work/workRows";
@@ -51,6 +53,8 @@ afterEach(() => {
 	useStore.setState(initial, true);
 	useWorkNewStore.setState(useWorkNewStore.getInitialState(), true);
 	useWorkConversationStore.setState(useWorkConversationStore.getInitialState(), true);
+	useFailedStarts.setState(useFailedStarts.getInitialState(), true);
+	vi.useRealTimers();
 });
 
 it.each([
@@ -318,4 +322,56 @@ it("attaches a live-in-control-plane terminal worker DM as exited when its Hmux 
 	);
 	expect(useStore.getState().agentActivity["agent-a"]).toBe("exited");
 	expect(useStore.getState().stats.agentsStarted).toBe(0);
+});
+
+describe("an agent with nothing to list (#3532)", () => {
+	const key = agentKey("local", "agent-a");
+	const failure = { agentId: "agent-a", name: "review", operationId: "start-a" } as FailedStart;
+	const shown = () => useFailedStarts.getState().starts.get(key);
+	const reads = (...answers: Awaited<ReturnType<typeof readStart>>[]) => {
+		const read = vi.fn<typeof readStart>();
+		for (const answer of answers) read.mockResolvedValueOnce(answer);
+		return read.mockResolvedValue({ is: "other" });
+	};
+
+	it("keeps its failed start until it is listed or its conversation goes", async () => {
+		const direct = feed(row);
+		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
+		const read = reads({ is: "failed", start: failure }, { is: "failed", start: failure });
+		stop = installWorkAgentListing(direct, list, read);
+		await vi.waitFor(() => expect(shown()).toBe(failure));
+		list.mockResolvedValue(true);
+		useWorkConversationStore.setState({ selected: key });
+		await vi.waitFor(() => expect(shown()).toBeUndefined());
+		expect(read).toHaveBeenCalledOnce();
+		list.mockResolvedValue(false);
+		direct.change({ rows: [{ ...row, newest: { ...row.newest, seq: 2 } }] });
+		await vi.waitFor(() => expect(shown()).toBe(failure));
+		direct.change({ rows: [] });
+		expect(shown()).toBeUndefined();
+	});
+
+	it("reads one that is still starting again until it settles", async () => {
+		vi.useFakeTimers();
+		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
+		const read = reads({ is: "starting" }, { is: "failed", start: failure });
+		stop = installWorkAgentListing(feed(row), list, read);
+		await vi.advanceTimersByTimeAsync(29_000);
+		expect(read).toHaveBeenCalledOnce();
+		expect(shown()).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(shown()).toBe(failure);
+		await vi.advanceTimersByTimeAsync(300_000);
+		expect(read).toHaveBeenCalledTimes(2);
+	});
+
+	it("reads it again after the person tried again or removed it", async () => {
+		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
+		const read = reads({ is: "failed", start: failure });
+		stop = installWorkAgentListing(feed(row), list, read);
+		await vi.waitFor(() => expect(shown()).toBe(failure));
+		useFailedStarts.setState({ again: { key } });
+		await vi.waitFor(() => expect(shown()).toBeUndefined());
+		expect(read).toHaveBeenCalledTimes(2);
+	});
 });
