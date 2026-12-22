@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { classifyMessageArgs } from "../cli/lib/message-arguments.mjs";
+import { parseOpts } from "../cli/lib/cli-options.mjs";
+import { classifyMessageArgs, flagTakenAsMessage } from "../cli/lib/message-arguments.mjs";
 import { installHmuxStub, runSessionCli } from "./lib/dure-session-test-fixture.mjs";
 
 const roots = [];
@@ -32,6 +33,20 @@ describe("message options at the CLI boundary", () => {
       const result = runSessionCli(root, hmux, [...command, ...message, "--json"]);
       expect(result.status, result.stderr).toBe(2);
       expect(result.stderr).toContain("--json came after the message; put options before the message or before --");
+    }
+  });
+
+  it("names a flag that would be the message instead of an option, except after --", () => {
+    const flag = (...args) => flagTakenAsMessage(parseOpts(args), 1);
+    for (const args of [["worker", "--version"], ["worker", "--version", "--json"], ["worker", "--version", "--"],
+      ["worker", "--project", "app", "--version"]]) {
+      expect(flag(...args), args.join(" ")).toBe("--version");
+    }
+    expect(flag("worker", "--project", "app", "--help", "me")).toBe("--help");
+    for (const args of [["worker"], ["worker", "--", "--version"], ["worker", "--", "--help"], ["worker", "-1"],
+      ["worker", "-"], ["worker", "--version", "fails"], ["worker", "fix", "--version"],
+      ["worker", "--version", "--", "fails"], ["--worker"]]) {
+      expect(flag(...args), args.join(" ")).toBeUndefined();
     }
   });
 
