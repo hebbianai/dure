@@ -22,6 +22,7 @@ use crate::provider_executable::{provider_environment, resolve_provider_executab
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const OPERATION: &str = "agent_spawn.host_check";
+// Not a refusal: codex_sandbox_unavailable
 const CODEX_SANDBOX_UNAVAILABLE: &str = "codex_sandbox_unavailable";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_PROBE_OUTPUT: usize = 64 * 1024;
