@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { t } from "./i18n";
@@ -339,6 +342,21 @@ describe("talkQuestion", () => {
 		// The computer's name is one word of the line, which wraps between words.
 		const words = [...card().querySelectorAll(".talk-question__word")].map((each) => each.textContent);
 		expect(words.filter((word) => word?.includes("design-studio-mac-mini"))).toHaveLength(1);
+	});
+
+	it("breaks a computer's name only where it is wider than the line, and never in its text", async () => {
+		const computer = "design-studio-mac-mini-second-floor-meeting-room-by-the-window";
+		query.mockResolvedValue(page(asking({ kind: "secret" })));
+		await open({ computer });
+		// Copied, the name is what the person typed: no joiners, no soft breaks.
+		const words = [...card().querySelectorAll(".talk-question__word")].map((each) => each.textContent);
+		expect(words).toContain(computer);
+		expect(note()).not.toMatch(/[\u00a0\u00ad\u200b-\u200d\u2060\ufeff]/);
+		// jsdom lays nothing out: the rule that keeps it on the screen.
+		const styles = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "talkQuestion.css"), "utf8");
+		const rule = /\.talk-question__word \{([^}]*)\}/.exec(styles)?.[1];
+		expect(rule).toContain("max-width: 100%");
+		expect(rule).toContain("overflow-wrap: anywhere");
 	});
 
 	it("says no more where to give a secret once it is settled", async () => {

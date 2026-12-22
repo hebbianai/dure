@@ -35,6 +35,7 @@
  *   whole, with what was chosen kept; `withdrawn`, which the agent took back;
  * - `secret`: an agent's command asks for a password, key or code, which is
  *   given on the computer (#3487); `secret-long`, one with a long name;
+ *   `secret-widest`, one whose name is wider than a small phone;
  *   `secret-given`, once it was given.
  *
  * `&works` has the agent work now.
@@ -72,6 +73,7 @@ const places: Record<string, string> = {
 	delivery: "Laptop",
 	unconfirmed: "Laptop",
 	"secret-long": "design-studio-mac-mini-second-floor",
+	"secret-widest": "design-studio-mac-mini-second-floor-meeting-room-by-the-window",
 };
 const computer = places[scene] ?? "MacBook Pro";
 const agentName = scene === "receipts" ? "phone-layout" : "login-fix";
@@ -146,6 +148,7 @@ const secret = (state: string) => [
 const ASKED: Record<string, () => object[]> = {
 	secret: () => secret("open"),
 	"secret-long": () => secret("open"),
+	"secret-widest": () => secret("open"),
 	"secret-given": () => {
 		const asked = secret("answered");
 		return [...asked, said("me", 1, "npm token: given, once", { answers: { seq, value: { kind: "secret", given: true } } })];
