@@ -218,6 +218,42 @@ fn an_oversized_permission_prompt_keeps_what_it_asks() {
     );
 }
 
+/// A tool without a summary field shows its whole input, so an oversized prompt
+/// reads as the event Claude gave.
+#[test]
+fn an_oversized_prompt_for_any_tool_keeps_its_summary() {
+    use dure_provider_hooks::native_approval::{ClaudePermissionPrompt, claude_permission_prompt};
+    let slimmed = |event: &Value| -> Value {
+        let body = bounded_body(serde_json::to_vec(event).unwrap()).unwrap();
+        assert!(body.body.len() <= MAX_BODY_BYTES);
+        serde_json::from_slice(&body.body).unwrap()
+    };
+    let summary = |event: &Value| match claude_permission_prompt(event.as_object().unwrap(), 2_048)
+    {
+        ClaudePermissionPrompt::Approval(Some(prompt)) => (prompt.summary, prompt.whole),
+        other => panic!("not an approval: {other:?}"),
+    };
+    let page = serde_json::json!({
+        "hook_event_name": "PermissionRequest", "session_id": "fixture",
+        "tool_name": "mcp__fixture__create_page",
+        "tool_input": { "title": "가나", "body": ["가".repeat(MAX_BODY_BYTES), 7] },
+    });
+    let (said, whole) = summary(&slimmed(&page));
+    assert_eq!(said, summary(&page).0);
+    assert!(!said.is_empty() && !whole);
+
+    // Too many texts to fit however short each is cut: the known fields are left.
+    let many = serde_json::json!({
+        "hook_event_name": "PermissionRequest", "session_id": "fixture",
+        "tool_name": "mcp__fixture__run",
+        "tool_input": { "command": "ls", "lines": vec!["x".repeat(4_096); 32] },
+    });
+    assert_eq!(
+        slimmed(&many)["tool_input"],
+        serde_json::json!({ "command": "ls" })
+    );
+}
+
 #[test]
 fn oversized_stop_keeps_empty_registry_proof_but_never_invents_it() {
     let cases: Vec<Value> = serde_json::from_str(include_str!(

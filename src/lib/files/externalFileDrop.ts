@@ -119,7 +119,7 @@ export function draftFilesToAdd<Added extends DraftFile>(
 }
 
 /** A draft file's size: as it says, or its read bytes as decoded. */
-function draftFileBytes(file: DraftFile): number {
+export function draftFileBytes(file: DraftFile): number {
   if ("bytes" in file) return file.bytes;
   const { dataB64 } = file;
   const padding = dataB64.endsWith("==") ? 2 : dataB64.endsWith("=") ? 1 : 0;
