@@ -979,7 +979,7 @@ async fn an_agents_notice_reports_step_timings_and_caps_desktop_wait_on_spent_bu
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_whose_time_came_passes_and_its_agent_is_told_once() {
     use crate::phone_hub::personal_route::{Route, Runtimes, pass};
-    use dure_app::DomainStore as _;
+    use dure_app::AgentQueuedTurnStore as _;
     let (_root, state) = hosting().await;
     let (chat, commands) = super::child_result_delivery_tests::chat_agent(
         &state,
