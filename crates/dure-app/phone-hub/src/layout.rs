@@ -529,6 +529,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         git: _,
         account: _,
         approval: _,
+        question: _,
         agent_settings: _,
         continues_at_ms: _,
         limit_resets_at_ms: _,
@@ -653,6 +654,10 @@ mod tests {
                 "approval": {
                     "attentionId": "a-1",
                     "request": { "toolName": "Bash", "choices": ["approve", "deny"] },
+                },
+                "question": {
+                    "attentionId": "a-2",
+                    "request": { "questions": [{ "question": "Which?", "options": [{ "label": "A" }] }] },
                 },
                 "notificationsMuted": true, "agentSettings": ["mute_notifications"],
                 "titleGiven": true, "agentId": "agent-1", "managerAgentId": "agent-lead", "continuesAtMs": 9,

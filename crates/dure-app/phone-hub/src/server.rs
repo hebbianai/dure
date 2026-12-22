@@ -1230,7 +1230,7 @@ pub struct LocalSessions {
     /// Who names this box's agents that no seat names (`seats.rs`).
     pub unplaced: Arc<dyn UnplacedAgents>,
     /// What the hub's own readers read of this box's agents, for the rows
-    /// no screen holds: the approval each waits on. None where nothing reads
+    /// no screen holds: the approval or question each waits on. None where nothing reads
     /// them.
     pub rows: Option<Arc<super::watched_rows::WatchedRows>>,
     /// Whether `rows` gives each row its state too: in a build that lists
@@ -1242,6 +1242,8 @@ pub struct LocalSessions {
     /// their state too (#2056). None where the host keeps none: the rows
     /// then say nothing of how far they were read.
     pub reads: Option<Arc<dyn super::agent_read::AgentReads>>,
+    /// Which rows keep their question when a list would carry too much text.
+    pub questions: super::questions::QuestionWaits,
 }
 
 /// How long a list waits for the chat agents' records.
@@ -1468,6 +1470,7 @@ impl CatalogSource for LocalSessions {
                     catalog.name_box(box_id.clone(), account.clone());
                 }
             }
+            self.questions.budget(&mut catalog.sessions);
             catalog
         })
     }
@@ -1510,15 +1513,8 @@ fn takes_a_phones_place(
     if !connection.prove_phone(&device.device_id) {
         return false;
     }
-    match registry.snapshot() {
-        Ok(list) => identity::authenticate(&device.token, &list.devices).is_some(),
-        Err(error) => {
-            eprintln!(
-                "[hub] Rejecting the connection because the device list could not be read: {error}"
-            );
-            false
-        }
-    }
+    let list = registry.snapshot();
+    list.is_ok_and(|list| identity::authenticate(&device.token, &list.devices).is_some())
 }
 
 /// Serve one phone, on a connection the relay paired with this hub.
@@ -1575,16 +1571,9 @@ pub(super) fn serve_one(
 
     // 연결마다 목록을 다시 읽는다. 켤 때 찍은 스냅샷을 들고 있으면 취소가 앱을
     // 다시 켤 때까지 반영되지 않는다 — `devices` 모듈 주석 참조.
-    let devices = match registry.snapshot() {
-        Ok(devices) => devices,
-        Err(error) => {
-            // 목록을 읽지 못하면 아무도 통과하지 못한다. 조용히 실패하면
-            // "폰이 안 붙는다" 만 남고 이유가 어디에도 없다.
-            eprintln!(
-                "[hub] Rejecting the connection because the device list could not be read: {error}"
-            );
-            return;
-        }
+    // While it can't be read nobody gets in, and the registry reports why.
+    let Ok(devices) = registry.snapshot() else {
+        return;
     };
 
     // A phone drops this computer only when its session list is refused. Its other
@@ -1622,9 +1611,7 @@ pub(super) fn serve_one(
     {
         // Once per pairing. A failure keeps no phone out: its next connection
         // records it.
-        if let Err(error) = registry.record_connection(&hello.device.device_id) {
-            eprintln!("[hub] Could not record a phone's first connection: {error}");
-        }
+        let _ = registry.record_connection(&hello.device.device_id);
     }
     if listener::write_ack(&mut tls, hello.device).is_err() {
         return;
@@ -1710,6 +1697,7 @@ mod tests {
             live_states: false,
             recovery: Arc::new(crate::host::NoAgentRecovery),
             reads: None,
+            questions: Default::default(),
         }
         .catalog()
     }
@@ -1893,6 +1881,7 @@ mod tests {
             live_states: false,
             recovery: Arc::new(crate::host::NoAgentRecovery),
             reads: None,
+            questions: Default::default(),
         }
         .catalog();
         (census, catalog)

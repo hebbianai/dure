@@ -408,8 +408,20 @@ export function accountThroughDureFolderName(
 export function remoteLoginCmd(account: AccountProfile): string {
 	return (
 		remoteAccountPrefix(account.provider, account) +
-		(spec(account.provider).remoteLoginCmd ?? loginBase(account.provider))
+		remoteLoginBase(account.provider)
 	);
+}
+
+/** The sign-in of the provider's default login, to run on a remote host. A
+ * profile folder the host's shell sets is left out, as the backend leaves it
+ * out when it starts an agent on the default login. */
+export function providerDefaultRemoteLoginCmd(provider: Provider): string {
+	const env = spec(provider).configEnv;
+	return (env ? `env -u ${env} ` : "") + remoteLoginBase(provider);
+}
+
+function remoteLoginBase(provider: Provider): string {
+	return spec(provider).remoteLoginCmd ?? loginBase(provider);
 }
 
 function loginBase(provider: Provider): string {
