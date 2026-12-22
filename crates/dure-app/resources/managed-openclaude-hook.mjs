@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { reportManagedHook, stopFailureLimit } from "./managed-hook-report.mjs";
+import { reportManagedHook, stopFailureReason } from "./managed-hook-report.mjs";
 
 const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";
 const fenceKeys = ["workspace_id", "session_id", "runner_principal", "runner_instance",
@@ -85,7 +85,7 @@ export function normalizeOpenClaudeReport(input, environment, directory) {
       if (turn) writeTurn(record, { ...turn, open: false });
       if (input.hook_event_name === "StopFailure") {
         attention = "error";
-        turnFailure = stopFailureLimit(input.error);
+        turnFailure = stopFailureReason(input.error);
       }
       // A replayed Stop keeps its turn's id, so the Host counts it once.
       else completionId = turn?.id ?? "";
