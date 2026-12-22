@@ -271,7 +271,7 @@ mod tests {
     };
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     struct NoopInterrupt;
 
@@ -510,9 +510,11 @@ mod tests {
     }
 
     struct AttachBatchMetrics {
-        elapsed: Duration,
         formatted_bytes: usize,
-        p95: Duration,
+        /// The CPU the attaches spent holding the Host, summed: the work they
+        /// did. Waiting for the lock, starting the threads and being
+        /// preempted add nothing to it.
+        held: Duration,
         snapshot_calls: usize,
     }
 
@@ -524,8 +526,7 @@ mod tests {
         let barrier = std::sync::Barrier::new(count);
         let snapshot_calls = AtomicUsize::new(0);
         let formatted_bytes = AtomicUsize::new(0);
-        let batch_started = Instant::now();
-        let mut latencies = std::thread::scope(|scope| {
+        let held = std::thread::scope(|scope| {
             let mut tasks = Vec::with_capacity(count);
             for _ in 0..count {
                 let cursor = cursor.clone();
@@ -534,8 +535,8 @@ mod tests {
                 let formatted_bytes = &formatted_bytes;
                 tasks.push(scope.spawn(move || {
                     barrier.wait();
-                    let started = Instant::now();
                     let host = host.lock().unwrap();
+                    let started = thread_cpu_time();
                     let reply =
                         attach_reply_with_snapshot(&host, &resume_fence(), cursor.as_ref(), || {
                             snapshot_calls.fetch_add(1, Ordering::Relaxed);
@@ -545,32 +546,87 @@ mod tests {
                             Ok(snapshot)
                         })
                         .unwrap();
+                    let held = thread_cpu_time() - started;
+                    drop(host);
                     if cursor.is_some() {
                         assert!(matches!(reply, AttachReply::Resume(_)));
                     } else {
                         assert!(matches!(reply, AttachReply::Snapshot(_)));
                     }
-                    started.elapsed()
+                    held
                 }));
             }
             tasks
                 .into_iter()
                 .map(|task| task.join().unwrap())
-                .collect::<Vec<_>>()
+                .sum::<Duration>()
         });
-        latencies.sort_unstable();
-        let p95_index = count.saturating_mul(95).div_ceil(100).saturating_sub(1);
-        let p95 = latencies[p95_index];
         AttachBatchMetrics {
-            elapsed: batch_started.elapsed(),
             formatted_bytes: formatted_bytes.load(Ordering::Relaxed),
-            p95,
+            held,
             snapshot_calls: snapshot_calls.load(Ordering::Relaxed),
         }
     }
 
+    /// The calling thread's CPU time, which neither waiting nor being preempted
+    /// adds to.
+    fn thread_cpu_time() -> Duration {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: clock_gettime receives one writable timespec.
+        let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+        assert_eq!(read, 0, "the thread CPU clock must be readable");
+        Duration::new(
+            u64::try_from(time.tv_sec).unwrap(),
+            u32::try_from(time.tv_nsec).unwrap(),
+        )
+    }
+
+    /// As many bare snapshots as a batch of cold attaches makes, taken the way
+    /// the batch takes them: each by its own thread, all started together and
+    /// taking turns holding the Host. This is the work the batch cannot avoid.
+    fn snapshot_batch(host: &Mutex<SessionHost>, count: usize) -> Duration {
+        let barrier = std::sync::Barrier::new(count);
+        std::thread::scope(|scope| {
+            let tasks = (0..count)
+                .map(|_| {
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        let host = host.lock().unwrap();
+                        let started = thread_cpu_time();
+                        let snapshot = host.current_snapshot(ScreenSnapshotProfile::Full).unwrap();
+                        let spent = thread_cpu_time() - started;
+                        drop(host);
+                        // Freed after the clock and the lock, as an attach's reply is.
+                        drop(snapshot);
+                        spent
+                    })
+                })
+                .collect::<Vec<_>>();
+            tasks.into_iter().map(|task| task.join().unwrap()).sum()
+        })
+    }
+
+    /// Concurrent attaches take turns holding the Host. Each cold one makes
+    /// one snapshot and a resume makes none, so together the cold attaches
+    /// spend about the CPU of as many bare snapshots taken the same way, and
+    /// the resumes a small part of that. Both are compared with work measured
+    /// here, in rounds that take turns with it, so the machine's speed, and
+    /// slow changes in it, count on both sides. How long an attach waits is
+    /// that work plus however the machine schedules a hundred threads, which
+    /// no bound here could hold.
     #[test]
     fn ten_and_hundred_concurrent_attaches_keep_snapshot_work_bounded() {
+        /// How many times the CPU of as many bare snapshots the concurrent cold
+        /// attaches may spend holding the Host.
+        const COLD_WORK_FACTOR: u32 = 3;
+        /// The cold attaches spend at least this many times the resumes' CPU.
+        const RESUME_WORK_SHARE: u32 = 4;
+        /// Rounds of the three measurements, each round taking them in turn.
+        const ROUNDS: usize = 3;
         let mut host = resume_host(TerminalReplayLimits::default());
         let fence = resume_fence();
         for line in 0..256 {
@@ -584,31 +640,42 @@ mod tests {
         let host = Mutex::new(host);
 
         for count in [10, 100] {
-            let cold = concurrent_attach_batch(&host, None, count);
-            let resume = concurrent_attach_batch(&host, Some(current.clone()), count);
-            eprintln!(
-                "Hmux concurrent attach {count}x: cold elapsed={:?} p95={:?} snapshots={} formatted_bytes={}; resume elapsed={:?} p95={:?} snapshots={} formatted_bytes={}",
-                cold.elapsed,
-                cold.p95,
-                cold.snapshot_calls,
-                cold.formatted_bytes,
-                resume.elapsed,
-                resume.p95,
-                resume.snapshot_calls,
-                resume.formatted_bytes,
-            );
-            assert_eq!(cold.snapshot_calls, count);
-            assert!(cold.formatted_bytes > 0);
+            let mut snapshots = Duration::ZERO;
+            let mut cold_held = Duration::ZERO;
+            let mut resume_held = Duration::ZERO;
+            for _ in 0..ROUNDS {
+                let bare = snapshot_batch(&host, count);
+                let cold = concurrent_attach_batch(&host, None, count);
+                let resume = concurrent_attach_batch(&host, Some(current.clone()), count);
+                eprintln!(
+                    "Hmux concurrent attach {count}x: bare snapshots={bare:?}; cold held={:?} snapshots={} formatted_bytes={}; resume held={:?} snapshots={} formatted_bytes={}",
+                    cold.held,
+                    cold.snapshot_calls,
+                    cold.formatted_bytes,
+                    resume.held,
+                    resume.snapshot_calls,
+                    resume.formatted_bytes,
+                );
+                assert_eq!(cold.snapshot_calls, count);
+                assert!(cold.formatted_bytes > 0);
+                assert!(
+                    cold.formatted_bytes
+                        <= count.saturating_mul(FrameLimits::default().max_snapshot_bytes)
+                );
+                assert_eq!(resume.snapshot_calls, 0);
+                assert_eq!(resume.formatted_bytes, 0);
+                snapshots += bare;
+                cold_held += cold.held;
+                resume_held += resume.held;
+            }
             assert!(
-                cold.formatted_bytes
-                    <= count.saturating_mul(FrameLimits::default().max_snapshot_bytes)
+                cold_held <= snapshots * COLD_WORK_FACTOR,
+                "{count} concurrent cold attaches spent {cold_held:?} of CPU holding the Host over {ROUNDS} rounds, more than {COLD_WORK_FACTOR} times the {snapshots:?} as many bare snapshots take",
             );
-            assert_eq!(resume.snapshot_calls, 0);
-            assert_eq!(resume.formatted_bytes, 0);
-            assert!(cold.p95 < Duration::from_secs(2));
-            assert!(resume.p95 < Duration::from_secs(2));
-            assert!(cold.elapsed < Duration::from_secs(5));
-            assert!(resume.elapsed < Duration::from_secs(5));
+            assert!(
+                resume_held * RESUME_WORK_SHARE <= cold_held,
+                "{count} resumes spent {resume_held:?} of CPU holding the Host over {ROUNDS} rounds, more than a quarter of the {cold_held:?} the cold attaches spent",
+            );
         }
     }
 

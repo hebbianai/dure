@@ -12,6 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dure_provider_hooks::native_approval::{
+    CLAUDE_SLIM_TEXT_CHARS, CLAUDE_UNSANDBOXED_FIELD, claude_approval_summary_fields,
+    claude_bounded_tool_input,
+};
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 
@@ -206,16 +210,13 @@ fn bounded_body(raw: Vec<u8>) -> Result<Input, HookFailure> {
     if let Some(prompt) = object.get("prompt").and_then(Value::as_str) {
         minimal.insert(
             "prompt".into(),
-            Value::String(prompt.chars().take(4096).collect()),
+            Value::String(prompt.chars().take(CLAUDE_SLIM_TEXT_CHARS).collect()),
         );
     }
     // A permission prompt keeps what it asks: the input field the broker
     // summarizes, whether it leaves the sandbox, and the folder and agent its
     // dialog names. A large Write keeps its path, never its content.
     if let Some(input) = object.get("tool_input").and_then(Value::as_object) {
-        use dure_provider_hooks::native_approval::{
-            CLAUDE_UNSANDBOXED_FIELD, claude_approval_summary_fields,
-        };
         let unsandboxed = input
             .get(CLAUDE_UNSANDBOXED_FIELD)
             .map(|asks| (CLAUDE_UNSANDBOXED_FIELD.into(), (*asks != false).into()));
@@ -224,7 +225,7 @@ fn bounded_body(raw: Vec<u8>) -> Result<Input, HookFailure> {
                 input.get(field).and_then(Value::as_str).map(|value| {
                     (
                         field.to_string(),
-                        Value::String(value.chars().take(4096).collect()),
+                        Value::String(value.chars().take(CLAUDE_SLIM_TEXT_CHARS).collect()),
                     )
                 })
             })
@@ -247,11 +248,21 @@ fn bounded_body(raw: Vec<u8>) -> Result<Input, HookFailure> {
             minimal.insert(field.into(), Value::Array(Vec::new()));
         }
     }
-    let body = serde_json::to_vec(&minimal).map_err(|_| HookFailure::InvalidInput)?;
-    if body.len() > MAX_BODY_BYTES {
-        return Err(HookFailure::InvalidInput);
+    // A prompt that shows its tool's whole input keeps all of it, bounded, where
+    // that fits. Otherwise the summary fields above are what is left.
+    let bounded = claude_bounded_tool_input(object).map(|tool_input| {
+        let mut event = minimal.clone();
+        event.insert("tool_input".into(), tool_input);
+        event.insert("tool_input_slimmed".into(), Value::Bool(true));
+        event
+    });
+    for event in bounded.into_iter().chain([minimal]) {
+        let body = serde_json::to_vec(&event).map_err(|_| HookFailure::InvalidInput)?;
+        if body.len() <= MAX_BODY_BYTES {
+            return Ok(Input { body, coalescing });
+        }
     }
-    Ok(Input { body, coalescing })
+    Err(HookFailure::InvalidInput)
 }
 
 /// A tool call the hook reported moments ago for the same thread: its report

@@ -142,7 +142,6 @@ function requireLocalManagedSession(
 		session.sessionId !== request.sessionId ||
 		session.workspaceId !== request.workspaceId ||
 		session.sessionClass !== "managed" ||
-		session.lifecycle !== "ready" ||
 		!session.stopFence
 	) {
 		failCliManagedRunPresentation(
@@ -154,6 +153,18 @@ function requireLocalManagedSession(
 		session.stopFence,
 		request.generation,
 	);
+	if (session.lifecycle === "exited") {
+		failCliManagedRunPresentation(
+			"managed_session_exited",
+			"managed Run session has already exited",
+		);
+	}
+	if (session.lifecycle !== "ready") {
+		failCliManagedRunPresentation(
+			"managed_session_identity_mismatch",
+			"managed Run session is not one exact ready Host generation",
+		);
+	}
 	return session;
 }
 

@@ -7,6 +7,11 @@ import {
 // What a native terminal Agent's composer sends for its draft, and what is
 // left of the draft once the send is done with.
 
+/** How a send ended: the Host took the prompt (`sent`), it may have been
+ * written though no answer came (`unconfirmed`), or nothing was written
+ * (`failed`). */
+export type NativeAgentPromptSent = "sent" | "unconfirmed" | "failed";
+
 /** The prompt a send writes: the draft's text as typed, then a reference to
  * each attached file where the session reads it, in the shared format
  * (buildPromptWithAttachments) the conversation shows as images. */

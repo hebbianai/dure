@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { presentManagedRunInBackground } from "@/lib/cli/managedRunBackgroundPresentation";
+import {
+	presentEndedManagedRunProjectionInBackground,
+	presentManagedRunInBackground,
+	projectionInput,
+} from "@/lib/cli/managedRunBackgroundPresentation";
 import type { DureNativeAgentRunResultV1 } from "@/lib/ipc/dureAgentRun";
 import { conversationRegistrationPeers } from "@/lib/sessions/recovery/conversationRegistrationPeers";
 import {
@@ -451,5 +455,100 @@ describe("presentManagedRunInBackground", () => {
 			presentManagedRunInBackground(run, target, deps as never),
 		).resolves.toBe(agent);
 		expect(getState().agents).toEqual([agent]);
+	});
+});
+
+describe("presentEndedManagedRunProjectionInBackground", () => {
+	it("projects a stopped local Run as exited without inspecting Hmux or incrementing agentsStarted", async () => {
+		const { getState, deps } = makeDeps();
+		const stoppedRun: DureNativeAgentRunResultV1 = {
+			...run,
+			providerConversationRef: "conversation-stopped-1",
+			executionProfile: {
+				kind: "credential_reference",
+				reference_id: "account-work",
+				credential_generation: "credential-v2",
+			},
+		};
+		const request = {
+			...projectionInput(stoppedRun, project.path, localRoute),
+			parent: { agentId: "agent-lead" },
+			startedAtMs: 1_797_000_000_000,
+		};
+		const agent = await presentEndedManagedRunProjectionInBackground(
+			request,
+			deps as never,
+		);
+
+		expect(deps.inspectBinding).not.toHaveBeenCalled();
+		expect(agent).toMatchObject({
+			id: run.agentId,
+			name: run.agentName,
+			provider: "claude",
+			projectId: project.id,
+			worktreePath: "/tmp/p/.worktrees/fix-x",
+			branch: "agent/fix-x",
+			conversationId: "conversation-stopped-1",
+			accountId: "account-work",
+			credentialId: "account-work",
+			runParent: { agentId: "agent-lead" },
+			startedAtMs: 1_797_000_000_000,
+			runtimeBinding: {
+				runtime: "hmux_managed_v1",
+				source: "local",
+				hostId: "local",
+				sessionId: run.sessionId,
+				workspaceId: run.workspaceId,
+				createIdempotencyKey: run.launchIdempotencyKey,
+				stopFence: run.generation,
+				backendProfileId: "local",
+				credentialId: "account-work",
+			},
+		});
+		expect(getState().agentActivity[run.agentId]).toBe("exited");
+		expect(getState().stats.agentsStarted).toBe(0);
+	});
+
+	it("projects a stopped SSH Run with a valid remote managed binding without inspecting the remote Host", async () => {
+		const host: SshHostConfig = {
+			id: "host-build",
+			name: "Build box",
+			host: "backend.example.test",
+			port: 22,
+			user: "dure",
+			auth: "auto",
+		};
+		const remoteProject: Project = {
+			...project,
+			id: "ssh-project",
+			kind: "ssh",
+			sshHostId: host.id,
+		};
+		const { getState, deps } = makeDeps();
+		deps.setState(() => ({ sshHosts: [host] }));
+		deps.ensureProject.mockResolvedValue(remoteProject);
+
+		const agent = await presentEndedManagedRunProjectionInBackground(
+			projectionInput(run, remoteProject.path, hostRoute),
+			deps as never,
+		);
+
+		expect(deps.inspectBinding).not.toHaveBeenCalled();
+		expect(agent).toMatchObject({
+			projectId: "ssh-project",
+			sessionKind: "ssh",
+			runtimeBinding: {
+				runtime: "hmux_managed_v1",
+				source: "ssh",
+				hostId: host.id,
+				sessionId: run.sessionId,
+				workspaceId: run.workspaceId,
+				createIdempotencyKey: run.launchIdempotencyKey,
+				stopFence: run.generation,
+				backendProfileId: "build",
+			},
+		});
+		expect(getState().agentActivity[run.agentId]).toBe("exited");
+		expect(getState().stats.agentsStarted).toBe(0);
 	});
 });

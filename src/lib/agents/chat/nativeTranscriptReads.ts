@@ -46,6 +46,8 @@ interface Entry {
 	snapshot?: NativeAgentChatSnapshot;
 	/** Why the newest whole read failed; cleared by one that succeeds. */
 	readFailure?: NativeTranscriptReadFailure;
+	/** The whole read that failure is of: another object for each that fails. */
+	failed?: { readonly cursor: string };
 	retainers: number;
 	wanted?: WantedRead;
 	/** The cursor of the whole read in flight. */
@@ -80,6 +82,13 @@ export class NativeTranscriptReads {
 
 	readFailure(ownerKey: string): NativeTranscriptReadFailure | undefined {
 		return this.entries.get(ownerKey)?.readFailure;
+	}
+
+	/** The whole read `readFailure` is of, by the refresh cursor it was asked
+	 * at, and another object for each read that fails: a surface tells a
+	 * failure it saw come in from one an earlier read left behind. */
+	failedRead(ownerKey: string): { readonly cursor: string } | undefined {
+		return this.entries.get(ownerKey)?.failed;
 	}
 
 	/** Keeps `ownerKey`'s reads while a surface shows its conversation; the
@@ -161,10 +170,14 @@ export class NativeTranscriptReads {
 					cursor: wanted.cursor,
 				},
 				readFailure: undefined,
+				failed: undefined,
 			});
 		} catch (error) {
 			if (current()) {
-				this.update(entry, { readFailure: nativeTranscriptReadFailure(error) });
+				this.update(entry, {
+					readFailure: nativeTranscriptReadFailure(error),
+					failed: { cursor: wanted.cursor },
+				});
 			}
 		} finally {
 			if (entry.reading === wanted.cursor) entry.reading = undefined;
@@ -195,6 +208,7 @@ export class NativeTranscriptReads {
 		this.update(entry, {
 			snapshot: { ...base, transcript },
 			readFailure: undefined,
+			failed: undefined,
 		});
 	}
 

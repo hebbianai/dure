@@ -165,3 +165,157 @@ it("uses the server from New when the feed already has the conversation and the 
 		["agent-a","server"],
 	]);
 });
+
+it("attaches a stopped terminal worker DM into its project as exited without adding spaces or projects", async () => {
+	const lead = agentFixture({ id: "agent-lead", name: "lead", projectId: project.id });
+	const projects = [project];
+	useStore.setState({ projects, agents: [lead], agentActivity: {}, stats: { ...initial.stats, agentsStarted: 0 } });
+	const direct = feed(row);
+	const key = agentKey("local", "agent-a");
+	const current = () => readWorkConversationList(direct.getState().rows).rows;
+	const backend = { id: "dure-local", generation: "local-v1" };
+	const worktreePath = "/repo/.worktrees/worker-a";
+	const generation = {
+		runnerPrincipal: "runner",
+		runnerInstance: "instance",
+		channelEpoch: "1",
+		hostInstanceId: "host",
+		terminalEpoch: "terminal",
+	};
+	const inspect = vi.fn().mockResolvedValue({
+		state: "closed",
+		agentId: "agent-a",
+		operationId: "close-a",
+		stage: "stopped",
+		closedBy: "runtime_stop",
+		providerConversationRef: "conversation-worker-a",
+		source: {
+			selectionRevision: 2,
+			interactionProfile: "native_cli",
+			launchSelection: { model: null, effort: null, permissionMode: "skip_permissions" },
+			executionProfile: { kind: "provider_default" },
+		},
+		backend,
+		backendProfileId: "local",
+		routeAuthority: { profileId: "local", target: { source: "local", hostId: "local" }, backend },
+		projectionContext: {
+			schemaVersion: 1,
+			identity: { kind: "registered" },
+			agent: { agentId: "agent-a", workspaceId: "workspace-a", providerId: "claude" },
+			project: { projectId: "project-1", rootPath: "/repo" },
+			workspace: { workspaceId: "workspace-a", projectId: "project-1", rootPath: worktreePath },
+		},
+	});
+	const readAgentRun = vi.fn().mockResolvedValue({ operationId: "spawn-a" });
+	const readRunLaunch = vi.fn().mockResolvedValue({
+		interactionProfile: "native_cli",
+		operationId: "spawn-a",
+		workspaceId: "workspace-a",
+		providerId: "claude",
+		agentId: "agent-a",
+		agentName: "worker-a",
+		projectId: "project-1",
+		parent: { agentId: "agent-lead" },
+		startedAtMs: 1_797_000_000_000,
+		worktree: { kind: "dedicated", branch: "agent/worker-a", directoryName: "worker-a", rootPath: worktreePath },
+		preparedSessionId: "session-a",
+		sessionId: "session-a",
+		launchIdempotencyKey: "spawn-runtime:spawn-a",
+		generation,
+	});
+	stop = installWorkAgentListing(direct, (id, scope) =>
+		listUnlistedAgent(id, scope, { inspect, readAgentRun, readRunLaunch }),
+	);
+	await vi.waitFor(() =>
+		expect(current().find((entry) => entry.key === key)?.agent).toMatchObject({
+			lead: agentKey("local", "agent-lead"),
+			app: {
+				id: "agent-a",
+				name: "worker-a",
+				provider: "claude",
+				projectId: project.id,
+				worktreePath,
+				branch: "agent/worker-a",
+				conversationId: "conversation-worker-a",
+				runParent: { agentId: "agent-lead" },
+			},
+		}),
+	);
+	expect(useStore.getState().agentActivity["agent-a"]).toBe("exited");
+	expect(useStore.getState().stats.agentsStarted).toBe(0);
+	expect(useStore.getState().spaces).toBe(initial.spaces);
+	expect(useStore.getState().projects).toBe(projects);
+});
+
+it("attaches a live-in-control-plane terminal worker DM as exited when its Hmux session is absent", async () => {
+	const projects = [project];
+	useStore.setState({ projects, agents: [], agentActivity: {}, stats: { ...initial.stats, agentsStarted: 0 } });
+	const direct = feed(row);
+	const key = agentKey("local", "agent-a");
+	const current = () => readWorkConversationList(direct.getState().rows).rows;
+	const backend = { id: "dure-local", generation: "local-v1" };
+	const worktreePath = "/repo/.worktrees/worker-a";
+	const generation = {
+		runnerPrincipal: "runner",
+		runnerInstance: "instance",
+		channelEpoch: "1",
+		hostInstanceId: "host",
+		terminalEpoch: "terminal",
+	};
+	const inspect = vi.fn().mockResolvedValue({
+		state: "stable",
+		agentId: "agent-a",
+		providerId: "claude",
+		interactionProfile: "native_cli",
+		executionProfile: { kind: "provider_default" },
+		providerConversationRef: null,
+		launchSelection: { model: null, effort: null, permissionMode: "default" },
+		sessionId: "session-a",
+		workspaceId: "workspace-a",
+		launchIdempotencyKey: "spawn-runtime:spawn-a",
+		stopFence: generation,
+		backend,
+		backendProfileId: "local",
+		routeAuthority: { profileId: "local", target: { source: "local", hostId: "local" }, backend },
+		projectionContext: {
+			schemaVersion: 1,
+			identity: { kind: "registered" },
+			agent: { agentId: "agent-a", workspaceId: "workspace-a", providerId: "claude" },
+			project: { projectId: "project-1", rootPath: "/repo" },
+			workspace: { workspaceId: "workspace-a", projectId: "project-1", rootPath: worktreePath },
+		},
+	});
+	const readAgentRun = vi.fn().mockResolvedValue({ operationId: "spawn-a" });
+	const readRunLaunch = vi.fn().mockResolvedValue({
+		interactionProfile: "native_cli",
+		operationId: "spawn-a",
+		workspaceId: "workspace-a",
+		providerId: "claude",
+		agentId: "agent-a",
+		agentName: "worker-a",
+		projectId: "project-1",
+		worktree: { kind: "dedicated", branch: "agent/worker-a", directoryName: "worker-a", rootPath: worktreePath },
+		preparedSessionId: "session-a",
+		sessionId: "session-a",
+		launchIdempotencyKey: "spawn-runtime:spawn-a",
+		generation,
+	});
+	const presentTerminal = vi.fn().mockRejectedValue(
+		Object.assign(new Error("managed Run session was not found"), { code: "managed_session_not_found" }),
+	);
+	stop = installWorkAgentListing(direct, (id, scope) =>
+		listUnlistedAgent(id, scope, { inspect, readAgentRun, readRunLaunch, presentTerminal }),
+	);
+	await vi.waitFor(() =>
+		expect(current().find((entry) => entry.key === key)?.agent?.app).toMatchObject({
+			id: "agent-a",
+			name: "worker-a",
+			provider: "claude",
+			projectId: project.id,
+			worktreePath,
+			branch: "agent/worker-a",
+		}),
+	);
+	expect(useStore.getState().agentActivity["agent-a"]).toBe("exited");
+	expect(useStore.getState().stats.agentsStarted).toBe(0);
+});
