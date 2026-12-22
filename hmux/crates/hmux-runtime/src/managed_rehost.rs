@@ -1881,6 +1881,7 @@ fn retire_abandoned_replacement(
         Some(replacement.provider_id()),
         super::managed_starting_generation::AbandonedStartingRetirement::RehostReplacement,
     )
+    .map(|retired| retired != super::managed_starting_generation::StartingRetirement::NotRetired)
     .map_err(map_abandoned_replacement_retirement_error)
 }
 

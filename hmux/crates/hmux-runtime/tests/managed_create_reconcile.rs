@@ -652,6 +652,34 @@ fn wait_for_exited(discovery_root: &std::path::Path, workspace_id: &str, session
     }
 }
 
+/// Waits until a launch the ledger still holds as released has published its
+/// provider's exit and its Host is gone.
+fn wait_for_unfinished_launch_to_exit(
+    discovery_root: &std::path::Path,
+    identity: &ManagedCreateReconcileRequest,
+) {
+    wait_for_exited(
+        discovery_root,
+        identity.workspace_id(),
+        identity.session_id(),
+    );
+    let ManagedCreateReconcileLedgerState::LaunchReleased { host_process, .. } =
+        reconcile_identity(discovery_root, identity).unwrap()
+    else {
+        panic!("the cut launch must stay released in the create ledger")
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while probe_local_process_generation(&host_process).unwrap()
+        != LocalProcessGenerationStatus::Absent
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the exited provider's Host did not exit"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn wait_for_conversation_writer_release(
     discovery_root: &std::path::Path,
     workspace_id: &str,
@@ -1140,9 +1168,10 @@ fn same_create_retry_does_not_treat_an_ordinary_exit_archive_as_starting_retirem
         .with_discovery_root(&fixture.discovery_root)
         .create_with_disposition(fixture.request);
     let error = retry.expect_err("an ordinary exit archive must not reopen a checkpointed create");
+    assert_eq!(error.code(), hmux_client::MANAGED_CREATE_RETIRED_EXACT_CODE);
     assert_eq!(
         error.disposition(),
-        ManagedCreateFailureDisposition::Retryable
+        ManagedCreateFailureDisposition::Rejected
     );
     assert_eq!(
         fs::read_to_string(&fixture.provider_pids)

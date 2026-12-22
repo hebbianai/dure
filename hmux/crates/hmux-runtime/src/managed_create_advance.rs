@@ -487,11 +487,11 @@ fn pause_after_successor_persist_for_test() {
 #[cfg(not(debug_assertions))]
 fn pause_after_successor_persist_for_test() {}
 
-/// A successor created for another launch policy that already became
-/// terminal, abandoned before completion or retired, never runs again, so it
-/// is passed through: the advance continues from it under the current policy.
-/// This only reads the ledger. A successor that may still run, including one
-/// prepared but not launched yet, keeps the policy it was created with.
+/// A successor created for another launch policy that never runs again is
+/// passed through: the advance continues from it under the current policy. It
+/// was abandoned before completion or retired, or its provider exited, which is
+/// settled here first. A successor that may still run, including one prepared
+/// but not launched yet, keeps the policy it was created with.
 fn terminal_successor(
     discovery_root: &std::path::Path,
     current_request: &ManagedCreateRequest,
@@ -506,12 +506,32 @@ fn terminal_successor(
         target.workspace_id(),
     )
     .ok()?;
-    matches!(
-        managed_create_ledger::reconcile_identity(discovery_root, &identity).ok()?,
-        managed_create_ledger::ManagedCreateReconcileLedgerState::AbandonedBeforeCompletion
-            | managed_create_ledger::ManagedCreateReconcileLedgerState::Retired
-    )
-    .then_some(target)
+    use managed_create_ledger::ManagedCreateReconcileLedgerState as State;
+    let over = match managed_create_ledger::reconcile_identity(discovery_root, &identity).ok()? {
+        State::NotFound
+        | State::Pending
+        | State::PreSpawnAbsenceUnverified(_)
+        | State::PreSpawnAbsenceCheckpointed(_) => false,
+        State::Completed(receipt) => {
+            super::managed_create_intent::replay_completed_receipt(discovery_root, receipt)
+                .err()
+                .and_then(|error| {
+                    super::managed_create_failure::exact_exited_generation(error.as_ref()).cloned()
+                })
+                .is_some_and(|exited| super::stop_managed_provider(exited.stop_request()).is_ok())
+        }
+        // Launched, or already settling: reconciliation finishes only one that
+        // is proven gone.
+        launched => {
+            drop(launched);
+            matches!(
+                super::managed_create_reconcile::reconcile(discovery_root, &identity),
+                ManagedCreateReconcileBrokerResponse::AbandonedBeforeCompletion
+                    | ManagedCreateReconcileBrokerResponse::Retired
+            )
+        }
+    };
+    over.then_some(target)
 }
 
 fn allocate_successor(
