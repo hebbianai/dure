@@ -6,6 +6,7 @@
 import type { NeedsPerson, NeedsPersonMap } from "@/lib/agents/needsPerson";
 import { newestIsReaders, recentAgent } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import { agentKey, type ListDirect, partyAgentId } from "@/lib/work/conversationList";
 
 /** Whether a need holds the agent's Work row, and the counts, for the
  * person. Every need does but an exit its Host recorded, which holds them
@@ -28,14 +29,37 @@ export function messageWaitsOn(conversations: readonly TeamRecentConversation[])
 	return on;
 }
 
+/** The rows whose agent never started and whose message from the person still
+ * waits for another try (#3532), by row key. A start that nothing can go on
+ * with holds no message. */
+export function waitingStarts(
+	starts: ReadonlyMap<string, { readonly onlyRemove?: true }>,
+	conversations: readonly ListDirect[],
+	agents: readonly { readonly id: string }[],
+): ReadonlyMap<string, { readonly agentId: string; readonly sinceMs: number }> {
+	const waiting = new Map<string, { agentId: string; sinceMs: number }>();
+	if (starts.size === 0) return waiting;
+	const listed = new Set(agents.map(({ id }) => id));
+	for (const row of conversations) {
+		const agentId = partyAgentId(row);
+		if (agentId === undefined || listed.has(agentId)) continue;
+		const key = agentKey(row.source.profile, agentId);
+		const start = starts.get(key);
+		if (start && !start.onlyRemove && newestIsReaders(row)) waiting.set(key, { agentId, sinceMs: row.newest.atMs });
+	}
+	return waiting;
+}
+
 /** The needs-person map as Work holds it (`needsPersonOnWork`), over the
  * person's conversations with their agents: the same map when it leaves
  * nothing out. The agents in `unread` are on a backend whose conversations
- * aren't read yet, which can't say whose words came last: their exits stay. */
+ * aren't read yet, which can't say whose words came last: their exits stay.
+ * `starts` are the failed starts that wait (`waitingStarts`). */
 export function workNeedsPerson(
 	needs: NeedsPersonMap,
 	conversations: readonly TeamRecentConversation[],
 	unread: ReadonlySet<string> = new Set(),
+	starts: ReturnType<typeof waitingStarts> = new Map(),
 ): NeedsPersonMap {
 	let waits: ReadonlySet<string> | undefined;
 	let kept: Map<string, NeedsPerson> | undefined;
@@ -45,6 +69,10 @@ export function workNeedsPerson(
 		if (needsPersonOnWork(need, waits.has(agentId))) continue;
 		kept ??= new Map(needs);
 		kept.delete(agentId);
+	}
+	for (const { agentId, sinceMs } of starts.values()) {
+		kept ??= new Map(needs);
+		kept.set(agentId, { reason: "start_failed", sinceMs });
 	}
 	return kept ?? needs;
 }

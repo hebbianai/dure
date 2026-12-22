@@ -28,9 +28,12 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => {
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNextUp } from "@/lib/agents/nextUpNavigation";
 import { waitingCount } from "@/lib/agents/waitingCount";
+import { needYouOnly } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { messageWaitsOn, needsPersonOnWork, workNeedsPerson } from "@/lib/work/workNeedsPerson";
-import { readWorkConversationList } from "@/lib/work/workRows";
+import type { FailedStart } from "@/lib/work/failedStart";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { readWorkConversationList, readWorkNeedsPerson } from "@/lib/work/workRows";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
@@ -109,6 +112,7 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		mocks.needs = new Map();
 		mocks.rows = [];
 		mocks.sources = [{ profile: "local", state: "ready" }];
+		useFailedStarts.setState(useFailedStarts.getInitialState(), true);
 	});
 
 	/** asked and answered exited on their own; done ended as asked; approval
@@ -199,6 +203,40 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		// The list reads that server through another name for it.
 		mocks.sources = [{ profile: "local", state: "ready" }];
 		expect(orange()).toEqual(["approval", "asked"]);
+	});
+
+	it("count a start that failed while the person's message waits for another try (#3532)", () => {
+		seed();
+		const start = { name: "lost" } as FailedStart;
+		const starts = (patch: Partial<FailedStart> = {}) =>
+			useFailedStarts.setState({
+				starts: new Map([["local\nlost", { ...start, agentId: "lost", ...patch }]]),
+			});
+		const counted = () => needYouOnly(readWorkNeedsPerson().keys(), useTeamUnread.getState());
+		const orangeKeys = () =>
+			readWorkConversationList()
+				.rows.filter((row) => row.waits)
+				.map((row) => row.key)
+				.sort();
+		mocks.rows = [...mocks.rows, talk("lost", "person")];
+		expect(waitingCount()).toBe(2);
+		starts();
+		expect(orangeKeys()).toEqual(["local\napproval", "local\nasked", "local\nlost"]);
+		expect(nextUp()).toEqual(["approval", "asked", "lost"]);
+		// The rail, the Next up chip, the Dock badge and the menu bar's count.
+		expect([counted(), nextUp().length, waitingCount()]).toEqual([3, 3, 3]);
+		expect(readWorkNeedsPerson().get("lost")).toEqual({ reason: "start_failed", sinceMs: 5_000 });
+		// Nothing can go on with it: no message waits.
+		starts({ onlyRemove: true });
+		expect(orangeKeys()).toEqual(["local\napproval", "local\nasked"]);
+		expect([counted(), nextUp().length, waitingCount()]).toEqual([2, 2, 2]);
+		// The app lists its agent after all.
+		starts();
+		useStore.setState({
+			agents: [...useStore.getState().agents, agentFixture({ id: "lost", name: "lost", sessionId: "session-lost" })],
+		});
+		expect(orangeKeys()).toEqual(["local\napproval", "local\nasked"]);
+		expect([counted(), nextUp().length, waitingCount()]).toEqual([2, 2, 2]);
 	});
 
 	it("count every exit until the list has read a backend, which can't yet say whose words came last", () => {

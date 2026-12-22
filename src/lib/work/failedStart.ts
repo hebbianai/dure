@@ -9,6 +9,7 @@ import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
 import { cloudProvider } from "@/lib/work/cloudPlace";
 import type { Provider } from "@/types";
 
@@ -158,6 +159,17 @@ async function firstNote(profile: string, note: NonNullable<FailedStart["note"]>
 	if (!message?.body || message.editedAtMs !== undefined) throw new Error(t("work.failedStart.noteUnread"));
 	if (message.attachments?.length) throw new Error(t("work.failedStart.noteHasFiles"));
 	return message.body;
+}
+
+/** The messages of a conversation whose agent never started: the person's went
+ * to no one. They wait for another try, while there can be one. */
+export function undelivered(
+	messages: readonly TeamMessage[],
+	viewer: PrincipalId | undefined,
+	start: Pick<FailedStart, "onlyRemove">,
+): TeamMessage[] {
+	const receipt = start.onlyRemove ? "none" : "waits";
+	return messages.map((message) => (message.author === viewer ? { ...message, receipt } : message));
 }
 
 /** Goes on with the same Run. A step that fails again is a new reading, not

@@ -108,6 +108,8 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 	agents: readonly A[],
 	directs: readonly D[],
 	startedKey?: string,
+	/** The rows whose agent never started and whose message waits, by key. */
+	failedStarts?: { has(key: string): boolean },
 ): WorkConversationList<A, D> {
 	const byAgent = new Map<string, D>();
 	const unmatched: D[] = [];
@@ -130,7 +132,8 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 	// chosen when the agent comes or goes.
 	for (const direct of unmatched) {
 		const agentId = partyAgentId(direct);
-		rows.push(row<A, D>(agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId), undefined, direct));
+		const key = agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId);
+		rows.push(row<A, D>(key, undefined, direct, failedStarts?.has(key)));
 	}
 	rows.sort((a, b) => compareRows(a, b, startedKey));
 	return {
@@ -208,8 +211,9 @@ function row<A extends ListAgent, D extends ListDirect>(
 	key: string,
 	agent: A | undefined,
 	direct: D | undefined,
+	startWaits = false,
 ): WorkConversationRow<A, D> {
-	const waits = agent?.needsPerson === true || (direct !== undefined && waitsForPerson(direct));
+	const waits = startWaits || agent?.needsPerson === true || (direct !== undefined && waitsForPerson(direct));
 	const atMs = direct?.newest.atMs;
 	return {
 		key,

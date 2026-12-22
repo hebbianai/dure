@@ -35,8 +35,9 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 					onCancel={() => ask(null)}
 					onConfirm={() =>
 						void remove(row.key).then((removed) => {
-							// Nothing is left to do in it. Its words stay under the hidden ones.
-							if (removed) return changeWorkRow(row, { operation: "hide" });
+							// Nothing is left to do in it, so it waits no longer. Its words
+							// stay under the hidden ones.
+							if (removed) return changeWorkRow({ ...row, waits: false }, { operation: "hide" });
 						})
 					}
 				/>
@@ -49,7 +50,7 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 								details={startStepDetails(step)}
 							/>
 						) : (
-							<span className="text-status-warn">{t(start.onlyRemove ? "work.conversations.notStarted" : "work.failedStart.cutOff")}</span>
+							<span className="text-status-warn">{t(start.onlyRemove ? "work.failedStart.onlyRemove" : "work.failedStart.cutOff")}</span>
 						)}
 					</span>
 					<span className="flex shrink-0 items-center gap-2">

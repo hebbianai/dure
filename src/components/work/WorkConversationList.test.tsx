@@ -110,16 +110,25 @@ describe("a Work row whose agent never started (#3532)", () => {
 
 	it("says so in place of the newest words, never as running, and tries again from the row", () => {
 		const retry = vi.fn(async () => {});
-		listed.rows = [row("lost", 0), row("fine", 0)];
+		listed.rows = [{ ...row("lost", 0), waits: true }, row("fine", 0)];
 		useFailedStarts.setState({ starts: new Map([["lost", {} as FailedStart]]), retry });
 		render(<WorkConversationList />);
-		const button = screen.getByText(t("work.conversations.notStarted")).closest("button") as HTMLButtonElement;
+		const button = screen.getByText(t("work.conversations.notStartedMessageWaits")).closest("button") as HTMLButtonElement;
 		expect(button.textContent).toContain("lost");
-		expect(button.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe("danger");
+		expect(button.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe("attention");
 		expect(screen.queryByText("lost says")).toBeNull();
 		expect(dotTone("fine")).toBeUndefined();
 		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
 		expect(retry).toHaveBeenCalledExactlyOnceWith("lost", "local");
+	});
+
+	it("says no message waits once nothing can go on with it", () => {
+		listed.rows = [row("lost", 0)];
+		useFailedStarts.setState({ starts: new Map([["lost", { onlyRemove: true } as FailedStart]]) });
+		render(<WorkConversationList />);
+		expect(screen.getByText(t("work.conversations.notStarted"))).toBeTruthy();
+		expect(dotTone("lost")).toBeUndefined();
+		expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
 	});
 });
 

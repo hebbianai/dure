@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 import type { createRunRequester } from "@/lib/ipc/dureAgentRun";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
-import { type FailedStart, readStart, removeStart, retryStart } from "@/lib/work/failedStart";
+import { type FailedStart, readStart, removeStart, retryStart, undelivered } from "@/lib/work/failedStart";
 
 type Request = ReturnType<typeof createRunRequester>;
 const backend = { id: "dure-local", generation: "local-v1" };
@@ -114,6 +114,14 @@ describe("a start that failed (#3532)", () => {
 		const request = answering({});
 		await expect(retryStart("local", start, { request, readNote: async () => { throw new Error("unread"); } })).rejects.toThrow("unread");
 		expect(request).not.toHaveBeenCalled();
+	});
+
+	it("says the person's messages wait, or nothing once no try is left, and leaves the others", () => {
+		const messages = [{ author: "me", receipt: "sent" }, { author: "other" }] as unknown as Parameters<typeof undelivered>[0];
+		const said = (only: Pick<FailedStart, "onlyRemove">) =>
+			undelivered(messages, "me" as Parameters<typeof undelivered>[1], only).map(({ receipt }) => receipt);
+		expect(said({})).toEqual(["waits", undefined]);
+		expect(said({ onlyRemove: true })).toEqual(["none", undefined]);
 	});
 
 	it("removes by ending the Run, and only a Run that ended counts", async () => {

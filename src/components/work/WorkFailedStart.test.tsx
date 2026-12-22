@@ -18,7 +18,7 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => {
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 
-const row = { key: "row", waits: false, direct: { conversation: "dm-a", source: { profile: "local" } } } as unknown as WorkRow;
+const row = { key: "row", waits: true, direct: { conversation: "dm-a", source: { profile: "local" } } } as unknown as WorkRow;
 const start = {
 	agentId: "agent-a", name: "review", operationId: "start-a",
 	step: { stage: "structured_launch", errorCode: "host_failed", providerId: "claude" },
@@ -54,7 +54,7 @@ describe("the line of a start that failed (#3532)", () => {
 	it("offers only Remove for one that nothing can go on with", () => {
 		useFailedStarts.setState({ starts: new Map([["row", { ...start, step: undefined, onlyRemove: true }]]) });
 		shows();
-		expect(screen.getByText(t("work.conversations.notStarted"))).toBeTruthy();
+		expect(screen.getByText(t("work.failedStart.onlyRemove"))).toBeTruthy();
 		expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
 		expect(screen.getByRole("button", { name: t("common.remove") })).toBeTruthy();
 	});
@@ -77,7 +77,7 @@ describe("the line of a start that failed (#3532)", () => {
 		press("common.remove");
 		expect(question()).not.toBeNull();
 		press("common.remove");
-		await waitFor(() => expect(calls.change).toHaveBeenCalledExactlyOnceWith(row, { operation: "hide" }));
+		await waitFor(() => expect(calls.change).toHaveBeenCalledExactlyOnceWith({ ...row, waits: false }, { operation: "hide" }));
 		expect(useFailedStarts.getState().starts.size).toBe(0);
 	});
 

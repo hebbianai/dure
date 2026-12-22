@@ -441,4 +441,5 @@ export const team: Record<string, string> = {
 	"team.message.receipt.sent": "Enviado",
 	"team.message.receipt.read": "Leído",
 	"team.message.receipt.answered": "Respondido",
+	"team.message.receipt.waits": "Tu mensaje espera",
 };

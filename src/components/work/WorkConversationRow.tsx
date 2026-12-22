@@ -147,7 +147,9 @@ export function WorkConversationRow({
 	const said = useAgentWords(row, markedUnread);
 	const failedStart = useFailedStart(row);
 	const retrying = useFailedStarts((state) => state.busy.has(row.key));
-	const words = failedStart ? t("work.conversations.notStarted") : (said.words ?? rowWords(row));
+	const words = failedStart
+		? t(failedStart.onlyRemove ? "work.conversations.notStarted" : "work.conversations.notStartedMessageWaits")
+		: (said.words ?? rowWords(row));
 	// Resume, or another try of a start that failed, in the time's place while the row is pointed at or in focus,
 	// and first in its menu.
 	const app = said.ended ? row.agent?.app : undefined;
@@ -194,7 +196,7 @@ export function WorkConversationRow({
 							agent
 							size={14}
 							provider={row.agent?.app.provider}
-							activity={failedStart ? "error" : rowMarkState(waits, session)}
+							activity={rowMarkState(waits, failedStart ? "exited" : session)}
 							className="h-4 items-center"
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">

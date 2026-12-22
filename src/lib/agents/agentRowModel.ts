@@ -33,6 +33,7 @@ type NamedRowStatus =
 	| "error"
 	| "unexpected_exit"
 	| "sign_in_exit"
+	| "start_failed"
 	| "result";
 
 /** The agents a row's agent manages, summed over its whole subtree, as the

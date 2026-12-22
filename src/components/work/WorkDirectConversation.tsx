@@ -1,3 +1,5 @@
+import { undelivered } from "@/lib/work/failedStart";
+import { useFailedStart } from "@/lib/work/failedStartStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { PanelRight, SquareTerminal, X } from "lucide-react";
@@ -633,7 +635,12 @@ function DirectTimeline({
 	const told = useTellChatView({ ...conversationOf(key), latest });
 	const readMark = useReadingMark(listed, told);
 	useEffect(() => actions.show(key), [actions, key]);
-	const messages = snapshot.messages.get(key);
+	const read = snapshot.messages.get(key);
+	const failedStart = useFailedStart(row);
+	const messages = useMemo(
+		() => (failedStart && read ? undelivered(read, snapshot.viewer, failedStart) : read),
+		[read, failedStart, snapshot.viewer],
+	);
 	const startedHere =
 		started?.profile === profile &&
 		started.conversation === conversationOf(key).conversation &&
