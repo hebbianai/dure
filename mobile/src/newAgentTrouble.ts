@@ -5,7 +5,9 @@ import { t } from "./i18n";
 import type { NewResult } from "./newAgent";
 
 export interface NewTrouble {
-	text: string;
+	/** What failed, where the computer said so. It may end with a folder. */
+	said?: string;
+	next: string;
 	/** The step, the code and the evidence, for a report. */
 	details?: string;
 }
@@ -34,12 +36,14 @@ export function newAgentTrouble(
 			sameAccount: true,
 		};
 		return {
-			text: `${startStepSentence(step, computer, t)} ${next}`,
+			said: startStepSentence(step, computer, t),
+			next,
 			details: startStepDetails(step),
 		};
 	}
 	return {
-		text: terminalCode ? `${t("agents.startFailure.general")} ${next}` : next,
+		said: terminalCode ? t("agents.startFailure.general") : undefined,
+		next,
 		details: [code, recovery?.error_detail].filter(Boolean).join("\n") || undefined,
 	};
 }

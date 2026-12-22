@@ -18,6 +18,7 @@
 .new-agent__feedback:empty { display: none; }
 /* A sentence may end with a folder on a line of its own. */
 .new-agent__feedback p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.new-agent__feedback p + p { margin-top: 4px; }
 .new-agent__details summary { display: flex; align-items: center; gap: 4px; min-height: 36px; list-style: none; }
 .new-agent__details summary::-webkit-details-marker { display: none; }
 .new-agent__details[open] .new-agent__details-chevron { transform: rotate(90deg); }

@@ -25,17 +25,28 @@ describe("a start on the phone that needs the person", () => {
 		const id = `agents.startFailure.${key}`;
 		const said = t(id, vars);
 		expect(said).not.toBe(id);
-		expect(failed(stage, code, detail)).toEqual({ text: `${said} ${next}`, details: `${stage}\n${code}` });
+		expect(failed(stage, code, detail)).toEqual({ said, next, details: `${stage}\n${code}` });
 	});
 
 	it("names the computer that has no room for Claude's program", () => {
-		const { text } = failed(
+		const { said } = failed(
 			"structured_launch",
 			"claude_conversation_runtime_no_room",
 			"needs 250 MB in this host's home, and 90 MB is free",
 		);
-		expect(text).toBe(
-			`${t("agents.quickDispatch.claudeRoom", { needed: "250", free: "90", host: "Laptop" })} ${next}`,
+		expect(said).toBe(
+			t("agents.quickDispatch.claudeRoom", { needed: "250", free: "90", host: "Laptop" }),
+		);
+	});
+
+	it("ends with the folder to delete, and nothing after it", () => {
+		const { said } = failed(
+			"structured_launch",
+			"claude_conversation_runtime_changed",
+			"Delete the folder /home/me/.dure/claude on this host and start the chat again",
+		);
+		expect(said).toBe(
+			t("agents.quickDispatch.claudeChanged", { folder: "/home/me/.dure/claude", host: "Laptop" }),
 		);
 	});
 
@@ -43,6 +54,6 @@ describe("a start on the phone that needs the person", () => {
 		const { receipt } = newFailed("worktree", "some_code");
 		expect(
 			newAgentTrouble({ ...receipt!, state: "inspect_before_retry", recovery: { kind: "inspect_before_retry" } }, "Laptop"),
-		).toEqual({ text: next, details: undefined });
+		).toEqual({ next });
 	});
 });

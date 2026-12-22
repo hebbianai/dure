@@ -311,7 +311,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		feedback.replaceChildren();
 		const trouble = typeof notice === "object" ? notice : undefined;
 		const text =
-			trouble?.text ??
+			trouble?.next ??
 			(typeof notice === "string" ? notice : undefined) ??
 			failure?.message ??
 			kept.attempt?.refusal?.message ??
@@ -324,6 +324,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 						: loading
 							? t("new.loading")
 							: undefined);
+		if (trouble?.said) feedback.append(element("p", undefined, trouble.said));
 		if (text) feedback.append(element("p", undefined, text));
 		if (trouble?.details) {
 			const details = element("details", "new-agent__details");
@@ -510,7 +511,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		notice = undefined;
 		failure = undefined;
 		try {
-			if (!kept.attempt)
+			if (!kept.attempt) {
+				detailsOpen = false;
 				kept = {
 					...kept,
 					attempt: freezeNew(
@@ -518,6 +520,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 						newActionId(),
 					),
 				};
+			}
 			if (!save()) {
 				redraw();
 				return;

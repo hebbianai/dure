@@ -406,9 +406,9 @@ describe("phone New", () => {
 			provider: "Claude Code",
 			host: "Laptop",
 		});
-		expect(root.querySelector(".new-agent__feedback p")?.textContent).toBe(
-			`${said} ${t("new.runBlocked")}`,
-		);
+		expect(
+			[...root.querySelectorAll(".new-agent__feedback p")].map((p) => p.textContent),
+		).toEqual([said, t("new.runBlocked")]);
 		expect(root.querySelector(".new-agent__details pre")?.textContent).toBe(
 			"structured_launch\nsome_code\nthe evidence",
 		);
