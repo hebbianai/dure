@@ -9,6 +9,7 @@ import {
   RELEASE_RUN_JOBS,
   RETIRED_RELEASE_RUN_JOBS,
 } from "./lib/public-release-contract.mjs";
+import { SUPPLY_JOB } from "./linux-desktop-supply.mjs";
 import { parseForegroundPriorityCommand } from "./run-with-foreground-priority.mjs";
 
 const workflow = YAML.parse(
@@ -717,20 +718,42 @@ test("a release with Linux packages ships one build of the Linux SSH host progra
   // Each app proves it holds the receipt's bytes after it is built and
   // before anything ships it.
   const index = (steps, name) => steps.findIndex((entry) => entry.name === name);
+  // A source from before the take built them itself, and has nothing to check.
+  const predates = [
+    "if ! grep -Fq 'linux-desktop-supply.mjs ssh-programs' package.json; then",
+    '  echo "This source predates one build of the SSH host programs for both apps; nothing to check."',
+    "  exit 0",
+    "fi",
+  ];
   const macCheck = build.steps[index(build.steps, "Check the app's Linux SSH host programs against the Linux supply")];
-  expect(macCheck).toMatchObject({
-    if: linuxOn,
-    run: 'node ../scripts/linux-desktop-supply.mjs check "$RUNNER_TEMP/linux-supply" src-tauri/target/release/bundle/macos/Dure.app/Contents/Resources/resources',
-  });
+  expect(macCheck.if).toBe(linuxOn);
+  expect(macCheck.run.trim().split("\n")).toEqual([
+    ...predates,
+    'node ../scripts/linux-desktop-supply.mjs check "$RUNNER_TEMP/linux-supply" src-tauri/target/release/bundle/macos/Dure.app/Contents/Resources/resources',
+  ]);
   expect(index(build.steps, macCheck.name)).toBeGreaterThan(index(build.steps, step.name));
   expect(index(build.steps, macCheck.name)).toBeLessThan(index(build.steps, "Package the signed app into a DMG"));
+  // Each Linux job checks what both of its finished packages ship.
   const linuxSteps = linuxWorkflow.jobs.package.steps;
-  const linuxCheck = "Check the Linux SSH host programs against the supply";
-  expect(linuxSteps[index(linuxSteps, linuxCheck)].run).toBe(
-    'node scripts/linux-desktop-supply.mjs check "$RUNNER_TEMP/linux-supply" src-tauri/resources',
-  );
-  expect(index(linuxSteps, linuxCheck)).toBeGreaterThan(index(linuxSteps, "Finish the AppImage and Debian packages"));
-  expect(index(linuxSteps, linuxCheck)).toBeLessThan(index(linuxSteps, "Collect the packages"));
+  const linuxCheck = linuxSteps[index(linuxSteps, "Check the packages' Linux SSH host programs against the supply")];
+  expect(linuxCheck.run.trim().split("\n")).toEqual([
+    ...predates,
+    'trees="$RUNNER_TEMP/packaged-ssh-programs"',
+    'mkdir "$trees" "$trees/deb" "$trees/appimage"',
+    'dpkg-deb -x src-tauri/target/release/bundle/deb/*.deb "$trees/deb"',
+    'image=$(ls "$PWD"/src-tauri/target/release/bundle/appimage/*.AppImage)',
+    '(cd "$trees/appimage" && "$image" --appimage-extract >/dev/null)',
+    'for resources in "$trees"/deb/usr/lib/*/resources "$trees"/appimage/squashfs-root/usr/lib/*/resources; do',
+    '  node scripts/linux-desktop-supply.mjs check "$RUNNER_TEMP/linux-supply" "$resources"',
+    "done",
+  ]);
+  expect(index(linuxSteps, linuxCheck.name)).toBeGreaterThan(index(linuxSteps, "Finish the AppImage and Debian packages"));
+  expect(index(linuxSteps, linuxCheck.name)).toBeLessThan(index(linuxSteps, "Collect the packages"));
+  // The build finds the supply job by its name, and keeps its artifact past an
+  // approval's wait.
+  expect(linuxWorkflow.jobs.supply.name).toMatch(SUPPLY_JOB);
+  expect(`linux-packages / ${linuxWorkflow.jobs.supply.name}`).toMatch(SUPPLY_JOB);
+  expect(upload.with["retention-days"]).toBeGreaterThanOrEqual(14);
 });
 
 test("compiled dependencies pass from one release run of main to the next, never through a cache", () => {

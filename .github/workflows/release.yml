@@ -477,9 +477,15 @@ jobs:
           fi
       - name: Check the app's Linux SSH host programs against the Linux supply
         # The Linux packages run the same check, so both apps ship the bytes the
-        # supply's receipt lists.
+        # supply's receipt lists. A source from before #2866's take built them
+        # itself, under ids of its own.
         if: vars.DURE_RELEASE_LINUX == 'true'
-        run: node ../scripts/linux-desktop-supply.mjs check "$RUNNER_TEMP/linux-supply" src-tauri/target/release/bundle/macos/Dure.app/Contents/Resources/resources
+        run: |
+          if ! grep -Fq 'linux-desktop-supply.mjs ssh-programs' package.json; then
+            echo "This source predates one build of the SSH host programs for both apps; nothing to check."
+            exit 0
+          fi
+          node ../scripts/linux-desktop-supply.mjs check "$RUNNER_TEMP/linux-supply" src-tauri/target/release/bundle/macos/Dure.app/Contents/Resources/resources
       # The bundler can only rebuild the DMG together with the app (re-signing
       # and re-notarizing it), so the image is packaged here from the unchanged
       # app. Finder layout attempts retry under a deadline, then a plain image
