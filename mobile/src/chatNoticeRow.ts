@@ -92,8 +92,15 @@ function drawRemoteMessage(
   icon: string,
 ): void {
   let cut = false;
-  const draw = () => row.replaceChildren(remoteMessage(notice, told, cut, copyText, opened, key, icon));
-  draw();
+  const drawn = () => remoteMessage(notice, told, cut, copyText, opened, key, icon);
+  let message = drawn();
+  row.append(message);
+  // In its place: a line under it, such as what it waits for, stays.
+  const draw = () => {
+    const next = drawn();
+    message.replaceWith(next);
+    message = next;
+  };
   if (typeof ResizeObserver === "undefined") return;
   new ResizeObserver(() => {
     const line = row.querySelector<HTMLElement>(".chat__notice-quote");

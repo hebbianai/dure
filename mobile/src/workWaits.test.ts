@@ -406,10 +406,14 @@ describe("what waits on the Work list", () => {
 		expect(state?.firstElementChild?.textContent).toBe(
 			recoveryText({ limitResetsAtMs: future }, Date.now()),
 		);
+		// It says which error it was, so the row doesn't also say there was one.
+		expect(words("limited")).toBe(recoveryText({ limitResetsAtMs: future }, Date.now()));
+		expect(state?.classList).not.toContain("work-row__state--leads");
 
 		// Once the reset time has passed, the row keeps no stale limit line.
 		draw([session("limited", "error", { presentation: { limitResetsAtMs: Date.now() - 60_000 } })]);
 		expect(row("limited").querySelector(".work-row__state")).toBeNull();
+		expect(words("limited")).toBe(t("home.needsYou.error"));
 	});
 
 	it("takes no press meant for the card that stood there before", () => {

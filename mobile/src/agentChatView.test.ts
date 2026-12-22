@@ -536,6 +536,32 @@ describe("the chat of a chat-owned agent", () => {
     expect(notice?.querySelector("button")).toBeNull();
   });
 
+  it("keeps what a queued message waits for when its first line turns out cut (#2340)", async () => {
+    let measure = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) {
+        measure = callback;
+      }
+      observe() {}
+      disconnect() {}
+    });
+    const sender = { label: "claude-3", remote: { profile_id: "build-box", agent_id: "agent-3", name: "claude-3" } };
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(timeline({ queued: [{ preview: `From claude-3.\n\n> ${"long ".repeat(200)}`.slice(0, 512), notice: { kind: "remote_message", sender } }] })),
+      ),
+    });
+    await flush();
+    const line = container.querySelector<HTMLElement>(".chat__notice-quote");
+    Object.defineProperties(line, { clientHeight: { value: 40 }, scrollHeight: { value: 200 } });
+    measure();
+    const notice = container.querySelector(".chat__notice");
+    vi.unstubAllGlobals();
+    // It opens onto the message, which the computer cut, and still says when it goes.
+    expect(notice?.querySelector("details .chat__truncated")?.textContent).toBe(t("chat.truncated"));
+    expect(notice?.querySelector(":scope > .chat__meta")?.textContent).toBe(t("agentChat.queued"));
+  });
+
   it("keeps an opened summary open as older rows come in, and dates one from weeks ago", async () => {
     const weeksAgo = new Date(2026, 9, 1, 9, 5).getTime();
     const fetch = vi.fn(async (before?: number) =>
