@@ -31,12 +31,12 @@ import { isCommandError } from "./commandError";
 import type { ConversationEntry, ConversationImage, InboxWake } from "./conversationEntryWire";
 import { t } from "./i18n";
 import type {
-  AgentPromptAnswer,
   ConversationCursor,
   ConversationRefusal,
   ConversationTranscriptAnswer,
   HubProbeSession,
 } from "./ipc";
+import type { AgentPromptAnswer } from "./agentPromptCommands";
 import type { PromptPicture } from "./promptPictures";
 import type { RemoteSession } from "./sessions";
 

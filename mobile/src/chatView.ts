@@ -96,7 +96,8 @@ import { t } from "./i18n";
 import type { PromptPicture } from "./promptPictures";
 import { createRequestPresses } from "./requestPress";
 import { holdSentPictures } from "./sentPictures";
-import type { AgentPromptAnswer, ConversationCursor, ConversationTranscriptAnswer } from "./ipc";
+import type { ConversationCursor, ConversationTranscriptAnswer } from "./ipc";
+import type { AgentPromptAnswer } from "./agentPromptCommands";
 
 export interface ChatViewOptions extends ChatWatchSources {
   /** `chatQueue.queueKey` of this session. */

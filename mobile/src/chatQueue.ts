@@ -43,7 +43,8 @@
  */
 
 import { isCommandError } from "./commandError";
-import type { AgentPromptAnswer, ConversationRefusal } from "./ipc";
+import type { ConversationRefusal } from "./ipc";
+import type { AgentPromptAnswer } from "./agentPromptCommands";
 import { MAX_PROMPT_PICTURES, type PromptPicture } from "./promptPictures";
 
 /** The protocol's `MAX_AGENT_PROMPT_BYTES`: one prompt rides in the greeting. */

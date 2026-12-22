@@ -23,7 +23,8 @@ import {
 } from "./chatQueue";
 import { noteText } from "./chatCopy";
 import { t } from "./i18n";
-import type { AgentPromptAnswer, ConversationRefusal } from "./ipc";
+import type { ConversationRefusal } from "./ipc";
+import type { AgentPromptAnswer } from "./agentPromptCommands";
 import type { PromptPicture } from "./promptPictures";
 
 const TARGET = { terminalEpoch: "terminal-1", conversationId: "conversation-1" };

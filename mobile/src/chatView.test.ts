@@ -11,11 +11,11 @@ import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { relativeTime } from "./relativeTime";
 import type { ConversationImage, InboxMessage } from "./conversationEntryWire";
 import type {
-  AgentPromptAnswer,
   ConversationImageAnswer,
   ConversationTranscriptAnswer,
   WatchNotice,
 } from "./ipc";
+import type { AgentPromptAnswer } from "./agentPromptCommands";
 import type { FollowNotice } from "./watchCommands";
 
 /**

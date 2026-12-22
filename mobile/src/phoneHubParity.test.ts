@@ -1,20 +1,18 @@
-import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
+import sample from "../../crates/dure-hub-protocol/testdata/phone-hub-parity-v1.json";
 import { chatItemNotice } from "./agentChatItemNotice";
 import { limitedPlace } from "./chatOnlyScreen";
 import { settleDelivery } from "./chatQueue";
-import type { AgentPromptAnswer } from "./ipc";
+import type { AgentPromptAnswer } from "./agentPromptCommands";
+import type { HubProbeSession } from "./ipc";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), Channel: class {} }));
 
-/** The answers both sides read: with the facts of #2323, #2170 and #2340, and
- * from a computer that predates them. The Rust side checks the same file. */
-const sample = JSON.parse(
-	readFileSync(new URL("../../crates/dure-hub-protocol/testdata/phone-hub-parity-v1.json", import.meta.url), "utf8"),
-);
-
 const NOW = 1_700_000_000_000;
 
+/** The answers both sides read (`phone-hub-parity-v1.json`): with the facts of
+ * #2323, #2170 and #2340, and from a computer that predates them. The Rust
+ * side checks the same file. */
 function read(side: "current" | "older") {
 	const { prompt, catalog, timeline } = sample[side];
 	const given = settleDelivery(
@@ -24,7 +22,7 @@ function read(side: "current" | "older") {
 	);
 	return {
 		given,
-		header: limitedPlace("MacBook", catalog.sessions[0].presentation, NOW),
+		header: limitedPlace("MacBook", catalog.sessions[0].presentation as HubProbeSession["presentation"], NOW),
 		notices: timeline.timeline.queued.map((queued: { notice?: unknown }) => chatItemNotice(queued.notice)?.kind),
 	};
 }
