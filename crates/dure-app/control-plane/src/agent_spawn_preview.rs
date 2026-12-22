@@ -267,6 +267,9 @@ pub(crate) async fn preview_agent_spawn_at(
     }
     workspace_git::validate_preview_policy(project.root(), &request.worktree, existing.is_none())
         .await?;
+    if !cloud && existing.is_none() {
+        refuse_unusable_account(state, &request).await?;
+    }
     let recorded_at_ms = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
     let receipt = if let Some((_, nonce, _)) = resolved {
         agent_spawn_api::preview_for_start(
@@ -307,4 +310,66 @@ pub(crate) async fn preview_agent_spawn_at(
         response["presentationProject"] = project;
     }
     Ok(response)
+}
+
+/// Refuses a start whose account can't serve it while nothing is recorded: no
+/// Run, worktree, conversation or first message is left behind (#3532). The
+/// account can still change afterwards, so apply and launch check it again.
+async fn refuse_unusable_account(
+    state: &ServiceState,
+    request: &AgentSpawnPreviewIntentV1,
+) -> Result<(), String> {
+    state
+        .credential_profiles
+        .check_launch_links(&request.provider_id, &request.execution_profile)
+        .await
+        .map_err(|failure| agent_spawn_apply::spawn_preparation_error(&failure))?;
+    // A terminal shows its provider's own sign-in; a Chat can't start without
+    // one.
+    if !agent_spawn_api::starts_as_chat(&state.agent_providers, request) {
+        return Ok(());
+    }
+    let Some(runtime) = state.structured_runtimes.resolve(&request.provider_id) else {
+        return Ok(());
+    };
+    runtime
+        .confirm_login(&request.provider_id, &request.execution_profile)
+        .await
+        .map_err(|error| match error.detail {
+            Some(detail) => format!("{}: {detail}", error.code),
+            None => error.code,
+        })
+}
+
+/// A preview's refusal as clients get it. One for the account is final for
+/// this request: it can't succeed until the person signs in, clears the
+/// account's folder or chooses another account, and nothing waits for that.
+pub(super) fn account_refusal(refusal: String) -> BackendDispatchError {
+    let refused = BackendDispatchError::from(refusal);
+    let message = match refused.code.as_str() {
+        "codex_app_server_credential_unavailable" => Some(
+            "Codex says nobody is signed in to this account, so nothing was started. Sign in to \
+             it or choose another account, then try again.",
+        ),
+        "codex_app_server_credential_stale" => Some(
+            "Codex runs on another folder than this account's, so nothing was started. Choose \
+             another account or sign in to this one again, then try again.",
+        ),
+        code if [
+            "credential_overlay_",
+            "provider_account_login_",
+            "managed_provider_credential_",
+        ]
+        .iter()
+        .any(|check| code.starts_with(check)) =>
+        {
+            None
+        }
+        _ => return refused,
+    };
+    let refused = refused.with_disposition(BackendFailureDispositionV1::Terminal);
+    match message {
+        Some(message) => refused.with_message(message),
+        None => refused,
+    }
 }

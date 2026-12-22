@@ -561,7 +561,7 @@ async fn existing_branch_refuses_a_new_create_plan_before_recording_a_run() {
 }
 
 #[tokio::test]
-async fn blocked_profile_refuses_both_launch_modes_before_checkout() {
+async fn blocked_profile_refuses_both_launch_modes_before_a_run_is_recorded() {
     let (root, mut state, launcher, _) = fixture(Vec::new()).await;
     let repository = crate::workspace_git::tests::repository().await;
     register_project(
@@ -632,9 +632,35 @@ async fn blocked_profile_refuses_both_launch_modes_before_checkout() {
             "worktree": { "kind": "dedicated", "branch": "agent/links" },
             "promptDigest": null,
         });
+        let blocked = agent_spawn_preview_failure(
+            &state,
+            &request,
+            preview_agent_spawn(&state, &authority, &request)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(blocked.code, "credential_overlay_wrong_type");
+        assert_eq!(blocked.disposition, BackendFailureDispositionV1::Terminal);
+        assert!(blocked.message.contains("sessions"));
+        assert!(!blocked.message.contains(root.path().to_str().unwrap()));
+        assert!(
+            state
+                .store
+                .agent_spawn_receipt_by_idempotency_key(&format!("profile-{mode}"))
+                .await
+                .unwrap()
+                .is_none(),
+            "a refused start records no Run"
+        );
+
+        // A folder that blocks the links only after the Run was recorded is
+        // still refused before the checkout.
+        let moved = root.path().join("moved-sessions");
+        fs::rename(account.join("sessions"), &moved).unwrap();
         let preview = preview_agent_spawn(&state, &authority, &request)
             .await
             .unwrap();
+        fs::rename(&moved, account.join("sessions")).unwrap();
         let planned: dure_app::AgentSpawnJournalReceiptV1 =
             serde_json::from_value(preview["receipt"].clone()).unwrap();
         assert_eq!(

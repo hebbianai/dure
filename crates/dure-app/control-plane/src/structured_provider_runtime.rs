@@ -262,6 +262,17 @@ pub(crate) fn replacement_target_conversation_matches(
 /// Provider-private process ownership behind the provider-neutral spawn,
 /// inspect, and runtime-transition journals.
 pub(crate) trait StructuredProviderRuntime: Send + Sync {
+    /// Refuses a login that the provider itself says a new conversation
+    /// can't use, without starting one. A provider that can't be asked, or
+    /// gives no answer, refuses nothing: the launch checks again.
+    fn confirm_login<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {
         Box::pin(async {
             Err(StructuredProviderRuntimeErrorV1::new(

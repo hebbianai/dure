@@ -508,6 +508,30 @@ where
         })
     }
 
+    /// Asks Codex whether `execution_profile` is signed in, before a start
+    /// or a switch changes anything. The other providers aren't asked.
+    async fn confirm_login(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+    ) -> Result<(), Error> {
+        if self.configuration.provider.kind != ManagedProviderKind::Codex {
+            return Ok(());
+        }
+        let prepared = self
+            .prepare_credential(provider_id, execution_profile, AccountLookup::Registered)
+            .await?;
+        let Ok(executable) = self.configuration.provider.current() else {
+            return Ok(());
+        };
+        crate::codex_structured_connection::confirm_target_login(
+            &executable,
+            &prepared.environment,
+            prepared.expected_home.as_deref(),
+        )
+        .await
+    }
+
     /// The login `binding`'s launch runs on.
     async fn launch_credential(
         &self,
@@ -1088,28 +1112,17 @@ where
         // Validate a Codex account switch's target login before stopping the
         // running Chat, so switching to a signed-out login retains the source
         // instead of parking the agent in repair_required (#2816).
-        if self.configuration.provider.kind == ManagedProviderKind::Codex
-            && transition.intent.target_interaction_profile
-                == dure_app::AgentInteractionProfileV1::StructuredProtocol
+        if transition.intent.target_interaction_profile
+            == dure_app::AgentInteractionProfileV1::StructuredProtocol
             && transition.intent.target_provider_id() == &binding.provider_id
             && transition.intent.target_execution_profile != binding.execution_profile
         {
-            let prepared = self
-                .prepare_credential(
-                    &binding.provider_id,
-                    &transition.intent.target_execution_profile,
-                    AccountLookup::Registered,
-                )
-                .await
-                .map_err(Error::retaining_source)?;
-            if let Ok(executable) = self.configuration.provider.current() {
-                crate::codex_structured_connection::confirm_target_login(
-                    &executable,
-                    &prepared.environment,
-                    prepared.expected_home.as_deref(),
-                )
-                .await?;
-            }
+            self.confirm_login(
+                &binding.provider_id,
+                &transition.intent.target_execution_profile,
+            )
+            .await
+            .map_err(Error::retaining_source)?;
         }
         let mut target_binding = binding.clone();
         target_binding.runtime = transition_runtime(transition);

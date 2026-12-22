@@ -38,6 +38,59 @@ async fn backend() -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer)
     (root, state, launcher, deliverer)
 }
 
+type Conversations =
+    crate::agent_conversation::AgentConversationService<dure_app_sqlite::SqliteDomainStore>;
+
+/// Serves Codex Chats with the real runtime manager, whose Codex is `script`.
+fn install_codex_chat(
+    root: &TempDir,
+    state: &mut ServiceState,
+    script: &str,
+) -> Arc<Conversations> {
+    use crate::managed_structured_runtime::{
+        ManagedProviderExecutable, ManagedProviderKind, ManagedStructuredRuntimeConfiguration,
+        ManagedStructuredRuntimeManager,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = root.path().canonicalize().unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let cli = dir.join("codex");
+    crate::fixture_executable::write_fixture_executable(&cli, script);
+    let configuration = ManagedStructuredRuntimeConfiguration::new(
+        "generation-1",
+        ManagedProviderExecutable::new(ManagedProviderKind::Codex, &cli),
+        &cli,
+        &cli,
+        &dir,
+        &dir,
+        &dir,
+    )
+    .unwrap();
+    let service = Arc::new(Conversations::new(state.store.clone()));
+    state.agent_conversations = Arc::new(crate::agent_conversation_api::AgentConversationApi::new(
+        service.clone(),
+        state.agent_conversation_runtimes.clone(),
+    ));
+    let manager = ManagedStructuredRuntimeManager::new(
+        configuration,
+        state.credential_profiles.clone(),
+        service.clone(),
+        state.agent_conversation_runtimes.clone(),
+        state.store.clone(),
+    );
+    let mut runtimes =
+        crate::structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            dure_app::ProviderIdV1::new("codex").unwrap(),
+            Arc::new(manager),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    service
+}
+
 fn note(key: &str, place: Value) -> Value {
     json!({"schemaVersion":1, "idempotencyKey":key, "note":"Write release notes",
         "providerId":"codex", "interactionPreference":"native_cli", "place":place,
@@ -322,6 +375,92 @@ async fn preparation_and_provider_refusal_leave_no_folder_registration_or_note()
     );
 }
 
+/// A login Codex says is signed out refuses a Chat while nothing is recorded,
+/// so trying again leaves no second Run or conversation (#3532).
+#[tokio::test]
+async fn a_signed_out_chat_login_leaves_no_run_folder_or_conversation() {
+    use dure_app::AgentSpawnJournalStore;
+
+    let (root, mut state, launcher, _) = backend().await;
+    state.agent_providers =
+        Arc::new(crate::provider_extension::test_codex_structured_agent_provider_registry());
+    let signed_in = root.path().canonicalize().unwrap().join("signed-in");
+    install_codex_chat(
+        &root,
+        &mut state,
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = --version ]; then echo 'codex-cli 0.179.0'; exit; fi
+[ "$1" = app-server ] || exit 64
+read -r _initialize
+echo '{{"id":1,"result":{{"codexHome":"/codex"}}}}'
+read -r _initialized
+read -r _account
+if [ -e '{}' ]; then
+  echo '{{"id":2,"result":{{"account":{{"type":"chatgpt"}},"requiresOpenaiAuth":true}}}}'
+else
+  echo '{{"id":2,"result":{{"account":null,"requiresOpenaiAuth":true}}}}'
+fi
+"#,
+            signed_in.display()
+        ),
+    );
+    let mut request = note("signed-out", json!({"kind":"no_project"}));
+    request
+        .as_object_mut()
+        .unwrap()
+        .remove("interactionPreference");
+
+    for _ in 0..2 {
+        let refused = start(&state, request.clone()).await.unwrap_err();
+        assert_eq!(refused.code, "codex_app_server_credential_unavailable");
+        assert!(refused.message.contains("nothing was started"));
+        assert_eq!(
+            refused.disposition,
+            BackendFailureDispositionV1::Terminal,
+            "the app lets the person choose another account"
+        );
+    }
+    let receipt = |key: &'static str| {
+        let store = state.store.clone();
+        async move {
+            store
+                .agent_spawn_receipt_by_idempotency_key(key)
+                .await
+                .unwrap()
+        }
+    };
+    assert!(receipt("signed-out").await.is_none());
+    assert!(!state.agent_directory_root.exists());
+    let status = crate::phone_hub::personal_ops::dispatch(
+        &state,
+        "team.status",
+        &json!({"schemaVersion":1}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        status["personal"].get("organizationId").is_none(),
+        "a refused start must not found Work: {status}"
+    );
+
+    // A terminal shows Codex's own sign-in, so it isn't refused.
+    let mut terminal = note("signed-out-terminal", json!({"kind":"no_project"}));
+    terminal["prepareOnly"] = json!(true);
+    start(&state, terminal).await.unwrap();
+
+    // Signed in, the same request goes on.
+    fs::write(signed_in, b"").unwrap();
+    request["prepareOnly"] = json!(true);
+    let planned = start(&state, request).await.unwrap();
+    assert_eq!(
+        planned["receipt"]["plan"]["launch"]["interactionProfile"],
+        "structured_protocol"
+    );
+    assert!(receipt("signed-out").await.is_some());
+    assert!(launcher.requests().is_empty());
+}
+
 #[tokio::test]
 async fn an_unregistered_current_directory_is_used_exactly_and_home_uses_no_project() {
     let (root, state, _, _) = backend().await;
@@ -595,19 +734,11 @@ async fn new_and_run_cannot_launch_remote_cloud_with_only_the_shipped_writers() 
 
 #[tokio::test]
 async fn new_cloud_reaches_work_without_a_local_agent_or_worktree() {
-    use crate::managed_structured_runtime::{
-        ManagedProviderExecutable, ManagedProviderKind, ManagedStructuredRuntimeConfiguration,
-        ManagedStructuredRuntimeManager,
-    };
-    use std::os::unix::fs::PermissionsExt;
-
     let (root, mut state, launcher, deliverer) = backend().await;
     let repo = super::child_result_delivery_tests::register_child_project(&state).await;
-    let dir = root.path().canonicalize().unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    let cli = dir.join("codex");
-    crate::fixture_executable::write_fixture_executable(
-        &cli,
+    let service = install_codex_chat(
+        &root,
+        &mut state,
         r#"#!/bin/sh
 set -eu
 if [ "$1" = --version ]; then echo 'codex-cli 0.179.0'; exit; fi
@@ -619,39 +750,6 @@ echo '{"type":"item.completed","item":{"type":"agent_message","phase":"final_ans
 echo '{"type":"turn.completed"}'
 "#,
     );
-    let configuration = ManagedStructuredRuntimeConfiguration::new(
-        "generation-1",
-        ManagedProviderExecutable::new(ManagedProviderKind::Codex, &cli),
-        &cli,
-        &cli,
-        &dir,
-        &dir,
-        &dir,
-    )
-    .unwrap();
-    let service = Arc::new(crate::agent_conversation::AgentConversationService::new(
-        state.store.clone(),
-    ));
-    state.agent_conversations = Arc::new(crate::agent_conversation_api::AgentConversationApi::new(
-        service.clone(),
-        state.agent_conversation_runtimes.clone(),
-    ));
-    let manager = ManagedStructuredRuntimeManager::new(
-        configuration,
-        state.credential_profiles.clone(),
-        service.clone(),
-        state.agent_conversation_runtimes.clone(),
-        state.store.clone(),
-    );
-    let mut runtimes =
-        crate::structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
-    runtimes
-        .register(
-            dure_app::ProviderIdV1::new("codex").unwrap(),
-            Arc::new(manager),
-        )
-        .unwrap();
-    state.structured_runtimes = Arc::new(runtimes);
     let mut wire = orchestration_backend_request(&state, "start-cloud", "", Value::Null);
     wire.operation = agent_start::OPERATION.into();
     wire.expected.required_capabilities = vec!["agent_spawn.cloud.v1".into()];

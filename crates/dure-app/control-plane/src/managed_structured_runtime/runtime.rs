@@ -2,6 +2,14 @@ use super::*;
 use cloud::require_local;
 
 impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainStore> {
+    fn confirm_login<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        execution_profile: &'a AgentExecutionProfileV1,
+    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+        Box::pin(self.confirm_login(provider_id, execution_profile))
+    }
+
     fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {
         Box::pin(cloud::preflight(&self.configuration.provider))
     }

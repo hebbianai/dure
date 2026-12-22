@@ -337,8 +337,9 @@ pub(crate) fn signed_out() -> Error {
 const TARGET_LOGIN_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_TARGET_LOGIN_PROBE_BYTES: u64 = 1024 * 1024;
 
-/// Runs Codex App Server's own `account/read` login check against a switch's
-/// target credential environment before the running Chat is stopped (#2816).
+/// Runs Codex App Server's own `account/read` login check against the
+/// credential environment a start or a switch would use, before the start is
+/// recorded (#3532) or the running Chat is stopped (#2816).
 /// Refuses (retaining the source) when Codex confirms the target is signed out
 /// or running on a different home; inconclusive probe errors fall through to
 /// the normal target launch path.
