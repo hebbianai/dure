@@ -69,10 +69,12 @@ export function applyOpenCodeEvent(state, event) {
       else {
         state.failed = true;
         // OpenCode names no limit error of its own: a provider's refusal is
-        // an APIError with its HTTP status. Any other error is a provider
-        // error, which replaces an earlier error's limit.
-        state.failure = properties.error?.name === "APIError"
-          ? httpStatusReason(properties.error.data?.statusCode) : "provider_error";
+        // an APIError with its HTTP status. A failed sign-in gets nothing, as
+        // in `httpStatusReason`; any other error is a provider error, which
+        // replaces an earlier error's limit.
+        const name = properties.error?.name;
+        state.failure = name === "APIError" ? httpStatusReason(properties.error.data?.statusCode)
+          : name === "ProviderAuthError" ? undefined : "provider_error";
       }
       return false;
     // A subagent's prompt still needs the person, so these count for any session.

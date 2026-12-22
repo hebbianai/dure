@@ -79,8 +79,8 @@ test("a turn a provider refused at the account's limit names the limit", () => {
   const apiError = (statusCode) => ({ name: "APIError", data: { message: "m", statusCode, isRetryable: false } });
   for (const [error, turnFailure] of [
     [apiError(402), "usage_limit"], [apiError(429), "rate_limit"], [apiError(500), "provider_error"],
-    [apiError(403), "provider_error"],
-    [{ name: "ProviderAuthError", data: { providerID: "fixture", message: "m" } }, "provider_error"],
+    [apiError(403), "provider_error"], [apiError(401), undefined],
+    [{ name: "ProviderAuthError", data: { providerID: "fixture", message: "m" } }, undefined],
     [{ name: "UnknownError", data: { message: "m" } }, "provider_error"],
   ]) {
     send(...status("busy"));

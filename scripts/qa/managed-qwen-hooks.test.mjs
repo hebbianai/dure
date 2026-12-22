@@ -68,11 +68,12 @@ test("provider events distinguish work, permission, tool errors and turn complet
   }
   // Qwen's StopFailure ends a turn an API error or its loop detection
   // stopped. One that names the account's limit ends it as that limit, so a
-  // move to another account goes at once (#3246); any other is a provider
-  // error, which replaces an earlier limit at the Host.
+  // move to another account goes at once (#3246). A failed sign-in names
+  // nothing, and any other is a provider error, which replaces an earlier
+  // limit at the Host.
   for (const [error, turnFailure] of [
     ["rate_limit", "rate_limit"], ["billing_error", "usage_limit"], ["server_error", "provider_error"],
-    ["loop_detected", "provider_error"], ["authentication_failed", "provider_error"], [undefined, "provider_error"],
+    ["loop_detected", "provider_error"], ["authentication_failed", undefined], [undefined, "provider_error"],
   ]) {
     const { report } = normalizeQwenReport(event("StopFailure", { error }), fence);
     assert.equal(report.activity, "waiting", error);

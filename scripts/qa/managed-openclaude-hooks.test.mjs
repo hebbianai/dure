@@ -59,6 +59,7 @@ test("prompt, tool results, permission prompts and stop map to working, attentio
   assert.equal(report("StopFailure", { error: "server_error" }, directory).turn_failure, "provider_error");
   for (const [error, turnFailure] of [
     ["billing_error", "usage_limit"], ["server_error", "provider_error"], [undefined, "provider_error"],
+    ["authentication_failed", undefined],
   ]) {
     report("UserPromptSubmit", { prompt: "Again" }, directory);
     const ended = report("StopFailure", { error }, directory);
