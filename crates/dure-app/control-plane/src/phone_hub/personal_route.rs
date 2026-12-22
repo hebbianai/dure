@@ -618,6 +618,19 @@ pub(crate) async fn hand_only(state: &ServiceState, opened: &Opened, planned: &P
     }
 }
 
+/// Whether `inbox`'s agent receives automatic Work final-response return when
+/// it completes a turn that took a person's direct message.
+pub(super) fn supports_automatic_reply(inbox: &AgentInbox) -> bool {
+    match inbox {
+        AgentInbox::Conversation(_) => true,
+        AgentInbox::Session(session) | AgentInbox::Terminal(session) => {
+            crate::agent_final_response::turn::native_provider_supports_auto_reply(
+                session.provider_id.as_str(),
+            )
+        }
+    }
+}
+
 /// Gives one mention to its agent's inbox.
 async fn give(
     state: &ServiceState,
@@ -640,10 +653,11 @@ async fn give(
     };
     // Only a Session's inbox keeps the sender for its agent to read.
     let sender_read = matches!(inbox, AgentInbox::Session(_));
+    let auto_reply = supports_automatic_reply(&inbox);
     let files = received(opened, mention).await.map_err(|error| {
         BackendDispatchError::from(format!("team_route_files_not_received: {error}"))
     })?;
-    let message = message(opened, mention, &author, sender_read, &files);
+    let message = message(opened, mention, &author, sender_read, auto_reply, &files);
     inbox.deliver(state, message).await
 }
 
@@ -722,6 +736,7 @@ fn message(
     mention: &Mention,
     author: &Author,
     sender_read: bool,
+    auto_reply: bool,
     files: &[Given],
 ) -> InboxMessage {
     let item = &mention.item;
@@ -770,11 +785,17 @@ fn message(
         ),
         // The person waits on the answer and sees nothing until it comes
         // (#2967): a long one first says what it checks.
-        (None, Author::Person) => "The person is waiting for your answer. Your final response \
+        (None, Author::Person) if auto_reply => "The person is waiting for your answer. Your final response \
              returns to this conversation automatically unless you already wrote to the person \
              during this turn. You can write directly with `dure notify -- <text>`. If you do, \
              send your final answer with it too. If the answer takes longer than about a \
              minute, first say in one line what you are going to check."
+            .to_owned(),
+        (None, Author::Person) => "The person is waiting for your answer. Your terminal response \
+             is not sent to this conversation automatically. To answer the user, run \
+             `dure notify -- <text>`: it is kept in this conversation and the user is told. If \
+             the answer takes longer than about a minute, first say in one line what you are \
+             going to check."
             .to_owned(),
         (None, _) => format!("To answer, run `dure channel post {conversation} -- <text>`."),
     };

@@ -663,11 +663,21 @@ impl ResolvedProviderCredentialProfileV1 {
 }
 
 /// The provider's own state directory for a resolved launch: the selected
-/// account's profile, or the provider default under `HOME`.
+/// account's profile, or the provider default under `HOME`. Antigravity keeps
+/// its CLI state under `.gemini` in both cases.
 pub(crate) fn provider_state_directory(
     provider_id: &ProviderIdV1,
     resolved: Option<&ResolvedProviderCredentialProfileV1>,
 ) -> Option<PathBuf> {
+    if provider_id.as_str() == "antigravity" {
+        return resolved
+            .map(|profile| profile.directory().join(".gemini"))
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .map(|home| home.join(".gemini"))
+            });
+    }
     resolved
         .map(|profile| profile.directory().to_path_buf())
         .or_else(|| {
@@ -4223,5 +4233,27 @@ mod tests {
                 .unwrap(),
             AgentExecutionProfileV1::ProviderDefault
         );
+    }
+
+    #[test]
+    fn antigravity_state_directory_points_to_gemini_under_profile_or_home() {
+        let profile_dir = tempfile::tempdir().unwrap();
+        let antigravity = ProviderIdV1::new("antigravity").unwrap();
+        let resolved = ResolvedProviderCredentialProfileV1::for_test(
+            "antigravity",
+            "acc-agy",
+            "gen-1",
+            profile_dir.path().to_path_buf(),
+        );
+        assert_eq!(
+            provider_state_directory(&antigravity, Some(&resolved)),
+            Some(profile_dir.path().join(".gemini"))
+        );
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            assert_eq!(
+                provider_state_directory(&antigravity, None),
+                Some(home.join(".gemini"))
+            );
+        }
     }
 }
