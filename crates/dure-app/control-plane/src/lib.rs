@@ -43,6 +43,7 @@ mod agent_runtime_stop_boundary;
 mod agent_runtime_transition_apply;
 mod agent_spawn_api;
 mod agent_spawn_children;
+mod agent_spawn_discard;
 mod agent_spawn_host_check;
 mod agent_spawn_parent_claim;
 mod agent_spawn_parents;
@@ -98,6 +99,7 @@ pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
 #[cfg(test)]
 mod managed_create_recovery_test_support;
+mod managed_launch_left;
 mod managed_provider_connection;
 mod managed_rehost_preflight;
 pub mod slow_statement_log;
@@ -117,7 +119,6 @@ mod orchestration_session_observation;
 mod orchestration_wake_inspection;
 mod owned_process_group;
 mod owner_write_access;
-#[allow(clippy::print_stderr)] // Until its lines are events too (#2570).
 mod phone_hub;
 pub mod pi_connection_driver;
 mod pi_session_client;
@@ -170,7 +171,6 @@ mod storage_warning;
 mod store_upkeep;
 mod structured_provider_composition;
 mod structured_provider_runtime;
-#[allow(clippy::print_stderr)] // Until its lines are events too (#2570).
 mod team;
 #[cfg(test)]
 mod timeline_bridge_test_support;
@@ -343,6 +343,12 @@ pub struct ServeOptions {
     pub expected_generation: Option<String>,
     pub activation_source_generation: Option<String>,
     pub staged: bool,
+    /// The person's home, whose own Claude login the backend's usage check
+    /// reads beside the registered accounts, and the `HOME` it reads and
+    /// renews every account with (#3202). `None`, as a test passes, checks no
+    /// account: each reads as the home unavailable, so no test reads or
+    /// renews a login of the person running it.
+    pub person_home: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -4510,6 +4516,9 @@ async fn dispatch_authorized(
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "agent_spawn_apply_request_invalid".to_string())?;
             boxed_operation(|| apply_agent_spawn(state, &authority, body)).await
+        }
+        agent_spawn_discard::OPERATION => {
+            boxed_operation(|| agent_spawn_discard::discard(state, &authority, &request.body)).await
         }
         "agent_spawn.list" => {
             let body: agent_spawn_api::AgentSpawnListBody =

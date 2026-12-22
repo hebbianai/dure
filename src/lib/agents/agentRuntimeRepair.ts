@@ -157,9 +157,9 @@ export function agentRuntimeFailureCause(
 /** The ways on from a parked change. A change that failed on the sign-in of
  * the account it already ran on fails the same way again on Resume, which
  * restarts it on that account; until a new sign-in, its ways on are signing
- * in again and another account. A surface that cannot sign in, as for an
- * Agent on an SSH host, cannot see one made elsewhere either, so it keeps
- * Resume after another account. A Resume that itself failed on that sign-in
+ * in again and another account. A surface that cannot sign in, as for a
+ * login whose folder it can't tell, cannot see one made elsewhere either, so
+ * it keeps Resume after another account. A Resume that itself failed on that sign-in
  * lasts the same way. Any other failure may clear, and Resume restarts it
  * as it was. */
 export function agentRuntimeRepairSteps(

@@ -11,6 +11,7 @@
 
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { picturePng } from "./pictures";
+import type { AgentQuestionRequest } from "@/lib/agents/questionRequest";
 import type { AgentRuntimeState } from "../src/agentRuntimeState";
 import type { BackgroundWorkAnswer, BackgroundWorkItem } from "../src/backgroundWork";
 import { CHAT_TRANSCRIPT_LIMIT } from "../src/chat";
@@ -26,6 +27,34 @@ const STEPS = [
 	"Adding libssl-dev to the image and running the build again.",
 	"The build passes on a clean image. Pushing the fix to the branch.",
 ];
+
+/** What the agent asks after its first message (`&asks=one|several`), in the
+ * terminal's dialog: one choice, or several questions of every shape. */
+const DATABASE = {
+	header: "Database",
+	question: "Which database should the build image ship?",
+	options: [
+		{ label: "PostgreSQL", description: "Matches production. Adds about 90 MB to the image." },
+		{ label: "SQLite", description: "Nothing to run beside the tests, but two of them need rewriting." },
+	],
+	otherAnswer: true,
+} as const;
+const ASKS: Record<"one" | "several", AgentQuestionRequest> = {
+	one: { questions: [DATABASE] },
+	several: {
+		questions: [
+			DATABASE,
+			{
+				header: "Checks",
+				question: "Which checks should run on every push?",
+				options: [{ label: "Lint" }, { label: "Unit tests" }, { label: "End-to-end tests", description: "About 20 minutes" }],
+				multiSelect: true,
+				otherAnswer: true,
+			},
+			{ question: "What should the image be called?", options: [], otherAnswer: true },
+		],
+	},
+};
 
 const MINUTE = 60_000;
 
@@ -139,6 +168,8 @@ export interface ChatFixtureOptions {
 	/** Messages unsent text at the prompt holds once a done turn ends, as the
 	 * Host reports them past its grace (#1036). */
 	readonly held?: number;
+	/** The agent asks this after its first message, and waits. */
+	readonly asks?: keyof typeof ASKS;
 	/** The agent's own work beside the turn, listed while it runs. */
 	readonly work?: "none" | "few" | "many";
 	/** The tool calls between the agent's messages (#2015); `none`, as an
@@ -230,6 +261,7 @@ export function createChatFixture({
 	history = 0,
 	end = "done",
 	held = 0,
+	asks,
 	work = "none",
 	tools = "none",
 	whileWorking = true,
@@ -487,7 +519,14 @@ export function createChatFixture({
 				write(
 					steps[index],
 					() => {
-						if (index < steps.length - 1) next(index + 1);
+						if (asks)
+							observe({
+								...runtime("waiting"),
+								attention: "input_required",
+								attentionId: "attention-asks",
+								questionRequest: ASKS[asks],
+							});
+						else if (index < steps.length - 1) next(index + 1);
 						// A failed turn ends at its error; a done one a step later.
 						else if (end === "failed") ended();
 						else setTimeout(ended, stepMs);

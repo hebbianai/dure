@@ -75,6 +75,7 @@
       "agent_spawn.cloud_environments.v1",
       "agent_spawn.cloud_reader.v1",
       "agent_spawn.conversation_observation.v1",
+      "agent_spawn.discard.v1",
       "agent_spawn.existing_checkout_path.v1",
       "agent_spawn.host_check.v1",
       "agent_spawn.list",
@@ -164,6 +165,9 @@
       "provider_credential_profile.rename.v1",
       "provider_credential_profile.servers.v1",
       "provider_launch_defaults.features.v1"
-    ]
+    ],
+    "platformCapabilities": {
+      "linux": ["account_usage.collect.claude.v1"]
+    }
   }
 }

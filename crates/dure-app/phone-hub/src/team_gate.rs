@@ -16,6 +16,7 @@ use crate::listener::{self, TlsConnection};
 use crate::places::{self, Holder};
 use crate::relay_dial::{self, LinkLimits, REGISTER_TIMEOUT, RelayLink, RelayRegistration};
 use crate::server::{CONNECTION_TIMEOUT, ConnectionRegistration, PRE_AUTH_BUDGET};
+use crate::trouble::{HubTrouble, report};
 use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::{self, HubRequest};
 use dure_hub_protocol::team::{
@@ -104,13 +105,14 @@ impl TeamFaults {
         match admission {
             Admission::Admitted(_) if by_member => {
                 if faulty.remove(organization_id) {
-                    eprintln!("[hub] The team store of {organization_id} works again");
+                    report(HubTrouble::TeamStoreRecovered, None, &organization_id);
                 }
             }
             Admission::Admitted(_) | Admission::Unknown => {}
             Admission::NotJudged => {
-                if faulty.len() < MAX_FAULTS && faulty.insert(organization_id.to_string()) {
-                    eprintln!("[hub] The team store of {organization_id} failed");
+                // Whoever could not judge it reported why.
+                if faulty.len() < MAX_FAULTS {
+                    faulty.insert(organization_id.to_string());
                 }
             }
         }
@@ -391,12 +393,17 @@ fn admit(gate: &dyn TeamGate, tls: &TlsConnection, call: &Call, token: &str) -> 
     if tls.conn.protocol_version() != Some(rustls::ProtocolVersion::TLSv1_3) {
         return Admission::Unknown;
     }
-    let Ok(session) =
-        tls.conn
+    let session =
+        match tls
+            .conn
             .export_keying_material(SessionValue::default(), HELLO_EXPORTER_LABEL, None)
-    else {
-        return Admission::NotJudged;
-    };
+        {
+            Ok(session) => session,
+            Err(error) => {
+                report(HubTrouble::TeamCallNotJudged, None, &error);
+                return Admission::NotJudged;
+            }
+        };
     gate.admit(&TeamHello {
         organization_id: &call.organization_id,
         kind: call.kind,
@@ -529,7 +536,7 @@ fn write(tls: &mut TlsConnection, reply: Reply, limit: usize) -> Option<bool> {
     let framed = match frame::encode_bytes(&body, limit) {
         Ok(framed) => framed,
         Err(error) => {
-            eprintln!("[hub] A team frame was not sent: {error}");
+            report(HubTrouble::FrameNotSent("team"), None, &error);
             return None;
         }
     };

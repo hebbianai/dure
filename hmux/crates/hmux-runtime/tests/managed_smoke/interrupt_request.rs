@@ -135,3 +135,52 @@ fn escape_during_a_reported_working_turn_admits_the_inbox_wake() {
 
     fixture.stop("interrupt-request");
 }
+
+/// agy at work until it reads an Escape, then back at its prompt: it says so
+/// in its status and runs no hook (#2393).
+const CANCELLED_AGY: &str = "stty raw -echo; \
+    printf '\\033]7501;state=working:app=antigravity\\007WORKING'; \
+    while [ \"$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' ')\" != 1b ]; do :; done; \
+    printf '\\033]7501;state=idle:app=antigravity\\007INTERRUPTED'; \
+    while :; do sleep 1; done";
+
+/// The person cancels agy's turn with Escape. The Host reads the program's
+/// own status and has the agent wait, with nothing else reported.
+#[test]
+fn escape_that_cancels_an_agy_turn_leaves_the_agent_waiting() {
+    let fixture = UnixAgentPromptFixture::with_provider_script("cancelled-agy", CANCELLED_AGY);
+    let descriptor = fixture.created.session().descriptor();
+    let activity = || {
+        super::background_work::observe(&fixture.discovery_root, descriptor)
+            .agent_runtime_state
+            .unwrap()
+            .activity
+    };
+    wait_for_screen_text(fixture.created.session(), &["WORKING"]);
+    assert_eq!(
+        fixture.report(turn_working()),
+        AgentStateReportOutcome::Applied
+    );
+    // Longer than the rest that ends a turn: a quiet turn goes on.
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!(activity(), hmux_client::AgentRuntimeActivity::Working);
+
+    let mut person = fixture.writer();
+    person
+        .send_key_confirmed(
+            "Escape".into(),
+            "Escape".into(),
+            0,
+            false,
+            Duration::from_secs(3),
+        )
+        .unwrap();
+    person.detach().unwrap();
+    wait_for_screen_text(fixture.created.session(), &["INTERRUPTED"]);
+    let deadline = Instant::now() + STATE_WAIT;
+    while activity() != hmux_client::AgentRuntimeActivity::Waiting {
+        assert!(Instant::now() < deadline, "the cancelled turn still works");
+        thread::sleep(Duration::from_millis(50));
+    }
+    fixture.stop("cancelled-agy");
+}

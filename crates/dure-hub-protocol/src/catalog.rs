@@ -204,6 +204,16 @@ pub struct SessionPresentation {
     /// Absent from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<SessionApproval>,
+    /// The question the agent waits on, while the Host carries what its
+    /// provider asks (#2011). An alert about it says its first line. Absent
+    /// from older desktops, for one that cannot be read, and past a catalog's
+    /// budget; an older phone ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::question::readable"
+    )]
+    pub question: Option<crate::question::SessionQuestion>,
     /// The person muted this agent's notifications, on the desktop or from
     /// the phone (`SetAgentSettingV1`). The desktop sends no push for it and
     /// the phone sends no local alert; attention and the row itself are

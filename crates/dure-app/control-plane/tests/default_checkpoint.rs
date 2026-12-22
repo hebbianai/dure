@@ -1033,7 +1033,10 @@ fn owned_service_command(
     staged: bool,
 ) -> Command {
     let mut command = Command::new(executable);
+    // The backend checks the Claude login in its `HOME` (#3202): a test's is
+    // its own root, never the person's running it.
     command
+        .env("HOME", root)
         .args(["serve", "--home"])
         .arg(root)
         .args(["--launch-executable", executable.to_str().unwrap()])
@@ -1126,6 +1129,7 @@ fn prepared_descriptor_source_fixture_process() {
                 expected_generation: Some(generation),
                 activation_source_generation: None,
                 staged: false,
+                person_home: None,
             },
             Arc::new(AgentConversationRuntimeRegistry::default()),
         )
@@ -2565,6 +2569,7 @@ fn duplicate_bootstrap_converges_on_one_owner_only_service() {
     stop_owned_service(root, &descriptor);
     let pointer = fs::read(root.join("backend/control-plane.json")).unwrap();
     let mut stale_bootstrap = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
+        .env("HOME", root)
         .args(["serve", "--home"])
         .arg(root)
         .arg("--hmux-bin")
@@ -3556,6 +3561,7 @@ fn bootstrap_rejects_symlinked_descriptor_and_lock() {
     write_fixture_executable(&lock_hmux, b"#!/bin/sh\nexit 1\n");
     fs::create_dir(lock_root.join("hmux-discovery")).unwrap();
     let service = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
+        .env("HOME", lock_root)
         .args(["serve", "--home"])
         .arg(lock_root)
         .arg("--hmux-bin")
@@ -3603,6 +3609,7 @@ fn restart_generation_rejects_a_different_hmux_before_pointer_mutation() {
     write_fixture_executable(&replacement_hmux, b"#!/bin/sh\nexit 2\n");
 
     let rejected = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
+        .env("HOME", root)
         .args(["serve", "--home"])
         .arg(root)
         .arg("--hmux-bin")

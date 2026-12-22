@@ -13,7 +13,9 @@ import {
 import {
 	type AccountChoice,
 	type AccountChoices,
+	loginReferenceIds,
 	registeredLoginChoice,
+	registeredLoginDirectory,
 } from "@/lib/agents/registeredLoginAccounts";
 import type { AccountProfile, Agent } from "@/types";
 
@@ -40,6 +42,9 @@ export interface AgentAccountChoices {
 		readonly failed: boolean;
 		readonly observing: boolean;
 		readonly addLoginCommand?: string;
+		/** The folder of the login an ID names on that backend's host, when one
+		 * of the login's IDs names it. */
+		loginDirectory(id: string | null | undefined): string | undefined;
 		retry(): void;
 	};
 }
@@ -137,6 +142,20 @@ export function useAgentAccountChoices(
 					agent.provider,
 					backendProfileId,
 				),
+				loginDirectory: (id) =>
+					id
+						? loginReferenceIds(
+								{ id, provider: agent.provider },
+								remote.registry && [
+									{
+										providerId: agent.provider,
+										profiles: remote.registry.profiles,
+									},
+								],
+							)
+								.map((ref) => registeredLoginDirectory(agent.provider, ref))
+								.find((directory) => directory !== undefined)
+						: undefined,
 				retry: remote.retry,
 			},
 		};

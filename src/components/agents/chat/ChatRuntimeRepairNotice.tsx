@@ -17,6 +17,8 @@ import { t } from "@/lib/i18n";
  * hands it to the composer: what to show, and how each way on runs there. */
 export interface ChatRuntimeRepairView
 	extends AgentRuntimeRepairPresentationV1 {
+	/** Names the login `sign_in` signs in; for a surface that offers it. */
+	readonly signInLabel?: string;
 	run(step: AgentRuntimeRepairStep): void;
 }
 
@@ -54,6 +56,7 @@ export function ChatRuntimeRepairNotice({
 		resumeFailed,
 		resumeReason,
 		details,
+		signInLabel,
 		run,
 	} = view;
 	const restores =
@@ -71,23 +74,34 @@ export function ChatRuntimeRepairNotice({
 		resume: t(
 			resuming ? "agents.chat.resumingSession" : "agents.chat.resumeSession",
 		),
-		sign_in: t("agents.chat.recovery.signIn"),
+		sign_in: signInLabel ?? t("agents.chat.recovery.signIn"),
 		choose_account: t("agents.chat.runtimeRepair.chooseAccount"),
 	};
 	return (
 		<>
-			<ChatAlert
-				tone="warn"
-				surface="strip"
-				role="status"
-				action={
-					<div className="flex flex-wrap items-center justify-end gap-1.5">
+			<ChatAlert tone="warn" surface="strip" role="status">
+				{/* The controls sit beside the words while both fit, and under them
+				    otherwise: a sign-in names an account and a computer, which can
+				    take a narrow pane's whole width. */}
+				<div className="flex flex-wrap items-center gap-x-3 gap-y-2.5">
+					<div className="min-w-0 flex-[1_1_14em]">
+						<span data-selectable className="block">
+							{t(CHANGE_SENTENCE[change ?? "unknown"])}
+						</span>
+						{said.length > 0 && (
+							<span className="mt-0.5 block text-[0.85em] text-muted-foreground">
+								{said.join(" ")}
+							</span>
+						)}
+					</div>
+					<div className="-my-1 ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
 						{steps.map((step, index) => (
 							<Button
 								key={step}
 								type="button"
 								size="xs"
 								variant={index === 0 ? "attention" : "outline"}
+								wrap
 								disabled={disabled || resuming}
 								onClick={() => run(step)}
 							>
@@ -100,16 +114,7 @@ export function ChatRuntimeRepairNotice({
 							onToggle={() => setDetailsOpen(!detailsOpen)}
 						/>
 					</div>
-				}
-			>
-				<span data-selectable className="block">
-					{t(CHANGE_SENTENCE[change ?? "unknown"])}
-				</span>
-				{said.length > 0 && (
-					<span className="mt-0.5 block text-[0.85em] text-muted-foreground">
-						{said.join(" ")}
-					</span>
-				)}
+				</div>
 			</ChatAlert>
 			{/* Below the strip, so opening it moves none of the strip's controls. */}
 			{detailsOpen && (

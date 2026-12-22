@@ -50,8 +50,11 @@ pub(crate) use route::{AnsweredBy, Mention, Planned, Reading};
 use super::cursor::{CursorKey, SealedCursors};
 use super::home::{Audited, NotKept, TeamHome};
 use super::ports::{Clock, HostKeys};
+use super::trouble::record_work_failed;
 use super::watch::Wake;
 use crate::ControlPlaneError;
+use crate::backend_log::event::{FileStep, OwnFile, WorkStep};
+use crate::backend_log::record_file_failed;
 use crate::phone_hub::HostLock;
 
 /// What the workspace is called in its store. Each app names it in its own
@@ -104,8 +107,18 @@ pub(crate) enum PersonalError {
     Closed,
     /// It is kept here and could not be opened, for this reason.
     Unavailable(String),
+    /// It is kept here, and its store refused to open.
+    Unopened(StoreError),
     Store(StoreError),
     Storage(ControlPlaneError),
+}
+
+impl PersonalError {
+    /// Whether this backend let go of the workspace, as when another takes
+    /// over: nothing failed.
+    pub(crate) fn is_let_go(&self) -> bool {
+        matches!(self, Self::Closed | Self::Store(StoreError::Closed))
+    }
 }
 
 impl std::fmt::Display for PersonalError {
@@ -114,6 +127,12 @@ impl std::fmt::Display for PersonalError {
             Self::Closed => formatter.write_str("this backend no longer hosts"),
             Self::Unavailable(why) => {
                 write!(formatter, "the personal workspace cannot be opened: {why}")
+            }
+            Self::Unopened(error) => {
+                write!(
+                    formatter,
+                    "the personal workspace cannot be opened: {error}"
+                )
             }
             Self::Store(error) => error.fmt(formatter),
             Self::Storage(error) => error.fmt(formatter),
@@ -263,7 +282,7 @@ impl PersonalWorkspace {
                     .map_err(PersonalError::Storage)?;
                 self.found().await
             }
-            Err(error) => Err(PersonalError::Unavailable(error.to_string())),
+            Err(error) => Err(PersonalError::Unopened(error)),
         }
     }
 
@@ -295,7 +314,7 @@ impl PersonalWorkspace {
                     by: None,
                 };
                 if let Err(error) = self.home.audit(&audited) {
-                    eprintln!("[team-personal] Could not add to the home audit: {error}");
+                    record_file_failed(OwnFile::TeamAudit, FileStep::Write, &error);
                 }
                 // Its route waits for it to be founded.
                 self.route.notify_one();
@@ -331,7 +350,7 @@ impl PersonalWorkspace {
     fn ports(&self) -> Ports {
         let cursors = self.home.cursor_key().map_or_else(
             |error| {
-                eprintln!("[team-personal] Could not keep the watch cursor key: {error}");
+                record_file_failed(OwnFile::WatchKey, FileStep::Write, &error);
                 CursorKey::new()
             },
             |key| CursorKey::of(&key),
@@ -875,6 +894,6 @@ async fn close(opened: Option<Opened>) {
     if let Some(opened) = opened
         && let Err(error) = opened.store.close().await
     {
-        eprintln!("[team-personal] Could not close the personal workspace: {error}");
+        record_work_failed(WorkStep::Close, None, &error);
     }
 }

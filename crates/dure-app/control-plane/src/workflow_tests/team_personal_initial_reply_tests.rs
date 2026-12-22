@@ -40,7 +40,7 @@ async fn taking_the_first_note_wakes_reply_discovery_after_launch() {
     // held input must wake discovery again, without another delivery.
     let before = opened.start_note(client.clone()).await.unwrap();
     opened
-        .finish_start_note(&home, client.clone())
+        .finish_start_note(&home, client.clone(), dure_team::host::Settlement::Taken)
         .await
         .unwrap();
     assert!(wake.notified().now_or_never().is_some());

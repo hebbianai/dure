@@ -368,6 +368,9 @@ pub struct PreparedControlPlane {
     descriptor_target: DescriptorTarget,
     /// Until it is published, so that no older backend is ended meanwhile.
     starting: File,
+    /// Whose own Claude login the usage check reads, and the `HOME` it reads
+    /// and renews every account with (`ServeOptions`).
+    person_home: Option<PathBuf>,
 }
 
 impl PreparedControlPlane {
@@ -395,6 +398,7 @@ impl PreparedControlPlane {
             mut runtime,
             descriptor_target,
             starting,
+            person_home,
         } = self;
         let mut staged_publication = descriptor_target.publish(&runtime.state.descriptor)?;
         drop(starting);
@@ -433,6 +437,7 @@ impl PreparedControlPlane {
         let mut account_usage = JoinSet::new();
         account_usage.spawn(crate::account_usage::check_when_active(
             Arc::clone(&state),
+            person_home,
             account_usage_closing,
         ));
         let mut connections = JoinSet::new();
@@ -524,6 +529,9 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     // The very first start has no folder for it yet.
     let logging = crate::backend_log::install(&backend_root);
     let _flush_at_end = crate::backend_log::FlushAtEnd;
+    crate::phone_hub::record_library_troubles();
+    // Room for the phone hub's links, which this process may host.
+    dure_phone_hub::open_files::raise_at_startup();
     let prepared = prepare_with_agent_conversation_runtimes(
         options,
         Arc::new(agent_conversation_api::AgentConversationRuntimeRegistry::default()),
@@ -950,6 +958,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         },
         descriptor_target,
         starting,
+        person_home: options.person_home,
     })
 }
 

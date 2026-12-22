@@ -14,6 +14,7 @@
 
 use super::kept_file::{Kept, KeptFile, Switch};
 use crate::ControlPlaneError;
+use crate::backend_log::event::OwnFile;
 use dure_phone_hub::layout::{ChatAgent, LayoutState, RemoteHost, SessionPlacement, SidebarLayout};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -41,7 +42,7 @@ struct LayoutFile {
 
 impl Kept for SidebarLayout {
     const FILE: &'static str = "screen-layout.json";
-    const WHAT: &'static str = "the sidebar layout";
+    const LOGGED_AS: OwnFile = OwnFile::Sidebar;
     /// A kept layout reaches a phone in one catalog frame, so it is never
     /// larger.
     const MAX_FILE_BYTES: u64 = dure_hub_protocol::frame::MAX_CATALOG_BYTES as u64;

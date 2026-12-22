@@ -402,7 +402,20 @@ async fn a_record_that_cannot_be_read_is_set_aside() {
             std::fs::write(hub.file(), unreadable).unwrap();
             std::fs::set_permissions(hub.file(), std::fs::Permissions::from_mode(0o644)).unwrap();
         }
+        let _ = crate::backend_log::take_recorded();
         let owner = hub.owner();
+        let told: Vec<_> = crate::backend_log::take_recorded()
+            .iter()
+            .map(|event| {
+                let field = |name| event.field(name).cloned().unwrap_or_default();
+                (event.name(), field("file"), field("step"))
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [("own_file_failed", "phone_alerts".into(), "read".into())],
+            "case {number}"
+        );
         let aside = hub.home.path().join(format!("{FILE}.unreadable-1"));
         assert_eq!(
             std::fs::read_to_string(aside).unwrap(),

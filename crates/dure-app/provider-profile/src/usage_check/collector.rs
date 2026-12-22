@@ -2,8 +2,8 @@
 //! registered account's current limits through its provider's own usage
 //! reader, and the snapshot files it keeps in a Dure home. The desktop app
 //! runs it, and so can a backend that holds logins of its own (#3202): each
-//! supplies its readers ([`AccountUsageReader`]) and its Dure home
-//! ([`UsageHome`]).
+//! supplies its readers ([`AccountUsageReader`]), its Dure home and the
+//! person's home ([`UsageHome`]).
 //!
 //! Session logs change only after an account is used. This owner reads every
 //! registered account's current limits on a schedule, without opening a pane
@@ -217,14 +217,20 @@ struct SnapshotCache<T> {
     snapshots: Vec<AccountUsageSnapshot<T>>,
 }
 
-/// The Dure home a usage check keeps its snapshot files in, as the app or
-/// backend that runs the check finds it.
+/// The Dure home a usage check keeps its snapshot files in, and the person's
+/// home it reads the accounts with, as the app or backend that runs the check
+/// finds them.
 pub trait UsageHome: Send + Sync + 'static {
     /// The Dure home, or why it cannot be found.
     fn root(&self) -> Result<PathBuf, String>;
 
     /// Keeps `root` private to this account before anything is put in it.
     fn keep_private(&self, root: &Path) -> std::io::Result<()>;
+
+    /// The person's home: where their own login is, and the `HOME` an
+    /// account is read and renewed with. `None` checks no account; each
+    /// reads as the home unavailable.
+    fn person_home(&self) -> Option<PathBuf>;
 }
 
 /// One account of the catalog with what this host recorded about its limits,
@@ -337,7 +343,8 @@ pub struct ProviderAccounts<R: AccountUsageReader> {
     /// result and writes nothing: it reads that host's readings from the
     /// file each time instead.
     checks_here: watch::Sender<bool>,
-    /// Where the readings are kept; `home` elsewhere is the person's home.
+    /// Where the readings are kept, and the person's home: `home` elsewhere
+    /// is that one.
     dure_home: Arc<dyn UsageHome>,
     /// Held while the provider's program renews a login: the one step of a
     /// round that is never cut (see [`Self::renewal_ended`]).
@@ -629,9 +636,8 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         if accounts.is_empty() {
             return Round::Read;
         }
-        let home = match std::env::var("HOME") {
-            Ok(home) => PathBuf::from(home),
-            Err(_) => return self.record_all_failures(&accounts, R::HOME_UNAVAILABLE),
+        let Some(home) = self.dure_home.person_home() else {
+            return self.record_all_failures(&accounts, R::HOME_UNAVAILABLE);
         };
         let context = match R::prepare(&home).await {
             Ok(context) => context,

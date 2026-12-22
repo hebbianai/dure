@@ -1231,7 +1231,8 @@ pub(crate) fn provider_process_session_is_stably_empty(
 
 /// The read-only counterpart to the census used by legacy termination, and
 /// the rule the managed stop broker, rehost source checks, and Starting
-/// retirement apply before retiring a generation whose Host cannot answer. A
+/// retirement apply before retiring a generation whose Host cannot answer, and
+/// the conversation writer check before releasing one whose Host is gone. A
 /// member that has not finished its exit, including one whose state cannot be
 /// read, is live; an incomplete census is an error, never absence. A process
 /// the provider started in a session of its own is outside this census on
