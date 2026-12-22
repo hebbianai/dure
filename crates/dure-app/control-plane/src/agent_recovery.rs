@@ -29,21 +29,21 @@ use target_wait::{TargetFacts, TargetStep};
 
 use dure_app::{
     AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
-    AgentInteractionProfileV1, AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1,
-    AgentNativeTurnFailureV1, AgentQueuedTurnStore, AgentRecoveryAttemptV1, AgentRecoveryRecordV1,
-    AgentRecoverySetAsideV1, AgentRecoveryStopV1, AgentRecoveryStore,
-    AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
-    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
-    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
-    AgentTimelineStore, AgentTurnEffectStateV1, AgentTurnFailureReasonV1, OperationIdV1,
-    ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryStore, RuntimeKindIdV1,
+    AgentInteractionProfileV1, AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
+    AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentQueuedTurnStore,
+    AgentRecoveryAttemptV1, AgentRecoveryRecordV1, AgentRecoverySetAsideV1, AgentRecoveryStopV1,
+    AgentRecoveryStore, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
+    AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
+    AgentRuntimeTransitionStore, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
+    AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1, AgentTurnFailureReasonV1,
+    OperationIdV1, ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryStore, RuntimeKindIdV1,
     WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::agent_runtime_transition_apply::source_background_work::{
-    dropped_wakeup, only_scheduled_turns_since, wakeup_notice,
+    dropped_wakeup, last_turn_finished_at, only_scheduled_turns_since, wakeup_notice,
 };
 use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBodyV1};
 use crate::hmux_session_inspection::{HmuxSessionInspection, HmuxSessionInspectionFailure};
@@ -345,9 +345,16 @@ async fn check_target(
             .await
             .map_err(|_| "agent_recovery_store_failed")?;
     }
+    let last_turn_finished_at_ms = native_turn_finished_at(state, &record).await?;
     let mut record = state
         .store
-        .reselect_agent_recovery_target(record.attempt_id(), &pool.set_aside, None, observed_at_ms)
+        .reselect_agent_recovery_target(
+            record.attempt_id(),
+            &pool.set_aside,
+            None,
+            observed_at_ms,
+            last_turn_finished_at_ms,
+        )
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
     while let Some(target) = record.target().filter(|_| record.stopped().is_none()) {
@@ -373,6 +380,7 @@ async fn set_aside_target(
     record: &AgentRecoveryAttemptV1,
     code: &str,
 ) -> Result<AgentRecoveryAttemptV1, &'static str> {
+    let last_turn_finished_at_ms = native_turn_finished_at(state, record).await?;
     let set_aside = AgentRecoverySetAsideV1 {
         unusable: record
             .target()
@@ -387,6 +395,7 @@ async fn set_aside_target(
             &set_aside,
             Some(code),
             now_ms().map_err(|_| "agent_recovery_clock_unavailable")?,
+            last_turn_finished_at_ms,
         )
         .await
         .map_err(|_| "agent_recovery_store_failed")
@@ -705,22 +714,35 @@ async fn advance_locked(
     agent_id: &AgentIdV1,
 ) -> Result<AgentRecoveryHoldV1, &'static str> {
     let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
-    let (native, group_limit) =
+    let (native, last_turn_finished_at_ms, group_limit) =
         match observe_native_failure(state, agent_id, observed_at_ms).await? {
-            NativeObservationV1::Failure { failure, group } => (Some(failure), group),
-            NativeObservationV1::Nothing => (None, None),
+            NativeObservationV1::Failure {
+                failure,
+                last_turn_finished_at_ms,
+                group,
+            } => (Some(failure), last_turn_finished_at_ms, group),
+            NativeObservationV1::Nothing => (None, None, None),
             // Nothing new decides the Agent's episode: unless an earlier attempt
             // still owns work, there is nothing to write.
             NativeObservationV1::Unchanged => {
                 if !owns_unfinished_attempt(state, agent_id).await? {
                     return Ok(AgentRecoveryHoldV1::Released);
                 }
-                (None, None)
+                (None, None, None)
             }
         };
     let prepared = state
         .store
-        .prepare_agent_recovery(agent_id, observed_at_ms, native.as_ref())
+        .prepare_agent_recovery(
+            agent_id,
+            observed_at_ms,
+            native
+                .as_ref()
+                .map(|failure| AgentNativeFailureObservationV1 {
+                    failure,
+                    last_turn_finished_at_ms,
+                }),
+        )
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
     if let (Some(failure), Some(group)) = (&native, group_limit) {
@@ -998,6 +1020,32 @@ async fn stable_native(
     Ok(Some((*selection, authority, inspection)))
 }
 
+/// When the conversation of a native attempt's terminal last finished a turn;
+/// see `AgentNativeFailureObservationV1`. Read as an account is selected again,
+/// since the pass that does so may have seen no failure when it began.
+async fn native_turn_finished_at(
+    state: &ServiceState,
+    record: &AgentRecoveryAttemptV1,
+) -> Result<Option<i64>, &'static str> {
+    if !matches!(record, AgentRecoveryAttemptV1::Native(_)) {
+        return Ok(None);
+    }
+    let Some((selection, authority, inspection)) = stable_native(state, record.agent_id()).await?
+    else {
+        return Ok(None);
+    };
+    let conversation = match &inspection {
+        Ok(inspection) => {
+            agent_runtime_transition_apply::native_source_conversation(&authority, inspection)
+        }
+        Err(_) => authority.binding.provider_conversation_id.clone(),
+    };
+    Ok(match conversation {
+        Some(conversation) => last_turn_finished_at(state, &selection, &conversation).await,
+        None => None,
+    })
+}
+
 /// What the owner observes of a native terminal Agent's Host now.
 enum NativeObservationV1 {
     /// No failure the owner acts on, or a Host that could not answer.
@@ -1009,6 +1057,8 @@ enum NativeObservationV1 {
     /// when a usage reading made an error with no reason a group's limit.
     Failure {
         failure: AgentNativeTurnFailureV1,
+        /// See `AgentNativeFailureObservationV1`.
+        last_turn_finished_at_ms: Option<i64>,
         group: Option<GroupLimitReadV1>,
     },
 }
@@ -1117,7 +1167,7 @@ async fn observe_native_failure(
         return Ok(NativeObservationV1::Unchanged);
     }
     // A Host that cannot answer shows no failure; the next wake looks again.
-    let Some((_, _, Ok(inspection))) = stable_native(state, agent_id).await? else {
+    let Some((source, authority, Ok(inspection))) = stable_native(state, agent_id).await? else {
         return Ok(NativeObservationV1::Nothing);
     };
     let Some(attention_id) = inspection.attention_id() else {
@@ -1159,8 +1209,8 @@ async fn observe_native_failure(
         }
         return Ok(NativeObservationV1::Nothing);
     };
-    // Only a continuation after a limit's reset needs the Host's completed
-    // turns and the login's reset, which the Host does not report but the
+    // Only a continuation after a limit's reset needs the completed turns
+    // and the login's reset, which the Host does not report but the
     // login's recorded limit windows do; other observations keep their
     // stored shape. A signed-out login has no reset to wait for. A group's
     // limit always keeps the reset that made it one.
@@ -1169,6 +1219,15 @@ async fn observe_native_failure(
     let turn_completed_count = continues_after_reset
         .then(|| inspection.turn_completed_count())
         .flatten();
+    let conversation = continues_after_reset
+        .then(|| {
+            agent_runtime_transition_apply::native_source_conversation(&authority, &inspection)
+        })
+        .flatten();
+    let last_turn_finished_at_ms = match conversation {
+        Some(conversation) => last_turn_finished_at(state, &source, &conversation).await,
+        None => None,
+    };
     let limit_resets_at_ms = match &group {
         Some(used_up) => Some(used_up.resets_at_ms),
         None if continues_after_reset => {
@@ -1204,6 +1263,7 @@ async fn observe_native_failure(
             limit_resets_at_ms,
             source_credential_generation,
         },
+        last_turn_finished_at_ms,
         group: group.map(|used_up| GroupLimitReadV1 {
             read_at_ms: used_up.captured_at_ms,
             stamp,

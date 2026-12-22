@@ -404,7 +404,7 @@ mod tests {
         hosts
             .state
             .store
-            .prepare_agent_recovery(agent_id, 300, Some(&failure))
+            .prepare_agent_recovery(agent_id, 300, Some((&failure).into()))
             .await
             .unwrap()
             .unwrap()

@@ -917,10 +917,11 @@ mod native {
     use super::*;
     use dure_app::{
         AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1,
-        AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1,
-        AgentRuntimeCloseAdvanceRequestV1, AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1,
-        AgentRuntimeCloseRecordV1, AgentRuntimeCloseStore, AgentSignedOutSwitchV1,
-        AgentTurnFailureReasonV1, OperationIdV1, WorkflowPromptDeliveryEvidenceV1,
+        AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
+        AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentRuntimeCloseAdvanceRequestV1,
+        AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1, AgentRuntimeCloseRecordV1,
+        AgentRuntimeCloseStore, AgentSignedOutSwitchV1, AgentTurnFailureReasonV1, OperationIdV1,
+        WorkflowPromptDeliveryEvidenceV1,
     };
 
     fn agent() -> AgentIdV1 {
@@ -1036,6 +1037,13 @@ mod native {
     async fn prepare_native(
         store: &SqliteDomainStore,
         native: &AgentNativeTurnFailureV1,
+    ) -> Option<AgentNativeRecoveryRecordV1> {
+        prepare_observed(store, native.into()).await
+    }
+
+    async fn prepare_observed(
+        store: &SqliteDomainStore,
+        native: AgentNativeFailureObservationV1<'_>,
     ) -> Option<AgentNativeRecoveryRecordV1> {
         match store
             .prepare_agent_recovery(&agent(), 300, Some(native))
@@ -1980,12 +1988,42 @@ mod native {
             assert_eq!(again.stopped, Some(AgentRecoveryStopV1::Exhausted));
         }
 
-        // A turn that completed since ends the chain: the next limit waits.
+        // Nor is a turn the conversation finished before the wait ended.
+        let earlier = prepare_observed(
+            &store,
+            AgentNativeFailureObservationV1 {
+                failure: &reset_failure("attention-6", 400_000),
+                last_turn_finished_at_ms: Some(resume_at_ms),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(earlier.stopped, Some(AgentRecoveryStopV1::Exhausted));
+
+        // One it finished since ends the chain, though the Host, with a cron
+        // job still scheduled, counted none: the next limit waits.
+        let after_finished = prepare_observed(
+            &store,
+            AgentNativeFailureObservationV1 {
+                failure: &reset_failure("attention-7", 400_000),
+                last_turn_finished_at_ms: Some(resume_at_ms + 1),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(after_finished.stopped, None);
+        assert!(after_finished.resume_at_ms.is_some_and(|at| at > 400_000));
+        store
+            .stop_agent_recovery(&after_finished.attempt_id, &AgentRecoveryStopV1::Superseded)
+            .await
+            .unwrap();
+
+        // So does a turn the Host counted.
         let later = prepare_native(
             &store,
             &AgentNativeTurnFailureV1 {
                 turn_completed_count: Some(4),
-                ..reset_failure("attention-6", 400_000)
+                ..reset_failure("attention-8", 400_000)
             },
         )
         .await
@@ -2087,6 +2125,7 @@ mod native {
                     &unusable([profile.clone()]),
                     Some("agent_recovery_target_signed_out"),
                     300,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -2106,28 +2145,38 @@ mod native {
         );
         deliver(&store, &record.attempt_id).await;
         // Still limited after the wait: the next limit stops for a person.
-        let again = prepare_native(&store, &reset_failure("attention-4", 400_000))
-            .await
-            .unwrap();
-        let mut again_attempt = AgentRecoveryAttemptV1::Native(Box::new(again.clone()));
-        for profile in [&profiles[1].profile, &profiles[2].profile] {
-            again_attempt = store
-                .reselect_agent_recovery_target(
-                    &again.attempt_id,
-                    &unusable([profile.clone()]),
-                    Some("agent_recovery_target_signed_out"),
-                    300,
-                )
+        // Once the conversation finished a turn since, it waits (#3611).
+        for (attention, last_turn_finished_at_ms, waits) in [
+            ("attention-4", None, false),
+            ("attention-5", Some(resume_at_ms + 1), true),
+        ] {
+            let again = prepare_native(&store, &reset_failure(attention, 400_000))
                 .await
                 .unwrap();
+            assert!(again.target.is_some());
+            let mut again_attempt = AgentRecoveryAttemptV1::Native(Box::new(again.clone()));
+            for profile in [&profiles[1].profile, &profiles[2].profile] {
+                again_attempt = store
+                    .reselect_agent_recovery_target(
+                        &again.attempt_id,
+                        &unusable([profile.clone()]),
+                        Some("agent_recovery_target_signed_out"),
+                        300,
+                        last_turn_finished_at_ms,
+                    )
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(again_attempt.resume_at_ms().is_some(), waits);
+            assert_eq!(
+                again_attempt.stopped(),
+                (!waits)
+                    .then(|| AgentRecoveryStopV1::Failed {
+                        code: "agent_recovery_target_signed_out".into()
+                    })
+                    .as_ref()
+            );
         }
-        assert_eq!(again_attempt.resume_at_ms(), None);
-        assert_eq!(
-            again_attempt.stopped(),
-            Some(&AgentRecoveryStopV1::Failed {
-                code: "agent_recovery_target_signed_out".into()
-            })
-        );
     }
 
     /// The list names two other accounts, and neither an expired sign-in nor
@@ -2191,6 +2240,7 @@ mod native {
                 &AgentRecoverySetAsideV1::default(),
                 None,
                 300,
+                None,
             )
             .await
             .unwrap();
@@ -2285,6 +2335,7 @@ mod native {
                 &AgentRecoverySetAsideV1::default(),
                 None,
                 300,
+                None,
             )
             .await
             .unwrap();
@@ -2524,6 +2575,7 @@ mod native {
                 &unusable([claude_login("credential.account-b")]),
                 None,
                 300,
+                None,
             )
             .await
             .unwrap();
@@ -2866,7 +2918,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
         .await
         .unwrap();
     let reordered = store
-        .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), None, 300)
+        .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), None, 300, None)
         .await
         .unwrap();
     assert!(reordered.unusable_targets().is_empty());
@@ -2883,6 +2935,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
             &unusable([profiles[2].profile.clone()]),
             Some("agent_runtime_repair_required"),
             300,
+            None,
         )
         .await
         .unwrap();
@@ -2913,6 +2966,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
             &unusable([profiles[1].profile.clone()]),
             Some("agent_runtime_repair_required"),
             320,
+            None,
         )
         .await
         .unwrap();
@@ -2925,7 +2979,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
     );
     assert_eq!(
         reopened
-            .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), None, 330)
+            .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), None, 330, None)
             .await
             .unwrap(),
         stopped,
@@ -2945,6 +2999,7 @@ async fn logins_set_aside_without_a_failure_exhaust_the_attempt() {
             &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
             None,
             300,
+            None,
         )
         .await
         .unwrap();
@@ -3390,6 +3445,7 @@ async fn every_login_set_aside_before_any_apply_waits_for_the_reset_instead() {
             &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
             Some("agent_recovery_target_signed_out"),
             300,
+            None,
         )
         .await
         .unwrap();
@@ -3450,6 +3506,7 @@ async fn a_target_that_reached_the_runtime_journal_never_falls_back_to_waiting()
             &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
             Some("agent_runtime_repair_required"),
             300,
+            None,
         )
         .await
         .unwrap();
@@ -3482,6 +3539,7 @@ async fn logins_refused_for_their_organization_hold_the_agent_on_its_account() {
             },
             None,
             300,
+            None,
         )
         .await
         .unwrap();
@@ -3493,6 +3551,7 @@ async fn logins_refused_for_their_organization_hold_the_agent_on_its_account() {
             &unusable([profiles[2].profile.clone()]),
             None,
             300,
+            None,
         )
         .await
         .unwrap();
