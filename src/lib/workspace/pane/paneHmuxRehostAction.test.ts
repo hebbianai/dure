@@ -291,7 +291,7 @@ it("uses managed Agent recovery after a local shell has been promoted", async ()
 	});
 
 	expect(mocks.prepareConversion).not.toHaveBeenCalled();
-	expect(mocks.executeManaged).toHaveBeenCalledWith(binding);
+	expect(mocks.executeManaged).toHaveBeenCalledWith(binding, expect.any(Function));
 	expect(current.sessionId).toBe("managed-target");
 });
 
