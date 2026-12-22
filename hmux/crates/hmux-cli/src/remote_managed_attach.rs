@@ -79,7 +79,10 @@ pub(crate) fn execute(request: RemoteManagedAttachArgs) -> Result<(), Box<dyn Er
             openssh_pem: read_owner_only_utf8(path, 1024 * 1024)?,
             passphrase: None,
         },
-        None => SshAuthentication::Agent,
+        None => SshAuthentication::Automatic {
+            agent: true,
+            keys: Vec::new(),
+        },
     };
     let transport =
         |error: SshTransportError| ManagedAttachError::terminal(error.code(), error.to_string());

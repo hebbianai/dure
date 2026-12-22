@@ -120,11 +120,12 @@ async fn observe(endpoint: &SshEndpoint) -> Result<ObservedHostKey, SshTransport
     if let Some(host_key) = observed.lock().expect("observed host-key lock").take() {
         return Ok(host_key);
     }
-    Err(SshTransportError::Connect {
-        target: format!("{}:{}", endpoint.host, endpoint.port),
-        detail: result.err().map_or_else(
-            || "the SSH handshake offered no host key".to_string(),
-            |error| error.to_string(),
-        ),
+    let target = format!("{}:{}", endpoint.host, endpoint.port);
+    Err(match result {
+        Err(error) => SshTransportError::not_connected(target, &error, ToString::to_string),
+        Ok(_) => SshTransportError::Connect {
+            target,
+            detail: "the SSH handshake offered no host key".to_string(),
+        },
     })
 }

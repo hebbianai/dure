@@ -58,6 +58,7 @@ mod pump;
 mod route;
 mod session;
 mod shared;
+mod sign_in;
 mod standalone_create;
 mod transport;
 

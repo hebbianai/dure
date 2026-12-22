@@ -17,13 +17,11 @@ use crate::error::SshTransportError;
 use crate::route::{
     Destination, HostKey, OpenSsh, ProxyStream, RejectedKey, SavedHost, ShownKey, SshRoute, name_of,
 };
+use crate::sign_in::sign_in;
 pub use hmux_client::gateway_invocation::GatewayLogin;
 use russh::client::{Handle, Msg};
-use russh::keys::{
-    Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
-    decode_secret_key,
-};
-use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
+use russh::keys::{Algorithm, HashAlg, PrivateKey, PublicKeyOrCertificate, decode_secret_key};
+use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, kex};
 use std::borrow::Cow;
 use std::fmt;
 use std::io;
@@ -111,11 +109,35 @@ pub fn host_key_type_rank(key_type: &str) -> Option<usize> {
         .position(|algorithm| key_type_of(algorithm.as_ref()) == key_type)
 }
 
-/// The host key algorithms to ask for, those of `known_types` first.
+/// The host key algorithms to ask for, those of `known_types` first. Only a
+/// phone still takes an RSA key's proof signed with SHA-1; the same key proves
+/// itself with SHA-2 to a computer.
 fn algorithms_for(known_types: &[String]) -> Vec<Algorithm> {
     let mut algorithms = HOST_KEY_ALGORITHMS.to_vec();
+    if !cfg!(any(target_os = "ios", target_os = "android")) {
+        algorithms.retain(|algorithm| !matches!(algorithm, Algorithm::Rsa { hash: None }));
+    }
     ask_for_known_types_first(&mut algorithms, known_types);
     algorithms
+}
+
+/// russh's key exchanges, and the NIST curves it knows and leaves off: some
+/// servers offer nothing newer.
+fn key_exchanges() -> Vec<kex::Name> {
+    let mut exchanges = russh::Preferred::DEFAULT.kex.into_owned();
+    let before_finite_field = exchanges
+        .iter()
+        .position(|name| *name == kex::DH_GEX_SHA256)
+        .unwrap_or(0);
+    exchanges.splice(
+        before_finite_field..before_finite_field,
+        [
+            kex::ECDH_SHA2_NISTP256,
+            kex::ECDH_SHA2_NISTP384,
+            kex::ECDH_SHA2_NISTP521,
+        ],
+    );
+    exchanges
 }
 
 /// A client that asks for host keys of `known_types` first.
@@ -126,6 +148,7 @@ pub(crate) fn client_config(known_types: &[String]) -> Arc<russh::client::Config
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
         preferred: russh::Preferred {
+            kex: Cow::Owned(key_exchanges()),
             key: Cow::Owned(algorithms_for(known_types)),
             ..russh::Preferred::default()
         },
@@ -151,8 +174,14 @@ pub enum SshAuthentication {
         openssh_pem: String,
         passphrase: Option<String>,
     },
-    /// Sign through the agent selected by `SSH_AUTH_SOCK`.
-    Agent,
+    /// As the person's own `ssh` signs in: with nothing, which some servers
+    /// take, then with each key of their SSH agent where `agent` allows it,
+    /// then with `keys`, OpenSSH-format private keys as text. A key that needs
+    /// a passphrase is passed over.
+    Automatic {
+        agent: bool,
+        keys: Vec<String>,
+    },
     Password(String),
 }
 
@@ -164,8 +193,25 @@ pub(crate) enum CredentialIdentity {
     /// A key this transport cannot read. Its open fails before it can
     /// authenticate, so it never leaves a connection to share.
     UnreadableKey,
-    Agent,
+    /// Whether the agent may sign is part of it, so a connection that must not
+    /// use the agent never shares one that may have.
+    Automatic {
+        agent: bool,
+        keys: Vec<CredentialIdentity>,
+    },
     Password,
+}
+
+/// Which key an OpenSSH-format private key is. Its public half is in the
+/// clear, so even an encrypted one is read without its passphrase; a key in
+/// another format is decoded for it.
+fn key_identity(openssh_pem: &str, passphrase: Option<&str>) -> CredentialIdentity {
+    PrivateKey::from_openssh(openssh_pem)
+        .map(|key| key.public_key().clone())
+        .or_else(|_| decode_secret_key(openssh_pem, passphrase).map(|key| key.public_key().clone()))
+        .map_or(CredentialIdentity::UnreadableKey, |key| {
+            CredentialIdentity::PublicKey(key.fingerprint(HashAlg::Sha256).to_string())
+        })
 }
 
 impl SshAuthentication {
@@ -212,24 +258,17 @@ impl SshAuthentication {
             .map(|algorithm| key_type_of(algorithm.as_str()).to_string())
     }
 
-    /// Which credential this is. An OpenSSH key keeps its public half in the
-    /// clear, so even an encrypted one is read without its passphrase; a key
-    /// in another format is decoded for it.
+    /// Which credential this is.
     pub(crate) fn identity(&self) -> CredentialIdentity {
         match self {
             Self::PrivateKey {
                 openssh_pem,
                 passphrase,
-            } => PrivateKey::from_openssh(openssh_pem)
-                .map(|key| key.public_key().clone())
-                .or_else(|_| {
-                    decode_secret_key(openssh_pem, passphrase.as_deref())
-                        .map(|key| key.public_key().clone())
-                })
-                .map_or(CredentialIdentity::UnreadableKey, |key| {
-                    CredentialIdentity::PublicKey(key.fingerprint(HashAlg::Sha256).to_string())
-                }),
-            Self::Agent => CredentialIdentity::Agent,
+            } => key_identity(openssh_pem, passphrase.as_deref()),
+            Self::Automatic { agent, keys } => CredentialIdentity::Automatic {
+                agent: *agent,
+                keys: keys.iter().map(|key| key_identity(key, None)).collect(),
+            },
             Self::Password(_) => CredentialIdentity::Password,
         }
     }
@@ -239,7 +278,7 @@ impl fmt::Debug for SshAuthentication {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let method = match self {
             Self::PrivateKey { .. } => "private-key",
-            Self::Agent => "ssh-agent",
+            Self::Automatic { .. } => "automatic",
             Self::Password(_) => "password",
         };
         formatter
@@ -624,8 +663,16 @@ impl SshExecConfig {
     /// For our own programs, which log in as the person: the desktop app and
     /// the CLI open it for the person, a phone hub for the phone it serves.
     /// Never for a phone's own key: its key's line says what it may do.
+    ///
+    /// The person's SSH agent signs for the person only: opened for a phone,
+    /// an automatic login keeps to its keys.
     #[must_use]
     pub fn opened_for(mut self, login: GatewayLogin) -> Self {
+        if let (GatewayLogin::Phone, SshAuthentication::Automatic { agent, .. }) =
+            (login, &mut self.authentication)
+        {
+            *agent = false;
+        }
         self.gateway.opened_for = Some(login);
         self.command = self.gateway.command();
         self
@@ -800,19 +847,23 @@ async fn connect_wanted(
                     fingerprint: kept_fingerprint(config, &offered).await,
                     advice: advice_for_rejected_key(config, offered.shown, deadline).await,
                 },
-                None => SshTransportError::Connect {
-                    target,
-                    detail: match &process {
-                        Some(process) => process.explain(&error),
-                        None => error.to_string(),
-                    },
-                },
+                None => SshTransportError::not_connected(target, &error, |error| {
+                    process
+                        .as_ref()
+                        .map_or_else(|| error.to_string(), |process| process.explain(error))
+                }),
             });
         }
     };
 
     config.still_wanted.or_refuse()?;
-    authenticate(&mut session, config, &destination.user, &target).await?;
+    sign_in(
+        &mut session,
+        &config.authentication,
+        &destination.user,
+        &target,
+    )
+    .await?;
     Ok(session)
 }
 
@@ -966,131 +1017,6 @@ async fn open_exec_channel(
             command: config.command.clone(),
             detail: error.to_string(),
         })
-}
-
-async fn authenticate(
-    session: &mut Handle<ClientHandler>,
-    config: &SshExecConfig,
-    user: &str,
-    target: &str,
-) -> Result<(), SshTransportError> {
-    if matches!(&config.authentication, SshAuthentication::Agent) {
-        return authenticate_with_agent(session, user).await;
-    }
-    let result = match &config.authentication {
-        SshAuthentication::Password(password) => session
-            .authenticate_password(user, password.clone())
-            .await
-            .map_err(|error| SshTransportError::Connect {
-                target: target.to_string(),
-                detail: error.to_string(),
-            })?,
-        SshAuthentication::PrivateKey {
-            openssh_pem,
-            passphrase,
-        } => {
-            let key = decode_secret_key(openssh_pem, passphrase.as_deref()).map_err(|error| {
-                SshTransportError::PrivateKey {
-                    detail: error.to_string(),
-                }
-            })?;
-            // RSA is three signature algorithms wearing one key format, and a
-            // server that has disabled the SHA-1 one refuses an otherwise
-            // valid key, so ask which it will take. Only for RSA: the question
-            // waits up to a second for the server's extension info, and paying
-            // that on every attach with an Ed25519 key would put a second of
-            // latency on the common path for nothing.
-            let hash = if matches!(key.algorithm(), Algorithm::Rsa { .. }) {
-                session
-                    .best_supported_rsa_hash()
-                    .await
-                    .ok()
-                    .flatten()
-                    .flatten()
-            } else {
-                None
-            };
-            session
-                .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
-                .await
-                .map_err(|error| SshTransportError::Connect {
-                    target: target.to_string(),
-                    detail: error.to_string(),
-                })?
-        }
-        SshAuthentication::Agent => unreachable!("agent authentication returned above"),
-    };
-    if result.success() {
-        Ok(())
-    } else {
-        Err(SshTransportError::Authentication {
-            user: user.to_string(),
-        })
-    }
-}
-
-#[cfg(unix)]
-async fn authenticate_with_agent(
-    session: &mut Handle<ClientHandler>,
-    user: &str,
-) -> Result<(), SshTransportError> {
-    use russh::keys::agent::{AgentIdentity, client::AgentClient};
-
-    let mut agent = AgentClient::connect_env()
-        .await
-        .map_err(|error| SshTransportError::Agent {
-            detail: error.to_string(),
-        })?;
-    let identities =
-        agent
-            .request_identities()
-            .await
-            .map_err(|error| SshTransportError::Agent {
-                detail: error.to_string(),
-            })?;
-    for identity in identities {
-        let hash = if matches!(identity.public_key().algorithm(), Algorithm::Rsa { .. }) {
-            session
-                .best_supported_rsa_hash()
-                .await
-                .ok()
-                .flatten()
-                .flatten()
-        } else {
-            None
-        };
-        let result = match identity {
-            AgentIdentity::PublicKey { key, .. } => {
-                session
-                    .authenticate_publickey_with(user, key, hash, &mut agent)
-                    .await
-            }
-            AgentIdentity::Certificate { certificate, .. } => {
-                session
-                    .authenticate_certificate_with(user, certificate, hash, &mut agent)
-                    .await
-            }
-        }
-        .map_err(|error| SshTransportError::Agent {
-            detail: error.to_string(),
-        })?;
-        if result.success() {
-            return Ok(());
-        }
-    }
-    Err(SshTransportError::Authentication {
-        user: user.to_string(),
-    })
-}
-
-#[cfg(not(unix))]
-async fn authenticate_with_agent(
-    _session: &mut Handle<ClientHandler>,
-    _user: &str,
-) -> Result<(), SshTransportError> {
-    Err(SshTransportError::Agent {
-        detail: "SSH agent authentication is unavailable on this platform".into(),
-    })
 }
 
 async fn start_exec(
@@ -1395,18 +1321,53 @@ mod tests {
             .identity(),
             CredentialIdentity::UnreadableKey
         );
-        assert_eq!(
-            SshAuthentication::Agent.identity(),
-            CredentialIdentity::Agent
+        let automatic = |agent, keys: &[&SshAuthentication]| {
+            let keys = keys.iter().map(|key| match key {
+                SshAuthentication::PrivateKey { openssh_pem, .. } => openssh_pem.clone(),
+                other => panic!("not a key: {other:?}"),
+            });
+            SshAuthentication::Automatic {
+                agent,
+                keys: keys.collect(),
+            }
+        };
+        let with_agent = automatic(true, &[&first]);
+        assert_eq!(with_agent.identity(), automatic(true, &[&first]).identity());
+        assert_ne!(
+            with_agent.identity(),
+            automatic(true, &[&second]).identity()
         );
+        assert_ne!(
+            with_agent.identity(),
+            automatic(false, &[&first]).identity(),
+            "a login without the agent shares no connection the agent may have signed"
+        );
+        assert_ne!(with_agent.identity(), first.identity());
         assert_eq!(
             SshAuthentication::Password("one".to_string()).identity(),
             SshAuthentication::Password("two".to_string()).identity()
         );
         assert_ne!(
-            SshAuthentication::Agent.identity(),
+            automatic(true, &[]).identity(),
             SshAuthentication::Password("one".to_string()).identity()
         );
+    }
+
+    #[test]
+    fn the_agent_signs_for_the_person_and_never_for_a_phone() {
+        let opened_for = |login| {
+            let mut config = config();
+            config.authentication = SshAuthentication::Automatic {
+                agent: true,
+                keys: vec!["key".to_string()],
+            };
+            match config.opened_for(login).authentication {
+                SshAuthentication::Automatic { agent, keys } => (agent, keys.len()),
+                other => panic!("another login: {other:?}"),
+            }
+        };
+        assert_eq!(opened_for(GatewayLogin::Person), (true, 1));
+        assert_eq!(opened_for(GatewayLogin::Phone), (false, 1));
     }
 
     #[test]
@@ -1448,7 +1409,11 @@ mod tests {
     #[test]
     fn russh_and_openssh_share_one_host_key_preference() {
         let config = client_config(&[]);
-        assert_eq!(config.preferred.key.as_ref(), HOST_KEY_ALGORITHMS);
+        let (sha_1, asked): (Vec<_>, Vec<_>) = HOST_KEY_ALGORITHMS
+            .iter()
+            .partition(|algorithm| algorithm.as_ref() == "ssh-rsa");
+        assert_eq!(config.preferred.key.iter().collect::<Vec<_>>(), asked);
+        assert_eq!(sha_1.len(), usize::from(cfg!(feature = "rsa")));
         let rsa = if cfg!(feature = "rsa") {
             ",rsa-sha2-512,rsa-sha2-256,ssh-rsa"
         } else {
@@ -1477,10 +1442,10 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(",")
         };
-        // One RSA key proves itself with three algorithms.
+        // An RSA key on file proves itself with SHA-2, never with SHA-1.
         assert_eq!(
             asked(&["ssh-rsa"]),
-            "rsa-sha2-512,rsa-sha2-256,ssh-rsa,ssh-ed25519,ecdsa-sha2-nistp256,\
+            "rsa-sha2-512,rsa-sha2-256,ssh-ed25519,ecdsa-sha2-nistp256,\
              ecdsa-sha2-nistp384,ecdsa-sha2-nistp521"
         );
         assert!(
@@ -1488,7 +1453,7 @@ mod tests {
                 .starts_with("ecdsa-sha2-nistp384,rsa-sha2-512,")
         );
         // An unfamiliar type changes nothing.
-        assert_eq!(asked(&["ssh-future"]), openssh_host_key_algorithms());
+        assert_eq!(asked(&["ssh-future"]), asked(&[]));
     }
 
     /// Two keys of one type are a pool of machines, also for a caller that names a
@@ -1507,7 +1472,11 @@ mod tests {
 
     #[test]
     fn authentication_debug_never_exposes_material() {
-        assert!(format!("{:?}", SshAuthentication::Agent).contains("ssh-agent"));
+        let automatic = SshAuthentication::Automatic {
+            agent: true,
+            keys: vec!["secret".into()],
+        };
+        assert!(!format!("{automatic:?}").contains("secret"));
         let key = SshAuthentication::PrivateKey {
             openssh_pem: "secret".into(),
             passphrase: Some("passphrase".into()),
