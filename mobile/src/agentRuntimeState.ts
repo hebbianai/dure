@@ -46,7 +46,8 @@ export interface AgentRuntimeState {
   readonly startupGate?: AgentStartupGate;
   /**
    * Why the Host itself waits on the person, beside `input_required`: a
-   * dialog in the terminal, or messages unsent text at the prompt holds
+   * dialog in the terminal, Claude's one-time Code Mode question there, or
+   * messages unsent text at the prompt holds
    * (beside `heldPrompts`). Missing from older computers, and for a reason
    * this build does not know: a plain input wait.
    */

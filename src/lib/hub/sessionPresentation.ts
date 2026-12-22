@@ -93,7 +93,7 @@ export interface SessionPresentation
 	readonly switchingAccount?: true;
 	/** The agent waits on a dialog its program shows in its terminal, which
 	 * its provider never asked about (the Host's `input_required` with the
-	 * reason `terminal_dialog`). It is answered in that terminal, not with a
+	 * reason `terminal_dialog` or `first_run_prompt`). It is answered in that terminal, not with a
 	 * reply. Absent otherwise and from older desktops. */
 	readonly terminalDialog?: true;
 	/** How many messages unsent text at the agent's prompt holds, while the
