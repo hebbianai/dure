@@ -156,7 +156,7 @@ async fn it_checks_only_while_this_backend_is_the_authority() {
     tokio::join!(
         follow(
             &accounts,
-            async || Some(catalog.clone()),
+            || std::future::ready(Some(catalog.clone())),
             || authority.load(Ordering::SeqCst),
             closing,
             FAST,
@@ -185,7 +185,7 @@ async fn one_look_that_it_is_not_the_authority_changes_nothing() {
     };
     follow(
         &accounts,
-        async || Some(BTreeMap::new()),
+        || std::future::ready(Some(BTreeMap::new())),
         current,
         closing,
         FAST,
@@ -209,7 +209,7 @@ async fn closing_waits_for_the_round_under_way() {
     let (close, closing) = watch::channel(false);
     let following = follow(
         &accounts,
-        async || Some(catalog.clone()),
+        || std::future::ready(Some(catalog.clone())),
         || true,
         closing,
         FAST,
@@ -263,7 +263,7 @@ async fn the_catalog_follows_the_registry_and_survives_a_failed_read() {
     tokio::join!(
         follow(
             &accounts,
-            async || registry.lock().unwrap().clone(),
+            || std::future::ready(registry.lock().unwrap().clone()),
             || true,
             closing,
             FAST,

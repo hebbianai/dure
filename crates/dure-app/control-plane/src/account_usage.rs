@@ -119,7 +119,10 @@ pub(crate) async fn check_when_active(state: Arc<ServiceState>, closing: watch::
     let accounts = ProviderAccounts::<ClaudeUsage>::new(Arc::new(BackendHome(state.home.clone())));
     follow(
         &accounts,
-        async || claude_catalog(&state).await,
+        || {
+            let state = Arc::clone(&state);
+            async move { claude_catalog(&state).await }
+        },
         || state.is_mutation_authority(),
         closing,
         PACES,
@@ -132,9 +135,9 @@ pub(crate) async fn check_when_active(state: Arc<ServiceState>, closing: watch::
 /// `paces.catalog`. One look that says it is not changes nothing: it lets go
 /// on the second, as the phone hub does. Once `closing` says so it stops
 /// checking and returns after the round under way.
-async fn follow<R: AccountUsageReader>(
+async fn follow<R: AccountUsageReader, Read: Future<Output = Option<Catalog>>>(
     accounts: &ProviderAccounts<R>,
-    catalog: impl AsyncFn() -> Option<Catalog>,
+    catalog: impl Fn() -> Read,
     current: impl Fn() -> bool,
     mut closing: watch::Receiver<bool>,
     paces: Paces,
