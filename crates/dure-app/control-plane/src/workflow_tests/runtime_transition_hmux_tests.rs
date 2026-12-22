@@ -439,6 +439,7 @@ async fn stopped_close_successor(corrected_target: bool) {
             transition.intent.operation_id.as_str()
         );
         assert_eq!(observation["stage"], "repair_required");
+        assert_eq!(observation["providerConversationRef"], "conversation-1");
         assert_eq!(
             agent_runtime_transition_apply::apply(&state, &key, body.clone())
                 .await
