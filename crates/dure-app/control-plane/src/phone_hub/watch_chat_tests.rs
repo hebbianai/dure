@@ -748,6 +748,7 @@ async fn neither_source_drops_what_the_other_heard() {
 
 /// A name too long to send is heard, and does not come back with each pass.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::disallowed_methods)] // A fixture takes fixed texts only.
 async fn an_episode_with_too_long_a_name_is_let_go() {
     let mut watched = Watched::with_chats().await;
     let name = "n".repeat(150);

@@ -1,0 +1,8 @@
+# The backend's log takes a `&'static str` for an error code from the program's
+# own source, since no text from run time is one (backend_log/event.rs). These
+# would make one out of it.
+disallowed-methods = [
+    { path = "std::string::String::leak", reason = "a text from run time must not look like one from the source (#2570)" },
+    { path = "std::boxed::Box::leak", reason = "a text from run time must not look like one from the source (#2570)" },
+    { path = "std::vec::Vec::leak", reason = "a text from run time must not look like one from the source (#2570)" },
+]

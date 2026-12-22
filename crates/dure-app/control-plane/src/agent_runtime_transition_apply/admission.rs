@@ -950,12 +950,13 @@ async fn chat_stopped_turn(
 ) -> Option<dure_app::AgentTurnFailureReasonV1> {
     match crate::agent_conversation_outcome::read_tail(&state.store, binding, 1).await {
         Ok(page) => page?.latest_failure.map(|failure| failure.reason),
-        Err(error) => {
-            eprintln!(
-                "Agent {} switches without knowing why its last turn stopped: its \
-                 conversation could not be read ({error})",
-                binding.agent_id.as_str()
-            );
+        Err(_) => {
+            crate::backend_log::record(crate::backend_log::event::move_context_not_read(
+                crate::backend_log::event::MoveReadStep::StoppedTurn,
+                crate::backend_log::event::AgentId::of(&binding.agent_id),
+                None,
+                None,
+            ));
             None
         }
     }

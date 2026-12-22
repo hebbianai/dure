@@ -335,8 +335,10 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
             repository,
             worktree,
         )
-        .map_err(|error| {
-            eprintln!("[folder-trust] A new worktree's trust was not recorded: {error}");
+        .map_err(|_| {
+            backend_log::record(event::worktree_trust_not_carried(event::LeftOut::named(
+                provider_id.as_str(),
+            )));
             "workspace_trust_unavailable"
         })
     }
@@ -376,15 +378,7 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
             None,
         )
         .map_err(|error| {
-            let check = public_preparation_check(&error);
-            eprintln!(
-                "dure-control-plane: provider profile preparation failed: {}",
-                check
-                    .split(':')
-                    .next()
-                    .unwrap_or("provider_profile_prepare_failed")
-            );
-            ProviderCredentialLaunchFailureV1::unavailable(check)
+            ProviderCredentialLaunchFailureV1::unavailable(public_preparation_check(&error))
         })
         .inspect(|launch| {
             if let Some(unrefreshed) = launch.unrefreshed() {

@@ -507,6 +507,13 @@ impl PreparedControlPlane {
     }
 }
 
+/// The one thing the backend's log can't say. It is heard where somebody
+/// started the backend by hand.
+#[allow(clippy::print_stderr)]
+fn say_that_the_log_is_off(error: &ControlPlaneError) {
+    eprintln!("Dure backend log is off: {error}");
+}
+
 /// Serves this process as the hub and keeps its durable run record.
 pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), ControlPlaneError> {
     let backend_root = options.home.join("backend");
@@ -522,10 +529,15 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     // The store's slow statements, in this backend's own directory, which
     // `prepare` made owner-only.
     if let Err(error) = crate::slow_statement_log::install(&backend_root) {
-        eprintln!("Dure slow-statement log is off: {error}");
+        use crate::backend_log::event::{FileStep, OwnFile, SystemRefusal as _, own_file_failed};
+        crate::backend_log::record_once_open(own_file_failed(
+            OwnFile::SlowStatementLog,
+            FileStep::Create,
+            error.system_code(),
+        ));
     }
     if let Err(error) = logging.or_else(|_| crate::backend_log::install(&backend_root)) {
-        eprintln!("Dure backend log is off: {error}");
+        say_that_the_log_is_off(&error);
     }
     crate::backend_log::runs_as(&prepared.runtime.state.descriptor.generation);
     // What a Dure process that ended left of its backend connections.
@@ -533,7 +545,9 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
         .name("ssh-folders".into())
         .spawn(|| match dure_backend_client::remove_left_ssh_folders() {
             0 => {}
-            count => eprintln!("removed {count} temporary SSH folders that earlier runs left"),
+            count => crate::backend_log::record(crate::backend_log::event::ssh_folders_removed(
+                crate::backend_log::event::Count::of(count),
+            )),
         });
     let descriptor = &prepared.runtime.state.descriptor;
     let run = HubRun::begin(
@@ -802,13 +816,15 @@ pub async fn prepare_with_agent_conversation_runtimes(
         &control_plane_executable,
         &hmux_identity.runtime_executable_path,
     ) {
-        Ok(provider_extension::BackendIntegration::Unavailable(requirement)) => eprintln!(
-            "left the managed provider integrations as they are: {}",
-            requirement.as_str()
-        ),
+        Ok(provider_extension::BackendIntegration::Unavailable(requirement)) => {
+            crate::backend_log::record(crate::backend_log::event::integrations_kept(
+                crate::backend_log::event::Reason::of(requirement.as_str()),
+            ));
+        }
         Ok(_) => {}
         Err(error) => {
-            eprintln!("could not publish the backend's managed integrations: {error}")
+            use crate::backend_log::event::{LeftOut, SystemRefusal as _, provider_left_out};
+            crate::backend_log::record(provider_left_out(LeftOut::All, error.system_code()));
         }
     }
     let agent_providers = Arc::new(provider_extension::local_agent_provider_registry(

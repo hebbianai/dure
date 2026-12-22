@@ -18,9 +18,9 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -44,6 +44,8 @@ const QUEUE: usize = 256;
 const FLUSH_WAIT: Duration = Duration::from_millis(500);
 
 static WRITER: OnceLock<SyncSender<Message>> = OnceLock::new();
+/// What [`record_once_open`] keeps.
+static BEFORE_THE_LOG: Mutex<Vec<(Event, SystemTime)>> = Mutex::new(Vec::new());
 /// The events [`record`] could not hand over.
 static NOT_TAKEN: AtomicU64 = AtomicU64::new(0);
 
@@ -60,6 +62,18 @@ enum Message {
 pub fn install(backend_root: &Path) -> Result<(), ControlPlaneError> {
     let lines = Lines::new(BoundedLog::open(backend_root, LOG_FILE)?);
     let (sender, receiver) = sync_channel(QUEUE);
+    let waiting = std::mem::take(
+        &mut *BEFORE_THE_LOG
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+    );
+    for (event, at) in waiting {
+        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) =
+            sender.try_send(Message::Event(event, at))
+        {
+            NOT_TAKEN.fetch_add(1, Ordering::Relaxed);
+        }
+    }
     WRITER
         .set(sender)
         .map_err(|_| ControlPlaneError::Invalid("backend log is already installed"))?;
@@ -88,6 +102,24 @@ pub fn record(event: Event) {
     };
     let message = Message::Event(event, SystemTime::now());
     if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = writer.try_send(message) {
+        NOT_TAKEN.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Keeps `event` until this process has a log: for what happens on the way to
+/// one.
+pub fn record_once_open(event: Event) {
+    if WRITER.get().is_some() {
+        return record(event);
+    }
+    #[cfg(test)]
+    RECORDED.with_borrow_mut(|recorded| recorded.push(event.clone()));
+    let mut waiting = BEFORE_THE_LOG
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if waiting.len() < QUEUE {
+        waiting.push((event, SystemTime::now()));
+    } else {
         NOT_TAKEN.fetch_add(1, Ordering::Relaxed);
     }
 }
