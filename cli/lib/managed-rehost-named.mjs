@@ -13,7 +13,8 @@ import { collectAgentRuntimeCommand, restartRefusedBeforeStop, wakeAgentRuntime 
 import { recoverAgentConversation } from "./agent-conversation-recover.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
 import { isSourceBusyRefusal, resumeLoginSteps } from "./runtime-source-busy.mjs";
-import { sessionHolder } from "./conversation-holders.mjs";
+import { CONVERSATION_WRITER_REASONS } from "./contracts/conversation-writer-reasons.mjs";
+import { runningConversationHolder, sessionHolder } from "./conversation-holders.mjs";
 import { conversationHolderSteps } from "./run-recovery.mjs";
 
 /** Hmux's refusal of a rehost because another session wrote the conversation
@@ -126,14 +127,38 @@ async function completeManagedRehost({
   };
 }
 
+/** Whether a parked transition's `targetFailure` (`kind (code)`) was refused
+ * because another session holds the conversation (#3456). */
+const isWriterConflict = (error) =>
+  CONVERSATION_WRITER_REASONS.includes(/\((\w+)\)$/.exec(error?.targetFailure ?? "")?.[1]);
+
 /** A restart whose target did not start: the backend parked it again, and
- * nothing runs until the next resume. */
-const parkedRestart = (prepared, error) => {
+ * nothing runs until the next resume. When Hmux refused a second writer of the
+ * conversation, report it as refused and lead to the Agent that holds it
+ * instead of telling the person to retry or report a bug (#3456). */
+async function parkedRestart(prepared, error, {
+  backend, requestBackend = performBackendProfileRequest, command, run, conversationId,
+} = {}) {
+  if (isWriterConflict(error)) {
+    const providerId = prepared.observation?.projectionContext?.agent?.providerId;
+    const conversation = conversationId ?? prepared.observation?.providerConversationRef ??
+      prepared.observation?.receipt?.providerConversationRef;
+    // Naming the holder is a courtesy: a lookup that fails names nobody.
+    const { writer, heldBy } = providerId && conversation
+      ? await runningConversationHolder({ providerId, conversationId: conversation, except: prepared.agentId,
+        backend, requestBackend, native: { command, run } }).catch(() => ({}))
+      : {};
+    const message = writer ? heldElsewhereMessage(writer, heldBy)
+      : "Another session holds this conversation now, so Hmux started nothing here. " +
+        "Find the Agent bound to it with dure ls.";
+    return { ...prepared, ok: false, state: "refused", backendExecution: "refused", publication: "unchanged",
+      ...(writer ? { writer } : {}), ...(heldBy ? { heldBy } : {}), error: { ...error, message } };
+  }
   const reason = error.targetFailure ? ` (${error.targetFailure})` : "";
   return { ...prepared, ok: false, state: "failed", backendExecution: "failed", publication: "unchanged",
     error: { ...error, message: `The restart did not start the provider${reason}, so nothing is ` +
       "running now. dure runs resume tries again; if it fails the same way, report it with dure feedback." } };
-};
+}
 
 /** One guarded restart of a running Agent, the one the app's Update agents
  * sends: the backend stops it once it rests and starts it on the installed
@@ -141,7 +166,7 @@ const parkedRestart = (prepared, error) => {
  * While it works the backend refuses; nothing then waits to try again, and
  * the preview's restart now stops its step. A refusal for its conversation
  * also stops nothing, but a restart now can't help there. */
-async function restartBetweenTurns({ prepared, backend, requestBackend }) {
+async function restartBetweenTurns({ prepared, backend, requestBackend, command, run, conversationId }) {
   const { restartNow, ...admitted } = prepared.continuation;
   const { expectedSourceRevision } = admitted;
   const report = await collectAgentRuntimeCommand({
@@ -160,7 +185,9 @@ async function restartBetweenTurns({ prepared, backend, requestBackend }) {
   // Past a busy refusal the backend may have stopped the Agent's session, so
   // a restart now could start a second provider on its conversation.
   const after = { ...prepared, continuation: admitted };
-  if (report.error?.remoteCode === "agent_runtime_repair_required") return parkedRestart(after, report.error);
+  if (report.error?.remoteCode === "agent_runtime_repair_required") {
+    return parkedRestart(after, report.error, { backend, requestBackend, command, run, conversationId });
+  }
   // Like the app, only a stable runtime at a later revision is restarted.
   const receipt = report.ok && report.result.state === "stable" ? report.result.receipt : undefined;
   if (!receipt || receipt.selectionRevision <= expectedSourceRevision) {
@@ -197,7 +224,9 @@ export async function collectManagedRehostNamed({
       resolveBackend: async () => backend, requestBackend,
     });
     // The restart's own target did not start: the backend parked it again.
-    if (report.error?.remoteCode === "agent_runtime_repair_required") return parkedRestart(prepared, report.error);
+    if (report.error?.remoteCode === "agent_runtime_repair_required") {
+      return parkedRestart(prepared, report.error, { backend, requestBackend, command, run, conversationId });
+    }
     // A change under way refuses the switch, as a move whose commit has not
     // recorded its new session yet (#3243). Its outcome is not unknown: the
     // runtime shows the change, and the resume refuses as it does for that
@@ -224,7 +253,7 @@ export async function collectManagedRehostNamed({
   }
   if (prepared.continuation.kind === "runtime_update") {
     if (!opts.confirmRestart) return { ...prepared, publication: "not_requested" };
-    return restartBetweenTurns({ prepared, backend, requestBackend });
+    return restartBetweenTurns({ prepared, backend, requestBackend, command, run, conversationId });
   }
   if (prepared.continuation.kind === "runtime_recover") {
     if (!opts.confirmRestart) return { ...prepared, publication: "not_requested" };

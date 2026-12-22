@@ -175,7 +175,11 @@ describe("dure sessions list/show/read", () => {
   it("reads fenced runtime facts without app server.json and separates client projection", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, [hmuxSession()], {
-      capabilities: ["bounded_session_catalog_query_v1", "exact_session_probe_working_directory_v1"],
+      capabilities: [
+        "bounded_session_catalog_query_v1",
+        "exact_session_probe_working_directory_v1",
+        "exact_session_probe_provider_conversation_identity_v1",
+      ],
     });
     writeRegistry(root, [
       {

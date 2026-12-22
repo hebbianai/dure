@@ -328,8 +328,11 @@ impl<T: Kept> Record<T> {
         let _disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             let (switch, saved, value, change) = {
-                let state = self.state();
+                let mut state = self.state();
                 if !state.owes_the_disk() {
+                    if !state.closed {
+                        state.awake = false;
+                    }
                     return Ok(());
                 }
                 let value = state.value.clone();

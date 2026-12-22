@@ -19,6 +19,8 @@ use crate::codex_connection_driver_protocol::{
     THREAD_ATTACH_METHOD, UPSTREAM_REFUSED_METHOD, advertise_thread_attach,
 };
 
+// A program of its own, beside the backend and without its log.
+#[allow(clippy::print_stderr)]
 pub mod native;
 mod state;
 #[cfg(test)]
@@ -169,8 +171,10 @@ async fn run_driver(
                     .map_err(|_| CodexConnectionDriverError::new("endpoint_accept_failed"))?,
             }
         };
+        let (stream, _) = accepted;
+        enlarge_send_buffer(&stream);
         let Ok(downstream) =
-            accept_async_with_config(accepted.0, Some(websocket_configuration())).await
+            accept_async_with_config(stream, Some(websocket_configuration())).await
         else {
             // An uninitialized client owns no provider work. Reject only this
             // connection, including queued peers that closed while the UI ran.
@@ -749,6 +753,7 @@ async fn open_upstream_reading(
     let stream = UnixStream::connect(path)
         .await
         .map_err(|_| CodexConnectionDriverError::new("upstream_connect_failed"))?;
+    enlarge_send_buffer(&stream);
     let request = "ws://localhost/"
         .into_client_request()
         .map_err(|_| CodexConnectionDriverError::new("upstream_handshake_failed"))?;
@@ -770,7 +775,7 @@ fn bind_endpoint(path: &Path) -> Result<UnixListener, CodexConnectionDriverError
     crate::private_driver_socket::bind_endpoint(path).map_err(CodexConnectionDriverError::new)
 }
 
-use crate::private_driver_socket::cleanup_socket;
+use crate::private_driver_socket::{cleanup_socket, enlarge_send_buffer};
 
 fn websocket_configuration() -> WebSocketConfig {
     WebSocketConfig::default()

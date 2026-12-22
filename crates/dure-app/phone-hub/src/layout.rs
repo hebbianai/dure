@@ -531,6 +531,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         approval: _,
         agent_settings: _,
         continues_at_ms: _,
+        limit_resets_at_ms: _,
         held_reason: _,
         held_account: _,
         recovery_pinned: _,

@@ -42,7 +42,7 @@ use crate::managed_conversation_identity::{
     ManagedSessionConversationReporter, ProviderConversationObserver,
 };
 use crate::provider_credential_profile::{
-    ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
+    AccountLookup, ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
 use crate::structured_provider_runtime::{
     StructuredProviderTargetQuiescenceV1, StructuredStop, replacement_provider_conversation_ref,
@@ -385,6 +385,15 @@ struct ClaudeRuntimeContext {
     binding: AgentInteractionBindingV1,
     workspace_id: String,
     cwd: PathBuf,
+}
+
+/// Where a launch takes its account's environment from.
+enum LaunchCredential {
+    /// The transition that admitted the launch prepared it.
+    Prepared(BTreeMap<String, String>),
+    /// The launch prepares it from its binding's account, found as the
+    /// lookup finds it.
+    Found(AccountLookup),
 }
 
 #[derive(Clone, Copy)]
@@ -1097,15 +1106,20 @@ where
             .committed_launch_options(&context)
             .await?
             .unwrap_or_default();
-        self.launch_context(context, launch_options, None)
-            .await
-            .map_err(|failure| failure.error)
+        self.launch_context(
+            context,
+            launch_options,
+            LaunchCredential::Found(AccountLookup::Bound),
+        )
+        .await
+        .map_err(|failure| failure.error)
     }
 
     async fn launch_with_options(
         &self,
         request: ClaudeStructuredLaunchRequestV1,
         launch_options: ClaudeStructuredLaunchOptionsV1,
+        lookup: AccountLookup,
     ) -> Result<ClaudeStructuredLaunchReceiptV1, ClaudeStructuredReplacementFailureV1> {
         let context = self
             .runtime_context(&request.interaction_session_id)
@@ -1118,7 +1132,8 @@ where
         {
             return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
         }
-        self.launch_context(context, launch_options, None).await
+        self.launch_context(context, launch_options, LaunchCredential::Found(lookup))
+            .await
     }
 
     async fn launch_with_transition_options(
@@ -1134,7 +1149,11 @@ where
             .await?
             .ok_or(ClaudeStructuredRuntimeErrorV1::RequestInvalid)?;
         match self
-            .launch_context(context, launch_options, Some(environment))
+            .launch_context(
+                context,
+                launch_options,
+                LaunchCredential::Prepared(environment),
+            )
             .await
         {
             Ok(receipt) => Ok(receipt),
@@ -1196,10 +1215,11 @@ where
         &self,
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
+        lookup: AccountLookup,
     ) -> Result<BTreeMap<String, String>, ClaudeStructuredReplacementFailureV1> {
         let prepared_profile = self
             .credential_profiles
-            .prepare_for_launch_with_detail(provider_id, execution_profile)
+            .prepare_for_launch_found(provider_id, execution_profile, lookup)
             .await
             .map_err(|failure| ClaudeStructuredReplacementFailureV1 {
                 detail: failure.detail,
@@ -1211,6 +1231,21 @@ where
         )?)
     }
 
+    /// The provider launch-feature settings a Claude Chat Query starts with,
+    /// read from the backend's launch defaults at each start or resume so
+    /// running conversations keep what they started with (#2159).
+    async fn launch_settings(
+        &self,
+        provider_id: &ProviderIdV1,
+    ) -> Result<serde_json::Map<String, serde_json::Value>, ClaudeStructuredRuntimeErrorV1> {
+        let defaults = self
+            .store
+            .provider_launch_defaults()
+            .await
+            .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?;
+        Ok(launching_claude_settings(&defaults, provider_id))
+    }
+
     /// Returns the replacement carrier rather than the bare error: this is the
     /// frame where a host attach failure still knows *why*, and every caller
     /// that does not want the evidence narrows it back with one map_err.
@@ -1218,7 +1253,7 @@ where
         &self,
         context: ClaudeRuntimeContext,
         launch_options: ClaudeStructuredLaunchOptionsV1,
-        prepared_environment: Option<BTreeMap<String, String>>,
+        credential: LaunchCredential,
     ) -> Result<ClaudeStructuredLaunchReceiptV1, ClaudeStructuredReplacementFailureV1> {
         let ClaudeRuntimeContext {
             binding,
@@ -1255,13 +1290,14 @@ where
         // Credential resolution depends only on the exact persisted binding.
         // Keep it before runtime-directory or relay creation so a stale account
         // generation cannot leave a provider process for repair to discover.
-        let environment = match prepared_environment {
-            Some(environment) => environment,
-            None => {
-                self.prepared_environment(&binding.provider_id, &binding.execution_profile)
+        let environment = match credential {
+            LaunchCredential::Prepared(environment) => environment,
+            LaunchCredential::Found(lookup) => {
+                self.prepared_environment(&binding.provider_id, &binding.execution_profile, lookup)
                     .await?
             }
         };
+        let launch_settings = self.launch_settings(&binding.provider_id).await?;
 
         let (binding, mut prepared) = self.prepare_launch(binding, &workspace_id, &cwd).await?;
         let descriptor = match prepared.journal.state() {
@@ -1318,6 +1354,7 @@ where
                 binding: binding.clone(),
                 cwd: cwd.clone(),
                 environment,
+                launch_settings,
                 permission_mode: launch_options.permission_mode.clone(),
                 model: launch_options.model.clone(),
                 effort: launch_options.effort.clone(),
@@ -1391,6 +1428,30 @@ where
         selection: &AgentRuntimeSelectionV1,
         binding: &AgentInteractionBindingV1,
     ) -> Result<AgentInteractionBindingV1, ClaudeStructuredRuntimeErrorV1> {
+        self.attach_existing_with_detail(selection, binding)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    /// `attach_existing`, keeping what an unavailable account lacked so the
+    /// refusal can say which account to add again.
+    pub(crate) async fn attach_existing_with_detail(
+        &self,
+        selection: &AgentRuntimeSelectionV1,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<AgentInteractionBindingV1, ClaudeStructuredReplacementFailureV1> {
+        self.attach_existing_found(selection, binding, AccountLookup::Bound)
+            .await
+    }
+
+    /// `attach_existing`, finding the binding's account as `lookup` does: a
+    /// new Agent's first open takes only a registered account.
+    async fn attach_existing_found(
+        &self,
+        selection: &AgentRuntimeSelectionV1,
+        binding: &AgentInteractionBindingV1,
+        lookup: AccountLookup,
+    ) -> Result<AgentInteractionBindingV1, ClaudeStructuredReplacementFailureV1> {
         selection
             .validate()
             .map_err(|_| ClaudeStructuredRuntimeErrorV1::RequestInvalid)?;
@@ -1402,7 +1463,7 @@ where
         if selection.interaction_profile != AgentInteractionProfileV1::StructuredProtocol
             || selection.provider_id.as_str() != CLAUDE_PROVIDER_ID
         {
-            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
         }
 
         let context = self
@@ -1410,7 +1471,7 @@ where
             .await?
             .ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
         if !context.binding.same_runtime_authority(binding) {
-            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
         }
         let authoritative_binding = context.binding.clone();
         let launch_options = ClaudeStructuredLaunchOptionsV1::from_selection(selection);
@@ -1430,7 +1491,7 @@ where
                 || existing.cwd != context.cwd
                 || existing.launch_options != launch_options
             {
-                return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+                return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
             }
             if self
                 .host
@@ -1448,7 +1509,9 @@ where
             self.read_runtime(&authoritative_binding, &context.workspace_id, &context.cwd)?
         else {
             drop(active);
-            return self.recover_existing_context(context, launch_options).await;
+            return self
+                .recover_existing_context(context, launch_options, lookup)
+                .await;
         };
         match prepared.journal.state() {
             ClaudeRuntimeLaunchStateV1::StopCleanupPending => {
@@ -1459,7 +1522,9 @@ where
                 )
                 .await?;
                 drop(active);
-                return self.recover_existing_context(context, launch_options).await;
+                return self
+                    .recover_existing_context(context, launch_options, lookup)
+                    .await;
             }
             ClaudeRuntimeLaunchStateV1::FailureCleanupPending
             | ClaudeRuntimeLaunchStateV1::Failed => {
@@ -1472,7 +1537,7 @@ where
                     self.complete_failed_runtime_cleanup(&context.cwd, &mut prepared)
                         .await?;
                 }
-                return Err(recorded_failure_error(&failure));
+                return Err(recorded_failure_error(&failure).into());
             }
             ClaudeRuntimeLaunchStateV1::Attached => {}
             ClaudeRuntimeLaunchStateV1::Prepared
@@ -1483,7 +1548,9 @@ where
                 // Its incomplete transaction resumes through the same launch
                 // authority; a recorded failure waits for explicit launch.
                 drop(active);
-                return self.recover_existing_context(context, launch_options).await;
+                return self
+                    .recover_existing_context(context, launch_options, lookup)
+                    .await;
             }
         }
         let relay = prepared
@@ -1493,20 +1560,29 @@ where
             .ok_or(ClaudeStructuredRuntimeErrorV1::JournalFailed)?;
         if !self.attached_relay_is_live(&prepared).await? {
             drop(active);
-            return self.recover_existing_context(context, launch_options).await;
+            return self
+                .recover_existing_context(context, launch_options, lookup)
+                .await;
         }
         let prepared_profile = self
             .credential_profiles
-            .prepare_for_launch(
+            .prepare_for_launch_found(
                 &authoritative_binding.provider_id,
                 &authoritative_binding.execution_profile,
+                lookup,
             )
             .await
-            .map_err(map_credential_error)?;
+            .map_err(|failure| ClaudeStructuredReplacementFailureV1 {
+                detail: failure.detail,
+                ..ClaudeStructuredReplacementFailureV1::from(map_credential_error(failure.error))
+            })?;
         let environment = prepared_claude_environment(
             &self.configuration.environment,
             &prepared_profile.environment(),
         )?;
+        let launch_settings = self
+            .launch_settings(&authoritative_binding.provider_id)
+            .await?;
         let conversation_observer = self.relay_conversation_observer(&relay);
         let attachment = self
             .host
@@ -1514,6 +1590,7 @@ where
                 binding: authoritative_binding.clone(),
                 cwd: context.cwd.clone(),
                 environment,
+                launch_settings,
                 permission_mode: launch_options.permission_mode.clone(),
                 model: launch_options.model.clone(),
                 effort: launch_options.effort.clone(),
@@ -1528,7 +1605,7 @@ where
             Err(error) => {
                 self.record_host_attach_failure(&context.cwd, &mut prepared, &error)
                     .await?;
-                return Err(ClaudeStructuredRuntimeErrorV1::HostAttachFailed);
+                return Err(ClaudeStructuredRuntimeErrorV1::HostAttachFailed.into());
             }
         };
         let attached_binding = attachment.binding;
@@ -1538,7 +1615,7 @@ where
             || attachment.identity.runtime_generation != attached_binding.runtime.runtime_generation
             || attachment.identity.query_epoch != attached_binding.runtime.provider_epoch
         {
-            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
         }
         tell_reattached_relay(conversation_observer.as_ref(), &attached_binding);
         let receipt = ClaudeStructuredLaunchReceiptV1 {
@@ -1591,11 +1668,11 @@ where
         &self,
         context: ClaudeRuntimeContext,
         launch_options: ClaudeStructuredLaunchOptionsV1,
-    ) -> Result<AgentInteractionBindingV1, ClaudeStructuredRuntimeErrorV1> {
+        lookup: AccountLookup,
+    ) -> Result<AgentInteractionBindingV1, ClaudeStructuredReplacementFailureV1> {
         let receipt = self
-            .launch_context(context, launch_options, None)
-            .await
-            .map_err(|failure| failure.error)?;
+            .launch_context(context, launch_options, LaunchCredential::Found(lookup))
+            .await?;
         let replacement = self
             .conversation_service
             .binding(&receipt.interaction_session_id)
@@ -1605,7 +1682,7 @@ where
         if replacement.runtime.runtime_generation != receipt.runtime_generation
             || replacement.runtime.provider_epoch != receipt.query_epoch
         {
-            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
         }
         Ok(replacement)
     }
@@ -2010,12 +2087,27 @@ where
                 return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
             }
         }
-        let binding = match self
+        let existing_binding = self
             .conversation_service
             .binding_for_agent(&request.agent_id)
             .await
-            .map_err(map_conversation_error)?
-        {
+            .map_err(map_conversation_error)?;
+        // An Agent whose launch committed keeps a forgotten account. A new
+        // one, or a start that failed or was cut off before it committed,
+        // takes only a registered account.
+        let committed = existing_binding.is_some()
+            && self
+                .store
+                .agent_runtime_selection(&request.agent_id)
+                .await
+                .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?
+                .is_some();
+        let lookup = if committed {
+            AccountLookup::Bound
+        } else {
+            AccountLookup::Registered
+        };
+        let binding = match existing_binding {
             Some(existing) => {
                 if let Some((_, transition)) = authorized_native {
                     let context = self
@@ -2095,25 +2187,31 @@ where
                 .await
                 .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?;
             match selection {
-                Some(selection) => match self.attach_existing(&selection, &binding).await {
+                Some(selection) => match self
+                    .attach_existing_found(&selection, &binding, lookup)
+                    .await
+                {
                     Ok(attached) => ClaudeStructuredLaunchReceiptV1 {
                         schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
                         interaction_session_id: attached.interaction_session_id,
                         runtime_generation: attached.runtime.runtime_generation,
                         query_epoch: attached.runtime.provider_epoch,
                     },
-                    Err(
-                        ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired
-                        | ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired
-                        | ClaudeStructuredRuntimeErrorV1::RuntimeLaunchRequired,
-                    ) => {
-                        self.launch_with_options(launch_request, launch_options)
+                    Err(failure)
+                        if matches!(
+                            failure.error,
+                            ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired
+                                | ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired
+                                | ClaudeStructuredRuntimeErrorV1::RuntimeLaunchRequired
+                        ) =>
+                    {
+                        self.launch_with_options(launch_request, launch_options, lookup)
                             .await?
                     }
-                    Err(error) => return Err(error.into()),
+                    Err(failure) => return Err(failure),
                 },
                 None => {
-                    self.launch_with_options(launch_request, launch_options)
+                    self.launch_with_options(launch_request, launch_options, lookup)
                         .await?
                 }
             }
@@ -2725,6 +2823,18 @@ fn prepared_claude_environment(
     }
     validate_environment(&environment)?;
     Ok(environment)
+}
+
+/// The settings document that `defaults` turns on for `provider_id` through
+/// the same provider-adapter table terminal launches use.
+fn launching_claude_settings(
+    defaults: &dure_app::ProviderLaunchDefaultsV1,
+    provider_id: &ProviderIdV1,
+) -> serde_json::Map<String, serde_json::Value> {
+    dure_provider_adapter::native_provider_launch_feature_settings(
+        provider_id,
+        defaults.launch_features(provider_id),
+    )
 }
 
 fn control_environment(key: &str) -> bool {

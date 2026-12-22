@@ -43,6 +43,12 @@ describe("an agent's question, read at the boundary", () => {
 		expect(readAsk({ response: select, state: "reopened" })?.state).toBe("unknown");
 	});
 
+	it("reads a secret of which nothing more is told as one given elsewhere (#3487)", () => {
+		const secret = { kind: "secret" };
+		expect(readAsk({ response: secret, state: "open" })).toEqual({ response: { kind: "secretElsewhere" }, state: "open" });
+		expect(readAsk({ response: { ...secret, label: "npm token" }, state: "open" })?.response).toEqual({ kind: "unknown" });
+	});
+
 	it("reads what an answer chose or filled in, and an answer in words as one without a value", () => {
 		const chosen = { kind: "select", optionIds: ["o2"] };
 		expect(readAnswers({ seq: 41, value: chosen })).toEqual({ seq: 41, value: chosen });

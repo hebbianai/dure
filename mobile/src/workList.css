@@ -657,7 +657,18 @@
   vertical-align: -1px;
 }
 
-.work-row__state:not(:last-child)::after {
+/* A row's state where its words stay, for a screen reader alone. */
+.work-row__spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Parts it from the words after it, which are often plain text. */
+.work-row__state--leads::after {
   content: "·";
   margin: 0 4px;
 }

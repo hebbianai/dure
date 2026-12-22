@@ -32,6 +32,7 @@ it there; tell us what you find. **No** means it is not possible there yet.
 | App core and relay | `pnpm app:verify`, `pnpm relay:verify` | Yes | Untested | CI | Untested |
 | Shared protocol | `pnpm hub-protocol:verify`, `pnpm hub-client:verify`, `pnpm team-qa:verify` | CI | Untested | CI | CI |
 | Phone native crate | `pnpm verify:push:mobile-rust` | Untested | Untested | CI | Untested |
+| Phone native crate for Android | `pnpm mobile-rust:android` | Untested | Untested | CI | Untested |
 | Phone native crate for iOS | `pnpm mobile-rust:ios` | CI | Untested | No | No |
 | Process sampler | `pnpm sampler:verify` | Yes | Untested | CI | No |
 | Process sampler tests and lints | `pnpm sampler:test`, `pnpm sampler:clippy` | CI | Untested | CI | No |
@@ -344,7 +345,7 @@ client. Shared runtime and protocol changes can affect several platforms.
 | Windows, x86_64 MSVC | `pnpm app:windows:doctor`, `pnpm app:windows:verify`, `pnpm app:windows:build` | The [Windows desktop workflow](.github/workflows/windows-desktop.yml) builds an unsigned x64 NSIS installer, installs it, and cold-launches the app on a Windows runner. Its installer artifact is a preview, not an official public release. |
 | Linux, x86_64 and arm64 | `pnpm app:linux:doctor`, `pnpm app:linux:build` with a [prepared supply](#windows-and-linux-desktop) | The [Linux package workflow](.github/workflows/linux-desktop.yml) builds AppImage and Debian packages for both architectures on Ubuntu 22.04 and starts each architecture's AppImage under a virtual display. The packages carry the Dure CLI and its backend, which the app installs on first start. Every release since v0.2.63 publishes both packages as a public beta, signed for the in-app updater. On x86_64, clean Ubuntu 24.04 containers were verified natively: the `.deb` installs, both packages open a terminal, run `dure ls` and start a managed agent, and the app updated each package from v0.2.123 to v0.2.124 in place. Not verified: arm64 hardware and a desktop with a GPU or a Wayland session. |
 | iOS | `pnpm --dir mobile tauri ios dev` | Mobile source and Xcode project included. Web tests, shared protocol checks, the native crate's tests on Linux and its compile check for iOS run in CI; device builds, signing and distribution require their own verification. |
-| Android | `pnpm --dir mobile android:dev` | Mobile source and Gradle project included. Web tests, shared protocol checks and the native crate's tests on Linux run in CI; Android compile checks, emulator/device builds and distribution require their own verification. |
+| Android | `pnpm --dir mobile android:dev` | Mobile source and Gradle project included. Web tests, shared protocol checks, the native crate's tests on Linux and its compile check for Android run in CI; emulator/device builds and distribution require their own verification. |
 
 ### macOS desktop
 
@@ -721,8 +722,9 @@ project and signing changes before committing them.
 
 For mobile Rust changes, use `pnpm verify:push:mobile-rust` on a suitably
 provisioned host and run the relevant device/simulator smoke. CI runs the same
-checks on Linux, and the merge queue also compiles the crate for iOS; on a Mac
-with Xcode, `pnpm mobile-rust:ios` does the same. Include the device,
+checks and compiles the crate for Android (`pnpm mobile-rust:android`) on Linux,
+and the merge queue also compiles the crate for iOS; on a Mac with Xcode,
+`pnpm mobile-rust:ios` does the same. Include the device,
 OS/SDK versions, source commit and observed behavior in the pull request. An
 iOS or Android release requires device acceptance and platform distribution
 credentials; neither is supplied by the public CI jobs.

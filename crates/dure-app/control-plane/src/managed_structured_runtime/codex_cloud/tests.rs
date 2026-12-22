@@ -292,3 +292,26 @@ async fn a_changed_login_never_falls_back_to_the_default() {
     );
     assert!(!temp.path().join("args").exists());
 }
+
+/// A cloud Agent's next turn on an account the person forgot still runs on
+/// its folder (#3202).
+#[tokio::test]
+async fn a_forgotten_account_keeps_serving_its_cloud_agents_turns() {
+    let (_temp, provider, mut binding) = cloud("exit 1").await;
+    let (login, folder) = provider
+        .profiles
+        .forgotten_login_for_test("codex", "codex-work")
+        .await;
+    binding.execution_profile = login;
+    let command = provider
+        .command(&binding, &intent(&binding, "first"))
+        .await
+        .unwrap();
+    assert!(
+        command
+            .as_std()
+            .get_envs()
+            .any(|(_, value)| value == Some(folder.as_os_str())),
+        "{command:?}"
+    );
+}

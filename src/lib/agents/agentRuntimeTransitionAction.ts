@@ -407,6 +407,7 @@ export function switchAgentRuntimeCredential(
 	agentId: string,
 	targetCredentialId: string | null,
 	options?: {
+		backendProfileId?: string;
 		sourceStopPolicy?: DureAgentRuntimeSourceStopPolicyV1;
 		expectedSourceRevision?: number;
 		shareConversations?: true;

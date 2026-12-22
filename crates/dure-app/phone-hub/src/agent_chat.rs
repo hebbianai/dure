@@ -1134,6 +1134,7 @@ fn project(
             .into_iter()
             .map(|input| AgentChatQueued {
                 preview: input.preview,
+                notice: input.notice.as_ref().and_then(chat_notice),
             })
             .collect(),
     }

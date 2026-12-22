@@ -175,6 +175,23 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
         {
             return Err(conflict());
         }
+        // Each cloud turn keeps the account of an Agent whose start committed,
+        // even once the person forgot it (#3202); a start that never committed
+        // takes only a registered account, as a new Agent does.
+        if self
+            .store
+            .agent_runtime_selection(&binding.agent_id)
+            .await
+            .map_err(|_| unavailable())?
+            .is_none()
+        {
+            self.credential_profiles
+                .check_launch_links(&binding.provider_id, &binding.execution_profile)
+                .await
+                .map_err(|failure| {
+                    map_credential_error(failure.error).with_detail(failure.detail)
+                })?;
+        }
         let slot = self.slot(&binding).await;
         let _opening = slot.lock().await;
         if self.runtime_registry.for_stop(&binding).is_ok() {

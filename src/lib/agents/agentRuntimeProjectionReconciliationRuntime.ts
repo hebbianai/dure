@@ -1,3 +1,4 @@
+import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
 import { observeRuntimeConvergence } from "@/lib/agents/agentRuntimeConvergence";
 import {
 	exactCensusSession,
@@ -38,6 +39,7 @@ type AgentRuntimeProjectionEvidenceOrigin = "hmux" | "backend";
 
 export interface AgentRuntimeProjectionRefreshHintV1 {
 	readonly agentId: string;
+	readonly backendProfileId?: string;
 	/** Replaceable evidence identity. Equal evidence for the same exact source
 	 * is handled once, after its rereads; a later source generation receives a
 	 * new lease. */
@@ -119,12 +121,14 @@ const REREAD_OUTCOMES: Record<
 	backend: new Set(["failed"]),
 };
 
-function sourceForAgent(
+function targetAgent(
 	snapshot: StoreSnapshot,
-	agentId: string,
-): ProjectionSource | undefined {
-	const agent = snapshot.agents.find((candidate) => candidate.id === agentId);
-	return agent ? sourceOf(snapshot, agent) : undefined;
+	{ agentId, backendProfileId }: { agentId: string; backendProfileId?: string },
+): Agent | undefined {
+	const target = resolveBackendAgentTarget(
+		snapshot.agents, snapshot.projects, agentId, backendProfileId,
+	);
+	return target.kind === "match" ? target.agent : undefined;
 }
 
 /** The backend profile whose runtime this reconciler reads for an Agent;
@@ -140,13 +144,6 @@ function sourceOf(
 	snapshot: Pick<StoreSnapshot, "projects">,
 	agent: Agent,
 ): ProjectionSource | undefined {
-	const binding = agent.runtimeBinding;
-	if (
-		agent.interactionProfile !== undefined ||
-		binding?.runtime !== "hmux_managed_v1"
-	) {
-		return undefined;
-	}
 	const project = snapshot.projects.find(
 		(candidate) => candidate.id === agent.projectId,
 	);
@@ -253,16 +250,15 @@ function assertCurrentProjectionTarget(
 	source: ProjectionSource,
 	projection: Pick<DureAgentRuntimeInspectResultV1, "routeAuthority">,
 ): void {
-	const agent = snapshot.agents.find(
-		(candidate) => candidate.id === source.agentId,
-	);
+	const agent = targetAgent(snapshot, source);
 	const project = snapshot.projects.find(
 		(candidate) => candidate.id === agent?.projectId,
 	);
 	if (
 		!agent ||
 		!project ||
-		sourceForAgent(snapshot, agent.id)?.key !== source.key
+		sourceOf(snapshot, agent)?.key !== source.key ||
+		projection.routeAuthority.profileId !== source.backendProfileId
 	) {
 		throw new Error("client_agent_runtime_transition_conflict");
 	}
@@ -282,9 +278,7 @@ function isCurrentNativeProjection(
 	projection: StableRuntimeProjection,
 ): boolean {
 	if (projection.interactionProfile !== "native_cli") return false;
-	const agent = snapshot.agents.find(
-		(candidate) => candidate.id === source.agentId,
-	);
+	const agent = targetAgent(snapshot, source);
 	const binding = agent?.runtimeBinding;
 	return (
 		agent?.sessionId === projection.sessionId &&
@@ -297,8 +291,8 @@ function isCurrentNativeProjection(
 	);
 }
 
-/** Reconciles only native sources that Hmux proved suspect or the backend
- * announced changed. Neither chooses Chat or Terminal here: Hmux's complete
+/** Reconciles native sources Hmux proved suspect and any managed agent the
+ * backend announced changed. Neither chooses Chat or Terminal here: Hmux's complete
  * census and semantic observer, and the backend's runtime change feed,
  * schedule an inspection. An unmanaged backend can adopt an already completed
  * Hmux successor; it cannot launch a replacement. Existing backend state
@@ -313,9 +307,12 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 	const handledEvidence = new Map<string, HandledEvidence>();
 	const profileReads = createKeyedConcurrencyLimit(PROFILE_READ_LIMIT);
 
-	const isCurrent = (source: ProjectionSource) =>
-		!disposed &&
-		sourceForAgent(dependencies.snapshot(), source.agentId)?.key === source.key;
+	const isCurrent = (source: ProjectionSource) => {
+		if (disposed) return false;
+		const snapshot = dependencies.snapshot();
+		const agent = targetAgent(snapshot, source);
+		return !!agent && sourceOf(snapshot, agent)?.key === source.key;
+	};
 
 	const readOnce = async (
 		source: ProjectionSource,
@@ -330,6 +327,9 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 		);
 		if (!observation || !isCurrent(source)) return "pending";
 		if (observation.state === "unmanaged") {
+			// Only a native source can have an Hmux successor to adopt.
+			if (targetAgent(dependencies.snapshot(), source)?.interactionProfile)
+				return "settled";
 			assertCurrentProjectionTarget(
 				dependencies.snapshot(),
 				source,
@@ -405,7 +405,10 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 
 	const request = (hint: AgentRuntimeProjectionRefreshHintV1) => {
 		if (disposed) return;
-		const source = sourceForAgent(dependencies.snapshot(), hint.agentId);
+		const snapshot = dependencies.snapshot();
+		const agent = targetAgent(snapshot, hint);
+		if (!agent || (hint.origin === "hmux" && agent.interactionProfile)) return;
+		const source = sourceOf(snapshot, agent);
 		const handled = handledEvidence.get(hint.agentId);
 		if (
 			!source ||

@@ -73,6 +73,11 @@ export interface SessionPresentation
 	 * the shared needs-person and row rules, as the desktop does. Absent
 	 * while no wait is known. */
 	readonly continuesAtMs?: number;
+	/** When the Agent's model group's usage limit resets while recovery is off
+	 * and nothing continues it by itself (`agent_recovery.waits`'s
+	 * `limitsReached`). Shown on the phone only while in the future. Absent
+	 * otherwise and from older desktops. */
+	readonly limitResetsAtMs?: number;
 	/** Why recovery keeps that waiting Agent on its own account instead of
 	 * moving it, beside `continuesAtMs`. A word on the wire: a phone reads
 	 * one a newer desktop adds as a plain wait (`isRecoveryHold`). */
@@ -93,7 +98,7 @@ export interface SessionPresentation
 	readonly switchingAccount?: true;
 	/** The agent waits on a dialog its program shows in its terminal, which
 	 * its provider never asked about (the Host's `input_required` with the
-	 * reason `terminal_dialog`). It is answered in that terminal, not with a
+	 * reason `terminal_dialog` or `first_run_prompt`). It is answered in that terminal, not with a
 	 * reply. Absent otherwise and from older desktops. */
 	readonly terminalDialog?: true;
 	/** How many messages unsent text at the agent's prompt holds, while the
@@ -125,6 +130,7 @@ type PresentationRow = SpacesFacetSource & {
 	readonly notificationsMuted?: boolean;
 	readonly titleGiven?: boolean;
 	readonly continuesAtMs?: number;
+	readonly limitResetsAtMs?: number;
 	readonly heldReason?: RecoveryHold;
 	readonly heldAccount?: string;
 	/** Undefined while the Agent's backend has not listed its pins. */
@@ -178,11 +184,14 @@ export function sessionPresentation(
 			? { managerSessionId: relation.managerSessionId }
 			: {}),
 		...(row.continuesAtMs === undefined ? {} : { continuesAtMs: row.continuesAtMs }),
+		...(row.limitResetsAtMs === undefined ? {} : { limitResetsAtMs: row.limitResetsAtMs }),
 		...(row.heldReason ? { heldReason: row.heldReason } : {}),
 		...(row.heldReason && row.heldAccount ? { heldAccount: row.heldAccount } : {}),
 		...(row.recoveryPinned ? { recoveryPinned: true as const } : {}),
 		...(row.switchingAccount ? { switchingAccount: true as const } : {}),
-		...(row.hostWait?.reason === "terminal_dialog"
+		// The question is a dialog in that terminal as well.
+		...(row.hostWait?.reason === "terminal_dialog" ||
+		row.hostWait?.reason === "first_run_prompt"
 			? { terminalDialog: true as const }
 			: {}),
 		...(row.hostWait?.reason === "held_prompts"

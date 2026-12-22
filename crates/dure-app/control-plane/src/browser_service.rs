@@ -614,12 +614,11 @@ impl BrowserService {
         let mut unconfirmed = false;
         for managed in resources.values() {
             let identity = managed.runtime.control().await.resource;
-            if let Err(error) = managed.runtime.close(&identity).await {
+            if managed.runtime.close(&identity).await.is_err() {
                 unconfirmed = true;
-                eprintln!(
-                    "browser retirement remains unconfirmed: {} ({error:?})",
-                    identity.resource_id.as_str()
-                );
+                crate::backend_log::record(crate::backend_log::event::browser_not_closed(
+                    crate::backend_log::event::BrowserMoment::End,
+                ));
             }
         }
         if unconfirmed {

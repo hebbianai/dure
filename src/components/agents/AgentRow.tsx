@@ -94,6 +94,11 @@ const TERMINAL_WAIT_TEXT: Readonly<
 		named: "agents.row.terminalWait.auth",
 		unnamed: "agents.row.terminalWait.authUnnamed",
 	},
+	// Only Claude asks it, so the sentence names it itself.
+	code_mode: {
+		named: "agents.row.terminalWait.codeMode",
+		unnamed: "agents.row.terminalWait.codeMode",
+	},
 };
 
 /** The activity in words, with a program's own words as a quiet second
@@ -360,7 +365,9 @@ export function AgentRow({
 						<span
 							className={cn(
 								"min-w-0 [overflow-wrap:anywhere]",
-								ACTIVITY_CLAMP[variant],
+								// Dure's own words for the wait: a narrow card shows all.
+								!(card && row.activity?.kind === "terminal_wait") &&
+									ACTIVITY_CLAMP[variant],
 							)}
 						>
 							{activity.text}

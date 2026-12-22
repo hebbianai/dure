@@ -4,11 +4,12 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dure_app::{
-    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentInteractionBindingV1,
-    AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeReplacementAuthorityV1, AgentRuntimeReplacementV1, AgentRuntimeTransitionRecordV1,
-    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore, AgentTimelineStore, DomainStore,
-    ProviderCredentialProfileStore, ProviderIdV1, WorkflowSessionGenerationV1,
+    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentIdV1,
+    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeReplacementAuthorityV1, AgentRuntimeReplacementV1,
+    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
+    AgentTimelineStore, DomainStore, ProviderCredentialProfileStore, ProviderIdV1,
+    WorkflowSessionGenerationV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use hmux_client::{
@@ -30,7 +31,7 @@ use crate::backend_log::{
 };
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::provider_credential_profile::{
-    ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
+    AccountLookup, ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
 use crate::provider_turn_settings::ProviderTurnSettings;
 use crate::structured_provider_runtime::{
@@ -111,6 +112,13 @@ enum ManagedLaunchMode {
 struct PreparedProviderCredential {
     expected_home: Option<PathBuf>,
     environment: ProviderStateEnvironment,
+}
+
+/// The login a launch runs on: one its caller prepared, or the account its
+/// binding names, found as the lookup says.
+enum LaunchCredential {
+    Prepared(PreparedProviderCredential),
+    Found(AccountLookup),
 }
 
 fn prepared_provider_credential_from_environment(
@@ -200,7 +208,7 @@ where
         request: StructuredProviderOpenRequestV1,
     ) -> Result<AgentInteractionBindingV1, Error> {
         self.configuration.new_session_availability()?;
-        let binding = self.ensure_binding(&request).await?;
+        let (binding, lookup) = self.ensure_binding(&request).await?;
         let settings =
             ProviderTurnSettings::new(request.permission_mode, request.model, request.effort);
         self.open_binding(
@@ -208,16 +216,19 @@ where
             settings,
             ManagedLaunchMode::Ensure,
             None,
-            None,
+            LaunchCredential::Found(lookup),
             None,
         )
         .await
     }
 
+    /// The Agent's binding, made when it has none, and how its launch finds
+    /// its account: an Agent whose launch committed keeps a forgotten
+    /// account, and a new one takes only a registered account.
     async fn ensure_binding(
         &self,
         request: &StructuredProviderOpenRequestV1,
-    ) -> Result<AgentInteractionBindingV1, Error> {
+    ) -> Result<(AgentInteractionBindingV1, AccountLookup), Error> {
         validate_request(request)?;
         let agent = self
             .store
@@ -240,15 +251,18 @@ where
                     &binding,
                     request,
                 )?;
-                binding
+                let lookup = self.launch_lookup(&request.agent_id).await?;
+                (binding, lookup)
             }
             None => {
                 let binding =
                     initial_binding(&agent, request, &self.configuration.backend_generation)?;
-                self.conversation_service
+                let binding = self
+                    .conversation_service
                     .create(&binding)
                     .await
-                    .map_err(|_| unavailable())?
+                    .map_err(|_| unavailable())?;
+                (binding, AccountLookup::Registered)
             }
         };
         Ok(binding)
@@ -279,7 +293,7 @@ where
             settings,
             ManagedLaunchMode::RecoverExisting,
             Some(selection),
-            None,
+            LaunchCredential::Found(AccountLookup::Bound),
             None,
         )
         .await
@@ -425,7 +439,7 @@ where
                 settings,
                 ManagedLaunchMode::TransitionEnsure,
                 None,
-                Some(prepared_credential),
+                LaunchCredential::Prepared(prepared_credential),
                 workspace,
             )
             .await
@@ -478,12 +492,13 @@ where
         &self,
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
+        lookup: AccountLookup,
     ) -> Result<PreparedProviderCredential, Error> {
         let prepared = self
             .credential_profiles
-            .prepare_for_launch(provider_id, execution_profile)
+            .prepare_for_launch_found(provider_id, execution_profile, lookup)
             .await
-            .map_err(map_credential_error)?;
+            .map_err(|failure| map_credential_error(failure.error).with_detail(failure.detail))?;
         let expected_home = prepared
             .resolved()
             .map(|profile| profile.directory().to_path_buf());
@@ -493,13 +508,28 @@ where
         })
     }
 
+    /// The login `binding`'s launch runs on.
+    async fn launch_credential(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        credential: &LaunchCredential,
+    ) -> Result<PreparedProviderCredential, Error> {
+        match credential {
+            LaunchCredential::Prepared(prepared) => Ok(prepared.clone()),
+            LaunchCredential::Found(lookup) => {
+                self.prepare_credential(&binding.provider_id, &binding.execution_profile, *lookup)
+                    .await
+            }
+        }
+    }
+
     async fn open_binding(
         &self,
         mut binding: AgentInteractionBindingV1,
         settings: ProviderTurnSettings,
         mut mode: ManagedLaunchMode,
         expected_selection: Option<&dure_app::AgentRuntimeSelectionV1>,
-        prepared_credential: Option<PreparedProviderCredential>,
+        mut credential: LaunchCredential,
         workspace: Option<&dure_app::WorkspaceRecordV1>,
     ) -> Result<AgentInteractionBindingV1, Error> {
         if mode == ManagedLaunchMode::RecoverExisting && !self.configuration.supports_new_sessions()
@@ -518,7 +548,7 @@ where
                     &settings,
                     mode,
                     expected_selection,
-                    prepared_credential.as_ref(),
+                    &credential,
                     workspace,
                 )
                 .await?
@@ -535,9 +565,33 @@ where
                     binding = self.rotate_failed_binding(&binding).await?;
                     record_replaced(&retired, cause);
                     mode = ManagedLaunchMode::Ensure;
+                    // A runtime replaced after its Agent's launch committed
+                    // keeps the account the binding names; a start that
+                    // never committed is still a new Agent's.
+                    if let LaunchCredential::Found(lookup) = &mut credential {
+                        *lookup = self.launch_lookup(&binding.agent_id).await?;
+                    }
                 }
             }
         }
+    }
+
+    /// The account lookup `agent_id`'s launch takes. A conversation alone is
+    /// no launch: an Agent whose launch committed keeps a forgotten account,
+    /// while a new one, or a start that failed or was cut off before it
+    /// committed, takes only a registered account (#3202).
+    async fn launch_lookup(&self, agent_id: &AgentIdV1) -> Result<AccountLookup, Error> {
+        let committed = self
+            .store
+            .agent_runtime_selection(agent_id)
+            .await
+            .map_err(|_| unavailable())?
+            .is_some();
+        Ok(if committed {
+            AccountLookup::Bound
+        } else {
+            AccountLookup::Registered
+        })
     }
 
     async fn is_active_transition_source(
@@ -594,7 +648,7 @@ where
         settings: &ProviderTurnSettings,
         mode: ManagedLaunchMode,
         expected_selection: Option<&dure_app::AgentRuntimeSelectionV1>,
-        prepared_credential: Option<&PreparedProviderCredential>,
+        credential: &LaunchCredential,
         target_workspace: Option<&dure_app::WorkspaceRecordV1>,
     ) -> Result<ManagedLaunchOutcome, Error> {
         if let Some(expected) = expected_selection {
@@ -645,13 +699,7 @@ where
         let mut started = true;
         let (created, prepared_credential) = match mode {
             ManagedLaunchMode::Ensure | ManagedLaunchMode::TransitionEnsure => {
-                let prepared = match prepared_credential {
-                    Some(prepared) => prepared.clone(),
-                    None => {
-                        self.prepare_credential(&binding.provider_id, &binding.execution_profile)
-                            .await?
-                    }
-                };
+                let prepared = self.launch_credential(&binding, credential).await?;
                 ensure_runtime_directory(&files.directory)?;
                 let created = create_managed_connection_driver(
                     &self.configuration,
@@ -680,16 +728,7 @@ where
                             return Err(source_busy());
                         }
                         started = false;
-                        let prepared = match prepared_credential {
-                            Some(prepared) => prepared.clone(),
-                            None => {
-                                self.prepare_credential(
-                                    &binding.provider_id,
-                                    &binding.execution_profile,
-                                )
-                                .await?
-                            }
-                        };
+                        let prepared = self.launch_credential(&binding, credential).await?;
                         (
                             ManagedConnectionDriverCreateOutcome::Live(descriptor),
                             prepared,
@@ -699,16 +738,7 @@ where
                         if mode == ManagedLaunchMode::RecoverExisting
                             && self.configuration.supports_new_sessions() =>
                     {
-                        let prepared = match prepared_credential {
-                            Some(prepared) => prepared.clone(),
-                            None => {
-                                self.prepare_credential(
-                                    &binding.provider_id,
-                                    &binding.execution_profile,
-                                )
-                                .await?
-                            }
-                        };
+                        let prepared = self.launch_credential(&binding, credential).await?;
                         ensure_runtime_directory(&files.directory)?;
                         let created = create_managed_connection_driver(
                             &self.configuration,
@@ -974,10 +1004,10 @@ where
         for (session, bridge) in &attached {
             let unhandled = bridge.unhandled();
             if unhandled > 0 {
-                eprintln!(
-                    "dure-control-plane: Chat {} ended with {unhandled} incoming messages unstored",
-                    session.as_str(),
-                );
+                backend_log::record(event::messages_not_stored(
+                    event::ConversationId::of(session),
+                    event::Count(unhandled),
+                ));
             }
         }
     }
@@ -1068,6 +1098,7 @@ where
                 .prepare_credential(
                     &binding.provider_id,
                     &transition.intent.target_execution_profile,
+                    AccountLookup::Registered,
                 )
                 .await
                 .map_err(Error::retaining_source)?;
@@ -1274,7 +1305,7 @@ where
                     &settings,
                     ManagedLaunchMode::RecoverExistingForStop,
                     None,
-                    None,
+                    &LaunchCredential::Found(AccountLookup::Bound),
                     None,
                 )
                 .await;
@@ -1403,7 +1434,7 @@ where
             return None;
         }
         self.credential_profiles
-            .registered_folder(&binding.provider_id, &binding.execution_profile)
+            .bound_folder(&binding.provider_id, &binding.execution_profile)
             .await
     }
 

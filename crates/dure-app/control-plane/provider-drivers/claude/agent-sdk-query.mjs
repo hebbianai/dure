@@ -500,6 +500,40 @@ function sdkEnvironment(binding, sdkVersion) {
 	});
 }
 
+function sessionSettings(binding) {
+	const settings = {};
+	if (binding.launchSettings !== undefined) {
+		const launchSettings = object(binding.launchSettings, "launch_settings_invalid");
+		for (const key of Object.keys(launchSettings)) {
+			if (key !== "env") throw adapterError("launch_settings_invalid");
+		}
+		if (launchSettings.env !== undefined) {
+			const rawEnv = object(launchSettings.env, "launch_settings_invalid");
+			const settingsEnv = {};
+			for (const [key, entry] of Object.entries(rawEnv)) {
+				if (
+					!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) ||
+					typeof entry !== "string" ||
+					entry.includes("\0") ||
+					key === "CLAUDE_AGENT_SDK_VERSION" ||
+					key === "CLAUDE_CODE_ENTRYPOINT" ||
+					(key === "DISABLE_AUTOUPDATER" && entry !== "1")
+				) {
+					throw adapterError("launch_settings_invalid");
+				}
+				settingsEnv[key] = entry;
+			}
+			if (Object.keys(settingsEnv).length > 0) {
+				settings.env = settingsEnv;
+			}
+		}
+	}
+	if (binding.autoMemoryDirectory) {
+		settings.autoMemoryDirectory = binding.autoMemoryDirectory;
+	}
+	return Object.keys(settings).length > 0 ? settings : undefined;
+}
+
 function validateLaunchEnvironment(value, expected) {
 	value = object(value, "spawn_environment_invalid");
 	for (const [key, expectedValue] of Object.entries(expected)) {
@@ -1416,6 +1450,7 @@ export function createClaudeAgentSdkQueryFactory({
 				: binding.permissionMode === "plan"
 					? "plan"
 					: "default";
+		const settings = sessionSettings(binding);
 		const options = {
 			abortController,
 			...(skipsPermissions
@@ -1445,9 +1480,9 @@ export function createClaudeAgentSdkQueryFactory({
 			// Settings go to Claude over stdin, not on its command line, where
 			// anyone on the machine can read them. The runtime is always the
 			// SDK's own Claude Code, which reads them there.
-			...(binding.autoMemoryDirectory
+			...(settings
 				? {
-						settings: { autoMemoryDirectory: binding.autoMemoryDirectory },
+						settings,
 						settingsDelivery: "initialize",
 					}
 				: {}),

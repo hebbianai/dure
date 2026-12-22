@@ -55,6 +55,7 @@ pub struct ClaudeConversationAttachmentV1 {
     pub binding: AgentInteractionBindingV1,
     pub cwd: PathBuf,
     pub environment: BTreeMap<String, String>,
+    pub launch_settings: Map<String, Value>,
     pub permission_mode: ProviderPermissionModeV1,
     pub model: Option<AgentSpawnModelSelectionV1>,
     pub effort: Option<AgentSpawnEffortSelectionV1>,
@@ -86,6 +87,10 @@ impl fmt::Debug for ClaudeConversationAttachmentV1 {
             .field(
                 "environment_keys",
                 &self.environment.keys().collect::<Vec<_>>(),
+            )
+            .field(
+                "launch_settings_keys",
+                &self.launch_settings.keys().collect::<Vec<_>>(),
             )
             .field("permission_mode", &self.permission_mode)
             .field("model", &self.model)
@@ -811,6 +816,12 @@ where
             self.service.backend_home(),
         );
         query_binding.insert("env".into(), json!(environment));
+        if !attachment.launch_settings.is_empty() {
+            query_binding.insert(
+                "launchSettings".into(),
+                Value::Object(attachment.launch_settings.clone()),
+            );
+        }
         query_binding.insert(
             "instructions".into(),
             json!(crate::agent_goal::tool_instructions(

@@ -35,6 +35,9 @@ pub(crate) enum AgentRuntimeInspectObservationV1 {
         target_failure: Option<AgentRuntimeTargetFailureV1>,
         #[serde(skip_serializing_if = "Option::is_none")]
         deferred_target: Option<dure_app::AgentRuntimeDeferredTargetV1>,
+        /// The conversation the transition resumes, if it carries one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        provider_conversation_ref: Option<String>,
     },
     Stable {
         schema_version: u16,
@@ -79,6 +82,8 @@ pub(crate) enum AgentRuntimeProjectionInspectObservationV1 {
         target_failure: Option<AgentRuntimeTargetFailureV1>,
         #[serde(skip_serializing_if = "Option::is_none")]
         deferred_target: Option<dure_app::AgentRuntimeDeferredTargetV1>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        provider_conversation_ref: Option<String>,
     },
     Stable {
         schema_version: u16,
@@ -143,6 +148,11 @@ async fn inspect_observed(
             target_execution_profile: transition.intent.target_execution_profile,
             target_failure: transition.target_failure,
             deferred_target: transition.deferred_target,
+            provider_conversation_ref: transition
+                .intent
+                .provider_conversation_ref
+                .as_option()
+                .map(str::to_owned),
         }),
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
             selection,
@@ -221,6 +231,7 @@ async fn project_inspection(
             target_execution_profile,
             target_failure,
             deferred_target,
+            provider_conversation_ref,
         } => {
             let projection_context = Box::new(
                 crate::agent_runtime_projection_context::read_agent(state, &agent_id).await?,
@@ -236,6 +247,7 @@ async fn project_inspection(
                 target_execution_profile,
                 target_failure,
                 deferred_target,
+                provider_conversation_ref,
             })
         }
         AgentRuntimeInspectObservationV1::Stable {

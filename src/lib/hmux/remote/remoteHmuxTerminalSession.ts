@@ -109,6 +109,95 @@ export interface RemoteHmuxTerminalOpenInput {
 	readonly title?: string;
 }
 
+export interface RemoteHmuxShellSessionReceipt {
+	readonly host: ReturnType<typeof useStore.getState>["sshHosts"][number];
+	readonly target: RemoteHmuxCatalogTargetV1;
+	readonly session: RemoteHmuxCatalogSessionV1;
+	readonly binding: RemoteHmuxStandalonePaneBindingV1;
+	readonly cwd: string | null;
+	readonly ownerId: string;
+	readonly depart: () => Promise<void>;
+}
+
+/** Create a remote Hmux shell session on one registered SSH host without
+ * coupling it to a Dockview Space pane. Never falls back to a local shell. */
+export async function createRemoteHmuxShellSession(input: {
+	readonly hostId: string;
+	readonly cwd?: string;
+	readonly ownerId: string;
+	readonly commandLine?: string;
+}): Promise<RemoteHmuxShellSessionReceipt> {
+	const hosts = useStore.getState().sshHosts;
+	const host = hosts.find((candidate) => candidate.id === input.hostId);
+	if (!host) {
+		throw new RemoteHmuxOpenError(
+			"remote_hmux_host_not_registered",
+			`SSH host ${input.hostId} is not registered`,
+			"Register the SSH host in Dure, then use its ID with --host.",
+		);
+	}
+	const trust = await remoteHmuxKnownHostTrust(host);
+	const target: RemoteHmuxCatalogTargetV1 = planRemoteHmuxCatalogTarget(
+		hosts,
+		host.id,
+		trust,
+	);
+	const plan = planRemoteHmuxTerminalOpen({
+		target,
+		cwd: input.cwd,
+		ids: {
+			sessionSuffix: nanoid(24),
+			requestSuffix: nanoid(24),
+			launchProofSuffix: nanoid(32),
+			bridgeSuffix: nanoid(32),
+		},
+	});
+	const receipt = await remoteHmuxStandaloneCreate(plan.create, input.ownerId);
+	const session: RemoteHmuxCatalogSessionV1 = receipt.session;
+	const depart = async () => {
+		await remoteHmuxDepartGracefully(target, session, input.ownerId).catch(
+			() => {
+				// 전송이 불확실한 것과 저쪽이 이미 다른 클라이언트를 받은 것이
+				// 여기서 구별되지 않는다. 강제 종료로 넘어가지 않는다.
+			},
+		);
+	};
+	try {
+		if (session.sessionId !== plan.targetSessionId) {
+			throw new RemoteHmuxOpenError(
+				"remote_hmux_session_identity_mismatch",
+				"the remote did not create the session with the requested id",
+			);
+		}
+		if (input.commandLine) {
+			await remoteHmuxCommandInput({
+				target,
+				session,
+				text: input.commandLine,
+				submit: true,
+			});
+		}
+	} catch (error) {
+		await depart();
+		throw error;
+	}
+	const binding = remoteHmuxStandaloneBinding(
+		session.sessionId,
+		session.workspaceId,
+		host.id,
+		receipt.bridgeNonce,
+	);
+	return {
+		host,
+		target,
+		session,
+		binding,
+		cwd: input.cwd ?? null,
+		ownerId: input.ownerId,
+		depart,
+	};
+}
+
 export async function openRemoteHmuxTerminal(
 	input: RemoteHmuxTerminalOpenInput,
 ): Promise<RemoteHmuxTerminalOpenReceipt> {
@@ -138,22 +227,6 @@ export async function openRemoteHmuxTerminal(
 				getDockview(input.desktopId)?.getPanel(expected.id)?.api === expected,
 		};
 	}
-	const trust = await remoteHmuxKnownHostTrust(host);
-	const target: RemoteHmuxCatalogTargetV1 = planRemoteHmuxCatalogTarget(
-		hosts,
-		host.id,
-		trust,
-	);
-	const plan = planRemoteHmuxTerminalOpen({
-		target,
-		cwd: input.cwd,
-		ids: {
-			sessionSuffix: nanoid(24),
-			requestSuffix: nanoid(24),
-			launchProofSuffix: nanoid(32),
-			bridgeSuffix: nanoid(32),
-		},
-	});
 	const panelId = replacement?.pane.id ?? createPaneId();
 	const paneOwnerId = hmuxPaneOwnerId(
 		getCurrentWebviewWindow().label,
@@ -163,33 +236,17 @@ export async function openRemoteHmuxTerminal(
 
 	// 이 호출은 저쪽이 **이 pane 의 것으로** 실행 증명을 붙들기 전에는 돌아오지
 	// 않는다. 그래서 여기서부터는 만든 것이 저쪽에 있다.
-	const receipt = await remoteHmuxStandaloneCreate(plan.create, paneOwnerId);
-	const session: RemoteHmuxCatalogSessionV1 = receipt.session;
-	let binding: RemoteHmuxStandalonePaneBindingV1;
+	const created = await createRemoteHmuxShellSession({
+		hostId: host.id,
+		cwd: input.cwd,
+		ownerId: paneOwnerId,
+		commandLine: input.commandLine,
+	});
+	const { session, binding, depart } = created;
 	let paneRegistered = false;
 	let registration: RemoteHmuxPaneRegistration | undefined;
-	const depart = async () => {
-		await remoteHmuxDepartGracefully(target, session, paneOwnerId).catch(() => {
-			// 전송이 불확실한 것과 저쪽이 이미 다른 클라이언트를 받은 것이
-			// 여기서 구별되지 않는다. 강제 종료로 넘어가지 않는다.
-		});
-	};
 
 	try {
-		// 계획한 id 로 만들어지지 않았으면 우리가 확정해 둔 주인과 어긋난다. 그
-		// pane 을 열면 **다른 세션의 주인 행세**를 하게 되므로, 열지 않고 되돌린다.
-		if (session.sessionId !== plan.targetSessionId) {
-			throw new RemoteHmuxOpenError(
-				"remote_hmux_session_identity_mismatch",
-				"the remote did not create the session with the requested id",
-			);
-		}
-		binding = remoteHmuxStandaloneBinding(
-			session.sessionId,
-			session.workspaceId,
-			host.id,
-			receipt.bridgeNonce,
-		);
 		const title =
 			input.title ?? (input.hostName || host.name || t("common.terminal"));
 		const params = {
@@ -221,14 +278,6 @@ export async function openRemoteHmuxTerminal(
 				: (input.position ?? autoSplitPosition(currentApi)),
 			replacement,
 		};
-		if (input.commandLine) {
-			await remoteHmuxCommandInput({
-				target,
-				session,
-				text: input.commandLine,
-				submit: true,
-			});
-		}
 		paneRegistered = await registerRemoteHmuxPaneDurably(registration);
 		if (!paneRegistered) {
 			throw new RemoteHmuxOpenError(

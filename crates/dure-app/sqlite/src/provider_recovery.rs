@@ -46,6 +46,70 @@ pub(crate) async fn read_on(
     .transpose()
 }
 
+/// Names `to` where the provider's recovery policy names the account ID
+/// `from`, which was forgotten while its folder stays under `to`: in its
+/// account list and in each group, each naming the folder once. A changed
+/// policy takes the next revision, so a client that read the old one reads
+/// it again before it writes (#3202).
+pub(crate) async fn re_point_account_on(
+    connection: &mut SqliteConnection,
+    provider_id: &ProviderIdV1,
+    from: &str,
+    to: &str,
+) -> Result<(), DomainStoreErrorV1> {
+    let Some(read) = read_on(connection, provider_id).await? else {
+        return Ok(());
+    };
+    let mut policy = read.clone();
+    if policy
+        .accounts
+        .iter()
+        .any(|account| account.profile.reference_id == to)
+    {
+        policy
+            .accounts
+            .retain(|account| account.profile.reference_id != from);
+    } else {
+        for account in &mut policy.accounts {
+            if account.profile.reference_id == from {
+                to.clone_into(&mut account.profile.reference_id);
+            }
+        }
+    }
+    for group in &mut policy.groups {
+        let mut named = Vec::with_capacity(group.accounts.len());
+        for account in group.accounts.drain(..) {
+            let account = if account == from {
+                to.to_owned()
+            } else {
+                account
+            };
+            if !named.contains(&account) {
+                named.push(account);
+            }
+        }
+        group.accounts = named;
+    }
+    if policy == read {
+        return Ok(());
+    }
+    policy.revision =
+        policy
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| DomainStoreErrorV1::InvalidRecord {
+                field: "revision",
+                reason: "recovery policy revision exhausted".into(),
+            })?;
+    sqlx::query("UPDATE provider_recovery_policies SET record_json = ?2 WHERE provider_id = ?1")
+        .bind(provider_id.as_str())
+        .bind(encode(&policy)?)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("re_point_provider_recovery_policy", error))?;
+    Ok(())
+}
+
 async fn put_on(
     connection: &mut SqliteConnection,
     request: &ProviderRecoveryPolicyPutV1,

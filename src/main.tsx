@@ -11,6 +11,7 @@ import { startCliServer } from "@/lib/cli/cliServer";
 import { removeRetiredInteractionInboxProjection } from "@/lib/persistence/persistStorage";
 import { autoReloadForStaleModule } from "@/lib/platform/staleModuleReload";
 import { markMissingBackdropBlur } from "@/lib/theme/backdropBlur";
+import { installWebViewMenuRule } from "@/lib/ui/webViewMenu";
 import { installWindowPerformanceReporter } from "@/lib/workspace/performance/windowPerformanceReporter";
 import { installAppRestartParticipant } from "@/lib/workspace/window/appRestart";
 import { currentWindowRole } from "@/lib/workspace/window/windowRole";
@@ -28,6 +29,8 @@ const inFullWindows = <T,>(start: () => Promise<T>): Promise<T | undefined> =>
 
 if (!quickMessageBox) removeRetiredInteractionInboxProjection();
 void markMissingBackdropBlur();
+// A development build keeps the web view's menu, for Inspect Element.
+if (!import.meta.env.DEV) installWebViewMenuRule();
 if (!quickMessageBox) installQa();
 const restartParticipant = inFullWindows(installAppRestartParticipant).catch((error) => {
 	console.error("[app-restart] window preparation unavailable", error);

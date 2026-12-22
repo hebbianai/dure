@@ -103,8 +103,9 @@ export const RUST_JOB_SCOPES = Object.freeze({
   // scenarios that speak it: one job on Linux, Windows and macOS.
   runSharedProtocolChecks: Object.freeze(["hub-client", "hub-protocol", "team-qa"]),
   // The phone's native crate (mobile/src-tauri) and every crate it links:
-  // tested and linted on Linux, and compiled for iOS on macOS, whose SDK only a
-  // Mac has. A change that builds for the computer can still fail there (#2101).
+  // tested, linted and compiled for Android on Linux (#2156), and compiled for
+  // iOS on macOS, whose SDK only a Mac has. A change that builds for the
+  // computer can still fail on mobile (#2101).
   runMobileRustChecks: Object.freeze(["mobile-rust"]),
   // The desktop app's Windows program, compiled on a Windows runner: the desktop
   // checks build src-tauri for macOS only, and code that compiles there can

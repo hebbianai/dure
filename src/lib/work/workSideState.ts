@@ -1,5 +1,5 @@
 /** Tabs shown in the right side's tab bar of a Work conversation (#2651). */
-export type WorkSideHeaderTab = "work" | "team" | "files" | "about";
+export type WorkSideHeaderTab = "work" | "team" | "files" | "terminal" | "about";
 
 /** Views the right side can display, including on-demand change review opened
  * from the conversation's Review changes action. */
@@ -11,16 +11,22 @@ export const WORK_SIDE_TABS: readonly WorkSideHeaderTab[] = [
 	"work",
 	"team",
 	"files",
+	"terminal",
 	"about",
 ];
 
 /** Offer only the header tabs this conversation shows. */
 export function workSideTabs({
 	hasTeam,
+	hasTerminal = false,
 }: {
 	hasTeam: boolean;
+	hasTerminal?: boolean;
 }): readonly WorkSideHeaderTab[] {
-	return WORK_SIDE_TABS.filter((tab) => tab !== "team" || hasTeam);
+	return WORK_SIDE_TABS.filter(
+		(tab) =>
+			(tab !== "team" || hasTeam) && (tab !== "terminal" || hasTerminal),
+	);
 }
 
 /** Resolves a remembered tab against what this agent offers, falling back to

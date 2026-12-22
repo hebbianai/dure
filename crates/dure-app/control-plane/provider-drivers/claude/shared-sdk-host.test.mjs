@@ -384,6 +384,47 @@ test("memory directory survives host binding and is fenced by the query identity
 	client.detach();
 });
 
+test("launch feature settings survive host binding and are fenced by the query identity", async () => {
+	const received = [];
+	const factory = fakeQueryFactory();
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-launch-settings-1",
+		createQuery: async (options) => {
+			received.push(options.binding.launchSettings);
+			return factory(options);
+		},
+		readHistory: async () => ({ items: [], status: "complete" }),
+	});
+	const client = attach(host, "client-launch-settings-1");
+	const codeMode = { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" } };
+	await client.bind({ ...binding(1), launchSettings: codeMode });
+	assert.deepEqual(
+		received.map((settings) => ({ env: { ...settings.env } })),
+		[codeMode],
+	);
+	await client.bind({ ...binding(1), launchSettings: codeMode });
+	await assert.rejects(
+		client.bind({ ...binding(1), launchSettings: { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "0" } } }),
+		/runtime_generation_conflict/u,
+	);
+	for (const launchSettings of [
+		"invalid",
+		[],
+		{ other: true },
+		{ env: "invalid" },
+		{ env: { "1BAD": "1" } },
+		{ env: { GOOD: "bad\0val" } },
+		{ env: { CLAUDE_CODE_ENTRYPOINT: "cli" } },
+		{ env: { DISABLE_AUTOUPDATER: "0" } },
+	]) {
+		await assert.rejects(
+			client.bind({ ...binding(2), launchSettings }),
+			/launch_settings_invalid/u,
+		);
+	}
+	client.detach();
+});
+
 test("private history pages never advance live replay and release idempotently", async () => {
 	const items = Array.from({ length: 70 }, (_, index) => ({
 		body: { markdown: `history ${index}`, role: "assistant", type: "message" },

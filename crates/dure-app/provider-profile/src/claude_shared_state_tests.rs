@@ -20,12 +20,167 @@ fn unattended_workspace_trust_reads_prior_decisions_without_writing() {
     document["projects"][child.canonicalize().unwrap().to_str().unwrap()] =
         serde_json::json!({"hasTrustDialogAccepted": false});
     std::fs::write(&config, serde_json::to_vec(&document).unwrap()).unwrap();
-    assert!(!workspace_trusted(&config, &child).unwrap());
+    // Claude Code 2.1.354 starts here too: `false` does not make it ask.
+    assert!(workspace_trusted(&config, &child).unwrap());
     let sibling = root.path().join("project-sibling");
     std::fs::create_dir(&sibling).unwrap();
     assert!(!workspace_trusted(&config, &sibling).unwrap());
     std::fs::write(&config, b"invalid").unwrap();
     assert!(workspace_trusted(&config, &child).is_err());
+}
+
+/// Each row is what Claude Code 2.1.354 did with that one folder accepted, in
+/// folders made the same way: which of them it opened without its question.
+#[test]
+fn workspace_trust_covers_the_folders_claude_opens_without_asking() {
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().canonicalize().unwrap();
+    let git = |directory: &Path, arguments: &[&str]| {
+        let mut command = Command::new("git");
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(name);
+            }
+        }
+        let status = command
+            .args(["-c", "user.name=QA", "-c", "user.email=qa@example.test"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(["-c", "protocol.file.allow=always"])
+            .args(arguments)
+            .current_dir(directory)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        assert!(status.unwrap().success(), "git {arguments:?}");
+    };
+    let project = base.join("parent/project");
+    let source = base.join("source");
+    for repository in [&project, &source] {
+        std::fs::create_dir_all(repository).unwrap();
+        git(repository, &["init", "--quiet"]);
+        git(
+            repository,
+            &["commit", "--quiet", "--allow-empty", "-m", "x"],
+        );
+    }
+    for (branch, path) in [("inner", ".worktrees/inner"), ("beside", "../beside")] {
+        git(
+            &project,
+            &["worktree", "add", "--quiet", "-b", branch, path],
+        );
+    }
+    let source = source.to_str().unwrap();
+    git(&project, &["submodule", "add", "--quiet", source, "module"]);
+    for folder in [
+        "parent/project/child/deep",
+        "parent/project/.worktrees/inner/sub",
+        "parent/project/nested/sub",
+        "parent/plain/sub",
+    ] {
+        std::fs::create_dir_all(base.join(folder)).unwrap();
+    }
+    git(&project.join("nested"), &["init", "--quiet"]);
+    // Folders whose own Git files point at the project, or above themselves.
+    for folder in ["file", "record", "common", "above", "empty/.git"] {
+        std::fs::create_dir_all(base.join("parent/planted").join(folder)).unwrap();
+    }
+    let planted = base.join("parent/planted");
+    let dot_git = project.join(".git");
+    let point = |file: &str, line: String| std::fs::write(planted.join(file), line).unwrap();
+    point("file/.git", format!("gitdir: {}\n", dot_git.display()));
+    let record = dot_git.join("worktrees/inner");
+    point("record/.git", format!("gitdir: {}\n", record.display()));
+    for repository in ["common", "above"] {
+        git(&planted.join(repository), &["init", "--quiet"]);
+    }
+    point("common/.git/commondir", format!("{}\n", dot_git.display()));
+    git(
+        &planted.join("above"),
+        &["config", "core.worktree", "../../.."],
+    );
+    git(
+        &project,
+        &["worktree", "add", "--quiet", "-b", "moved", "../moving"],
+    );
+    std::fs::rename(base.join("parent/moving"), base.join("parent/moved")).unwrap();
+    let bare = base.join("parent/bare.git");
+    git(
+        &base,
+        &["clone", "--quiet", "--bare", source, bare.to_str().unwrap()],
+    );
+    git(
+        &bare,
+        &["worktree", "add", "--quiet", "-b", "tree", "../bare-tree"],
+    );
+
+    let folders = [
+        "parent/project",
+        "parent/project/child",
+        "parent/project/child/deep",
+        "parent/project/.worktrees/inner",
+        "parent/project/.worktrees/inner/sub",
+        "parent/beside",
+        "parent/project/nested",
+        "parent/project/nested/sub",
+        "parent/project/module",
+        "parent/plain",
+        "parent/plain/sub",
+        "parent/planted/file",
+        "parent/planted/record",
+        "parent/planted/common",
+        "parent/planted/above",
+        "parent/planted/empty",
+        "parent/moved",
+        "parent/bare-tree",
+    ];
+    let config = root.path().join(".claude.json");
+    let opened = |accepted: &str, refused: Option<&str>| -> Vec<&str> {
+        let mut projects = serde_json::json!({});
+        for (folder, answer) in [(Some(accepted), true), (refused, false)] {
+            if let Some(folder) = folder {
+                projects[base.join(folder).to_str().unwrap()] =
+                    serde_json::json!({ "hasTrustDialogAccepted": answer });
+            }
+        }
+        let document = serde_json::json!({ "projects": projects });
+        std::fs::write(&config, document.to_string()).unwrap();
+        folders
+            .into_iter()
+            .filter(|folder| workspace_trusted(&config, &base.join(folder)).unwrap())
+            .collect()
+    };
+    let (repository, nested, plain) = (&folders[..6], &folders[6..8], &folders[9..11]);
+    assert_eq!(opened("parent/project", None), repository);
+    assert_eq!(
+        opened("parent/project", Some("parent/project/child")),
+        repository
+    );
+    assert_eq!(opened("parent/project/child", None), &folders[1..3]);
+    let inner = "parent/project/.worktrees/inner";
+    assert_eq!(opened(inner, None), &folders[3..5]);
+    assert_eq!(opened(inner, Some("parent/project")), &folders[3..5]);
+    assert_eq!(opened("parent/project/.worktrees", None), [""; 0]);
+    assert_eq!(opened("parent/project/nested", None), nested);
+    assert_eq!(opened("parent", None), plain);
+    assert_eq!(opened("parent", Some("parent/plain")), plain);
+    assert_eq!(opened("parent", Some("parent/project")), plain);
+    let child = "parent/project/child";
+    assert_eq!(opened(child, Some("parent/project")), &folders[1..3]);
+    assert_eq!(opened("elsewhere", None), [""; 0]);
+    assert_eq!(opened("parent/planted", None), [""; 0]);
+    // Claude asked about some worktrees of an accepted bare repository and
+    // opened others, so Dure counts none.
+    assert_eq!(opened("parent/bare.git", None), [""; 0]);
+    for folder in &folders[11..] {
+        assert_eq!(opened(folder, None), [*folder], "its own answer counts");
+    }
+
+    // Git can also write both links relative to the folder they are in.
+    let inside = project.join(".worktrees/inner/.git");
+    std::fs::write(inside, "gitdir: ../../.git/worktrees/inner\n").unwrap();
+    std::fs::write(record.join("gitdir"), "../../../.worktrees/inner/.git\n").unwrap();
+    assert_eq!(opened("parent/project", None), repository);
 }
 
 #[test]

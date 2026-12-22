@@ -46,7 +46,7 @@ import {
 import { createHomeListing } from "./homeListing";
 import type { RecentListRow } from "@/lib/team/recentConversations";
 import {
-  forgetQuestion, hubListLabel, hubListing, hubReach, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
+  computerListItems, forgetQuestion, hubListing, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
 } from "./hubs";
 import { newActionId } from "./actionId";
 import { createNewAgentView } from "./newAgentView";
@@ -136,7 +136,7 @@ import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
 import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
-import type { NeedsYouCard } from "./homeProjection";
+import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import { attachPullToRefresh } from "./pullToRefresh";
@@ -1434,14 +1434,7 @@ export function startApp(root: HTMLElement): () => void {
         const computers = state.screen;
         view.append(
           renderComputerListScreen(
-            {
-              computers: sortHubs(state.hubs).map((hub) => ({
-                id: hub.id,
-                label: hubListLabel(hub),
-                endpoint: shownEndpoint(hub),
-                reach: hubReach(hub),
-              })),
-            },
+            { computers: computerListItems(state.hubs, state.hubErrors) },
             {
               back: nativeBack.bind(() => setState({ screen: { kind: "settings" } })),
               forget: (id) => setState({ screen: { kind: "computers", forget: { id, busy: false } } }),
@@ -4001,8 +3994,8 @@ export function startApp(root: HTMLElement): () => void {
         trail: sessionTrail(session.session_id),
         branch: currentBranch(session.session_id),
         ...(screenState.watchReason === undefined ? {} : { watchReason: screenState.watchReason }),
-        session,
-        attached,
+        session, attached,
+        limitResetsAtMs: sessionLimitResetMs(state.hubSessions, session.session_id),
         runtime: state.terminalRuntime?.attachmentId === attachmentId
           ? state.terminalRuntime.runtime : undefined,
         unavailable: state.terminalUnavailable?.attachmentId === attachmentId

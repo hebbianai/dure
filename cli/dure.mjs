@@ -26,7 +26,7 @@ import { classifyMessageArgs, misplacedMessageOption } from "./lib/message-argum
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { hasLaunchSelection, invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
-import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
+import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedLocalBackend } from "./lib/backend-query-context.mjs";
@@ -2042,16 +2042,11 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   const backend = await backendProfileQueryContext(opts);
   const runParent = await resolveCliRunParent(opts, backend, clientRegistry, "dure.run.error");
   if (!runParent) return;
-  if (opts.notify !== undefined && (runParent.parent === undefined || runParent.source === "caller_client")) {
-    writeCliActionError(
-      Object.assign(new Error("--notify needs a parent, and this Run records none (--no-parent, " +
-        "or no calling agent on this backend). Name one with --parent, or drop --notify."), {
-        code: "run_notify_parent_missing",
-      }),
-      opts,
-      "dure.run-parent/v1",
-      "dure.run.error",
-    );
+  let notify;
+  try {
+    notify = runNotifyPolicy(opts.notify, runParent.parent);
+  } catch (error) {
+    writeCliActionError(error, opts, "dure.run-parent/v1", "dure.run.error");
     return;
   }
   const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
@@ -2101,7 +2096,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     ...runInterface,
     parent: runParent.parent,
     sendDelivery: opts.sendDelivery,
-    notify: opts.notify, noRecovery: opts.noRecovery === true,
+    notify, noRecovery: opts.noRecovery === true,
     backend,
     deadlineMs,
     verbose: opts.verbose === true,

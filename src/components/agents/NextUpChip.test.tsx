@@ -7,6 +7,7 @@ import { activityLabel } from "@/components/agents/StatusBits";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -24,6 +25,23 @@ const navigation = vi.hoisted(() => ({
 const windows = vi.hoisted(() => ({ isMainWindow: vi.fn(() => true) }));
 vi.mock("@/lib/agents/nextUpNavigation", () => navigation);
 vi.mock("@/lib/workspace/window/windows", () => windows);
+// The person's conversations with their agents, as the direct list last read
+// them: an exit counts while the person's message waits for its agent.
+const direct = vi.hoisted(() => ({ rows: [] as DirectConversation[] }));
+vi.mock("@/lib/team/direct/appDirectConversations", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/team/direct/appDirectConversations")>()),
+	directConversations: () => ({
+		getState: () => ({
+			rows: direct.rows,
+			unread: 0,
+			asking: 0,
+			sources: [{ profile: "local", state: "ready" }],
+			more: false,
+		}),
+		subscribe: () => () => undefined,
+		workspaceOf: () => undefined,
+	}),
+}));
 
 import { NextUpChip } from "./NextUpChip";
 
@@ -103,6 +121,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
+	direct.rows = [];
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 });
 
@@ -247,6 +266,26 @@ describe("NextUpChip", () => {
 			},
 		});
 		seed({ displayStates: { crashed: "exited", approval: "blocked", finished: "waiting" } });
+		/** The person's conversation with the crashed agent, its newest words
+		 * by `author`. */
+		const talk = (author: string): DirectConversation => ({
+			conversation: "dm-crashed",
+			kind: "dm",
+			with: [{ principal: "p-crashed", kind: "agent", agentId: "crashed" }],
+			newest: { seq: 2, atMs: now - 5 * 60_000, author, text: "", files: 0 },
+			unread: 0,
+			lastReadSeq: 2,
+			key: "local dm-crashed",
+			source: { profile: "local" },
+			notSent: false,
+		});
+		// Its own words came last: nothing the person asked was lost, and its
+		// row in Work stays plain, so the chip doesn't count it (#3407).
+		direct.rows = [talk("p-crashed")];
+		render(<NextUpChip />);
+		expect(chip().textContent).toBe(`${t("agents.nextUp.needsYou")}1`);
+		cleanup();
+		direct.rows = [talk("p-person")];
 		render(<NextUpChip />);
 		expect(chip().textContent).toBe(`${t("agents.nextUp.needsYou")}2`);
 		act(() => fireEvent.click(chip()));

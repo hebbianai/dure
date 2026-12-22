@@ -49,7 +49,7 @@ use crate::team::{
 };
 use crate::{BackendDispatchError, ServiceState};
 
-use super::personal_replies::HOW_TO_ANSWER;
+use super::personal_replies::{HOW_TO_ANSWER, HOW_TO_ANSWER_MANUALLY};
 
 /// How many waiting deliveries, and agents whose turn it follows, one pass
 /// takes up besides those it reads at every pass: the next pass goes on
@@ -768,6 +768,19 @@ pub(crate) async fn hand_only(state: &ServiceState, opened: &Opened, planned: &P
     }
 }
 
+/// Whether `inbox`'s agent receives automatic Work final-response return when
+/// it completes a turn that took a person's direct message.
+pub(super) fn supports_automatic_reply(inbox: &AgentInbox) -> bool {
+    match inbox {
+        AgentInbox::Conversation(_) => true,
+        AgentInbox::Session(session) | AgentInbox::Terminal(session) => {
+            crate::agent_final_response::turn::native_provider_supports_auto_reply(
+                session.provider_id.as_str(),
+            )
+        }
+    }
+}
+
 /// Gives one mention to its agent's inbox.
 async fn give(
     state: &ServiceState,
@@ -790,10 +803,11 @@ async fn give(
     };
     // Only a Session's inbox keeps the sender for its agent to read.
     let sender_read = matches!(inbox, AgentInbox::Session(_));
+    let auto_reply = supports_automatic_reply(&inbox);
     let files = received(opened, mention).await.map_err(|error| {
         BackendDispatchError::from(format!("team_route_files_not_received: {error}"))
     })?;
-    let message = message(opened, mention, &author, sender_read, &files);
+    let message = message(opened, mention, &author, sender_read, auto_reply, &files);
     inbox.deliver(state, message).await
 }
 
@@ -872,6 +886,7 @@ fn message(
     mention: &Mention,
     author: &Author,
     sender_read: bool,
+    auto_reply: bool,
     files: &[Given],
 ) -> InboxMessage {
     let item = &mention.item;
@@ -920,10 +935,17 @@ fn message(
         ),
         // The person waits on the answer and sees nothing until it comes
         // (#2967): a long one first says what it checks.
-        (None, Author::Person) => format!(
-            "The person is waiting for your answer. {HOW_TO_ANSWER} If the answer takes longer \
-             than about a minute, first say in one line what you are going to check."
-        ),
+        (None, Author::Person) => {
+            let how = if auto_reply {
+                HOW_TO_ANSWER
+            } else {
+                HOW_TO_ANSWER_MANUALLY
+            };
+            format!(
+                "The person is waiting for your answer. {how} If the answer takes longer \
+                 than about a minute, first say in one line what you are going to check."
+            )
+        }
         (None, _) => format!("To answer, run `dure channel post {conversation} -- <text>`."),
     };
     // One that says which message it answers may answer a question of the

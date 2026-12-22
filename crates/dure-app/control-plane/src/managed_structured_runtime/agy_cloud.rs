@@ -170,8 +170,9 @@ impl Remote {
         {
             return Err(protocol_error("Choose the original remote login."));
         }
+        // A turn is the Agent's own, so a forgotten account keeps serving it.
         self.profiles
-            .resolve(&binding.provider_id, &binding.execution_profile)
+            .resolve_bound(&binding.provider_id, &binding.execution_profile)
             .await
             .and_then(|profile| {
                 native_provider_state_environment(&binding.provider_id, profile.as_ref())

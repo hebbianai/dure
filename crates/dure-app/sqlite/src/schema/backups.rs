@@ -4,13 +4,13 @@
 //! rewrites, deletes, or rebuilds data (purely additive single-transaction
 //! steps take no copy), and every subsequent step that needs a copy records
 //! the same file as its recovery point. Once the store opens cleanly at the
-//! current schema, only its newest [`KEPT_BACKUPS`] copies remain; the newest
-//! holds the store as the previous release left it.
+//! current schema, only the newest copy remains, and a running backend removes
+//! that one too once the upgrade that used it is [`BACKUP_KEPT_FOR`] old.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dure_app::{CURRENT_STORE_SCHEMA_VERSION, DomainStoreErrorV1};
 use sqlx::SqlitePool;
@@ -20,8 +20,8 @@ use crate::error::{map_sqlx, storage};
 #[cfg(test)]
 mod tests;
 
-/// How many backups of a store remain after it opens cleanly.
-const KEPT_BACKUPS: usize = 2;
+/// How long the newest backup outlives the upgrade that used it.
+const BACKUP_KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
 static BACKUP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -33,17 +33,28 @@ pub(super) struct UpgradeBackup<'a> {
 }
 
 impl<'a> UpgradeBackup<'a> {
-    pub(super) fn new(database_path: &'a Path) -> Self {
+    /// The copy for an upgrade of a store at `schema_version`. An upgrade that
+    /// stopped between two steps left no marker, so its copy is found by name:
+    /// the store has since left the version it holds, for one not yet reached.
+    pub(super) fn new(database_path: &'a Path, schema_version: u32) -> Self {
         Self {
             database_path,
-            copy: None,
+            copy: store_backups(database_path)
+                .into_iter()
+                .filter(|backup| {
+                    backup.name.from_version < schema_version
+                        && schema_version < backup.name.to_version
+                        && is_recoverable_backup(&backup.path)
+                })
+                .max()
+                .map(|backup| backup.path),
         }
     }
 
-    /// Continues an interrupted upgrade with the copy it recorded, so resuming
-    /// it takes no second one.
+    /// Continues an interrupted step with the copy it recorded, so resuming it
+    /// takes no second one.
     pub(super) fn resume(&mut self, recorded: &Path) {
-        self.copy.get_or_insert_with(|| recorded.to_path_buf());
+        self.copy = Some(recorded.to_path_buf());
     }
 
     /// This upgrade's copy, taken now from a store at `from_version` if the
@@ -59,6 +70,17 @@ impl<'a> UpgradeBackup<'a> {
         let copy = copy_store(pool, self.database_path, from_version).await?;
         self.copy = Some(copy.clone());
         Ok(copy)
+    }
+
+    /// Starts the copy's [`BACKUP_KEPT_FOR`] now that the upgrade is through:
+    /// one resumed days after it began may have an old copy.
+    pub(super) fn finish(&self) {
+        if let Some(copy) = &self.copy {
+            let _ = std::fs::File::options()
+                .append(true)
+                .open(copy)
+                .and_then(|file| file.set_modified(SystemTime::now()));
+        }
     }
 }
 
@@ -97,17 +119,51 @@ async fn copy_store(
     Ok(copy)
 }
 
-/// Removes all but the newest [`KEPT_BACKUPS`] backups of the store at
-/// `database_path`. Only called once the store is open at the current schema
-/// with no upgrade in progress, so none of them is a recovery point. Files
-/// not named as this store's backups are never touched. A backup that cannot
-/// be listed or removed stays until the next open.
+/// Removes all but the newest backup of the store at `database_path`. Only
+/// called once the store is open at the current schema with no upgrade in
+/// progress, so none of them is a recovery point. Files not named as this
+/// store's backups are never touched. A backup that cannot be listed or
+/// removed stays until the next open.
 pub(super) fn prune_backups(database_path: &Path) {
     let mut backups = store_backups(database_path);
     backups.sort_unstable_by(|left, right| right.cmp(left));
-    for backup in backups.into_iter().skip(KEPT_BACKUPS) {
+    for backup in backups.into_iter().skip(1) {
         let _ = std::fs::remove_file(backup.path);
     }
+}
+
+/// Removes the backups of the open store `pool` at `database_path` whose
+/// upgrade finished at least [`BACKUP_KEPT_FOR`] ago. Removes none while the
+/// store is at another schema or an upgrade is in progress: a newer release
+/// may be upgrading it, with one of them as its recovery point.
+pub(crate) async fn remove_spent_backups(
+    pool: &SqlitePool,
+    database_path: &Path,
+) -> Result<(), DomainStoreErrorV1> {
+    let metadata = super::read_pool_metadata(pool).await?;
+    if metadata.migration.is_some()
+        || metadata.schema_info.schema_version != CURRENT_STORE_SCHEMA_VERSION
+    {
+        return Ok(());
+    }
+    let database_path = database_path.to_path_buf();
+    // Removing a file of several gigabytes can take a while.
+    tokio::task::spawn_blocking(move || {
+        for backup in store_backups(&database_path) {
+            let spent = std::fs::metadata(&backup.path)
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|finished| {
+                    finished
+                        .elapsed()
+                        .is_ok_and(|elapsed| elapsed >= BACKUP_KEPT_FOR)
+                });
+            if spent {
+                let _ = std::fs::remove_file(backup.path);
+            }
+        }
+    })
+    .await
+    .map_err(|error| storage("remove_spent_backups", error.to_string()))
 }
 
 /// Space used by one store's schema-upgrade backup files.
@@ -136,8 +192,16 @@ pub fn migration_backups_summary(database_path: &Path) -> StoreBackupsSummary {
 /// A backup file of one store, ordered by when it was taken.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct StoreBackup {
-    taken_at_ms: u128,
+    name: BackupName,
     path: PathBuf,
+}
+
+/// What a backup's file name says, ordered by when it was taken.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct BackupName {
+    taken_at_ms: u128,
+    from_version: u32,
+    to_version: u32,
 }
 
 fn store_backups(database_path: &Path) -> Vec<StoreBackup> {
@@ -153,9 +217,9 @@ fn store_backups(database_path: &Path) -> Vec<StoreBackup> {
     entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
-            let taken_at_ms = backup_taken_at(database_name, entry.file_name().to_str()?)?;
+            let name = backup_name(database_name, entry.file_name().to_str()?)?;
             entry.file_type().ok()?.is_file().then(|| StoreBackup {
-                taken_at_ms,
+                name,
                 path: entry.path(),
             })
         })
@@ -198,11 +262,11 @@ fn available_backup_path(
     ))
 }
 
-/// When the file `name` was taken as a backup of the store file
+/// Reads the file name `name` as a backup of the store file
 /// `database_name`, or `None` if it is not named as one:
 /// `<database>.schema-<from>-to-<to>.<unix ms>.<pid>.<sequence>.<attempt>.bak`,
 /// as [`available_backup_path`] names it.
-fn backup_taken_at(database_name: &str, name: &str) -> Option<u128> {
+fn backup_name(database_name: &str, name: &str) -> Option<BackupName> {
     let fields = name
         .strip_prefix(database_name)?
         .strip_prefix(".schema-")?
@@ -210,12 +274,14 @@ fn backup_taken_at(database_name: &str, name: &str) -> Option<u128> {
     let [versions, taken_at, process, sequence, attempt] =
         <[&str; 5]>::try_from(fields.split('.').collect::<Vec<_>>()).ok()?;
     let (from, to) = versions.split_once("-to-")?;
-    from.parse::<u32>().ok()?;
-    to.parse::<u32>().ok()?;
     process.parse::<u32>().ok()?;
     sequence.parse::<u64>().ok()?;
     attempt.parse::<u32>().ok()?;
-    taken_at.parse().ok()
+    Some(BackupName {
+        taken_at_ms: taken_at.parse().ok()?,
+        from_version: from.parse().ok()?,
+        to_version: to.parse().ok()?,
+    })
 }
 
 pub(super) fn backup_path_to_text(path: &Path) -> Result<&str, DomainStoreErrorV1> {

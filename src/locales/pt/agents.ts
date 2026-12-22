@@ -68,6 +68,7 @@ export const agents: Record<string, string> = {
 	"agents.row.terminalWait.questionUnnamed": "Está esperando uma resposta no terminal dele",
 	"agents.row.terminalWait.auth": "{app} está esperando um login no terminal dele",
 	"agents.row.terminalWait.authUnnamed": "Está esperando um login no terminal dele",
+	"agents.row.terminalWait.codeMode": "O Claude pergunta uma única vez se deve ativar o Code Mode. Responda no terminal.",
 	"agents.row.programQuote": "“{message}”",
 	"agents.row.manages": "Gerencia {n}",
 	"agents.row.runsOn": "em {location}",

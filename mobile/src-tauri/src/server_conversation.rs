@@ -47,11 +47,12 @@
 //!
 //! A server whose gateway predates relaying `agent_prompt_while_working_v1`
 //! never negotiates it, so the declaration does not reach its Host
-//! (`hmux_client`'s prompt target drops it). That Host refuses a prompt
-//! during a turn as one to an agent that is not idle. The chat keeps the
-//! message queued, asks again on its retry floor (one SSH connection per
-//! poll interval while the turn runs), and delivers it once the agent is
-//! idle.
+//! (`hmux_client`'s prompt target drops it) and that Host refuses a prompt
+//! during a turn as `not_idle`. [`ServerAgentPromptResult`] reports from the
+//! attach's `selected_capabilities` that the capability was not negotiated
+//! (`prompt_while_working_negotiated: Some(false)`), so the chat withdraws its
+//! mid-turn offer, keeps the message queued with no repeated dials, and
+//! delivers it once the agent is idle (#2336).
 //!
 //! # A prompt whose answer is lost
 //!
@@ -71,7 +72,7 @@ use dure_hub_protocol::watch::WatchSignal;
 use hmux_client::{
     AgentRuntimeAttention, AgentRuntimeStateDescriptor, ClientError,
     ProviderConversationIdentityDescriptor, ProviderConversationIdentitySeed,
-    ProviderConversationIdentitySource, SessionFence,
+    ProviderConversationIdentitySource, SessionFence, AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
 };
 use hmux_ssh_transport::conversation::{
     self, ConversationImagesRequest, ConversationTranscriptRequest, FollowLimits,
@@ -550,6 +551,44 @@ fn attach_refusal(error: &ClientError) -> HubAgentPromptResult {
     }
 }
 
+/// The phone-local answer of `ssh_agent_prompt` (#2336): the hub protocol's
+/// [`HubAgentPromptResult`] flattened, plus whether the prompt attach's
+/// acknowledgement negotiated `agent_prompt_while_working_v1` when the caller
+/// asked to send during a turn.
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct ServerAgentPromptResult {
+    #[serde(flatten)]
+    pub result: HubAgentPromptResult,
+    /// `Some(false)` when `accepts_input_while_working` was requested and the
+    /// server's attach acknowledgement omitted `agent_prompt_while_working_v1`:
+    /// the gateway predates relaying it, so the chat withdraws its mid-turn
+    /// offer instead of retrying on its 15 s floor while the turn runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_while_working_negotiated: Option<bool>,
+}
+
+impl ServerAgentPromptResult {
+    fn from_hub(result: HubAgentPromptResult) -> Self {
+        Self {
+            result,
+            prompt_while_working_negotiated: None,
+        }
+    }
+}
+
+/// Whether `selected_capabilities` from the prompt attach's acknowledgement
+/// negotiated mid-turn prompts, when the caller asked for them.
+fn prompt_while_working_negotiated(
+    accepts_input_while_working: bool,
+    selected_capabilities: &[String],
+) -> Option<bool> {
+    accepts_input_while_working.then(|| {
+        selected_capabilities
+            .iter()
+            .any(|capability| capability == AGENT_PROMPT_WHILE_WORKING_CAPABILITY)
+    })
+}
+
 /// Type one prompt into a server session's agent. `accepts_input_while_working`
 /// is the provider adapter's declaration for the session's provider; the
 /// Host honours it only where the attach negotiated it.
@@ -560,18 +599,24 @@ pub fn prompt(
     expected_terminal_epoch: &str,
     expected_conversation_id: Option<&str>,
     accepts_input_while_working: bool,
-) -> Result<HubAgentPromptResult, CommandError> {
+) -> Result<ServerAgentPromptResult, CommandError> {
     let (fence, text) = match prompt_fence(session, text, expected_terminal_epoch) {
         Ok(prepared) => prepared,
-        Err(refused) => return Ok(refused),
+        Err(refused) => return Ok(ServerAgentPromptResult::from_hub(refused)),
     };
     let mut surface = match hmux_ssh_transport::attach_agent_prompt_over_ssh(config, fence) {
         Ok(surface) => surface,
         Err(AttachError::Ssh(error)) => {
             return Err(command_error(SERVER_UNREACHABLE, error.to_string()));
         }
-        Err(AttachError::Session(error)) => return Ok(attach_refusal(&error)),
+        Err(AttachError::Session(error)) => {
+            return Ok(ServerAgentPromptResult::from_hub(attach_refusal(&error)));
+        }
     };
+    let negotiated = prompt_while_working_negotiated(
+        accepts_input_while_working,
+        surface.selected_capabilities(),
+    );
     let observed = ObservedAgent::from_host(
         expected_terminal_epoch,
         surface.initial_provider_conversation_identity(),
@@ -582,7 +627,10 @@ pub fn prompt(
         Ok(expected) => expected,
         Err(refused) => {
             let _ = surface.detach();
-            return Ok(refused);
+            return Ok(ServerAgentPromptResult {
+                result: refused,
+                prompt_while_working_negotiated: negotiated,
+            });
         }
     };
     let sent = surface.send_existing_agent_prompt_confirmed(
@@ -592,12 +640,16 @@ pub fn prompt(
         PROMPT_TIMEOUT,
     );
     let _ = surface.detach();
-    Ok(match sent {
+    let result = match sent {
         Ok(receipt) => HubAgentPromptResult::written(
             receipt.terminal_epoch(),
             receipt.input().in_reply_to_record_id.to_string(),
         ),
         Err(error) => prompt_failure(error.code(), error.delivery_state(), &observed),
+    };
+    Ok(ServerAgentPromptResult {
+        result,
+        prompt_while_working_negotiated: negotiated,
     })
 }
 
@@ -931,5 +983,42 @@ mod tests {
             followed(newer),
             Followed::OtherVersion(HUB_CONVERSATION_VERSION + 1)
         );
+    }
+
+    #[test]
+    fn mid_turn_prompt_negotiation_follows_selected_capabilities() {
+        let relayed = vec![
+            "agent_prompt_v1".to_string(),
+            AGENT_PROMPT_WHILE_WORKING_CAPABILITY.to_string(),
+        ];
+        let un_relayed = vec!["agent_prompt_v1".to_string()];
+        assert_eq!(prompt_while_working_negotiated(true, &relayed), Some(true));
+        assert_eq!(
+            prompt_while_working_negotiated(true, &un_relayed),
+            Some(false)
+        );
+        assert_eq!(prompt_while_working_negotiated(false, &relayed), None);
+        assert_eq!(prompt_while_working_negotiated(false, &un_relayed), None);
+
+        let refused = ServerAgentPromptResult {
+            result: HubAgentPromptResult::refused(
+                ConversationRefusal::NotIdle,
+                "The agent is not waiting for input",
+            ),
+            prompt_while_working_negotiated: Some(false),
+        };
+        let encoded = serde_json::to_value(&refused).unwrap();
+        assert_eq!(encoded["state"], "refused");
+        assert_eq!(encoded["code"], "not_idle");
+        assert_eq!(encoded["prompt_while_working_negotiated"], false);
+
+        let plain = ServerAgentPromptResult::from_hub(HubAgentPromptResult::refused(
+            ConversationRefusal::NotIdle,
+            "The agent is not waiting for input",
+        ));
+        let plain_encoded = serde_json::to_value(&plain).unwrap();
+        assert!(plain_encoded
+            .get("prompt_while_working_negotiated")
+            .is_none());
     }
 }

@@ -62,13 +62,13 @@ export interface PairingOutcome {
  * 언제나 되돌리기 쉽다 — 붙는 데 필요한 값은 Rust 쪽 저장소에만 남는다.
  */
 export interface HubRow {
-  /** 인증서 지문이 곧 신원이다. 주소는 네트워크마다 달라진다. */
-  id: string;
+  id: string; // 인증서 지문이 곧 신원이다. 주소는 네트워크마다 달라진다.
   box_label: string;
   endpoint: string;
   relay_offered: boolean;
   /** A full Host's own hub's account, from its code (#2247); null for a computer. */
   account?: HostAccount | null;
+  offline_since_unix_ms?: number | null;
 }
 
 /**
@@ -141,6 +141,7 @@ export type ConversationRefusal =
   | "attention_changed"
   | "probe_timeout"
   | "unavailable"
+  | "rate_limited"
   | "unknown";
 
 /** Rust `HubConversationImageResult`. */
@@ -183,16 +184,6 @@ export interface ConversationTranscriptAnswer extends ConversationToolsWire {
   /** Nothing older was left out. */
   history_complete: boolean;
   cursor?: ConversationCursor | null;
-  code?: ConversationRefusal | null;
-  detail?: string | null;
-}
-
-/** Rust `HubAgentPromptResult`. */
-export interface AgentPromptAnswer {
-  /** `unknown`: the answer was lost after writing may have started. */
-  state: "written_to_pty" | "refused" | "unknown";
-  record_id?: string | null;
-  terminal_epoch?: string | null;
   code?: ConversationRefusal | null;
   detail?: string | null;
 }

@@ -18,7 +18,7 @@ import iconSettings from "./assets/icon-settings.svg";
 import iconX from "./assets/icon-x.svg";
 import type { ApprovalAnswer } from "./chat";
 import { agentDot, element, glyph, groupHeading, loader, withMessageLang } from "./dom";
-import { homeRowDisplayState } from "./homeProjection";
+import type { NeedsYouCard } from "./homeProjection";
 import { rowStateWords } from "./homeSessionRow";
 import { t } from "./i18n";
 import { bindPressHold } from "./pressHold";
@@ -34,10 +34,13 @@ import {
 	type WorkItemGroup,
 	workItemComputer,
 	workItemName,
+	type WorkItemAway,
+	workItemAway,
 	workItemOpens,
 	workItemWords,
 	workItemWorks,
 	type WorkList,
+	workRowState,
 	type WorkScope,
 	type WorkSearch,
 	workScopes,
@@ -92,7 +95,7 @@ function lead(item: WorkItem, opening: boolean, namesState = false): HTMLElement
 	mark.append(
 		view ? providerGlyph(view.provider ?? view.row.source.session.provider_id) : glyph(iconMessage, 16),
 	);
-	const state = view && !item.waits ? homeRowDisplayState(view) : undefined;
+	const state = view && !item.waits ? workRowState(view) : undefined;
 	if (state && AGENT_STATUS_MARK[state].onGlyph) {
 		// Where the row's words name the state, the mark is not named again.
 		const badge = agentDot(state, { decorative: namesState });
@@ -142,6 +145,16 @@ function unreadMark(item: WorkItem): HTMLElement {
 	return mark;
 }
 
+/** What a row says of an agent that isn't running or can't be reached, by
+ * whether the person's message waits for it. */
+const AWAY_WORDS = {
+	notRunning: ["work.row.notRunning", "work.row.notRunningMessageWaits"],
+	exitedUnexpectedly: ["home.needsYou.unexpectedExit", "work.row.unexpectedExitMessageWaits"],
+	unreached: ["work.row.unreachable", "work.row.unreachableMessageWaits"],
+} as const;
+
+const awayWords = (away: WorkItemAway): string => t(AWAY_WORDS[away.kind][away.messageWaits ? 1 : 0]);
+
 type Said =
 	| {
 			readonly text: string;
@@ -152,21 +165,31 @@ type Said =
 	  }
 	| readonly (string | Node)[];
 
+/** The row's state already says which error it is: the usage limit that
+ * stopped the agent, and when that resets (`rowStateWords`, #2170). */
+function limitSaid(item: WorkItem, card: NeedsYouCard, now: number): boolean {
+	const resets = item.view?.agent?.limitResetsAtMs;
+	return card.status.kind === "error" && resets !== undefined && resets > now;
+}
+
 /** What the row says: that its conversation's agent works now, in its
  * mark's word, while nothing waits for the person; else the conversation's
  * newest words, or how many files they brought with none, else what it
  * waits for; else, for an agent that ended, its mark's word, as the
  * desktop names that mark, since a row always says what happened; else what
  * its computer says the agent does. A computer that says none of them gets
- * the row without words. */
-function said(item: WorkItem): Said | undefined {
+ * the row without words. In place of the newest words, as the desktop's row
+ * says it (#3407): that its agent isn't running, exited unexpectedly or
+ * can't be reached, where that changes what the person should expect. */
+function said(item: WorkItem, away: WorkItemAway | undefined, now: number): Said | undefined {
+	if (away?.inPlace) return { text: awayWords(away), namesState: true };
 	if (item.talk && workItemWorks(item)) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
 	const newest = workItemWords(item);
 	if (newest !== undefined) return { text: newest, message: true };
 	const files = item.talk?.row.newest.files ?? 0;
 	if (files > 0) return { text: t(files === 1 ? "home.talks.files.one" : "home.talks.files.other", { n: files }) };
-	if (item.card) return drawParts(waitParts(item.card));
-	if (item.view && homeRowDisplayState(item.view) === "exited")
+	if (item.card) return limitSaid(item, item.card, now) ? undefined : drawParts(waitParts(item.card));
+	if (item.view && workRowState(item.view) === "exited")
 		return { text: t(AGENT_STATUS_MARK.exited.labelKey), namesState: true };
 	const detail = item.view?.detail;
 	return detail ? { text: detail, mono: isMonoRowDetail(item.view?.detailSource) } : undefined;
@@ -178,7 +201,7 @@ function words(what: Said | undefined, state: readonly HTMLElement[]): HTMLEleme
 	if (!what && state.length === 0) return undefined;
 	const node = element("span", "work-row__words");
 	if (state.length) {
-		const lead = element("span", "work-row__state");
+		const lead = element("span", what ? "work-row__state work-row__state--leads" : "work-row__state");
 		lead.append(...state);
 		node.append(lead);
 	}
@@ -231,6 +254,10 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	const body = element("span", "work-row__body");
 	const head = element("span", "work-row__head");
 	head.append(element("span", "work-row__name", name(item)));
+	// Where its words stay, a screen reader hears its state beside its name,
+	// as the desktop's row says it.
+	const away = workItemAway(item);
+	if (away && !away.inPlace) head.append(element("span", "work-row__spoken", `, ${awayWords(away)}`));
 	const when = time(item, model.now);
 	if (when) head.append(when);
 	body.append(head);
@@ -238,7 +265,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	// Two rows of one name on two computers each say which, unless the time
 	// already names the server.
 	const where = model.shared?.has(name(item)) && !server(item) ? workItemComputer(item) : undefined;
-	const what = said(item);
+	const what = said(item, away, model.now);
 	const line = words(what, [
 		...(where ? [element("span", "session-row__field", t("agents.row.runsOn", { location: where }))] : []),
 		...state.fields,
@@ -249,7 +276,8 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 		if (waits) sub.append(unreadMark(item));
 		body.append(sub);
 	}
-	const namesState = state.namesState || (what !== undefined && "namesState" in what && what.namesState === true);
+	const namesState =
+		state.namesState || away !== undefined || (what !== undefined && "namesState" in what && what.namesState === true);
 	button.append(lead(item, opening, namesState), body);
 	const go = press(item, actions);
 	if (go) button.addEventListener("click", go);

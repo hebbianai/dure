@@ -8,8 +8,10 @@ import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { useIndexedAgent } from "@/components/agents/useAgentIndex";
+import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAgentNow, useWorkedFor } from "@/components/team/useAgentNow";
 import { useWorkResume } from "@/components/work/useWorkResume";
+import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
@@ -52,13 +54,18 @@ export function TeamAgentNow({ listed }: { listed: TeamListedConversation }) {
 	const ended = now?.kind === "away" && now.display === "exited" && partner?.kind === "agent" ? partner.agentId : undefined;
 	const app = useIndexedAgent(ended ?? "");
 	const { resume, resuming } = useWorkResume(app);
+	const needs = useNeedsPerson();
 	if (now === undefined) return null;
+	// An ended session reads as its Work row says it (#3407).
+	const away =
+		partner?.kind === "agent" && exitedOnItsOwn(needs.get(partner.agentId ?? ""))
+			? "agents.row.unexpectedExit"
+			: "work.conversations.notRunning";
 	const said =
 		now.kind === "responding" ? null : (
 			<>
 				<span className="shrink-0">
-					{/* An ended session reads as its Work row says it (#3407). */}
-					{t(now.display === "exited" ? "work.conversations.notRunning" : AGENT_STATUS_MARK[now.display].labelKey)}
+					{t(now.display === "exited" ? away : AGENT_STATUS_MARK[now.display].labelKey)}
 				</span>
 				{now.kind === "waits" && <Quote message={now.reported} />}
 				{resume && (

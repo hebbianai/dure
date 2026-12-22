@@ -285,12 +285,15 @@ export interface TeamAskField {
  * Decisions use, or up to four fields. `secret`: from `dure secret run`
  * (#2843), a password, key or code for one command, given once to this
  * computer's backend, which hands it to that command in the variable
- * `name`; it never enters the conversation. `unknown`: a form this build
- * can't draw, which a newer Dure can answer. */
+ * `name`; it never enters the conversation. `secretElsewhere`: such a value,
+ * given in Work on the agent's own computer, of which a phone is told no
+ * more (#3487). `unknown`: a form this build can't draw, which a newer Dure
+ * can answer. */
 export type TeamAskResponse =
 	| Extract<DecisionResponseProjection, { kind: "select" }>
 	| { kind: "fields"; fields: readonly TeamAskField[] }
 	| { kind: "secret"; label: string; name: string; command: string; folder: string }
+	| { kind: "secretElsewhere" }
 	| { kind: "unknown" };
 
 /** What the person chose or filled in for a question. `unknown`: a form this

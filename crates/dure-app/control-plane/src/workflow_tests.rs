@@ -129,6 +129,7 @@ mod schedule_runtime_tests;
 mod secret_tests;
 mod spawn_children_tests;
 mod spawn_destination_tests;
+mod spawn_host_check_tests;
 mod spawn_parent_agent_tests;
 mod spawn_parent_claim_tests;
 mod spawn_send_delivery_tests;

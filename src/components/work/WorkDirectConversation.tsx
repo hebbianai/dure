@@ -1,6 +1,6 @@
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
-import { LayoutGrid, PanelRight, X } from "lucide-react";
+import { LayoutGrid, PanelRight, SquareTerminal, X } from "lucide-react";
 import {
 	createContext,
 	type ReactNode,
@@ -50,6 +50,11 @@ import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkS
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import { useAgentLaunchPaneId } from "@/components/work/useAgentLaunchPaneId";
 import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
+import {
+	openWorkPersonalTerminal,
+	useWorkHasPersonalTerminal,
+	useWorkPersonalTerminalTarget,
+} from "@/components/work/useWorkSideTerminal";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { useWorkColumnClose } from "@/components/work/workColumnClose";
 import {
@@ -169,7 +174,19 @@ function ConversationArea({
 			: undefined;
 	const agent = row.agent?.app;
 	const fileContext = useWorkAgentFileContext(agent, row.direct);
+	const personalTerminalTarget = useWorkPersonalTerminalTarget(row);
+	const hasPersonalTerminal = useWorkHasPersonalTerminal(row.key);
 	const showWork = agent ? () => openSideTab(row.key, "work") : undefined;
+	const openPersonalTerminal = useMemo(
+		() =>
+			agent && (personalTerminalTarget || hasPersonalTerminal)
+				? () => {
+						openSideTab(row.key, "terminal");
+						openWorkPersonalTerminal(row.key, personalTerminalTarget);
+					}
+				: undefined,
+		[agent, hasPersonalTerminal, openSideTab, personalTerminalTarget, row.key],
+	);
 	const [attentionRequest, setAttentionRequest] = useState<
 		WorkSideAttentionRequest | undefined
 	>(undefined);
@@ -243,6 +260,7 @@ function ConversationArea({
 					headRef={headRef}
 					onOpenAbout={agent ? () => openSideTab(row.key, "about") : undefined}
 					onOpenTeam={agent ? () => openSideTab(row.key, "team") : undefined}
+					onOpenTerminal={openPersonalTerminal}
 					onShowWork={side?.open ? undefined : showWork}
 				/>
 				{row.direct ? (
@@ -272,8 +290,10 @@ function ConversationArea({
 			{agent && side?.open && (
 				<WorkSide
 					key={row.key}
+					rowKey={row.key}
 					agent={agent}
 					conversation={activeConversation}
+					personalTerminalTarget={personalTerminalTarget}
 					tab={side.tab}
 					previewFile={previewFile}
 					review={review.panel}
@@ -303,6 +323,18 @@ function AgentWork({
 	const side = useWorkSideStore((state) => state.byRow.get(row.key));
 	const openSideTab = useWorkSideStore((state) => state.openTab);
 	const closeSide = useWorkSideStore((state) => state.close);
+	const personalTerminalTarget = useWorkPersonalTerminalTarget(row);
+	const hasPersonalTerminal = useWorkHasPersonalTerminal(row.key);
+	const openPersonalTerminal = useMemo(
+		() =>
+			personalTerminalTarget || hasPersonalTerminal
+				? () => {
+						openSideTab(row.key, "terminal");
+						openWorkPersonalTerminal(row.key, personalTerminalTarget);
+					}
+				: undefined,
+		[hasPersonalTerminal, openSideTab, personalTerminalTarget, row.key],
+	);
 	const headRef = useRef<HTMLElement>(null);
 	const agentIds = useMemo(() => [agent.id], [agent.id]);
 	const target = useAgentRevealTargets(agentIds).get(agent.id);
@@ -325,6 +357,7 @@ function AgentWork({
 					headRef={headRef}
 					onOpenAbout={() => openSideTab(row.key, "about")}
 					onOpenTeam={() => openSideTab(row.key, "team")}
+					onOpenTerminal={openPersonalTerminal}
 				/>
 				<WorkBackgroundWork agent={agent} />
 				<WorkConversation
@@ -337,7 +370,9 @@ function AgentWork({
 			{side?.open && (
 				<WorkSide
 					key={row.key}
+					rowKey={row.key}
 					agent={agent}
+					personalTerminalTarget={personalTerminalTarget}
 					tab={side.tab}
 					onSelectTab={(tab) => openSideTab(row.key, tab)}
 					onClose={() => closeSide(row.key)}
@@ -357,6 +392,7 @@ function WorkConversationHead({
 	headRef,
 	onOpenAbout,
 	onOpenTeam,
+	onOpenTerminal,
 	onShowWork,
 }: {
 	row: WorkRow;
@@ -367,6 +403,7 @@ function WorkConversationHead({
 	headRef: RefObject<HTMLElement | null>;
 	onOpenAbout?: () => void;
 	onOpenTeam?: () => void;
+	onOpenTerminal?: () => void;
 	onShowWork?: () => void;
 }) {
 	const agent = row.agent?.app;
@@ -378,10 +415,15 @@ function WorkConversationHead({
 			ref={headRef}
 			className="@container/chat flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline px-2"
 		>
-			<WorkConversationTitle row={row} name={name} onOpenAbout={onOpenAbout} />
+			<WorkConversationTitle
+				row={row}
+				name={name}
+				onOpenAbout={onOpenAbout}
+				onOpenTerminal={onOpenTerminal}
+			/>
 			{project && <span className="max-w-1/4 shrink-0 truncate text-meta text-muted-foreground">{project}</span>}
 			{decided && <TeamDecidedCount project={decided} />}
-			{(working > 0 || agent || onShowWork) && (
+			{(working > 0 || agent || onOpenTerminal || onShowWork) && (
 				<div className="ml-auto flex shrink-0 items-center gap-2">
 					{working > 0 && onOpenTeam && (
 						<button
@@ -391,6 +433,18 @@ function WorkConversationHead({
 						>
 							{t("agents.row.managedWorking", { n: working })}
 						</button>
+					)}
+					{onOpenTerminal && (
+						<ToolbarControl
+							data-slot="work-open-terminal"
+							label={t("work.conversation.openTerminal")}
+							icon={<SquareTerminal aria-hidden="true" className="size-3.5" />}
+							reveal={0}
+							className="text-meta"
+							onClick={onOpenTerminal}
+						>
+							{t("work.conversation.openTerminal")}
+						</ToolbarControl>
 					)}
 					{agent && (
 						<ToolbarControl

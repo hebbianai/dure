@@ -13,15 +13,21 @@ import { WorkSideAbout } from "@/components/work/WorkSideAbout";
 import { WorkSideFiles } from "@/components/work/WorkSideFiles";
 import { WorkSideTeam } from "@/components/work/WorkSideTeam";
 import {
+	WorkSideTerminal,
+	WorkSideTerminalActions,
+} from "@/components/work/WorkSideTerminal";
+import {
 	WorkSideWork,
 	WorkSideWorkActions,
 } from "@/components/work/WorkSideWork";
+import { useWorkHasPersonalTerminal } from "@/components/work/useWorkSideTerminal";
 import type { NativeAgentViewV1 } from "@/lib/agents/chatHandover";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import { t } from "@/lib/i18n";
 import type { ConversationKey } from "@/lib/team/teamModel";
 import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import { cn } from "@/lib/utils";
+import type { WorkPersonalTerminalTarget } from "@/lib/work/workPersonalTerminal";
 import {
 	resolveWorkSideTab,
 	stepWorkSideTab,
@@ -36,6 +42,7 @@ const TAB_LABEL_KEY: Readonly<Record<WorkSideHeaderTab, string>> = {
 	work: "work.side.tab.work",
 	team: "work.side.tab.team",
 	files: "work.side.tab.files",
+	terminal: "work.side.tab.terminal",
 	about: "work.side.tab.about",
 };
 
@@ -49,8 +56,10 @@ export interface WorkSideAttentionRequest {
  * team (when it manages others), files, and details, replacing the old
  * WorkDetail card beside the conversation. */
 export function WorkSide({
+	rowKey,
 	agent,
 	conversation,
+	personalTerminalTarget,
 	review,
 	tab: remembered,
 	previewFile = null,
@@ -60,8 +69,10 @@ export function WorkSide({
 	onClearFilePreview,
 	onClose,
 }: {
+	rowKey?: string;
 	agent: Agent;
 	conversation?: ConversationKey;
+	personalTerminalTarget?: WorkPersonalTerminalTarget;
 	review?: ReactNode;
 	tab: WorkSideTab;
 	previewFile?: WorkSidePreviewTarget | null;
@@ -74,7 +85,11 @@ export function WorkSide({
 	onClose: () => void;
 }) {
 	const hasTeam = useAgentRelations().managedBy(agent.id).length > 0;
-	const available = workSideTabs({ hasTeam });
+	const hasPersonalTerminal = useWorkHasPersonalTerminal(rowKey);
+	const hasTerminal = Boolean(
+		rowKey && (hasPersonalTerminal || remembered === "terminal"),
+	);
+	const available = workSideTabs({ hasTeam, hasTerminal });
 	const showingReview = remembered === "review" && Boolean(review);
 	const active = resolveWorkSideTab(remembered, available);
 	const baseId = useId();
@@ -186,6 +201,13 @@ export function WorkSide({
 							reveal={0}
 						/>
 					)}
+					{!showingReview && active === "terminal" && rowKey && (
+						<WorkSideTerminalActions
+							rowKey={rowKey}
+							agentSessionId={agent.sessionId}
+							target={personalTerminalTarget}
+						/>
+					)}
 					<IconButton title={t("common.close")} onClick={onClose}>
 						<X />
 					</IconButton>
@@ -225,6 +247,12 @@ export function WorkSide({
 						previewFile={previewFile}
 						onOpenFilePreview={onOpenFilePreview}
 						onClearFilePreview={onClearFilePreview}
+					/>
+				) : active === "terminal" && rowKey ? (
+					<WorkSideTerminal
+						rowKey={rowKey}
+						agentSessionId={agent.sessionId}
+						target={personalTerminalTarget}
 					/>
 				) : (
 					<WorkSideAbout agent={agent} />

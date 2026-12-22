@@ -35,6 +35,7 @@ mod git_process;
 mod local_exclude;
 mod reclaim;
 mod storage;
+mod worktree_link;
 pub use build_output_reclaim::{GitCheckoutBuildOutputCandidate, reclaim_build_output};
 pub use disposable::git_checkout_is_disposable;
 #[cfg(test)]
@@ -52,6 +53,7 @@ pub use storage::{
     GitCheckoutUnmeasured, GitCheckoutVolume, checkout_volume, git_repository_identity,
     inspect_checkout_storage, list_checkouts,
 };
+pub use worktree_link::linked_worktree_repository;
 
 mod authority;
 #[cfg(unix)]

@@ -417,11 +417,14 @@ async fn recovery_pool_fixture_on(
     (root, Arc::new(state), runtime, agent_id)
 }
 
+/// Waits for the recovery worker's first input to be accepted. The worker
+/// stops the source, opens the target and sends, which takes well over 3 s on
+/// one busy CPU (#3543), so this waits as long as other converging waits do.
 async fn wait_for_accepted(
     state: &ServiceState,
     commands: &RecoveryCommands,
 ) -> Result<(), tokio::time::error::Elapsed> {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(HANG_DEADLINE, async {
         commands.observed.notified().await;
         let intent = commands.inputs.lock().unwrap()[0].clone();
         loop {
@@ -1594,6 +1597,109 @@ async fn a_login_keeps_the_name_a_person_gave_it_for_every_client() {
         );
     }
     assert_eq!(get().await["names"][0]["name"], "office");
+}
+
+/// `provider_credential_profile.forget` forgets one account ID and keeps its
+/// folder (#3202). Forgetting it again, or a name that is no ID, forgets
+/// nothing and says so, never as an error.
+#[tokio::test]
+async fn forgetting_an_account_over_the_wire_is_idempotent_and_keeps_its_folder() {
+    let (root, state, _, _) = recovery_pool_fixture(&["work", "home"], &[], |_, _| false).await;
+    let forget = async |body: Value| {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "provider_credential_profile.forget",
+            "provider_credential_profile.forget.v1",
+            body,
+        )
+        .await
+    };
+    let forgotten = async |reference_id: &str| {
+        forget(json!({ "schemaVersion": 1, "providerId": "codex", "referenceId": reference_id }))
+            .await
+    };
+    let registered = async || {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "provider_recovery.get",
+            "account_recovery.v1",
+            json!({ "schemaVersion": 1, "providerId": "codex" }),
+        )
+        .await["result"]["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|profile| profile["referenceId"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let answer = |reference_id: &str, registered: bool| {
+        json!({ "schemaVersion": 1, "forgotten": {
+            "providerId": "codex", "referenceId": reference_id, "registered": registered } })
+    };
+
+    assert_eq!(forgotten("work").await["result"], answer("work", true));
+    assert_eq!(registered().await, ["home"]);
+    assert_eq!(forgotten("work").await["result"], answer("work", false));
+    // A folder name selects a login, but it is no account ID.
+    assert_eq!(
+        forgotten("codex-home").await["result"],
+        answer("codex-home", false)
+    );
+    assert_eq!(registered().await, ["home"]);
+    for body in [
+        json!({ "schemaVersion": 2, "providerId": "codex", "referenceId": "home" }),
+        json!({ "schemaVersion": 1, "providerId": "codex", "accountId": "home" }),
+        json!({ "schemaVersion": 1, "providerId": "codex", "referenceId": "home", "x": 1 }),
+    ] {
+        let refused = forget(body).await;
+        assert_eq!(
+            refused["error"]["code"], "provider_credential_profile_request_invalid",
+            "{refused}"
+        );
+    }
+    assert_eq!(registered().await, ["home"]);
+    let folder = state
+        .descriptor
+        .database_path
+        .parent()
+        .unwrap()
+        .join("accounts/codex-work");
+    assert!(folder.is_dir(), "{}", root.path().display());
+}
+
+/// Recovery never moves an Agent onto an account the person forgot, though
+/// the recovery policy still lists it (#3202).
+#[tokio::test]
+async fn recovery_never_moves_an_agent_onto_a_forgotten_account() {
+    let (_root, state, runtime, agent_id) =
+        recovery_pool_fixture(&["forgotten", "working"], &[], |_, _| false).await;
+    let forgotten = state
+        .credential_profiles
+        .forget(
+            provider_credential_profile::ForgetProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "codex".into(),
+                reference_id: "forgotten".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(forgotten.registered);
+
+    let advanced = crate::agent_recovery::advance(&state, &agent_id).await;
+    let record = recovery_record(&state, &agent_id).await;
+    assert_eq!(
+        advanced,
+        Ok(crate::agent_recovery::AgentRecoveryHoldV1::Owned),
+        "{record:?}"
+    );
+    assert_eq!(reference_ids(&record.unusable_targets), ["forgotten"]);
+    assert_eq!(
+        record.target.as_ref().unwrap().profile.reference_id,
+        "working"
+    );
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+    assert_eq!(selected_reference(&state, &agent_id).await, "working");
 }
 
 /// `provider_recovery.get` serves what this host observes about each

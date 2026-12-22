@@ -514,9 +514,10 @@ async fn native_transcript_roots(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
 ) -> Result<transcript::TranscriptRoots, BackendDispatchError> {
+    // The Agent's own account, also after the person forgot it.
     let resolved = state
         .credential_profiles
-        .resolve(&selection.provider_id, &selection.execution_profile)
+        .resolve_bound(&selection.provider_id, &selection.execution_profile)
         .await
         .map_err(|error| error.code())?;
     let home = provider_credential_profile::provider_state_directory(

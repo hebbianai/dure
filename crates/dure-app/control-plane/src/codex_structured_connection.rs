@@ -458,11 +458,10 @@ pub(crate) async fn confirm_target_login(
 /// ([`MAX_ATTACH_INCOMING_BYTES`]). Not a launch failure: a provider that is
 /// already running keeps running, as one the attach could not reach.
 fn attach_backlog_exceeded(binding: &AgentInteractionBindingV1) -> Error {
-    eprintln!(
-        "dure-control-plane: Codex attach for {} closed: more than {} bytes arrived before its replies",
-        binding.interaction_session_id.as_str(),
-        MAX_ATTACH_INCOMING_BYTES,
-    );
+    crate::backend_log::record(crate::backend_log::event::codex_attach_given_up(
+        crate::backend_log::event::ConversationId::of(&binding.interaction_session_id),
+        crate::backend_log::event::Count::of(MAX_ATTACH_INCOMING_BYTES),
+    ));
     error(
         ErrorKind::RuntimeUnavailable,
         "codex_app_server_attach_backlog_exceeded",
@@ -1399,6 +1398,44 @@ mod tests {
                 "shell_environment_policy.set.DURE_AGENT_ID": "agent-coordinator",
                 "mcp_servers.dure-orchestration.env.DURE_ORCHESTRATION_HOME": "/home/dure",
             })
+        );
+    }
+
+    #[test]
+    fn attach_backlog_exceeded_records_conversation_and_byte_limit() {
+        let _ = crate::backend_log::take_recorded();
+        let binding = AgentInteractionBindingV1 {
+            schema_version: dure_app::AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            agent_id: AgentIdV1::new("agent-0123456789abcdef0123456789abcdef").unwrap(),
+            provider_id: dure_app::ProviderIdV1::new("codex").unwrap(),
+            interaction_session_id: dure_app::AgentInteractionSessionIdV1::new(
+                "codex-chat-0123456789abcdef01234567",
+            )
+            .unwrap(),
+            binding_revision: 1,
+            execution_profile: dure_app::AgentExecutionProfileV1::ProviderDefault,
+            runtime: dure_app::AgentProviderRuntimeFenceV1 {
+                runtime_generation: "codex-runtime-0123456789abcdef01234567".into(),
+                provider_epoch: "epoch-1".into(),
+            },
+            provider_conversation_ref: None,
+            timeline_epoch: dure_app::AgentTimelineEpochV1::new("epoch-1").unwrap(),
+            history_complete: true,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+        let error = attach_backlog_exceeded(&binding);
+        assert_eq!(error.code, "codex_app_server_attach_backlog_exceeded");
+        let events = crate::backend_log::take_recorded();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].name(), "codex_attach_given_up");
+        assert_eq!(
+            events[0].field("conversation"),
+            Some(&serde_json::json!("codex-chat-0123456789abcdef01234567"))
+        );
+        assert_eq!(
+            events[0].field("limit"),
+            Some(&serde_json::json!(MAX_ATTACH_INCOMING_BYTES))
         );
     }
 }

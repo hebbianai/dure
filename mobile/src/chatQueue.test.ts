@@ -21,7 +21,10 @@ import {
   serverQueueKey,
   settleDelivery,
 } from "./chatQueue";
-import type { AgentPromptAnswer, ConversationRefusal } from "./ipc";
+import { noteText } from "./chatCopy";
+import { t } from "./i18n";
+import type { ConversationRefusal } from "./ipc";
+import type { AgentPromptAnswer } from "./agentPromptCommands";
 import type { PromptPicture } from "./promptPictures";
 
 const TARGET = { terminalEpoch: "terminal-1", conversationId: "conversation-1" };
@@ -143,6 +146,7 @@ describe("settleDelivery", () => {
     "input_draft_pending",
     "conversation_unknown",
     "invalid_request",
+    "rate_limited",
     "remote_unsupported",
     "unknown",
   ] as const)("stops after %s and gives the text back", (code) => {
@@ -151,6 +155,37 @@ describe("settleDelivery", () => {
       text: "run the tests",
       reason: code,
     });
+  });
+
+  /** #2323: past the computer's picture limit the note says about how long
+   * until pictures may go again, counted from when the answer arrived. */
+  it("says when pictures may go again after rate_limited", () => {
+    const limited = (retry_after_ms?: number) =>
+      settleDelivery(queued(), answer({ state: "refused", code: "rate_limited", retry_after_ms }), 1_000);
+    const given = limited(190_000);
+    expect(given).toEqual({ kind: "returned", text: "run the tests", reason: "rate_limited", retryAtMs: 191_000 });
+    const said = (nowMs: number) => noteText({ kind: "returned", reason: "rate_limited", retryAtMs: 191_000 }, nowMs);
+    expect(said(1_000)).toBe(t("chat.returned.rateLimitedFor", { wait: "4 min" }));
+    expect(said(190_000)).toBe(t("chat.returned.rateLimitedFor", { wait: "1 min" }));
+    // Once they may, and from a computer that names no wait it could keep, no time.
+    expect(said(191_000)).toBe(t("chat.returned.rateLimited"));
+    for (const wait of [undefined, -1, 60 * 60_000 + 1]) expect(limited(wait)).not.toHaveProperty("retryAtMs");
+    expect(limited(60 * 60_000)).toHaveProperty("retryAtMs", 1_000 + 60 * 60_000);
+    // Another refusal has no such wait, whatever it carries.
+    expect(settleDelivery(queued(), answer({ state: "refused", code: "unavailable", retry_after_ms: 5 }), 0))
+      .not.toHaveProperty("retryAtMs");
+  });
+
+  it("keeps when pictures may go again with the words it gave back", () => {
+    const key = "session-limited";
+    saveReturnedDraft(localStorage, key, "look", "rate_limited", [], 191_000);
+    expect(loadChatEntry(localStorage, key)).toEqual({
+      kind: "returned",
+      text: "look",
+      reason: "rate_limited",
+      retryAtMs: 191_000,
+    });
+    saveReturnedDraft(localStorage, key, "", "rate_limited");
   });
 
   it("gives the text back unsent-or-not when the answer was lost after writing", () => {

@@ -147,6 +147,12 @@ export interface ChatFixtureOptions {
 	/** The computer takes a message during the turn (`prompt_while_working`);
 	 * without it a message sent then waits on the phone. */
 	readonly whileWorking?: boolean;
+	/** Its gateway relays that a message may go during the turn; one that does
+	 * not refuses it there (#2336). */
+	readonly relaysWhileWorking?: boolean;
+	/** The computer's picture limit is reached: it refuses a message with
+	 * pictures, for this long (#2323). */
+	readonly picturesAgainInMs?: number;
 	/** Two compactions before this turn: one the provider ran by itself, then
 	 * a typed `/compact` (#1731). */
 	readonly compacted?: boolean;
@@ -227,6 +233,8 @@ export function createChatFixture({
 	work = "none",
 	tools = "none",
 	whileWorking = true,
+	relaysWhileWorking = true,
+	picturesAgainInMs,
 	compacted = false,
 	historyPictures,
 	inbox,
@@ -428,7 +436,13 @@ export function createChatFixture({
 					});
 					return { state: "written_to_pty" };
 				}
+				if (picturesAgainInMs !== undefined && pictures.length > 0) {
+					return { state: "refused", code: "rate_limited", retry_after_ms: picturesAgainInMs };
+				}
 				if (!turnOpen) return { state: "refused", code: "not_idle" };
+				if (!relaysWhileWorking) {
+					return { state: "refused", code: "not_idle", prompt_while_working_negotiated: false };
+				}
 				// As the computer writes it: the words, then a line naming each picture.
 				typed.push(
 					buildPromptWithAttachments(

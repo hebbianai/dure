@@ -11,6 +11,7 @@
 import { type RecentListRow, recentAgent, recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
+import { recoveryText } from "./agentRowText";
 import { CHAT_TRANSCRIPT_LIMIT } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createEndedChatView } from "./endedChatView";
@@ -89,6 +90,16 @@ function talkOf(talk: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
     holdBack: deps.holdBack,
     ...(asks ? { asks: () => talkAskCard(asks, talk) } : {}),
   });
+}
+
+/** The header's line for an agent on `place`, led by the usage limit that
+ * stopped it until that resets (#2170). */
+export function limitedPlace(place: string, presentation: HubProbeSession["presentation"], nowMs: number): string {
+  const limit =
+    presentation?.displayState === "error"
+      ? recoveryText({ limitResetsAtMs: presentation.limitResetsAtMs }, nowMs)
+      : undefined;
+  return limit ? `${limit} · ${place}` : place;
 }
 
 /** The chat a chat-only screen shows, made for its row. */
@@ -179,8 +190,13 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       const { chat } = kept;
       const mount = (container: HTMLElement) => chat.mount(container);
       if (!("talk" in screen)) {
+        const { presentation } = screen.session as Partial<HubProbeSession>;
         return renderAgentChatScreen(
-          { title: sessionTitle(screen.session), machine: screen.source.label, waiting },
+          {
+            title: sessionTitle(screen.session),
+            machine: limitedPlace(screen.source.label, presentation, Date.now()),
+            waiting,
+          },
           { back, chat: mount },
         );
       }

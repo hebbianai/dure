@@ -8,8 +8,20 @@
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { AllowShown } from "./approvalUnshown";
 import { invoke } from "./invokeCommand";
-import type { AgentPromptAnswer, ConversationSession } from "./ipc";
+import type { ConversationRefusal, ConversationSession } from "./ipc";
 import type { RemoteSession } from "./sessions";
+
+/** Rust `HubAgentPromptResult` (plus phone-local `ssh_agent_prompt` fields). */
+export interface AgentPromptAnswer {
+  state: "written_to_pty" | "refused" | "unknown"; // unknown: the answer was lost after writing may have started
+  record_id?: string | null;
+  terminal_epoch?: string | null;
+  code?: ConversationRefusal | null;
+  detail?: string | null;
+  /** Only with `rate_limited`: how long until pictures may go again. */
+  retry_after_ms?: number | null;
+  prompt_while_working_negotiated?: boolean | null;
+}
 
 export const agentPromptCommands = {
   /**

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import {
+	newestIsReaders,
 	recentAgent,
 	recentList,
 	type RecentSource,
@@ -69,5 +70,18 @@ describe("recentConversations", () => {
 	it("finds the agent a conversation is with", () => {
 		expect(recentAgent(row("cnv-1", 1))?.agentId).toBe("agent-1");
 		expect(recentAgent(row("cnv-1", 1, { with: [{ principal: "prn-2", kind: "person" }] }))).toBeUndefined();
+	});
+});
+
+describe("newestIsReaders", () => {
+	it("reads the words its agent didn't write as the reader's, since the list never names its reader", () => {
+		const theirs = { seq: 2, atMs: 2, author: "prn-reader", text: "Thanks", files: 0 };
+		expect(newestIsReaders(row("c", 1))).toBe(false);
+		expect(newestIsReaders(row("c", 1, { newest: theirs }))).toBe(true);
+		// Nor are the words of anyone else it names.
+		const other = { principal: "prn-2", kind: "person" } as const;
+		expect(newestIsReaders(row("c", 1, { with: [...row("c", 1).with, other], newest: { ...theirs, author: "prn-2" } }))).toBe(false);
+		// Without its agent named, nothing is taken for the reader's.
+		expect(newestIsReaders(row("c", 1, { with: [], newest: theirs }))).toBe(false);
 	});
 });

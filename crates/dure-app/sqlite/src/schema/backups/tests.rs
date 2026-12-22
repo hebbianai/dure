@@ -29,6 +29,15 @@ fn seed(directory: &Path, name: &str) -> String {
     name.into()
 }
 
+fn finished_ago(backup: &Path, ago: Duration) {
+    std::fs::File::options()
+        .append(true)
+        .open(backup)
+        .unwrap()
+        .set_modified(SystemTime::now() - ago)
+        .unwrap();
+}
+
 fn bak_files(directory: &Path) -> Vec<String> {
     let mut names = std::fs::read_dir(directory)
         .unwrap()
@@ -56,14 +65,14 @@ async fn schema_of(path: &Path) -> u32 {
 }
 
 #[tokio::test]
-async fn an_upgrade_copies_the_store_once_and_keeps_only_the_newest_two_backups() {
+async fn an_upgrade_copies_the_store_once_and_keeps_only_its_own_copy() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let path = root.join(STORE);
     v1_store(&path).await;
     seed(root, &format!("{STORE}.schema-51-to-52.1000.7.0.0.bak"));
     seed(root, &format!("{STORE}.schema-52-to-53.2000.7.1.0.bak"));
-    let newest_earlier = seed(root, &format!("{STORE}.schema-53-to-54.3000.8.0.0.bak"));
+    seed(root, &format!("{STORE}.schema-53-to-54.3000.8.0.0.bak"));
     let unrelated = [
         seed(root, &format!("{STORE}.manual.bak")),
         seed(root, &format!("{STORE}.schema-1-to-2.bak")),
@@ -87,7 +96,7 @@ async fn an_upgrade_copies_the_store_once_and_keeps_only_the_newest_two_backups(
         "one copy for the whole upgrade: {remaining:?}"
     );
     assert_eq!(schema_of(&root.join(upgrade[0])).await, 3);
-    let mut expected = vec![upgrade[0].clone(), newest_earlier];
+    let mut expected = vec![upgrade[0].clone()];
     expected.extend(unrelated);
     expected.sort();
     assert_eq!(remaining, expected);
@@ -100,7 +109,7 @@ async fn a_failed_upgrade_keeps_every_backup_and_its_resumption_reuses_the_recor
     let path = root.join(STORE);
     v1_store(&path).await;
     seed(root, &format!("{STORE}.schema-51-to-52.1000.7.0.0.bak"));
-    let newest_earlier = seed(root, &format!("{STORE}.schema-52-to-53.2000.7.1.0.bak"));
+    seed(root, &format!("{STORE}.schema-52-to-53.2000.7.1.0.bak"));
     let mut connection = SqliteConnection::connect_with(&writable_connect_options(&path))
         .await
         .unwrap();
@@ -144,16 +153,135 @@ async fn a_failed_upgrade_keeps_every_backup_and_its_resumption_reuses_the_recor
         .await
         .unwrap();
     connection.close().await.unwrap();
+    finished_ago(&marker.backup_path, super::BACKUP_KEPT_FOR);
 
     let store = SqliteDomainStore::open(&path).await.unwrap();
     assert_eq!(
         store.schema_info().schema_version,
         CURRENT_STORE_SCHEMA_VERSION
     );
+    store.remove_spent_migration_backups().await.unwrap();
     store.close().await;
-    let mut expected = vec![recorded, newest_earlier];
-    expected.sort();
-    assert_eq!(bak_files(root), expected);
+    assert_eq!(
+        bak_files(root),
+        vec![recorded],
+        "the day starts when the upgrade finishes, not when its copy was taken"
+    );
+}
+
+#[tokio::test]
+async fn a_backup_goes_a_day_after_its_upgrade_unless_another_upgrade_is_under_way() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let path = root.join(STORE);
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let unrelated = seed(root, &format!("{STORE}.manual.bak"));
+    finished_ago(&root.join(&unrelated), super::BACKUP_KEPT_FOR);
+    let backup = seed(root, &format!("{STORE}.schema-88-to-89.1000.7.0.0.bak"));
+    let mut both = vec![unrelated.clone(), backup.clone()];
+    both.sort();
+
+    finished_ago(
+        &root.join(&backup),
+        super::BACKUP_KEPT_FOR - Duration::from_secs(60),
+    );
+    store.remove_spent_migration_backups().await.unwrap();
+    assert_eq!(bak_files(root), both, "kept for the whole day");
+
+    finished_ago(&root.join(&backup), super::BACKUP_KEPT_FOR);
+    sqlx::query("UPDATE store_metadata SET schema_version = ?1")
+        .bind(CURRENT_STORE_SCHEMA_VERSION + 1)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    store.remove_spent_migration_backups().await.unwrap();
+    assert_eq!(bak_files(root), both, "a newer release is upgrading");
+
+    sqlx::query("UPDATE store_metadata SET schema_version = ?1")
+        .bind(CURRENT_STORE_SCHEMA_VERSION)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    super::super::record_migration_marker(
+        &store.pool,
+        &root.join(&backup),
+        CURRENT_STORE_SCHEMA_VERSION,
+        CURRENT_STORE_SCHEMA_VERSION + 1,
+    )
+    .await
+    .unwrap();
+    store.remove_spent_migration_backups().await.unwrap();
+    assert_eq!(bak_files(root), both, "an upgrade may still need it");
+
+    sqlx::query(
+        "UPDATE store_metadata SET migration_from_version = NULL, \
+         migration_to_version = NULL, migration_backup_path = NULL",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    store.remove_spent_migration_backups().await.unwrap();
+    store.close().await;
+    assert_eq!(bak_files(root), vec![unrelated]);
+}
+
+#[tokio::test]
+async fn an_upgrade_stopped_between_two_steps_goes_on_with_the_copy_it_took() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let path = root.join(STORE);
+    v1_store(&path).await;
+    // Fault step 4 -> 5: 3 -> 4 has taken its copy and committed.
+    let mut connection = SqliteConnection::connect_with(&writable_connect_options(&path))
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_upgrade BEFORE UPDATE OF schema_version ON store_metadata \
+         WHEN NEW.schema_version = 5 \
+         BEGIN SELECT RAISE(ABORT, 'fault-injected upgrade failure'); END",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    assert!(SqliteDomainStore::open(&path).await.is_err());
+    // What a stop right after 3 -> 4 committed leaves: no marker.
+    for statement in [
+        "DROP TRIGGER fail_upgrade",
+        "UPDATE store_metadata SET migration_from_version = NULL, \
+         migration_to_version = NULL, migration_backup_path = NULL",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    connection.close().await.unwrap();
+    assert_eq!(schema_of(&path).await, 4);
+    let taken = bak_files(root);
+    assert_eq!(upgrade_backups(&taken, 3).len(), 1, "{taken:?}");
+    finished_ago(&root.join(&taken[0]), super::BACKUP_KEPT_FOR);
+
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    store.remove_spent_migration_backups().await.unwrap();
+    store.close().await;
+    assert_eq!(bak_files(root), taken, "the store as it was before");
+}
+
+#[test]
+fn an_upgrade_goes_on_only_with_a_copy_of_its_own_that_can_be_recovered() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let path = root.join(STORE);
+    let own = seed(root, &format!("{STORE}.schema-50-to-60.2000.7.0.0.bak"));
+    seed(root, &format!("{STORE}.schema-55-to-60.3000.7.0.0.bak"));
+    seed(root, &format!("{STORE}.schema-50-to-55.4000.7.0.0.bak"));
+    let empty = format!("{STORE}.schema-54-to-60.5000.7.0.0.bak");
+    std::fs::write(root.join(empty), b"").unwrap();
+
+    assert_eq!(
+        super::UpgradeBackup::new(&path, 55).copy,
+        Some(root.join(own))
+    );
 }
 
 #[test]
@@ -169,11 +297,15 @@ fn backup_names_round_trip_and_nothing_else_reads_as_a_backup() {
     assert!(name.starts_with(&format!(
         "{STORE}.schema-7-to-{CURRENT_STORE_SCHEMA_VERSION}."
     )));
-    assert!(super::backup_taken_at(STORE, name).is_some_and(|taken| taken >= before));
+    assert!(super::backup_name(STORE, name).is_some_and(|read| read.taken_at_ms >= before));
 
     assert_eq!(
-        super::backup_taken_at(STORE, &format!("{STORE}.schema-1-to-2.1000.7.0.0.bak")),
-        Some(1000)
+        super::backup_name(STORE, &format!("{STORE}.schema-1-to-2.1000.7.0.0.bak")),
+        Some(super::BackupName {
+            taken_at_ms: 1000,
+            from_version: 1,
+            to_version: 2,
+        })
     );
     for other in [
         "other.sqlite.schema-1-to-2.1000.7.0.0.bak".to_owned(),
@@ -185,24 +317,24 @@ fn backup_names_round_trip_and_nothing_else_reads_as_a_backup() {
         format!("{STORE}.schema-1-to-2.1000.7.0.0.bak-journal"),
         format!("{STORE}.manual.bak"),
     ] {
-        assert_eq!(super::backup_taken_at(STORE, &other), None, "{other}");
+        assert_eq!(super::backup_name(STORE, &other), None, "{other}");
     }
 }
 
 #[test]
-fn pruning_keeps_the_two_most_recently_taken_and_skips_what_is_not_a_file() {
+fn pruning_keeps_the_most_recently_taken_and_skips_what_is_not_a_file() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     seed(root, &format!("{STORE}.schema-3-to-4.300.1.0.0.bak"));
     let newest = seed(root, &format!("{STORE}.schema-1-to-2.900.2.0.0.bak"));
     seed(root, &format!("{STORE}.schema-2-to-3.100.3.0.0.bak"));
-    let second = seed(root, &format!("{STORE}.schema-4-to-5.500.4.0.0.bak"));
+    seed(root, &format!("{STORE}.schema-4-to-5.500.4.0.0.bak"));
     let folder = format!("{STORE}.schema-5-to-6.50.5.0.0.bak");
     std::fs::create_dir(root.join(&folder)).unwrap();
 
     super::prune_backups(&root.join(STORE));
 
-    let mut expected = vec![folder, newest, second];
+    let mut expected = vec![folder, newest];
     expected.sort();
     assert_eq!(bak_files(root), expected);
 }

@@ -278,8 +278,9 @@ impl SqliteDomainStore {
         &self.path
     }
 
-    pub fn migration_backups_summary(&self) -> schema::StoreBackupsSummary {
-        schema::migration_backups_summary(&self.path)
+    /// Removes the upgrade backups this store no longer needs.
+    pub async fn remove_spent_migration_backups(&self) -> Result<(), DomainStoreErrorV1> {
+        schema::remove_spent_backups(&self.pool, &self.path).await
     }
 
     pub async fn close(&self) {
@@ -923,6 +924,18 @@ impl ProviderCredentialProfileStore for SqliteDomainStore {
             &self.pool,
             provider_id,
             profile_directory_name,
+        ))
+    }
+
+    fn forget_provider_credential_profile_reference<'a>(
+        &'a self,
+        provider_id: &'a dure_app::ProviderIdV1,
+        reference_id: &'a str,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(provider_credential_profiles::forget_reference(
+            &self.pool,
+            provider_id,
+            reference_id,
         ))
     }
 }

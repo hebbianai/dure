@@ -55,9 +55,11 @@ function readResponse(value: unknown): TeamAskResponse {
 		const fields = all(doc.fields, readField);
 		if (fields?.length && fields.length <= MOST_FIELDS) return { kind: "fields", fields };
 	}
-	// A card that leaves out its command or folder would ask for a value
-	// without saying what gets it.
 	if (doc?.kind === "secret") {
+		// All a phone is sent of a secret (#3487).
+		if (Object.keys(doc).length === 1) return { kind: "secretElsewhere" };
+		// A card that leaves out its command or folder would ask for a value
+		// without saying what gets it.
 		const { label, name, command, folder } = doc;
 		if (nonEmpty(label) && nonEmpty(name) && nonEmpty(command) && nonEmpty(folder))
 			return { kind: "secret", label, name, command, folder };

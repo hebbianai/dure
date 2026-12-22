@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "vitest";
 import { ACCOUNTS_HELP, parseAccountsCommand, runAccountsCommand } from "../cli/lib/accounts-command.mjs";
+import { FORGET_CAPABILITY } from "../cli/lib/accounts-forget.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
 
@@ -16,7 +17,8 @@ const remoteError = (code) => new BackendTransportError("backend_transport_remot
 const MINUTE = 60_000;
 const NOW = Date.parse("2026-12-05T09:00:00Z");
 
-function fixture(requestBackend, backendId = "vm") {
+function fixture(requestBackend, backendId = "vm",
+  capabilities = ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY, FORGET_CAPABILITY]) {
   const output = [];
   const errors = [];
   const routes = [];
@@ -25,7 +27,7 @@ function fixture(requestBackend, backendId = "vm") {
     resolveBackend: async (selection) => {
       routes.push(selection);
       return { profile: { id: backendId, transport: { kind: "ssh_stdio" },
-        expected: { capabilities: ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY] } },
+        expected: { capabilities } },
       transportOptions: { deadlineMs: 5000 } };
     },
     requestBackend: async (profile, request, transportOptions) => {
@@ -67,9 +69,9 @@ test("running register again repeats the same request and account ID", async () 
   assert.equal(await runAccountsCommand(args, f.options), true);
   assert.equal(await runAccountsCommand(args, f.options), true);
   assert.deepEqual(f.requests[1].request, f.requests[0].request);
-  assert.deepEqual(f.output.map((text) => JSON.parse(text)), [
-    registered("claude", "claude-work"), registered("claude", "claude-work"),
-  ]);
+  const report = { schemaVersion: 1, kind: "dure.accounts.register", complete: true, backend: "vm",
+    providerId: "claude", accountId: "claude-work", profile: registered("claude", "claude-work").profile };
+  assert.deepEqual(f.output.map((text) => JSON.parse(text)), [report, report]);
 });
 
 test("without --backend the command leaves backend selection to the default", async () => {
@@ -354,6 +356,8 @@ test("remove says why the backend refused it", async () => {
   const codex = fixture(() => { throw refusal("provider_account_remove_unsupported"); });
   assert.equal(await runAccountsCommand(["remove", "codex", "--account", "codex-work"], codex.options), false);
   assert.match(codex.errors[0], /^dure accounts remove removes only antigravity accounts/u);
+  assert.ok(codex.errors[0].endsWith("dure accounts forget codex --account codex-work --backend vm " +
+    "forgets it on the backend and keeps its folder and sign-in."), codex.errors[0]);
 
   const older = fixture(() => { throw new BackendTransportError("backend_transport_remote_error",
     { details: { code: "backend_operation_unsupported" } }); });
@@ -362,4 +366,91 @@ test("remove says why the backend refused it", async () => {
   assert.deepEqual(older.errors, ["Backend vm predates dure accounts remove. Update Dure on that host, then run `dure backend activate` there (its agents keep running, and Chats keep their turn and the commands they started)."]);
 
   assert.throws(() => parseAccountsCommand(["remove", "antigravity"]), { message: ACCOUNTS_HELP });
+});
+
+/** A backend that keeps registrations as `registered` lists them, and forgets
+ * one ID per request. */
+const forgets = (registered) => ({ body }) => {
+  const known = registered.delete(`${body.providerId}/${body.referenceId}`);
+  return { result: { schemaVersion: 1, forgotten: { providerId: body.providerId,
+    referenceId: body.referenceId, registered: known } } };
+};
+
+test("forget asks the backend to forget one account ID, and forgetting it again forgets nothing", async () => {
+  const f = fixture(forgets(new Set(["claude/acc-work"])));
+  const args = ["forget", "claude", "--account", "acc-work", "--backend", "vm"];
+  assert.equal(await runAccountsCommand(args, f.options), true);
+  assert.equal(await runAccountsCommand(args, f.options), true);
+  assert.deepEqual(f.requests.map(({ request }) => request), Array(2).fill({
+    operation: "provider_credential_profile.forget",
+    requiredCapabilities: ["provider_credential_profile.forget.v1"],
+    body: { schemaVersion: 1, providerId: "claude", referenceId: "acc-work" },
+  }));
+  assert.deepEqual(f.requests[0].transportOptions, { deadlineMs: 5000 });
+  assert.deepEqual(f.output, [
+    "Forgot claude account ID acc-work on backend vm: new agents, switches and recovery no longer take " +
+      "this ID. Its folder and sign-in stay there, and agents already on it keep running.",
+    "Backend vm has no claude account acc-work registered, so nothing was forgotten.",
+  ]);
+  assert.deepEqual(f.errors, []);
+
+  const json = fixture(forgets(new Set(["codex/codex-work"])));
+  for (let run = 0; run < 2; run += 1) {
+    assert.equal(await runAccountsCommand(["forget", "codex", "--account", "codex-work", "--json"],
+      json.options), true);
+  }
+  assert.deepEqual(json.output.map((text) => JSON.parse(text)), [true, false].map((registered) =>
+    ({ schemaVersion: 1, kind: "dure.accounts.forget", complete: true, backend: "vm",
+      providerId: "codex", accountId: "codex-work", registered })));
+});
+
+test("forget on a backend that predates it says so and sends nothing", async () => {
+  const f = fixture(forgets(new Set()), "old",
+    ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY]);
+  assert.equal(await runAccountsCommand(["forget", "claude", "--account", "acc-work"], f.options), false);
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(f.errors, ["Backend old predates dure accounts forget. Update Dure on that host, then " +
+    "run `dure backend activate` there (its agents keep running, and Chats keep their turn and the " +
+    "commands they started)."]);
+
+  const json = fixture(forgets(new Set()), "old", []);
+  assert.equal(await runAccountsCommand(["forget", "claude", "--account", "acc-work", "--json"],
+    json.options), false);
+  const report = JSON.parse(json.output[0]);
+  assert.equal(report.kind, "dure.accounts.error");
+  assert.equal(report.action, "forget");
+  assert.equal(report.error.code, "backend_capability_unsupported");
+  assert.equal(report.error.details.capability, "provider_credential_profile.forget.v1");
+  assert.match(report.error.guidance, /^Backend old predates dure accounts forget\./u);
+});
+
+test("forget refuses an answer about another account instead of reporting it", async () => {
+  for (const result of [{}, { schemaVersion: 1, forgotten: { providerId: "claude", referenceId: "acc-other",
+    registered: true } }, { schemaVersion: 1, forgotten: { providerId: "codex", referenceId: "acc-work",
+    registered: true } }, { schemaVersion: 1, forgotten: { providerId: "claude", referenceId: "acc-work" } },
+  { schemaVersion: 2, forgotten: { providerId: "claude", referenceId: "acc-work", registered: true } }]) {
+    const f = fixture(() => ({ result }));
+    assert.equal(await runAccountsCommand(["forget", "claude", "--account", "acc-work"], f.options), false);
+    assert.deepEqual(f.output, []);
+    assert.deepEqual(f.errors, ["Could not forget claude account acc-work: The backend returned an " +
+      "invalid answer to forgetting an account."], JSON.stringify(result));
+  }
+  const json = fixture(() => ({ result: {} }));
+  assert.equal(await runAccountsCommand(["forget", "claude", "--account", "acc-work", "--json"],
+    json.options), false);
+  assert.equal(JSON.parse(json.output[0]).error.code, "backend_transport_malformed_response");
+});
+
+test("forget takes one provider and one account ID", () => {
+  assert.deepEqual(parseAccountsCommand(["forget", "claude", "--account", "acc-work", "--backend", "vm", "--json"]),
+    { action: "forget", providerId: "claude", accountId: "acc-work", backend: "vm", json: true });
+  assert.deepEqual(parseAccountsCommand(["forget", "codex", "--account", "codex-work"]),
+    { action: "forget", providerId: "codex", accountId: "codex-work", backend: undefined, json: false });
+  for (const args of [["forget"], ["forget", "claude"], ["forget", "--account", "acc-work"],
+    ["forget", "claude", "--account"], ["forget", "claude", "--account", "../acc-work"],
+    ["forget", "claude", "--account", "a", "--account", "b"], ["forget", "claude", "--dir", "claude-work"],
+    ["forget", "claude", "codex", "--account", "acc-work"]]) {
+    assert.throws(() => parseAccountsCommand(args), { message: ACCOUNTS_HELP }, args.join(" "));
+  }
+  assert.deepEqual(parseAccountsCommand(["forget", "claude", "--help"]), { action: "help" });
 });

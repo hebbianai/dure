@@ -164,3 +164,28 @@ export async function sessionHolder({ session, except, backend, requestBackend, 
     ? await readSourceSession({ command, run, ...session }) : undefined;
   return { agentId: owners[0], ...session, state: shown === null ? "ended" : SESSION_STATES[shown?.health] ?? "unknown" };
 }
+
+/** The one running session here on `(providerId, conversationId)` besides any
+ * owned by `except`, and the single Agent bound to it when one is established
+ * (#3456). Used when a backend transition parked with a writer conflict, which
+ * does not carry the conflicting session ID itself. */
+export async function runningConversationHolder({ providerId, conversationId, except, backend, requestBackend, native }) {
+  const sessions = await localSessions({ providerId, conversationId, backend, native: native ?? {} });
+  const running = [];
+  for (const session of sessions?.values() ?? []) {
+    if (session.conversation !== "this" || !runs(session)) continue;
+    const owners = [];
+    for (const agentId of await sessionAgentIds({ sessionId: session.sessionId, backend, requestBackend }) ?? []) {
+      if (!leftBehind(await observeAgent(agentId, { backend, requestBackend }), session.sessionId)) owners.push(agentId);
+    }
+    if (!owners.includes(except)) {
+      running.push({ sessionId: session.sessionId, workspaceId: session.workspaceId, owners });
+    }
+  }
+  if (running.length !== 1) return {};
+  const [only] = running;
+  const writer = { sessionId: only.sessionId, workspaceId: only.workspaceId };
+  return only.owners.length === 1
+    ? { writer, heldBy: { agentId: only.owners[0], ...writer, state: "running" } }
+    : { writer };
+}

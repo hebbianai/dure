@@ -451,8 +451,9 @@ pub(super) async fn removed(
 }
 
 /// What a request came to. A refusal is an answer, not a failure.
-/// What a reader is sent: a phone, which can't draw a secret's card, gets
-/// each without it (#2843). Its message's words stay.
+/// What a reader is sent: a phone, which gives no secret, gets of each
+/// one's card only that it is one and its state (#2843, #3487). Its
+/// message's words stay.
 fn for_reader(mut answer: Value, given: Option<&Arc<PersonalWorkspace>>) -> Value {
     if given.is_some() {
         super::personal_secret::without_secret_cards(&mut answer);

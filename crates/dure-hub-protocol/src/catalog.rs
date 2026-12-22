@@ -249,6 +249,13 @@ pub struct SessionPresentation {
     /// known, and from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues_at_ms: Option<u64>,
+    /// When the Agent's model group's usage limit resets, in Unix
+    /// milliseconds, while recovery is off and nothing continues it by itself
+    /// (`agent_recovery.waits`'s `limitsReached`). The phone shows it only
+    /// while the reset time is in the future. Absent otherwise and from older
+    /// desktops; an older phone ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_resets_at_ms: Option<u64>,
     /// Why recovery keeps the waiting Agent on its own account instead of
     /// moving it, beside `continues_at_ms`: `pinned` (a person kept it
     /// there), `unlisted` (its account is not on the recovery list) or
@@ -1015,6 +1022,36 @@ mod tests {
             serde_json::to_value(older)
                 .unwrap()
                 .get("continuesAtMs")
+                .is_none()
+        );
+    }
+
+    /// A reached usage limit travels under the name the phone's shared
+    /// presentation type reads, and an older desktop's presentation reads as
+    /// no limit reached.
+    #[test]
+    fn a_reached_limit_is_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            display_state: Some("error".into()),
+            limit_resets_at_ms: Some(1_700_000_900_000),
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "displayState": "error", "limitResetsAtMs": 1_700_000_900_000u64 })
+        );
+
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"error"}"#).unwrap();
+        assert_eq!(older.limit_resets_at_ms, None);
+        assert!(
+            serde_json::to_value(older)
+                .unwrap()
+                .get("limitResetsAtMs")
                 .is_none()
         );
     }

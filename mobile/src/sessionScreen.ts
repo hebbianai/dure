@@ -29,6 +29,7 @@ import iconCommand from "./assets/icon-command.svg";
 import iconHistory from "./assets/icon-history.svg";
 import iconKeyboard from "./assets/icon-keyboard.svg";
 import { agentDot, element, fadeWhileScrollable, glyph } from "./dom";
+import { recoveryText } from "./agentRowText";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { keyTapFeedback } from "./haptics";
 import { t } from "./i18n";
@@ -84,6 +85,10 @@ export interface SessionModel {
   readonly unavailable?: string;
   /** Latest Host observation for this attachment; lifecycle alone does not imply work. */
   readonly runtime?: AgentRuntimeState;
+  /** Reached model-group usage limit reset time while recovery is off (#2170). */
+  readonly limitResetsAtMs?: number;
+  /** Clock reading for time-bounded header notes; defaults to `Date.now()`. */
+  readonly now?: number;
   readonly session: RemoteSession;
   readonly attached: AttachedSession;
   readonly panel: SessionPanel;
@@ -173,17 +178,24 @@ function header(model: SessionModel, actions: SessionActions): HTMLElement {
   text.append(element("h1", "session__title", sessionTitle(model.session)));
   const details = element("div", "session__details");
   details.append(sessionStateMark(model));
+  // First: why the agent stopped and until when is what the person opened
+  // it for.
+  const limit =
+    model.limitResetsAtMs === undefined
+      ? undefined
+      : recoveryText({ limitResetsAtMs: model.limitResetsAtMs }, model.now ?? Date.now());
   const trail = (model.trail ?? []).filter((segment) => segment.trim() !== "");
   if (trail.length > 0) {
     // Where this session lives. The frames drew a chevron trail, but nothing
     // else in the app or the desktop reads as a breadcrumb; the rows join
     // their clauses with a middle dot, and so does this line (2026-09-15 승연).
-    details.append(element("span", "session__detail", trail.join(" · ")));
+    details.append(element("span", "session__detail", [...(limit ? [limit] : []), ...trail].join(" · ")));
   } else {
     // No placement reached this phone. Rather than draw an empty trail, say
     // what is known: which agent, which machine, and — when the laptop said so
     // — the branch. A session that is not a repository has one fewer clause.
     const facts = [
+      ...(limit ? [limit] : []),
       model.session.launch_program ?? model.session.provider_id,
       model.machineLabel,
       ...(model.branch ? [model.branch] : []),
