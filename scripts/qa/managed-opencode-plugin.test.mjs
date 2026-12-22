@@ -69,7 +69,7 @@ test("an interrupted turn goes idle without completing, a failed one asks for at
 // OpenCode names no limit error of its own: a provider's out-of-credits (402)
 // or rate-limit (429) refusal is an APIError with that status, and the Host
 // keeps it as the turn's limit, so a move to another account goes at once
-// (#3246).
+// (#3246). Any other error is a provider error.
 test("a turn a provider refused at the account's limit names the limit", () => {
   const state = createOpenCodeActivity();
   const send = (type, properties = {}) => {
@@ -78,9 +78,10 @@ test("a turn a provider refused at the account's limit names the limit", () => {
   };
   const apiError = (statusCode) => ({ name: "APIError", data: { message: "m", statusCode, isRetryable: false } });
   for (const [error, turnFailure] of [
-    [apiError(402), "usage_limit"], [apiError(429), "rate_limit"], [apiError(500), undefined],
-    [{ name: "ProviderAuthError", data: { providerID: "fixture", message: "m" } }, undefined],
-    [{ name: "UnknownError", data: { message: "m" } }, undefined],
+    [apiError(402), "usage_limit"], [apiError(429), "rate_limit"], [apiError(500), "provider_error"],
+    [apiError(403), "provider_error"],
+    [{ name: "ProviderAuthError", data: { providerID: "fixture", message: "m" } }, "provider_error"],
+    [{ name: "UnknownError", data: { message: "m" } }, "provider_error"],
   ]) {
     send(...status("busy"));
     const failed = send("session.error", { sessionID: root, error });
@@ -94,6 +95,12 @@ test("a turn a provider refused at the account's limit names the limit", () => {
     assert.equal(next.turn_failure, undefined);
     send(...status("idle"));
   }
+  // A second error in the same turn says its own reason, so the Host doesn't
+  // keep the first one's limit.
+  send(...status("busy"));
+  assert.equal(send("session.error", { sessionID: root, error: apiError(429) }).turn_failure, "rate_limit");
+  assert.equal(send("session.error", { sessionID: root, error: apiError(500) }).turn_failure, "provider_error");
+  assert.equal(send("session.error", { sessionID: root, error: apiError(500) }), undefined, "the same failure again");
 });
 
 test("subagents run inside their parent's turn but their prompts still count", () => {

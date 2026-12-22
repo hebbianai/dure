@@ -24,29 +24,32 @@ export async function sendManagedReport(runtime, request) {
 }
 
 /**
- * The account limit a turn stopped at, from a StopFailure hook's `error` in
- * the vocabulary Claude Code documents
- * (https://code.claude.com/docs/en/hooks#stopfailure) and the CLIs built on it
- * keep: `rate_limit` is a 429, a used-up quota among them, and `billing_error`
- * the account's credits or plan. Nothing for any other error. The Host keeps
- * it as the turn's `turn_failure`, so a move to another account goes at once
- * instead of waiting for the person.
+ * Why a turn failed, from a StopFailure hook's `error` in the vocabulary
+ * Claude Code documents (https://code.claude.com/docs/en/hooks#stopfailure)
+ * and the CLIs built on it keep: `rate_limit` is a 429, a used-up quota among
+ * them, and `billing_error` the account's credits or plan. Any other error, or
+ * none, is a provider error, as Claude's own hook reads it. The Host keeps it
+ * as the turn's `turn_failure`: a limit moves the agent to another account at
+ * once, and a later failure replaces an earlier one instead of leaving that
+ * one's limit standing.
  */
-export function stopFailureLimit(error) {
+export function stopFailureReason(error) {
   if (error === "rate_limit") return "rate_limit";
   if (error === "billing_error") return "usage_limit";
-  return undefined;
+  return "provider_error";
 }
 
 /**
- * The account limit an HTTP status names when the provider says nothing more
- * exact: 402 is out of credits or over the plan, 429 the rate limit. The rule
- * of `AgentTurnFailureReasonV1::from_http_status`.
+ * Why a turn the provider refused failed, from its HTTP status when the
+ * provider says nothing more exact: 402 is out of credits or over the plan,
+ * 429 the rate limit, and any other status a provider error. The rule of
+ * `AgentTurnFailureReasonV1::from_http_status`, except 401: a hook's
+ * `turn_failure` has no sign-out.
  */
-export function httpStatusLimit(status) {
+export function httpStatusReason(status) {
   if (status === 402) return "usage_limit";
   if (status === 429) return "rate_limit";
-  return undefined;
+  return "provider_error";
 }
 
 // Names the failure without its message: parser and transport messages can quote hook input or stderr.

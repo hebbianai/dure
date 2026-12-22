@@ -58,7 +58,7 @@ test("provider events distinguish work, permission, tool errors and turn complet
     assert.equal(report.turn_completed, false);
   }
   assert.equal(normalizeQwenReport(event("Notification", { notification_type: "permission_prompt" }), fence).report.attention, "approval_required");
-  for (const name of ["PermissionDenied", "StopFailure", "SessionStart", "SessionEnd"]) {
+  for (const name of ["PermissionDenied", "SessionStart", "SessionEnd"]) {
     const { report } = normalizeQwenReport(event(name), fence);
     assert.equal(report.activity, "waiting");
     assert.equal(report.attention, "none");
@@ -66,16 +66,17 @@ test("provider events distinguish work, permission, tool errors and turn complet
     assert.equal(report.turn_failure, undefined);
     assert.equal(report.conversation_identity.provider_id, "qwen-code");
   }
-  // Qwen's documented StopFailure `error` that names the account's limit ends
-  // the turn as that limit, so a move to another account goes at once
-  // (#3246); any other failure stays a plain stop.
-  for (const [error, attention, turnFailure] of [
-    ["rate_limit", "error", "rate_limit"], ["billing_error", "error", "usage_limit"],
-    ["server_error", "none", undefined], ["loop_detected", "none", undefined],
+  // Qwen's StopFailure ends a turn an API error or its loop detection
+  // stopped. One that names the account's limit ends it as that limit, so a
+  // move to another account goes at once (#3246); any other is a provider
+  // error, which replaces an earlier limit at the Host.
+  for (const [error, turnFailure] of [
+    ["rate_limit", "rate_limit"], ["billing_error", "usage_limit"], ["server_error", "provider_error"],
+    ["loop_detected", "provider_error"], ["authentication_failed", "provider_error"], [undefined, "provider_error"],
   ]) {
     const { report } = normalizeQwenReport(event("StopFailure", { error }), fence);
     assert.equal(report.activity, "waiting", error);
-    assert.equal(report.attention, attention, error);
+    assert.equal(report.attention, "error", error);
     assert.equal(report.turn_completed, false, error);
     assert.equal(report.turn_failure, turnFailure, error);
   }

@@ -53,9 +53,13 @@ test("prompt, tool results, permission prompts and stop map to working, attentio
   assert.equal(failed.turn_completed, false);
   assert.equal(failed.turn_completion_id, undefined);
   // A limit is typed, so a move to another account goes at once (#3246); any
-  // other failure stays an error with no type.
+  // other failure is a provider error, as Claude's own hook reads it.
   assert.equal(failed.turn_failure, "rate_limit");
-  for (const [error, turnFailure] of [["billing_error", "usage_limit"], ["server_error", undefined]]) {
+  // A later failure says its own reason, so the Host doesn't keep the limit.
+  assert.equal(report("StopFailure", { error: "server_error" }, directory).turn_failure, "provider_error");
+  for (const [error, turnFailure] of [
+    ["billing_error", "usage_limit"], ["server_error", "provider_error"], [undefined, "provider_error"],
+  ]) {
     report("UserPromptSubmit", { prompt: "Again" }, directory);
     const ended = report("StopFailure", { error }, directory);
     assert.equal(ended.attention, "error", error);
