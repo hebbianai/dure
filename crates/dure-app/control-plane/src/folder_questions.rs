@@ -258,7 +258,7 @@ pub(crate) async fn settle(
         },
     )
     .await?;
-    settle_held(state, &ended).await?;
+    crate::agent_spawn_discard::finish(state, &ended).await?;
     Ok(json!({ "schemaVersion": 1, "receipt": ended }))
 }
 

@@ -13,6 +13,7 @@ use hmux_client::{
 };
 use tokio::time::{Duration, Instant};
 
+use crate::managed_launch_left::{LaunchLeft, left_by};
 use crate::provider_turn_settings::ProviderTurnSettings;
 use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1 as ErrorKind, StructuredProviderRuntimeErrorV1 as Error,
@@ -410,6 +411,43 @@ pub(super) async fn reconcile_existing_managed_connection_driver(
         ))
         | Ok(Err(_))
         | Err(_) => ManagedConnectionDriverExistingOutcome::RetrySame,
+    }
+}
+
+/// What the launch of `files`' provider left, without claiming its cleanup:
+/// a claim on an unfinished launch would keep a retry from starting it.
+pub(super) async fn managed_connection_driver_left(
+    configuration: &ManagedStructuredRuntimeConfiguration,
+    workspace_id: &str,
+    files: &RuntimeFiles,
+) -> LaunchLeft {
+    let (session_id, idempotency_key) = match resolve_managed_create_checkpoint(files, workspace_id)
+    {
+        Ok(ManagedCreateCheckpointResolution::Missing) => {
+            (files.session_id.clone(), files.idempotency_key.clone())
+        }
+        Ok(
+            ManagedCreateCheckpointResolution::Prepared {
+                session_id,
+                idempotency_key,
+            }
+            | ManagedCreateCheckpointResolution::Effective {
+                session_id,
+                idempotency_key,
+            },
+        ) => (session_id, idempotency_key),
+        Err(_) => return LaunchLeft::Unknown,
+    };
+    match ManagedCreateReconcileRequest::new(idempotency_key, session_id, workspace_id) {
+        Ok(launch) => {
+            left_by(
+                &configuration.hmux_runtime,
+                &configuration.discovery_root,
+                launch,
+            )
+            .await
+        }
+        Err(_) => LaunchLeft::Unknown,
     }
 }
 

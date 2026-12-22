@@ -33,7 +33,13 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for StartedLauncher
 }
 
 async fn backend() -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
-    let (root, mut state, launcher, deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
+    backend_launching(vec![LaunchOutcome::Succeed]).await
+}
+
+async fn backend_launching(
+    outcomes: Vec<LaunchOutcome>,
+) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
+    let (root, mut state, launcher, deliverer) = fixture(outcomes).await;
     state.credential_aware_workflow_launcher = Arc::new(StartedLauncher(launcher.clone()));
     make_fixture_mutation_authority(&mut state);
     state.phone_hub.host(Weak::new()).await.unwrap();
@@ -49,24 +55,34 @@ fn install_codex_chat(
     state: &mut ServiceState,
     script: &str,
 ) -> Arc<Conversations> {
+    let dir = root.path().canonicalize().unwrap();
+    serve_codex_chat(&dir, None, &dir, state, script)
+}
+
+fn serve_codex_chat(
+    dir: &Path,
+    hmux_runtime: Option<&Path>,
+    discovery: &Path,
+    state: &mut ServiceState,
+    script: &str,
+) -> Arc<Conversations> {
     use crate::managed_structured_runtime::{
         ManagedProviderExecutable, ManagedProviderKind, ManagedStructuredRuntimeConfiguration,
         ManagedStructuredRuntimeManager,
     };
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = root.path().canonicalize().unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
     let cli = dir.join("codex");
     crate::fixture_executable::write_fixture_executable(&cli, script);
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         "generation-1",
         ManagedProviderExecutable::new(ManagedProviderKind::Codex, &cli),
         &cli,
-        &cli,
-        &dir,
-        &dir,
-        &dir,
+        hmux_runtime.unwrap_or(&cli),
+        discovery,
+        dir,
+        dir,
     )
     .unwrap();
     let service = Arc::new(Conversations::new(state.store.clone()));
@@ -777,4 +793,370 @@ echo '{"type":"turn.completed"}'
         binding.provider_conversation_ref.as_deref(),
         Some("889433a9-049b-4b5a-af2f-8a8be49e0a34")
     );
+}
+
+async fn discard(state: &ServiceState, operation: &Value) -> Result<Value, BackendDispatchError> {
+    let mut wire = orchestration_backend_request(state, "discard", "", Value::Null);
+    wire.operation = agent_spawn_discard::OPERATION.into();
+    wire.expected.required_capabilities = vec!["agent_spawn.discard.v1".into()];
+    wire.body = json!({"schemaVersion":1, "operationId":operation});
+    dispatch(state, &wire).await
+}
+
+fn project_note(key: &str) -> Value {
+    let mut request = note(
+        key,
+        json!({"kind":"project","projectId":"child-result-project"}),
+    );
+    request.as_object_mut().unwrap().remove("worktree");
+    request
+}
+
+async fn recorded(state: &ServiceState, key: &str) -> dure_app::AgentSpawnJournalReceiptV1 {
+    use dure_app::AgentSpawnJournalStore as _;
+    state
+        .store
+        .agent_spawn_receipt_by_idempotency_key(key)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn is_here(state: &ServiceState, run: &dure_app::AgentSpawnJournalReceiptV1) -> bool {
+    let agent = dure_team::id::AgentRef::new(run.plan.agent_id.as_str()).unwrap();
+    crate::phone_hub::personal_ops::here(state, &agent)
+        .await
+        .unwrap()
+}
+
+/// A failed start could not be removed: nothing but its own retry took it (#3532).
+#[tokio::test]
+async fn a_start_that_never_ran_is_discarded_once_and_keeps_its_note_and_worktree() {
+    let (_root, state, launcher, _) =
+        backend_launching(vec![LaunchOutcome::Fail("launch_failed")]).await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let sent = start(&state, project_note("failed")).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "retry_required", "{sent}");
+    let run = recorded(&state, "failed").await;
+    assert!(is_here(&state, &run).await);
+    let worktree = run
+        .checkout_registration
+        .as_ref()
+        .unwrap()
+        .instance
+        .canonical_path
+        .clone();
+
+    let operation = json!(run.operation_id);
+    let ended = discard(&state, &operation).await.unwrap();
+    assert_eq!(ended["receipt"]["state"], "failed", "{ended}");
+    assert_eq!(ended["receipt"]["terminalCode"], "agent_spawn_discarded");
+    assert_eq!(discard(&state, &operation).await.unwrap(), ended);
+    assert!(!is_here(&state, &run).await);
+    assert!(Path::new(&worktree).join(".git").exists());
+
+    let taken = state.store.occupied_agent_names().await.unwrap();
+    assert!(!taken.contains(&run.plan.request.agent_name), "{taken:?}");
+
+    // The same request reads the ended Run and starts nothing.
+    let again = start(&state, project_note("failed")).await.unwrap();
+    assert_eq!(again["receipt"], ended["receipt"]);
+    assert_eq!(launcher.requests().len(), 1);
+    let conversation = sent["conversation"]["conversation"].clone();
+    assert_eq!(again["conversation"]["conversation"], conversation);
+    let kept = messages(&state, conversation).await;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["body"], "Write release notes");
+}
+
+#[tokio::test]
+async fn a_run_left_at_its_plan_is_discarded() {
+    let (_root, state, launcher, _) = backend().await;
+    let mut request = note("planned", json!({"kind":"no_project"}));
+    request["prepareOnly"] = json!(true);
+    start(&state, request).await.unwrap();
+    let run = recorded(&state, "planned").await;
+    assert_eq!(run.state, dure_app::AgentSpawnJournalStateV1::Applying);
+    let ended = discard(&state, &json!(run.operation_id)).await.unwrap();
+    assert_eq!(ended["receipt"]["state"], "failed", "{ended}");
+    assert!(launcher.requests().is_empty());
+}
+
+/// A backend that ends inside a stage leaves a Run no retry goes on with by
+/// itself. An interrupted discard leaves the same.
+#[tokio::test]
+async fn a_run_cut_off_inside_a_stage_is_discarded() {
+    let (_root, state, launcher, _) = backend().await;
+    let mut request = note("cut-off", json!({"kind":"no_project"}));
+    request["prepareOnly"] = json!(true);
+    start(&state, request).await.unwrap();
+    let run = recorded(&state, "cut-off").await;
+    let dure_app::AgentSpawnRecoveryDirectiveV1::Continue {
+        stage,
+        next_attempt,
+    } = run.recovery
+    else {
+        panic!("a planned Run goes on with its first stage")
+    };
+    let cut = agent_spawn_apply::prepare_stage(&state.store, &run, stage, next_attempt)
+        .await
+        .unwrap();
+    assert_eq!(
+        cut.state,
+        dure_app::AgentSpawnJournalStateV1::InspectBeforeRetry
+    );
+    let ended = discard(&state, &json!(run.operation_id)).await.unwrap();
+    assert_eq!(ended["receipt"]["state"], "failed", "{ended}");
+    assert!(launcher.requests().is_empty());
+}
+
+/// A discard can come between a start's plan and its note.
+#[tokio::test]
+async fn a_start_whose_run_was_discarded_after_its_plan_keeps_no_note() {
+    let (_root, state, launcher, _) = backend().await;
+    let request = note("overtaken", json!({"kind":"no_project"}));
+    let mut plan = request.clone();
+    plan["prepareOnly"] = json!(true);
+    start(&state, plan).await.unwrap();
+    let run = recorded(&state, "overtaken").await;
+    let guard = state.agent_operations.acquire(&run.plan.agent_id).await;
+    let (sent, ()) = tokio::join!(start(&state, request), async {
+        // Long enough for the start to reach the lock. Ending the Run sooner
+        // is the same answer by an easier way.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        agent_spawn_discard::end(&state.store, run.clone())
+            .await
+            .unwrap();
+        drop(guard);
+    });
+    let sent = sent.unwrap();
+    assert_eq!(sent["receipt"]["state"], "failed", "{sent}");
+    assert_eq!(sent["conversation"], Value::Null);
+    assert!(launcher.requests().is_empty());
+}
+
+/// Only the provider's Chat runtime can say that a failed Chat left nothing
+/// running.
+#[tokio::test]
+async fn a_failed_chat_is_discarded_once_its_runtime_says_nothing_runs() {
+    use dure_app::AgentTimelineStore as _;
+
+    let (root, mut state, launcher, _) = backend().await;
+    state.agent_providers =
+        Arc::new(crate::provider_extension::test_codex_structured_agent_provider_registry());
+    install_codex_chat(&root, &mut state, "#!/bin/sh\nexit 1\n");
+    let mut request = note("chat", json!({"kind":"no_project"}));
+    request
+        .as_object_mut()
+        .unwrap()
+        .remove("interactionPreference");
+    let sent = start(&state, request).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "retry_required", "{sent}");
+    let run = recorded(&state, "chat").await;
+    let bound = state
+        .store
+        .agent_interaction_for_agent(&run.plan.agent_id)
+        .await
+        .unwrap();
+    assert!(bound.is_some(), "{sent}");
+
+    let runtimes = std::mem::take(&mut state.structured_runtimes);
+    let refused = discard(&state, &json!(run.operation_id)).await.unwrap_err();
+    assert_eq!(refused.code, "agent_spawn_discard_runtime_unreadable");
+    assert_eq!(recorded(&state, "chat").await, run);
+
+    state.structured_runtimes = runtimes;
+    let ended = discard(&state, &json!(run.operation_id)).await.unwrap();
+    assert_eq!(ended["receipt"]["state"], "failed", "{ended}");
+    assert!(launcher.requests().is_empty());
+}
+
+/// Whichever of a start and a discard comes first, the other is refused.
+#[tokio::test]
+async fn a_discard_and_a_late_start_never_both_happen() {
+    let (_root, state, launcher, _) = backend_launching(vec![
+        LaunchOutcome::Fail("launch_failed"),
+        LaunchOutcome::Succeed,
+        LaunchOutcome::Fail("launch_failed"),
+    ])
+    .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+
+    // The start goes on after the discard read its Run.
+    start(&state, project_note("start-first")).await.unwrap();
+    let read = recorded(&state, "start-first").await;
+    let sent = start(&state, project_note("start-first")).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "succeeded", "{sent}");
+    let late = agent_spawn_discard::end(&state.store, read.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(late.code, "agent_spawn_revision_conflict");
+    let refused = discard(&state, &json!(read.operation_id))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, agent_spawn_discard::HAS_RUNTIME);
+    assert_eq!(refused.disposition, BackendFailureDispositionV1::Terminal);
+    let after = recorded(&state, "start-first").await;
+    assert_eq!(after.state, dure_app::AgentSpawnJournalStateV1::Succeeded);
+    assert!(is_here(&state, &after).await);
+
+    // The discard ends the Run a start had read.
+    start(&state, project_note("discard-first")).await.unwrap();
+    let read = recorded(&state, "discard-first").await;
+    discard(&state, &json!(read.operation_id)).await.unwrap();
+    let late = apply_agent_spawn(
+        &state,
+        &BackendRequestAuthority {
+            backend_id: state.descriptor.backend_id.clone(),
+            generation: state.descriptor.generation.clone(),
+        },
+        agent_spawn_apply::AgentSpawnApplyBody {
+            schema_version: 1,
+            operation_id: read.operation_id,
+            plan_token: read.plan.plan_token,
+            expected_last_sequence: read.last_sequence,
+            prompt: Some("Write release notes".into()),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(late.code, "agent_spawn_revision_conflict");
+    assert_eq!(launcher.requests().len(), 3);
+}
+
+/// A launch can fail after its provider started. Ending that Run would leave
+/// the provider running with nothing that names it.
+#[tokio::test]
+async fn a_run_whose_provider_started_unrecorded_is_not_discarded() {
+    use hmux_client::recovery_journal::managed_create_ledger::{self, ManagedCreateLedgerState};
+
+    let (_root, state, _, _) = backend_launching(vec![LaunchOutcome::Fail("binding_failed")]).await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    start(&state, project_note("unrecorded")).await.unwrap();
+    let run = recorded(&state, "unrecorded").await;
+    let dure_app::AgentSpawnLaunchPlanV1::NativeCli { session_id, .. } = &run.plan.launch else {
+        panic!("the note asks for a terminal")
+    };
+    let workspace_id = run.plan.workspace_id.as_str();
+    let key = agent_spawn_apply::launch_key(&run.operation_id);
+    let discovery = &state.hmux_identity.discovery_root;
+    let ManagedCreateLedgerState::Prepared(mut launch) =
+        managed_create_ledger::reserve(discovery, workspace_id, session_id, &key, &"a".repeat(64))
+            .unwrap()
+    else {
+        panic!("the launch must begin prepared")
+    };
+    launch.checkpoint_pre_spawn_absence().unwrap();
+    launch
+        .mark_spawn_reserved(hmux_client::ProcessDescriptor {
+            process_id: 999_981,
+            start_marker: "999981-1".into(),
+        })
+        .unwrap();
+    launch.release_with_barrier_proof().unwrap();
+    let created = hmux_client::ManagedCreateReceipt::new(
+        key.as_str(),
+        session_id.as_str(),
+        workspace_id,
+        "codex",
+        hmux_client::PermissionMode::Default,
+        discovery,
+        hmux_client::ManagedCreateOutcome::Created,
+    )
+    .unwrap()
+    .with_generation_fence(
+        hmux_client::ManagedCreateGenerationFence::new("runner", "instance", 5, "host", "terminal")
+            .unwrap(),
+    )
+    .unwrap();
+    launch
+        .complete(serde_json::to_string(&created).unwrap())
+        .unwrap();
+
+    let refused = discard(&state, &json!(run.operation_id)).await.unwrap_err();
+    assert_eq!(
+        refused.code,
+        agent_spawn_discard::HAS_RUNTIME,
+        "{refused:?}"
+    );
+    assert_eq!(recorded(&state, "unrecorded").await, run);
+
+    // A retry that ended before its launch leaves the same provider running.
+    let dure_app::AgentSpawnRecoveryDirectiveV1::RetryRequired {
+        stage,
+        failed_attempt,
+        ..
+    } = run.recovery
+    else {
+        panic!("the launch failed")
+    };
+    let retried = agent_spawn_apply::append(
+        &state.store,
+        &run,
+        dure_app::AgentSpawnJournalEventBodyV1::RetryAuthorized {
+            stage,
+            failed_attempt,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(retried.state, dure_app::AgentSpawnJournalStateV1::Applying);
+    let refused = discard(&state, &json!(run.operation_id)).await.unwrap_err();
+    assert_eq!(refused.code, agent_spawn_discard::HAS_RUNTIME);
+    assert_eq!(recorded(&state, "unrecorded").await, retried);
+}
+
+/// A launch that Hmux really began leaves its record unfinished, and a retry
+/// leaves another for its successor. Both are settled by a discard (#3532).
+#[tokio::test]
+#[ignore = "requires isolated real Hmux; run pnpm test:hmux-failed-start"]
+async fn a_start_whose_host_failed_twice_is_discarded_with_real_hmux() {
+    let (root, mut state, _, _) = backend().await;
+    let provider = root.path().canonicalize().unwrap().join("codex");
+    // It passes every check before the launch, and nothing can run it.
+    let broken = "#!/nonexistent/interpreter\n";
+    crate::fixture_executable::write_fixture_executable(&provider, broken);
+    state.agent_providers = Arc::new(crate::provider_extension::test_agent_provider_registry(
+        provider.to_str().unwrap(),
+    ));
+    let hmux = real_hmux::RealHmux::install(root, &mut state);
+    let recorded_launches = || fs::read_dir(&hmux.discovery).unwrap().count();
+
+    let terminal = note("terminal", json!({"kind":"no_project"}));
+    for _ in 0..2 {
+        let sent = start(&state, terminal.clone()).await.unwrap();
+        assert_eq!(sent["receipt"]["state"], "retry_required", "{sent}");
+        assert_eq!(
+            sent["receipt"]["recovery"]["stage"], "runtime_launch",
+            "{sent}"
+        );
+    }
+    assert!(recorded_launches() > 0, "the launch must reach Hmux");
+    let run = recorded(&state, "terminal").await;
+    let ended = discard(&state, &json!(run.operation_id)).await.unwrap();
+    assert_eq!(ended["receipt"]["state"], "failed", "{ended}");
+    assert!(!is_here(&state, &run).await);
+
+    state.agent_providers =
+        Arc::new(crate::provider_extension::test_codex_structured_agent_provider_registry());
+    let runtime = state.hmux_identity.runtime_executable_path.clone();
+    let chats = hmux.root.canonicalize().unwrap().join("chats");
+    fs::create_dir(&chats).unwrap();
+    serve_codex_chat(&chats, Some(&runtime), &hmux.discovery, &mut state, broken);
+    let mut chat = note("chat", json!({"kind":"no_project"}));
+    chat.as_object_mut()
+        .unwrap()
+        .remove("interactionPreference");
+    for _ in 0..2 {
+        let sent = start(&state, chat.clone()).await.unwrap();
+        assert_eq!(sent["receipt"]["state"], "retry_required", "{sent}");
+        assert_eq!(
+            sent["receipt"]["recovery"]["stage"], "structured_launch",
+            "{sent}"
+        );
+    }
+    let run = recorded(&state, "chat").await;
+    let ended = discard(&state, &json!(run.operation_id)).await.unwrap();
+    assert_eq!(ended["receipt"]["state"], "failed", "{ended}");
+    assert!(!is_here(&state, &run).await);
 }

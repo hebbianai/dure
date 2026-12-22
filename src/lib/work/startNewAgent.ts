@@ -185,6 +185,18 @@ function missingReceipt(call: DureBackendResponse): boolean {
 	return call.result.receipt === null;
 }
 
+/** Whoever removed the agent, or didn't trust its folder, ended its Run, so
+ * this key starts nothing more. */
+function removedRun(call: DureBackendResponse): boolean {
+	return asRecord(call.result.receipt)?.state === "failed";
+}
+
+function whyEnded(call: DureBackendResponse): string {
+	return asRecord(call.result.receipt)?.terminalCode === FOLDER_TRUST_DECLINED
+		? t("agents.startFailure.folderNotTrusted")
+		: t("work.new.notStarted");
+}
+
 async function unlock(
 	attempt: NewAgentAttempt,
 	cause: unknown,
@@ -227,6 +239,8 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			if (!attempt.uncertain)
 				return unlock(attempt, new Error(t("work.new.notStarted")));
 			if (request.checkOnly) throw new Error(t("work.new.startPending"));
+		} else if (removedRun(status)) {
+			return unlock(attempt, new Error(whyEnded(status)));
 		} else {
 			if (!attempt.uncertain) {
 				attempt.uncertain = true;
@@ -303,7 +317,9 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			}
 			throw agentRunTransportError(cause);
 		});
-	return completeStart(request, attempt.prepared, await folderAnswered(attempt, call));
+	const settled = await folderAnswered(attempt, call);
+	if (removedRun(settled)) return unlock(attempt, new Error(whyEnded(settled)));
+	return completeStart(request, attempt.prepared, settled);
 };
 
 /** How often New looks whether its start's folder question is answered. */
@@ -400,9 +416,7 @@ async function completeStart(
 				"agent_run_start_pending",
 			lifecycle.state === "prompt_delivery_uncertain"
 				? t("work.new.promptUncertain")
-				: lifecycle.terminalCode === FOLDER_TRUST_DECLINED
-					? t("agents.startFailure.folderNotTrusted")
-					: lifecycle.terminalCode
+				: lifecycle.terminalCode
 					? t("agents.startFailure.general")
 					: t("work.new.startPending"),
 			details,

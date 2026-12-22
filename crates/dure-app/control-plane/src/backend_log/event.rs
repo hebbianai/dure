@@ -82,6 +82,11 @@ impl LogField for SystemCode {
 /// path. None for a refusal of Dure's own.
 pub(crate) trait SystemRefusal {
     fn system_code(&self) -> Option<SystemCode>;
+
+    /// What kind of failure it is, for an error that has a code for it.
+    fn reason(&self) -> Option<Reason> {
+        None
+    }
 }
 
 impl SystemRefusal for std::io::Error {
@@ -574,6 +579,7 @@ log_codes! {
         AgentRuntimeRepair => "agent_runtime.repair",
         AgentSpawnStart => "agent_spawn.start",
         AgentSpawnApply => "agent_spawn.apply",
+        AgentSpawnDiscard => "agent_spawn.discard",
         AgentSpawnList => "agent_spawn.list",
         SessionsShow => "sessions.show",
         StorageInspect => "storage.inspect",
@@ -594,13 +600,91 @@ log_codes! {
         SlowStatementLog => "slow_statement_log",
         WorkspaceEnvironment => "workspace_environment",
         AccountUsage => "account_usage",
+        /// Whether a phone is paired here.
+        PhoneNote => "phone_note",
+        /// The sidebar as phones are shown it.
+        Sidebar => "sidebar",
+        /// How phones reach the person's servers.
+        ServerRoutes => "server_routes",
+        /// Which alerts phones were sent.
+        PhoneAlerts => "phone_alerts",
+        /// The phone identities that were replaced here.
+        RetiredIdentity => "retired_identity",
+        /// How many notices agents sent today.
+        NoticeCount => "notice_count",
+        /// Whether team chat is on.
+        TeamSwitch => "team_switch",
+        /// The folder of all teams hosted here.
+        TeamFolder => "team_folder",
+        /// What a deleted team left.
+        RemovedTeam => "removed_team",
+        /// The key that seals where a watcher of a team or of Work is.
+        WatchKey => "watch_key",
+        /// What was done to the teams and the workspace kept here.
+        TeamAudit => "team_audit",
     }
 
     /// What was being done with it.
     FileStep {
         Create => "create",
+        Read => "read",
         Write => "write",
         Remove => "remove",
+        /// Moving one that can't be read out of the way.
+        SetAside => "set_aside",
+    }
+
+    /// What kept this backend from hosting the phones.
+    HostingStep {
+        /// Taking the lock that one backend holds.
+        Lock => "lock",
+        /// Reading which Agents are muted.
+        ReadMutes => "read_mutes",
+    }
+
+    /// Whom a link through the relay is for.
+    RelayLinkFor {
+        Phones => "phones",
+        Team => "team",
+    }
+
+    /// Why an alert did not reach a phone.
+    AlertUnsent {
+        /// One phone or more did not get it.
+        NotEveryPhone => "not_every_phone",
+        NameTooLong => "name_too_long",
+    }
+
+    /// What a team's store was asked for.
+    TeamStep {
+        /// Letting a member in.
+        Admit => "admit",
+        /// Answering one.
+        Serve => "serve",
+        Open => "open",
+        Close => "close",
+    }
+
+    /// Which step of the messages between the person and their Agents (Work).
+    WorkStep {
+        /// Going through what waits for the Agents.
+        Route => "route",
+        /// Deciding what an Agent gets.
+        Decide => "decide",
+        /// Handing an Agent its message.
+        HandOn => "hand_on",
+        /// Putting a message's file where its Agent opens it.
+        PutFile => "put_file",
+        /// Removing files that no message came for.
+        SweepFiles => "sweep_files",
+        KeepNotice => "keep_notice",
+        /// Taking back what a removed Agent asks.
+        WithdrawQuestions => "withdraw_questions",
+        /// Passing a question whose time came.
+        PassQuestion => "pass_question",
+        /// Telling its Agent so.
+        TellPassed => "tell_passed",
+        Close => "close",
     }
 
     /// Which step of a Chat's own work.
@@ -720,6 +804,7 @@ impl BackendOperation {
             "agent_runtime.repair" => Self::AgentRuntimeRepair,
             "agent_spawn.start" => Self::AgentSpawnStart,
             "agent_spawn.apply" => Self::AgentSpawnApply,
+            "agent_spawn.discard" => Self::AgentSpawnDiscard,
             "agent_spawn.list" => Self::AgentSpawnList,
             "sessions.show" => Self::SessionsShow,
             "storage.inspect" => Self::StorageInspect,
@@ -999,6 +1084,45 @@ log_events! {
     /// The backend runs in the systemd scope it was started from, and the
     /// system may end it together with what else runs there.
     shares_its_callers_scope(errno: Option<SystemCode>);
+
+    /// This backend can't host the phones yet. Tried again.
+    phones_not_hosted(step: HostingStep, errno: Option<SystemCode>);
+
+    /// Another backend is the current one, so this one let go of the phones.
+    phones_let_go();
+
+    /// The certificate of this computer's phone identity does not work, so
+    /// nobody reaches it over the relay.
+    relay_link_not_started(link: RelayLinkFor);
+
+    /// The app can't reach the part of the backend that hosts the phones.
+    screen_socket_failed(reason: Option<Reason>, errno: Option<SystemCode>);
+
+    /// An alert did not reach a phone.
+    phone_alert_not_sent(why: AlertUnsent);
+
+    /// An Agent's notice took long, by its parts.
+    notice_slow(
+        resolve: Duration,
+        keep: Duration,
+        admit: Duration,
+        alert: Duration,
+        total: Duration,
+    );
+
+    /// A team hosted here could not be opened, read, written or closed.
+    team_store_failed(step: TeamStep, reason: Option<Reason>, errno: Option<SystemCode>);
+
+    /// A development build takes a device that keeps its keys in a plain file.
+    team_test_keys_on();
+
+    /// A step of the messages between the person and their Agents failed.
+    work_step_failed(
+        step: WorkStep,
+        agent: Option<AgentId>,
+        reason: Option<Reason>,
+        errno: Option<SystemCode>,
+    );
 
     /// This many events were not written: too many at once, or the disk
     /// refused them.

@@ -29,6 +29,7 @@ mod ports;
 mod test_keys;
 #[cfg(test)]
 mod tests;
+mod trouble;
 mod watch;
 
 pub(crate) use attested::SignedCommand;
@@ -40,3 +41,4 @@ pub(crate) use personal::{
     PersonalWorkspace, Planned, Reading, Said, UploadError, Who,
 };
 pub(crate) use ports::system_clock;
+pub(crate) use trouble::record_work_failed;

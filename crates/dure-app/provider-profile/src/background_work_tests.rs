@@ -1389,6 +1389,42 @@ fn only_prompts_the_conversation_scheduled_leave_its_turns_scheduled() {
     }
 }
 
+/// An answer as Claude Code (2.1.353) records it, with why it stopped.
+fn answer(session: &mut Session, at: u64, stop_reason: &str, more: serde_json::Value) {
+    let mut record = json!({"type":"assistant","timestamp":iso(at),"message":{"role":"assistant","stop_reason":stop_reason,"content":[{"type":"text","text":"Done"}]}});
+    for (field, value) in more.as_object().unwrap() {
+        record[field] = value.clone();
+    }
+    session.push(record);
+}
+
+#[test]
+fn only_an_answer_that_ends_its_turn_finishes_one() {
+    let mut s = Session::new();
+    let finished_at = |s: &Session| {
+        s.write();
+        last_claude_turn_finished_at(&s.file)
+    };
+    prompt(&mut s, T0, Some("human"), json!({}));
+    assert_eq!(finished_at(&s), None);
+    answer(&mut s, T0 + 1_000, "end_turn", json!({}));
+    assert_eq!(finished_at(&s), Some(T0 + 1_000));
+
+    prompt(&mut s, T0 + 2_000, Some("scheduled"), json!({}));
+    answer(&mut s, T0 + 3_000, "tool_use", json!({}));
+    answer(&mut s, T0 + 4_000, "end_turn", json!({"isSidechain": true}));
+    // A usage limit refused the rest of the turn.
+    for stop_reason in ["stop_sequence", "end_turn"] {
+        answer(
+            &mut s,
+            T0 + 5_000,
+            stop_reason,
+            json!({"isApiErrorMessage": true, "error": "rate_limit"}),
+        );
+    }
+    assert_eq!(finished_at(&s), Some(T0 + 1_000));
+}
+
 #[test]
 fn a_part_of_the_file_that_was_skipped_may_hold_any_prompt() {
     let mut s = Session::new();

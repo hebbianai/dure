@@ -465,6 +465,25 @@ describe("New's shared start adapter", () => {
 		expect(fixture.status).toHaveBeenCalledWith(sent.requestId, route);
 		expect(readNewAgentAttempt()).toBeNull();
 	});
+	it.each(["status", "start"])(
+		"gives the draft back once %s says the agent was removed before it started",
+		async (reader) => {
+			fixture.request.mockRejectedValueOnce(new Error("Response lost"));
+			const sent = request();
+			await expect(startNewAgent(sent)).rejects.toThrow();
+			expect(readNewAgentAttempt()).not.toBeNull();
+			const removed = response({
+				state: "failed",
+				terminalCode: "agent_spawn_discarded",
+			});
+			if (reader === "status") fixture.status.mockResolvedValue(removed);
+			else fixture.request.mockResolvedValueOnce(removed);
+			const again = await startNewAgent(sent).catch((cause) => cause);
+			expect(again).toBeInstanceOf(NewAgentNotStarted);
+			expect(again.message).toBe(t("work.new.notStarted"));
+			expect(readNewAgentAttempt()).toBeNull();
+		},
+	);
 	it("checks the retained key on a successor generation of the same backend", async () => {
 		fixture.request.mockRejectedValueOnce(new Error("Response lost"));
 		const sent = request();

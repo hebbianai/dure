@@ -170,4 +170,14 @@ async fn dont_trust_ends_only_that_start() {
     start(&state, claude("third", &folder)).await.unwrap();
     assert_eq!(questions(&state).await.len(), 2);
     assert!(launcher.requests().is_empty());
+
+    // Removing an agent that waits takes its question and its prompt along.
+    let removed = json!({"schemaVersion":1, "operationId":asked[1]["operationId"]});
+    call(&state, agent_spawn_discard::OPERATION, removed)
+        .await
+        .unwrap();
+    let left = questions(&state).await;
+    assert_eq!(left.len(), 1);
+    assert_ne!(left[0]["operationId"], asked[1]["operationId"]);
+    assert_eq!(state.store.held_agent_starts().await.unwrap().len(), 1);
 }

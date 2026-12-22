@@ -14,6 +14,7 @@
 //! process is alive at all is the Host's fact, not this reader's: callers
 //! gate the list with it.
 use crate::transcript::bounded_suffix;
+use dure_provider_transcript::final_turn::claude_turn_ended;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
@@ -261,6 +262,17 @@ pub(crate) fn only_scheduled_claude_turns_since_at(
     .unwrap_or(false)
 }
 
+/// When the last turn in `conversation_file` that came to its own end did: the
+/// provider answered it to the last word. A turn an API error ended, such as a
+/// usage limit, or a person interrupted, did not. `None` when the file can't
+/// say.
+pub fn last_claude_turn_finished_at(conversation_file: &Path) -> Option<u64> {
+    with_scan(conversation_file, &Limits::default(), |scan| {
+        scan.turn_finished_at
+    })
+    .flatten()
+}
+
 fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -384,6 +396,8 @@ struct Scan {
     other_prompt_at: Option<u64>,
     /// When the last report of a background task came.
     task_report_at: Option<u64>,
+    /// When the last answer came that ended its turn.
+    turn_finished_at: Option<u64>,
     /// The file's start was skipped, and no record read since says when.
     start_skipped: bool,
 }
@@ -557,10 +571,24 @@ impl Scan {
         }
     }
 
+    /// Keeps when the answer in `record` came, if it ended the
+    /// conversation's own turn. What Claude Code writes for an API error is
+    /// its own message, which ends none.
+    fn note_answer(&mut self, record: &Value, at: u64) {
+        if claude_turn_ended(record)
+            && !is_true(record.get("isApiErrorMessage"))
+            && !is_true(record.get("isSidechain"))
+        {
+            self.turn_finished_at = self.turn_finished_at.max(Some(at));
+        }
+    }
+
     fn line(&mut self, line: &str) {
         // Most lines are messages and tool output; parse only those that can
-        // start or end background work or a scheduled prompt, or are a prompt.
+        // start or end background work or a scheduled prompt, are a prompt or
+        // end a turn.
         if !(line.contains("\"tool_use\"")
+            || line.contains("\"end_turn\"")
             || line.contains("\"type\":\"user\"")
             || line.contains("queued_command")
             || line.contains("\"tool_result\"")
@@ -582,7 +610,12 @@ impl Scan {
             self.note_prompt(&record, at);
         }
         match record.get("type").and_then(Value::as_str) {
-            Some("assistant") => collect_calls(&record, at, &mut self.calls, &mut self.ended),
+            Some("assistant") => {
+                if let Some(at) = at {
+                    self.note_answer(&record, at);
+                }
+                collect_calls(&record, at, &mut self.calls, &mut self.ended);
+            }
             Some("user") => {
                 // In an SDK session (2.1.346), Claude writes no fire record:
                 // a fired job's prompt comes as a meta prompt of its own.
