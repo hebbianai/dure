@@ -269,5 +269,50 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
 }
 
 #[cfg(test)]
+impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
+    /// An account in `folder` of `provider` that an Agent was started on,
+    /// then forgotten: what the Agent is bound with, and the folder.
+    pub(crate) async fn forgotten_login_for_test(
+        &self,
+        provider: &str,
+        folder: &str,
+    ) -> (AgentExecutionProfileV1, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let accounts = self.home.join("accounts");
+        for directory in [accounts.clone(), accounts.join(folder)] {
+            if !directory.exists() {
+                std::fs::create_dir(&directory).unwrap();
+            }
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let profile = self
+            .register(super::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: provider.into(),
+                reference_id: "acc-forgotten".into(),
+                profile_directory_name: folder.into(),
+            })
+            .await
+            .unwrap();
+        let forgotten = self
+            .forget(ForgetProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: provider.into(),
+                reference_id: profile.reference_id.clone(),
+            })
+            .await
+            .unwrap();
+        assert!(forgotten.registered);
+        (
+            AgentExecutionProfileV1::CredentialReference {
+                reference_id: profile.reference_id,
+                credential_generation: Some(profile.credential_generation),
+            },
+            accounts.join(folder).canonicalize().unwrap(),
+        )
+    }
+}
+
+#[cfg(test)]
 #[path = "provider_credential_profile_forget_tests.rs"]
 mod tests;

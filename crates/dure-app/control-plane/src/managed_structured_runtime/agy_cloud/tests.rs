@@ -387,3 +387,25 @@ async fn commands_and_unbound_followups_never_launch() {
     );
     assert!(p.file("args").is_empty());
 }
+
+/// A cloud Agent's next turn on an account the person forgot still runs on
+/// its folder (#3202).
+#[tokio::test]
+async fn a_forgotten_account_keeps_serving_its_cloud_agents_turns() {
+    let mut p = Pilot::new("ready").await;
+    let (login, folder) = p
+        .remote
+        .profiles
+        .forgotten_login_for_test("antigravity", "antigravity-work")
+        .await;
+    p.binding.execution_profile = login;
+    let login = p.remote.login(&p.binding).await.unwrap();
+    assert!(
+        login
+            .values()
+            .values()
+            .any(|value| std::path::Path::new(value) == folder),
+        "{:?}",
+        login.values()
+    );
+}

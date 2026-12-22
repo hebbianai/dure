@@ -366,3 +366,43 @@ fi
         format!("{}{}{}", steer.input, again.input, lost.input)
     );
 }
+
+/// A cloud Agent's next turn on an account the person forgot still runs on
+/// its folder (#3202).
+#[tokio::test]
+async fn a_forgotten_account_keeps_serving_its_cloud_agents_turns() {
+    let (dir, service, mut binding) = conversation_with_reference("claude", None).await;
+    let journal = Journal::new(service.clone(), &binding).await.unwrap();
+    let monitor = Monitor::new(
+        journal,
+        dir.path().into(),
+        Forge::at(dir.path().join("gh")),
+        &binding,
+    );
+    let provider = ClaudeCloud {
+        program: dir.path().join("claude"),
+        profiles: Arc::new(ProviderCredentialProfileRegistry::new(
+            dir.path().into(),
+            Arc::new(
+                SqliteDomainStore::open(dir.path().join("domain.sqlite"))
+                    .await
+                    .unwrap(),
+            ),
+        )),
+        first_message: AgentClientMessageIdV1::new("first").unwrap(),
+        monitor: Mutex::new(monitor),
+    };
+    let (login, folder) = provider
+        .profiles
+        .forgotten_login_for_test("claude", "claude-work")
+        .await;
+    binding.execution_profile = login;
+    let command = provider.command(&binding).await.unwrap();
+    assert!(
+        command
+            .as_std()
+            .get_envs()
+            .any(|(_, value)| value == Some(folder.as_os_str())),
+        "{command:?}"
+    );
+}
