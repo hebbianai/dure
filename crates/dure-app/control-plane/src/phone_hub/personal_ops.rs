@@ -27,7 +27,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dure_app::{AgentIdV1, DomainStore as _};
+use dure_app::{
+    AgentIdV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore as _, DomainStore as _,
+};
 use dure_team::frame::Cursor;
 use dure_team::host::{Answer, Command, PERSONAL_FEATURES, Query};
 use dure_team::id::{AgentRef, HomeId, PrincipalId};
@@ -37,7 +39,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{PhoneHubService, personal_direct, personal_files, switch_not_kept};
-use crate::agent_runtime_projection::read_from;
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::team::{Decided, Opened, PersonalError, PersonalWorkspace, Who};
 use crate::{BackendDispatchError, ServiceState};
@@ -426,7 +428,7 @@ async fn present(
 }
 
 /// Whether this backend runs the agent it names so.
-pub(super) async fn here(
+pub(crate) async fn here(
     state: &ServiceState,
     agent: &AgentRef,
 ) -> Result<bool, BackendDispatchError> {
@@ -437,7 +439,8 @@ pub(super) async fn here(
 }
 
 /// Whether this backend no longer has `agent`: it keeps no record of it, or
-/// its removal has stopped it, after which it never runs here again. Until
+/// its removal has stopped it, or its start was discarded before it ran
+/// (#3532), after which it never runs here again. Until
 /// then the stop can be refused, and the agent runs on. A removed agent's
 /// record stays until its removal is finished.
 pub(super) async fn removed(
@@ -451,7 +454,13 @@ pub(super) async fn removed(
         return Ok(true);
     }
     let observed = read_from(&state.store, agent).await.map_err(failed)?;
-    Ok(observed.is_removed())
+    if !matches!(observed, AgentRuntimeObservedV1::Unmanaged) {
+        return Ok(observed.is_removed());
+    }
+    let run = state.store.agent_spawn_receipt_by_agent_id(agent).await;
+    Ok(run
+        .map_err(|error| failed(error.to_string()))?
+        .is_some_and(|run| run.state == AgentSpawnJournalStateV1::Failed))
 }
 
 /// What an agent this backend removed leaves its person (#2843): its open

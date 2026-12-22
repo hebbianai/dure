@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { backendRequestFailure } from "./backend-request-failure.mjs";
+import { backendUpdateAdvice } from "./backend-release-record.mjs";
+import { backendRequestFailure, CAPABILITY_MISSING } from "./backend-request-failure.mjs";
 import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
 import {
   canonicalAgentStopApplyRevisionV1,
@@ -30,6 +31,7 @@ removed through its Run record on the backend selected by --backend,
 DURE_BACKEND_PROFILE or the local backend; select it by its Agent ID, operation
 ID or Run name. project/name and --target-panel-id need the app.
 Omit --yes only in an interactive terminal to confirm there.
+A Run whose Agent never started is ended as failed and removed the same way.
 Uses dispatch.stop for backend-owned Agents; no /exit or terminal key injection.
 After an uncertain response, retry the same Agent ID to reconcile the recorded
 stop before cleanup. A successful receipt confirms cleanup; a failure does not.
@@ -164,6 +166,34 @@ function refusedAsStalePlan(error) {
     error.details?.code === "agent_dispatch_stop_conflict" && error.details?.disposition === "stale_generation";
 }
 
+const DISCARD = "agent_spawn.discard";
+const DISCARD_CAPABILITY = "agent_spawn.discard.v1";
+/** Launch states whose agent may never have had a runtime to stop. */
+const DISCARDABLE_LAUNCHES = new Set(["applying", "retry_required", "failed"]);
+
+/** Ends a Run whose agent never got a runtime, or says why its removal is a
+ * stop: `{ discarded }`, `{ outdated: true }` for a backend that can't
+ * discard, or `{}` when the backend finds a runtime. */
+async function discardRun(run, backend, requestBackend) {
+  if (!DISCARDABLE_LAUNCHES.has(run.launchState)) return {};
+  let receipt;
+  try {
+    const response = await requestBackend(backend.profile, {
+      requestId: randomUUID(), operation: DISCARD, requiredCapabilities: [DISCARD_CAPABILITY],
+      body: { schemaVersion: 1, operationId: run.operationId },
+    }, backend.transportOptions);
+    receipt = response.result?.receipt;
+  } catch (error) {
+    if (CAPABILITY_MISSING.has(error?.code)) return { outdated: true };
+    if (error?.details?.code === "agent_spawn_discard_runtime_present") return {};
+    throw error;
+  }
+  if (receipt?.operationId !== run.operationId || receipt.plan?.agentId !== run.agentId || receipt.state !== "failed") {
+    throw invalidStopReceipt();
+  }
+  return { discarded: { operationId: run.operationId, launchState: receipt.state } };
+}
+
 /** The app's answer, naming the backend that has no Run record for the
  * selector either, so a Run on another backend can be selected. */
 function noRunRecord(appReceipt, backendId, selector) {
@@ -183,6 +213,7 @@ export async function collectRunRecordRemoval({
   let backend;
   let agent;
   let receipt;
+  let outdated;
   try {
     backend = await resolveBackend();
     if (!backend?.profile || backend.error) {
@@ -196,6 +227,9 @@ export async function collectRunRecordRemoval({
     const run = selection.run;
     if (!run) return noRunRecord(appReceipt, backend.profile.id, selector);
     agent = { id: run.agentId, name: run.name };
+    const { discarded, ...left } = await discardRun(run, backend, requestBackend);
+    if (discarded) return { ok: true, discarded, agent };
+    outdated = left.outdated;
     const request = async (operation, body) => {
       const response = await requestBackend(backend.profile, {
         requestId: randomUUID(), operation, requiredCapabilities: [operation], body,
@@ -249,11 +283,13 @@ export async function collectRunRecordRemoval({
     }
     return { ok: true, dispatchStop: receipt, agent };
   } catch (error) {
+    const failure = error instanceof RunRecordStopError
+      ? { code: error.code, message: error.message }
+      : backendRequestFailure(error, backend?.profile);
     return {
       ok: false,
-      error: error instanceof RunRecordStopError
-        ? { code: error.code, message: error.message }
-        : backendRequestFailure(error, backend?.profile),
+      error: outdated ? { ...failure, message: `${failure.message}. This backend can't remove an agent that ` +
+        `never started. ${backendUpdateAdvice(backend.profile)}.` } : failure,
       ...(receipt ? { dispatchStop: receipt } : {}),
       ...(agent ? { agent } : {}),
     };
@@ -262,7 +298,7 @@ export async function collectRunRecordRemoval({
 
 function agentStopReport(receipt, httpOk) {
   const valid = receipt && typeof receipt === "object" && typeof receipt.ok === "boolean" &&
-    (!receipt.ok || receipt.dispatchStop || receipt.stop || receipt.cleanup);
+    (!receipt.ok || receipt.dispatchStop || receipt.stop || receipt.cleanup || receipt.discarded);
   return {
     ...(valid ? receipt : { error: { code: "agent_stop_response_invalid", message: "The app did not return a stop receipt. Inspect the Agent before retrying." } }),
     apiVersion: "dure.agent-stop/v1", ok: Boolean(httpOk && valid && receipt.ok),
@@ -277,6 +313,7 @@ export function formatAgentRemovalReport(report, name) {
   }
   const label = report.agent?.name ?? name;
   if (report.dispatchStop) return `${label} stopped and removed (${report.dispatchStop.status})${report.dispatchStop.workspaceDisposition === "preserve" ? "; workspace preserved" : ""}`;
+  if (report.discarded) return `${label} removed; it never started. Its worktree and branch are kept.`;
   if (report.cleanup) return `${label} exited registration cleaned (${report.cleanup.sourceState || report.cleanup.reason}, ${report.cleanup.sessionId}, ${report.cleanup.workspaceId})`;
   return `${label} provider stopped (${report.stop.outcome}, ${report.stop.sessionId}, ${report.stop.workspaceId})`;
 }

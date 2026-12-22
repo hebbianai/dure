@@ -5,8 +5,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use dure_app::{
-    AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStore, AgentSpawnPromptDigestV1,
+    AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
+    AgentSpawnPromptDigestV1,
 };
+use dure_team::host::Settlement;
 use dure_team::id::{AgentRef, ClientId};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -261,6 +263,12 @@ pub(crate) async fn start(
         result["conversation"] = Value::Null;
         return Ok(result);
     }
+    // A discarded Run keeps its note and starts nothing again.
+    if receipt.state == AgentSpawnJournalStateV1::Failed {
+        let mut result = planned;
+        add_status(state, &receipt, &mut result).await?;
+        return Ok(result);
+    }
     // The journal accepted the Run. Preparation alone creates no folder,
     // project registration or conversation. Keep the message before launch
     // so an interrupted launch can never lose the person's first note.
@@ -337,7 +345,23 @@ pub(crate) async fn finish_note(
 ) -> Result<(), BackendDispatchError> {
     let (opened, home) = crate::phone_hub::personal_ops::opened(state, None).await?;
     opened
-        .finish_start_note(&home, note_client_id(receipt)?)
+        .finish_start_note(&home, note_client_id(receipt)?, Settlement::Taken)
+        .await
+        .map_err(|_| BackendDispatchError::from("agent_spawn_first_note_settlement_failed"))
+}
+
+/// The person's first note stays in its conversation, as never read, once
+/// its Run is discarded.
+pub(crate) async fn drop_note(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Result<(), BackendDispatchError> {
+    if !is_start(receipt) || !note_exists(state, receipt).await? {
+        return Ok(());
+    }
+    let (opened, home) = crate::phone_hub::personal_ops::opened(state, None).await?;
+    opened
+        .finish_start_note(&home, note_client_id(receipt)?, Settlement::Dropped)
         .await
         .map_err(|_| BackendDispatchError::from("agent_spawn_first_note_settlement_failed"))
 }

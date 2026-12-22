@@ -31,7 +31,13 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for StartedLauncher
 }
 
 async fn backend() -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
-    let (root, mut state, launcher, deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
+    backend_launching(vec![LaunchOutcome::Succeed]).await
+}
+
+async fn backend_launching(
+    outcomes: Vec<LaunchOutcome>,
+) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
+    let (root, mut state, launcher, deliverer) = fixture(outcomes).await;
     state.credential_aware_workflow_launcher = Arc::new(StartedLauncher(launcher.clone()));
     make_fixture_mutation_authority(&mut state);
     state.phone_hub.host(Weak::new()).await.unwrap();
@@ -775,4 +781,199 @@ echo '{"type":"turn.completed"}'
         binding.provider_conversation_ref.as_deref(),
         Some("889433a9-049b-4b5a-af2f-8a8be49e0a34")
     );
+}
+
+async fn discard(state: &ServiceState, operation: &Value) -> Result<Value, BackendDispatchError> {
+    let mut wire = orchestration_backend_request(state, "discard", "", Value::Null);
+    wire.operation = agent_spawn_discard::OPERATION.into();
+    wire.expected.required_capabilities = vec![agent_spawn_discard::CAPABILITY.into()];
+    wire.body = json!({"schemaVersion":1, "operationId":operation});
+    dispatch(state, &wire).await
+}
+
+fn project_note(key: &str) -> Value {
+    let mut request = note(
+        key,
+        json!({"kind":"project","projectId":"child-result-project"}),
+    );
+    request.as_object_mut().unwrap().remove("worktree");
+    request
+}
+
+async fn recorded(state: &ServiceState, key: &str) -> dure_app::AgentSpawnJournalReceiptV1 {
+    use dure_app::AgentSpawnJournalStore as _;
+    state
+        .store
+        .agent_spawn_receipt_by_idempotency_key(key)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn is_here(state: &ServiceState, run: &dure_app::AgentSpawnJournalReceiptV1) -> bool {
+    let agent = dure_team::id::AgentRef::new(run.plan.agent_id.as_str()).unwrap();
+    crate::phone_hub::personal_ops::here(state, &agent)
+        .await
+        .unwrap()
+}
+
+/// A failed start could not be removed: nothing but its own retry took it (#3532).
+#[tokio::test]
+async fn a_start_that_never_ran_is_discarded_once_and_keeps_its_note_and_worktree() {
+    let (_root, state, launcher, _) =
+        backend_launching(vec![LaunchOutcome::Fail("launch_failed")]).await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let sent = start(&state, project_note("failed")).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "retry_required", "{sent}");
+    let run = recorded(&state, "failed").await;
+    assert!(is_here(&state, &run).await);
+    let worktree = run
+        .checkout_registration
+        .as_ref()
+        .unwrap()
+        .instance
+        .canonical_path
+        .clone();
+
+    let operation = json!(run.operation_id);
+    let ended = discard(&state, &operation).await.unwrap();
+    assert_eq!(ended["receipt"]["state"], "failed", "{ended}");
+    assert_eq!(ended["receipt"]["terminalCode"], "agent_spawn_discarded");
+    assert_eq!(discard(&state, &operation).await.unwrap(), ended);
+    assert!(!is_here(&state, &run).await);
+    assert!(Path::new(&worktree).join(".git").exists());
+
+    // The same request reads the ended Run and starts nothing.
+    let again = start(&state, project_note("failed")).await.unwrap();
+    assert_eq!(again["receipt"], ended["receipt"]);
+    assert_eq!(launcher.requests().len(), 1);
+    let conversation = sent["conversation"]["conversation"].clone();
+    assert_eq!(again["conversation"]["conversation"], conversation);
+    let kept = messages(&state, conversation).await;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["body"], "Write release notes");
+}
+
+#[tokio::test]
+async fn a_run_left_at_its_plan_is_discarded() {
+    let (_root, state, launcher, _) = backend().await;
+    let mut request = note("planned", json!({"kind":"no_project"}));
+    request["prepareOnly"] = json!(true);
+    start(&state, request).await.unwrap();
+    let run = recorded(&state, "planned").await;
+    assert_eq!(run.state, dure_app::AgentSpawnJournalStateV1::Applying);
+    let ended = discard(&state, &json!(run.operation_id)).await.unwrap();
+    assert_eq!(ended["receipt"]["state"], "failed", "{ended}");
+    assert!(launcher.requests().is_empty());
+}
+
+/// Whichever of a start and a discard comes first, the other is refused.
+#[tokio::test]
+async fn a_discard_and_a_late_start_never_both_happen() {
+    let (_root, state, launcher, _) = backend_launching(vec![
+        LaunchOutcome::Fail("launch_failed"),
+        LaunchOutcome::Succeed,
+        LaunchOutcome::Fail("launch_failed"),
+    ])
+    .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+
+    // The start goes on after the discard read its Run.
+    start(&state, project_note("start-first")).await.unwrap();
+    let read = recorded(&state, "start-first").await;
+    let sent = start(&state, project_note("start-first")).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "succeeded", "{sent}");
+    let late = agent_spawn_discard::end(&state.store, read.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(late.code, "agent_spawn_revision_conflict");
+    let refused = discard(&state, &json!(read.operation_id))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, agent_spawn_discard::HAS_RUNTIME);
+    assert_eq!(refused.disposition, BackendFailureDispositionV1::Terminal);
+    let after = recorded(&state, "start-first").await;
+    assert_eq!(after.state, dure_app::AgentSpawnJournalStateV1::Succeeded);
+    assert!(is_here(&state, &after).await);
+
+    // The discard ends the Run a start had read.
+    start(&state, project_note("discard-first")).await.unwrap();
+    let read = recorded(&state, "discard-first").await;
+    discard(&state, &json!(read.operation_id)).await.unwrap();
+    let late = apply_agent_spawn(
+        &state,
+        &BackendRequestAuthority {
+            backend_id: state.descriptor.backend_id.clone(),
+            generation: state.descriptor.generation.clone(),
+        },
+        agent_spawn_apply::AgentSpawnApplyBody {
+            schema_version: 1,
+            operation_id: read.operation_id,
+            plan_token: read.plan.plan_token,
+            expected_last_sequence: read.last_sequence,
+            prompt: Some("Write release notes".into()),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(late.code, "agent_spawn_revision_conflict");
+    assert_eq!(launcher.requests().len(), 3);
+}
+
+/// A launch can fail after its provider started. Ending that Run would leave
+/// the provider running with nothing that names it.
+#[tokio::test]
+async fn a_run_whose_provider_started_unrecorded_is_not_discarded() {
+    use hmux_client::recovery_journal::managed_create_ledger::{self, ManagedCreateLedgerState};
+
+    let (_root, state, _, _) = backend_launching(vec![LaunchOutcome::Fail("binding_failed")]).await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    start(&state, project_note("unrecorded")).await.unwrap();
+    let run = recorded(&state, "unrecorded").await;
+    let dure_app::AgentSpawnLaunchPlanV1::NativeCli { session_id, .. } = &run.plan.launch else {
+        panic!("the note asks for a terminal")
+    };
+    let workspace_id = run.plan.workspace_id.as_str();
+    let key = agent_spawn_apply::launch_key(&run.operation_id);
+    let discovery = &state.hmux_identity.discovery_root;
+    let ManagedCreateLedgerState::Prepared(mut launch) =
+        managed_create_ledger::reserve(discovery, workspace_id, session_id, &key, &"a".repeat(64))
+            .unwrap()
+    else {
+        panic!("the launch must begin prepared")
+    };
+    launch.checkpoint_pre_spawn_absence().unwrap();
+    launch
+        .mark_spawn_reserved(hmux_client::ProcessDescriptor {
+            process_id: 999_981,
+            start_marker: "999981-1".into(),
+        })
+        .unwrap();
+    launch.release_with_barrier_proof().unwrap();
+    let created = hmux_client::ManagedCreateReceipt::new(
+        key.as_str(),
+        session_id.as_str(),
+        workspace_id,
+        "codex",
+        hmux_client::PermissionMode::Default,
+        discovery,
+        hmux_client::ManagedCreateOutcome::Created,
+    )
+    .unwrap()
+    .with_generation_fence(
+        hmux_client::ManagedCreateGenerationFence::new("runner", "instance", 5, "host", "terminal")
+            .unwrap(),
+    )
+    .unwrap();
+    launch
+        .complete(serde_json::to_string(&created).unwrap())
+        .unwrap();
+
+    let refused = discard(&state, &json!(run.operation_id)).await.unwrap_err();
+    assert_eq!(
+        refused.code,
+        agent_spawn_discard::HAS_RUNTIME,
+        "{refused:?}"
+    );
+    assert_eq!(recorded(&state, "unrecorded").await, run);
 }

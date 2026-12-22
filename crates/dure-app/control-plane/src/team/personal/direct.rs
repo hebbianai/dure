@@ -403,12 +403,14 @@ impl Opened {
         .await
     }
 
-    /// Only the spawn journal's successful delivery settles this held note.
-    /// An old Run has no such delivery and needs no new record.
+    /// Only the spawn journal's outcome settles this held note: its agent has
+    /// it, or never will. An old Run has no such delivery and needs no new
+    /// record.
     pub(crate) async fn finish_start_note(
         &self,
         home: &HomeId,
         client: ClientId,
+        settlement: dure_team::host::Settlement,
     ) -> Result<(), PersonalError> {
         let delivery = dure_team::id::DeliveryId::new(client.as_str())
             .map_err(|_| PersonalError::Unavailable("invalid first-note identity".into()))?;
@@ -433,7 +435,7 @@ impl Opened {
                         caller,
                         &Command::Settle {
                             delivery,
-                            settlement: dure_team::host::Settlement::Taken,
+                            settlement,
                         },
                     )
                 },
