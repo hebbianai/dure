@@ -10,14 +10,20 @@ import { useWorkListChoices } from "@/lib/work/workListStore";
 import { changeRow, noChoices, organizeWorkRows } from "@/lib/work/workSections";
 import { agentFixture } from "@/test/agentFixtures";
 
-const listed = vi.hoisted(() => ({ rows: [] as WorkRow[] }));
+const listed = vi.hoisted(() => ({
+	rows: [] as WorkRow[],
+	hints: {} as Record<string, string>,
+}));
 vi.mock("@/components/work/useWorkConversations", () => ({
 	useWorkConversations: () => {
 		const choices = useWorkListChoices();
 		const list = { rows: listed.rows, every: listed.rows };
 		const projectOf = (row: WorkRow) => {
 			const id = row.agent?.app.projectId;
-			return id ? { id, name: id } : undefined;
+			if (!id) return undefined;
+			const hint = listed.hints[id];
+			const name = id.split(":")[0];
+			return { id, name, ...(hint ? { hint } : {}) };
 		};
 		return { ...list, ...organizeWorkRows(list, choices, projectOf), choices, projectOf, selected: undefined };
 	},
@@ -29,6 +35,7 @@ import { WorkConversationList } from "@/components/work/WorkConversationList";
 
 afterEach(() => {
 	cleanup();
+	listed.hints = {};
 	useWorkListChoices.setState(noChoices);
 	useWorkConversationStore.setState({ all: false, dragged: null });
 });
@@ -149,6 +156,19 @@ describe("the Work list in groups (#2651)", () => {
 		listed.rows = [agent("a", "web"), { key: "far", waits: false }];
 		render(<WorkConversationList />);
 		expect(groups().map(([name]) => name)).toEqual(["web", t("work.row.other")]);
+	});
+
+	it("renders a project hint beside its heading when two projects share a name (#2174)", () => {
+		listed.hints = { "dure:local": "dev/dure", "dure:ssh": "build-box" };
+		listed.rows = [agent("a", "dure:local"), agent("b", "dure:ssh"), agent("c", "solo")];
+		render(<WorkConversationList />);
+		expect(groups()).toEqual([
+			["dure · build-box", "b"],
+			["dure · dev/dure", "a"],
+			["solo", "c"],
+		]);
+		expect(heading("dure · build-box").getAttribute("title")).toBe("dure · build-box");
+		expect(heading("solo").getAttribute("title")).toBe("solo");
 	});
 });
 

@@ -57,8 +57,14 @@ export interface TerminalAttachRecovery {
 	/** Whether another session holds the conversation is not known yet.
 	 * Resuming could only be refused, so nothing is offered meanwhile. */
 	readonly checkingContinuation?: boolean;
-	/** Another session does, and nothing here can show it. */
+	/** Another session does, and no listed Agent can be shown for it. */
 	readonly heldElsewhere?: boolean;
+	/** Monotonic count of completed writer checks; lets a refused Resume forget
+	 * its held-elsewhere failure once a later check confirms nobody holds it. */
+	readonly continuationCheckRevision?: number;
+	/** Opens the running unlisted session holding this conversation in Sessions.
+	 * Absent when the holder is only starting or Sessions cannot show it. */
+	readonly openHeldSession?: () => void;
 	/** No exact resume target exists (for example, no recorded provider
 	 * conversation, checkout, or project). Keeps the ended notice without
 	 * offering a Resume button that cannot work. */

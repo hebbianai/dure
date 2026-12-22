@@ -29,6 +29,7 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.showAgent": "显示 {name}",
 	"terminal.recovery.sameNameAgent": "另一个同名代理",
 	"terminal.recovery.heldElsewhere": "另一个会话正在继续此对话。",
+	"terminal.recovery.openInSessions": "在会话中打开",
 	"terminal.recovery.signInTitle": "需要登录",
 	"terminal.recovery.signInBody": "{account} 已退出登录或登录已过期，会话停在了登录界面。请重新登录或切换账号后再恢复。",
 	"terminal.recovery.signInBodyUnnamed": "此账号已退出登录或登录已过期，会话停在了登录界面。请重新登录或切换账号后再恢复。",
