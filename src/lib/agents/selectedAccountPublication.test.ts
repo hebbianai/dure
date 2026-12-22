@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { forgetDureProviderCredentialProfile } from "@/lib/ipc/dureAccountNames";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import {
 	publishDureSelectedAccounts,
 	registerDureProviderCredentialProfile,
@@ -9,11 +11,15 @@ import { useStore } from "@/store";
 import type { AccountProfile, Provider } from "@/types";
 import {
 	createSelectedAccountPublisher,
+	forgetAccountRegistration,
 	startSelectedAccountPublication,
 } from "./selectedAccountPublication";
 
 vi.mock("@/lib/ipc/cliLaunchAnswers", () => ({
 	publishCliLaunchAnswers: vi.fn(async () => {}),
+}));
+vi.mock("@/lib/ipc/dureAccountNames", () => ({
+	forgetDureProviderCredentialProfile: vi.fn(async () => true),
 }));
 vi.mock("@/lib/ipc/dureProviderCredentialProfile", async (original) => ({
 	...(await original<
@@ -41,22 +47,35 @@ function fixture() {
 		],
 		activeAccounts: { claude: "work" } as Partial<Record<Provider, string>>,
 	};
-	const register = vi.fn(async (_account: AccountProfile) => {});
+	const register = vi.fn(
+		async (_account: Pick<AccountProfile, "id" | "provider" | "dir">) => {},
+	);
+	const forget = vi.fn(
+		async (_account: Pick<AccountProfile, "id" | "provider">) => {},
+	);
 	const publish = vi.fn(
 		async (_accounts: Partial<Record<Provider, string>>) => {},
 	);
 	return {
 		state,
 		register,
+		forget,
 		publish,
+		registered: () => register.mock.calls.map(([{ id }]) => id),
 		published: () => publish.mock.calls.map(([accounts]) => accounts),
 		run: createSelectedAccountPublisher({
 			readState: () => (state.hydrated ? state : null),
 			register,
+			forget,
 			publish,
 		}),
 	};
 }
+
+const unanswered = () =>
+	new DureBackendRequestError("backend_transport_unavailable", "no answer", {
+		kind: "transport",
+	});
 
 describe("selected account publication", () => {
 	beforeEach(() => {
@@ -66,15 +85,12 @@ describe("selected account publication", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("registers and publishes the whole selection, once per selection", async () => {
+	it("registers every listed account and publishes the selection, once per change", async () => {
 		const f = fixture();
 		f.state.activeAccounts = { codex: "team", claude: "work" };
 		await f.run();
 		await f.run();
-		expect(f.register.mock.calls.map(([{ id }]) => id)).toEqual([
-			"work",
-			"team",
-		]);
+		expect(f.registered()).toEqual(["work", "home", "team"]);
 		expect(f.published()).toEqual([{ claude: "work", codex: "team" }]);
 
 		f.state.activeAccounts = { claude: undefined, codex: "team" };
@@ -87,7 +103,20 @@ describe("selected account publication", () => {
 		f.state.activeAccounts = {};
 		await f.run();
 		expect(f.published()).toEqual([{}]);
-		expect(f.register).not.toHaveBeenCalled();
+		expect(f.registered()).toEqual(["work", "home", "team"]);
+	});
+
+	it("registers an account added to the list, and none the registry can't take", async () => {
+		const f = fixture();
+		await f.run();
+		f.state.accounts = [
+			...f.state.accounts,
+			account("new", "claude"),
+			{ ...account("odd", "claude"), dir: "/accounts/not-claude" },
+		];
+		await f.run();
+		expect(f.registered().slice(3)).toEqual(["work", "home", "team", "new"]);
+		expect(f.published()).toEqual([{ claude: "work" }]);
 	});
 
 	it("waits for the saved selection instead of publishing the store's defaults", async () => {
@@ -125,7 +154,53 @@ describe("selected account publication", () => {
 		await f.run();
 		expect(f.published()).toEqual([{ claude: "work" }]);
 		await f.run();
-		expect(f.register).toHaveBeenCalledTimes(2);
+		expect(f.register).toHaveBeenCalledTimes(6);
+	});
+
+	it("forgets a removed account after a registration of it already on its way, and registers it no more", async () => {
+		const f = fixture();
+		let release!: () => void;
+		f.register.mockImplementation(async ({ id }) => {
+			if (id === "home") await new Promise<void>((resolve) => (release = resolve));
+		});
+		const publishing = f.run();
+		const [home] = f.state.accounts.filter(({ id }) => id === "home");
+		f.state.accounts = f.state.accounts.filter(({ id }) => id !== "home");
+		await f.run.forget(home);
+		expect(f.forget).not.toHaveBeenCalled();
+		release();
+		await publishing;
+		expect(f.forget.mock.calls).toEqual([[home]]);
+		const registeredHome = f.register.mock.calls.findIndex(
+			([{ id }]) => id === "home",
+		);
+		expect(f.register.mock.invocationCallOrder[registeredHome]).toBeLessThan(
+			f.forget.mock.invocationCallOrder[0],
+		);
+		expect(f.registered().slice(3)).toEqual(["work", "team"]);
+	});
+
+	it("forgets again on the next call only when the backend gave no answer", async () => {
+		const f = fixture();
+		const [work, home] = f.state.accounts;
+		f.state.accounts = [f.state.accounts[2]];
+		f.forget.mockRejectedValueOnce(unanswered());
+		await f.run.forget(work);
+		expect(f.forget.mock.calls).toEqual([[work]]);
+		await f.run();
+		await f.run();
+		expect(f.forget.mock.calls).toEqual([[work], [work]]);
+		f.forget.mockRejectedValueOnce(new Error("refused"));
+		await f.run.forget(home);
+		await f.run();
+		expect(f.forget.mock.calls).toEqual([[work], [work], [home]]);
+	});
+
+	it("keeps registered an account listed again under the same ID", async () => {
+		const f = fixture();
+		await f.run.forget(f.state.accounts[0]);
+		expect(f.forget).not.toHaveBeenCalled();
+		expect(f.registered()).toEqual(["work", "home", "team"]);
 	});
 });
 
@@ -162,6 +237,15 @@ describe("the app's selected account publication", () => {
 			expect(publish).toHaveBeenLastCalledWith({
 				appChannel: "stable",
 				accounts: {},
+			}),
+		);
+
+		expect(forgetDureProviderCredentialProfile).not.toHaveBeenCalled();
+		forgetAccountRegistration(account("work", "claude"));
+		await vi.waitFor(() =>
+			expect(forgetDureProviderCredentialProfile).toHaveBeenCalledWith({
+				providerId: "claude",
+				referenceId: "work",
 			}),
 		);
 

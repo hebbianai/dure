@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	inspectStandalone: vi.fn(),
@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
 	upgradeManagedShell: vi.fn(),
 	prepareConversion: vi.fn(),
 	commitConversion: vi.fn(),
+	accountClient: vi.fn(),
+	readAccounts: vi.fn(),
 }));
 
 vi.mock("@/lib/hmux/standalone/standaloneHmuxRecovery", () => ({
@@ -22,12 +24,17 @@ vi.mock("@/lib/hmux/managed/managedHmuxShellUpgrade", () => ({
 	tryUpgradeManagedHmuxShell: mocks.upgradeManagedShell,
 }));
 
+vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
+	createAccountRecoveryClient: mocks.accountClient,
+}));
+
 vi.mock("@/lib/hmux/conversion/hmuxSessionConversionWorkflow", () => ({
 	prepareHmuxSessionConversion: mocks.prepareConversion,
 	commitPreparedHmuxSessionConversion: mocks.commitConversion,
 }));
 
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
+import { t } from "@/lib/i18n";
 import { paneBindingLineage } from "@/lib/terminal/paneBindingLineage";
 import {
 	hmuxManagedBinding,
@@ -77,6 +84,7 @@ function managedReceipt(workspaceId: string) {
 beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.upgradeManagedShell.mockResolvedValue(undefined);
+	mocks.accountClient.mockReturnValue({ get: mocks.readAccounts });
 	useStore.setState({
 		agents: [],
 		sessionAgent: {},
@@ -324,4 +332,50 @@ it("does not overwrite a newer managed generation", async () => {
 
 	expect(persistParameters).not.toHaveBeenCalled();
 	expect(useStore.getState().hmuxSessionMetadata).toEqual({});
+});
+
+describe("a managed terminal's account", () => {
+	const binding = {
+		...hmuxManagedBinding(
+			"managed-source",
+			"workspace-1",
+			"account-1",
+			undefined,
+			sourceFence,
+		),
+		createIdempotencyKey: "create-source",
+	};
+	const restart = () =>
+		executeLocalHmuxPaneRehost({
+			component: "agent",
+			panelId: "agent:1",
+			binding,
+			readParameters: () => ({ sessionId: binding.sessionId, binding }),
+			persistParameters: () => true,
+		});
+	const backendLists = (...referenceIds: string[]) =>
+		mocks.readAccounts.mockResolvedValue({
+			profiles: referenceIds.map((referenceId) => ({ referenceId })),
+		});
+
+	beforeEach(() => {
+		useStore.setState({ sessionAgent: { [binding.sessionId]: "codex" } });
+		mocks.executeManaged.mockResolvedValue(managedReceipt(binding.workspaceId));
+	});
+
+	it("stops a restart before Hmux acts once its backend no longer lists the account (#3202)", async () => {
+		backendLists("account-2");
+		await expect(restart()).rejects.toThrow(t("workspace.rehost.accountRemoved"));
+		expect(mocks.accountClient).toHaveBeenCalledWith("local");
+		expect(mocks.readAccounts).toHaveBeenCalledWith("codex");
+		expect(mocks.executeManaged).not.toHaveBeenCalled();
+	});
+
+	it("restarts when the backend lists the account, or can't say", async () => {
+		backendLists("account-2", "account-1");
+		await restart();
+		mocks.readAccounts.mockRejectedValue(new Error("backend offline"));
+		await restart();
+		expect(mocks.executeManaged).toHaveBeenCalledTimes(2);
+	});
 });

@@ -9,10 +9,16 @@ import {
 	executeStandaloneHmuxRecovery,
 	inspectStandaloneHmuxRecovery,
 } from "@/lib/hmux/standalone/standaloneHmuxRecovery";
+import { t } from "@/lib/i18n";
+import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { executeManagedBindingRecovery } from "@/lib/sessions/managed/managedAgentRecoveryReceipt";
-import { sessionHasAgent } from "@/lib/sessions/runtime/runningProvider";
+import {
+	runningProvider,
+	sessionHasAgent,
+} from "@/lib/sessions/runtime/runningProvider";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import {
+	type HmuxManagedPaneBindingV1,
 	hmuxManagedBinding,
 	type TerminalPaneBindingV1,
 } from "@/lib/terminal/terminalBinding";
@@ -54,6 +60,35 @@ interface LocalHmuxPaneRehostContext {
 	binding: TerminalPaneBindingV1;
 	readParameters: () => LocalHmuxPaneParameters;
 	persistParameters: (next: LocalHmuxPaneParameters) => boolean;
+}
+
+/**
+ * Whether the backend no longer lists the account a managed terminal ran on,
+ * as after the person removed it from the app (#3202). Hmux would restart the
+ * provider on it, and the backend would then refuse to publish the restart.
+ * False when the backend lists it, or can't say.
+ */
+async function managedPaneAccountRemoved(
+	binding: Pick<
+		HmuxManagedPaneBindingV1,
+		"sessionId" | "credentialId" | "backendProfileId"
+	>,
+): Promise<boolean> {
+	const state = useStore.getState();
+	const provider =
+		state.agents.find(({ sessionId }) => sessionId === binding.sessionId)
+			?.provider ?? runningProvider(binding.sessionId, state);
+	const { credentialId } = binding;
+	if (!credentialId || !provider) return false;
+	const registry = await createAccountRecoveryClient(
+		binding.backendProfileId ?? "local",
+	)
+		.get(provider)
+		.catch(() => null);
+	return (
+		!!registry &&
+		!registry.profiles.some(({ referenceId }) => referenceId === credentialId)
+	);
 }
 
 /** Executes the one local pane-owned rehost path selected by PaneChrome. */
@@ -100,6 +135,9 @@ export async function executeLocalHmuxPaneRehost({
 	);
 	if (managedShell) return;
 
+	if (await managedPaneAccountRemoved(binding)) {
+		throw new Error(t("workspace.rehost.accountRemoved"));
+	}
 	const recovery = await executeManagedBindingRecovery(binding);
 	if (!recovery.replacement.stopFence) {
 		throw new Error("managed recovery replacement has no stop fence");

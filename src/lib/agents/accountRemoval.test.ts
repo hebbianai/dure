@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const { forget, get, openRemoval, put } = vi.hoisted(() => ({
+const { forget, forgetRegistration, get, openRemoval, put } = vi.hoisted(() => ({
 	forget: vi.fn(async () => {}),
+	forgetRegistration: vi.fn(),
 	get: vi.fn(),
 	openRemoval: vi.fn(() => true),
 	put: vi.fn(async () => ({})),
@@ -12,6 +13,9 @@ vi.mock("@/lib/ipc/dureAccountRecovery", async (importOriginal) => ({
 }));
 vi.mock("@/lib/agents/accountRename", () => ({ forgetAccountName: forget }));
 vi.mock("@/lib/agents/providerSignIn", () => ({ openProviderAccountRemoval: openRemoval }));
+vi.mock("@/lib/agents/selectedAccountPublication", () => ({
+	forgetAccountRegistration: forgetRegistration,
+}));
 
 import type {
 	RecoveryPolicy,
@@ -94,6 +98,12 @@ it("takes every ID of the login out of the policy's accounts and groups, and dro
 	);
 	expect(useStore.getState().accounts).toEqual([]);
 	expect(forget).toHaveBeenCalledWith(work, registry);
+	// The backend forgets the account's ID, once its name, kept by that ID,
+	// has gone (#3202).
+	await vi.waitFor(() => expect(forgetRegistration).toHaveBeenCalledWith(work));
+	expect(forget.mock.invocationCallOrder[0]).toBeLessThan(
+		forgetRegistration.mock.invocationCallOrder[0],
+	);
 });
 
 it("writes the policy as the backend has it now, which may name the login no more", async () => {
@@ -155,6 +165,7 @@ it("keeps the account when the policy can't be written, and its name too", async
 	expect(await removeAccountFromApp(work, registry)).toBe("recovery_failed");
 	expect(useStore.getState().accounts).toEqual([work]);
 	expect(forget).not.toHaveBeenCalled();
+	expect(forgetRegistration).not.toHaveBeenCalled();
 	expect(openRemoval).not.toHaveBeenCalled();
 });
 
@@ -166,8 +177,10 @@ it("keeps an account whose sign-in Dure keeps when no pane opens to remove it", 
 	expect(await removeAccountFromApp(agy, undefined)).toBe("unopened");
 	expect(useStore.getState().accounts).toEqual([agy]);
 	expect(forget).not.toHaveBeenCalled();
+	expect(forgetRegistration).not.toHaveBeenCalled();
 	openRemoval.mockReturnValue(true);
 	expect(await removeAccountFromApp(agy, undefined)).toBe("removed");
 	expect(openRemoval).toHaveBeenCalledWith(agy);
 	expect(useStore.getState().accounts).toEqual([]);
+	await vi.waitFor(() => expect(forgetRegistration).toHaveBeenCalledWith(agy));
 });
