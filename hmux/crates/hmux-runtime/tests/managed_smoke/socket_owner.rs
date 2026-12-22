@@ -54,7 +54,7 @@ fn socket_owner_guard_preserves_live_listener_and_recovers_orphan_once() {
 
         fs::write(&fault, "exit only this listener").unwrap();
         drop(std::os::unix::net::UnixStream::connect(&source.endpoint.address).unwrap());
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + STATE_WAIT;
         while !local_host_socket_owner_absent(&source) {
             assert!(
                 Instant::now() < deadline,

@@ -85,8 +85,12 @@ if(argv[0]==='api'){
       if(state.metadataConflict){state.previous=previous(Buffer.from(JSON.stringify({...JSON.parse(Buffer.from(state.previous.content,'base64')),version:'0.2.30',platforms:{'darwin-aarch64':{signature:'other',url:'https://github.com/hebbianai/dure/releases/download/v0.2.30/Dure.app.tar.gz'}}})));fail(409);}
       if(input.sha!==state.previous?.sha)fail(409);
       state.previous=previous(Buffer.from(input.content,'base64'));
+      state.staleMetadataReads=state.staleReadsAfterPut;
       if(state.lostMetadataResponse)fail(500,'response lost after commit');
       answer({content:{sha:state.previous.sha}});
+    }else if(state.staleMetadataReads===true||state.staleMetadataReads>0){
+      if(typeof state.staleMetadataReads==='number')state.staleMetadataReads--;
+      answer(state.originalPrevious);
     }else if(state.previous)answer(state.previous);else fail(404);
   }else if(route.includes('/releases/tags/')){
     if(state.releaseReadError)fail(state.releaseReadError);
@@ -447,6 +451,8 @@ export function createPublicReleaseFixture({ remoteVersion = true, linux = false
     GH_TOKEN: "fixture-token",
     GITHUB_OUTPUT: path.join(root, "github-output"),
     DURE_RELEASE_DOWNLOAD_RETRY_MS: "1",
+    DURE_RELEASE_FEED_READBACK_POLL_MS: "1",
+    DURE_RELEASE_FEED_READBACK_WAIT_MS: "1000",
     DURE_RELEASE_FEED_POLL_MS: "1",
     DURE_RELEASE_FEED_WAIT_MS: "20",
   };

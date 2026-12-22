@@ -229,19 +229,34 @@ pub(crate) fn read_claude_pending_wakeup_at(
 /// `since_unix_ms`, and at least one did. Claude Code (2.1.346 to 2.1.354)
 /// names what started a turn on its prompt's record. A prompt that names
 /// nothing, or anything else, such as a person or Claude Code's own continue
-/// at a limit's reset, is not a scheduled one. False when the file can't say.
-pub fn only_scheduled_claude_turns_since(conversation_file: &Path, since_unix_ms: u64) -> bool {
-    only_scheduled_claude_turns_since_at(conversation_file, since_unix_ms, &Limits::default())
+/// at a limit's reset, is not a scheduled one. With `or_task_reports`, the
+/// report of a task left in the background may have started a turn as well,
+/// which can go on with what the conversation did before. False when the file
+/// can't say.
+pub fn only_scheduled_claude_turns_since(
+    conversation_file: &Path,
+    since_unix_ms: u64,
+    or_task_reports: bool,
+) -> bool {
+    only_scheduled_claude_turns_since_at(
+        conversation_file,
+        since_unix_ms,
+        or_task_reports,
+        &Limits::default(),
+    )
 }
 
 pub(crate) fn only_scheduled_claude_turns_since_at(
     conversation_file: &Path,
     since_unix_ms: u64,
+    or_task_reports: bool,
     limits: &Limits,
 ) -> bool {
     let after = |at: Option<u64>| at.is_some_and(|at| at > since_unix_ms);
     with_scan(conversation_file, limits, |scan| {
-        after(scan.scheduled_prompt_at) && !after(scan.other_prompt_at)
+        after(scan.scheduled_prompt_at)
+            && !after(scan.other_prompt_at)
+            && (or_task_reports || !after(scan.task_report_at))
     })
     .unwrap_or(false)
 }
@@ -367,6 +382,8 @@ struct Scan {
     /// got from its own background work: a person's, another agent's, or one
     /// of Claude Code's own.
     other_prompt_at: Option<u64>,
+    /// When the last report of a background task came.
+    task_report_at: Option<u64>,
     /// The file's start was skipped, and no record read since says when.
     start_skipped: bool,
 }
@@ -498,9 +515,9 @@ impl Scan {
     }
 
     /// Keeps when the prompt in `record` came, and whether the conversation
-    /// scheduled it. The work a turn left in the background may start one
-    /// too, which says nothing new. Neither do a tool's result, what Claude
-    /// Code adds to a turn (meta, with no origin) and a compaction's summary.
+    /// scheduled it or a task it left in the background reported back. A tool's
+    /// result, what Claude Code adds to a turn (meta, with no origin) and a
+    /// compaction's summary are none.
     fn note_prompt(&mut self, record: &Value, at: u64) {
         // The part that was skipped may hold any prompt.
         if std::mem::take(&mut self.start_skipped) {
@@ -535,7 +552,7 @@ impl Scan {
         };
         match origin {
             Some("scheduled") => self.scheduled_prompt_at = self.scheduled_prompt_at.max(Some(at)),
-            Some("task_notification") => {}
+            Some("task_notification") => self.task_report_at = self.task_report_at.max(Some(at)),
             _ => self.other_prompt_at = self.other_prompt_at.max(Some(at)),
         }
     }

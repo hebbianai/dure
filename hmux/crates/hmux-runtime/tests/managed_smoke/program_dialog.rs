@@ -382,9 +382,10 @@ fn a_fresh_brief_behind_a_dialog_that_never_closes_ends_at_its_budget() {
     fs::write(fixture.marker("open"), b"").unwrap();
     wait_for_screen_text(fixture.created.session(), &["DIALOG_OPEN"]);
 
-    // The client keeps a margin of its timeout for the receipt and gives the
-    // Host the rest as the brief's wait.
-    let timeout = Duration::from_millis(1500);
+    // The client keeps a margin of its timeout for the receipt, a second from
+    // a timeout of four seconds up, and gives the Host the rest as the
+    // brief's wait.
+    let timeout = Duration::from_secs(4);
     let budget = timeout - hmux_client::agent_prompt_receipt_margin(timeout);
     let mut surface = fixture.surface();
     let started = Instant::now();
@@ -392,12 +393,14 @@ fn a_fresh_brief_behind_a_dialog_that_never_closes_ends_at_its_budget() {
         .send_fresh_agent_prompt_confirmed("must not answer the dialog".into(), timeout)
         .expect_err("a dialog that never closes must refuse the brief");
     let elapsed = started.elapsed();
-    surface.detach().unwrap();
-    // The Host's own refusal, not the client giving up on its receipt.
+    // The Host's own refusal, not the client giving up on its receipt: a
+    // Host that held the brief past the client's timeout would leave the
+    // client to report its own timeout instead, on any runner.
     assert_eq!(refused.code(), "hmux_agent_prompt_runtime_changed");
     assert_eq!(refused.delivery_state(), "not_written");
+    surface.detach().unwrap();
     assert!(
-        elapsed >= budget && elapsed < timeout + Duration::from_millis(500),
+        elapsed >= budget,
         "refused after {elapsed:?} for a {budget:?} wait"
     );
     fs::write(fixture.marker("close"), b"").unwrap();
@@ -560,10 +563,10 @@ fn a_settle_that_stops_the_terminal_model_never_wedges_a_fenced_stop() {
     fs::write(pause.with_extension("release"), b"release").unwrap();
 
     let sent = send_finished
-        .recv_timeout(Duration::from_secs(15))
+        .recv_timeout(STATE_WAIT)
         .expect("the guarded send wedged behind the fenced stop");
     let stopped = stop_finished
-        .recv_timeout(Duration::from_secs(15))
+        .recv_timeout(STATE_WAIT)
         .expect("the fenced stop wedged behind the guarded send");
     sender.join().unwrap();
     stop.join().unwrap();

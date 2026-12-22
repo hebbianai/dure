@@ -242,6 +242,22 @@ async fn an_agents_own_word_during_the_turn_suppresses_its_automatic_reply() {
     );
 }
 
+/// The person took the message back from the queue, edited it and sent it
+/// again: its answer still returns to the conversation it was written in.
+#[tokio::test]
+async fn an_edited_queued_message_is_answered_in_its_conversation() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(&mentioned, &conversation, None, "edited", "A question").await;
+    let mut turn = completed(&mentioned, &conversation, vec![seq], "turn-edited").await;
+    let original = turn.inputs[0].client_message_id.clone().unwrap();
+
+    turn.inputs[0].client_message_id = Some(format!("{original}-other"));
+    assert!(!reply(&mentioned, &turn).await);
+    turn.inputs[0].client_message_id = Some(format!("{original}-edited-1"));
+    assert!(reply(&mentioned, &turn).await);
+}
+
 #[tokio::test]
 async fn an_empty_final_response_posts_nothing() {
     let mentioned = Mentioned::start().await;

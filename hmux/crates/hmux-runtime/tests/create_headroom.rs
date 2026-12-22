@@ -17,7 +17,14 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-const WAIT: Duration = Duration::from_secs(5);
+/// Every wait here ends on a state: the creation finishing while the test
+/// holds an unrelated lock, a process exiting, or deferred cleanup bringing
+/// the registrations back under the limit. Maintenance skips a ledger lock
+/// it cannot take at once; the only other way to take one is a blocking
+/// wait, so a creation that waited on the test's lock could not finish while
+/// the test holds it, however long the wait. The waits bound only a test
+/// that hangs, not how fast a runner starts a session.
+const WAIT: Duration = Duration::from_secs(60);
 
 fn quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
@@ -213,7 +220,7 @@ fn assert_create_during_maintenance(managed: bool, pressure: bool, full_gc: bool
         session.descriptor().provider_process,
     );
     let maintenance_finished = if pressure && completed_before_unlock {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + WAIT;
         loop {
             let capacity = root.registration_capacity().unwrap();
             if capacity.used <= 384 {

@@ -44,7 +44,7 @@ fn read(
     let mut settled = None;
     loop {
         let unfinished = match resolve_successor_chain(discovery_root, launch) {
-            // A successor is recorded before anything of it starts.
+            // An unborn successor has no record, so nothing of it started.
             Ok(
                 Chain::NotFound
                 | Chain::TerminalWithoutSuccessor { .. }

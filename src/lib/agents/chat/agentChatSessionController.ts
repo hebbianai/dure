@@ -28,6 +28,7 @@ import {
 } from "@/lib/agents/chat/agentChatRuntimeInvalidationRelay";
 import {
 	type AgentChatSessionSnapshot,
+	type RestoreRetainedInput,
 	settledAgentChatSnapshot,
 } from "@/lib/agents/chat/agentChatSessionView";
 import type {
@@ -355,8 +356,9 @@ export class AgentChatSessionController {
 	async send(
 		input: string,
 		restore?: (input: string, error: unknown) => void,
+		editOf?: string,
 	): Promise<void> {
-		await this.submissions.send(input, restore);
+		await this.submissions.send(input, restore, editOf);
 	}
 
 	deliverFromSender(input: string): Promise<AgentInputDelivery> {
@@ -420,7 +422,7 @@ export class AgentChatSessionController {
 		await this.submissions.retryTurn();
 	}
 
-	async editRetryableTurn(restore: (input: string) => void): Promise<void> {
+	async editRetryableTurn(restore: RestoreRetainedInput): Promise<void> {
 		await this.submissions.editRetryableTurn(restore);
 	}
 

@@ -178,7 +178,7 @@ fn fresh_start_after_listener_loss(reconcile_pending: bool, guarded: bool) {
 
     fs::write(&fault, "exit only this fixture listener").unwrap();
     drop(std::os::unix::net::UnixStream::connect(&source.endpoint.address).unwrap());
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     while !local_host_socket_owner_absent(&source) {
         assert!(Instant::now() < deadline, "fixture listener did not exit");
         thread::sleep(Duration::from_millis(20));

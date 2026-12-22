@@ -6,7 +6,8 @@ import {
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import { computePromptIdentity } from "@/lib/agents/promptIdentity";
-import { START_STEP_FAILED, type StartStepFailure } from "@/lib/agents/startStepFailure";
+import { START_STEP_FAILED } from "@/lib/agents/startStepFailure";
+import type { StartStepFailure } from "@/lib/agents/startStepWords";
 import { parseHmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { t } from "@/lib/i18n";
 import {
