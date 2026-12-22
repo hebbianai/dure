@@ -16,13 +16,11 @@ import type { NeedsYouCard } from "./homeProjection";
 import type { ipc } from "./ipc";
 import { needsYouKey, rowRequestKey } from "./workWaits";
 
-export type { ChatRequestAnswer };
-
 /** Pending requests read for waiting chat-owned agents, keyed by `HomeRow.row.key`. */
-export type HomeChatPending = Readonly<Record<string, readonly AgentChatPending[]>>;
+type HomeChatPending = Readonly<Record<string, readonly AgentChatPending[]>>;
 
 /** Latest answers to chat-owned agent requests, keyed by `needsYouKey`. */
-export type HomeChatAnswers = Readonly<Record<string, ChatRequestAnswer>>;
+type HomeChatAnswers = Readonly<Record<string, ChatRequestAnswer>>;
 
 /** Refusals where asking again on the next poll is useful. */
 const RETRYABLE_REFUSALS: ReadonlySet<string> = new Set(["unavailable", "probe_timeout"]);

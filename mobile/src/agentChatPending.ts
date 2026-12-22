@@ -15,8 +15,8 @@ import type { AgentChatAnswer, AgentChatPending, AgentChatQuestion } from "./age
 import { t } from "./i18n";
 import type { AgentChatAction, AgentChatActionAnswer } from "./ipc";
 
-export type AgentChatPermission = Extract<AgentChatPending, { kind: "permission" }>;
-export type AgentChatQuestionPending = Extract<AgentChatPending, { kind: "question" }>;
+type AgentChatPermission = Extract<AgentChatPending, { kind: "permission" }>;
+type AgentChatQuestionPending = Extract<AgentChatPending, { kind: "question" }>;
 
 /** What allowing a permission request is called, by how long it holds. */
 const ALLOW_LABELS: ReadonlyMap<string, string> = new Map([
