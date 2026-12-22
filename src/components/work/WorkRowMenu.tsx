@@ -174,9 +174,11 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 			</Fragment>
 		);
 	};
-	// Resume leads the whole menu, before the agent's own entries (#3407).
-	const lead = drawn.filter(({ action }) => action === "resume").map(draw);
-	const entries = drawn.filter(({ action }) => action !== "resume").map(draw);
+	// Resume, or another try of a failed start, leads the whole menu, before
+	// the agent's own entries (#3407).
+	const leads = ({ action }: WorkRowMenuEntry) => action === "resume" || action === "retryStart";
+	const lead = drawn.filter(leads).map(draw);
+	const entries = drawn.filter((entry) => !leads(entry)).map(draw);
 	const more = (
 		<>
 			{dropdown ? (
@@ -235,7 +237,7 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 			) : (
 				<ContextMenu>
 					<ContextMenuTrigger asChild>{trigger}</ContextMenuTrigger>
-					<ContextMenuContent className="min-w-60">{more}</ContextMenuContent>
+					<ContextMenuContent className="min-w-60">{lead}{more}</ContextMenuContent>
 				</ContextMenu>
 			)}
 			{creating && <WorkSectionDialog move={move} close={() => setCreating(false)} />}

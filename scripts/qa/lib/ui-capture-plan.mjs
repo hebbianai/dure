@@ -121,6 +121,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["offer", "kept", "left", "few", "many", "removed"],
     about: "What the person decided for a project: the line under an answered question, and the list from the count in the conversation's head",
   },
+  "work-failed-start": {
+    page: "scripts/qa/work-failed-start.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["failed", "cut", "retrying", "remove", "menu", "narrow"],
+    about: "An agent whose start failed: its row in the Work list, and why over its conversation's box with Try again and Remove",
+  },
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",
     viewport: { width: 900, height: 640 },
