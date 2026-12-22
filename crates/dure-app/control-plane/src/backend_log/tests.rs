@@ -137,3 +137,32 @@ fn a_write_that_fails_loses_the_line_and_says_how_many_later() {
     );
     assert_eq!(written[1]["code"], 9);
 }
+
+#[test]
+fn structured_events_serialize_codes_ids_and_errnos_without_free_text() {
+    let (_root, mut lines) = lines();
+    let at = SystemTime::UNIX_EPOCH + Duration::from_millis(1_797_621_946_190);
+    let now = Instant::now();
+    lines.take(
+        event::own_file_failed(
+            event::OwnFile::RunRecord,
+            event::FileStep::Write,
+            Some(SystemCode(libc::ENOSPC)),
+        ),
+        at,
+        now,
+    );
+    lines.take(
+        event::shares_its_callers_scope(Some(SystemCode(libc::EPERM))),
+        at,
+        now,
+    );
+    let written = written(&lines);
+    assert_eq!(written.len(), 2);
+    assert_eq!(written[0]["event"], "own_file_failed");
+    assert_eq!(written[0]["file"], "run_record");
+    assert_eq!(written[0]["step"], "write");
+    assert_eq!(written[0]["errno"], libc::ENOSPC);
+    assert_eq!(written[1]["event"], "shares_its_callers_scope");
+    assert_eq!(written[1]["errno"], libc::EPERM);
+}

@@ -99,10 +99,11 @@ pub(crate) async fn scan(state: &ServiceState, backoff: &mut Backoff) -> bool {
                 backoff.refused(&binding.agent_id, now);
                 // The Host refusing a busy Chat is expected.
                 if !code.contains("busy") && !code.contains("retained") {
-                    eprintln!(
-                        "dure-control-plane: Chat {} stays where the older build started it: {code}",
-                        binding.interaction_session_id.as_str(),
-                    );
+                    crate::backend_log::record(crate::backend_log::event::chat_host_move_failed(
+                        crate::backend_log::event::ConversationId::of(
+                            &binding.interaction_session_id,
+                        ),
+                    ));
                 }
             }
         }
@@ -242,11 +243,10 @@ pub(crate) async fn settle_interrupted_moves(state: &ServiceState) -> Result<(),
 }
 
 fn report_unclosed(agent_id: &AgentIdV1, closed: Result<bool, String>) {
-    if let Err(code) = closed {
-        eprintln!(
-            "dure-control-plane: the Chat of {} reads as running though it stopped: {code}",
-            agent_id.as_str(),
-        );
+    if closed.is_err() {
+        crate::backend_log::record(crate::backend_log::event::chat_move_session_unclosed(
+            crate::backend_log::event::AgentId::of(agent_id),
+        ));
     }
 }
 
@@ -419,5 +419,19 @@ mod tests {
         }
         backoff.clear(&agent);
         assert!(backoff.due(&agent, at));
+    }
+
+    #[test]
+    fn unclosed_chat_move_records_agent_id_without_error_text() {
+        let _ = crate::backend_log::take_recorded();
+        let agent = AgentIdV1::new("agent-0123456789abcdef0123456789abcdef").unwrap();
+        report_unclosed(&agent, Err("sk-secret-token /home/jane".into()));
+        let events = crate::backend_log::take_recorded();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].name(), "chat_move_session_unclosed");
+        assert_eq!(
+            events[0].field("agent"),
+            Some(&serde_json::json!(agent.as_str()))
+        );
     }
 }

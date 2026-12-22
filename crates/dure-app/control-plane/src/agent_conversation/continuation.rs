@@ -14,6 +14,10 @@ use tokio::task::{Id, JoinSet};
 use crate::agent_conversation::AgentConversationNotificationKindV1;
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_recovery::AgentRecoveryHoldV1;
+use crate::backend_log::{
+    self,
+    event::{AgentId, ChatStep, Reason, chat_step_failed, chat_work_stopped},
+};
 use crate::{
     ServiceState, agent_goal, agent_recovery, agent_runtime_recovery, host_pass, now_ms, phone_hub,
 };
@@ -80,14 +84,11 @@ impl Wakes {
     fn failed(&mut self, owed: Owed, code: &'static str, now_ms: i64) {
         let (failures, reported) = self.failures.get(&owed).copied().unwrap_or((0, ""));
         if reported != code {
-            match &owed {
-                Owed::Scan => eprintln!(
-                    "Dure conversation continuation could not read its work: {code}; retrying"
-                ),
-                Owed::Agent(agent_id) => {
-                    eprintln!("Dure conversation {agent_id} continuation failed: {code}; retrying")
-                }
-            }
+            let (agent, step) = match &owed {
+                Owed::Scan => (None, ChatStep::ReadWork),
+                Owed::Agent(agent_id) => (AgentId::of(agent_id), ChatStep::Continue),
+            };
+            backend_log::record(chat_step_failed(agent, step, Reason::of(code), true));
         }
         let failures = failures.saturating_add(1);
         self.at_ms.insert(
@@ -279,10 +280,12 @@ pub(crate) async fn advance(
             // A notice that could not be given never ends a goal: the
             // goal's step goes on without it.
             Err(stalled) if goal.is_some() => {
-                eprintln!(
-                    "Dure conversation {agent_id} cut turn was not told: {}",
-                    stalled.code
-                );
+                backend_log::record(chat_step_failed(
+                    AgentId::of(agent_id),
+                    ChatStep::TellCutTurn,
+                    Reason::of(stalled.code),
+                    false,
+                ));
             }
             Err(stalled) => return Err(stalled),
         }
@@ -313,10 +316,12 @@ async fn fail_goal(state: &ServiceState, agent_id: &AgentIdV1, revision: u64, co
                 .publish_goal_change(agent_id)
                 .await
             {
-                eprintln!(
-                    "Dure conversation {agent_id} goal change was not published: {}",
-                    error.code()
-                );
+                backend_log::record(chat_step_failed(
+                    AgentId::of(agent_id),
+                    ChatStep::PublishGoal,
+                    Reason::of(error.code()),
+                    false,
+                ));
             }
             true
         }
@@ -427,7 +432,12 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
                         if stalled.owed || !goal_recorded {
                             wakes.failed(owed, stalled.code, clock()?);
                         } else {
-                            eprintln!("Dure conversation {agent_id} continuation failed: {}", stalled.code);
+                            backend_log::record(chat_step_failed(
+                                AgentId::of(&agent_id),
+                                ChatStep::Continue,
+                                Reason::of(stalled.code),
+                                false,
+                            ));
                             wakes.settle(&owed);
                         }
                     }
@@ -482,7 +492,7 @@ fn pass_guard(task: tokio::task::JoinHandle<()>) -> impl Drop {
 /// failure leaves its work owed instead.
 pub(crate) async fn run(state: Arc<ServiceState>) {
     if let Err(code) = run_inner(state).await {
-        eprintln!("Dure conversation continuation stopped: {code}");
+        backend_log::record(chat_work_stopped(Reason::of(code)));
     }
 }
 
@@ -523,5 +533,47 @@ mod tests {
         wakes.settle(&agent);
         wakes.failed(agent.clone(), "agent_queue_store_failed", 1_000);
         assert_eq!(wakes.until_next(1_000), Some(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn failed_steps_record_chat_step_failed_once_per_reason() {
+        let _ = backend_log::take_recorded();
+        let agent_id = AgentIdV1::new("agent-0123456789abcdef0123456789abcdef").unwrap();
+        let mut wakes = Wakes::default();
+        wakes.failed(Owed::Scan, "agent_conversation_store_failed", 0);
+        wakes.failed(Owed::Scan, "agent_conversation_store_failed", 1_000);
+        wakes.failed(Owed::Agent(agent_id.clone()), "agent_queue_store_failed", 0);
+        wakes.failed(
+            Owed::Agent(agent_id.clone()),
+            "agent_queue_store_failed",
+            1_000,
+        );
+        let events = backend_log::take_recorded();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].name(), "chat_step_failed");
+        assert_eq!(events[0].field("agent"), Some(&serde_json::Value::Null));
+        assert_eq!(
+            events[0].field("step"),
+            Some(&serde_json::json!("read_work"))
+        );
+        assert_eq!(
+            events[0].field("reason"),
+            Some(&serde_json::json!("agent_conversation_store_failed"))
+        );
+        assert_eq!(events[0].field("retries"), Some(&serde_json::json!(true)));
+        assert_eq!(events[1].name(), "chat_step_failed");
+        assert_eq!(
+            events[1].field("agent"),
+            Some(&serde_json::json!(agent_id.as_str()))
+        );
+        assert_eq!(
+            events[1].field("step"),
+            Some(&serde_json::json!("continue"))
+        );
+        assert_eq!(
+            events[1].field("reason"),
+            Some(&serde_json::json!("agent_queue_store_failed"))
+        );
+        assert_eq!(events[1].field("retries"), Some(&serde_json::json!(true)));
     }
 }

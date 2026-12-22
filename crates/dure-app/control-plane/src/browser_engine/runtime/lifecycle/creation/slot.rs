@@ -102,16 +102,11 @@ impl BindingSlot {
         &self,
         result: Result<BrowserInstanceId, BrowserRuntimeError>,
     ) -> Result<BrowserInstanceId, BrowserRuntimeError> {
-        if let Err(primary) = &result
-            && let Err(cleanup) = self.retire_pending().await
-        {
-            // Cleanup uncertainty determines the public outcome. Keep the
-            // initiating failure available to diagnose this same native owner.
-            eprintln!(
-                "browser construction cleanup unconfirmed: resource={:?} instance={} primary={primary:?} cleanup={cleanup:?}",
-                self.retirement.identity,
-                self.retirement.instance.as_str()
-            );
+        if result.is_err() && self.retire_pending().await.is_err() {
+            // Cleanup uncertainty determines the public outcome.
+            crate::backend_log::record(crate::backend_log::event::browser_not_closed(
+                crate::backend_log::event::BrowserMoment::Start,
+            ));
             return Err(
                 BrowserEngineError::after("browser_instance_retirement_unconfirmed").into(),
             );

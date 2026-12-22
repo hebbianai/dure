@@ -1,3 +1,7 @@
+// Nobody reads the backend's error output on a normal start. What it has to say
+// is an event in its log (`backend_log/event.rs`).
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 // The control plane trusts owner-only Unix sockets, files and process groups
 // throughout. A port to another platform belongs behind the existing
 // platform adapters, not in fallbacks here.
@@ -87,6 +91,8 @@ mod interaction_wake;
 mod json_rpc_socket_client;
 mod limit_stop;
 mod listed_sign_ins;
+// Claude reads the error output of a hook.
+#[allow(clippy::print_stderr)]
 pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
 #[cfg(test)]
@@ -110,6 +116,7 @@ mod orchestration_session_observation;
 mod orchestration_wake_inspection;
 mod owned_process_group;
 mod owner_write_access;
+#[allow(clippy::print_stderr)] // Until its lines are events too (#2570).
 mod phone_hub;
 pub mod pi_connection_driver;
 mod pi_session_client;
@@ -161,6 +168,7 @@ mod storage_pressure;
 mod storage_warning;
 mod structured_provider_composition;
 mod structured_provider_runtime;
+#[allow(clippy::print_stderr)] // Until its lines are events too (#2570).
 mod team;
 #[cfg(test)]
 mod timeline_bridge_test_support;
