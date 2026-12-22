@@ -726,9 +726,10 @@ impl TerminalSurfaceAttachment {
     /// and offering `option`; the Host then rechecks under its PTY writer that
     /// the terminal shows that question's dialog whole and untouched, and that
     /// the key picks one of its options. An option `option_keys` has no key
-    /// for is not written (`hmux_attention_response_not_admitted`). There is
-    /// no retry.
+    /// for is not written (`hmux_attention_response_not_admitted`), nor is one
+    /// `admits`, the caller's own last look, turns down. There is no retry.
     #[cfg(feature = "local-runtime")]
+    #[allow(clippy::too_many_arguments)]
     pub fn answer_local_question(
         catalog: &LocalSessionCatalog,
         expected: &SessionFence,
@@ -737,6 +738,7 @@ impl TerminalSurfaceAttachment {
         option: &str,
         option_keys: &[(&str, &str)],
         timeout: Duration,
+        admits: impl FnOnce() -> bool,
     ) -> Result<InputReceipt, ClientError> {
         Self::answer_local_attention(catalog, expected, attention_id, timeout, |runtime| {
             let place = offered_option(runtime, attention_id, question, option)
@@ -746,6 +748,11 @@ impl TerminalSurfaceAttachment {
                     "this question's dialog takes no answer from here; nothing was written",
                 )
             })?;
+            if !admits() {
+                return Err(attention_response_not_admitted(
+                    "the pending question takes no such answer from here; nothing was written",
+                ));
+            }
             Ok(vec![key])
         })
     }

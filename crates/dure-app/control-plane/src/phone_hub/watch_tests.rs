@@ -29,8 +29,8 @@ use dure_hub_protocol::push::{ApnsEnvironment, PushLanguage, PushPreference, Pus
 use dure_hub_protocol::watch::Changes;
 use dure_phone_hub::catalog::HubCatalog;
 use dure_phone_hub::conversation::{
-    ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
-    TranscriptRequest,
+    ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, QuestionAnswerRequest,
+    Refusal, SessionRequest, TranscriptRequest,
 };
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::host::{ListedBox, LocalBox, NoAgentRecovery, NoUnplacedAgents};
@@ -2002,6 +2002,14 @@ impl ConversationSink for Writes {
         self.0.clone()
     }
 
+    fn question_answer(
+        &self,
+        _: QuestionAnswerRequest,
+        _: &dure_phone_hub::permission::PhonePermission,
+    ) -> HubAgentPromptResult {
+        self.0.clone()
+    }
+
     fn image(&self, _: ImageRequest) -> HubConversationImageResult {
         unreachable!()
     }
@@ -2055,6 +2063,56 @@ async fn a_phones_approval_answer_makes_the_watch_read_that_agent() {
     assert_eq!(watched.hosts.probes(), [["a"]]);
     assert_eq!(watched.quickly().await, []);
     assert_eq!(watched.hosts.probes(), [["a"]]);
+}
+
+/// What a phone answered, an approval or a question, is in the backend's log
+/// by IDs alone, whatever became of it (#2011).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phones_answers_are_on_record() {
+    use dure_phone_hub::conversation::{AnsweredKind, PhoneAnswered};
+    let mut watched = Watched::new().await;
+    let conversations = NudgedConversations {
+        sink: Writes(HubAgentPromptResult::written("e1", "record-1")),
+        owner: watched.alerting().owner,
+        nudges: watched.hosts.state.phone_hub.nudges(),
+    };
+    let session = format!("session-{}", "0a".repeat(16));
+    let _ = crate::backend_log::take_recorded();
+    for (kind, state) in [
+        (AnsweredKind::Approval, AgentPromptState::WrittenToPty),
+        (AnsweredKind::Question, AgentPromptState::Refused),
+    ] {
+        conversations.answered(PhoneAnswered {
+            device_id: "device_0123456789abcdef",
+            session_id: &session,
+            attention_id: "attention-7",
+            kind,
+            state,
+        });
+    }
+    let recorded = crate::backend_log::take_recorded();
+    let said: Vec<_> = recorded
+        .iter()
+        .map(|event| {
+            assert_eq!(event.name(), "phone_answered");
+            ["phone", "session", "ask", "kind", "outcome"]
+                .map(|field| event.field(field).unwrap().as_str().unwrap().to_owned())
+        })
+        .collect();
+    let line = |kind: &str, outcome: &str| {
+        [
+            "device_0123456789abcdef",
+            &session,
+            "attention-7",
+            kind,
+            outcome,
+        ]
+        .map(str::to_owned)
+    };
+    assert_eq!(
+        said,
+        [line("approval", "written"), line("question", "refused")]
+    );
 }
 
 /// Many nudges for one agent before the pass takes them are one read, and

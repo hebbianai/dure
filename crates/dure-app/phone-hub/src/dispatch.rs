@@ -500,23 +500,60 @@ pub(super) fn serve(
             attention_id,
             choice,
             shown,
-        } => write_frame(
-            &mut tls,
-            dure_hub_protocol::conversation::encode_prompt(&conversation::answer_approval(
+        } => {
+            let result = conversation::answer_approval(
                 hub.conversations,
                 hub.box_route(&box_id),
                 conversation::ApprovalAnswerRequest {
                     workspace_id,
-                    session_id,
+                    session_id: session_id.clone(),
                     expected_terminal_epoch,
-                    attention_id,
+                    attention_id: attention_id.clone(),
                     choice,
                     shown,
                 },
                 &hub.permission,
-            )),
-            "the answer result",
-        ),
+            );
+            let answered = conversation::PhoneAnswered {
+                device_id: &device.device_id,
+                session_id: &session_id,
+                attention_id: &attention_id,
+                kind: conversation::AnsweredKind::Approval,
+                state: result.state,
+            };
+            write_answer(&mut tls, hub, answered, &result);
+        }
+        HubRequest::AgentQuestionAnswerV1 {
+            box_id,
+            workspace_id,
+            session_id,
+            expected_terminal_epoch,
+            attention_id,
+            question,
+            option,
+        } => {
+            let result = conversation::answer_question(
+                hub.conversations,
+                hub.box_route(&box_id),
+                conversation::QuestionAnswerRequest {
+                    workspace_id,
+                    session_id: session_id.clone(),
+                    expected_terminal_epoch,
+                    attention_id: attention_id.clone(),
+                    question,
+                    option,
+                },
+                &hub.permission,
+            );
+            let answered = conversation::PhoneAnswered {
+                device_id: &device.device_id,
+                session_id: &session_id,
+                attention_id: &attention_id,
+                kind: conversation::AnsweredKind::Question,
+                state: result.state,
+            };
+            write_answer(&mut tls, hub, answered, &result);
+        }
         // A watch keeps the connection while the phone shows the chat, and
         // ends when what it watches does or a write finds the phone gone.
         HubRequest::ConversationWatchV1 {
@@ -699,6 +736,24 @@ fn write_frame(out: &mut impl Write, framed: Result<Vec<u8>, FrameError>, what: 
         }
         Err(error) => eprintln!("[hub] Could not encode {what} in a frame: {error}"),
     }
+}
+
+/// Answers a phone what became of its answer to an approval or a question,
+/// once this computer has it on record.
+fn write_answer(
+    out: &mut impl Write,
+    hub: &ServedHub<'_>,
+    answered: conversation::PhoneAnswered<'_>,
+    result: &dure_hub_protocol::conversation::HubAgentPromptResult,
+) {
+    if let Some(conversations) = hub.conversations {
+        conversations.answered(answered);
+    }
+    write_frame(
+        out,
+        dure_hub_protocol::conversation::encode_prompt(result),
+        "the answer result",
+    );
 }
 
 fn write_staged(out: &mut impl Write, result: &SessionFileResult) {

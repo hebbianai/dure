@@ -174,6 +174,18 @@ pub fn offers_approval_answer(
         && offers_conversation(session_class, provider_id, lifecycle)
 }
 
+/// Whether the catalog offers answering a session's questions from the chat:
+/// a chat this desktop serves whose provider's question dialog it knows.
+#[must_use]
+pub fn offers_question_answer(
+    session_class: &SessionClass,
+    provider_id: &str,
+    lifecycle: &SessionLifecycle,
+) -> bool {
+    dure_provider_hooks::native_question::native_question_option_keys(provider_id).is_some()
+        && offers_conversation(session_class, provider_id, lifecycle)
+}
+
 /// Whether the catalog offers pictures with a prompt (`AgentPromptV2`): a
 /// chat this desktop serves, on a computer that routes a picture to where
 /// the session's program reads it (`session_route::ROUTES_FILES`). Its
@@ -276,6 +288,36 @@ pub struct ApprovalAnswerRequest {
     pub shown: Option<AllowShown>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QuestionAnswerRequest {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub expected_terminal_epoch: String,
+    pub attention_id: String,
+    /// The question's text and the picked option's label, as the phone's card
+    /// showed them.
+    pub question: String,
+    pub option: String,
+}
+
+/// What a phone answered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AnsweredKind {
+    Approval,
+    Question,
+}
+
+/// An answer a paired phone gave, for this computer's record of them: who,
+/// to what and what became of it, never what was asked or picked.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PhoneAnswered<'a> {
+    pub device_id: &'a str,
+    pub session_id: &'a str,
+    pub attention_id: &'a str,
+    pub kind: AnsweredKind,
+    pub state: AgentPromptState,
+}
+
 /// The side that reads and writes this desktop's agent sessions. What writes asks its
 /// permission right before each write.
 pub trait ConversationSink: Send + Sync {
@@ -287,6 +329,17 @@ pub trait ConversationSink: Send + Sync {
         request: ApprovalAnswerRequest,
         permission: &PhonePermission,
     ) -> HubAgentPromptResult;
+    fn question_answer(
+        &self,
+        request: QuestionAnswerRequest,
+        permission: &PhonePermission,
+    ) -> HubAgentPromptResult;
+    /// A phone's answer to an approval or a question was written, refused or
+    /// may have been written. The host that keeps a record of them does so
+    /// here.
+    fn answered(&self, answer: PhoneAnswered<'_>) {
+        let _ = answer;
+    }
     fn image(&self, request: ImageRequest) -> HubConversationImageResult;
     /// One picture a person attached to a message as a file: the `index`th
     /// reference line of the person's message at `record`. A side that names
@@ -338,11 +391,31 @@ pub fn answer_approval(
     sink.approval_answer(request, permission)
 }
 
-fn attention_changed() -> HubAgentPromptResult {
-    HubAgentPromptResult::refused(
-        ConversationRefusal::AttentionChanged,
-        "This approval was already answered. Open the terminal to see where the agent is",
-    )
+/// Answer one session's pending question, if it is this desktop's to write.
+pub fn answer_question(
+    sink: Option<&dyn ConversationSink>,
+    route: BoxRoute,
+    request: QuestionAnswerRequest,
+    permission: &PhonePermission,
+) -> HubAgentPromptResult {
+    let sink = match admit(route, sink, &request.workspace_id, &request.session_id) {
+        Ok(sink) => sink,
+        Err((code, detail)) => return HubAgentPromptResult::refused(code, detail),
+    };
+    let shown = |text: &str| {
+        !text.trim().is_empty() && text.len() <= hmux_client::AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES
+    };
+    if !bounded_identifier(&request.expected_terminal_epoch)
+        || !bounded_identifier(&request.attention_id)
+        || !shown(&request.question)
+        || !shown(&request.option)
+    {
+        return HubAgentPromptResult::refused(
+            ConversationRefusal::InvalidRequest,
+            "The answer does not name a valid process, question or option",
+        );
+    }
+    sink.question_answer(request, permission)
 }
 
 /// List one session's background work, if it is this desktop's to read.
@@ -921,11 +994,31 @@ fn may_answer(
 /// failure is named as for any attach (`attach_refusal`). Only an outcome
 /// the Host could not report may have reached the terminal.
 fn approval_answer_refusal(code: &str) -> Option<HubAgentPromptResult> {
+    answer_refusal(
+        code,
+        "This approval was already answered. Open the terminal to see where the agent is",
+        "This phone did not show the whole request. Answer it in the terminal",
+    )
+}
+
+/// The same for a question's answer.
+fn question_answer_refusal(code: &str) -> Option<HubAgentPromptResult> {
+    answer_refusal(
+        code,
+        "This question was already answered. Open the terminal to see where the agent is",
+        "This question takes no answer from here. Answer it in the terminal",
+    )
+}
+
+fn answer_refusal(code: &str, changed: &str, not_admitted: &str) -> Option<HubAgentPromptResult> {
     match code {
-        "hmux_attention_response_changed" => Some(attention_changed()),
+        "hmux_attention_response_changed" => Some(HubAgentPromptResult::refused(
+            ConversationRefusal::AttentionChanged,
+            changed,
+        )),
         "hmux_attention_response_not_admitted" => Some(HubAgentPromptResult::refused(
             ConversationRefusal::UnsupportedRuntime,
-            "This phone did not show the whole request. Answer it in the terminal",
+            not_admitted,
         )),
         "hmux_attention_response_unavailable" | "hmux_attention_response_requires_managed" => {
             Some(HubAgentPromptResult::refused(
@@ -1325,6 +1418,49 @@ impl ConversationSink for LocalConversations {
         }
     }
 
+    fn question_answer(
+        &self,
+        request: QuestionAnswerRequest,
+        permission: &PhonePermission,
+    ) -> HubAgentPromptResult {
+        let (catalog, descriptor, fence) = match self.exact_session(
+            &request.workspace_id,
+            &request.session_id,
+            &request.expected_terminal_epoch,
+        ) {
+            Ok(found) => found,
+            Err(refusal) => return refusal,
+        };
+        let Some(keys) = dure_provider_hooks::native_question::native_question_option_keys(
+            &descriptor.provider_id,
+        ) else {
+            return HubAgentPromptResult::refused(
+                ConversationRefusal::UnsupportedRuntime,
+                "This agent's questions are answered in the terminal",
+            );
+        };
+        match TerminalSurfaceAttachment::answer_local_question(
+            &catalog,
+            &fence,
+            &request.attention_id,
+            &request.question,
+            &request.option,
+            keys,
+            PROMPT_TIMEOUT,
+            // The last look before the key goes to the session: a removed
+            // phone answers nothing.
+            || permission.holds(),
+        ) {
+            Ok(receipt) => HubAgentPromptResult::written(
+                fence.terminal_epoch,
+                receipt.in_reply_to_record_id.to_string(),
+            ),
+            Err(error) => {
+                question_answer_refusal(error.code()).unwrap_or_else(|| attach_refusal(&error))
+            }
+        }
+    }
+
     fn prompt(&self, request: PromptRequest, permission: &PhonePermission) -> HubAgentPromptResult {
         let (catalog, descriptor, fence) = match self.exact_session(
             &request.workspace_id,
@@ -1449,6 +1585,7 @@ mod tests {
         prompts: Mutex<Vec<PromptRequest>>,
         background: Mutex<Vec<SessionRequest>>,
         answers: Mutex<Vec<ApprovalAnswerRequest>>,
+        picks: Mutex<Vec<QuestionAnswerRequest>>,
         watches: Mutex<Vec<SessionRequest>>,
         images: Mutex<Vec<ImageRequest>>,
         attachments: Mutex<Vec<ImageRequest>>,
@@ -1479,6 +1616,15 @@ mod tests {
             _: &PhonePermission,
         ) -> HubAgentPromptResult {
             self.answers.lock().unwrap().push(request);
+            HubAgentPromptResult::written("terminal-1", "9")
+        }
+
+        fn question_answer(
+            &self,
+            request: QuestionAnswerRequest,
+            _: &PhonePermission,
+        ) -> HubAgentPromptResult {
+            self.picks.lock().unwrap().push(request);
             HubAgentPromptResult::written("terminal-1", "9")
         }
 
@@ -1577,6 +1723,14 @@ mod tests {
             fn approval_answer(
                 &self,
                 _: ApprovalAnswerRequest,
+                _: &PhonePermission,
+            ) -> HubAgentPromptResult {
+                unreachable!()
+            }
+
+            fn question_answer(
+                &self,
+                _: QuestionAnswerRequest,
                 _: &PhonePermission,
             ) -> HubAgentPromptResult {
                 unreachable!()
@@ -1716,7 +1870,47 @@ mod tests {
     }
 
     #[test]
+    fn a_question_s_answer_is_routed_and_checked_like_an_approval_s() {
+        let sink = Recorder::default();
+        let pick = |question: &str, option: &str| QuestionAnswerRequest {
+            workspace_id: "workspace-1".into(),
+            session_id: "session-1".into(),
+            expected_terminal_epoch: "terminal-1".into(),
+            attention_id: "attention-4".into(),
+            question: question.into(),
+            option: option.into(),
+        };
+        let answer = |route, request| {
+            answer_question(Some(&sink), route, request, &PhonePermission::always())
+        };
+        let picked = pick("Which database?", "SQLite");
+        assert_eq!(
+            answer(BoxRoute::Remote, picked.clone()).code,
+            Some(ConversationRefusal::RemoteUnsupported)
+        );
+        let long = "x".repeat(hmux_client::AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES + 1);
+        for unusable in [
+            pick("", "SQLite"),
+            pick("Which database?", " "),
+            pick(&long, "SQLite"),
+            pick("Which database?", &long),
+        ] {
+            assert_eq!(
+                answer(BoxRoute::Local, unusable).code,
+                Some(ConversationRefusal::InvalidRequest)
+            );
+        }
+        assert!(sink.picks.lock().unwrap().is_empty());
+        let written = answer(BoxRoute::Local, picked.clone());
+        assert_eq!(written.state, AgentPromptState::WrittenToPty);
+        assert_eq!(*sink.picks.lock().unwrap(), vec![picked]);
+    }
+
+    #[test]
     fn an_answer_the_terminal_already_gave_is_named_as_such() {
+        let settled = question_answer_refusal("hmux_attention_response_changed").unwrap();
+        assert_eq!(settled.code, Some(ConversationRefusal::AttentionChanged));
+
         let changed = approval_answer_refusal("hmux_attention_response_changed").unwrap();
         assert_eq!(changed.code, Some(ConversationRefusal::AttentionChanged));
         let unshown = approval_answer_refusal("hmux_attention_response_not_admitted").unwrap();

@@ -222,6 +222,125 @@ exec cat > "$typed"
     hosted.end().await;
 }
 
+/// With no app running, a phone answers the question of a real Hmux Host's
+/// agent by the label its card shows (#2011): the Host finds that option in
+/// the question it holds and types its key. A label or a question it does not
+/// hold is refused with nothing typed, and of two answers sent at once one is
+/// typed and the other hears that the question was answered.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires isolated real Hmux; run pnpm test:hmux-phone-hub-native"]
+async fn phone_hub_answers_a_question_once_from_real_hmux_with_no_app() {
+    use dure_hub_protocol::conversation::ConversationRefusal;
+    let hosted = hosted(|root| {
+        format!(
+            r#"#!/bin/sh
+stty raw -echo
+rule() {{ printf "$1%.0s" $(seq "$(stty size | cut -d' ' -f2)"); }}
+typed='{}'
+exec 3<&0
+(
+  while [ ! -e "$typed.ask" ]; do sleep 0.05; done
+  printf '\033[2J\033[H'; rule ─ <&3
+  printf '\r\n  Ask · Database\r\n\r\n  Which database?\r\n  ❯ 1. PostgreSQL\r\n       Relational\r\n'
+  printf '    2. SQLite\r\n    3. Type something else\r\n\r\n  ↑/↓ to navigate · enter to select · esc to cancel'
+  printf '\033[5;3H\033]7501;state=blocked:kind=question:msg=%s\007' \
+    YW5zd2VyOiBXaGljaCBkYXRhYmFzZT8gKFBvc3RncmVTUUwgwrcgU1FMaXRlKQ==
+) &
+exec cat > "$typed"
+"#,
+            root.join("typed-into-claude").display()
+        )
+    })
+    .await;
+    let Hosted {
+        hmux,
+        source,
+        phone,
+        ..
+    } = &hosted;
+    let typed = hmux.root.join("typed-into-claude");
+    let entry = hosted.entry().await;
+    assert!(entry.question_answer);
+
+    let asked = json!({
+        "hook_event_name": "PermissionRequest", "session_id": CONVERSATION,
+        "tool_name": "AskUserQuestion", "tool_input": { "questions": [{
+            "question": "Which database?", "header": "Database", "multiSelect": false,
+            "options": [
+                { "label": "PostgreSQL", "description": "Relational" },
+                { "label": "SQLite" },
+            ],
+        }] },
+    });
+    let request = dure_provider_hooks::claude::claude_hook_report(&asked, None)
+        .unwrap()
+        .and_then(|claude| claude.report.question_request)
+        .expect("Claude asks a question");
+    let runtime = || {
+        hmux_client::inspect_local_session(
+            &hmux_client::LocalSessionCatalog::new(&hmux.discovery),
+            hmux.session(source),
+        )
+        .agent_runtime_state
+        .expect("the agent runs")
+    };
+    state_reporter::report_question(hmux, source, CONVERSATION, request, || {
+        fs::write(typed.with_extension("ask"), "").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while runtime().program_status.is_none() {
+            assert!(Instant::now() < deadline, "the Host never read the dialog");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let attention_id = runtime().attention_id.expect("the Host names the question");
+    let pick = |question: &str, option: &str| {
+        phone.ask::<HubAgentPromptResult>(HubRequest::AgentQuestionAnswerV1 {
+            box_id: entry.box_id.clone(),
+            workspace_id: entry.workspace_id.clone(),
+            session_id: entry.session_id.clone(),
+            expected_terminal_epoch: entry.terminal_epoch.clone(),
+            attention_id: attention_id.clone(),
+            question: question.into(),
+            option: option.into(),
+        })
+    };
+    for (question, option) in [("Which database?", "MySQL"), ("Which cache?", "SQLite")] {
+        let refused = pick(question, option).await;
+        assert_eq!(
+            refused.code,
+            Some(ConversationRefusal::AttentionChanged),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(fs::read(&typed).unwrap_or_default(), b"");
+
+    let (one, other) = tokio::join!(
+        pick("Which database?", "SQLite"),
+        pick("Which database?", "PostgreSQL")
+    );
+    let (written, refused, key) = if one.state == AgentPromptState::WrittenToPty {
+        (one, other, b"2")
+    } else {
+        (other, one, b"1")
+    };
+    assert_eq!(written.state, AgentPromptState::WrittenToPty, "{written:?}");
+    assert_eq!(
+        refused.code,
+        Some(ConversationRefusal::AttentionChanged),
+        "{refused:?}"
+    );
+    wait_typed(&typed, |bytes| !bytes.is_empty());
+    let again = pick("Which database?", "SQLite").await;
+    assert_eq!(
+        again.code,
+        Some(ConversationRefusal::AttentionChanged),
+        "{again:?}"
+    );
+    assert_eq!(fs::read(&typed).unwrap(), key);
+
+    hosted.end().await;
+}
+
 /// With no app running, a picture pasted into the agent's terminal on the
 /// phone is saved by the backend itself (#1779): privately, in a new folder
 /// of the system's temporary folder, answered by the path the session's

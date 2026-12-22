@@ -5723,7 +5723,7 @@ fn awaiting_question(name: &str) -> (UnixAgentPromptFixture, String) {
 #[test]
 fn a_pending_question_is_answered_once_from_outside_the_terminal() {
     let (fixture, attention_id) = awaiting_question("question-answer");
-    let pick = |option: &str| {
+    let pick_if = |option: &str, admitted: bool| {
         TerminalSurfaceAttachment::answer_local_question(
             &LocalSessionCatalog::new(&fixture.discovery_root),
             &fixture.expected_fence,
@@ -5732,11 +5732,18 @@ fn a_pending_question_is_answered_once_from_outside_the_terminal() {
             option,
             &[("1", "Digit1"), ("2", "Digit2")],
             Duration::from_secs(3),
+            || admitted,
         )
         .map(drop)
         .map_err(|error| error.code().to_owned())
     };
+    let pick = |option: &str| pick_if(option, true);
 
+    assert_eq!(
+        pick_if("SQLite", false),
+        Err("hmux_attention_response_not_admitted".into()),
+        "the caller's last look turns it down"
+    );
     assert_eq!(pick("MySQL"), Err("hmux_attention_response_changed".into()));
     pick("SQLite").expect("the card's answer must reach the pending question");
     wait_for_screen_text(fixture.created.session(), &["QUESTION_ANSWER:2"]);

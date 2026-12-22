@@ -63,7 +63,8 @@ pub fn follow(
 mod tests {
     use super::*;
     use crate::conversation::{
-        ApprovalAnswerRequest, ImageRequest, PromptRequest, TranscriptRequest,
+        ApprovalAnswerRequest, ImageRequest, PromptRequest, QuestionAnswerRequest,
+        TranscriptRequest,
     };
     use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
     use dure_hub_protocol::conversation::{
@@ -125,6 +126,14 @@ mod tests {
         fn approval_answer(
             &self,
             _: ApprovalAnswerRequest,
+            _: &crate::permission::PhonePermission,
+        ) -> HubAgentPromptResult {
+            unreachable!("a watch writes nothing")
+        }
+
+        fn question_answer(
+            &self,
+            _: QuestionAnswerRequest,
             _: &crate::permission::PhonePermission,
         ) -> HubAgentPromptResult {
             unreachable!("a watch writes nothing")
@@ -266,6 +275,14 @@ mod tests {
         fn approval_answer(
             &self,
             _: ApprovalAnswerRequest,
+            _: &crate::permission::PhonePermission,
+        ) -> HubAgentPromptResult {
+            unreachable!("the phone only reads")
+        }
+
+        fn question_answer(
+            &self,
+            _: QuestionAnswerRequest,
             _: &crate::permission::PhonePermission,
         ) -> HubAgentPromptResult {
             unreachable!("the phone only reads")

@@ -80,6 +80,12 @@ pub struct HubCatalogEntry {
     /// never sends the answer to a desktop that predates it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approval_answer: bool,
+    /// This desktop answers `AgentQuestionAnswerV1` for this session: the
+    /// chat may show the options of a question that takes one as buttons. Its
+    /// own flag, so a phone never sends the answer to a desktop that predates
+    /// it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub question_answer: bool,
     /// This desktop answers `ConversationWatchV1` for this session and reads
     /// what its transcript appended since a cursor's position: while the
     /// agent works, the chat may follow the transcript as it is written
@@ -887,9 +893,10 @@ mod tests {
     #[test]
     fn the_request_flags_are_optional_both_ways() {
         type Flag = fn(&mut HubCatalogEntry) -> &mut bool;
-        let flags: [(&str, Flag); 7] = [
+        let flags: [(&str, Flag); 8] = [
             ("background_work", |entry| &mut entry.background_work),
             ("approval_answer", |entry| &mut entry.approval_answer),
+            ("question_answer", |entry| &mut entry.question_answer),
             ("conversation_watch", |entry| &mut entry.conversation_watch),
             ("prompt_while_working", |entry| {
                 &mut entry.prompt_while_working
@@ -1262,6 +1269,7 @@ mod tests {
             conversation: false,
             background_work: false,
             approval_answer: false,
+            question_answer: false,
             conversation_watch: false,
             prompt_while_working: false,
             prompt_images: false,
