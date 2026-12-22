@@ -930,9 +930,14 @@ async fn a_failed_chat_is_discarded_once_its_runtime_says_nothing_runs() {
     use dure_app::AgentTimelineStore as _;
 
     let (root, mut state, launcher, _) = backend().await;
+    state.agent_providers =
+        Arc::new(crate::provider_extension::test_codex_structured_agent_provider_registry());
     install_codex_chat(&root, &mut state, "#!/bin/sh\nexit 1\n");
     let mut request = note("chat", json!({"kind":"no_project"}));
-    request["interactionPreference"] = json!("structured_protocol");
+    request
+        .as_object_mut()
+        .unwrap()
+        .remove("interactionPreference");
     let sent = start(&state, request).await.unwrap();
     assert_eq!(sent["receipt"]["state"], "retry_required", "{sent}");
     let run = recorded(&state, "chat").await;

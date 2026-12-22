@@ -48,7 +48,7 @@ pub(crate) async fn discard(
     let body: Discard = serde_json::from_value(body.clone())
         .ok()
         .filter(|body: &Discard| body.schema_version == 1)
-        .ok_or_else(|| BackendDispatchError::terminal("agent_spawn_discard_request_invalid"))?;
+        .ok_or_else(|| BackendDispatchError::terminal("agent_spawn_request_invalid"))?;
     let agent_id = run(state, authority, &body.operation_id)
         .await?
         .plan
@@ -230,7 +230,7 @@ async fn release_checkout(
     };
     let claim = receipt.operation_id.clone();
     let release = OperationIdV1::new(format!("discard-{}", claim.as_str()))
-        .map_err(|_| BackendDispatchError::terminal("agent_spawn_discard_request_invalid"))?;
+        .map_err(|_| BackendDispatchError::terminal("agent_spawn_request_invalid"))?;
     tokio::task::spawn_blocking(move || {
         release_git_checkout_registration(&registration, &claim, &release)
     })
@@ -238,7 +238,7 @@ async fn release_checkout(
     .ok()
     .and_then(Result::ok)
     .ok_or_else(|| {
-        BackendDispatchError::from("agent_spawn_discard_checkout_unavailable")
+        BackendDispatchError::from("agent_dispatch_stop_checkout_unavailable")
             .with_disposition(BackendFailureDispositionV1::RetrySame)
     })
 }
