@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 
 use super::Stalled;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
-use crate::agent_runtime_transition_apply::step_summary;
+use crate::agent_runtime_transition_apply::newest_step;
 use crate::{ServiceState, now_ms};
 
 /// The newest rows read for the cut: its end, what came after, and the steps
@@ -265,11 +265,12 @@ fn untold_cut(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let step = rows[..end]
-        .iter()
-        .rev()
-        .take_while(|row| !turn_boundary(&row.item.body))
-        .find_map(|row| step_summary(&row.item.body));
+    let step = newest_step(
+        rows[..end]
+            .iter()
+            .rev()
+            .take_while(|row| !turn_boundary(&row.item.body)),
+    );
     let since_ms = rows[..end]
         .iter()
         .rev()

@@ -15,6 +15,10 @@ fn hmux_executable() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_hmux"))
 }
 
+/// How long a stalled lookup helper sleeps, which is how long it would hold
+/// its slot if nobody stopped it.
+const STALL: Duration = Duration::from_secs(60);
+
 #[test]
 fn stalled_exact_discovery_is_process_wide_bounded_and_reclaimable() {
     let fixture = TempDir::new().unwrap();
@@ -24,8 +28,9 @@ fn stalled_exact_discovery_is_process_wide_bounded_and_reclaimable() {
     fs::write(
         &worker_script,
         format!(
-            "#!/bin/sh\nset -eu\n: >{}/\"$$\"\nexec /bin/sleep 60\n",
-            shell_quote(&pid_directory)
+            "#!/bin/sh\nset -eu\n: >{}/\"$$\"\nexec /bin/sleep {}\n",
+            shell_quote(&pid_directory),
+            STALL.as_secs()
         ),
     )
     .unwrap();
@@ -87,8 +92,10 @@ fn stalled_exact_discovery_is_process_wide_bounded_and_reclaimable() {
             [ExactSessionProbeResult::Unprobed(_)]
         ));
     }
+    // The slots come back when the stalled lookups give up. A slot kept
+    // until its helper ended by itself would leave this lookup queued past
+    // its budget, which ends long before the stall does, on any runner.
     let healthy_worker = ExactDiscoveryWorker::new(hmux_executable());
-    let healthy_started = Instant::now();
     let results = inspect_local_sessions_exact_isolated(
         &catalog,
         &healthy_worker,
@@ -97,16 +104,12 @@ fn stalled_exact_discovery_is_process_wide_bounded_and_reclaimable() {
             Some("workspace".into()),
         )],
         1,
-        Duration::from_secs(1),
+        STALL / 2,
     )
     .unwrap();
-    assert!(matches!(
-        results.as_slice(),
-        [ExactSessionProbeResult::NotFound(_)]
-    ));
     assert!(
-        healthy_started.elapsed() < Duration::from_secs(1),
-        "a healthy exact lookup was starved after stalled workers"
+        matches!(results.as_slice(), [ExactSessionProbeResult::NotFound(_)]),
+        "a healthy exact lookup was starved after stalled workers: {results:?}"
     );
 }
 

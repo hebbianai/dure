@@ -275,7 +275,6 @@ export const team: Record<string, string> = {
 	"team.flows.link.title": "邀请链接",
 	"team.flows.link.description": "私下发给一个人。持有链接的人在它被使用前、或在 {time} 前都可以申请加入。",
 	"team.flows.link.label": "邀请链接",
-	"team.flows.link.copy": "复制链接",
 	"team.flows.link.copied": "已复制",
 	"team.flows.link.copyFailed": "无法复制。请选中链接后复制。",
 	"team.flows.link.once": "Dure 不会保存这个链接。请现在复制：关闭后将无法再次显示。",

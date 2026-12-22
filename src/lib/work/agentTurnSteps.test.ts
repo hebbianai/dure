@@ -88,6 +88,15 @@ describe("turnSteps", () => {
 		expect(steps?.runningKey).toBeNull();
 	});
 
+	it("reads a call's command from the row that ended it, once the started row let go of it", () => {
+		const call = notify("t1", "n");
+		const startedCall = row("t1", { ...call.item.body, state: "running", input: null } as AgentTimelineItemBodyV1);
+		const page = { rows: [started("t1"), startedCall, call, completed("t1")], activeTurn: null };
+		const steps = turnSteps(page, "answer");
+		expect(steps?.rows).toHaveLength(1);
+		expect(steps?.rows[0]?.timeline.item.body).toMatchObject({ input: { command: 'dure notify -- "Done."' } });
+	});
+
 	it("is no answer's while nothing wrote to the person, nor a running turn's", () => {
 		expect(
 			turnSteps({ rows: [started("t1"), ran("t1", "a", "completed"), completed("t1")], activeTurn: null }, "answer"),

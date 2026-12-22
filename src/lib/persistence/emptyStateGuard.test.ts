@@ -30,6 +30,7 @@ const minimalEmptyState: PersistedAppState = {
 	sshHosts: [],
 	accounts: [],
 	activeAccounts: {},
+	accountsToForget: [],
 	customThemes: [],
 	language: "system",
 };

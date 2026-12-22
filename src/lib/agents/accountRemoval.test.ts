@@ -60,7 +60,15 @@ const registryWith = (policy: RecoveryPolicy, profiles = defaultLogins) => {
 	return [{ providerId: "codex", profiles, policy }];
 };
 
-beforeEach(() => useStore.setState({ accounts: [work] }));
+let listedWhileNameWent: boolean[] = [];
+beforeEach(() => {
+	useStore.setState({ accounts: [work], accountsToForget: [] });
+	listedWhileNameWent = [];
+	forget.mockImplementation(async () => {
+		listedWhileNameWent.push(useStore.getState().accounts.length > 0);
+	});
+});
+const queued = () => useStore.getState().accountsToForget;
 afterEach(() => {
 	vi.clearAllMocks();
 	openRemoval.mockReturnValue(true);
@@ -94,6 +102,39 @@ it("takes every ID of the login out of the policy's accounts and groups, and dro
 	);
 	expect(useStore.getState().accounts).toEqual([]);
 	expect(forget).toHaveBeenCalledWith(work, registry);
+	// The backend is to forget the account's ID, after its name, found by
+	// that ID (#3202).
+	expect(queued()).toEqual([{ id: "acc-work", provider: "codex" }]);
+	expect(listedWhileNameWent).toEqual([true]);
+});
+
+it("queues the forget even when the name could not go", async () => {
+	registryWith(policyOf(["acc-home"]));
+	forget.mockRejectedValueOnce(new Error("backend offline"));
+	expect(await removeAccountFromApp(work, undefined)).toBe("removed");
+	expect(queued()).toEqual([{ id: "acc-work", provider: "codex" }]);
+});
+
+it("keeps a removed account out of a registry read from before its forget lands (#3202)", async () => {
+	const root = "/Users/me/.dure/accounts";
+	const imported: AccountProfile = { ...work, id: "codex-work", name: "work" };
+	useStore.setState({ accounts: [imported] });
+	const read = registryWith(policyOf([]), [login("codex-work")]);
+	expect(await removeAccountFromApp(imported, read)).toBe("removed");
+	const relist = () =>
+		useStore.getState().addRegisteredLogins({
+			providerId: "codex",
+			profiles: [login("codex-work")],
+			policy: null,
+			accountsRoot: root,
+		});
+	relist();
+	expect(useStore.getState().accounts).toEqual([]);
+	// Once the backend forgot it, its registry lists it no more; a login it
+	// still lists is the person's again.
+	useStore.getState().settleAccountForget(imported);
+	relist();
+	expect(useStore.getState().accounts.map(({ id }) => id)).toEqual(["codex-work"]);
 });
 
 it("writes the policy as the backend has it now, which may name the login no more", async () => {
@@ -155,6 +196,7 @@ it("keeps the account when the policy can't be written, and its name too", async
 	expect(await removeAccountFromApp(work, registry)).toBe("recovery_failed");
 	expect(useStore.getState().accounts).toEqual([work]);
 	expect(forget).not.toHaveBeenCalled();
+	expect(queued()).toEqual([]);
 	expect(openRemoval).not.toHaveBeenCalled();
 });
 
@@ -166,8 +208,10 @@ it("keeps an account whose sign-in Dure keeps when no pane opens to remove it", 
 	expect(await removeAccountFromApp(agy, undefined)).toBe("unopened");
 	expect(useStore.getState().accounts).toEqual([agy]);
 	expect(forget).not.toHaveBeenCalled();
+	expect(queued()).toEqual([]);
 	openRemoval.mockReturnValue(true);
 	expect(await removeAccountFromApp(agy, undefined)).toBe("removed");
 	expect(openRemoval).toHaveBeenCalledWith(agy);
 	expect(useStore.getState().accounts).toEqual([]);
+	expect(queued()).toEqual([{ id: "acc-agy", provider: "antigravity" }]);
 });

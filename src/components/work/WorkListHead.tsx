@@ -1,21 +1,37 @@
-import { Search, SquarePen } from "lucide-react";
+import { Search, SquarePen, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { SectionHeaderRow } from "@/components/sidebar/SidebarItems";
 import { IconButton } from "@/components/ui/icon-button";
 import { SearchField } from "@/components/ui/search-field";
 import { useWorkNew } from "@/components/work/useWorkNew";
+import { WorkListViewOptionsMenu } from "@/components/work/WorkListViewOptionsMenu";
 import { t } from "@/lib/i18n";
 import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
 import { formatShortcutLabels } from "@/lib/settings/shortcutBindings";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import type { WorkListFilterBy } from "@/lib/work/workListViewOptions";
+import { useWorkListViewStore } from "@/lib/work/workListViewStore";
+
+const FILTER_LABEL_KEY: Readonly<
+	Record<Exclude<WorkListFilterBy, "all">, string>
+> = {
+	attention: "work.list.view.filterAttention",
+	working: "work.list.view.filterWorking",
+	unread: "work.list.view.filterUnread",
+};
 
 /** The Work list's single header row (#2651): its name on the left, and the
- * search and New icon buttons on the right. The search field stands in the
- * band the Spaces and Files tabs keep theirs in, so the first row is where it
- * is there. Escape closes search and gives the search icon the focus back. */
-export function WorkListHead() {
+ * search, organize/view options, and New icon buttons on the right. Escape
+ * closes search and restores focus to the search icon. */
+export function WorkListHead({
+	collapsibleGroupKeys = [],
+}: {
+	readonly collapsibleGroupKeys?: readonly string[];
+}) {
 	const query = useWorkConversationStore((state) => state.query);
 	const search = useWorkConversationStore((state) => state.search);
+	const filterBy = useWorkListViewStore((state) => state.filterBy);
+	const setFilterBy = useWorkListViewStore((state) => state.setFilterBy);
 	const open = query !== null;
 	const { open: newOpen, show: showNew } = useWorkNew(false);
 	const shortcut = formatShortcutLabels(useShortcutKeys("quick-dispatch"));
@@ -31,6 +47,7 @@ export function WorkListHead() {
 		opened.current = false;
 		field.current?.focus();
 	}, [open]);
+
 	return (
 		<>
 			<SectionHeaderRow
@@ -50,6 +67,9 @@ export function WorkListHead() {
 						>
 							<Search />
 						</IconButton>
+						<WorkListViewOptionsMenu
+							collapsibleGroupKeys={collapsibleGroupKeys}
+						/>
 						<IconButton
 							title={newTooltip}
 							aria-label={newLabel}
@@ -83,6 +103,24 @@ export function WorkListHead() {
 							icon.current?.focus();
 						}}
 					/>
+				</div>
+			)}
+			{filterBy !== "all" && (
+				<div
+					data-slot="work-active-filter"
+					className="flex shrink-0 items-center justify-between gap-2 px-3 pt-1.5 pb-0.5 text-meta text-muted-foreground"
+				>
+					<span className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-glass-tint-selected px-2 py-0.5 text-[11px] font-medium text-foreground">
+						<span className="truncate">{t(FILTER_LABEL_KEY[filterBy])}</span>
+						<button
+							type="button"
+							aria-label={t("work.list.view.clearFilter")}
+							onClick={() => setFilterBy("all")}
+							className="rounded-full p-0.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+						>
+							<X className="size-3" />
+						</button>
+					</span>
 				</div>
 			)}
 		</>

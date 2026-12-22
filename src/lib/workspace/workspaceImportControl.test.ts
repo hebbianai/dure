@@ -7,7 +7,6 @@ import {
 	discoverWorkspaceImportDraftProgressively,
 } from "@/lib/workspace/workspaceImportControl";
 import type { ProviderConversationDiscoverySnapshot } from "@/lib/agents/providerConversationDiscovery";
-import { useStore } from "@/store";
 
 const mocks = vi.hoisted(() => ({
 	apply: vi.fn(),
@@ -103,10 +102,7 @@ describe("workspace import control", () => {
 		await expect(applyWorkspaceImportPlan(preview.planToken, 101)).resolves.toMatchObject({
 			agentIds: ["agent-1"],
 		});
-		// A CLI applies it, so its folders are registered like a Run's.
-		expect(mocks.apply).toHaveBeenCalledWith(preview.draft, {
-			ensureProject: useStore.getState().ensureProjectForRun,
-		});
+		expect(mocks.apply).toHaveBeenCalledWith(preview.draft);
 		await expect(applyWorkspaceImportPlan(preview.planToken, 102)).rejects.toThrow(
 			"missing or expired",
 		);

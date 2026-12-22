@@ -1,5 +1,6 @@
 import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import type { ProviderTranscriptAttachmentV1 } from "../../../../cli/lib/agent-transcript.mjs";
+import type { PromptAttachmentReference } from "../../../../cli/lib/contracts/prompt-attachments.mjs";
 import type { MessageImageV1 } from "./agentConversationTypes";
 import { isShownImageFile, withoutImageTokens } from "./imagePresentation";
 
@@ -39,10 +40,17 @@ export interface PresentedMessageFile {
 	readonly path: string;
 }
 
-/** Only local files get automatic thumbnails. Resolving a Windows share or
- * device path from a transcript could contact a server or open a device.
- * A verbatim drive path from the composer is still a local file. */
-function canPreviewAttachment({ path, fileName }: PresentedMessageFile): boolean {
+/** Only files the composer saved get automatic thumbnails: one received with
+ * a Work message lies outside the folder they are read from. Resolving a
+ * Windows share or device path from a transcript could contact a server or
+ * open a device. A verbatim drive path from the composer is still a local
+ * file. */
+function canPreviewAttachment({
+	path,
+	fileName,
+	received,
+}: PromptAttachmentReference): boolean {
+	if (received) return false;
 	if (/^[\\/]{2}/.test(path) && !/^\\\\\?\\[A-Za-z]:\\/.test(path)) return false;
 	return isShownImageFile(fileName);
 }
@@ -52,7 +60,8 @@ function canPreviewAttachment({ path, fileName }: PresentedMessageFile): boolean
  * reference; every other attached file shows by name (`files`). Files the
  * composer uploaded to a Host (`filesHost`, its name) stay there, where the
  * app cannot read them back: their images are counted (`imagesOnHost`), not
- * shown. The reference lines leave the text (`splitPromptAttachments`). An
+ * shown. The reference lines leave the text (`splitPromptAttachments`), as do
+ * the instructions Dure writes around a message sent in Work. An
  * `[Image #N]` token that stands for a shown image leaves the text too, so
  * the thumbnail takes its place; a token with no image stays as written. */
 export function presentUserMessage(

@@ -445,11 +445,16 @@ fn once_started<T, E: ToString>(mut ask: impl FnMut() -> Result<T, E>) -> Result
     }
 }
 
+/// A call that waited for the stalled `ssh -G`, on the runtime's thread or
+/// when the runtime is dropped, could not end before the stall does, on any
+/// runner. One that stops at its one-second deadline ends long before half
+/// of it.
 #[test]
 fn resolving_an_alias_stops_at_the_callers_deadline() {
+    const STALL: Duration = Duration::from_secs(30);
     let lab = Lab::start();
     // It never answers `-G`, like a `Match exec` that hangs.
-    let stalled = scripted_ssh(lab.directory.path(), "sleep 30");
+    let stalled = scripted_ssh(lab.directory.path(), &format!("sleep {}", STALL.as_secs()));
     let mut started = Instant::now();
     let error = once_started(|| {
         started = Instant::now();
@@ -457,16 +462,20 @@ fn resolving_an_alias_stops_at_the_callers_deadline() {
     })
     .unwrap_err();
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < STALL / 2,
         "took {:?}: {error}",
         started.elapsed()
     );
 }
 
 /// The advice is asked for after the refusal is certain, so a client that
-/// hangs costs the advice and not the reason.
+/// hangs costs the advice and not the reason. The advice gets half the time
+/// left after the refusal, so the call ends before its own timeout on any
+/// runner that refuses the key in time; advice that took all the time left
+/// would end at the timeout.
 #[test]
 fn a_rejected_key_is_reported_in_time_when_openssh_hangs() {
+    const TIMEOUT: Duration = Duration::from_secs(10);
     let lab = Lab::start();
     let stalled = scripted_ssh(lab.directory.path(), "sleep 30");
     let started = Instant::now();
@@ -474,7 +483,7 @@ fn a_rejected_key_is_reported_in_time_when_openssh_hangs() {
         .run_saved_as(
             ("127.0.0.1", lab.port, &current_username()),
             SshRoute::Direct,
-            Duration::from_secs(4),
+            TIMEOUT,
             HostKeyPolicy::pinned(["SHA256:another-key".to_string()])
                 .naming_refused_keys()
                 .enrolled_with(stalled),
@@ -484,7 +493,7 @@ fn a_rejected_key_is_reported_in_time_when_openssh_hangs() {
         error.ends_with(&format!("({})", lab.fingerprint("host_key"))),
         "{error}"
     );
-    assert!(started.elapsed() < Duration::from_secs(4), "{error}");
+    assert!(started.elapsed() < TIMEOUT, "{error}");
 }
 
 /// `CanonicalizeHostname` gives the same machine a longer name, and OpenSSH

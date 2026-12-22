@@ -118,7 +118,9 @@ export function agentAccount(
 
 /** Provider-scoped account-directory leaf shared by backend registration and
  * remote provisioning. This never exposes or accepts the absolute path. */
-export function providerAccountDirectoryName(account: AccountProfile): string {
+export function providerAccountDirectoryName(
+  account: Pick<AccountProfile, "provider" | "dir">,
+): string {
   const slug = account.dir.split("/").filter(Boolean).pop() ?? account.provider;
   if (
     !slug.startsWith(`${account.provider}-`) ||
