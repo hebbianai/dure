@@ -2101,31 +2101,31 @@ fn resolve_authentication(request: &RemoteHmuxTargetRequest) -> Result<SshAuthen
             "remote_hmux_key_unavailable: no private key path is configured".to_string()
         })?),
         "auto" => {
-            let named = request.key_path.as_deref().map(expand_path);
-            Ok(automatic_login(
-                named.into_iter().chain(default_private_keys()),
-            ))
+            let named = request.key_path.as_deref().map(read_key_file).transpose()?;
+            Ok(automatic_login(named, &default_private_keys()))
         }
         _ => Err("remote_hmux_auth_invalid: unsupported SSH authentication mode".into()),
     }
 }
 
-/// The person's agent, then those of `keys` that can be read, in order.
-fn automatic_login(keys: impl Iterator<Item = PathBuf>) -> SshAuthentication {
+/// The person's agent, the key `named`, then those of `usual` that are there.
+fn automatic_login(named: Option<String>, usual: &[PathBuf]) -> SshAuthentication {
+    let usual = usual.iter().filter_map(|path| fs::read_to_string(path).ok());
     SshAuthentication::Automatic {
         agent: true,
-        keys: keys
-            .filter_map(|path| std::fs::read_to_string(path).ok())
-            .collect(),
+        keys: named.into_iter().chain(usual).collect(),
     }
 }
 
-fn read_private_key(path: &str) -> Result<SshAuthentication, String> {
-    let openssh_pem = std::fs::read_to_string(expand_path(path)).map_err(|error| {
+fn read_key_file(path: &str) -> Result<String, String> {
+    fs::read_to_string(expand_path(path)).map_err(|error| {
         format!("remote_hmux_key_unavailable: could not read private key: {error}")
-    })?;
+    })
+}
+
+fn read_private_key(path: &str) -> Result<SshAuthentication, String> {
     Ok(SshAuthentication::PrivateKey {
-        openssh_pem,
+        openssh_pem: read_key_file(path)?,
         passphrase: None,
     })
 }
@@ -2729,19 +2729,23 @@ mod tests {
     }
 
     #[test]
-    fn an_automatic_login_takes_the_agent_and_every_key_that_can_be_read() {
+    fn an_automatic_login_takes_the_agent_the_named_key_and_the_usual_ones_there() {
         let directory = tempfile::tempdir().unwrap();
-        let [first, missing, last] =
-            ["first", "missing", "last"].map(|name| directory.path().join(name));
-        std::fs::write(&first, "first key").unwrap();
-        std::fs::write(&last, "last key").unwrap();
-        match automatic_login([first, missing, last].into_iter()) {
+        let usual = ["missing", "usual"].map(|name| directory.path().join(name));
+        std::fs::write(&usual[1], "usual key").unwrap();
+        match automatic_login(Some("named key".into()), &usual) {
             SshAuthentication::Automatic { agent, keys } => {
                 assert!(agent);
-                assert_eq!(keys, ["first key", "last key"]);
+                assert_eq!(keys, ["named key", "usual key"]);
             }
             other => panic!("another login: {other:?}"),
         }
+
+        let mut request = request();
+        request.auth = "auto".into();
+        request.key_path = Some(usual[0].display().to_string());
+        let error = resolve_authentication(&request).unwrap_err();
+        assert!(error.starts_with("remote_hmux_key_unavailable:"), "{error}");
     }
 
     #[test]

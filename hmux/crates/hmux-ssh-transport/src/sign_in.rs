@@ -24,8 +24,8 @@ const AGENT_REPORT: Duration = Duration::from_millis(250);
 pub(crate) enum SignedIn {
     Yes,
     /// The server hung up while it was offered the agent's keys, as servers do
-    /// after a few: a new connection may still take the key files.
-    HungUpOnAgent,
+    /// after a few: a new connection may still take the key files. Says so.
+    HungUpOnAgent(String),
 }
 
 /// Signs in to `target` as `user`, by `deadline`.
@@ -71,8 +71,13 @@ pub(crate) async fn sign_in(
                 if offers.agent_keys(Instant::now() + patience).await {
                     return Ok(SignedIn::Yes);
                 }
-                if offers.hung_up && !keys.is_empty() {
-                    return Ok(SignedIn::HungUpOnAgent);
+                if offers.hung_up {
+                    let why = offers.agent.get_or_insert_with(|| {
+                        "the server hung up before it was offered every key".to_string()
+                    });
+                    if !keys.is_empty() {
+                        return Ok(SignedIn::HungUpOnAgent(why.clone()));
+                    }
                 }
             }
             if !offers.key_files(keys).await.map_err(lost)? {
@@ -84,7 +89,7 @@ pub(crate) async fn sign_in(
     if signed_in {
         Ok(SignedIn::Yes)
     } else {
-        Err(refused(user))
+        Err(refused(user, None))
     }
 }
 
@@ -98,12 +103,12 @@ struct Offers<'a> {
     refused: bool,
     /// The server takes no further key.
     hung_up: bool,
-    /// Why a key the server would take was not signed with.
-    unsigned: Option<SshTransportError>,
+    /// A key the server would take was not signed with.
+    unsigned: bool,
     /// Why the first unusable key file is.
     unusable: Option<SshTransportError>,
-    /// Why the agent offered nothing.
-    no_agent: Option<SshTransportError>,
+    /// Why the agent did not offer, or sign with, all it holds.
+    agent: Option<String>,
 }
 
 impl<'a> Offers<'a> {
@@ -115,9 +120,9 @@ impl<'a> Offers<'a> {
             refused_keys: Vec::new(),
             refused: false,
             hung_up: false,
-            unsigned: None,
+            unsigned: false,
             unusable: None,
-            no_agent: None,
+            agent: None,
         }
     }
 
@@ -191,7 +196,7 @@ impl<'a> Offers<'a> {
         let (agent, identities) = match in_time(until, listed_agent()).await {
             Ok(listed) => listed,
             Err(error) => {
-                self.no_agent = Some(agent_error(&error));
+                self.agent = Some(error.to_string());
                 return false;
             }
         };
@@ -227,7 +232,8 @@ impl<'a> Offers<'a> {
                 }
                 Err(AgentAuthError::Send(_)) => self.hung_up = true,
                 Err(AgentAuthError::Key(error)) => {
-                    self.unsigned.get_or_insert(agent_error(&error));
+                    self.unsigned = true;
+                    self.agent.get_or_insert(error.to_string());
                 }
             }
             // An agent that ran out of time still owes an answer, and would
@@ -242,26 +248,19 @@ impl<'a> Offers<'a> {
     /// What the person can act on: a key the server would have taken, then the
     /// server's refusal, then why it was offered none.
     fn failure(self) -> SshTransportError {
-        let not_offered = if self.refused {
-            None
-        } else {
-            self.unusable.or(self.no_agent)
-        };
-        self.unsigned
-            .or(not_offered)
-            .unwrap_or_else(|| refused(self.user))
+        match (self.agent, self.unusable) {
+            (Some(detail), _) if self.unsigned => SshTransportError::Agent { detail },
+            (_, Some(unusable)) if !self.refused => unusable,
+            (Some(detail), None) if !self.refused => SshTransportError::Agent { detail },
+            (agent, _) => refused(self.user, agent),
+        }
     }
 }
 
-fn refused(user: &str) -> SshTransportError {
+fn refused(user: &str, agent: Option<String>) -> SshTransportError {
     SshTransportError::Authentication {
         user: user.to_string(),
-    }
-}
-
-fn agent_error(error: &KeyError) -> SshTransportError {
-    SshTransportError::Agent {
-        detail: error.to_string(),
+        agent,
     }
 }
 

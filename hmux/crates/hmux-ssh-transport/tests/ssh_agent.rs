@@ -147,6 +147,18 @@ fn the_agent_signs_in_for_the_person_only_and_stays_on_this_computer() {
     }
     assert_eq!(run(automatic(&full, person, "printf in")).unwrap(), "in");
 
+    // Nobody it knows: the refusal says that the agent held more.
+    std::fs::write(full.path("authorized_keys"), "").unwrap();
+    let stranger = automatic(&full, person, "printf in");
+    let error = execute_bounded_over_ssh(stranger, COMMAND_TIMEOUT).unwrap_err();
+    assert_eq!(error.code(), "hmux_ssh_authentication_refused");
+    assert!(
+        error
+            .to_string()
+            .contains("before it was offered every key"),
+        "{error}"
+    );
+
     // From here on it knows only the agent's key.
     agent.alone_signs_in_to(&lab);
     assert_eq!(run(automatic(&lab, person, "printf in")).unwrap(), "in");

@@ -797,13 +797,21 @@ async fn connect_wanted(
     deadline: Instant,
 ) -> Result<Handle<ClientHandler>, SshTransportError> {
     let (session, signed_in) = connect_as(config, &config.authentication, deadline).await?;
-    let SignedIn::HungUpOnAgent = signed_in else {
+    let SignedIn::HungUpOnAgent(why) = signed_in else {
         return Ok(session);
     };
     drop(session);
     let key_files = config.authentication.clone().without_agent();
-    let (session, _) = connect_as(config, &key_files, deadline).await?;
-    Ok(session)
+    match connect_as(config, &key_files, deadline).await {
+        Ok((session, _)) => Ok(session),
+        Err(SshTransportError::Authentication { user, .. }) => {
+            Err(SshTransportError::Authentication {
+                user,
+                agent: Some(why),
+            })
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// One connection, and how `authentication` went on it.

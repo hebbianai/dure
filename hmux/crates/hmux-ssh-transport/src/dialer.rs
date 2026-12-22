@@ -279,7 +279,8 @@ struct SlotState {
     attempts: u64,
     /// The last handshake the box itself failed. One that only ran out of its
     /// caller's time is not kept: a caller with more time has not heard from
-    /// the box yet, and tries for itself.
+    /// the box yet, and tries for itself. An agent's silence is kept, so that
+    /// each waiter does not ask the person again.
     last_failure: Option<(u64, SshTransportError)>,
 }
 

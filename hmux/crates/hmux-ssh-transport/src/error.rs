@@ -74,8 +74,9 @@ pub enum SshTransportError {
     Agent { detail: String },
     /// The configured trust file did not contain a key for the exact endpoint.
     KnownHosts { detail: String },
-    /// sshd refused the credentials.
-    Authentication { user: String },
+    /// sshd refused the credentials. `agent` says why an automatic login did
+    /// not get to all the SSH agent holds.
+    Authentication { user: String, agent: Option<String> },
     /// The session opened but the exec request did not.
     Exec { command: String, detail: String },
     /// A phase did not finish inside its budget.
@@ -283,8 +284,12 @@ impl fmt::Display for SshTransportError {
                     "the SSH known-hosts trust could not be used: {detail}"
                 )
             }
-            Self::Authentication { user } => {
-                write!(formatter, "SSH authentication for {user} was refused")
+            Self::Authentication { user, agent } => {
+                write!(formatter, "SSH authentication for {user} was refused")?;
+                match agent {
+                    Some(agent) => write!(formatter, " (SSH agent: {agent})"),
+                    None => Ok(()),
+                }
             }
             Self::Exec { command, detail } => {
                 write!(formatter, "the host refused to run `{command}`: {detail}")
