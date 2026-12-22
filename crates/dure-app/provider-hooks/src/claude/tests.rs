@@ -358,6 +358,113 @@ fn background_work_snapshot_controls_completion() {
 }
 
 #[test]
+fn ended_background_tasks_do_not_hold_turn_completion_while_active_or_unknown_ones_do() {
+    for status in [
+        "completed",
+        "failed",
+        "error",
+        "stopped",
+        "killed",
+        "cancelled",
+        "canceled",
+        "Completed",
+        "KILLED",
+    ] {
+        let stop = report(with(
+            event("Stop"),
+            serde_json::json!({
+                "prompt_id": "fixture-parent-turn",
+                "background_tasks": [
+                    { "id": "b1", "type": "local_bash", "status": status },
+                ],
+                "session_crons": [],
+            }),
+        ));
+        assert_eq!(stop.activity, Waiting, "{status}");
+        assert!(!stop.background_work, "{status}");
+        assert!(!stop.scheduled_only, "{status}");
+        assert!(stop.turn_completed, "{status}");
+        assert_eq!(
+            stop.turn_completion_id.as_deref(),
+            Some("fixture-parent-turn"),
+            "{status}"
+        );
+        assert_eq!(stop.working_ttl_ms, None, "{status}");
+    }
+
+    // Active, unknown, missing-status, or malformed entries fail closed, even
+    // beside an ended task entry.
+    for tasks in [
+        serde_json::json!([{ "id": "b1", "type": "local_bash", "status": "running" }]),
+        serde_json::json!([{ "id": "b1", "type": "local_bash", "status": "pending" }]),
+        serde_json::json!([{ "id": "b1", "type": "local_bash", "status": "in_progress" }]),
+        serde_json::json!([{ "id": "b1", "type": "local_bash", "status": "starting" }]),
+        serde_json::json!([{ "id": "b1", "type": "local_bash", "status": "" }]),
+        serde_json::json!([{ "id": "b1", "type": "local_bash", "status": null }]),
+        serde_json::json!([{ "id": "b1", "type": "local_bash", "status": 1 }]),
+        serde_json::json!([{ "id": "b1", "type": "local_bash" }]),
+        serde_json::json!(["killed"]),
+        serde_json::json!([null]),
+        serde_json::json!([
+            { "id": "b1", "type": "local_bash", "status": "killed" },
+            { "id": "b2", "type": "subagent", "status": "running" },
+        ]),
+        serde_json::json!([
+            { "id": "b1", "type": "local_bash", "status": "stopped" },
+            { "id": "b2", "type": "local_bash" },
+        ]),
+        serde_json::json!([
+            { "id": "b1", "type": "local_bash", "status": "completed" },
+            "unexpected",
+        ]),
+    ] {
+        let stop = report(with(
+            event("Stop"),
+            serde_json::json!({
+                "prompt_id": "fixture-parent-turn",
+                "background_tasks": tasks,
+                "session_crons": [],
+            }),
+        ));
+        assert_eq!(stop.activity, Waiting, "{tasks}");
+        assert!(stop.background_work, "{tasks}");
+        assert!(!stop.scheduled_only, "{tasks}");
+        assert!(!stop.turn_completed, "{tasks}");
+        assert_eq!(
+            stop.working_ttl_ms,
+            Some(AGENT_STATE_REPORT_MAX_WORKING_TTL_MS),
+            "{tasks}"
+        );
+    }
+
+    // Ended tasks with pending session crons still report scheduled-only work.
+    let scheduled = report(with(
+        event("Stop"),
+        serde_json::json!({
+            "prompt_id": "fixture-parent-turn",
+            "background_tasks": [{ "id": "b1", "type": "local_bash", "status": "killed" }],
+            "session_crons": [{ "id": "cron-1", "recurring": false }],
+        }),
+    ));
+    assert_eq!(scheduled.activity, Waiting);
+    assert!(scheduled.background_work);
+    assert!(scheduled.scheduled_only);
+    assert!(!scheduled.turn_completed);
+
+    // An ordered Stop with ended tasks still requires a valid prompt_id.
+    let without_prompt_id = report(with(
+        event("Stop"),
+        serde_json::json!({
+            "background_tasks": [{ "id": "b1", "type": "local_bash", "status": "killed" }],
+            "session_crons": [],
+        }),
+    ));
+    assert_eq!(without_prompt_id.activity, Working);
+    assert!(!without_prompt_id.background_work);
+    assert!(!without_prompt_id.turn_completed);
+}
+
+#[test]
 fn a_subagent_tool_call_is_background_work() {
     let report = report(with(
         event("PreToolUse"),

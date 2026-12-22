@@ -267,11 +267,14 @@ class ClaudeHookSlimmingTest(unittest.TestCase):
             with self.subTest(case=case["name"]):
                 native = {"session_id": "fixture-conversation", **case["input"]}
                 slim = hook.slim_event(native, None)
-                for field in ("background_tasks", "session_crons"):
-                    if native.get(field) == []:
-                        self.assertEqual(slim[field], [])
-                    else:
-                        self.assertNotIn(field, slim)
+                if hook.background_tasks_settled(native.get("background_tasks")):
+                    self.assertEqual(slim["background_tasks"], [])
+                else:
+                    self.assertNotIn("background_tasks", slim)
+                if native.get("session_crons") == []:
+                    self.assertEqual(slim["session_crons"], [])
+                else:
+                    self.assertNotIn("session_crons", slim)
 
 
 class ClaudeConversationAnnouncementTest(BrokerFixture):

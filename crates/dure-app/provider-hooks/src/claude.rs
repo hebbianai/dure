@@ -235,6 +235,46 @@ fn names_a_subagent(object: &Map<String, Value>) -> bool {
         .is_some_and(|agent| !agent.is_empty())
 }
 
+/// Terminal task statuses Claude Code writes for background tasks that have
+/// already ended (such as a command stopped with `TaskStop`, completed, or
+/// failed). Anything else — including missing, empty, or unknown statuses —
+/// fails closed and continues to count as running work (#2961).
+const ENDED_BACKGROUND_TASK_STATUSES: [&str; 7] = [
+    "completed",
+    "failed",
+    "error",
+    "stopped",
+    "killed",
+    "cancelled",
+    "canceled",
+];
+
+/// Whether a Claude `Stop` hook's `background_tasks` field proves no
+/// background task is still running.
+///
+/// An empty array proves nothing runs. An array whose every entry is a JSON
+/// object with an explicit terminal `status` also proves nothing runs: Claude
+/// Code can keep ended task entries in `background_tasks` after `TaskStop` or
+/// completion (#2961). Missing, malformed, or active/unknown entries return
+/// `false`.
+pub fn claude_background_tasks_settled(value: Option<&Value>) -> bool {
+    value
+        .and_then(Value::as_array)
+        .is_some_and(|tasks| tasks.iter().all(background_task_has_ended))
+}
+
+fn background_task_has_ended(entry: &Value) -> bool {
+    entry
+        .as_object()
+        .and_then(|task| task.get("status"))
+        .and_then(Value::as_str)
+        .is_some_and(|status| {
+            ENDED_BACKGROUND_TASK_STATUSES
+                .iter()
+                .any(|ended| status.eq_ignore_ascii_case(ended))
+        })
+}
+
 /// What the event `name` says, or `None` when it says nothing about the
 /// agent's activity. `stop_may_complete` is false for an ordered Stop that
 /// names no work, which can never prove the turn it ends.
@@ -254,18 +294,17 @@ fn hook_state(
             background: subagent,
         },
         // Parent Stop can precede background child, shell or MCP completion.
-        // Only the provider's complete empty registry proves whole-session
-        // quiescence. Missing or malformed fields are unknown, never an empty
-        // snapshot.
+        // Only a settled `background_tasks` registry (empty, or every entry
+        // explicitly ended) together with an empty `session_crons` registry
+        // proves whole-session quiescence. Missing or malformed fields are
+        // unknown, never settled.
         "Stop" => {
-            let empty = |registry| {
-                object
-                    .get(registry)
-                    .and_then(Value::as_array)
-                    .is_some_and(Vec::is_empty)
-            };
-            let nothing_runs = empty("background_tasks");
-            if !nothing_runs || !empty("session_crons") {
+            let empty_crons = object
+                .get("session_crons")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty);
+            let nothing_runs = claude_background_tasks_settled(object.get("background_tasks"));
+            if !nothing_runs || !empty_crons {
                 HookState::TurnEndedWithBackgroundWork {
                     scheduled_only: nothing_runs,
                 }
