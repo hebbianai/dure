@@ -49,6 +49,7 @@ import { t } from "@/lib/i18n";
 import type {
 	HmuxAgentRuntimeState,
 	HmuxControlPlaneCensus,
+	HmuxProviderConversationIdentity,
 	HmuxSessionSummary,
 } from "@/lib/ipc";
 import { useStore } from "@/store";
@@ -96,6 +97,7 @@ interface FakeConnection extends ManagedAgentSemanticObserverConnection {
 	closed: boolean;
 	disconnect(): void;
 	emit(state: HmuxAgentRuntimeState): void;
+	emitIdentity(identity: HmuxProviderConversationIdentity): void;
 	forceEmit(state: HmuxAgentRuntimeState): void;
 }
 
@@ -118,6 +120,9 @@ function fakeClient(initialState: () => HmuxAgentRuntimeState): {
 				},
 				emit: (state) => {
 					if (!connection.closed) request.onRuntimeState(state);
+				},
+				emitIdentity: (identity) => {
+					if (!connection.closed) request.onConversationIdentity(identity);
 				},
 				forceEmit: request.onRuntimeState,
 			};
@@ -1125,4 +1130,85 @@ it("rejects reports from a replaced binding and from the wrong terminal epoch", 
 	stopRuntime();
 	stopNotifier();
 	stopWatch();
+});
+
+it("restores the live Host conversation identity if a store rehydration drops it for the same generation (#3459)", async () => {
+	const { client, connections } = fakeClient(() => working);
+	const stopRuntime = installManagedAgentSemanticObserverRuntime(client);
+	try {
+		await flushMicrotasks();
+		expect(connections).toHaveLength(1);
+		const rev2: HmuxProviderConversationIdentity = {
+			sessionId: "session-background",
+			workspaceId: "workspace-background",
+			...stopFenceFixture({ terminalEpoch: "terminal-a" }),
+			revision: "2",
+			observedThroughOutputSeq: "12",
+			providerId: "codex",
+			conversationId: "conv-resumed",
+			source: "provider_event",
+		};
+		connections[0].emitIdentity(rev2);
+		const initialBinding = useStore.getState().agents[0]?.runtimeBinding;
+		expect(
+			initialBinding?.runtime === "hmux_managed_v1"
+				? initialBinding.conversationIdentity
+				: undefined,
+		).toEqual({ schemaVersion: 1, ...rev2 });
+
+		// Simulate a rehydration from stale storage written before the observer's
+		// conversation identity committed: same session & stopFence, identity missing.
+		useStore.setState({
+			agents: [
+				agentFixture({
+					...agent,
+					conversationId: "conv-resumed",
+					conversationIdentity: undefined,
+					runtimeBinding: managedBindingFixture({
+						sessionId: "session-background",
+						workspaceId: "workspace-background",
+						stopFence: stopFenceFixture({ terminalEpoch: "terminal-a" }),
+					}),
+				}),
+			],
+		});
+
+		expect(connections).toHaveLength(1);
+		const restoredBinding = useStore.getState().agents[0]?.runtimeBinding;
+		expect(restoredBinding?.runtime).toBe("hmux_managed_v1");
+		if (restoredBinding?.runtime === "hmux_managed_v1") {
+			expect(restoredBinding.conversationIdentity).toEqual({
+				schemaVersion: 1,
+				...rev2,
+			});
+		}
+		expect(useStore.getState().agents[0]?.conversationIdentity).toEqual({
+			state: "ready",
+			conversationId: "conv-resumed",
+		});
+
+		// Moving to a new generation retires the old observer and never carries its identity.
+		useStore.setState({
+			agents: [
+				agentFixture({
+					...agent,
+					sessionId: "session-successor",
+					conversationId: "conv-resumed",
+					conversationIdentity: undefined,
+					runtimeBinding: managedBindingFixture({
+						sessionId: "session-successor",
+						workspaceId: "workspace-background",
+						stopFence: stopFenceFixture({ terminalEpoch: "terminal-b" }),
+					}),
+				}),
+			],
+		});
+		const successorBinding = useStore.getState().agents[0]?.runtimeBinding;
+		expect(successorBinding?.runtime).toBe("hmux_managed_v1");
+		if (successorBinding?.runtime === "hmux_managed_v1") {
+			expect(successorBinding.conversationIdentity).toBeUndefined();
+		}
+	} finally {
+		stopRuntime();
+	}
 });

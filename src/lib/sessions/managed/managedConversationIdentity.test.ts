@@ -354,6 +354,60 @@ describe("managed conversation identity", () => {
 		expect(next[0].conversationId).toBe("conversation-successor");
 	});
 
+	it("accepts a Host report matching the current binding stopFence without an explicit terminal epoch argument (#3459)", () => {
+		const newFence = {
+			runnerPrincipal: "local-user",
+			runnerInstance: "runner-new",
+			channelEpoch: "1",
+			hostInstanceId: "host-new",
+			terminalEpoch: "terminal-new",
+		};
+		const withStaleIdentity = managedAgent({
+			sessionId: "managed-successor",
+			conversationId: "conversation-predecessor",
+			runtimeBinding: {
+				...managedAgent().runtimeBinding,
+				sessionId: "managed-successor",
+				stopFence: newFence,
+				conversationIdentity: {
+					schemaVersion: 1,
+					sessionId: "managed-successor",
+					workspaceId: "workspace-1",
+					runnerPrincipal: "local-user",
+					runnerInstance: "runner-old",
+					channelEpoch: "1",
+					hostInstanceId: "host-old",
+					terminalEpoch: "terminal-old",
+					revision: "9",
+					observedThroughOutputSeq: "100",
+					providerId: "codex",
+					conversationId: "conversation-predecessor",
+					source: "provider_event",
+				},
+			} as Agent["runtimeBinding"],
+		});
+
+		const next = applyProjectedConversationIdentity([withStaleIdentity], {
+			sessionId: "managed-successor",
+			workspaceId: "workspace-1",
+			...newFence,
+			revision: "1",
+			observedThroughOutputSeq: "0",
+			providerId: "codex",
+			conversationId: "conversation-successor",
+			source: "launch_request",
+		});
+
+		expect(next[0].conversationId).toBe("conversation-successor");
+		expect(next[0].runtimeBinding).toMatchObject({
+			conversationIdentity: {
+				terminalEpoch: "terminal-new",
+				revision: "1",
+				conversationId: "conversation-successor",
+			},
+		});
+	});
+
 	it("accepts the complete Host opaque alphabet and rejects values beyond u64", () => {
 		const projection = {
 			sessionId: "managed-1",
