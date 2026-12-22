@@ -985,6 +985,9 @@ log_events! {
     /// A new worktree could not inherit its repository's provider folder trust.
     worktree_trust_not_carried(provider: LeftOut);
 
+    /// Folder trust Dure added for a worktree that is gone could not be removed.
+    worktree_trust_not_removed();
+
     /// What Dure adds to the providers' settings stays as it was.
     integrations_kept(requirement: Option<Reason>);
 

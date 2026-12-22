@@ -722,6 +722,10 @@ async fn start_structured_target(
             state,
             &transition.intent.source.agent_id,
             &transition.intent.operation_id,
+            (
+                transition.intent.target_provider_id(),
+                &transition.intent.target_execution_profile,
+            ),
         )
         .await
         .map_err(TargetStartFailure::retryable)?;

@@ -338,6 +338,7 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         dure_provider_profile::carry_repository_trust(
             provider_id.as_str(),
             root,
+            &self.dure_home,
             repository,
             worktree,
         )
@@ -1675,6 +1676,19 @@ where
         .map_err(str::to_string)
     }
 
+    /// Takes back the trust carried to worktrees that are gone or replaced. The
+    /// backend log says when an entry had to stay; the next call tries again.
+    pub(crate) async fn prune_worktree_trust(&self) {
+        let dure_home = self.home.clone();
+        // It may wait for another agent's write to the same record.
+        let pruned = tokio::task::spawn_blocking(move || {
+            dure_provider_profile::prune_worktree_trust(&dure_home)
+        });
+        if !matches!(pruned.await, Ok(Ok(()))) {
+            backend_log::record(event::worktree_trust_not_removed());
+        }
+    }
+
     /// Prepares the profile a launch uses, as the launch itself would, and
     /// reads provider state from its directory.
     async fn read_prepared_profile<T>(
@@ -2371,6 +2385,17 @@ pub(crate) fn map_store_error(error: DomainStoreErrorV1) -> ProviderCredentialPr
     }
 }
 
+/// Takes back the trust of worktrees removed outside Dure, at the backend's
+/// start and hourly.
+pub(crate) async fn prune_worktree_trust_hourly(state: Arc<crate::ServiceState>) {
+    let mut hourly = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+    hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        hourly.tick().await;
+        state.credential_profiles.prune_worktree_trust().await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// Removal first asks the provider to sign the account out, then deletes
@@ -2715,12 +2740,20 @@ mod tests {
         }
         trust(&repository);
         let read = |worktree| registry.workspace_trusted(&antigravity, &default, worktree);
-        assert_eq!(read(&inner).await, Ok(false));
-        assert_eq!(carry(&inner).await, Ok(true));
-        assert_eq!(read(&inner).await, Ok(true));
-        // A worktree outside the trusted folder still asks.
-        assert!(carry(&beside).await.is_err());
-        assert_eq!(read(&beside).await, Ok(false));
+        for worktree in [&inner, &beside] {
+            assert_eq!(read(worktree).await, Ok(false));
+            assert_eq!(carry(worktree).await, Ok(true));
+            assert_eq!(read(worktree).await, Ok(true));
+        }
+        // Removed by something other than Dure.
+        git(&["worktree", "remove", "../beside"]);
+        registry.prune_worktree_trust().await;
+        let listed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(
+            listed["trustedWorkspaces"],
+            serde_json::json!([repository, inner])
+        );
         // Claude and Codex look a worktree's repository up themselves.
         for provider in ["claude", "codex"] {
             let provider = ProviderIdV1::new(provider).unwrap();

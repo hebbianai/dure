@@ -43,17 +43,18 @@ impl TrustFile<'_> {
         before_publish: impl FnOnce(),
         change: impl FnOnce(&mut Value) -> Result<bool, String>,
     ) -> Result<bool, String> {
-        let Self {
-            path,
-            name,
-            max_bytes,
-        } = self;
-        if !path.try_exists().map_err(|error| error.to_string())? {
+        if !self.path.try_exists().map_err(|error| error.to_string())? {
             return Ok(false);
         }
-        let folder = path.parent().ok_or(format!("{name} have no folder"))?;
-        // Writers that start at once each add their own entry. The lock is on
-        // the folder itself, so it needs no lock file among the provider's.
+        let _lock = self.lock(lock_wait)?;
+        self.edit_locked(before_publish, change)
+    }
+
+    /// Keeps other writers out until it is dropped. The lock is on the folder
+    /// itself, so it needs no lock file among the provider's.
+    pub(crate) fn lock(self, lock_wait: Duration) -> Result<File, String> {
+        let name = self.name;
+        let folder = self.path.parent().ok_or(format!("{name} have no folder"))?;
         let lock = File::open(require_owned_real_directory(folder, "settings folder")?)
             .map_err(|error| error.to_string())?;
         let deadline = Instant::now() + lock_wait;
@@ -63,7 +64,20 @@ impl TrustFile<'_> {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        Ok(lock)
+    }
 
+    /// `edit` for a caller that holds the lock.
+    pub(crate) fn edit_locked(
+        self,
+        before_publish: impl FnOnce(),
+        change: impl FnOnce(&mut Value) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        let Self {
+            path,
+            name,
+            max_bytes,
+        } = self;
         let Some(before) = read_settings_file(path)? else {
             return Ok(false);
         };
