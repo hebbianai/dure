@@ -925,6 +925,15 @@ describe("answering from home", () => {
 		expect(t("notifications.push.summaryMany")).toContain("{count}");
 	});
 
+	/** #3572: the first start after the update turns the setting on, and the alert's actions with it. */
+	it("registers the owner check for a phone whose saved settings predate the default", async () => {
+		const { approvalBiometric: _, ...rest } = DEFAULT_SETTINGS_PREFERENCES;
+		localStorage.setItem("hebbian.settings.v1", JSON.stringify({ ...rest, approvalBiometric: false }));
+		dispose = startApp(root);
+		await settle();
+		expect(native.pushAlertActions).toHaveBeenLastCalledWith(expect.objectContaining({ ownerCheck: true }));
+	});
+
 	/** #625: with Face ID on, an alert's action opens the app and answers past the sheet. */
 	it("answers an alert's Allow once through the card's path, past Face ID", async () => {
 		dispose = startApp(root);

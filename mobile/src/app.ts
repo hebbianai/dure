@@ -3280,9 +3280,8 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /**
-   * Asks the device which sensor it has, the first time the settings screen is
-   * drawn. The answer is a fact about the phone and is kept for the run; the
-   * row reads as unavailable until it lands.
+   * Asks the device what it can check its owner with, once a run, when the
+   * settings screen is first drawn. The row reads as unavailable until it lands.
    */
   let probingBiometry = false;
   function probeBiometryOnce(): void {
@@ -3400,6 +3399,7 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
     if (check === "cancelled") return;
+    if (check === "no_passcode") return setState({ biometry: "unavailable" }); // Android says so only here
     setState({ banner: t("settings.security.biometricFailed") });
   }
 
@@ -4129,7 +4129,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** The approval sheet, as every surface that answers an approval asks it. */
   function newApprovalGate(): ApprovalGate {
-    return ownerGate({ enabled: () => state.settings.approvalBiometric, bridge: biometricBridge, say });
+    return ownerGate({ enabled: () => state.settings.approvalBiometric, bridge: biometricBridge, say, passWithoutPasscode: true });
   }
 
   /**

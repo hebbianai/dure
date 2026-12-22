@@ -4069,6 +4069,12 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   white-space: nowrap;
 }
 
+/* On by default (#3572), so its name is never cut: a longer one wraps. */
+.settings__row[data-row="face-id"] .settings__row-title {
+  overflow-wrap: break-word;
+  white-space: normal;
+}
+
 .settings__row-detail {
   grid-column: 3;
   /* A few words and an ellipsis rather than nothing, on the narrowest phones

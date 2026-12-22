@@ -3536,7 +3536,7 @@ describe("승인 시 Face ID", () => {
    * cancelled something they did not.
    */
   it("시트를 쓸 수 없거나 확인에 실패하면 배너가 그렇게 말한다", async () => {
-    biometricAuth = () => Promise.reject("passcodeNotSet: Biometry unavailable");
+    biometricAuth = () => Promise.reject("Biometry unavailable");
     let root = await openWaitingForApproval();
     pick(root, '.dpad__key[aria-label="←"]').click();
     await settle();
@@ -4456,7 +4456,7 @@ describe("홈 화면", () => {
     expect(row.disabled).toBe(false);
     expect(row.textContent).toContain(t("settings.security.approvalBiometric"));
     expect(row.textContent).not.toContain("Face ID");
-    expect(row.getAttribute("aria-checked")).toBe("false");
+    expect(row.getAttribute("aria-checked")).toBe("true");
     expect(row.querySelector(".settings__row-detail")).toBeNull();
   });
 
@@ -4509,6 +4509,13 @@ describe("홈 화면", () => {
     pick(root, ".work-foot__settings").click();
     await settle();
 
+    // On by default, so the first tap turns it off.
+    settingsRow(root, "face-id").click();
+    await settle();
+    expect(reasons.splice(0)).toEqual([t("settings.security.disableApprovalBiometricReason")]);
+    expect(loadSettingsPreferences().approvalBiometric).toBe(false);
+    expect(settingsRow(root, "face-id").getAttribute("aria-checked")).toBe("false");
+
     settingsRow(root, "face-id").click();
     await settle();
     expect(reasons).toEqual([t("settings.security.enableApprovalBiometricReason")]);
@@ -4533,6 +4540,24 @@ describe("홈 화면", () => {
     expect(pick(root, ".toast--destructive").textContent).toBe(
       t("settings.security.biometricFailed"),
     );
+  });
+
+  /** #3572: Android says a phone has no passcode only when the sheet is asked. */
+  it("a tap on a phone with no passcode turns the row into what it is, and changes nothing", async () => {
+    biometricStatus = () =>
+      Promise.resolve({ isAvailable: false, biometryType: 1, errorCode: "biometryNotEnrolled" });
+    biometricAuth = () => Promise.reject({ code: "passcodeNotSet", message: "No screen lock is set." });
+    const root = await launch();
+    pick(root, ".work-foot__settings").click();
+    await settle();
+    expect(settingsRow(root, "face-id").disabled).toBe(false);
+
+    settingsRow(root, "face-id").click();
+    await settle();
+    expect(settingsRow(root, "face-id").disabled).toBe(true);
+    expect(settingsRow(root, "face-id").textContent).toContain(t("이 기기에서 사용할 수 없음"));
+    expect(root.querySelector(".toast--destructive")).toBeNull();
+    expect(loadSettingsPreferences().approvalBiometric).toBe(true);
   });
 
   it("네 설정 선택 화면이 한 저장값을 즉시 갱신한다", async () => {
@@ -4565,7 +4590,7 @@ describe("홈 화면", () => {
       fontSize: 15,
       scrollSpeed: "fast",
       haptics: true,
-      approvalBiometric: false,
+      approvalBiometric: true,
       alertDetails: true,
     });
   });
@@ -4713,7 +4738,7 @@ describe("홈 화면", () => {
     settingsRow(root, "face-id").focus();
     settingsRow(root, "face-id").click();
     await settle();
-    expect(settingsRow(root, "face-id").getAttribute("aria-checked")).toBe("true");
+    expect(settingsRow(root, "face-id").getAttribute("aria-checked")).toBe("false");
     expect(document.activeElement).toBe(settingsRow(root, "face-id"));
   });
 

@@ -293,6 +293,20 @@ describe("a chat-owned agent's own card", () => {
 		expect(answers()).toHaveLength(1);
 	});
 
+	/** #3572: on by default, the setting must not hold a phone with nothing to ask with out of its approvals. */
+	it("sends the answer from a phone with no passcode, and nothing where the sheet could not be asked", async () => {
+		biometric.authenticate.mockRejectedValueOnce(new Error("plugin biometric not found"));
+		asks(permission("request-1"));
+		await openChat(true);
+		await press(t("agentChat.permission.allow"));
+		expect(native.hubAgentChatAction).not.toHaveBeenCalled();
+		expect(root.querySelector(".toast--destructive")?.textContent).toBe(t("approval.biometricUnavailable"));
+
+		biometric.authenticate.mockRejectedValue({ code: "passcodeNotSet", message: "Passcode not set." });
+		await press(t("agentChat.permission.allow"));
+		expect(answers()).toEqual([["request-1", { kind: "permission", allow: true, shown: { scope: "once" } }]]);
+	});
+
 	/** On `card`: a cancelled sheet sends nothing and leaves the card, and an
 	 * answer past the sheet goes out once. */
 	const passesTheSheet = async (card: string) => {

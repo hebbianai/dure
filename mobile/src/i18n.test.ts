@@ -12,7 +12,7 @@ describe("mobile message resolution", () => {
 			"en",
 			"Update the backend to start a new agent from this note.",
 			"Connect a computer",
-			"Biometric authentication for approvals",
+			"Biometrics for approvals",
 		],
 		[
 			"ko",
