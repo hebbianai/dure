@@ -500,8 +500,9 @@ impl HostFacts for Facts<'_> {
     }
 
     fn next_due(&self, after_ms: i64) -> Option<i64> {
-        let by = |row: &rusqlite::Row<'_>| Ok(row.get("by_ms")?);
-        self.found(sql::NEXT_DUE.one(self.connection, params![after_ms], by))
+        let by = |row: &rusqlite::Row<'_>| Ok(row.get::<_, Option<i64>>("by_ms")?);
+        let next = sql::NEXT_DUE.one(self.connection, params![after_ms], by);
+        self.found(next).flatten()
     }
 
     fn message_by_client(&self, author: &PrincipalId, client_id: &ClientId) -> Option<Message> {
