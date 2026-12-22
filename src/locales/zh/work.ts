@@ -123,6 +123,8 @@ export const work: Record<string, string> = {
 	"work.side.label": "智能体工作与详情",
 	"work.side.tabsLabel": "智能体视图",
 	"work.side.tab.work": "工作",
+	"work.side.work.composerPlaceholder": "发送到此会话…",
+	"work.side.work.composerLabel": "发送到此会话",
 	"work.side.tab.team": "团队",
 	"work.side.tab.files": "文件",
 	"work.side.tab.review": "更改",

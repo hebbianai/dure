@@ -124,6 +124,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.side.label": "Agent work and details",
 	"work.side.tabsLabel": "Agent views",
 	"work.side.tab.work": "Work",
+	"work.side.work.composerPlaceholder": "Send to this session…",
+	"work.side.work.composerLabel": "Send to this session",
 	"work.side.tab.team": "Team",
 	"work.side.tab.files": "Files",
 	"work.side.tab.review": "Changes",
