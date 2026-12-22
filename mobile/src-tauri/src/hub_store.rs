@@ -99,6 +99,12 @@ pub struct HubEntry {
     /// ([`crate::held_hosts`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub told_hosts: Vec<HeldHost>,
+    /// When this phone first found nobody at the relay for this hub since its
+    /// last answer (`hub_computer_offline`, #2537), in Unix milliseconds.
+    /// Cleared by any answer; untouched by `hub_unreachable`. An older build
+    /// drops it on rewrite and the next offline read sets it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_since_unix_ms: Option<u64>,
 }
 
 /// 토큰을 찍지 않는다. 그 값을 가진 쪽은 이 폰인 척할 수 있다.
@@ -119,6 +125,7 @@ impl std::fmt::Debug for HubEntry {
             .field("boxes", &self.boxes)
             .field("held_hosts", &self.held_hosts)
             .field("told_hosts", &self.told_hosts)
+            .field("offline_since_unix_ms", &self.offline_since_unix_ms)
             .finish()
     }
 }
@@ -378,11 +385,38 @@ pub fn learn(document: &mut HubDocument, id: &str, learned: Learned<'_>) -> bool
     let changed = row.push_registration != learned.push_registration
         || row.device_id != device_id
         || row.held_hosts != learned.held_hosts
-        || row.boxes != boxes;
+        || row.boxes != boxes
+        || row.offline_since_unix_ms.is_some();
     row.push_registration = learned.push_registration;
     row.device_id = device_id;
     row.held_hosts = learned.held_hosts;
     row.boxes = boxes;
+    row.offline_since_unix_ms = None;
+    changed
+}
+
+/// Updates since when hub `id` has had nobody at the relay (#2537), after one
+/// read of it. `failure` is the read's error code, None when it listed. Any
+/// answer clears the time, and a list in a newer format than this phone reads
+/// is one. `hub_computer_offline` sets it and keeps an earlier one. Any other
+/// failure, such as `hub_unreachable`, can be this phone's own and leaves it.
+/// `true` when the stored value changed.
+pub fn note_read_outcome(
+    document: &mut HubDocument,
+    id: &str,
+    failure: Option<&str>,
+    at_unix_ms: u64,
+) -> bool {
+    let Some(row) = document.hubs.iter_mut().find(|row| row.id == id) else {
+        return false;
+    };
+    let since = match failure {
+        None | Some("hub_phone_outdated") => None,
+        Some("hub_computer_offline") => row.offline_since_unix_ms.or(Some(at_unix_ms)),
+        Some(_) => row.offline_since_unix_ms,
+    };
+    let changed = row.offline_since_unix_ms != since;
+    row.offline_since_unix_ms = since;
     changed
 }
 
@@ -461,6 +495,7 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             told_hosts: Vec::new(),
+            offline_since_unix_ms: None,
         }
     }
 
@@ -918,5 +953,88 @@ mod tests {
             move_tokens_with(&missing, Some(&store)).unwrap();
             assert_eq!(kept(&store, "SHA256:a"), Some(b"token-1".to_vec()));
         }
+    }
+
+    #[test]
+    fn offline_since_is_set_by_computer_offline_only_kept_across_restarts_and_cleared_by_an_answer()
+    {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(HUB_STORE_FILE);
+        let mut document = HubDocument::default();
+        upsert(&mut document, entry("SHA256:a", "Laptop")).unwrap();
+
+        // Unreachable can be the phone's own network and must not set the timestamp.
+        assert!(!note_read_outcome(
+            &mut document,
+            "SHA256:a",
+            Some("hub_unreachable"),
+            1_000,
+        ));
+        assert_eq!(document.hubs[0].offline_since_unix_ms, None);
+
+        // First hub_computer_offline sets the timestamp; repeated offline reads keep the first.
+        assert!(note_read_outcome(
+            &mut document,
+            "SHA256:a",
+            Some("hub_computer_offline"),
+            2_000,
+        ));
+        assert_eq!(document.hubs[0].offline_since_unix_ms, Some(2_000));
+        assert!(!note_read_outcome(
+            &mut document,
+            "SHA256:a",
+            Some("hub_computer_offline"),
+            9_000,
+        ));
+        assert_eq!(document.hubs[0].offline_since_unix_ms, Some(2_000));
+
+        // Unreachable after offline leaves the stored timestamp untouched.
+        assert!(!note_read_outcome(
+            &mut document,
+            "SHA256:a",
+            Some("hub_unreachable"),
+            10_000,
+        ));
+        assert_eq!(document.hubs[0].offline_since_unix_ms, Some(2_000));
+
+        // Survives a restart (save and reload).
+        save_with(&path, &document, None).unwrap();
+        let mut reloaded = load_with(&path, None).unwrap();
+        assert_eq!(reloaded.hubs[0].offline_since_unix_ms, Some(2_000));
+
+        // Any answer clears it (`learn` on catalog read and `note_read_outcome(None)`).
+        assert!(learn(&mut reloaded, "SHA256:a", pushed(None)));
+        assert_eq!(reloaded.hubs[0].offline_since_unix_ms, None);
+        assert!(!learn(&mut reloaded, "SHA256:a", pushed(None)));
+
+        // A list this phone is too old to read is an answer too.
+        for answer in [None, Some("hub_phone_outdated")] {
+            let offline = Some("hub_computer_offline");
+            note_read_outcome(&mut reloaded, "SHA256:a", offline, 20_000);
+            assert!(note_read_outcome(&mut reloaded, "SHA256:a", answer, 21_000));
+            assert_eq!(reloaded.hubs[0].offline_since_unix_ms, None);
+        }
+    }
+
+    #[test]
+    fn an_older_builds_hubs_file_without_offline_since_loads_as_none() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(HUB_STORE_FILE);
+        let older = serde_json::json!({
+            "version": HUB_STORE_VERSION,
+            "hubs": [{
+                "id": "SHA256:legacy",
+                "box_label": "Studio",
+                "endpoint": "192.168.0.12:47823",
+                "fingerprint": "SHA256:legacy",
+                "token": "token-1",
+                "relay_endpoint": "relay.example:8787",
+                "server_id": "server-1"
+            }]
+        });
+        fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
+        let loaded = load_with(&path, None).unwrap();
+        assert_eq!(loaded.hubs.len(), 1);
+        assert_eq!(loaded.hubs[0].offline_since_unix_ms, None);
     }
 }

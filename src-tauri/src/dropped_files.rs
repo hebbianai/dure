@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 const MAX_ENCODED_FILE_BYTES: usize = MAX_DROPPED_BYTES.div_ceil(3) * 4;
 const PUBLISH_DIRECTORY_PREFIX: &str = ".dure-file-drop-";
@@ -862,6 +863,10 @@ pub(crate) fn save_chat_attachments(
 /// (and the phone's pictures) and Quick dispatch's, under the app root.
 const CHAT_ATTACHMENTS_FOLDER: &str = "chat-attachments";
 const QUICK_DISPATCH_FOLDER: &str = "quick-dispatch";
+/// Matches Recent Sessions' 30-day visibility window: attachment folders whose
+/// files have not changed in 30 days are removed at startup; older messages
+/// fall back to the existing "Image unavailable" notice.
+const ATTACHMENT_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// Save a message's files in `folder`, a conversation's or a task's, private
 /// to this account and under the person's own names: the delivered text
@@ -911,11 +916,108 @@ pub(crate) fn keep_attachment_folders_private() {
                         tightened.failed
                     );
                 }
+                let pruned = prune_expired_attachment_folders(&path, ATTACHMENT_RETENTION);
+                if pruned > 0 {
+                    eprintln!(
+                        "[attachments] {folder}: removed {pruned} expired attachment folders"
+                    );
+                }
             }
         });
     if let Err(error) = spawned {
         eprintln!("[attachments] could not start the attachment mode check: {error}");
     }
+}
+
+/// Removes flat, account-owned attachment subfolders directly inside `parent`
+/// whose newest modification time is older than `max_age`. Never follows
+/// symlinks on `parent`, its direct children, or files inside them, and never
+/// descends into nested directories.
+fn prune_expired_attachment_folders(parent: &Path, max_age: Duration) -> usize {
+    prune_expired_attachment_folders_at(parent, max_age, SystemTime::now())
+}
+
+fn prune_expired_attachment_folders_at(
+    parent: &Path,
+    max_age: Duration,
+    now: SystemTime,
+) -> usize {
+    let Some(cutoff) = now.checked_sub(max_age) else {
+        return 0;
+    };
+    let Ok(parent_meta) = fs::symlink_metadata(parent) else {
+        return 0;
+    };
+    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(parent) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let folder = entry.path();
+        if prune_single_attachment_folder(&folder, cutoff) {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+fn prune_single_attachment_folder(folder: &Path, cutoff: SystemTime) -> bool {
+    let Ok(meta) = fs::symlink_metadata(folder) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: reads this process's effective user id.
+        if meta.uid() != unsafe { libc::geteuid() } {
+            return false;
+        }
+    }
+    let Ok(mut latest) = meta.modified() else {
+        return false;
+    };
+    let Ok(children) = fs::read_dir(folder) else {
+        return false;
+    };
+    let mut files_to_unlink = Vec::new();
+    for child in children {
+        let Ok(child) = child else {
+            return false;
+        };
+        let child_path = child.path();
+        let Ok(child_meta) = fs::symlink_metadata(&child_path) else {
+            return false;
+        };
+        // Attachment folders written by `PrivateFiles` are flat. Refuse any
+        // folder containing nested subdirectories rather than recursing.
+        if child_meta.file_type().is_dir() {
+            return false;
+        }
+        if !child_meta.file_type().is_symlink() {
+            let Ok(modified) = child_meta.modified() else {
+                return false;
+            };
+            if modified > latest {
+                latest = modified;
+            }
+        }
+        files_to_unlink.push(child_path);
+    }
+    if latest >= cutoff {
+        return false;
+    }
+    for file in files_to_unlink {
+        if fs::remove_file(&file).is_err() {
+            return false;
+        }
+    }
+    fs::remove_dir(folder).is_ok()
 }
 
 #[derive(Debug, Serialize)]
@@ -1436,6 +1538,95 @@ mod tests {
         .unwrap_err();
         assert_eq!(error, "quick_dispatch_intent_id_invalid");
         assert!(!temporary.path().join("quick-dispatch").exists());
+    }
+
+    #[test]
+    fn prunes_only_expired_flat_attachment_folders_without_following_links() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("chat-attachments");
+        fs::create_dir(&root).unwrap();
+
+        let now = SystemTime::now();
+        let old_time = now - Duration::from_secs(40 * 24 * 60 * 60);
+        let recent_time = now - Duration::from_secs(2 * 24 * 60 * 60);
+        let retention = Duration::from_secs(30 * 24 * 60 * 60);
+
+        let set_mtime = |path: &Path, time: SystemTime| {
+            let file = OpenOptions::new().read(true).open(path).unwrap();
+            file.set_modified(time).unwrap();
+        };
+
+        // Expired flat folder: removed.
+        let expired = root.join("native-old-1");
+        fs::create_dir(&expired).unwrap();
+        let expired_file = expired.join("shot.png");
+        fs::write(&expired_file, b"old").unwrap();
+        set_mtime(&expired_file, old_time);
+        set_mtime(&expired, old_time);
+
+        // Old folder with a recent file inside (reused conversation folder): kept.
+        let reused = root.join("interaction-active");
+        fs::create_dir(&reused).unwrap();
+        let reused_file = reused.join("latest.png");
+        fs::write(&reused_file, b"fresh").unwrap();
+        set_mtime(&reused_file, recent_time);
+        set_mtime(&reused, old_time);
+
+        // Nested directory inside an old folder: never recursively removed.
+        let nested = root.join("native-nested");
+        fs::create_dir_all(nested.join("sub")).unwrap();
+        fs::write(nested.join("sub/keep.txt"), b"keep").unwrap();
+        set_mtime(&nested, old_time);
+
+        // Outside targets protected from symlinks.
+        let outside_dir = temporary.path().join("outside-dir");
+        fs::create_dir(&outside_dir).unwrap();
+        let outside_file = outside_dir.join("secret.txt");
+        fs::write(&outside_file, b"stay").unwrap();
+        set_mtime(&outside_file, old_time);
+        set_mtime(&outside_dir, old_time);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // Symlink subfolder pointing outside: never followed or removed.
+            symlink(&outside_dir, root.join("native-link-dir")).unwrap();
+            // Symlink file inside an expired folder: link unlinked, target untouched.
+            let linked_expired = root.join("phone-old-link");
+            fs::create_dir(&linked_expired).unwrap();
+            symlink(&outside_file, linked_expired.join("0-image.png")).unwrap();
+            set_mtime(&linked_expired, old_time);
+
+            // Symlinked parent root: refused completely.
+            let linked_root = temporary.path().join("linked-attachments");
+            symlink(&outside_dir, &linked_root).unwrap();
+            assert_eq!(
+                prune_expired_attachment_folders_at(&linked_root, retention, now),
+                0
+            );
+            assert_eq!(fs::read(&outside_file).unwrap(), b"stay");
+
+            assert_eq!(
+                prune_expired_attachment_folders_at(&root, retention, now),
+                2
+            );
+            assert!(!expired.exists());
+            assert!(!linked_expired.exists());
+            assert!(root.join("native-link-dir").is_symlink());
+            assert_eq!(fs::read(&outside_file).unwrap(), b"stay");
+        }
+
+        #[cfg(not(unix))]
+        {
+            assert_eq!(
+                prune_expired_attachment_folders_at(&root, retention, now),
+                1
+            );
+            assert!(!expired.exists());
+        }
+
+        assert!(reused_file.exists());
+        assert_eq!(fs::read(nested.join("sub/keep.txt")).unwrap(), b"keep");
     }
 
     #[test]

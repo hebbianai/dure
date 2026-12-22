@@ -88,6 +88,17 @@ pub(crate) fn first_run_prompts(provider_id: &str, features: &LaunchFeatures) ->
     )
 }
 
+/// [`first_run_prompts`] of a launch on this computer. Off Unix one composes
+/// no feature into its provider's settings (`managed_hooks`), so its provider
+/// asks nothing.
+pub(crate) fn local_first_run_prompts(provider_id: &str, features: &LaunchFeatures) -> Vec<String> {
+    if cfg!(unix) {
+        first_run_prompts(provider_id, features)
+    } else {
+        Vec::new()
+    }
+}
+
 /// The answer a later launch `launch_id` gets without a backend.
 #[cfg(all(test, unix))]
 pub(crate) fn remember(launch_id: &str, features: LaunchFeatures) {

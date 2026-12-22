@@ -70,7 +70,8 @@ vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/workspace/dock/dockRegistry")>()),
 	getDockview: () => ({ addPanel }),
 }));
-vi.mock("@/lib/workspace/dock/openCommandTerminal", () => ({
+vi.mock("@/lib/workspace/dock/openCommandTerminal", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/workspace/dock/openCommandTerminal")>()),
 	openCommandTerminalOn,
 }));
 vi.mock("@/components/usage/useRecentUsage", () => ({
@@ -642,6 +643,7 @@ describe("AccountsPage sign-in state", () => {
 			title: t("common.loginWithName", { name: "lapsed" }),
 			command: providerLoginCmd("claude", lapsed),
 			closeOnSuccess: true,
+			onExit: expect.any(Function),
 		});
 		expect(onClose).toHaveBeenCalledOnce();
 		// The sign-in is not a click on the row, which would switch accounts.

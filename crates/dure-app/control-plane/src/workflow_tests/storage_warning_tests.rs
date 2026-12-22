@@ -112,3 +112,31 @@ async fn a_lead_whose_runs_there_have_all_ended_hears_nothing() {
     );
     assert!(prompt_deliverer.requests().is_empty());
 }
+
+#[tokio::test]
+async fn the_loop_removes_the_stores_spent_upgrade_backup() {
+    let (_root, mut state, _launcher, _prompts) = fixture_with_delivery(vec![], vec![]).await;
+    make_fixture_mutation_authority(&mut state);
+    let mut backup = state.store.database_path().as_os_str().to_owned();
+    backup.push(".schema-1-to-2.1000.7.0.0.bak");
+    let backup = std::path::PathBuf::from(backup);
+    std::fs::write(&backup, b"an earlier copy").unwrap();
+    std::fs::File::options()
+        .append(true)
+        .open(&backup)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 60 * 60))
+        .unwrap();
+
+    let removed = async {
+        while backup.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        () = storage_warning::run_loop(std::sync::Arc::new(state)) => unreachable!(),
+        removed = tokio::time::timeout(std::time::Duration::from_secs(30), removed) => {
+            removed.expect("the spent backup goes at the loop's first pass");
+        }
+    }
+}

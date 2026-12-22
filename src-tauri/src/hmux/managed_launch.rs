@@ -131,7 +131,7 @@ pub(super) fn prepare_managed_create_request(
         .and_then(|request| request.with_terminal_environment(terminal_environment))
         .and_then(|request| request.with_terminal_default_colors(terminal_default_colors))
         .and_then(|request| {
-            request.with_first_run_prompts(crate::launch_features::first_run_prompts(
+            request.with_first_run_prompts(crate::launch_features::local_first_run_prompts(
                 &provider_id,
                 &launch_features,
             ))

@@ -108,7 +108,9 @@ impl Collector {
                     .is_some())
                 || value.pointer("/attachment/type").and_then(Value::as_str)
                     == Some("queued_command")
-                || crate::codex_user_text(value).is_some() =>
+                || crate::codex_user_text(value).is_some()
+                || (provider == "antigravity"
+                    && crate::antigravity::antigravity_hidden_input(value)) =>
             {
                 Some(InputOrigin::Provider)
             }
@@ -142,7 +144,13 @@ impl Collector {
                 })
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty())
-                .map(str::to_owned);
+                .map(str::to_owned)
+                .or_else(|| {
+                    (provider == "antigravity" && input.is_some())
+                        .then(|| value.get("step_index").and_then(Value::as_u64))
+                        .flatten()
+                        .map(|index| format!("step-{index}"))
+                });
         }
         if let Some(input) = input {
             if self.first_turn
@@ -211,6 +219,7 @@ pub fn input_origin(text: &str) -> InputOrigin {
 fn timestamp(value: &Value) -> Option<String> {
     value
         .get("timestamp")
+        .or_else(|| value.get("created_at"))
         .and_then(Value::as_str)
         .map(str::to_owned)
 }
@@ -229,6 +238,7 @@ fn ended(provider: &str, value: &Value) -> bool {
                 || payload.get("phase").and_then(Value::as_str) == Some("final_answer")
         }
         "pi" => crate::pi::pi_final_reply(value),
+        "antigravity" => crate::antigravity::antigravity_final_reply(value),
         _ => false,
     }
 }
@@ -263,6 +273,11 @@ pub fn provider_final_response(provider: &str, value: &Value) -> Option<String> 
         "pi" if crate::pi::pi_final_reply(value) => crate::pi_turn(value)
             .filter(|(role, _)| *role == ConversationTurnRole::Agent)
             .map(|(_, text)| text),
+        "antigravity" if crate::antigravity::antigravity_final_reply(value) => {
+            crate::antigravity_turn(value)
+                .filter(|(role, _)| *role == ConversationTurnRole::Agent)
+                .map(|(_, text)| text)
+        }
         _ => None,
     }
 }

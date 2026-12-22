@@ -28,6 +28,7 @@ import { installAgentTracker } from "@/lib/agents/agentTracker";
 import { refreshInstalledProviders } from "@/lib/agents/agentInstalls";
 import { installAutomaticManagedRebootRecoveryService } from "@/lib/sessions/managed/automaticManagedRebootRecoveryService";
 import { installAutomaticManagedShellService } from "@/lib/sessions/managed/automaticManagedShellService";
+import { installSessionsPaneRevealListener } from "@/lib/sessions/sessionsPaneTarget";
 import { startBackendCompatibilityWatch } from "@/lib/platform/backendCompatibilityStore";
 import { startPreviousBackendWatch } from "@/lib/platform/previousBackend";
 import { followQuickDispatchIntents } from "@/lib/agents/quickDispatch/quickDispatchRun";
@@ -204,6 +205,10 @@ export default function App() {
   // 소스 제어 별도 창의 follow 모드용 포커스 컨텍스트 방송 (slds).
   // 메인 창만 — popout 데스크탑 창도 App을 렌더하는데, 거기서도 방송하면
   // 마운트 시 초기 null이 방송을 덮어 SCM follow 창이 리셋된다(리뷰 지적).
+  useEffect(() => {
+    if (!isMainWindow()) return;
+    return installSessionsPaneRevealListener();
+  }, []);
   useEffect(() => {
     if (!isMainWindow()) return;
     return startFocusCtxBroadcast();

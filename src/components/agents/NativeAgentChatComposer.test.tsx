@@ -11,7 +11,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
 import type { AgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { t } from "@/lib/i18n";
-import { answerNativeAgentApproval } from "@/lib/ipc/dureAgentNativeInput";
+import {
+	answerNativeAgentApproval,
+	sendNativeAgentPrompt,
+} from "@/lib/ipc/dureAgentNativeInput";
+import { saveTerminalSessionAttachments } from "@/lib/files/sessionFileTransfer";
+import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
+import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { NativeAgentChatComposer } from "./NativeAgentChatComposer";
 
@@ -21,6 +27,9 @@ vi.mock("@/components/agents/useNativeAgentInputWhileWorking", () => ({
 vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({
 	sendNativeAgentPrompt: vi.fn(),
 	answerNativeAgentApproval: vi.fn(),
+}));
+vi.mock("@/lib/files/sessionFileTransfer", () => ({
+	saveTerminalSessionAttachments: vi.fn(),
 }));
 
 const answers = {
@@ -155,5 +164,85 @@ describe("always allow", () => {
 		expect(
 			screen.queryByRole("button", { name: t("agents.chat.allowAlways") }),
 		).toBeNull();
+	});
+});
+
+describe("attachment retry reuse (#1209)", () => {
+	afterEach(() => {
+		cleanup();
+		vi.clearAllMocks();
+	});
+
+	it("reuses saved attachment paths when retrying a failed terminal send", async () => {
+		const agent = managedAgentFixture({ id: "agent-retry-1209" });
+		const draftIdentity = nativeAgentChatDraftIdentity(agent);
+		const file = { fileName: "shot.png", dataB64: "iVBORw0KGgo=" };
+		useStore.getState().updateChatDraft(draftIdentity, () => ({
+			text: "check this",
+			attachments: [file],
+		}));
+
+		vi.mocked(saveTerminalSessionAttachments).mockResolvedValue([
+			"/tmp/chat-attachments/native-1/shot.png",
+		]);
+		vi.mocked(sendNativeAgentPrompt)
+			.mockRejectedValueOnce(new Error("agent_native_input_busy"))
+			.mockResolvedValueOnce({
+				terminalEpoch: "epoch-one",
+				admittedRevision: "2",
+			} as never);
+
+		const chat = {
+			ownerKey: "owner-retry",
+			pending: [],
+			livePending: [],
+			setPending: vi.fn(),
+			setSendError: vi.fn(),
+			sending: false,
+			setSending: vi.fn(),
+			setRequestAnswer: vi.fn(),
+		} as Partial<NativeAgentChatState> as NativeAgentChatState;
+
+		render(
+			<NativeAgentChatComposer
+				agent={agent}
+				runtime={{
+					terminalEpoch: "epoch-one",
+					revision: "1",
+					observedThroughOutputSeq: "1",
+					source: "provider_event",
+					lifecycle: "running",
+					activity: "waiting",
+					attention: "none",
+					turnCompletedCount: "1",
+				}}
+				state="waiting"
+				chat={chat}
+			/>,
+		);
+
+		const sendButton = () =>
+			screen.getByRole("button", { name: t("agents.chat.send") });
+		await act(async () => {
+			fireEvent.click(sendButton());
+		});
+		expect(saveTerminalSessionAttachments).toHaveBeenCalledTimes(1);
+		expect(sendNativeAgentPrompt).toHaveBeenCalledTimes(1);
+
+		// Retrying after a failed send (even with edited text) reuses the saved directory.
+		act(() => {
+			useStore.getState().updateChatDraft(draftIdentity, () => ({
+				text: "check this again",
+				attachments: [file],
+			}));
+		});
+		await act(async () => {
+			fireEvent.click(sendButton());
+		});
+		expect(saveTerminalSessionAttachments).toHaveBeenCalledTimes(1);
+		expect(sendNativeAgentPrompt).toHaveBeenCalledTimes(2);
+		expect(
+			vi.mocked(sendNativeAgentPrompt).mock.calls[1]?.[1],
+		).toContain("/tmp/chat-attachments/native-1/shot.png");
 	});
 });

@@ -376,3 +376,28 @@ it("hands a box back when the computer answers but no longer lists sessions on i
   await settle();
   expect(native.takeSessionCensus).toHaveBeenCalledTimes(2);
 });
+
+it("records offline_since_unix_ms only on hub_computer_offline, keeps it across unreachable, and clears it on answer (#2537)", async () => {
+  state = { ...state, hubs: [hubs[0]] };
+  native.hubOpen.mockRejectedValueOnce({ code: "hub_unreachable" });
+  await census.hubs({ fresh: true });
+  expect(state.hubs[0].offline_since_unix_ms).toBeUndefined();
+
+  native.hubOpen.mockRejectedValueOnce({ code: "hub_computer_offline" });
+  await census.hubs({ fresh: true });
+  const firstOffline = state.hubs[0].offline_since_unix_ms;
+  expect(typeof firstOffline).toBe("number");
+
+  native.hubOpen.mockRejectedValueOnce({ code: "hub_computer_offline" });
+  vi.setSystemTime(Date.now() + 5_000);
+  await census.hubs({ fresh: true });
+  expect(state.hubs[0].offline_since_unix_ms).toBe(firstOffline);
+
+  native.hubOpen.mockRejectedValueOnce({ code: "hub_unreachable" });
+  await census.hubs({ fresh: true });
+  expect(state.hubs[0].offline_since_unix_ms).toBe(firstOffline);
+
+  native.hubOpen.mockResolvedValueOnce(probe);
+  await census.hubs({ fresh: true });
+  expect(state.hubs[0].offline_since_unix_ms).toBeUndefined();
+});

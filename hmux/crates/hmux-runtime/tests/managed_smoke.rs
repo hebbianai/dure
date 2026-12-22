@@ -41,6 +41,10 @@ mod socket_owner;
 #[path = "managed_smoke/fresh_host.rs"]
 mod fresh_host;
 
+#[cfg(debug_assertions)]
+#[path = "managed_smoke/start_report.rs"]
+mod start_report;
+
 #[cfg(all(feature = "terminal-state-stream", debug_assertions))]
 #[path = "managed_smoke/program_dialog.rs"]
 mod program_dialog;

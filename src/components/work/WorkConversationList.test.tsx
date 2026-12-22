@@ -6,6 +6,7 @@ import { noChoices, organizeWorkRows } from "@/lib/work/workSections";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import type { NeedsPerson } from "@/lib/agents/needsPerson";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -15,7 +16,12 @@ import { compactDuration } from "@/lib/ui/moment";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
-const listed = vi.hoisted(() => ({ rows: [] as WorkRow[], resume: vi.fn(() => Promise.resolve()) }));
+const listed = vi.hoisted(() => ({
+	rows: [] as WorkRow[],
+	resume: vi.fn(() => Promise.resolve()),
+	needs: new Map<string, NeedsPerson>(),
+}));
+vi.mock("@/components/agents/useNeedsPerson", () => ({ useNeedsPerson: () => listed.needs }));
 vi.mock("@/components/sessions/useEndedSessionRecovery", () => ({ resumeEndedAgent: listed.resume }));
 vi.mock("@/components/work/useWorkConversations", () => ({
 	useWorkConversations: () => ({
@@ -32,6 +38,7 @@ import { WorkConversationList } from "@/components/work/WorkConversationList";
 afterEach(() => {
 	cleanup();
 	useAgentAttention.setState({ displayStates: {} });
+	listed.needs.clear();
 });
 
 /** A row's button, by the words it shows. */
@@ -101,10 +108,6 @@ describe("a Work row whose agent works (#2651)", () => {
 	const words = (key: string) => screen.getByText(key).closest("button")?.querySelector(".text-meta.flex-1")?.textContent;
 	/** The person wrote last, `agoMs` ago. */
 	const asked = (agoMs: number): Partial<DirectConversation> => ({
-		with: [
-			{ principal: "agent", kind: "agent", agentId: "busy", name: "busy" },
-			{ principal: "me", kind: "person", name: "Me" },
-		] as DirectConversation["with"],
 		newest: { seq: 4, atMs: Date.now() - agoMs, author: "me", text: "do it", files: 0 },
 	});
 	/** The app runs the agents of these rows; the Host showed the turn of
@@ -178,10 +181,6 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 	const words = (key: string) => screen.getByText(key).closest("button")?.querySelector(".text-meta.flex-1")?.textContent;
 	/** The person wrote last. */
 	const mine: Partial<DirectConversation> = {
-		with: [
-			{ principal: "agent", kind: "agent", agentId: "x", name: "x" },
-			{ principal: "me", kind: "person", name: "Me" },
-		] as DirectConversation["with"],
 		newest: { seq: 4, atMs: 1_000, author: "me", text: "do it", files: 0 },
 	};
 	/** The app runs these rows' agents, each in `state`, on this computer
@@ -221,6 +220,24 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		render(<WorkConversationList />);
 		expect(words("asked")).toBe(t("work.conversations.notRunningMessageWaits"));
 		expect(words("quiet")).toBe(t("work.conversations.notRunning"));
+	});
+
+	it("says an agent whose provider exited on its own exited unexpectedly, and still offers Resume", () => {
+		rows([
+			["asked", "exited", 0, mine],
+			["done", "exited", 0],
+			["login", "exited", 0, mine],
+		]);
+		for (const key of ["asked", "done"]) listed.needs.set(key, { reason: "unexpected_exit" });
+		// One that stopped at its sign-in screen is signed in again from the rail.
+		listed.needs.set("login", { reason: "unexpected_exit", signIn: true });
+		render(<WorkConversationList />);
+		expect(words("asked")).toBe(t("work.conversations.unexpectedExitMessageWaits"));
+		expect(words("done")).toBe("done says");
+		expect(said("done")).toContain(t("agents.row.unexpectedExit"));
+		expect(said("done")).not.toContain(t("work.conversations.notRunning"));
+		expect(words("login")).toBe(t("work.conversations.notRunningMessageWaits"));
+		expect(screen.getAllByRole("button", { name: t("common.resumeContinue") })).toHaveLength(3);
 	});
 
 	it("keeps an ended agent's own last words, and its row's name says it isn't running", () => {

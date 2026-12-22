@@ -1,8 +1,9 @@
 use crate::{
     AgentIdentityDescriptor, AgentRuntimeStateDescriptor, ClientError, ExecutionLocationDescriptor,
-    LocalSessionCatalog, LocalSessionObserver, ObserverAttachOptions, ProcessLoadDescriptor,
-    ProviderConversationIdentityDescriptor, RecoveredPresentationDescriptor, ScreenSnapshotProfile,
-    SessionDescriptor, SessionLifecycle, SessionSelector, WorkingDirectoryDescriptor,
+    HostErrorCode, LocalSessionCatalog, LocalSessionObserver, ObserverAttachOptions,
+    ProcessLoadDescriptor, ProviderConversationIdentityDescriptor, RecoveredPresentationDescriptor,
+    ScreenSnapshotProfile, SessionDescriptor, SessionLifecycle, SessionSelector,
+    WorkingDirectoryDescriptor,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -324,16 +325,25 @@ fn bounded_probe_observation(
 ) -> Option<SessionProbeObservation> {
     match result {
         Ok(observation) => Some(observation),
-        Err(error) if probe_deadline_exhausted(&error) => None,
+        Err(error) if probe_left_unobserved(&error) => None,
         Err(error) => Some(classify_probe_error(&error).into()),
     }
 }
 
-fn probe_deadline_exhausted(error: &ClientError) -> bool {
+/// Errors that stop a bounded probe without proving the Host is gone:
+/// - any connect, write, first-byte, or mid-frame completion deadline;
+/// - a Host refusing the connection at its pending or active capacity cap.
+fn probe_left_unobserved(error: &ClientError) -> bool {
     match error {
         ClientError::Io { source, .. } => source.kind() == std::io::ErrorKind::TimedOut,
         ClientError::Transport { code, .. } => *code == "hmux_attach_deadline_exceeded",
         ClientError::WriteNotStarted { .. } => true,
+        error if error.is_completion_timeout() => true,
+        ClientError::HostRefused {
+            code: HostErrorCode::ResourceLimit,
+            ..
+        } => true,
+        ClientError::RelayedFailure { code, .. } => code == "hmux_resource_limit",
         _ => false,
     }
 }
@@ -470,10 +480,41 @@ pub fn inspect_local_sessions_exact(
     maximum_workers: usize,
     total_budget: Duration,
 ) -> Result<Vec<ExactSessionProbeResult>, ExactSessionProbeBatchError> {
+    let mut results = selectors
+        .iter()
+        .cloned()
+        .map(ExactSessionProbeResult::Unprobed)
+        .collect::<Vec<_>>();
+    inspect_local_sessions_exact_streaming(
+        catalog,
+        selectors,
+        maximum_workers,
+        total_budget,
+        |index, result| {
+            results[index] = result;
+            true
+        },
+    )?;
+    Ok(results)
+}
+
+/// Probe exact targets in parallel and invoke `on_result` as soon as each
+/// target finishes, stopping early if `on_result` returns `false` or the
+/// budget elapses.
+pub(crate) fn inspect_local_sessions_exact_streaming<F>(
+    catalog: &LocalSessionCatalog,
+    selectors: Vec<SessionSelector>,
+    maximum_workers: usize,
+    total_budget: Duration,
+    on_result: F,
+) -> Result<(), ExactSessionProbeBatchError>
+where
+    F: FnMut(usize, ExactSessionProbeResult) -> bool,
+{
     let exact_catalog = Arc::new(catalog.clone());
     let resolve_catalog = Arc::clone(&exact_catalog);
     let probe_catalog = Arc::clone(&exact_catalog);
-    inspect_local_sessions_exact_with_probe(
+    inspect_local_sessions_exact_streaming_with_probe(
         selectors,
         maximum_workers,
         total_budget,
@@ -485,9 +526,11 @@ pub fn inspect_local_sessions_exact(
                 deadline,
             ))
         },
+        on_result,
     )
 }
 
+#[cfg(test)]
 fn inspect_local_sessions_exact_with_probe<R, P>(
     selectors: Vec<SessionSelector>,
     maximum_workers: usize,
@@ -499,9 +542,41 @@ where
     R: Fn(&SessionSelector) -> Result<SessionDescriptor, ClientError> + Send + Sync + 'static,
     P: Fn(&SessionDescriptor, Instant) -> Option<SessionProbeObservation> + Send + Sync + 'static,
 {
+    let mut results = selectors
+        .iter()
+        .cloned()
+        .map(ExactSessionProbeResult::Unprobed)
+        .collect::<Vec<_>>();
+    inspect_local_sessions_exact_streaming_with_probe(
+        selectors,
+        maximum_workers,
+        total_budget,
+        resolve,
+        probe,
+        |index, result| {
+            results[index] = result;
+            true
+        },
+    )?;
+    Ok(results)
+}
+
+fn inspect_local_sessions_exact_streaming_with_probe<R, P, F>(
+    selectors: Vec<SessionSelector>,
+    maximum_workers: usize,
+    total_budget: Duration,
+    resolve: R,
+    probe: P,
+    mut on_result: F,
+) -> Result<(), ExactSessionProbeBatchError>
+where
+    R: Fn(&SessionSelector) -> Result<SessionDescriptor, ClientError> + Send + Sync + 'static,
+    P: Fn(&SessionDescriptor, Instant) -> Option<SessionProbeObservation> + Send + Sync + 'static,
+    F: FnMut(usize, ExactSessionProbeResult) -> bool,
+{
     validate_exact_probe_targets(&selectors)?;
     if selectors.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let workers = maximum_workers.clamp(1, 8).min(selectors.len());
     let deadline = Instant::now().checked_add(total_budget);
@@ -509,13 +584,8 @@ where
     let selectors = Arc::new(selectors);
     let resolve = Arc::new(resolve);
     let probe = Arc::new(probe);
-    let mut results = selectors
-        .iter()
-        .cloned()
-        .map(ExactSessionProbeResult::Unprobed)
-        .collect::<Vec<_>>();
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        return Ok(results);
+        return Ok(());
     }
     let (sender, receiver) = mpsc::channel();
     for _ in 0..workers {
@@ -637,11 +707,15 @@ where
             },
         };
         match message {
-            ExactProbeWorkerMessage::Result(index, result) => results[index] = result,
+            ExactProbeWorkerMessage::Result(index, result) => {
+                if !on_result(index, result) {
+                    break;
+                }
+            }
             ExactProbeWorkerMessage::Done => active_workers -= 1,
         }
     }
-    Ok(results)
+    Ok(())
 }
 
 enum ExactProbeWorkerMessage {
@@ -1307,9 +1381,42 @@ mod tests {
             ClientError::write_not_started("the bounded Hello write was refused before admission");
         assert_eq!(status(Err(write_deadline)), None);
 
+        let mid_frame_deadline =
+            ClientError::from(hmux_session_protocol::transport::TransportError::CompletionTimeout);
+        assert_eq!(status(Err(mid_frame_deadline)), None);
+
+        let capacity_refusal = ClientError::HostRefused {
+            code: HostErrorCode::ResourceLimit,
+            message: "Hmux Host connection capacity is exhausted".into(),
+            retry: crate::RetryDirective::Reconnect,
+        };
+        assert_eq!(status(Err(capacity_refusal)), None);
+
+        let relayed_capacity_refusal = ClientError::RelayedFailure {
+            code: "hmux_resource_limit".into(),
+            message: "Hmux Host active connection capacity is exhausted".into(),
+            retry: crate::RetryDirective::Reconnect,
+        };
+        assert_eq!(status(Err(relayed_capacity_refusal)), None);
+
+        let truncated_mid_frame =
+            ClientError::from(hmux_session_protocol::transport::TransportError::Truncated);
+        assert_eq!(
+            status(Err(truncated_mid_frame)),
+            Some(SessionProbeStatus::StaleTransport)
+        );
+
         let closed = ClientError::transport("hmux_transport_closed", "peer closed");
         assert_eq!(
             status(Err(closed)),
+            Some(SessionProbeStatus::StaleTransport)
+        );
+
+        let unavailable = ClientError::EndpointUnavailable {
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "socket missing"),
+        };
+        assert_eq!(
+            status(Err(unavailable)),
             Some(SessionProbeStatus::StaleTransport)
         );
     }
@@ -1552,6 +1659,207 @@ mod tests {
             "probe ignored its caller budget: {:?}",
             started.elapsed()
         );
+        server.join().unwrap();
+    }
+
+    #[cfg(all(unix, feature = "local-runtime"))]
+    fn publish_ready_unix_fixture(
+        discovery_path: &std::path::Path,
+        session_id: &str,
+        socket_path: &std::path::Path,
+    ) {
+        let process_id = std::process::id();
+        let root = DiscoveryRoot::create(discovery_path).unwrap();
+        let session = root
+            .session(DiscoveryKey::new("workspace-1", session_id, "runner-1", 1).unwrap())
+            .unwrap();
+        let common = ManifestCommon {
+            launch_program: None,
+            schema_version: 1,
+            host_build_version: "current-build".into(),
+            supported_protocol: VersionRange {
+                minimum: PROTOCOL_V1,
+                maximum: PROTOCOL_V1,
+            },
+            capabilities: vec!["screen_snapshot".into(), "live_output".into()],
+            lifetime: HostLifetimeIdentity {
+                workspace_id: "workspace-1".into(),
+                session_id: session_id.into(),
+                runner_principal: "runner".into(),
+                runner_instance: "runner-1".into(),
+                channel_epoch: 1,
+            },
+            host_instance_id: format!("host-{session_id}"),
+            provider_id: "fixture".into(),
+            runtime_context: RuntimeContext::default(),
+            claim_linkage: ClaimLinkage {
+                claim_id: None,
+                kickoff_action_id: None,
+            },
+            host_process: ProcessProof {
+                process_id,
+                start_marker: "live-test-process".into(),
+            },
+            created_unix_ms: 1,
+            session_class: SessionClass::Standalone,
+            session_name: Some(format!("fixture-{session_id}")),
+            retirement_policy: None,
+        };
+        let lifetime_lock = session.acquire_lifetime_lock().unwrap();
+        session
+            .publish_starting(
+                &lifetime_lock,
+                StartingManifest {
+                    common: common.clone(),
+                    starting_unix_ms: 2,
+                },
+            )
+            .unwrap();
+        session
+            .publish_ready(
+                &lifetime_lock,
+                ReadyManifest {
+                    common,
+                    provider_process: ProcessProof {
+                        process_id,
+                        start_marker: "live-test-process".into(),
+                    },
+                    terminal_epoch: format!("terminal-{session_id}"),
+                    ready_output_seq: 1,
+                    endpoint: LocalEndpoint {
+                        kind: LocalEndpointKind::UnixSocket,
+                        address: socket_path.to_string_lossy().into_owned(),
+                    },
+                    capability_token: "fixture-token".into(),
+                    ready_unix_ms: 3,
+                },
+            )
+            .unwrap();
+    }
+
+    #[cfg(all(unix, feature = "local-runtime"))]
+    #[test]
+    fn exact_batch_leaves_mid_frame_stalled_handshake_unprobed() {
+        let temp = TempDir::new().unwrap();
+        let discovery_path = temp.path().join("discovery");
+        let socket_path = temp.path().join("stalled-mid-frame.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        publish_ready_unix_fixture(&discovery_path, "session-stalled", &socket_path);
+
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let hello = FrameCodec::new(FrameLimits::default())
+                .read_from(&mut stream)
+                .unwrap();
+            assert!(matches!(hello.body, FrameBody::Hello(_)));
+            // Start a frame header then stall so the bounded probe hits a
+            // mid-frame completion deadline rather than EOF.
+            let _ = stream.write_all(&4096_u32.to_be_bytes());
+            let _ = stream.flush();
+            let mut byte = [0_u8; 1];
+            let _ = stream.read(&mut byte);
+        });
+
+        let catalog = LocalSessionCatalog::new(discovery_path);
+        let selector = SessionSelector::new("session-stalled", Some("workspace-1".into()));
+        // Give the batch more room than SESSION_PROBE_QUANTUM (500 ms) so the
+        // worker hits the mid-frame completion timeout and returns its result
+        // rather than the batch receiver cutting it off at the outer deadline.
+        let results =
+            inspect_local_sessions_exact(&catalog, vec![selector], 1, Duration::from_secs(2))
+                .unwrap();
+        match &results[0] {
+            ExactSessionProbeResult::Inspection(inspection) => {
+                assert_eq!(inspection.health, SessionHealth::Unprobed);
+                assert_eq!(inspection.probe_status(), None);
+            }
+            other => panic!("expected unprobed inspection for mid-frame stall, got {other:?}"),
+        }
+        server.join().unwrap();
+    }
+
+    #[cfg(all(unix, feature = "local-runtime"))]
+    #[test]
+    fn exact_batch_leaves_host_at_connection_cap_unprobed() {
+        let temp = TempDir::new().unwrap();
+        let discovery_path = temp.path().join("discovery");
+        let socket_path = temp.path().join("capped-host.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        publish_ready_unix_fixture(&discovery_path, "session-capped", &socket_path);
+
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let codec = FrameCodec::new(FrameLimits::default());
+            let hello = codec.read_from(&mut stream).unwrap();
+            assert!(matches!(hello.body, FrameBody::Hello(_)));
+            let error_frame = hmux_session_protocol::WireFrame {
+                protocol_version: PROTOCOL_V1,
+                frame_id: 2,
+                body: FrameBody::Error(hmux_session_protocol::ErrorFrame {
+                    origin_code: None,
+                    code: hmux_session_protocol::ErrorCode::ResourceLimit,
+                    message: "Hmux Host active connection capacity is exhausted".into(),
+                    retry: hmux_session_protocol::RetryPosture::Reconnect,
+                    required_capability: None,
+                    supported_versions: None,
+                    in_reply_to_request_id: None,
+                }),
+            };
+            let encoded = codec.encode(&error_frame).unwrap();
+            stream.write_all(&encoded).unwrap();
+            stream.flush().unwrap();
+        });
+
+        let catalog = LocalSessionCatalog::new(discovery_path);
+        let selector = SessionSelector::new("session-capped", Some("workspace-1".into()));
+        let results =
+            inspect_local_sessions_exact(&catalog, vec![selector], 1, Duration::from_secs(1))
+                .unwrap();
+        match &results[0] {
+            ExactSessionProbeResult::Inspection(inspection) => {
+                assert_eq!(inspection.health, SessionHealth::Unprobed);
+                assert_eq!(inspection.probe_status(), None);
+            }
+            other => panic!("expected unprobed inspection for ResourceLimit, got {other:?}"),
+        }
+        server.join().unwrap();
+    }
+
+    #[cfg(all(unix, feature = "local-runtime"))]
+    #[test]
+    fn exact_batch_marks_truncated_handshake_eof_as_stale_transport() {
+        let temp = TempDir::new().unwrap();
+        let discovery_path = temp.path().join("discovery");
+        let socket_path = temp.path().join("truncated-host.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        publish_ready_unix_fixture(&discovery_path, "session-truncated", &socket_path);
+
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let hello = FrameCodec::new(FrameLimits::default())
+                .read_from(&mut stream)
+                .unwrap();
+            assert!(matches!(hello.body, FrameBody::Hello(_)));
+            // Write a partial frame header then close immediately (EOF).
+            stream.write_all(&4096_u32.to_be_bytes()).unwrap();
+            stream.flush().unwrap();
+        });
+
+        let catalog = LocalSessionCatalog::new(discovery_path);
+        let selector = SessionSelector::new("session-truncated", Some("workspace-1".into()));
+        let results =
+            inspect_local_sessions_exact(&catalog, vec![selector], 1, Duration::from_secs(1))
+                .unwrap();
+        match &results[0] {
+            ExactSessionProbeResult::Inspection(inspection) => {
+                assert_eq!(inspection.health, SessionHealth::StaleTransport);
+                assert_eq!(
+                    inspection.probe_status(),
+                    Some(SessionProbeStatus::StaleTransport)
+                );
+            }
+            other => panic!("expected stale_transport for truncated EOF, got {other:?}"),
+        }
         server.join().unwrap();
     }
 

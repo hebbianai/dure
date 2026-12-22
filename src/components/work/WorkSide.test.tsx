@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
+import { WorkSide } from "@/components/work/WorkSide";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
@@ -1418,5 +1419,44 @@ describe("WorkSide right panel", () => {
 		expect(mocks.stopAndKeepAgent).not.toHaveBeenCalled();
 		expect(mocks.updateLaunch).not.toHaveBeenCalled();
 		expect(mocks.inspectLaunch).not.toHaveBeenCalled();
+	});
+
+	it("omits Changes from the tab bar even when review content is available, while rendering review when opened on demand", () => {
+		const onSelectTab = vi.fn();
+		const { rerender } = render(
+			<TooltipProvider>
+				<WorkSide
+					agent={agentA}
+					tab="work"
+					review={<div data-testid="work-review-body">Diff body</div>}
+					onSelectTab={onSelectTab}
+					onClose={vi.fn()}
+				/>
+			</TooltipProvider>,
+		);
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		expect(within(aside).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+			t("work.side.tab.work"),
+			t("work.side.tab.files"),
+			t("work.side.tab.about"),
+		]);
+
+		rerender(
+			<TooltipProvider>
+				<WorkSide
+					agent={agentA}
+					tab="review"
+					review={<div data-testid="work-review-body">Diff body</div>}
+					onSelectTab={onSelectTab}
+					onClose={vi.fn()}
+				/>
+			</TooltipProvider>,
+		);
+		expect(within(aside).getByTestId("work-review-body")).toBeTruthy();
+		for (const tab of within(aside).getAllByRole("tab")) {
+			expect(tab.getAttribute("aria-selected")).toBe("false");
+		}
+		fireEvent.click(within(aside).getByRole("tab", { name: t("work.side.tab.work") }));
+		expect(onSelectTab).toHaveBeenCalledWith("work");
 	});
 });

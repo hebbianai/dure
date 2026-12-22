@@ -6,6 +6,7 @@
  */
 
 import type { CensusFailure, CensusRow } from "./census";
+import { quietNotice } from "./hubQuiet";
 import type { UnreadHubs } from "./hubs";
 import type { HubLayout } from "./ipc";
 import type { HubSessions, UnifiedRow, UnifiedSource } from "./allSessions";
@@ -70,7 +71,7 @@ export interface CensusModel {
    */
   readonly emptyMessage: string;
   /** The paired computers whose sessions are not listed (`unreadHubs`). */
-  readonly unread?: Pick<UnreadHubs, "awaiting" | "outdated">;
+  readonly unread?: Pick<UnreadHubs, "awaiting" | "outdated" | "quiet">;
   /** This phone's answers to the rows' approvals, by `needsYouKey`. */
   readonly approvalAnswers?: Readonly<Record<string, ApprovalAnswer>>;
   /** Home's answers to server keys, each under its card (`keyAskKey`). */
@@ -172,9 +173,8 @@ function pullStrip(model: CensusModel, actions: CensusActions): HTMLElement {
 }
 
 
-export function renderHomeScreen(model: CensusModel, actions: CensusActions): HTMLElement {
+export function renderHomeScreen(model: CensusModel, actions: CensusActions, now = Date.now()): HTMLElement {
   const screen = element("section", "home work");
-  const now = Date.now();
   const projected = projectWork(model, { first: model.firstTalk });
   const { list } = projected;
   const search = model.search;
@@ -235,10 +235,14 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
     const outdated = new Set(model.unread?.outdated.map((hub) => hub.hubId));
     const unreadable = unread && outdated.size > 0;
     const startable = !unreadable || model.hubs.some((hub) => !outdated.has(hub.hubId));
+    const quiet = model.unread?.quiet;
+    const allQuiet = unread && quiet !== undefined && model.hubs.every((hub) => !hub.reachable);
     body.append(
-      unread && model.unread?.awaiting.length
-        ? awaitingBody(model, model.unread.awaiting)
-        : emptyBody(model, unreadable ? t("home.phoneUpdate.empty") : undefined, startable),
+      allQuiet
+        ? quietBody(quiet, now)
+        : unread && model.unread?.awaiting.length
+          ? awaitingBody(model, model.unread.awaiting)
+          : emptyBody(model, unreadable ? t("home.phoneUpdate.empty") : undefined, startable),
     );
   }
   screen.append(body);
@@ -316,6 +320,30 @@ function emptyBody(
     body.append(element("span", undefined, t("+를 눌러 에이전트를 시작하세요.")));
   }
   block.append(body);
+  return block;
+}
+
+/**
+ * Nothing to list, and every computer Home waits for has gone quiet (#2537):
+ * no loader, while the phone goes on asking so the list comes back with the
+ * first answer.
+ */
+function quietBody(
+  quiet: NonNullable<UnreadHubs["quiet"]>,
+  nowMs: number,
+): HTMLElement {
+  const block = element("div", "home__empty");
+  const title =
+    quiet.computers.length === 1
+      ? t("home.quiet.one", { computer: quiet.computers[0] })
+      : t("home.quiet.many", { count: quiet.computers.length });
+  const body = element("p", "home__empty-body");
+  body.append(
+    quietNotice(quiet.sinceMs, nowMs),
+    element("br"),
+    t("home.quiet.forgetHint"),
+  );
+  block.append(glyph(iconDureMark, 36, "home__empty-mark"), element("p", "home__empty-title", title), body);
   return block;
 }
 

@@ -21,6 +21,7 @@ use tokio::time::Instant;
 use crate::agent_conversation_activity::{AgentActivityV1, observe};
 use crate::agent_conversation_outcome::{ConversationAttention, read_tail};
 use crate::limit_stop::chat_limit_stop;
+use crate::runtime_login_failures::wire_reason_code;
 use crate::structured_provider_runtime::BACKGROUND_WORK_READ;
 use crate::{ServiceState, now_ms};
 
@@ -51,6 +52,12 @@ struct SessionChatRuntimeV1 {
     /// recovery is not about to continue the Agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     limit_resets_at_ms: Option<i64>,
+    /// The runtime's code for the own login its runtime could not be
+    /// reattached on, while it waits on that error (#2662): one of the codes
+    /// a Resume refused for that login names as its `reasonCode`. A reader
+    /// that doesn't know it, or the code, reads the error as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason_code: Option<String>,
 }
 
 /// Adds the Chat runtime that runs in each row, where one does: also one
@@ -90,7 +97,13 @@ async fn chat_runtime(
     binding: AgentInteractionBindingV1,
     deadline: Instant,
 ) -> Option<Value> {
-    let mut activity = observe(&state.store, &binding.agent_id).await.ok()??;
+    let mut activity = observe(
+        &state.store,
+        &state.agent_conversation_runtimes,
+        &binding.agent_id,
+    )
+    .await
+    .ok()??;
     // The Agent's chat runtime has moved on from this Session's conversation.
     if activity.interaction_session_id != binding.interaction_session_id {
         return None;
@@ -98,7 +111,10 @@ async fn chat_runtime(
     activity
         .add_background_work(&state.structured_runtimes, &binding, deadline)
         .await;
-    let failed = if activity.attention == ConversationAttention::Error.as_str() {
+    // An error that is the runtime's own login is no failed turn's.
+    let failed = if activity.attention == ConversationAttention::Error.as_str()
+        && activity.reason_code.is_none()
+    {
         read_tail(&state.store, &binding, 1).await.ok().flatten()
     } else {
         None
@@ -119,12 +135,17 @@ async fn chat_runtime(
         _ => None,
     };
     let name = state.store.agent(&binding.agent_id).await.ok().flatten();
+    let reason_code = activity
+        .reason_code
+        .clone()
+        .filter(|code| wire_reason_code(code));
     serde_json::to_value(SessionChatRuntimeV1 {
         activity,
         name: name.map(|agent| agent.display_name),
         execution_profile: binding.execution_profile,
         turn_failure: failure.map(|failure| failure.reason.as_token()),
         limit_resets_at_ms,
+        reason_code,
     })
     .ok()
 }

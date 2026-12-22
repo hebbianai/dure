@@ -78,7 +78,8 @@ let prompt = "";
 // `&server=<label>` draws an agent on a server this phone reaches over SSH:
 // the agent and that server in the header and no picture button, as a
 // server's chat takes none; with `&takes=never` its Host takes no message
-// during a turn.
+// during a turn, and with `&takes=unrelayed` its Host lists that but its
+// gateway does not relay it (#2336).
 const server = query.get("server");
 let view: SessionView | undefined = query.get("view") === "chat" ? "chat" : undefined;
 let panel: SessionPanel = "none";
@@ -93,6 +94,7 @@ const chatFixture = createChatFixture({
 	work: query.get("work") === "many" ? "many" : query.get("work") === "few" ? "few" : "none",
 	tools: query.get("tools") === "many" ? "many" : query.get("tools") === "few" ? "few" : "none",
 	whileWorking: query.get("takes") !== "never",
+	relaysWhileWorking: query.get("takes") !== "unrelayed",
 	compacted: query.has("compacted"),
 	historyPictures: query.has("history-pictures")
 		? ((["shown", "missing"] as const).find((kind) => kind === query.get("history-pictures")) ?? "named")

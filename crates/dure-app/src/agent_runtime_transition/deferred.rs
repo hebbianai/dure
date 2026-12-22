@@ -172,6 +172,7 @@ pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), Do
                 || record.last_repair_operation_id.is_some()
                 || record.target_failure.is_some()
                 || record.replacement_authority.is_some()
+                || record.post_start_rejections > 0
             {
                 return Err(invalid(
                     "deferredTarget",

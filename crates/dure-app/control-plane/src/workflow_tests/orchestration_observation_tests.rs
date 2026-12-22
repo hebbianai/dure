@@ -471,3 +471,462 @@ async fn a_live_session_without_a_dispatch_names_its_missing_inbox() {
             .is_none()
     );
 }
+
+/// Admits a native restart for `coordinator-1`, advances it to `SourceStopped`,
+/// and writes a live Hmux descriptor for its deterministic target Session
+/// before its binding authority is published.
+async fn pending_native_restart_in_source_stopped(
+    state: &ServiceState,
+    operation_id: &str,
+) -> (
+    OperationIdV1,
+    AgentCheckpointBindingAuthorityV1,
+    Value,
+    WorkflowSessionGenerationV1,
+) {
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    let provider_id = ProviderIdV1::new("codex").unwrap();
+    let source_authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let source_selection = state
+        .store
+        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id: agent_id.clone(),
+            provider_id: provider_id.clone(),
+            interaction_profile: AgentInteractionProfileV1::NativeCli,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 10,
+        })
+        .await
+        .unwrap();
+    let operation_id = OperationIdV1::new(operation_id).unwrap();
+    let target_identity = dure_app::agent_runtime_native_launch_identity_v1(&operation_id);
+    let intent = AgentRuntimeTransitionIntentV1 {
+        schema_version: 1,
+        operation_id: operation_id.clone(),
+        idempotency_key: format!("idem-{}", operation_id.as_str()),
+        source: source_selection,
+        source_authority: AgentRuntimeBindingAuthorityV1::NativeCli {
+            authority: source_authority.clone(),
+        },
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::from_option(
+            source_authority.binding.provider_conversation_id.clone(),
+        )
+        .unwrap(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        target_execution_profile: AgentExecutionProfileV1::CredentialReference {
+            reference_id: "account-b".into(),
+            credential_generation: Some("account-b-gen".into()),
+        },
+        target_launch_selection: None,
+        workspace_move: None,
+        requested_at_ms: 1_000,
+        pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
+        target_provider_id: None,
+    };
+    state
+        .store
+        .admit_agent_runtime_transition(&intent)
+        .await
+        .unwrap();
+    state
+        .store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: operation_id.clone(),
+            expected_journal_revision: 1,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: 1_010,
+        })
+        .await
+        .unwrap();
+
+    let mut run_body = existing_session_run_body();
+    run_body["idempotencyKey"] = json!(format!("run-create-{}", operation_id.as_str()));
+    run_body["session"]["sessionId"] = json!(target_identity.session_id.clone());
+    run_body["session"]["workspaceId"] = json!(source_authority.runtime_workspace_id.clone());
+    run_body["session"]["runnerPrincipal"] = json!("target-runner");
+    run_body["session"]["runnerInstance"] = json!("target-instance");
+    run_body["session"]["channelEpoch"] = json!("2");
+    run_body["session"]["hostInstanceId"] = json!("target-host");
+    run_body["session"]["terminalEpoch"] = json!("target-terminal");
+    let target_session: WorkflowSessionGenerationV1 =
+        serde_json::from_value(run_body["session"].clone()).unwrap();
+
+    fs::write(
+        state
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{}.json", target_session.session_id)),
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "session_id": target_session.session_id,
+            "workspace_id": target_session.workspace_id,
+            "session_class": "managed",
+            "lifecycle": "ready",
+            "provider_id": target_session.provider_id,
+            "runner_principal": target_session.runner_principal,
+            "runner_instance": target_session.runner_instance,
+            "channel_epoch": target_session.channel_epoch,
+            "host_instance_id": target_session.host_instance_id,
+            "terminal_epoch": target_session.terminal_epoch,
+            "health": "healthy",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    verify_exact_orchestration_session(state, &target_session)
+        .await
+        .unwrap();
+
+    let target_authority = AgentCheckpointBindingAuthorityV1 {
+        schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+        binding: SessionBindingRecordV1 {
+            agent_id,
+            runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+            session_id: target_session.session_id.clone(),
+            provider_conversation_id: source_authority.binding.provider_conversation_id.clone(),
+            credential_reference_id: Some("account-b".into()),
+            binding_generation: source_authority.binding.binding_generation + 1,
+            bound_at_ms: 1_020,
+        },
+        runtime_workspace_id: target_session.workspace_id.clone(),
+        runner_principal: target_session.runner_principal.clone(),
+        runner_instance: target_session.runner_instance.clone(),
+        channel_epoch: target_session.channel_epoch.clone(),
+        host_instance_id: target_session.host_instance_id.clone(),
+        terminal_epoch: target_session.terminal_epoch.clone(),
+        updated_at_ms: 1_020,
+    };
+
+    (operation_id, target_authority, run_body, target_session)
+}
+
+async fn publish_and_commit_restart(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+    target_authority: &AgentCheckpointBindingAuthorityV1,
+) {
+    publish_restart_target(state, operation_id, target_authority).await;
+    commit_restart(state, operation_id, target_authority).await;
+}
+
+/// The target runs under its published binding; the inbox is still the source's.
+async fn publish_restart_target(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+    target_authority: &AgentCheckpointBindingAuthorityV1,
+) {
+    let target_identity = dure_app::agent_runtime_native_launch_identity_v1(operation_id);
+    state
+        .store
+        .upsert_agent_checkpoint_binding_authority(target_authority)
+        .await
+        .unwrap();
+    state
+        .store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: operation_id.clone(),
+            expected_journal_revision: 2,
+            advance: AgentRuntimeTransitionAdvanceV1::TargetStarted {
+                workspace: None,
+                launch_idempotency_key: Some(target_identity.launch_idempotency_key),
+                authority: Box::new(AgentRuntimeBindingAuthorityV1::NativeCli {
+                    authority: target_authority.clone(),
+                }),
+            },
+            advanced_at_ms: 1_020,
+        })
+        .await
+        .unwrap();
+    crate::agent_runtime_changes::announce(state, &target_authority.binding.agent_id).await;
+}
+
+async fn commit_restart(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+    target_authority: &AgentCheckpointBindingAuthorityV1,
+) {
+    state
+        .store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: operation_id.clone(),
+            expected_journal_revision: 3,
+            advance: AgentRuntimeTransitionAdvanceV1::Committed,
+            advanced_at_ms: 1_030,
+        })
+        .await
+        .unwrap();
+    crate::agent_runtime_changes::announce(state, &target_authority.binding.agent_id).await;
+}
+
+/// Fixture whose coordinator Agent uses the canonical `"codex"` provider ID,
+/// matching real runtime transitions and orchestration session fences.
+async fn restart_observation_fixture() -> (TempDir, Arc<ServiceState>) {
+    let (root, state, _, _, _) = fixture_with_source_launch_authority(
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        HmuxPermissionMode::Default,
+        "coordinator-terminal",
+        SourceLaunchAuthorityFixture {
+            agent_provider_id: ProviderIdV1::new("codex").unwrap(),
+            ..SourceLaunchAuthorityFixture::default()
+        },
+    )
+    .await;
+    (root, Arc::new(state))
+}
+
+/// During a native restart, the new Session's `SessionStart` hook can call
+/// `run.create` before `finish_target_start` publishes the target binding.
+/// Waiting for the active transition to publish and commit lets enrollment
+/// succeed instead of failing with `session_agent_binding_missing` (#1371).
+#[tokio::test]
+async fn session_start_enrollment_waits_for_pending_restart_binding() {
+    let (_root, state) = restart_observation_fixture().await;
+    let (operation_id, target_authority, run_body, target_session) =
+        pending_native_restart_in_source_stopped(&state, "restart-enroll-race-1").await;
+
+    assert!(
+        state
+            .store
+            .orchestration_run_authority_for_exact_session(&target_session)
+            .await
+            .is_err(),
+        "target binding must not be published yet when the hook arrives"
+    );
+    assert!(
+        state
+            .store
+            .has_pending_native_transition_for_session(&target_session)
+            .await
+            .unwrap()
+    );
+
+    let hook_state = Arc::clone(&state);
+    let hook = tokio::spawn(async move {
+        dispatch(
+            &hook_state,
+            &orchestration_backend_request(
+                &hook_state,
+                "session-start-enroll-during-restart",
+                "run.create",
+                run_body,
+            ),
+        )
+        .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(
+        !hook.is_finished(),
+        "enrollment should still be waiting for the pending restart to publish its binding"
+    );
+
+    publish_and_commit_restart(&state, &operation_id, &target_authority).await;
+
+    let receipt = hook
+        .await
+        .unwrap()
+        .expect("enrollment should succeed once restart publishes");
+    assert_eq!(receipt["method"], "run.create");
+    assert!(receipt["receipt"]["context"]["target"]["dispatchId"].is_string());
+    assert!(
+        state
+            .store
+            .inspect_orchestration_dispatch_session(&target_session)
+            .await
+            .unwrap()
+            .target
+            .is_some()
+    );
+}
+
+/// When the restarting Agent already had an active inbox on its source
+/// Session, a `SessionStart` hook's `dispatch.context.get` arriving before the
+/// restart commits waits for the commit's rebind and receives the rebound
+/// inbox directly instead of creating a conflicting Run (#1371).
+#[tokio::test]
+async fn session_start_context_lookup_waits_for_pending_restart_rebind() {
+    let (_root, state) = restart_observation_fixture().await;
+    let created = invoke_orchestration(
+        &state,
+        "enroll-source-before-restart",
+        "run.create",
+        existing_session_run_body(),
+    )
+    .await;
+    let original_target = created["receipt"]["context"]["target"].clone();
+
+    let (operation_id, target_authority, _run_body, target_session) =
+        pending_native_restart_in_source_stopped(&state, "restart-context-race-1").await;
+
+    let hook_state = Arc::clone(&state);
+    let hook_session = target_session.clone();
+    let hook = tokio::spawn(async move {
+        dispatch(
+            &hook_state,
+            &orchestration_backend_request(
+                &hook_state,
+                "session-start-context-during-restart",
+                "dispatch.context.get",
+                json!({"schemaVersion": 1, "session": hook_session}),
+            ),
+        )
+        .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(
+        !hook.is_finished(),
+        "context lookup should wait for the pending restart to commit and rebind"
+    );
+
+    // The published target has no inbox until the commit rebinds it.
+    publish_restart_target(&state, &operation_id, &target_authority).await;
+    assert!(
+        state
+            .store
+            .has_pending_native_transition_for_session(&target_session)
+            .await
+            .unwrap(),
+        "a started target is pending until its restart commits"
+    );
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(
+        !hook.is_finished(),
+        "context lookup should wait between the target's start and the commit"
+    );
+    commit_restart(&state, &operation_id, &target_authority).await;
+    assert!(
+        !state
+            .store
+            .has_pending_native_transition_for_session(&target_session)
+            .await
+            .unwrap()
+    );
+
+    let context = hook
+        .await
+        .unwrap()
+        .expect("context lookup should resolve the rebound inbox once committed");
+    assert_eq!(
+        context["receipt"]["target"]["dispatchId"],
+        original_target["dispatchId"]
+    );
+}
+
+/// A truly unbound Session fails promptly without waiting; a restart that
+/// stops in `RepairRequired` wakes and fails promptly; and a stalled
+/// `SourceStopped` transition stops waiting once the bounded cap expires (#1371).
+#[tokio::test]
+async fn session_start_wait_returns_promptly_when_unbound_failed_or_capped() {
+    let (_root, state) = restart_observation_fixture().await;
+
+    let (unbound_body, unbound_session) = live_unbound_session(&state).await;
+    assert!(
+        !wait_for_pending_native_transition_publish(
+            &state,
+            &unbound_session,
+            PENDING_TRANSITION_BINDING_WAIT,
+        )
+        .await,
+        "a truly unbound session must not enter the transition wait loop"
+    );
+    let error = dispatch(
+        &state,
+        &orchestration_backend_request(&state, "unbound-prompt", "run.create", unbound_body),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.details.as_ref().unwrap()["reasonCode"],
+        "session_agent_binding_missing"
+    );
+
+    let (operation_id, target_authority, run_body, target_session) =
+        pending_native_restart_in_source_stopped(&state, "restart-repair-race-1").await;
+
+    // A stalled SourceStopped transition still respects a strict bounded cap.
+    let cap_started = std::time::Instant::now();
+    assert!(
+        wait_for_pending_native_transition_publish(
+            &state,
+            &target_session,
+            Duration::from_millis(80),
+        )
+        .await
+    );
+    assert!(
+        cap_started.elapsed() >= Duration::from_millis(70)
+            && cap_started.elapsed() < PENDING_TRANSITION_BINDING_WAIT,
+        "bounded wait cap should expire without hanging, elapsed {:?}",
+        cap_started.elapsed()
+    );
+
+    // If the restart fails to RepairRequired before publishing, a waiting
+    // `run.create` wakes on the runtime change and returns missing binding.
+    let hook_state = Arc::clone(&state);
+    let hook = tokio::spawn(async move {
+        dispatch(
+            &hook_state,
+            &orchestration_backend_request(
+                &hook_state,
+                "session-start-enroll-repair-required",
+                "run.create",
+                run_body,
+            ),
+        )
+        .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    state
+        .store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id,
+            expected_journal_revision: 2,
+            advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                replacement_workspace: None,
+                replacement_authority:
+                    dure_app::AgentRuntimeReplacementAuthorityUpdateV1::Replace { authority: None },
+                failure: dure_app::AgentRuntimeTargetFailureV1 {
+                    kind: dure_app::AgentRuntimeTargetFailureKindV1::LaunchFailed,
+                    provider_code: "fixture_target_failed".into(),
+                },
+            },
+            advanced_at_ms: 1_020,
+        })
+        .await
+        .unwrap();
+    let repair_announced = std::time::Instant::now();
+    crate::agent_runtime_changes::announce(&state, &target_authority.binding.agent_id).await;
+
+    let error = hook.await.unwrap().unwrap_err();
+    assert_eq!(error.code, "orchestration_generation_conflict");
+    assert_eq!(
+        error.details.as_ref().unwrap()["reasonCode"],
+        "session_agent_binding_missing"
+    );
+    assert!(
+        repair_announced.elapsed() < PENDING_TRANSITION_BINDING_WAIT,
+        "failed restart should wake waiting hook before full timeout, elapsed {:?}",
+        repair_announced.elapsed()
+    );
+}

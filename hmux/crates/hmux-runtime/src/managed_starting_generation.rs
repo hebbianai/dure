@@ -400,18 +400,13 @@ fn abandoned_retirement_matches_checkpoint(
 fn exact_processes_are_absent(
     generation: &ManagedStartingGeneration,
 ) -> Result<bool, AbandonedStartingRetirementError> {
-    for (label, process) in [
-        ("Host", generation.host_process()),
-        ("provider", generation.provider_process()),
-    ] {
-        match probe_local_process_generation(process) {
-            Ok(LocalProcessGenerationStatus::Absent) => {}
-            Ok(LocalProcessGenerationStatus::Live) => return Ok(false),
-            Err(error) => {
-                return Err(AbandonedStartingRetirementError::Unavailable(format!(
-                    "managed Starting {label} absence is unproven: {error}"
-                )));
-            }
+    match probe_local_process_generation(generation.host_process()) {
+        Ok(LocalProcessGenerationStatus::Absent) => {}
+        Ok(LocalProcessGenerationStatus::Live) => return Ok(false),
+        Err(error) => {
+            return Err(AbandonedStartingRetirementError::Unavailable(format!(
+                "managed Starting Host absence is unproven: {error}"
+            )));
         }
     }
     #[cfg(unix)]
@@ -423,11 +418,12 @@ fn exact_processes_are_absent(
                 "managed Starting provider containment changed platform authority".to_string(),
             ));
         }
-        match super::process_session::observe_process_session_presence(
-            generation.provider_process().process_id,
-        ) {
-            Ok(super::process_session::ProcessSessionPresence::Absent) => Ok(true),
-            Ok(super::process_session::ProcessSessionPresence::Live) => Ok(false),
+        match hmux_client::provider_process_session_census(generation.provider_process()) {
+            Ok(hmux_client::ProviderSessionCensus::Empty) => Ok(true),
+            Ok(
+                hmux_client::ProviderSessionCensus::ProviderLive
+                | hmux_client::ProviderSessionCensus::MemberLive(_),
+            ) => Ok(false),
             Err(error) => Err(AbandonedStartingRetirementError::Unavailable(format!(
                 "managed Starting provider session absence is unproven: {error}"
             ))),
@@ -435,6 +431,15 @@ fn exact_processes_are_absent(
     }
     #[cfg(windows)]
     {
+        match probe_local_process_generation(generation.provider_process()) {
+            Ok(LocalProcessGenerationStatus::Absent) => {}
+            Ok(LocalProcessGenerationStatus::Live) => return Ok(false),
+            Err(error) => {
+                return Err(AbandonedStartingRetirementError::Unavailable(format!(
+                    "managed Starting provider absence is unproven: {error}"
+                )));
+            }
+        }
         if generation.provider_containment()
             != Some(ManagedStartingProviderContainment::WindowsKillOnJobCloseV1)
         {

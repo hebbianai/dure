@@ -489,6 +489,7 @@ async fn an_old_failure_of_an_agent_seen_starting_is_not_announced() {
         timeline_epoch: chat.binding.timeline_epoch.clone(),
         turn_completed_sequence: "0".to_owned(),
         background_work: None,
+        reason_code: None,
     };
     let starting = shows(ActivityLifecycle::Starting, None);
     let old = shows(ActivityLifecycle::Running, Some("h-1"));
@@ -747,6 +748,7 @@ async fn neither_source_drops_what_the_other_heard() {
 
 /// A name too long to send is heard, and does not come back with each pass.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::disallowed_methods)] // A fixture takes fixed texts only.
 async fn an_episode_with_too_long_a_name_is_let_go() {
     let mut watched = Watched::with_chats().await;
     let name = "n".repeat(150);

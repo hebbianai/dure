@@ -38,10 +38,17 @@ export function createPromptAttachmentSave() {
 				return current.paths;
 
 			const snapshot = files.map((file) => ({ ...file }));
+			const paths = (() => {
+				try {
+					return Promise.resolve(persist(snapshot));
+				} catch (error) {
+					return Promise.reject(error);
+				}
+			})();
 			const saved = {
 				scope,
 				files: snapshot,
-				paths: Promise.resolve().then(() => persist(snapshot)),
+				paths,
 			};
 			current = saved;
 			// Only a successful save is reusable. A retired save's failure must

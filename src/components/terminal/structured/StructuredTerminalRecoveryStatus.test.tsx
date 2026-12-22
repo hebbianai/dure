@@ -482,6 +482,106 @@ it("offers no Resume while a session the app could not list holds the conversati
 	expect(resume).not.toHaveBeenCalled();
 });
 
+it("forgets a held-elsewhere resume refusal once a later check reports nobody holds it (#2416)", async () => {
+	const resume = vi
+		.fn()
+		.mockRejectedValueOnce(
+			new ManagedCreateRejectedError(
+				"hmux_managed_conversation_writer_conflict",
+				CONFLICT,
+			),
+		)
+		.mockResolvedValue(undefined);
+	const ended = (continuationCheckRevision: number) => (
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:refusal-clears"
+			error="session_exited"
+			attachRecovery={{
+				ownerKey: "fixture-runtime",
+				intent: "resume",
+				context: "pane=agent:refusal-clears",
+				heldElsewhere: false,
+				continuationCheckRevision,
+				resume,
+				close: vi.fn(),
+			}}
+		/>
+	);
+	const view = render(ended(1));
+	await act(async () => resumeButton()?.click());
+	expect(resumeButton()).toBeNull();
+	expect(screen.getByRole("status").textContent).toBe(
+		t("terminal.recovery.heldElsewhere"),
+	);
+
+	// A later ledger read confirms the competing start failed and nobody holds it.
+	await act(async () => view.rerender(ended(2)));
+	expect(screen.getByRole("status").textContent).toBe(
+		t("sessions.recovery.ended"),
+	);
+	expect(resumeButton()).toBeTruthy();
+});
+
+it("offers Open in Sessions when a running unlisted session holds the conversation (#2415)", async () => {
+	const openHeldSession = vi.fn();
+	const close = vi.fn();
+	render(
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:open-sessions"
+			error="session_exited"
+			attachRecovery={{
+				ownerKey: "fixture-runtime",
+				intent: "resume",
+				context: "pane=agent:open-sessions",
+				heldElsewhere: true,
+				openHeldSession,
+				close,
+				resume: vi.fn(async () => {}),
+			}}
+		/>,
+	);
+	await act(async () => {});
+	expect(resumeButton()).toBeNull();
+	expect(paneActionSnapshot("agent:open-sessions")?.actions).toEqual([
+		"open_in_sessions",
+		"close",
+	]);
+	screen.getByRole("button", { name: t("terminal.recovery.openInSessions") }).click();
+	expect(openHeldSession).toHaveBeenCalledOnce();
+	expect(close).not.toHaveBeenCalled();
+});
+
+it("offers Close without Resume when an ended session cannot be resumed (#2181)", async () => {
+	const resume = vi.fn(async () => {});
+	const close = vi.fn();
+	render(
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:unresumable"
+			error="session_exited"
+			attachRecovery={{
+				ownerKey: "fixture-runtime",
+				intent: "resume",
+				context: "pane=agent:unresumable",
+				unresumable: true,
+				automatic: true,
+				resume,
+				close,
+			}}
+		/>,
+	);
+	await act(async () => {});
+	expect(screen.getByRole("status").textContent).toBe(
+		t("sessions.recovery.ended"),
+	);
+	expect(resumeButton()).toBeNull();
+	expect(paneActionSnapshot("agent:unresumable")?.actions).toEqual(["close"]);
+	await act(async () =>
+		screen.getByRole("button", { name: t("common.close") }).click(),
+	);
+	expect(close).toHaveBeenCalledOnce();
+	expect(resume).not.toHaveBeenCalled();
+});
+
 it("shows a failed first start's cause in the pane body after Resume from Spaces and after Reconnect", async () => {
 	const healthId = hmuxPaneHealthId(undefined, "agent:first-start");
 	const missingCli = "Claude Code isn't installed on Build box.";

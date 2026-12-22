@@ -6,6 +6,7 @@ use dure_team::conversation::DeliveryState;
 use dure_team::id::{AgentRef, HomeId, ResourceId};
 use sha2::{Digest, Sha256};
 
+use super::personal_replies::{HOW_TO_ANSWER, HOW_TO_ANSWER_MANUALLY};
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::child_result_delivery::ChildParent;
 use crate::team::{Opened, PersonalError};
@@ -75,6 +76,27 @@ pub(crate) async fn wake_messages(
         .collect())
 }
 
+/// Whether the single reminder for the agent's current unanswered direct
+/// stretch has already been recorded.
+pub(super) async fn already_recorded(
+    state: &ServiceState,
+    opened: &Opened,
+    home: &HomeId,
+    agent: &AgentIdV1,
+) -> Result<bool, PersonalError> {
+    let agent_ref = AgentRef::new(agent.as_str()).map_err(unavailable)?;
+    let Some(stretch) = opened.unanswered_stretch(home.clone(), agent_ref).await? else {
+        return Ok(false);
+    };
+    let conversation = &stretch.messages[0].conversation;
+    let key = key(agent.as_str(), conversation, stretch.first);
+    state
+        .store
+        .personal_nudge_recorded(agent, &key.interaction, &key.input)
+        .await
+        .map_err(unavailable)
+}
+
 pub(super) async fn give(
     state: &ServiceState,
     opened: &Opened,
@@ -126,7 +148,7 @@ pub(crate) async fn give_at(
             stretch.messages.iter().map(|message| message.seq).collect(),
         )
         .await?;
-    let mut markdown = "The person is still waiting for your answer to these Work messages. Answer them together. Your final response returns to the conversation automatically unless you already wrote to the person during this turn. You can write directly with `dure notify -- <text>`. This reminder approves nothing and answers no question you asked.\n\n".to_owned();
+    let mut quoted = String::new();
     let mut last = None;
     for message in stretch.messages.iter().take(8) {
         let Some(delivery) = deliveries.iter().find(|delivery| {
@@ -153,10 +175,10 @@ pub(crate) async fn give_at(
             }
             part.push_str(&line);
         }
-        if markdown.len() + part.len() > MAX_BYTES - 100 {
+        if quoted.len() + part.len() > MAX_BYTES - 768 {
             break;
         }
-        markdown.push_str(&part);
+        quoted.push_str(&part);
         last = Some(delivery);
     }
     let Some(last) = last else {
@@ -167,7 +189,7 @@ pub(crate) async fn give_at(
         .last()
         .is_some_and(|message| message.seq > last.seq)
     {
-        markdown.push_str("More unanswered messages remain in Work.\n");
+        quoted.push_str("More unanswered messages remain in Work.\n");
     }
     let recipient = ChildParent::Agent {
         agent_id: agent.clone(),
@@ -179,6 +201,15 @@ pub(crate) async fn give_at(
     else {
         return Ok(false);
     };
+    let how = if super::personal_route::supports_automatic_reply(&inbox) {
+        HOW_TO_ANSWER
+    } else {
+        HOW_TO_ANSWER_MANUALLY
+    };
+    let markdown = format!(
+        "The person is still waiting for your answer to these Work messages. Answer them together. \
+         {how} This reminder approves nothing and answers no question you asked.\n\n{quoted}"
+    );
     inbox
         .deliver(
             state,

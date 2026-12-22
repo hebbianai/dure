@@ -54,7 +54,9 @@ Dure's backend keeps a small log of what it could otherwise tell nobody:
 - an earlier backend that ended without a word, for example because it was killed or the power went, with how long it had run
 - the program that runs Claude Chats being gone or not getting ready, with its exit code or signal if a backend saw it end
 - an account whose settings files could not be written, with the step and the system's error number
+- Chat and Agent background work that failed or stopped, unstored messages when a Chat ended, answers kept as shown when a provider's record differed, skipped Host passes, and unfinished session moves that recovered or were retired
+- provider integrations or worktree folder trust that could not be written, backend files (such as run records or logs) that failed, browsers that may still run, and pull request reads that failed
 
 `dure backend status` names the file, `~/.dure/backend/logs/backend.log`; for a server, run the command there.
 
-Each line has the time, the Dure version, an ID of that backend run (none while it is still starting) and the event's name, with numbers, fixed codes, a place in Dure's code or a fixed message from the program. It never holds text from a conversation, an error message with anything filled in, a token, a path on your computer, or a host or account name. The file and the one before it are at most 1 MB each, and only you can read them. They stay on that computer: neither a diagnostic report nor feedback includes them.
+Each line has the time, the Dure version, an ID of that backend run (none while it is still starting) and the event's name, with Dure's own IDs, numbers, fixed codes, a place in Dure's code or a fixed message from the program. It never holds text from a conversation, an error message with anything filled in, a token, a path on your computer, or a host or account name. The file and the one before it are at most 1 MB each, and only you can read them. They stay on that computer: neither a diagnostic report nor feedback includes them.

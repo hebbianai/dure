@@ -138,7 +138,9 @@ pub(crate) fn frame_child_result(
          It is not from the person, and it approves or answers nothing.\n\n\
          Your child Run `{child}` on `{profile_id}` {state}.\n"
     );
-    if let Some(response) = response.filter(|response| !plain(response).trim().is_empty()) {
+    let response = response.filter(|response| !plain(response).trim().is_empty());
+    let said = response.is_some();
+    if let Some(response) = response {
         body.push_str(match outcome {
             ClientOutboxChildOutcomeV1::Error => "\nWhat its backend says of the error:\n\n",
             ClientOutboxChildOutcomeV1::InputRequired => "\nWhat its backend says it asks:\n\n",
@@ -148,10 +150,19 @@ pub(crate) fn frame_child_result(
     }
     let read_answer =
         format!("Read its whole answer with `dure runs response {child} --backend {profile_id}`.");
+    let answer = format!("`dure send --backend {profile_id} {child} <text>`");
     let next = match outcome {
-        ClientOutboxChildOutcomeV1::TurnCompleted | ClientOutboxChildOutcomeV1::Error => format!(
-            "{read_answer} To answer it, run `dure send --backend {profile_id} {child} <text>`."
+        ClientOutboxChildOutcomeV1::TurnCompleted => {
+            format!("{read_answer} To answer it, run {answer}.")
+        }
+        // A child whose queued prompt waits on its own login says so in what
+        // its backend says, and sending it more won't run (#2662).
+        ClientOutboxChildOutcomeV1::Error if said => format!(
+            "{read_answer} Unless what its backend says is that sending it more won't run, answer it with {answer}."
         ),
+        ClientOutboxChildOutcomeV1::Error => {
+            format!("{read_answer} To answer it, run {answer}.")
+        }
         ClientOutboxChildOutcomeV1::Exited | ClientOutboxChildOutcomeV1::Stopped => read_answer,
         // The remote doesn't say which interface the child runs on.
         ClientOutboxChildOutcomeV1::InputRequired
@@ -718,6 +729,24 @@ mod tests {
             "{body}"
         );
         assert!(!body.contains("Its answer begins"), "{body}");
+
+        // One whose queued prompt waits on its own login says that sending it
+        // more won't run, which the next step leaves to it (#2662).
+        let (_, body) = frame_child_result(
+            "build-box",
+            &AgentIdV1::new("agent-child-1").unwrap(),
+            &OperationIdV1::new("operation-child-1").unwrap(),
+            ClientOutboxChildOutcomeV1::Error,
+            Some("It is waiting for its account to be signed in again. Sending it more won't run."),
+        );
+        assert!(
+            body.contains(
+                "> It is waiting for its account to be signed in again. Sending it more won't run.\n\n\
+                 Read its whole answer with `dure runs response agent-child-1 --backend build-box`. \
+                 Unless what its backend says is that sending it more won't run, answer it with `dure send --backend build-box agent-child-1 <text>`.\n"
+            ),
+            "{body}"
+        );
     }
 
     /// What a child's backend says it asks is quoted as that too.
