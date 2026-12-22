@@ -91,9 +91,14 @@ const file = (id: string, fileName: string) => ({ id, fileName, mediaType: "text
  * answers what a later test's stores say. */
 const started: (() => void)[] = [];
 
-/** A host over fakes: the box's side is `tell`, what it was told `states`. */
-function rig() {
+/** A host over fakes: the box's side is `tell`, what it was told `states`.
+ * `defer` runs what the host puts off, in place of a timer. */
+function rig({ defer = (run: () => void) => void setTimeout(run, 0) } = {}) {
 	let targets: QuickTarget[] | ((chosen?: string) => QuickTarget[]) = [lead, ray, pi];
+	/** The box's showings, as it counts them: one more each time it says it
+	 * opened after it closed. */
+	let showings = 0;
+	let closed = true;
 	let changed = () => {};
 	let heard: (intent: QuickMessageIntent) => void = () => {};
 	const states: QuickMessageState[] = [];
@@ -133,7 +138,7 @@ function rig() {
 		sendFirst: vi.fn(async () => ({ taken: true, kept: false })),
 		openRow: vi.fn(async () => {}),
 		newAgent: vi.fn(async () => {}),
-		defer: (run: () => void) => setTimeout(run, 0),
+		defer,
 		host: "host-1",
 	};
 	const stop = installQuickMessageHost(deps);
@@ -151,14 +156,24 @@ function rig() {
 		flush,
 		last: () => states[states.length - 1] as QuickMessageState,
 		/** The box says `intent`: done on the last state it was sent, unless
-		 * the intent names another (`on`). */
+		 * the intent names another (`on`). That it opened is said for the
+		 * showing it is in, unless the intent numbers one (`opening`). */
 		tell: async (intent: { kind: string; [key: string]: unknown }) => {
 			// Delivered after the listener is registered, as Tauri does.
 			await Promise.resolve();
 			const on = { host: "host-1", rev: states[states.length - 1]?.rev ?? 0 };
-			heard({ on, ...intent, from: "box-1" } as QuickMessageIntent);
+			if (intent.kind === "opened") {
+				if (typeof intent.opening === "number") showings = intent.opening;
+				else if (closed) showings += 1;
+				closed = false;
+			}
+			if (intent.kind === "closed") closed = true;
+			const opening = intent.kind === "opened" ? { opening: showings } : {};
+			heard({ on, ...opening, ...intent, from: "box-1" } as QuickMessageIntent);
 			await flush();
 		},
+		/** The number of the box's next showing. */
+		nextShowing: () => showings + 1,
 		answer: (outcome: TeamOutcome) => answers.shift()?.(outcome),
 		setTargets(next: QuickTarget[] | ((chosen?: string) => QuickTarget[])) {
 			targets = next;
@@ -168,27 +183,66 @@ function rig() {
 	};
 }
 
+type Told = { kind: string; [key: string]: unknown };
+
 /** The box over `host`: its words as its own mirror keeps them, taking
  * each state the host sent, and what it tells the host as the person
  * chooses and types. What the person does, they do on the states the host
- * had sent by then. */
+ * had sent by then. As it comes up it keeps what the person does (`types`,
+ * `enters`, `adds`) until the host answers that showing: `hears` gives what
+ * it tells the host then. */
 function boxOver(host: ReturnType<typeof rig>) {
 	let mirror = quickMirror("box-1");
+	let last: QuickMessageState | undefined;
 	let taken = 0;
+	let kept: Told[] = [];
+	const tells: Told[] = [];
 	const take = () => {
-		for (const state of host.states.slice(taken)) mirror = mirrorState(mirror, state)?.mirror ?? mirror;
+		for (const state of host.states.slice(taken)) {
+			const verdict = mirrorState(mirror, state);
+			if (!verdict) continue;
+			mirror = verdict.mirror;
+			last = state;
+			if (verdict.first === "same") tells.push(...kept.map((each) => ({ ...each, on: mirrorOn(mirror) })));
+			if (verdict.first) kept = [];
+			tells.push(...verdict.asks.map((ask) => ({ ...ask, on: mirrorOn(mirror) })));
+		}
 		taken = host.states.length;
+	};
+	const attached = (fileName: string) => {
+		const added = mirrorAttach(mirror, [{ fileName, mediaType: "text/plain", bytes: 4 }]);
+		mirror = added.mirror;
+		return { kind: "attach", seq: added.seq, to: mirror.to, files: [file(added.ids[0] as string, fileName)] };
 	};
 	return {
 		shows() {
 			take();
 			return { to: mirror.to, body: mirror.body };
 		},
-		/** The box is shown again, and says so. */
+		/** The box comes up, and says so: what it shows the person types on. */
 		shown() {
 			take();
-			mirror = mirrorShown(mirror);
-			return { kind: "opened", on: mirrorOn(mirror) };
+			const opening = host.nextShowing();
+			mirror = mirrorShown(mirror, last, opening).mirror;
+			kept = [];
+			return { kind: "opened", opening, on: mirrorOn(mirror) };
+		},
+		/** Typed before the host answered this showing: told to nobody yet. */
+		types(body: string) {
+			mirror = mirrorWrite(mirror, body);
+		},
+		/** Enter before the host answered this showing. */
+		enters() {
+			mirror = mirrorSend(mirror);
+		},
+		/** A file added before the host answered this showing. */
+		adds(fileName: string) {
+			kept.push(attached(fileName));
+		},
+		/** What the box tells the host for the states it sent, in order. */
+		hears() {
+			take();
+			return tells.splice(0);
 		},
 		choose(id: string) {
 			take();
@@ -208,15 +262,7 @@ function boxOver(host: ReturnType<typeof rig>) {
 		},
 		attach(fileName: string) {
 			take();
-			const added = mirrorAttach(mirror, [{ fileName, mediaType: "text/plain", bytes: 4 }]);
-			mirror = added.mirror;
-			return {
-				kind: "attach",
-				seq: added.seq,
-				to: mirror.to,
-				files: [file(added.ids[0] as string, fileName)],
-				on: mirrorOn(mirror),
-			};
+			return { ...attached(fileName), on: mirrorOn(mirror) };
 		},
 	};
 }
@@ -534,12 +580,11 @@ describe("installQuickMessageHost", () => {
 		const codexComposer = composer();
 		await host.tell({ kind: "opened" });
 		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
-		// At once, before the composer runs: Send is off until it says.
+		// At once, before the composer runs and says anything of Send.
 		expect(host.states.find((state) => state.chosen === codex.recipient.id)?.draft).toEqual({
 			body: "Typed in Work",
 			files: [{ id: "file-1", fileName: "shot.png", mediaType: "", bytes: 4 }],
 			sending: false,
-			held: "",
 		});
 		codexComposer.say();
 		await host.flush();
@@ -822,15 +867,15 @@ describe("installQuickMessageHost", () => {
 		await host.tell(box.choose(lead.recipient.id));
 		await host.tell(box.write("old box words"));
 		expect(box.shows()).toEqual({ to: lead.recipient.id, body: "old box words" });
+		const left = { host: "host-1", rev: host.last().rev };
 		await host.tell({ kind: "closed" });
 		// Written in Work's own box while the quick box is hidden.
 		useComposerDrafts.getState().change(LEAD_PLACE, () => ({ body: "new words" }));
-		// Shown again, the box still shows the old words until it is answered:
-		// an Enter in that moment is a Send of them.
-		const opened = box.shown();
-		const enter = box.send();
-		await host.tell(opened);
-		await host.tell(enter);
+		// Shown again, the box still shows the old words until it is answered.
+		// It tells nothing of them by itself; an Enter that reached the main
+		// window all the same is a Send of them, and sends nothing.
+		await host.tell(box.shown());
+		await host.tell({ kind: "send", seq: 3, to: lead.recipient.id, body: "old box words", on: left });
 		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("new words");
 		expect(host.post).not.toHaveBeenCalled();
 		// Answered, not as words only the box has: it shows the draft.
@@ -842,6 +887,326 @@ describe("installQuickMessageHost", () => {
 		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("new words, sent");
 		await host.tell(box.send());
 		await vi.waitFor(() => expect(host.post).toHaveBeenCalledOnce());
+	});
+
+	it("takes what was typed as the box came up, once, when its answer to that showing shows what the box showed; and sends once an Enter pressed then", async () => {
+		const host = rig();
+		const box = boxOver(host);
+		await host.tell(box.shown());
+		await host.tell(box.choose(lead.recipient.id));
+		await host.tell(box.write("old words"));
+		await host.tell({ kind: "closed" });
+		// Shown again: the person types at once, on the words the box shows.
+		const opened = box.shown();
+		box.types("old words, and more");
+		expect(box.hears()).toEqual([]);
+		await host.tell(opened);
+		// Nothing reached the draft before the answer; its answer to this
+		// showing names it.
+		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("old words");
+		expect(host.last()).toMatchObject({ opening: { from: "box-1", count: 2 }, draft: { body: "old words" } });
+		const told = box.hears();
+		expect(told).toMatchObject([{ kind: "write", to: lead.recipient.id, body: "old words, and more" }]);
+		expect(told[0]?.on).toEqual({ host: "host-1", rev: host.last().rev });
+		for (const each of told) await host.tell(each);
+		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("old words, and more");
+		expect(box.hears()).toEqual([]);
+		expect(box.shows()).toEqual({ to: lead.recipient.id, body: "old words, and more" });
+		await host.tell({ kind: "closed" });
+		// Typed, a file added and Enter, all before the answer: the file goes
+		// first, then one Send with the words.
+		const again = box.shown();
+		box.types("old words, and more. Ship it");
+		box.adds("a.txt");
+		box.enters();
+		await host.tell(again);
+		expect(host.post).not.toHaveBeenCalled();
+		const sent = box.hears();
+		expect(sent.map((each) => each.kind)).toEqual(["attach", "send"]);
+		for (const each of sent) await host.tell(each);
+		await vi.waitFor(() => expect(host.post).toHaveBeenCalledOnce());
+		const going = draftAt(useComposerDrafts.getState(), LEAD_PLACE);
+		expect([going.body, going.files.map((each) => each.fileName)]).toEqual(["old words, and more. Ship it", ["a.txt"]]);
+		expect(box.hears()).toEqual([]);
+		await host.flush();
+		expect(host.post).toHaveBeenCalledOnce();
+	});
+
+	it("takes nothing typed as the box came up, and no Enter or file of then, when the draft changed in the main window while the box was hidden: the box shows the draft", async () => {
+		const host = rig();
+		const box = boxOver(host);
+		await host.tell(box.shown());
+		await host.tell(box.choose(lead.recipient.id));
+		await host.tell(box.write("old words"));
+		await host.tell({ kind: "closed" });
+		useComposerDrafts.getState().change(LEAD_PLACE, () => ({ body: "new words" }));
+		const opened = box.shown();
+		box.types("old words, and more");
+		box.adds("a.txt");
+		box.enters();
+		await host.tell(opened);
+		expect(box.hears()).toEqual([]);
+		await host.flush();
+		const draft = draftAt(useComposerDrafts.getState(), LEAD_PLACE);
+		expect([draft.body, draft.files]).toEqual(["new words", []]);
+		expect(host.post).not.toHaveBeenCalled();
+		expect(box.shows()).toEqual({ to: lead.recipient.id, body: "new words" });
+		// What is typed on that is written.
+		await host.tell(box.write("new words!"));
+		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("new words!");
+	});
+
+	it("takes into an agent's own draft, once, what was typed as the box came up, and its composer sends once an Enter pressed then, when it has said it takes a prompt", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		const box = boxOver(host);
+		await host.tell(box.shown());
+		await host.tell(box.choose(codex.recipient.id));
+		codexComposer.say();
+		await host.tell(box.write("old words"));
+		await host.tell({ kind: "closed" });
+		const opened = box.shown();
+		box.types("old words, and more");
+		await host.tell(opened);
+		expect(codexDraft().text).toBe("old words");
+		const told = box.hears();
+		expect(told).toMatchObject([{ kind: "write", to: codex.recipient.id, body: "old words, and more" }]);
+		for (const each of told) await host.tell(each);
+		expect(codexDraft().text).toBe("old words, and more");
+		expect(box.hears()).toEqual([]);
+		await host.tell({ kind: "closed" });
+		// Enter before the answer, which comes before the agent's composer runs
+		// again for this showing: the Send waits for it, the draft on its way.
+		const again = box.shown();
+		box.types("old words, and more. Ship it");
+		box.enters();
+		await host.tell(again);
+		expect(host.last().draft).toMatchObject({ body: "old words, and more", sending: false });
+		expect(host.last().draft).not.toHaveProperty("held");
+		for (const each of box.hears()) await host.tell(each);
+		expect(codexDraft().text).toBe("old words, and more. Ship it");
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		expect(host.last().draft).toMatchObject({ body: "old words, and more. Ship it", sending: true });
+		// It read the conversation, and takes a prompt.
+		codexComposer.say({ held: "", unread: true });
+		await host.flush();
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		codexComposer.say();
+		await host.flush();
+		expect(codexComposer.submit).toHaveBeenCalledOnce();
+		// What it says next asks for no second Send.
+		codexComposer.say({ sending: true, held: "Sending" });
+		await host.flush();
+		codexComposer.answer("sent");
+		await host.flush();
+		expect(codexComposer.submit).toHaveBeenCalledOnce();
+		expect(host.deps.hide).toHaveBeenCalledOnce();
+	});
+
+	it("sends nothing for an Enter that waited for an agent's composer which then says it takes no prompt, or once another is written to: the words stay in the draft", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		// Its composer has not said yet whether it takes a prompt.
+		await host.tell({ kind: "send", seq: 2, to: codex.recipient.id, body: "Ship it" });
+		expect(host.last().draft).toMatchObject({ body: "Ship it", sending: true });
+		codexComposer.say({ held: WORKING });
+		await host.flush();
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		expect(host.last().draft).toMatchObject({ body: "Ship it", sending: false, held: WORKING });
+		// It takes one later: that Enter is over, and nothing goes by itself.
+		codexComposer.say();
+		await host.flush();
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		// Another chosen while a Send waits: it does not go behind their back.
+		await host.tell({ kind: "choose", seq: 3, id: lead.recipient.id });
+		await host.tell({ kind: "choose", seq: 4, id: codex.recipient.id });
+		await host.tell({ kind: "send", seq: 5, to: codex.recipient.id, body: "Ship it" });
+		expect(host.last().draft).toMatchObject({ sending: true });
+		await host.tell({ kind: "choose", seq: 6, id: lead.recipient.id });
+		await host.tell({ kind: "choose", seq: 7, id: codex.recipient.id });
+		codexComposer.say();
+		await host.flush();
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		expect(codexDraft().text).toBe("Ship it");
+		// Nor in a box that closed while it waited, and is shown again.
+		await host.tell({ kind: "choose", seq: 8, id: lead.recipient.id });
+		await host.tell({ kind: "choose", seq: 9, id: codex.recipient.id });
+		await host.tell({ kind: "send", seq: 10, to: codex.recipient.id, body: "Ship it" });
+		expect(host.last().draft).toMatchObject({ sending: true });
+		await host.tell({ kind: "closed" });
+		await host.tell({ kind: "opened" });
+		expect(host.last().draft).toMatchObject({ body: "Ship it", sending: false });
+		codexComposer.say();
+		await host.flush();
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		// A composer that said and then went is one the box lost: Send was off
+		// in its words, and an Enter all the same waits for nothing.
+		useQuickPrompt.getState().hand(undefined);
+		await host.flush();
+		await host.tell({ kind: "send", seq: 11, to: codex.recipient.id, body: "Ship it" });
+		expect(host.last().draft).toMatchObject({ sending: false, held: t("agents.nativeChat.reason.unavailable") });
+		codexComposer.say();
+		await host.flush();
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		// With its composer saying it takes one, an Enter goes at once.
+		await host.tell({ kind: "send", seq: 12, to: codex.recipient.id, body: "Ship it" });
+		expect(codexComposer.submit).toHaveBeenCalledOnce();
+	});
+
+	it("forgets a Send that waits for an agent's composer once another is chosen, also where the agent is chosen again before anything was told to the box", async () => {
+		const later: (() => void)[] = [];
+		const host = rig({ defer: (run) => void later.push(run) });
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		const turn = async () => {
+			for (const run of later.splice(0)) run();
+			await host.flush();
+		};
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		await turn();
+		await host.tell({ kind: "send", seq: 2, to: codex.recipient.id, body: "Ship it" });
+		// Both choices in one turn of the main window: no state between them.
+		await host.tell({ kind: "choose", seq: 3, id: lead.recipient.id });
+		await host.tell({ kind: "choose", seq: 4, id: codex.recipient.id });
+		await turn();
+		expect(host.last()).toMatchObject({ chosen: codex.recipient.id, draft: { body: "Ship it", sending: false } });
+		codexComposer.say();
+		await turn();
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+	});
+
+	it("forgets a Send that waits for an agent's composer once the agent is written to another way: a composer it gets later is asked for nothing", async () => {
+		const host = rig();
+		let own = true;
+		const { prompt: _own, ...row } = codex;
+		const first: QuickTarget = {
+			...row,
+			recipient: { ...codex.recipient, kind: "first", files: false },
+			place: writeFirstPlace("local", "agent-codex"),
+		};
+		host.setTargets(() => [lead, own ? codex : first]);
+		const codexComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		await host.tell({ kind: "send", seq: 2, to: codex.recipient.id, body: "Ship it" });
+		expect(host.last().draft).toMatchObject({ sending: true });
+		// Still chosen, with another box than its own composer for a while.
+		own = false;
+		host.changed();
+		await host.flush();
+		expect(host.last()).toMatchObject({ chosen: codex.recipient.id, draft: { sending: false } });
+		own = true;
+		host.changed();
+		await host.flush();
+		codexComposer.say();
+		await host.flush();
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		expect(codexDraft().text).toBe("Ship it");
+	});
+
+	it("tells the box at once, by no timer, what an agent's composer says, and sends then what waited for it: a window in the background runs its timers late", async () => {
+		const later: (() => void)[] = [];
+		const host = rig({ defer: (run) => void later.push(run) });
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		for (const run of later.splice(0)) run();
+		await host.flush();
+		await host.tell({ kind: "send", seq: 2, to: codex.recipient.id, body: "Ship it" });
+		// Nothing the main window put off runs from here on.
+		const before = host.states.length;
+		codexComposer.say({ held: WORKING });
+		await host.flush();
+		expect(host.states.length).toBeGreaterThan(before);
+		expect(host.last().draft).toMatchObject({ body: "Ship it", sending: false, held: WORKING });
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		// Chosen anew, the next Send waits again, and goes as it says so.
+		await host.tell({ kind: "choose", seq: 3, id: lead.recipient.id });
+		for (const run of later.splice(0)) run();
+		await host.tell({ kind: "choose", seq: 4, id: codex.recipient.id });
+		for (const run of later.splice(0)) run();
+		await host.flush();
+		await host.tell({ kind: "send", seq: 5, to: codex.recipient.id, body: "Ship it" });
+		later.length = 0;
+		codexComposer.say();
+		await host.flush();
+		expect(codexComposer.submit).toHaveBeenCalledOnce();
+	});
+
+	it("takes nothing typed as the box came up into an agent's own draft, and asks its composer for no Send, when that draft changed while the box was hidden", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		const box = boxOver(host);
+		await host.tell(box.shown());
+		await host.tell(box.choose(codex.recipient.id));
+		codexComposer.say();
+		await host.tell(box.write("old words"));
+		await host.tell({ kind: "closed" });
+		// Written in the agent's composer, in Work or its pane, meanwhile.
+		useStore.getState().updateChatDraft(CODEX_DRAFT, (draft) => ({ ...draft, text: "new words" }));
+		const opened = box.shown();
+		box.types("old words, and more");
+		box.enters();
+		await host.tell(opened);
+		codexComposer.say();
+		await host.flush();
+		expect(box.hears()).toEqual([]);
+		expect(codexDraft().text).toBe("new words");
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		expect(codexComposer.edited).toHaveBeenCalledOnce();
+		expect(box.shows()).toEqual({ to: codex.recipient.id, body: "new words" });
+	});
+
+	it("names in each state the showing the box last said it opened for, and none where it never heard the box open", async () => {
+		const host = rig();
+		await host.tell({ kind: "opened" });
+		expect(host.last().opening).toEqual({ from: "box-1", count: 1 });
+		await host.tell({ kind: "choose", seq: 1, id: lead.recipient.id });
+		expect(host.last().opening).toEqual({ from: "box-1", count: 1 });
+		await host.tell({ kind: "closed" });
+		await host.tell({ kind: "opened" });
+		expect(host.last().opening).toEqual({ from: "box-1", count: 2 });
+		// This window started after the box opened, or took it over.
+		const other = rig();
+		await other.tell({ kind: "choose", seq: 1, id: lead.recipient.id });
+		expect(other.last()).toMatchObject({ chosen: lead.recipient.id });
+		expect(other.last().opening).toBeUndefined();
+	});
+
+	it("answers the box's opening at once, by no timer: a window in the background runs its timers late, and the person may be typing", async () => {
+		const later: (() => void)[] = [];
+		const host = rig({ defer: (run) => void later.push(run) });
+		await host.tell({ kind: "opened" });
+		expect(host.states).toHaveLength(1);
+		// And when it asks again. What it does in the box waits for the turn.
+		await host.tell({ kind: "opened" });
+		expect(host.states).toHaveLength(2);
+		await host.tell({ kind: "choose", seq: 1, id: lead.recipient.id });
+		expect(host.states).toHaveLength(2);
+		for (const run of later.splice(0)) run();
+		await host.flush();
+		expect(host.last()).toMatchObject({ chosen: lead.recipient.id });
+	});
+
+	it("takes a showing the box numbers anew for a new one, though it never heard the box close: what was done before it changes no draft", async () => {
+		const host = rig();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: lead.recipient.id });
+		await host.tell({ kind: "write", seq: 2, to: lead.recipient.id, body: "old box words" });
+		const left = { host: "host-1", rev: host.last().rev };
+		useComposerDrafts.getState().change(LEAD_PLACE, () => ({ body: "new words" }));
+		await host.tell({ kind: "opened", opening: 2, on: left });
+		await host.tell({ kind: "write", seq: 3, to: lead.recipient.id, body: "old box words!", on: left });
+		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("new words");
+		await host.tell({ kind: "write", seq: 4, to: lead.recipient.id, body: "new words!" });
+		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("new words!");
 	});
 
 	it("takes no typing, file, reply or notice of the box done on what its last showing left, whether or not it said it opened", async () => {
@@ -938,12 +1303,13 @@ describe("installQuickMessageHost", () => {
 		const held = () => host.last().draft?.held;
 		await host.tell({ kind: "opened" });
 		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
-		// Until its composer first says, Send is off without words: the moment
-		// it takes to run and to read the conversation.
-		expect(held()).toBe("");
+		// Until its composer first says, the box is told nothing of Send: the
+		// moment it takes to run and to read the conversation, in which a
+		// Send waits for it.
+		expect(host.last().draft).not.toHaveProperty("held");
 		codexComposer.say({ held: "", unread: true });
 		await host.flush();
-		expect(held()).toBe("");
+		expect(host.last().draft).not.toHaveProperty("held");
 		codexComposer.say();
 		await host.flush();
 		expect(held()).toBeUndefined();
@@ -965,12 +1331,14 @@ describe("installQuickMessageHost", () => {
 		// Chosen anew, or in a box shown again, its composer starts over.
 		await host.tell({ kind: "choose", seq: 2, id: lead.recipient.id });
 		await host.tell({ kind: "choose", seq: 3, id: codex.recipient.id });
-		expect(held()).toBe("");
-		codexComposer.say();
+		expect(host.last().draft).not.toHaveProperty("held");
+		codexComposer.say({ held: WORKING });
 		await host.flush();
+		expect(held()).toBe(WORKING);
 		await host.tell({ kind: "closed" });
 		await host.tell({ kind: "opened" });
-		expect(host.last()).toMatchObject({ chosen: codex.recipient.id, draft: { held: "" } });
+		expect(host.last()).toMatchObject({ chosen: codex.recipient.id });
+		expect(host.last().draft).not.toHaveProperty("held");
 	});
 
 	it("holds the chosen conversation's workspace only while the box is open", async () => {

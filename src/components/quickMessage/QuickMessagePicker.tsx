@@ -1,5 +1,5 @@
 import { Check, Plus } from "lucide-react";
-import { type KeyboardEvent, type MouseEvent, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type MouseEvent, type Ref, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { composerPaletteOptionId } from "@/components/agents/chat/ChatComposerPalette";
 import { SearchField } from "@/components/ui/search-field";
@@ -12,15 +12,23 @@ import { cn } from "@/lib/utils";
 import { rowMarkState } from "@/lib/work/conversationList";
 
 type Item = { is: "recipient"; recipient: QuickRecipient } | { is: "new" };
+/** What a row's mark goes by: the row, wherever it is in the list. */
+const NEW_ROW = "new";
+const rowOf = (item: Item) => (item.is === "new" ? NEW_ROW : item.recipient.id);
 
 /** Who the quick message box writes to (#3098): Work's rows in Work's order,
  * found by name, and last a way to start a new agent. A row whose own box
  * only Work shows is greyed and says so; picking it opens Work on it. The
- * list sits under the box, in the window, and the search field keeps the
- * keyboard: arrows move, Enter picks, Esc closes the list. A list the
- * person did not open (`unasked`) marks no row until they move in it, with
- * an arrow key or the pointer: what they type there was on its way to the
- * field, so it finds rows and marks none, and Enter picks nobody. */
+ * list sits under the box, in the window, and its search field has the
+ * keyboard (the box gives it the focus, by `search`): arrows move, Enter
+ * picks, Esc closes the list.
+ *
+ * The mark is a row's, not a place's: it stays on its row while others come
+ * and go around it. A list the person did not open (`unasked`) marks no row
+ * until they move in it, with an arrow key or the pointer: what they type
+ * there was on its way to the field, so it finds rows and marks none, and
+ * Enter picks nobody. The box draws the list anew each time it is shown: the
+ * search empty, the first row marked. */
 export function QuickMessagePicker({
 	recipients,
 	chosen,
@@ -28,7 +36,7 @@ export function QuickMessagePicker({
 	onNewAgent,
 	onClose,
 	unasked = false,
-	focusKey,
+	search,
 }: {
 	recipients: readonly QuickRecipient[];
 	chosen: string | null;
@@ -36,14 +44,12 @@ export function QuickMessagePicker({
 	onNewAgent(): void;
 	onClose(): void;
 	/** It opened by itself, the one written to gone: the keys it takes were
-	 * meant for the field. Read when it opens, and over once the box is shown
-	 * again, which the person asked for. */
+	 * meant for the field. Read when it opens. */
 	unasked?: boolean;
-	/** Counts the times the box was shown: each takes the focus again. */
-	focusKey?: number;
+	/** Its search field, for the box to give the keys to. */
+	search?: Ref<HTMLInputElement>;
 }) {
 	const id = useId();
-	const field = useRef<HTMLInputElement>(null);
 	const [query, setQuery] = useState("");
 	const found = useMemo(() => {
 		const normalized = normalizeSpacesQuery(query);
@@ -53,24 +59,30 @@ export function QuickMessagePicker({
 		() => [...found.map((recipient): Item => ({ is: "recipient", recipient })), { is: "new" }],
 		[found],
 	);
-	const [active, setActive] = useState(0);
-	// The showing in which the list opened by itself, until the person moves
-	// in it: no row is marked there (-1), whatever is typed.
-	const [unaskedIn, setUnaskedIn] = useState(unasked ? { showing: focusKey } : undefined);
-	const unmarked = unaskedIn !== undefined && unaskedIn.showing === focusKey;
-	const at = unmarked ? -1 : Math.min(active, items.length - 1);
+	// The marked row: the first one, which the mark then stays with; none, in
+	// a list that opened by itself until the person moves in it, whatever is
+	// typed; or the row they moved to.
+	const [byItself] = useState(unasked);
+	const [mark, setMark] = useState<"first" | "none" | { row: string }>(unasked ? "none" : "first");
+	const kept = typeof mark === "object" ? items.findIndex((item) => rowOf(item) === mark.row) : -1;
+	// A mark whose row left the list is the first row's again, with no key
+	// of the person's: nobody's, where the list opened by itself.
+	const left = typeof mark === "object" && kept < 0;
+	const now = kept >= 0 || mark === "none" ? mark : left && byItself ? "none" : { row: found[0]?.id ?? NEW_ROW };
+	if (now !== mark) setMark(now);
+	const at = now === "none" ? -1 : Math.max(kept, 0);
 	const move = (to: number) => {
-		setUnaskedIn(undefined);
-		setActive(to);
+		const item = items[to];
+		if (item) setMark({ row: rowOf(item) });
 	};
-	// Where the pointer was last seen over the list in this showing. A list
-	// that appears, or whose rows shift, under a pointer at rest is told of a
-	// move the person did not make: only one to another place marks a row.
-	const pointer = useRef<{ showing: number | undefined; x: number; y: number }>(undefined);
+	// Where the pointer was last seen over this list. A list that appears, or
+	// whose rows shift, under a pointer at rest is told of a move the person
+	// did not make: only one to another place marks a row.
+	const pointer = useRef<{ x: number; y: number }>(undefined);
 	const pointerMoved = (event: MouseEvent) => {
 		const was = pointer.current;
-		pointer.current = { showing: focusKey, x: event.screenX, y: event.screenY };
-		return was !== undefined && was.showing === focusKey && (was.x !== event.screenX || was.y !== event.screenY);
+		pointer.current = { x: event.screenX, y: event.screenY };
+		return was !== undefined && (was.x !== event.screenX || was.y !== event.screenY);
 	};
 	// The row the arrows reach is shown, in the list and in a window too
 	// short for it.
@@ -78,10 +90,6 @@ export function QuickMessagePicker({
 	useEffect(() => {
 		activeRow.current?.scrollIntoView?.({ block: "nearest" });
 	}, [at]);
-	// The box shown again takes the focus back.
-	useEffect(() => {
-		if (focusKey !== undefined) field.current?.focus();
-	}, [focusKey]);
 	const pick = (item: Item | undefined) => {
 		if (!item) return;
 		if (item.is === "new") onNewAgent();
@@ -115,7 +123,7 @@ export function QuickMessagePicker({
 			)}
 		>
 			<SearchField
-				ref={field}
+				ref={search}
 				value={query}
 				placeholder={t("app.quickMessage.findAgent")}
 				aria-label={t("app.quickMessage.findAgent")}
@@ -125,7 +133,8 @@ export function QuickMessagePicker({
 				aria-activedescendant={at < 0 ? undefined : composerPaletteOptionId(id, at)}
 				onChange={(event) => {
 					setQuery(event.target.value);
-					setActive(0);
+					// The first of those found, where a row is marked at all.
+					setMark((was) => (was === "none" ? "none" : "first"));
 				}}
 				onKeyDown={onKeyDown}
 				inputClassName="h-7"
@@ -139,7 +148,7 @@ export function QuickMessagePicker({
 					const greyed = item.is === "recipient" && item.recipient.kind === "opensInDure";
 					return (
 						<div
-							key={item.is === "new" ? "new" : item.recipient.id}
+							key={rowOf(item)}
 							ref={shown ? activeRow : undefined}
 							id={composerPaletteOptionId(id, index)}
 							role="option"

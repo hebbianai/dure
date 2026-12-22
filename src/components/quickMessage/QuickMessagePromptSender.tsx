@@ -169,7 +169,8 @@ function LivePromptSender({
 	);
 	const edited = useCallback(() => latest.current.setAttachmentError(undefined), []);
 
-	// Send is off, without words, until the conversation is read; then the
+	// It says nothing of Send until the conversation is read (`unread`): a
+	// Send the box asks for meanwhile waits for it in the host. Then the
 	// composer's own state decides, in its own words.
 	const held =
 		composerShown !== true ? "" : send.composer.kind === "ready" ? undefined : (send.reason?.text ?? "");

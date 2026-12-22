@@ -6,7 +6,12 @@
 // move it with `focusQuickWindow`.
 import { act } from "@testing-library/react";
 import { vi } from "vitest";
-import type { QuickMessageAsk, QuickMessageIntent, QuickMessageState } from "@/lib/quickMessage/quickMessageProtocol";
+import type {
+	QuickMessageAsk,
+	QuickMessageIntent,
+	QuickMessageState,
+	QuickOpening,
+} from "@/lib/quickMessage/quickMessageProtocol";
 
 export const quickWindow = {
 	/** What the box told the main window, in order. */
@@ -105,9 +110,23 @@ export function lastQuickKind(): QuickMessageIntent["kind"] | undefined {
 	return quickWindow.told[quickWindow.told.length - 1]?.kind;
 }
 
-/** The main window answers with `state`. */
+/** The showing the box last said it opened for, as the main window names it
+ * in its states; none before the box said so. */
+export function quickOpening(): QuickOpening | undefined {
+	for (let at = quickWindow.told.length - 1; at >= 0; at -= 1) {
+		const intent = quickWindow.told[at];
+		if (intent?.kind === "opened") return { from: intent.from, count: intent.opening };
+	}
+	return undefined;
+}
+
+/** The main window answers with `state`, once it heard what the box said so
+ * far: for the showing the box last said it opened for, unless `state`
+ * names one itself. */
 export async function answerQuickWindow(state: QuickMessageState): Promise<void> {
+	await settleQuickWindow();
 	await act(async () => {
-		quickWindow.heard?.(state);
+		const opening = quickOpening();
+		quickWindow.heard?.({ ...(opening ? { opening } : {}), ...state });
 	});
 }

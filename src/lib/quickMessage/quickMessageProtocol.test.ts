@@ -72,6 +72,15 @@ describe("readQuickMessageState", () => {
 		expect(readQuickMessageState({ ...fixed, applied: { ...fixed.applied, unwritten: "no" } })).toBeUndefined();
 	});
 
+	it("reads the showing a state names, and one that names none", () => {
+		const named: QuickMessageState = { ...state, opening: { from: "box-1", count: 3 } };
+		expect(readQuickMessageState(JSON.parse(JSON.stringify(named)))).toEqual(named);
+		expect(readQuickMessageState(JSON.parse(JSON.stringify(state)))).not.toHaveProperty("opening");
+		for (const opening of [3, {}, { from: "box-1" }, { from: "box-1", count: "3" }, { count: 3 }]) {
+			expect(readQuickMessageState({ ...state, opening })).toBeUndefined();
+		}
+	});
+
 	it("leaves out a provider it does not know, and drops what does not read", () => {
 		const unknown = { ...state, recipients: [{ ...state.recipients[0], provider: "made-up" }] };
 		expect(readQuickMessageState(unknown)?.recipients[0]?.provider).toBeUndefined();
@@ -92,7 +101,7 @@ describe("readQuickMessageState", () => {
 
 describe("readQuickMessageIntent", () => {
 	it.each<QuickMessageIntent>([
-		{ from: "box-1", on: ON, kind: "opened" },
+		{ from: "box-1", on: ON, kind: "opened", opening: 2 },
 		{ from: "box-1", on: ON, kind: "closed" },
 		{ from: "box-1", on: ON, kind: "choose", seq: 1, id: "local\nlead" },
 		{ from: "box-1", on: ON, kind: "write", seq: 2, to: "local\nlead", body: "Ship" },
@@ -115,14 +124,17 @@ describe("readQuickMessageIntent", () => {
 	});
 
 	it("reads what a box says before it heard any main window: it names no state, and still opens", () => {
-		const first: QuickMessageIntent = { from: "box-1", on: { host: "", rev: 0 }, kind: "opened" };
+		const first: QuickMessageIntent = { from: "box-1", on: { host: "", rev: 0 }, kind: "opened", opening: 1 };
 		expect(readQuickMessageIntent(JSON.parse(JSON.stringify(first)))).toEqual(first);
 	});
 
 	it("drops what does not read", () => {
 		for (const bad of [
 			undefined,
-			{ on: ON, kind: "opened" },
+			{ on: ON, kind: "opened", opening: 1 },
+			// That it opened, for no showing it counts.
+			{ from: "box-1", on: ON, kind: "opened" },
+			{ from: "box-1", on: ON, kind: "opened", opening: -1 },
 			{ from: "box-1", on: ON, kind: "send", seq: 1, to: "local\nlead" },
 			{ from: "box-1", on: ON, kind: "write", seq: 1.5, to: "local\nlead", body: "" },
 			{ from: "box-1", on: ON, kind: "attach", to: "local\nlead", files: [{ fileName: "a.txt" }] },
@@ -146,7 +158,7 @@ describe("readQuickMessageIntent", () => {
 			// One that does not say which state it was done on, or not a whole one.
 			{ from: "box-1", kind: "write", seq: 2, to: "local\nlead", body: "Ship" },
 			{ from: "box-1", on: { host: "host-1" }, kind: "write", seq: 2, to: "local\nlead", body: "Ship" },
-			{ from: "box-1", on: { rev: 3 }, kind: "opened" },
+			{ from: "box-1", on: { rev: 3 }, kind: "opened", opening: 1 },
 		]) {
 			expect(readQuickMessageIntent(bad)).toBeUndefined();
 		}

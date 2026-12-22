@@ -65,13 +65,12 @@ describe("quickPromptDraft", () => {
 		expect(quickPromptDraftAt({}, DRAFT)).toEqual({ text: "", attachments: [] });
 	});
 
-	it("shows the words and the files by id, without their bytes, and Send off until the composer says", () => {
-		expect(quickPromptDraft(draft, { fileId: () => "file-1", port: undefined })).toEqual({
-			body: "Ship it",
-			files: [{ id: "file-1", fileName: "shot.png", mediaType: "", bytes: 4 }],
-			sending: false,
-			held: "",
-		});
+	it("shows the words and the files by id, without their bytes, and says nothing of Send until the composer does: a Send asked for meanwhile waits for its word", () => {
+		const shown = { body: "Ship it", files: [{ id: "file-1", fileName: "shot.png", mediaType: "", bytes: 4 }], sending: false };
+		expect(quickPromptDraft(draft, { fileId: () => "file-1", port: undefined })).toEqual(shown);
+		// Nor while it runs and has not read the conversation yet.
+		const reading = port("local\ncodex", { held: "", unread: true });
+		expect(quickPromptDraft(draft, { fileId: () => "file-1", port: reading })).toEqual(shown);
 	});
 
 	it("says what the composer says: Send open, or why not, a send on its way, and what failed", () => {

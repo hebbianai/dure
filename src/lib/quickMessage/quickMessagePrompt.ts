@@ -146,10 +146,12 @@ export function quickPromptSilent(port: QuickPromptPort | undefined): boolean {
 
 /** The agent's draft as the box shows it, with what its composer says of
  * Send. While nothing says yet that it takes a prompt (`quickPromptSilent`),
- * Send is off without words, for the moment that takes. Not where the box
- * `lost` a composer that had said: one that is gone, or reads the
- * conversation of a terminal started again. Send is off then in the
- * composer's words for an agent it can't send to. */
+ * for the moment that takes, the box is told nothing of Send: a Send asked
+ * for then waits in the host for the composer's word (quickMessageHost.ts),
+ * so a person who types and presses Enter as the box comes up loses
+ * neither. Not where the box `lost` a composer that had said: one that is
+ * gone, or reads the conversation of a terminal started again. Send is off
+ * then in the composer's words for an agent it can't send to. */
 export function quickPromptDraft(
 	draft: AgentChatDraft,
 	{
@@ -158,7 +160,7 @@ export function quickPromptDraft(
 		lost = false,
 	}: { fileId(file: DroppedFilePayload): string; port: QuickPromptPort | undefined; lost?: boolean },
 ): QuickDraft {
-	const held = lost ? quickPromptUnavailable() : port ? port.held : "";
+	const held = lost ? quickPromptUnavailable() : quickPromptSilent(port) ? undefined : port?.held;
 	return {
 		body: draft.text,
 		files: draft.attachments.map((file) => ({

@@ -79,11 +79,23 @@ export interface QuickFailure {
 	over?: true;
 }
 
+/** One showing of the box: the box's run, and its count of the times it
+ * was shown. */
+export interface QuickOpening {
+	from: string;
+	count: number;
+}
+
 export interface QuickMessageState {
 	/** The main window's run of the host: a new one starts `rev` again. */
 	host: string;
 	/** Counts up with every state one host sends. */
 	rev: number;
+	/** The showing of the box the host last heard open, as the box named it:
+	 * the first state that names a showing is that showing's answer, and one
+	 * still on its way from the showing before is not. None where the host
+	 * heard no box open. */
+	opening?: QuickOpening;
 	recipients: QuickRecipient[];
 	/** None until the person picks one, or while the one picked is gone. */
 	chosen: string | null;
@@ -118,9 +130,11 @@ export interface QuickStateRef {
  * done, so nothing lands in another's draft. `on` is the state the box had
  * taken its words from when it was done: what was done on a state from
  * before the box was last shown, or on another main window's, was done to
- * what the box still showed of then, and changes no draft. */
+ * what the box still showed of then, and changes no draft. `opening`
+ * counts the box's showings: it says that it opened once more while a
+ * showing goes unanswered, with the same number. */
 export type QuickMessageIntent = { from: string; on: QuickStateRef } & (
-	| { kind: "opened" }
+	| { kind: "opened"; opening: number }
 	| { kind: "closed" }
 	| { kind: "choose"; seq: number; id: string }
 	| { kind: "write"; seq: number; to: string; body: string }
@@ -251,9 +265,12 @@ export function readQuickMessageState(value: unknown): QuickMessageState | undef
 	if (state.chosen !== null && !text(state.chosen)) return undefined;
 	const draft = state.draft === null ? null : readDraft(state.draft);
 	if (draft === undefined) return undefined;
+	const opening = state.opening === undefined ? undefined : fields(state.opening);
+	if (state.opening !== undefined && (!opening || !text(opening.from) || !count(opening.count))) return undefined;
 	return {
 		host: state.host,
 		rev: state.rev,
+		...(opening ? { opening: { from: opening.from as string, count: opening.count as number } } : {}),
 		recipients,
 		chosen: state.chosen,
 		draft,
@@ -278,6 +295,7 @@ export function readQuickMessageIntent(value: unknown): QuickMessageIntent | und
 	const on = { host: seen.host, rev: seen.rev };
 	switch (intent.kind) {
 		case "opened":
+			return count(intent.opening) ? { from, on, kind: "opened", opening: intent.opening } : undefined;
 		case "closed":
 		case "newAgent":
 			return { from, on, kind: intent.kind };

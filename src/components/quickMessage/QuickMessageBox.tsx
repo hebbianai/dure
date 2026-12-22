@@ -1,5 +1,5 @@
 import { Paperclip } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
@@ -16,7 +16,13 @@ import type { QuickMessageSession } from "@/components/quickMessage/useQuickMess
 import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
-import { mirrorFiles, mirrorSending, mirrorStale, mirrorWaits } from "@/lib/quickMessage/quickMessageMirror";
+import {
+	mirrorFiles,
+	mirrorSending,
+	mirrorTypedUnanswered,
+	mirrorUnanswered,
+	mirrorWaits,
+} from "@/lib/quickMessage/quickMessageMirror";
 import type { QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
 import { composingKey } from "@/lib/ui/imeComposition";
 
@@ -35,7 +41,9 @@ interface QuickChip {
  * window, which sends them as Work's box does; this only shows its state
  * and tells it what the person did. For an agent whose box in Work is its
  * own composer, that state is the composer's: while it takes no prompt the
- * box says why in the composer's words, with Send off and the words kept. */
+ * box says why in the composer's words, with Send off and the words kept.
+ * As it comes up it shows what its last showing left and takes keys at
+ * once; what they changed goes once the main window has answered. */
 export function QuickMessageBox({
 	session,
 	shown = 0,
@@ -51,6 +59,7 @@ export function QuickMessageBox({
 	const [picking, setPicking] = useState(false);
 	const [attachError, setAttachError] = useState<string>();
 	const field = useRef<HTMLTextAreaElement>(null);
+	const search = useRef<HTMLInputElement>(null);
 	const fileInput = useRef<HTMLInputElement>(null);
 	const recipient = state?.recipients.find((each) => each.id === mirror.to);
 	const draft = mirror.to !== null && state?.chosen === mirror.to ? state.draft : null;
@@ -63,18 +72,25 @@ export function QuickMessageBox({
 	// and so does whom they go to.
 	const locked = mirrorSending(mirror, state);
 	// The agent's own composer takes no edit of its draft for now: neither
-	// does the box, of its words or its files. Nor is what the last showing
-	// left the person's to change, until the main window answers this one.
-	// Another can still be chosen.
-	const fixed = locked || mirrorStale(mirror) || draft?.readOnly === true;
+	// does the box, of its words or its files. Another can still be chosen.
+	const fixed = locked || draft?.readOnly === true;
 	const readOnly = !state || !recipient || mirrorWaits(mirror) || sending || fixed;
 	const chips: QuickChip[] = mirrorFiles(mirror, draft?.files ?? []);
 	const pickerShown = state !== undefined && !locked && (picking || mirror.to === null);
-	// The one written to went away while the box was shown: the list opened
-	// by itself, under keys that were meant for the field.
-	const [had, setHad] = useState({ shown, to: mirror.to !== null });
-	if (had.shown !== shown) setHad({ shown, to: mirror.to !== null });
-	else if (mirror.to !== null && !had.to) setHad({ shown, to: true });
+	// The one written to went away under the person's hands: the list opened
+	// by itself, under keys that were meant for the field. So it is where
+	// they were written to in this showing once the main window had answered
+	// it, or where the person typed before it had. A list that takes the
+	// place of the one the last showing left chosen, with no key typed yet,
+	// is the box as the person first sees it: it opened for them.
+	const meant = mirror.to !== null && (!mirrorUnanswered(mirror) || mirrorTypedUnanswered(mirror));
+	const [had, setHad] = useState({ shown, to: meant });
+	if (had.shown !== shown) {
+		setHad({ shown, to: meant });
+		// Each showing starts over: a list the person opened is closed, and one
+		// that stays, nobody chosen, is drawn anew (its key, below).
+		setPicking(false);
+	} else if (meant && !had.to) setHad({ shown, to: true });
 	const left = mirror.to === null && had.shown === shown && had.to;
 
 	const attachments = usePromptAttachments<QuickChip>({
@@ -124,11 +140,33 @@ export function QuickMessageBox({
 		field.current?.focus();
 	};
 
-	// Shown, the box takes the keys: the field, or the list while nobody is
-	// chosen, which takes them itself.
+	// The keys are the list's search's while the list is shown, else the
+	// field's: at each showing, whatever had the focus when the box hid, and
+	// when the list opens or closes or the one written to changes.
+	const takeKeys = useCallback(() => (search.current ?? field.current)?.focus(), []);
 	useEffect(() => {
-		if (shown > 0 && mirror.to !== null) field.current?.focus();
-	}, [shown, mirror.to]);
+		if (shown > 0) takeKeys();
+	}, [shown, mirror.to, pickerShown, takeKeys]);
+	// Nor do they stay with nothing, as where what had the focus went away:
+	// once the window is given the focus, or a key is pressed, with no
+	// element holding it, the field or the search takes it. The key's letter
+	// goes there; an Enter or a Tab does nothing, pressed on nothing.
+	useEffect(() => {
+		const onFocus = () => {
+			if (document.activeElement === null || document.activeElement === document.body) takeKeys();
+		};
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.target !== document.body && event.target !== document.documentElement) return;
+			takeKeys();
+			if (event.key === "Enter" || event.key === "Tab") event.preventDefault();
+		};
+		window.addEventListener("focus", onFocus);
+		window.addEventListener("keydown", onKeyDown, true);
+		return () => {
+			window.removeEventListener("focus", onFocus);
+			window.removeEventListener("keydown", onKeyDown, true);
+		};
+	}, [takeKeys]);
 	// Esc anywhere the field or the list did not take it closes the list,
 	// then the box; one that ends an input method's composition is its own.
 	const keys = useRef({ hide: session.hide, closeList: undefined as (() => void) | undefined });
@@ -204,7 +242,12 @@ export function QuickMessageBox({
 						recipient={recipient}
 						open={pickerShown}
 						disabled={!state || locked}
-						onToggle={() => setPicking(!(pickerShown && to !== null))}
+						onToggle={() => {
+							// With nobody chosen the list stays, and has the keys again:
+							// the press left them on this button.
+							if (to === null) takeKeys();
+							else setPicking(!pickerShown);
+						}}
 					/>
 				}
 				header={
@@ -278,10 +321,12 @@ export function QuickMessageBox({
 			/>
 			{pickerShown && state && (
 				<QuickMessagePicker
+					// A new list at each showing: the search empty, the first row marked.
+					key={shown}
+					search={search}
 					recipients={state.recipients}
 					chosen={to}
 					unasked={left}
-					focusKey={shown}
 					onPick={pick}
 					onNewAgent={() => session.tell({ kind: "newAgent" })}
 					onClose={() => {

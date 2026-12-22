@@ -522,7 +522,7 @@ describe("the quick message box (#3098)", () => {
 		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: lead.id }]);
 	});
 
-	it("marks no row in a list that takes the place of the one the last showing left chosen: the box came up with them chosen, and the keys were meant for them", async () => {
+	it("marks the first row in a list that takes the place of the one the last showing left chosen, when no key was typed before: the person asked for this showing, and the list is what they see of it", async () => {
 		await show();
 		// Hidden with the lead chosen, who went away meanwhile.
 		fireEvent.keyDown(field(), { key: "Escape" });
@@ -533,13 +533,242 @@ describe("the quick message box (#3098)", () => {
 		await answerQuickWindow(state({ chosen: null, draft: null }));
 		expect(document.activeElement).toBe(search());
 		const marked = () => screen.getAllByRole("option").map((each) => each.getAttribute("aria-selected") === "true");
+		expect(marked()).toEqual([true, false, false, false, false]);
+		// A name typed, and Enter: the one found is picked.
+		fireEvent.change(search(), { target: { value: "fixer" } });
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: near.id }]);
+	});
+
+	it("marks no row in that list when a key was typed before the main window answered the showing: the sentence was for the one the box still showed, and its Enter picks nobody", async () => {
+		await show();
+		fireEvent.keyDown(field(), { key: "Escape" });
+		await settleQuickWindow();
+		await act(async () => quickWindow.shown?.());
+		// Typed at once, for the lead the box shows as it comes up.
+		fireEvent.change(field(), { target: { value: "f" } });
+		await answerQuickWindow(state({ chosen: null, draft: null }));
+		expect(document.activeElement).toBe(search());
+		const marked = () => screen.getAllByRole("option").map((each) => each.getAttribute("aria-selected") === "true");
 		expect(marked()).toEqual([false, false, false, false, false]);
-		// What was typed for the one the box showed, and its Enter, picks nobody.
-		fireEvent.change(search(), { target: { value: "f" } });
+		fireEvent.change(search(), { target: { value: "ixer" } });
 		fireEvent.keyDown(search(), { key: "Enter" });
 		await settleQuickWindow();
 		expect(quickAsks()).toEqual([]);
 		expect(screen.getByRole("listbox")).toBeTruthy();
+		// Shown again with nobody chosen, it is a box just opened.
+		fireEvent.keyDown(search(), { key: "Escape" });
+		await settleQuickWindow();
+		await act(async () => quickWindow.shown?.());
+		await answerQuickWindow(state({ chosen: null, draft: null }));
+		expect(search()).toHaveProperty("value", "");
+		expect(marked()).toEqual([true, false, false, false, false]);
+	});
+
+	it("draws the list anew each time the box is shown, the search empty and the first row marked, whatever was typed in it or marked when the box hid", async () => {
+		await show(state({ chosen: null, draft: null }));
+		const marked = () => screen.getAllByRole("option").map((each) => each.getAttribute("aria-selected") === "true");
+		const again = async () => {
+			fireEvent.keyDown(search(), { key: "Escape" });
+			await settleQuickWindow();
+			await act(async () => quickWindow.shown?.());
+		};
+		fireEvent.change(search(), { target: { value: "fix" } });
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		expect(marked()).toEqual([false, true, false]);
+		await again();
+		expect(search()).toHaveProperty("value", "");
+		expect(marked()).toEqual([true, false, false, false, false]);
+		// From a row the arrows reached, twice in a row.
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		expect(marked()).toEqual([false, false, true, false, false]);
+		await again();
+		expect(marked()).toEqual([true, false, false, false, false]);
+		fireEvent.keyDown(search(), { key: "ArrowUp" });
+		fireEvent.keyDown(search(), { key: "ArrowUp" });
+		expect(marked()).toEqual([false, false, false, true, false]);
+		await again();
+		expect(marked()).toEqual([true, false, false, false, false]);
+		expect(document.activeElement).toBe(search());
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: lead.id }]);
+	});
+
+	it("starts over as well a list that opened by itself and that the person moved in: shown again, Enter picks the first row, not the one the arrows had reached", async () => {
+		await show();
+		await answerQuickWindow(state({ chosen: null, draft: null }));
+		const marked = () => screen.getAllByRole("option").map((each) => each.getAttribute("aria-selected") === "true");
+		fireEvent.keyDown(search(), { key: "ArrowUp" });
+		fireEvent.keyDown(search(), { key: "ArrowUp" });
+		// On the agent only Work writes to.
+		expect(marked()).toEqual([false, false, false, true, false]);
+		fireEvent.keyDown(search(), { key: "Escape" });
+		await settleQuickWindow();
+		await act(async () => quickWindow.shown?.());
+		expect(marked()).toEqual([true, false, false, false, false]);
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: lead.id }]);
+	});
+
+	it("comes up with the list closed and the keys in the field where someone is chosen, though the person had the list open when the box hid", async () => {
+		await show();
+		fireEvent.keyDown(field(), { key: "Tab" });
+		expect(document.activeElement).toBe(search());
+		// Hidden by a press beside the box, the list still open.
+		fireEvent.pointerDown(document.querySelector('[data-slot="quick-message-room"]') as HTMLElement, { button: 0 });
+		await settleQuickWindow();
+		expect(quickWindow.hide).toHaveBeenCalledOnce();
+		expect(screen.getByRole("listbox")).toBeTruthy();
+		await act(async () => quickWindow.shown?.());
+		expect(screen.queryByRole("listbox")).toBeNull();
+		expect(document.activeElement).toBe(field());
+	});
+
+	it("keeps the mark on its row while rows come and go around it, the first row's too, and marks the first row once that row leaves the list", async () => {
+		const newer: QuickRecipient = { id: "local\nnewer", name: "newer", waits: false, kind: "message", files: true };
+		const listed = (recipients: QuickRecipient[]) => answerQuickWindow(state({ chosen: null, draft: null, recipients }));
+		await show(state({ chosen: null, draft: null }));
+		const marked = () =>
+			screen
+				.getAllByRole("option")
+				.filter((each) => each.getAttribute("aria-selected") === "true")
+				.map((each) => each.textContent);
+		const fixer = t("app.menuBar.rowDetail", { name: "fixer", detail: "This computer" });
+		expect(marked()).toEqual(["lead"]);
+		// An agent listed above the marked row takes no mark from it.
+		await listed([newer, lead, near, far, docs]);
+		expect(marked()).toEqual(["lead"]);
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		expect(marked()).toEqual([fixer]);
+		await listed([lead, near, far, docs]);
+		expect(marked()).toEqual([fixer]);
+		await listed([newer, far, docs, lead, near]);
+		expect(marked()).toEqual([fixer]);
+		// The arrows go on from where the row is now.
+		fireEvent.keyDown(search(), { key: "ArrowUp" });
+		expect(marked()).toEqual(["lead"]);
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		// Its row gone, the mark is the first row's.
+		await listed([newer, far, docs, lead]);
+		expect(marked()).toEqual(["newer"]);
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: newer.id }]);
+	});
+
+	it("marks the first of those found as the person types, also where the row the arrows had reached is among them", async () => {
+		await show();
+		fireEvent.keyDown(field(), { key: "Tab" });
+		const marked = () => screen.getAllByRole("option").map((each) => each.getAttribute("aria-selected") === "true");
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		expect(marked()).toEqual([false, false, true, false, false]);
+		fireEvent.change(search(), { target: { value: "fix" } });
+		expect(marked()).toEqual([true, false, false]);
+	});
+
+	it("marks no row again in a list that opened by itself once the row the person moved to leaves it: the first row was never theirs, and Enter picks nobody", async () => {
+		await show();
+		await answerQuickWindow(state({ chosen: null, draft: null }));
+		const marked = () => screen.getAllByRole("option").map((each) => each.getAttribute("aria-selected") === "true");
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		expect(marked()).toEqual([false, true, false, false, false]);
+		await answerQuickWindow(state({ chosen: null, draft: null, recipients: [lead, far, docs] }));
+		expect(marked()).toEqual([false, false, false, false]);
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([]);
+		// Nor does what they type mark one, until they move in it again.
+		fireEvent.change(search(), { target: { value: "fix" } });
+		expect(marked()).toEqual([false, false]);
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		expect(marked()).toEqual([true, false]);
+	});
+
+	it("leaves the list open, with the keys in its search, when To is pressed while nobody is chosen", async () => {
+		await show(state({ chosen: null, draft: null }));
+		expect(document.activeElement).toBe(search());
+		// The press leaves the focus on the button.
+		act(() => toButton().focus());
+		fireEvent.click(toButton());
+		expect(screen.getByRole("listbox")).toBeTruthy();
+		expect(document.activeElement).toBe(search());
+	});
+
+	it("gives the keys to the list's search when To opens the list, and to the field when To closes it", async () => {
+		await show();
+		act(() => toButton().focus());
+		fireEvent.click(toButton());
+		expect(document.activeElement).toBe(search());
+		act(() => toButton().focus());
+		fireEvent.click(toButton());
+		expect(screen.queryByRole("listbox")).toBeNull();
+		expect(document.activeElement).toBe(field());
+	});
+
+	it("comes up with the keys in the field, or in the list's search while nobody is chosen, whatever had the focus when the box hid", async () => {
+		await show();
+		const hiddenFrom = async (holder: HTMLElement | null) => {
+			if (holder) act(() => holder.focus());
+			else act(() => (document.activeElement as HTMLElement).blur());
+			fireEvent.keyDown(holder ?? document.body, { key: "Escape" });
+			await settleQuickWindow();
+			// Whatever the hiding did to it.
+			if (!holder) act(() => (document.activeElement as HTMLElement).blur());
+			await act(async () => quickWindow.shown?.());
+		};
+		await hiddenFrom(toButton());
+		expect(document.activeElement).toBe(field());
+		await hiddenFrom(null);
+		expect(document.activeElement).toBe(field());
+		expect(quickWindow.hide).toHaveBeenCalledTimes(2);
+		// Nobody chosen: the list is shown, and its search takes them.
+		await answerQuickWindow(state({ chosen: null, draft: null }));
+		await hiddenFrom(toButton());
+		expect(document.activeElement).toBe(search());
+		await hiddenFrom(null);
+		expect(document.activeElement).toBe(search());
+	});
+
+	it("takes a key pressed with nothing holding the focus into the field, or into the list's search: an Enter or a Tab pressed on nothing does only that", async () => {
+		await show();
+		const adrift = () => {
+			act(() => (document.activeElement as HTMLElement).blur());
+			expect(document.activeElement).toBe(document.body);
+		};
+		adrift();
+		expect(fireEvent.keyDown(document.body, { key: "a" })).toBe(true);
+		expect(document.activeElement).toBe(field());
+		fireEvent.change(field(), { target: { value: "Ship it" } });
+		adrift();
+		// Not prevented, they would act on the field that just took the focus.
+		expect(fireEvent.keyDown(document.body, { key: "Enter" })).toBe(false);
+		expect(document.activeElement).toBe(field());
+		adrift();
+		expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(false);
+		expect(document.activeElement).toBe(field());
+		expect(screen.queryByRole("listbox")).toBeNull();
+		await settleQuickWindow();
+		expect(quickAsks().filter((ask) => ask.kind === "send")).toEqual([]);
+		// The window given the focus with nothing holding it.
+		adrift();
+		fireEvent.focus(window);
+		expect(document.activeElement).toBe(field());
+		// A key pressed in the box is nobody else's.
+		act(() => toButton().focus());
+		fireEvent.keyDown(toButton(), { key: "a" });
+		fireEvent.focus(window);
+		expect(document.activeElement).toBe(toButton());
+		// With the list shown, its search.
+		fireEvent.click(toButton());
+		adrift();
+		fireEvent.keyDown(document.body, { key: "f" });
+		expect(document.activeElement).toBe(search());
 	});
 
 	it("says what the agent's composer says of a send that failed, with its token", async () => {
