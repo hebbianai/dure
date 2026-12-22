@@ -7,7 +7,6 @@ import {
 } from "react";
 import { useAgentServerName } from "@/components/agents/useAgentRowFacts";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
-import { useEndedSessionRecovery } from "@/components/sessions/useEndedSessionRecovery";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import {
 	AmbiguousAgentRuntimeTargetError,
@@ -15,7 +14,6 @@ import {
 } from "@/lib/agents/agentBackendProfile";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
-import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import { t } from "@/lib/i18n";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
@@ -25,7 +23,6 @@ import {
 	type WorkClaimV1,
 } from "@/lib/ipc/dureWorkClaims";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
-import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import {
 	type AboutComputerChoice,
 	type AboutLaunchFacts,
@@ -423,19 +420,4 @@ export function useWorkSideStop(
 		},
 		[agent],
 	);
-}
-
-/** Existing resume action for an ended/stopped agent, working with or without
- * an open pane. */
-export function useWorkSideResume(agent: Agent): () => Promise<void> {
-	const selectConversation = useWorkConversationStore((state) => state.select);
-	const profile = agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
-	const { recovery } = useEndedSessionRecovery(agent, {
-		showAgent: (id) => selectConversation(`${profile}\n${id}`),
-		signIn: () => void revealAgent(agent.id),
-		close: () => {},
-	});
-	return useCallback(async () => {
-		await recovery.resume();
-	}, [recovery]);
 }

@@ -1,13 +1,15 @@
-import { ChevronRight, Paperclip, Pin, TriangleAlert } from "lucide-react";
+import { ChevronRight, Paperclip, Pin, Play, TriangleAlert } from "lucide-react";
 import { useMemo, useState } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
+import { Button } from "@/components/ui/button";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { WorkListGroup } from "@/components/work/WorkListGroup";
 import { WorkListHead } from "@/components/work/WorkListHead";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { WorkStarts } from "@/components/work/WorkStarts";
 import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
+import { useWorkResume } from "@/components/work/useWorkResume";
 import { type WorkRow, useRowName, useWorkConversations } from "@/components/work/useWorkConversations";
 import { useAppAgentNow, useWorkedFor } from "@/components/team/useAgentNow";
 import { useWorkFound } from "@/components/work/useWorkFound";
@@ -28,7 +30,7 @@ import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { workShortIds } from "@/lib/work/workIdentity";
 import { changeWorkRow, clearWorkReminder } from "@/lib/work/workListActions";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { groupDropChange, rowChoices, type WorkGroup } from "@/lib/work/workSections";
+import { groupDropChange, rowChoices, type WorkGroup, type WorkListChoices } from "@/lib/work/workSections";
 
 /** The new Work screen's list (#2651): one row for each agent the person
  * works with, what waits for them first, the rest in groups: the person's
@@ -63,20 +65,19 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const renderRow = (row: WorkRow, under = false, headedPinned = false) => {
 		return (
 			<li key={row.key}>
-				<WorkRowMenu row={row} names={list.names} choices={list.choices} shortId={shortId}>
-					<WorkConversationRow
-						row={row}
-						under={under}
-						pinMark={!headedPinned}
-						markedUnread={rowChoices(row, list.choices).markedUnread}
-						selected={!newOpen && row.key === list.selected?.key}
-						onSelect={() => {
-							useWorkNewStore.getState().close();
-							clearWorkReminder(row);
-							select(row.key);
-						}}
-					/>
-				</WorkRowMenu>
+				<WorkConversationRow
+					row={row}
+					menu={{ names: list.names, choices: list.choices, shortId }}
+					under={under}
+					pinMark={!headedPinned}
+					markedUnread={rowChoices(row, list.choices).markedUnread}
+					selected={!newOpen && row.key === list.selected?.key}
+					onSelect={() => {
+						useWorkNewStore.getState().close();
+						clearWorkReminder(row);
+						select(row.key);
+					}}
+				/>
 			</li>
 		);
 	};
@@ -158,7 +159,7 @@ const AWAY_WORDS = {
  * Settings → Backends says its backend reaches nothing: `words` in place of
  * the newest words (a working one's time in whole minutes), or `state` for
  * the row's accessible name alone. */
-function useAgentWords(row: WorkRow, markedUnread: boolean): { words?: string; state?: string } {
+function useAgentWords(row: WorkRow, markedUnread: boolean): { words?: string; state?: string; ended?: true } {
 	const mine = newestIsMine(row);
 	const wordsWait = markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
 	const unreachable = useBackendCompatibilityStore(saidUnreachable(row.agent?.profile));
@@ -172,7 +173,8 @@ function useAgentWords(row: WorkRow, markedUnread: boolean): { words?: string; s
 	if (!now) return {};
 	if (now.kind !== "responding") {
 		const said = t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0]);
-		return now.inPlace ? { words: said } : { state: said };
+		const ended = now.kind === "notRunning" ? { ended: true as const } : {};
+		return { ...(now.inPlace ? { words: said } : { state: said }), ...ended };
 	}
 	const word = t(now.unconfirmed ? "agents.progress.unconfirmed" : AGENT_STATUS_MARK[now.display].labelKey);
 	return { words: time ? `${word} · ${time}` : word };
@@ -185,6 +187,7 @@ function rowTime(atMs: number, nowMs: number): string {
 
 function WorkConversationRow({
 	row,
+	menu,
 	under,
 	pinMark,
 	markedUnread,
@@ -192,6 +195,7 @@ function WorkConversationRow({
 	onSelect,
 }: {
 	row: WorkRow;
+	menu: { names: readonly string[]; choices: WorkListChoices; shortId(id: string): string };
 	/** It stands under its lead, the row before it. */
 	under: boolean;
 	/** A pinned one shows its pin: not under the heading that says so. */
@@ -205,72 +209,100 @@ function WorkConversationRow({
 	const session = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
 	const said = useAgentWords(row, markedUnread);
 	const words = said.words ?? rowWords(row);
+	// Resume, in the time's place while the row is pointed at or in focus,
+	// and first in its menu.
+	const app = said.ended ? row.agent?.app : undefined;
+	const { resume, resuming } = useWorkResume(app);
 	const files = row.direct?.newest.files ?? 0;
 	const unread = Math.max(row.direct?.unread ?? 0, markedUnread ? 1 : 0);
 	const waits = row.waits || markedUnread;
 	return (
-		<button
-			type="button"
-			aria-current={selected || undefined}
-			data-under={under || undefined}
-			className={cn(
-				"flex w-full min-w-0 items-start gap-2 rounded-md py-1.5 pr-2 text-left",
-				under ? "pl-6" : "pl-2",
-				selected ? "bg-glass-tint-selected" : "hover:bg-glass-tint-hover",
-			)}
-			{...opens}
-		>
-			{/* An agent this app doesn't list has no provider to show, and
-			    the same dot while it waits. */}
-			<AgentActivityGlyph
-				agent
-				size={14}
-				provider={row.agent?.app.provider}
-				activity={rowMarkState(waits, session)}
-				className="h-4 items-center"
-			/>
-			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-				<span className="flex min-w-0 items-center gap-1.5">
-					<span className={cn("min-w-0 flex-1 truncate text-xs", waits ? "font-medium text-foreground" : "text-foreground/90")}>
-						{name}
-					</span>
-					{said.state && <span className="sr-only">, {said.state}</span>}
-					{pinMark && row.agent?.pinned !== undefined && (
-						<Pin aria-label={t("spaces.pane.pinned")} className="size-3 shrink-0 text-muted-foreground" />
+		<WorkRowMenu row={row} {...menu} {...(resume ? { onResume: resume } : {})}>
+			<div className="group/work-row relative">
+				<button
+					type="button"
+					aria-current={selected || undefined}
+					data-under={under || undefined}
+					className={cn(
+						"flex w-full min-w-0 items-start gap-2 rounded-md py-1.5 pr-2 text-left",
+						under ? "pl-6" : "pl-2",
+						selected ? "bg-glass-tint-selected" : "group-hover/work-row:bg-glass-tint-hover",
 					)}
-					{row.direct?.notSent && (
-						<TriangleAlert
-							aria-label={t("work.conversations.notSent")}
-							className="size-3 shrink-0 text-status-error"
-						/>
-					)}
-					{files > 0 && (
-						<Paperclip
-							aria-label={t("work.conversations.files", { count: files })}
-							className="size-3 shrink-0 text-muted-foreground"
-						/>
-					)}
-					{row.atMs !== undefined && (
-						<time className="shrink-0 text-meta text-muted-foreground tabular-nums">
-							{rowTime(row.atMs, Date.now())}
-						</time>
-					)}
-				</span>
-				{(words || unread > 0) && (
-					<span className="flex min-w-0 items-start gap-2">
-						<span
-							className={cn(
-								"min-w-0 flex-1 text-meta [overflow-wrap:anywhere]",
-								waits ? "line-clamp-2 text-foreground/90" : "truncate text-muted-foreground",
+					{...opens}
+				>
+					{/* An agent this app doesn't list has no provider to show, and
+					    the same dot while it waits. */}
+					<AgentActivityGlyph
+						agent
+						size={14}
+						provider={row.agent?.app.provider}
+						activity={rowMarkState(waits, session)}
+						className="h-4 items-center"
+					/>
+					<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+						<span className="flex min-w-0 items-center gap-1.5">
+							<span className={cn("min-w-0 flex-1 truncate text-xs", waits ? "font-medium text-foreground" : "text-foreground/90")}>
+								{name}
+							</span>
+							{said.state && <span className="sr-only">, {said.state}</span>}
+							{pinMark && row.agent?.pinned !== undefined && (
+								<Pin aria-label={t("spaces.pane.pinned")} className="size-3 shrink-0 text-muted-foreground" />
 							)}
-						>
-							{words}
+							{row.direct?.notSent && (
+								<TriangleAlert
+									aria-label={t("work.conversations.notSent")}
+									className="size-3 shrink-0 text-status-error"
+								/>
+							)}
+							{files > 0 && (
+								<Paperclip
+									aria-label={t("work.conversations.files", { count: files })}
+									className="size-3 shrink-0 text-muted-foreground"
+								/>
+							)}
+							{row.atMs !== undefined && (
+								<time
+									className={cn(
+										"shrink-0 text-meta text-muted-foreground tabular-nums",
+										resume && "group-focus-within/work-row:opacity-0 group-hover/work-row:opacity-0",
+									)}
+								>
+									{rowTime(row.atMs, Date.now())}
+								</time>
+							)}
+							{/* Room for Resume where no time stands. */}
+							{resume && row.atMs === undefined && <span aria-hidden="true" className="w-3.5 shrink-0" />}
 						</span>
-						{unread > 0 && <UnreadMark count={unread} />}
+						{(words || unread > 0) && (
+							<span className="flex min-w-0 items-start gap-2">
+								<span
+									className={cn(
+										"min-w-0 flex-1 text-meta [overflow-wrap:anywhere]",
+										waits ? "line-clamp-2 text-foreground/90" : "truncate text-muted-foreground",
+									)}
+								>
+									{words}
+								</span>
+								{unread > 0 && <UnreadMark count={unread} />}
+							</span>
+						)}
 					</span>
+				</button>
+				{resume && (
+					<Button
+						type="button"
+						variant="ghost"
+						size="icon-xs"
+						title={t("common.resumeContinue")}
+						aria-busy={resuming || undefined}
+						className="invisible absolute top-0.5 right-1 text-muted-foreground group-focus-within/work-row:visible group-hover/work-row:visible"
+						onClick={resume}
+					>
+						<Play className="fill-current" />
+					</Button>
 				)}
-			</span>
-		</button>
+			</div>
+		</WorkRowMenu>
 	);
 }
 

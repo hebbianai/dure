@@ -4,6 +4,7 @@
 #[cfg(not(unix))]
 compile_error!("dure-control-plane builds only for Unix targets");
 
+mod account_usage;
 pub mod acp_connection_driver;
 mod acp_timeline_bridge;
 mod agent_change_feed;

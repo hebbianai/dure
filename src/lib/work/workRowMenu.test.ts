@@ -31,6 +31,13 @@ describe("a Work row's menu (#2965)", () => {
 		expect(entry).toEqual({ action: "openBeside", label: t("work.conversations.noRoomBeside"), disabled: true });
 	});
 
+	it("offers Resume first for an agent of this app that isn't running, and never in the title (#3407)", () => {
+		expect(actions({ appAgent: true, resumable: true })).toEqual(["resume", "pin", "openBeside", "hide", "delete"]);
+		expect(actions({ appAgent: false, resumable: true })).toEqual(["openBeside", "hide"]);
+		expect(workRowMenuEntries({ appAgent: true, resumable: true, hasWindow: false, hidden: false, canHide: true, roomBeside: true })[0])
+			.toEqual({ action: "resume", label: t("common.resumeContinue") });
+	});
+
 	it("keeps a waiting request visible and opens only a bound window", () => {
 		expect(actions({ appAgent: true, hasWindow: true, canHide: false, unread: true }))
 			.toEqual(["pin", "read", "openBeside", "openWindow", "copy", "delete"]);

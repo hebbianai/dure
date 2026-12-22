@@ -219,6 +219,63 @@ fn claude_readings_survive_failures_and_restarts() {
     assert!(restarted.snapshots().is_empty());
 }
 
+/// A host that keeps an account under another ID than the one its
+/// folder's reading has goes on from that reading, renewal included, and
+/// keeps it under its own ID; an account of another folder takes nothing,
+/// and removing the account still drops it.
+#[test]
+fn an_account_kept_under_another_id_goes_on_from_its_folders_reading() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join(CLAUDE_USAGE_CHECK);
+    let account = |id: &str, folder: &str| UsageAccount {
+        credential_id: Some(id.into()),
+        directory: Some(root.path().join(folder)),
+    };
+    let catalog = |accounts: &[&UsageAccount]| {
+        accounts
+            .iter()
+            .map(|account| {
+                (
+                    credential_key(account.credential_id.as_deref()),
+                    (*account).clone(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let (by_backend, other) = (
+        account("claude-work", "claude-work"),
+        account("claude-home", "claude-home"),
+    );
+    let backend = in_home::<ClaudeShaped>(root.path());
+    backend.sync(catalog(&[&by_backend, &other])).1.unwrap();
+    backend.record_result(&by_backend, 100, Ok(reading(60.0)));
+    let renewal = LoginRenewal {
+        requested_at: 90,
+        outcome: LoginRenewalOutcome::Renewed,
+        exit_code: Some(0),
+        error: None,
+    };
+    assert!(backend.record_renewal(&by_backend, renewal.clone()));
+
+    let by_app = account("acc-work", "claude-work");
+    let newcomer = account("acc-new", "claude-new");
+    let app = in_home::<ClaudeShaped>(root.path());
+    app.sync(catalog(&[&by_app, &newcomer])).1.unwrap();
+    let snapshots = app.snapshots();
+    assert_eq!(snapshots.len(), 1, "{snapshots:?}");
+    assert_eq!(snapshots[0].credential_id.as_deref(), Some("acc-work"));
+    assert_eq!(snapshots[0].captured_at, Some(100));
+    assert_eq!(snapshots[0].reading, reading(60.0));
+    assert_eq!(snapshots[0].renewal, Some(renewal));
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+    assert_eq!(stored["snapshots"].as_array().unwrap().len(), 1);
+    assert_eq!(stored["snapshots"][0]["credentialId"], "acc-work");
+
+    app.sync(BTreeMap::new()).1.unwrap();
+    assert!(app.snapshots().is_empty());
+}
+
 /// Readings are behind the schedule when no account was checked yet or
 /// the newest check is older than one round's interval; an empty
 /// catalog never is.
