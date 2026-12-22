@@ -248,10 +248,11 @@ impl Ask {
         }
     }
 
-    /// Whether the person's own words may settle it. Never a secret: what
-    /// they typed would be kept and sent to the agent.
+    /// Whether the person's own words may settle it: while it waits for
+    /// them, open or passed (#2843). Never a secret: what they typed would
+    /// be kept and sent to the agent.
     pub(crate) fn takes_words(&self) -> bool {
-        self.state == AskState::Open && self.question.in_words()
+        matches!(self.state, AskState::Open | AskState::Passed) && self.question.in_words()
     }
 }
 

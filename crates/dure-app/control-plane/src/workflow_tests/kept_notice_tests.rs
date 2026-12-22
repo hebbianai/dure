@@ -1013,7 +1013,7 @@ async fn a_question_whose_time_came_passes_and_its_agent_is_told_once() {
         let inputs = commands.inputs();
         inputs
             .into_iter()
-            .filter(|it| it.contains("No answer came in time"))
+            .filter(|it| it.contains("did not answer your question"))
             .collect::<Vec<_>>()
     };
     let opened = crate::phone_hub::personal_ops::opened_at_home(&state).await;
@@ -1046,4 +1046,71 @@ async fn a_question_whose_time_came_passes_and_its_agent_is_told_once() {
         .await
         .unwrap();
     assert_eq!(ask().await["state"], "answered");
+}
+
+/// A question whose agent can't be told when its time comes, as while it
+/// launches, stays open and is looked at again a minute later; it passes
+/// once its agent can hear it (#2843).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_whose_agent_cannot_hear_it_yet_waits_and_is_looked_at_again() {
+    use crate::agent_inbox::AgentInbox;
+    use crate::child_result_delivery::ChildParent;
+    use crate::phone_hub::personal_passed::pass_due;
+    let (_root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    let by_ms = crate::team::system_clock()() + 2_000;
+    let mut asking = from(LEAD, "Which way?");
+    asking["ask"] = json!({
+        "response": {
+            "kind": "select",
+            "options": [{ "id": "1", "label": "Start fresh" }, { "id": "2", "label": "Keep going" }],
+            "minSelections": 1,
+            "maxSelections": 1,
+        },
+        "otherwise": "I'll keep going",
+        "byMs": by_ms,
+    });
+    let answer = notify(&state, asking).await;
+    let kept = answer["result"]["kept"].clone();
+    assert!(kept["seq"].is_u64(), "{answer}");
+    let state_of = async || {
+        let messages = timeline(&state, &kept["conversation"]).await;
+        let asked = messages.into_iter().find(|it| it["seq"] == kept["seq"]);
+        asked.expect("the question")["ask"]["state"].clone()
+    };
+    let agent = dure_app::AgentIdV1::new(LEAD).unwrap();
+    let recipient = ChildParent::Agent {
+        agent_id: agent.clone(),
+        session: None,
+    };
+    let launching = state.agent_operations.acquire(&agent).await;
+    assert!(
+        AgentInbox::of(&state, &recipient).await.is_err(),
+        "an agent that launches can't hear it yet"
+    );
+    let left = by_ms - crate::team::system_clock()() + 100;
+    tokio::time::sleep(Duration::from_millis(u64::try_from(left).unwrap_or(0))).await;
+    let opened = crate::phone_hub::personal_ops::opened_at_home(&state).await;
+    let home = dure_team::id::HomeId::new(state.scope_id.as_str()).unwrap();
+    let mut refused = std::collections::BTreeSet::new();
+    let passing = pass_due(&state, &opened, &home, 64, &mut refused)
+        .await
+        .unwrap();
+    let now = crate::team::system_clock()();
+    assert!(!passing.moved);
+    let again = passing.next_ms.expect("it is looked at again");
+    assert!(
+        again > now + 50_000 && again <= now + 60_000,
+        "{again} from {now}"
+    );
+    assert_eq!(state_of().await, "open");
+
+    drop(launching);
+    assert!(AgentInbox::of(&state, &recipient).await.is_ok());
+    let passing = pass_due(&state, &opened, &home, 64, &mut refused)
+        .await
+        .unwrap();
+    assert!(passing.moved);
+    assert_eq!(passing.next_ms, None, "nothing more waits");
+    assert_eq!(state_of().await, "passed");
 }

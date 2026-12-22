@@ -237,14 +237,18 @@ impl Draft<'_> {
             (AskTo::Answered { by }, AskState::Answered) if ask.settled_by == Some(by) => {
                 return Ok(Reply::Done);
             }
-            (AskTo::Withdrawn, AskState::Open) => ask.settled(AskState::Withdrawn, None, now_ms),
+            // One that passed still waits for the person on its card: its
+            // agent may withdraw it, or settle it with their words (#2843).
+            (AskTo::Withdrawn, AskState::Open | AskState::Passed) => {
+                ask.settled(AskState::Withdrawn, None, now_ms)
+            }
             (AskTo::Passed, AskState::Open) => {
                 if !ask.question.by_ms.is_some_and(|by| by <= now_ms) {
                     return Err(refused("not_due"));
                 }
                 ask.settled(AskState::Passed, None, now_ms)
             }
-            (AskTo::Answered { by }, AskState::Open) => {
+            (AskTo::Answered { by }, AskState::Open | AskState::Passed) => {
                 if !ask.takes_words() {
                     return Err(refused("not_in_words"));
                 }

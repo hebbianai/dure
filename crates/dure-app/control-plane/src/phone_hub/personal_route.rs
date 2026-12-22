@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use agent_orchestration::domain::{ChannelOrigin, InteractionSender, SenderOrigin};
 use dure_app::{AgentIdV1, DomainStore as _};
-use dure_team::id::{AgentRef, DeliveryId, HomeId, OrgId, TurnId};
+use dure_team::id::{AgentRef, DeliveryId, HomeId, OrgId, ResourceId, TurnId};
 use futures_util::future::BoxFuture;
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::error::RecvError;
@@ -207,6 +207,8 @@ pub(crate) struct Route {
     removed_swept: bool,
     /// When the next question that waits has its time (#2843).
     next_due_ms: Option<i64>,
+    /// The questions whose time came that the rules would not pass.
+    passes_refused: BTreeSet<(ResourceId, u64)>,
     replying: BTreeSet<AgentRef>,
     /// The last of the busy agents the last pass took up, while more follow.
     busy_after: Option<AgentRef>,
@@ -464,10 +466,14 @@ pub(crate) async fn conversation_change(
 }
 
 /// When the route passes for a question whose time is `due_ms`: just after
-/// it, by the wall clock the workspace keeps time by.
+/// it, by the wall clock the workspace keeps time by, and in a minute at
+/// most, to read that clock again after the computer slept.
 fn when_due(due_ms: i64) -> tokio::time::Instant {
     let now_ms = crate::team::system_clock()();
-    let wait = u64::try_from(due_ms.saturating_sub(now_ms)).unwrap_or(0);
+    let wait = due_ms
+        .saturating_sub(now_ms)
+        .clamp(0, super::personal_passed::LOOK_AGAIN_MS);
+    let wait = u64::try_from(wait).unwrap_or(0);
     tokio::time::Instant::now() + Duration::from_millis(wait.saturating_add(50))
 }
 
@@ -705,7 +711,9 @@ pub(crate) async fn pass(
         || route.busy_after.is_some()
         || route.pending_after.is_some();
     // The questions whose time came pass; the route wakes for the next.
-    let passing = super::personal_passed::pass_due(state, opened, &home, PASS_LIMIT).await?;
+    let refused = &mut route.passes_refused;
+    let passing =
+        super::personal_passed::pass_due(state, opened, &home, PASS_LIMIT, refused).await?;
     passed.moved |= passing.moved;
     route.next_due_ms = passing.next_ms;
     Ok(passed)
@@ -1040,5 +1048,26 @@ fn message(
             Hearing::OwnTurn
         },
         chat_notice: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The route rests until just after a question's time, and a minute at
+    /// most, so that a computer that slept reads the wall clock again (#2843).
+    #[test]
+    fn the_route_rests_until_a_question_s_time_and_a_minute_at_most() {
+        let now = crate::team::system_clock()();
+        let rest =
+            |due_ms: i64| when_due(due_ms).saturating_duration_since(tokio::time::Instant::now());
+        assert!(rest(now - 5_000) <= Duration::from_millis(50));
+        let soon = rest(now + 2_000);
+        let (least, most) = (Duration::from_millis(1_800), Duration::from_millis(2_050));
+        assert!(soon > least && soon <= most, "{soon:?}");
+        let later = rest(now + 3_600_000);
+        let (least, most) = (Duration::from_millis(59_000), Duration::from_millis(60_050));
+        assert!(later > least && later <= most, "{later:?}");
     }
 }

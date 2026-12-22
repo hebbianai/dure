@@ -163,7 +163,7 @@ async fn a_file_this_build_does_not_know_is_left_as_it_is() {
             newer,
             Err(StoreError::TooNew {
                 found: 99,
-                known: 15
+                known: 16
             })
         ),
         "{newer:?}"

@@ -26,6 +26,8 @@ card later. A question that asks leave takes none.`;
 
 /** The furthest ahead a question's time may be (`MAX_BY_AHEAD_MS` in crates/dure-app/team/src/ask.rs). */
 const MOST_AHEAD_MS = 7 * 24 * 60 * 60 * 1000;
+/** The most characters `--otherwise` takes (`MAX_EXPLANATION` there). */
+const MOST_OTHERWISE = 280;
 const UNIT_MS = Object.freeze({ s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 });
 
 /** When `--by TIME` or `--in DURATION` says, `{ byMs }`, or `{ usage }`. */
@@ -63,8 +65,12 @@ function laterFrom(values, now) {
   if (values.by === undefined && values.in === undefined) return { usage: "--otherwise goes with --by TIME or --in DURATION." };
   if (values.permission) return { usage: "A question that asks leave says nothing of what happens without it." };
   if (!values.option && !values.field) return { usage: "--otherwise goes with --option or --field." };
+  const otherwise = values.otherwise.trim();
+  if (!otherwise) return { usage: "--otherwise says what you go on with: give it words." };
+  if (/[\r\n\t]/u.test(otherwise)) return { usage: "--otherwise is one line, without tabs." };
+  if ([...otherwise].length > MOST_OTHERWISE) return { usage: `--otherwise is at most ${MOST_OTHERWISE} characters.` };
   const when = byFrom(values, now);
-  return when.usage ? when : { later: { otherwise: values.otherwise.trim(), byMs: when.byMs } };
+  return when.usage ? when : { later: { otherwise, byMs: when.byMs } };
 }
 
 /**
@@ -114,7 +120,7 @@ const NOT_ASKED = Object.freeze({
   too_long: "A choice or a field's label is at most 80 characters, and a field's value at most 1 KiB.",
   not_one_line: "A choice or a field's label is one line, without tabs.",
   control_character: "A choice or a field holds a control character.",
-  invisible_character: "A choice or a field holds a character nobody sees, or one that reorders text.",
+  invisible_character: "A choice, a field or --otherwise holds a character nobody sees, or one that reorders text.",
   repeated: "Two choices, or two fields, have the same label.",
   asks_for_secret: "A field is not for a password, a key or a token: a command that needs one gets it with dure secret run.",
   permission_otherwise: "A question that asks leave says nothing of what happens without it.",

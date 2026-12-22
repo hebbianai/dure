@@ -724,6 +724,42 @@ fn a_question_passes_once_its_time_has_come() {
     assert_eq!(stands(&ws, asked).0, AskState::Answered);
 }
 
+/// One that passed still waits for the person on its card: its agent may
+/// withdraw it, and the person's words in reply to it settle it (#2843).
+#[test]
+fn a_question_that_passed_is_withdrawn_or_settled_in_words() {
+    let mut ws = workspace();
+    let by = NOW + 60_000;
+    let question = Question {
+        otherwise: Some("I'll keep the old tokens".to_string()),
+        by_ms: Some(by),
+        ..choice()
+    };
+    let first = ws.asks("Which tokens?", question.clone());
+    let second = ws.asks("Which branch?", question);
+    let agent = Caller {
+        context: Context {
+            now_ms: by,
+            ..ws.agent().context
+        },
+        ..ws.agent()
+    };
+    for asked in [first, second] {
+        assert_eq!(ws.set_ask(&agent, asked, AskTo::Passed), Ok(Reply::Done));
+    }
+    assert_eq!(ws.set_ask(&agent, first, AskTo::Withdrawn), Ok(Reply::Done));
+    assert_eq!(stands(&ws, first), (AskState::Withdrawn, None));
+
+    let person = ws.person();
+    let words = Answers {
+        seq: second,
+        value: None,
+    };
+    let reply = ws.post(&person, "the old ones, please", None, Some(words));
+    let reply = reply.expect("she answers in words");
+    assert_eq!(stands(&ws, second), (AskState::Answered, Some(reply)));
+}
+
 #[test]
 fn a_question_settled_in_words_that_did_not_answer_it_opens_again() {
     let mut ws = workspace();

@@ -44,18 +44,21 @@ describe("dure notify says what the agent goes on with, and by when (#2843)", ()
     expect(later({ otherwise: "go on", in: "2h" }).byMs).toBe(NOW + 2 * HOUR);
     expect(later({ otherwise: "go on", in: "7d" }).byMs).toBe(NOW + 7 * 24 * HOUR);
     expect(later({ otherwise: "go on", by: "2026-12-22T12:00Z" }).byMs).toBe(NOW + 3 * HOUR);
-    // A time of day is the next one the clock here says: today or tomorrow.
-    const at = (hours, minutes) => {
-      const day = new Date(NOW);
-      day.setHours(hours, minutes, 0, 0);
-      if (day.getTime() <= NOW) day.setDate(day.getDate() + 1);
-      return day.getTime();
-    };
-    for (const [hours, minutes] of [[18, 0], [0, 5], [23, 59]]) {
+    // A time of day is the next one the clock here says: ahead, within a
+    // day, at that hour and minute, whatever this computer's zone.
+    const now = new Date(NOW);
+    const minute = now.getHours() * 60 + now.getMinutes();
+    for (const [hours, minutes] of [[18, 0], [0, 5], [23, 59], [now.getHours(), now.getMinutes()]]) {
       const by = `${hours}:${String(minutes).padStart(2, "0")}`;
-      expect(later({ otherwise: "go on", by }).byMs).toBe(at(hours, minutes));
+      const at = new Date(later({ otherwise: "go on", by }).byMs);
+      expect([at.getHours(), at.getMinutes(), at.getSeconds()]).toEqual([hours, minutes, 0]);
+      expect(at.getTime()).toBeGreaterThan(NOW);
+      expect(at.getTime()).toBeLessThanOrEqual(NOW + 24 * HOUR);
+      // Today when it is still ahead, tomorrow when it has gone.
+      expect(at.getDate() === now.getDate()).toBe(hours * 60 + minutes > minute);
     }
     expect(askFromValues({ ...choices, field: undefined }, NOW).ask.otherwise).toBeUndefined();
+    expect(later({ otherwise: "é".repeat(280), in: "5m" }).otherwise).toHaveLength(280);
   });
 
   it("refuses what the host would, before it sends anything", () => {
@@ -70,6 +73,10 @@ describe("dure notify says what the agent goes on with, and by when (#2843)", ()
       [{ otherwise: "x", by: "2026-12-23T18:00" },
         "--by takes a time of day such as 18:00, or a date and time with its zone such as 2026-12-24T18:00+09:00."],
       [{ otherwise: "x", in: "5m", permission: true }, "A question that asks leave says nothing of what happens without it."],
+      [{ otherwise: "  ", in: "5m" }, "--otherwise says what you go on with: give it words."],
+      [{ otherwise: "Monday\nor Tuesday", in: "5m" }, "--otherwise is one line, without tabs."],
+      [{ otherwise: "Monday\tfirst", in: "5m" }, "--otherwise is one line, without tabs."],
+      [{ otherwise: "x".repeat(281), in: "5m" }, "--otherwise is at most 280 characters."],
     ]) {
       expect(askFromValues({ ...choices, ...more }, NOW)).toEqual({ usage: says });
     }

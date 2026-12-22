@@ -3,36 +3,55 @@
 //! agent is told in its inbox first, then the question passes as the agent
 //! would pass it. The person may still answer it on its card after.
 
+use std::collections::BTreeSet;
+
 use dure_app::AgentIdV1;
 use dure_team::host::{AskTo, Command};
-use dure_team::id::HomeId;
+use dure_team::id::{HomeId, ResourceId};
 
 use crate::ServiceState;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::child_result_delivery::ChildParent;
-use crate::team::{Due, Opened, PersonalError, Who};
+use crate::team::{Decided, Due, Opened, PersonalError, Who};
+
+/// The longest the route goes without looking while a question waits for
+/// its time or for its agent to hear it: a sleeping computer's monotonic
+/// clock stands still, the wall clock does not.
+pub(super) const LOOK_AGAIN_MS: i64 = 60_000;
 
 /// What one look at the questions with a time came to.
 pub(crate) struct Passing {
     /// Some passed, or more may be due than one look takes.
     pub(crate) moved: bool,
-    /// When the next one has its time.
+    /// When to look again: the next one's time, or sooner while one whose
+    /// agent could not be told waits.
     pub(crate) next_ms: Option<i64>,
 }
 
 /// Passes the questions whose time has come, at most `limit`. One whose
-/// agent can't be told now waits for the next look; one whose agent is gone
-/// for good passes untold. Only the store failing is an error.
+/// agent can't be told now, as while it is stopped, is tried again a minute
+/// later; one whose agent is gone for good passes untold. One the rules
+/// refuse to pass is said once and left as it is, in `refused`, while this
+/// backend runs. Only the store failing is an error. Only this backend's
+/// agents ask in its personal workspace, so a question of an agent homed
+/// elsewhere is never due here.
 pub(crate) async fn pass_due(
     state: &ServiceState,
     opened: &Opened,
     home: &HomeId,
     limit: usize,
+    refused: &mut BTreeSet<(ResourceId, u64)>,
 ) -> Result<Passing, PersonalError> {
-    let (due, next_ms) = opened.due_questions(home, limit).await?;
+    let (due, mut next_ms) = opened.due_questions(home, limit).await?;
     let mut moved = due.len() == limit;
     for question in due {
+        let key = (question.conversation.clone(), question.seq);
+        if refused.contains(&key) {
+            continue;
+        }
         if !told(state, opened, &question).await {
+            let again = crate::team::system_clock()() + LOOK_AGAIN_MS;
+            next_ms = Some(next_ms.map_or(again, |next| next.min(again)));
             continue;
         }
         let command = Command::SetAsk {
@@ -40,10 +59,16 @@ pub(crate) async fn pass_due(
             seq: question.seq,
             to: AskTo::Passed,
         };
-        opened
+        match opened
             .run(home, Who::Agent(question.agent), command)
-            .await?;
-        moved = true;
+            .await?
+        {
+            Decided::Done(_) => moved = true,
+            not => {
+                eprintln!("[team-personal] A question whose time came was not passed: {not:?}");
+                refused.insert(key);
+            }
+        }
     }
     Ok(Passing { moved, next_ms })
 }

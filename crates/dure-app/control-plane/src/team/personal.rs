@@ -349,12 +349,16 @@ impl PersonalWorkspace {
             }
             // The first Run note is held before its agent launches. Its
             // successful delivery must rediscover that agent afterwards. A
-            // question with a time sets when the route next passes (#2843).
+            // question with a time, asked or opened again, sets when the
+            // route next passes (#2843).
             if changes.iter().any(|change| match change {
                 Change::AppendMessage(message) => message
                     .ask
                     .as_ref()
                     .is_some_and(|ask| ask.question.by_ms.is_some()),
+                Change::SetAsk { ask, .. } => {
+                    ask.state == dure_team::ask::AskState::Open && ask.question.by_ms.is_some()
+                }
                 change => matches!(
                     change,
                     Change::AddDelivery(_)

@@ -38,7 +38,7 @@ import {
 	type TeamSecretActions,
 } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
-import { clockTime } from "@/lib/ui/moment";
+import { clockTime, momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 
 type Select = Extract<TeamAskResponse, { kind: "select" }>;
@@ -511,7 +511,7 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 			{later && (
 				<p className="m-0 text-muted-foreground">
 					{later.key === "team.question.otherwise"
-						? t(later.key, { time: clockTime(later.byMs), otherwise: later.otherwise })
+						? t(later.key, { time: momentLabel(later.byMs, Date.now()), otherwise: later.otherwise })
 						: t(later.key, { otherwise: later.otherwise })}
 				</p>
 			)}
