@@ -153,6 +153,8 @@ interface AgentChatSessionActions {
 		input: string,
 		restore?: (input: string, error: unknown) => void,
 	): Promise<void>;
+	/** Places `input` on the conversation's queue behind any running turn. */
+	queueMessage(input: string): Promise<void>;
 	dequeueMessage(
 		clientMessageId: string,
 		restore?: (input: string) => boolean,

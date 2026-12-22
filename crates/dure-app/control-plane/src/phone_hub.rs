@@ -91,6 +91,7 @@ mod team_ops;
 mod team_switch;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub(crate) mod typed_turn_alerts;
 mod unplaced;
 mod watch;
 
@@ -129,6 +130,7 @@ use kept_boxes::{BoxesOfPhones, KeptBoxes};
 use kept_file::Switch;
 use kept_layout::KeptLayout;
 pub(crate) use live_states::LiveStates;
+pub(crate) use typed_turn_alerts::TypedTurnAlerts;
 use local_box::NudgedConversations;
 use registrations::Registrations;
 use screen::ScreenHost;
@@ -343,6 +345,8 @@ pub(crate) struct PhoneHubService {
     closing: tokio::sync::watch::Sender<bool>,
     /// The notices this backend takes, also with no hub hosted here.
     pub(crate) notices: notices::Notices,
+    /// Persisted keys of typed-prompt finished turns already alerted (#3242).
+    typed_turn_alerts_path: PathBuf,
     /// The values the person gave its agents' commands (#2843).
     pub(crate) secrets: personal_secret::Secrets,
     /// The clock of the rows the hub's readers keep: the wall clock, but in
@@ -740,9 +744,19 @@ impl PhoneHubService {
             stopped_unsaved: tokio::sync::Notify::new(),
             closing: tokio::sync::watch::Sender::new(false),
             notices: notices::Notices::new(dure_home, notices::offered()),
+            typed_turn_alerts_path: dure_home.join(typed_turn_alerts::ALERTED_FILE),
             secrets: personal_secret::Secrets::default(),
             rows_clock: Arc::new(alerts::now_ms),
         }
+    }
+
+    pub(crate) fn typed_turn_alerts_path(&self) -> &Path {
+        &self.typed_turn_alerts_path
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enable_notices_for_test(&mut self, dure_home: &Path) {
+        self.notices = notices::Notices::new(dure_home, true);
     }
 
     /// The rows the hub's readers keep go by `clock` from the next hosting

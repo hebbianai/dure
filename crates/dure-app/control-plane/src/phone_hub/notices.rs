@@ -133,6 +133,9 @@ pub(crate) struct Notices {
     pub(super) store: Arc<NoticeStore>,
     /// The relayed notices answered lately, by their server and its id.
     relayed: Mutex<VecDeque<Relayed>>,
+    /// The latest Unix ms when each agent ran `dure notify`, so finished-turn
+    /// answer alerts (#3242) stay silent for turns that already notified.
+    last_agent_notify_ms: Mutex<HashMap<AgentIdV1, i64>>,
     desktop_reads: Arc<DesktopReads>,
     /// Tests that charge relays without hosting a phone say one would take
     /// them.
@@ -481,6 +484,7 @@ impl Notices {
             feed: Mutex::new(Feed::default()),
             store: Arc::new(NoticeStore::default()),
             relayed: Mutex::new(VecDeque::new()),
+            last_agent_notify_ms: Mutex::new(HashMap::new()),
             desktop_reads: Arc::default(),
             #[cfg(test)]
             phone_takes_relays: std::sync::atomic::AtomicBool::new(false),
@@ -493,6 +497,31 @@ impl Notices {
 
     pub(crate) fn on(&self) -> bool {
         self.on
+    }
+
+    pub(crate) fn record_agent_notify(&self, agent_id: AgentIdV1) {
+        if let Ok(now) = crate::now_ms() {
+            self.record_agent_notify_at(agent_id, now);
+        }
+    }
+
+    pub(crate) fn record_agent_notify_at(&self, agent_id: AgentIdV1, at_ms: i64) {
+        let mut times = self
+            .last_agent_notify_ms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        times
+            .entry(agent_id)
+            .and_modify(|existing| *existing = (*existing).max(at_ms))
+            .or_insert(at_ms);
+    }
+
+    pub(crate) fn agent_notified_since(&self, agent_id: &AgentIdV1, since_ms: i64) -> bool {
+        self.last_agent_notify_ms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(agent_id)
+            .is_some_and(|at_ms| *at_ms >= since_ms)
     }
 
     /// Have relays charged as though a phone would take them.
@@ -1199,6 +1228,7 @@ pub(super) async fn from_agent(
     let mut alert_ms = 0;
     let mut answer = match &keeping {
         Keeping::Kept(at) => {
+            notices.record_agent_notify(sender.agent_id.clone());
             notices.spend_sender(&key, now);
             let admit_started = Instant::now();
             let limit = kept_limit(state, &sender, at).await;
@@ -1225,6 +1255,7 @@ pub(super) async fn from_agent(
             admit_ms = elapsed_ms(admit_started.elapsed());
             match admitted {
                 Ok(()) => {
+                    notices.record_agent_notify(sender.agent_id.clone());
                     let id = format!("n.{}", random_hex()?);
                     let alert_started = Instant::now();
                     let (desktop, phone) = alert(state, &id, &shown, Some(&sender), None).await;
@@ -1263,6 +1294,41 @@ pub(crate) async fn alert_kept(state: &ServiceState, sender: &Sender, text: &str
     let shown = beginning(&redact(text).text, RECENT_TEXT_CHARACTERS);
     let limit = kept_limit(state, sender, &at).await;
     kept_alert(state, sender, &shown, &at, limit, RECEIPT_WAIT).await;
+}
+
+/// Raises one un-kept notice for a finished turn answering only the person's
+/// own typed prompt (#3242), on the existing desktop and phone notice path.
+pub(crate) async fn alert_typed_turn(
+    state: &ServiceState,
+    sender: &Sender,
+    turn_key: &str,
+    first_line: &str,
+) -> bool {
+    let notices = &state.phone_hub.notices;
+    if !notices.on() || state.agent_mutes.held(sender.agent_id.as_str()) == Some(true) {
+        return false;
+    }
+    let id = typed_turn_notice_id(sender.agent_id.as_str(), turn_key);
+    let event = FeedEvent {
+        id,
+        text: first_line.to_string(),
+        sender: Some(sender.clone()),
+        kept: None,
+        summary_count: None,
+    };
+    let (desktop, phone) = alert_within(state, event, None, RECEIPT_WAIT).await;
+    desktop.status == "shown" || phone == PhonePart::Queued
+}
+
+fn typed_turn_notice_id(agent_id: &str, turn_key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(b"typed-turn-alert:");
+    digest.update(agent_id.as_bytes());
+    digest.update([0]);
+    digest.update(turn_key.as_bytes());
+    let hex = format!("{:x}", digest.finalize());
+    format!("t.{}", &hex[..32])
 }
 
 /// Replies the person asked for still bypass both computer limits.

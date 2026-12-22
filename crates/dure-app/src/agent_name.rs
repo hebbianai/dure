@@ -47,9 +47,8 @@ impl AgentNameInputV1 {
             })
             .collect();
         let words = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
-        let kept: String = words.chars().take(MAX_AGENT_NAME_CHARS).collect();
-        let kept = kept.trim_end();
-        if kept.is_empty() {
+        let kept = truncate_clusters(&words, MAX_AGENT_NAME_CHARS).trim_end();
+        if kept.is_empty() || kept.chars().all(is_invisible_name_char) {
             return Err(DomainStoreErrorV1::InvalidRecord {
                 field: "name",
                 reason: "has no words".into(),
@@ -62,6 +61,96 @@ impl AgentNameInputV1 {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// Cuts `text` to at most `max_chars` Unicode scalar values without splitting
+/// an emoji or combining grapheme cluster.
+fn truncate_clusters(text: &str, max_chars: usize) -> &str {
+    let mut chars_seen = 0_usize;
+    let mut last_cluster_end = 0_usize;
+    let mut prev: Option<char> = None;
+    let mut regional_run = 0_usize;
+
+    for (byte_index, character) in text.char_indices() {
+        let extends_cluster = match prev {
+            None => true,
+            Some(previous) => {
+                previous == '\u{200D}'
+                    || character == '\u{200D}'
+                    || is_cluster_extender(character)
+                    || (is_regional_indicator(previous)
+                        && is_regional_indicator(character)
+                        && regional_run % 2 == 1)
+            }
+        };
+        if !extends_cluster {
+            if chars_seen <= max_chars {
+                last_cluster_end = byte_index;
+            } else {
+                return &text[..last_cluster_end];
+            }
+            regional_run = 0;
+        }
+        if is_regional_indicator(character) {
+            regional_run += 1;
+        } else {
+            regional_run = 0;
+        }
+        chars_seen += 1;
+        prev = Some(character);
+    }
+
+    if chars_seen <= max_chars {
+        text
+    } else {
+        &text[..last_cluster_end]
+    }
+}
+
+fn is_regional_indicator(character: char) -> bool {
+    matches!(character, '\u{1F1E6}'..='\u{1F1FF}')
+}
+
+fn is_cluster_extender(character: char) -> bool {
+    matches!(
+        character,
+        '\u{0300}'..='\u{036F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FE20}'..='\u{FE2F}'
+            | '\u{1F3FB}'..='\u{1F3FF}'
+            | '\u{E0020}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
+}
+
+/// Characters that render as blank or invisible on their own.
+fn is_invisible_name_char(character: char) -> bool {
+    character.is_whitespace()
+        || character.is_control()
+        || matches!(
+            character,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E01EF}'
+        )
 }
 
 /// What a rename did.
@@ -89,7 +178,16 @@ mod tests {
         ] {
             assert_eq!(AgentNameInputV1::new(given).unwrap().as_str(), kept);
         }
-        for nothing in ["", "   ", "\0\n"] {
+        for nothing in [
+            "",
+            "   ",
+            "\0\n",
+            "\u{200B}",
+            "\u{200B}\u{200D}\u{FEFF}",
+            "\u{3164}",
+            "\u{2800}",
+            "\u{FE0F}",
+        ] {
             assert!(AgentNameInputV1::new(nothing).is_err(), "{nothing:?}");
         }
     }
@@ -104,5 +202,41 @@ mod tests {
             AgentNameInputV1::new(&at_a_space).unwrap().as_str(),
             "a".repeat(MAX_AGENT_NAME_CHARS - 1)
         );
+    }
+
+    #[test]
+    fn truncation_never_splits_an_emoji_or_combining_cluster() {
+        // ZWJ sequence (3 scalar values: woman + ZWJ + laptop)
+        let prefix_59 = "a".repeat(MAX_AGENT_NAME_CHARS - 1);
+        let with_zwj = format!("{prefix_59}\u{1F469}\u{200D}\u{1F4BB}");
+        assert_eq!(
+            AgentNameInputV1::new(&with_zwj).unwrap().as_str(),
+            prefix_59
+        );
+
+        let prefix_57 = "a".repeat(MAX_AGENT_NAME_CHARS - 3);
+        let exact_zwj = format!("{prefix_57}\u{1F469}\u{200D}\u{1F4BB}");
+        assert_eq!(
+            AgentNameInputV1::new(&exact_zwj).unwrap().as_str(),
+            exact_zwj
+        );
+
+        // Regional indicator pair (2 scalar values: KR flag)
+        let with_flag = format!("{prefix_59}\u{1F1F0}\u{1F1F7}");
+        assert_eq!(
+            AgentNameInputV1::new(&with_flag).unwrap().as_str(),
+            prefix_59
+        );
+
+        // Skin-tone modifier (2 scalar values)
+        let with_tone = format!("{prefix_59}\u{1F44D}\u{1F3FD}");
+        assert_eq!(
+            AgentNameInputV1::new(&with_tone).unwrap().as_str(),
+            prefix_59
+        );
+
+        // Variation selector (2 scalar values)
+        let with_vs = format!("{prefix_59}\u{2764}\u{FE0F}");
+        assert_eq!(AgentNameInputV1::new(&with_vs).unwrap().as_str(), prefix_59);
     }
 }

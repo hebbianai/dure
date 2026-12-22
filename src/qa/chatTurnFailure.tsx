@@ -177,7 +177,8 @@ function sessionView(scenario: Scenario): AgentChatSessionView {
 			itemId: FAILURE_ITEM,
 			createdAtMs: 7,
 			reason: scenario.reason,
-			userInput: null,
+			userInput:
+				"Summarize what changed in the release notes since last week.",
 		},
 	});
 }
@@ -272,6 +273,7 @@ function failureFacts() {
 			chooseModel: t("agents.chat.recovery.chooseModel"),
 			signIn: t("agents.chat.recovery.signIn"),
 			manageAccounts: t("agents.chat.recovery.manageAccounts"),
+			retry: t("common.retry"),
 			words: current.words ?? null,
 		},
 	};

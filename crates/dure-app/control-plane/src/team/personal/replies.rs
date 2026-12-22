@@ -66,6 +66,33 @@ impl Opened {
         }))
     }
 
+    /// Whether `agent` already wrote to the person in their direct
+    /// conversation at or after `since_ms` (for example via `dure notify`).
+    pub(crate) async fn agent_wrote_since(
+        &self,
+        home: HomeId,
+        agent: AgentRef,
+        since_ms: i64,
+    ) -> Result<bool, PersonalError> {
+        let person = self.person.clone();
+        let found = self
+            .look(move |facts| {
+                let principal = facts.agent_principal(&home, &agent)?;
+                let conversation = facts.dm_between(&dm_parties(&person, &principal))?;
+                Some((conversation, principal))
+            })
+            .await?;
+        let Some((conversation, principal)) = found else {
+            return Ok(false);
+        };
+        let last = self
+            .store
+            .last_message_by(conversation, principal)
+            .await
+            .map_err(PersonalError::Store)?;
+        Ok(last.is_some_and(|message| message.created_at_ms >= since_ms))
+    }
+
     /// Recent personal inputs for correlating exact provider input IDs with
     /// kept delivery IDs. The caller never treats an unbounded history as
     /// read merely because it was delivered.

@@ -560,6 +560,10 @@ impl AgentRuntimeState {
             }
     }
 
+    pub(crate) fn completed_turn_count(&self) -> Option<u64> {
+        canonical_u64(&self.turn_completed_count)
+    }
+
     fn turn_completed_count(&self) -> u64 {
         canonical_u64(&self.turn_completed_count)
             .expect("validated Hmux runtime state must retain a canonical completion count")

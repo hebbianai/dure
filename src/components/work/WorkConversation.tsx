@@ -186,6 +186,7 @@ function WorkChatConversation({
 	return (
 		<AgentChatTranscript
 			session={session}
+			disabled={lostThread}
 			typography={{ fontSize, lineHeight }}
 			attachmentTarget={attachmentTarget}
 			offersModelPicker={launchSelection !== undefined}

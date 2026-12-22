@@ -12,10 +12,13 @@ import type {
 	StructuredAgentPaneMoveV1,
 	StructuredAgentPaneRecoveryHeld,
 } from "@/lib/agents/chat/structuredAgentPaneSurface";
+import type { AgentChatTurnBlock } from "@/lib/agents/chat/agentChatProjection";
 import type {
+	AgentTimelineFailureV1,
 	TurnFailurePresentation,
 	TurnFailureRecovery,
 } from "@/lib/agents/chat/turnFailureReason";
+import { turnRetryInput } from "@/lib/agents/chat/turnFailureRetry";
 import { currentLang, t } from "@/lib/i18n";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
@@ -59,6 +62,11 @@ interface ChatTurnFailureSurface {
 	readonly recovery: ChatTurnFailureRecovery | undefined;
 	/** None where the composer below has no model pill to open. */
 	readonly modelPicker: ChatModelPicker | undefined;
+	readonly latestFailure: AgentTimelineFailureV1 | null;
+	/** Resends a transient failed turn once through the conversation's queue. */
+	readonly retryTurn:
+		| ((failureItemId: string, userInput: string) => void)
+		| undefined;
 }
 
 const ChatTurnFailureSurfaceContext =
@@ -79,17 +87,21 @@ function useModelPickerRequests(): ChatModelPicker {
 export function ChatTurnFailureSurfaceProvider({
 	recovery,
 	offersModelPicker = false,
+	latestFailure = null,
+	retryTurn,
 	children,
 }: {
 	recovery?: ChatTurnFailureRecovery;
 	offersModelPicker?: boolean;
+	latestFailure?: AgentTimelineFailureV1 | null;
+	retryTurn?: (failureItemId: string, userInput: string) => void;
 	children: ReactNode;
 }) {
 	const requests = useModelPickerRequests();
 	const modelPicker = offersModelPicker ? requests : undefined;
 	const value = useMemo(
-		() => ({ recovery, modelPicker }),
-		[recovery, modelPicker],
+		() => ({ recovery, modelPicker, latestFailure, retryTurn }),
+		[recovery, modelPicker, latestFailure, retryTurn],
 	);
 	return (
 		<ChatTurnFailureSurfaceContext.Provider value={value}>
@@ -186,11 +198,19 @@ function accountActions(
  * continues by itself. Nothing when there is none of these. */
 export function ChatTurnFailureActions({
 	failure,
+	turn,
 }: {
-	failure: TurnFailurePresentation;
+	failure: TurnFailurePresentation & { readonly itemId?: string };
+	turn?: Pick<
+		AgentChatTurnBlock,
+		"state" | "failure" | "rows" | "assistantMarkdown"
+	>;
 }) {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
 	const recovery = surface?.recovery;
+	const retryInput = turn ? turnRetryInput(turn, surface?.latestFailure) : null;
+	const failureItemId = failure.itemId;
+	const retryTurn = surface?.retryTurn;
 	const available: Partial<Record<TurnFailureRecovery, RecoveryAction>> = {
 		...accountActions(recovery),
 		...(surface?.modelPicker
@@ -207,6 +227,14 @@ export function ChatTurnFailureActions({
 			label: t("settings.general.appUpdates.check"),
 			run: checkForAppUpdatesInSettings,
 		},
+		...(retryInput && failureItemId && retryTurn
+			? {
+					retry: {
+						label: t("common.retry"),
+						run: () => retryTurn(failureItemId, retryInput),
+					},
+				}
+			: {}),
 	};
 	const actions = recovery?.answered
 		? []

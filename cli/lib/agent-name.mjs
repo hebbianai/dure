@@ -12,6 +12,7 @@ const RENAME_REFUSALS = Object.freeze({
     "Nothing was changed. Ask the person to rename it in the app or from their own terminal.",
   agent_name_agent_not_found: (name) => `The backend has no agent ${name} to rename, or it was removed. ` +
     "Nothing was changed.",
+  backend_request_invalid: () => "The agent name needs at least one visible character. Nothing was changed.",
 });
 
 /** Whether an agent of this computer asks a server, which can't look up its

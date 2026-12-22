@@ -123,6 +123,16 @@ describe("dure runs rename", () => {
     const refused = await f.run(["rename", "codex-1", "Phone messages"]);
     expect(refused).toMatchObject({ ok: false, error: { code, message } });
     expect(formatRunsCommand(refused)).toBe(`${code}: ${message}\nID: agent-one`);
+
+    const controlOnly = fixture({ refuse: "backend_request_invalid" });
+    const rejected = await controlOnly.run(["rename", "codex-1", "\u0000\u0007"]);
+    expect(rejected).toMatchObject({
+      ok: false,
+      error: {
+        code: "backend_request_invalid",
+        message: "The agent name needs at least one visible character. Nothing was changed.",
+      },
+    });
   });
 
   it("asks nothing of a backend that keeps no names", async () => {

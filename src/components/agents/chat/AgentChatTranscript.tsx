@@ -7,6 +7,7 @@ import {
 	useEffect,
 	useMemo,
 	useRef,
+	useState,
 	useSyncExternalStore,
 } from "react";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
@@ -41,6 +42,7 @@ import {
 	type ProviderHistoryPages,
 	providerHistoryAnchors,
 } from "@/lib/agents/chat/providerHistoryPages";
+import { canSessionRetryFailedTurn } from "@/lib/agents/chat/turnFailureRetry";
 import { t } from "@/lib/i18n";
 import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 
@@ -52,6 +54,7 @@ import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
  * below share the pane's `recovery` and one model picker. */
 export function AgentChatTranscript({
 	session,
+	disabled = false,
 	typography,
 	renderPending,
 	onReady,
@@ -62,6 +65,7 @@ export function AgentChatTranscript({
 	children,
 }: {
 	session: AgentChatSessionView;
+	disabled?: boolean;
 	/** Base font size (px), unitless line-height, and background; the
 	 * transcript and what follows it scale via em-relative type and
 	 * inheritance. */
@@ -84,6 +88,23 @@ export function AgentChatTranscript({
 	useMountedCount("chats");
 	const visible = useWorkspaceVisible();
 	const readyReported = useRef(false);
+	const retriedFailureRef = useRef<Set<string>>(new Set());
+	const [retriedFailureIds, setRetriedFailureIds] = useState<
+		ReadonlySet<string>
+	>(() => new Set());
+	const retryFailedTurn = useCallback(
+		(failureItemId: string, userInput: string) => {
+			if (retriedFailureRef.current.has(failureItemId)) return;
+			retriedFailureRef.current.add(failureItemId);
+			setRetriedFailureIds((previous) => {
+				const next = new Set(previous);
+				next.add(failureItemId);
+				return next;
+			});
+			void session.queueMessage(userInput).catch(() => {});
+		},
+		[session],
+	);
 	const storePage = session.page;
 	const anchors = useMemo(
 		() => (storePage ? providerHistoryAnchors(storePage) : []),
@@ -225,6 +246,16 @@ export function AgentChatTranscript({
 			<ChatTurnFailureSurfaceProvider
 				recovery={recovery}
 				offersModelPicker={offersModelPicker}
+				latestFailure={page.latestFailure}
+				retryTurn={
+					page.latestFailure &&
+					canSessionRetryFailedTurn(session, page.latestFailure.itemId, {
+						disabled,
+						retriedFailureItemIds: retriedFailureIds,
+					})
+						? retryFailedTurn
+						: undefined
+				}
 			>
 				<ProviderHistoryGapContext.Provider value={gaps}>
 					<ChatAttachmentTargetContext.Provider value={attachmentTarget}>

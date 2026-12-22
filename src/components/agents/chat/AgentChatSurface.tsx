@@ -60,6 +60,7 @@ export function AgentChatSurface({
 	return (
 		<AgentChatTranscript
 			session={session}
+			disabled={disabled}
 			typography={typography}
 			renderPending={renderPending}
 			onReady={onReady}

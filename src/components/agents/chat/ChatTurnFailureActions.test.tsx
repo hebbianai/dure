@@ -328,25 +328,108 @@ describe("a failed turn's actions", () => {
 		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
 	});
 
-	// The shared table offers to send a transient failure's message again; a
-	// surface offers only what it performs, and this one has no retry yet.
-	it("offer nothing of their own for a transient failure the desktop cannot retry", () => {
+	it("offer quiet Retry once for transient failures and resend through the queue", () => {
+		const overloaded = failedSession(
+			failedTurns({
+				reason: "provider_error",
+				cause: { error: "server_error", status: 529 },
+				words: "API Error: 529 Overloaded.",
+			}),
+		);
 		render(
-			<AgentChatSurface
-				session={failedSession(
-					failedTurns({
-						reason: "provider_error",
-						cause: { error: "server_error", status: 529 },
-						words: "API Error: 529 Overloaded.",
-					}),
-				)}
-				recovery={recoveryHandlers()}
-			/>,
+			<AgentChatSurface session={overloaded} recovery={recoveryHandlers()} />,
 		);
 		expect(
 			screen.getByText(t("agents.chat.turnFailure.providerUnavailable")),
 		).toBeTruthy();
-		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
+		const retry = button(t("common.retry"));
+		expect(retry).not.toBeNull();
+		expect(retry?.className).toContain("border-border");
+		expect(retry?.closest(".text-destructive")).toBeNull();
+		// Never auto-retries before the person presses Retry.
+		expect(overloaded.queueMessage).not.toHaveBeenCalled();
+
+		fireEvent.click(retry!);
+		expect(overloaded.queueMessage).toHaveBeenCalledTimes(1);
+		expect(overloaded.queueMessage).toHaveBeenCalledWith("finish the report");
+		// Once pressed, the same failed turn cannot be resent again.
+		expect(button(t("common.retry"))).toBeNull();
+		cleanup();
+
+		const lost = failedSession(
+			failedTurns({
+				reason: "provider_error",
+				cause: { error: "server_error", status: null },
+				words: "API Error: Connection dropped (ECONNRESET)",
+			}),
+		);
+		render(<AgentChatSurface session={lost} />);
+		expect(
+			screen.getByText(t("agents.chat.turnFailure.connectionLost")),
+		).toBeTruthy();
+		fireEvent.click(button(t("common.retry"))!);
+		expect(lost.queueMessage).toHaveBeenCalledTimes(1);
+		expect(lost.queueMessage).toHaveBeenCalledWith("finish the report");
+	});
+
+	it("withhold Retry when the provider may already have taken the turn or input is missing", () => {
+		const withAssistant = failedSession([
+			row(1, "message-1", {
+				type: "lifecycle",
+				state: "turn_started",
+				detail: null,
+			}),
+			row(2, "message-1", {
+				type: "message",
+				role: "user",
+				markdown: "finish the report",
+			}),
+			row(3, "message-1", {
+				type: "message",
+				role: "assistant",
+				markdown: "Started drafting...",
+			}),
+			row(4, "message-1", {
+				type: "provider_evidence",
+				namespace: "provider.claude",
+				kind: "turn_failure_cause",
+				value: { error: "server_error", status: 529 },
+			}),
+			row(5, "message-1", {
+				type: "lifecycle",
+				state: "turn_failed",
+				detail: "provider_error",
+			}),
+		]);
+		render(<AgentChatSurface session={withAssistant} />);
+		expect(button(t("common.retry"))).toBeNull();
+		cleanup();
+
+		const missingInput = failedSession(
+			failedTurns({
+				reason: "provider_error",
+				cause: { error: "server_error", status: 529 },
+			}),
+		);
+		missingInput.page = {
+			...missingInput.page!,
+			latestFailure: {
+				...missingInput.page!.latestFailure!,
+				userInput: null,
+			},
+		};
+		render(<AgentChatSurface session={missingInput} />);
+		expect(button(t("common.retry"))).toBeNull();
+		cleanup();
+
+		const locked = failedSession(
+			failedTurns({
+				reason: "provider_error",
+				cause: { error: "server_error", status: 529 },
+			}),
+		);
+		render(<AgentChatSurface session={locked} disabled />);
+		expect(button(t("common.retry"))).toBeNull();
 	});
 
 	it("offer nothing more once a move to another account answered the failure", () => {
