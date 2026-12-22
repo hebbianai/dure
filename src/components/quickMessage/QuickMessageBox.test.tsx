@@ -92,6 +92,32 @@ describe("the quick message box (#3098)", () => {
 		expect(quickAsks()).toEqual([{ kind: "write", seq: 2, to: lead.id, body: "Ship" }]);
 	});
 
+	it("sends the words of a person who types without a pause as they go, never waiting for the keys to stop", async () => {
+		vi.useFakeTimers();
+		await show();
+		// A key each 60 ms: the words go 100 ms after the first that has not
+		// gone, whatever is typed meanwhile.
+		fireEvent.change(field(), { target: { value: "S" } });
+		act(() => void vi.advanceTimersByTime(60));
+		fireEvent.change(field(), { target: { value: "Sh" } });
+		act(() => void vi.advanceTimersByTime(60));
+		fireEvent.change(field(), { target: { value: "Shi" } });
+		act(() => void vi.advanceTimersByTime(60));
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "write", seq: 2, to: lead.id, body: "Sh" }]);
+		fireEvent.change(field(), { target: { value: "Ship" } });
+		act(() => void vi.advanceTimersByTime(60));
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([
+			{ kind: "write", seq: 2, to: lead.id, body: "Sh" },
+			{ kind: "write", seq: 4, to: lead.id, body: "Ship" },
+		]);
+		// Nothing more goes once all of it went.
+		act(() => void vi.advanceTimersByTime(1_000));
+		await settleQuickWindow();
+		expect(quickAsks()).toHaveLength(2);
+	});
+
 	it("is read-only while its words are on their way, and says why a post was refused", async () => {
 		await show(state({ draft: draft({ body: "Ship it", sending: true }) }));
 		expect(field()).toHaveProperty("readOnly", true);
@@ -151,11 +177,51 @@ describe("the quick message box (#3098)", () => {
 		]);
 		fireEvent.keyDown(search(), { key: "ArrowDown" });
 		fireEvent.keyDown(search(), { key: "Enter" });
-		// Until the main window has it, nothing of another's is shown or written.
-		expect(field("fixer")).toHaveProperty("readOnly", true);
-		fireEvent.change(field("fixer"), { target: { value: "x" } });
+		// Until the main window has it, nothing of another's is shown.
+		expect(field("fixer")).toHaveProperty("value", "");
 		await settleQuickWindow();
 		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: far.id }]);
+	});
+
+	it("takes keys at once for the one just chosen, tells none of them and sends nothing until the main window said what that one's draft holds, then writes them after it", async () => {
+		vi.useFakeTimers();
+		await show(state({ draft: draft({ body: "For the lead" }) }));
+		const send = () => screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
+		fireEvent.keyDown(field(), { key: "Tab" });
+		fireEvent.change(search(), { target: { value: "fix" } });
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		fireEvent.keyDown(search(), { key: "Enter" });
+		// A main window that is slow to answer loses the person no key.
+		expect(field("fixer")).toHaveProperty("readOnly", false);
+		fireEvent.change(field("fixer"), { target: { value: "He" } });
+		fireEvent.change(field("fixer"), { target: { value: "Hello" } });
+		expect(field("fixer")).toHaveProperty("value", "Hello");
+		// The box does not know the draft these words would be written over.
+		expect(send().disabled).toBe(true);
+		fireEvent.keyDown(field("fixer"), { key: "Enter" });
+		act(() => void vi.advanceTimersByTime(1_000));
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: far.id }]);
+		expect(field("fixer")).toHaveProperty("value", "Hello");
+		// A state from before the choice was applied changes nothing of that.
+		await answerQuickWindow(state({ draft: draft({ body: "For the lead" }) }));
+		expect(field("fixer")).toHaveProperty("value", "Hello");
+		// The answer: that one's own draft stays, and the words follow it.
+		await answerQuickWindow(
+			state({ chosen: far.id, draft: draft({ body: "Fixer's own" }), applied: { from: quickBoxRun(), seq: 1 } }),
+		);
+		expect(field("fixer")).toHaveProperty("value", "Fixer's own\nHello");
+		expect(send().disabled).toBe(false);
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([
+			{ kind: "choose", seq: 1, id: far.id },
+			{ kind: "write", seq: 4, to: far.id, body: "Fixer's own\nHello" },
+		]);
+		// From then on the words go as typed, and Enter sends them.
+		fireEvent.change(field("fixer"), { target: { value: "Fixer's own\nHello there" } });
+		fireEvent.keyDown(field("fixer"), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks().slice(2)).toEqual([{ kind: "send", seq: 6, to: far.id, body: "Fixer's own\nHello there" }]);
 	});
 
 	it("brings the row the arrows reach into view, the last ones too, for a window too short for the list", async () => {
@@ -355,6 +421,43 @@ describe("the quick message box (#3098)", () => {
 		fireEvent.keyDown(field("codex"), { key: "Enter" });
 		await settleQuickWindow();
 		expect(quickAsks()).toEqual([{ kind: "send", seq: 1, to: codex.id, body: "Next, the tests" }]);
+	});
+
+	it("sends at once, by Enter, words typed in place of ones the composer held Send for, and none where it holds Send whatever the words", async () => {
+		vi.useFakeTimers();
+		const chatty: QuickRecipient = { id: "local\nchatty", name: "chatty", waits: false, kind: "prompt", files: true };
+		const shown = (more: Partial<NonNullable<QuickMessageState["draft"]>> = {}) =>
+			state({ recipients: [lead, chatty], chosen: chatty.id, draft: draft(more) });
+		const send = () => screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
+		// One of Dure's own commands: Send is off for those words.
+		const command = { body: "/clear", held: "", heldForWords: "/clear", inDure: t("app.quickMessage.commandInDure", { command: "/clear" }) };
+		await show(shown(command));
+		expect(send().disabled).toBe(true);
+		fireEvent.keyDown(field("chatty"), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([]);
+		// Other words, and Enter before the main window heard of them: they go
+		// to the composer with the Send, which answers for them.
+		fireEvent.change(field("chatty"), { target: { value: "Ship it" } });
+		fireEvent.keyDown(field("chatty"), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "send", seq: 2, to: chatty.id, body: "Ship it" }]);
+		// The words went with the Send: none go again after it.
+		act(() => void vi.advanceTimersByTime(1_000));
+		await settleQuickWindow();
+		expect(quickAsks()).toHaveLength(1);
+
+		// A hold that is not of the words (the session ended): changed words
+		// are written, and Enter sends none of them.
+		await answerQuickWindow({
+			...shown({ body: "Ship it", held: "", inDure: t("agents.chat.providerExited") }),
+			applied: { from: quickBoxRun(), seq: 2 },
+		});
+		fireEvent.change(field("chatty"), { target: { value: "Ship it now" } });
+		fireEvent.keyDown(field("chatty"), { key: "Enter" });
+		act(() => void vi.advanceTimersByTime(150));
+		await settleQuickWindow();
+		expect(quickAsks().slice(1)).toEqual([{ kind: "write", seq: 3, to: chatty.id, body: "Ship it now" }]);
 	});
 
 	it("says in its one line what only Dure can do for the agent, beside a button that opens Dure on it, with Send on or off as the composer says", async () => {

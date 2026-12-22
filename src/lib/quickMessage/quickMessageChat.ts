@@ -38,13 +38,20 @@ export interface QuickChatComposer {
 	exitedSendReturning: boolean;
 	/** What the agent waits for the person to answer, as its card is headed. */
 	waitsFor?: string;
-	/** The one of Dure's own commands the draft names, as typed. */
-	command?: string;
+	/** The one of Dure's own commands the draft names, as typed, and the
+	 * draft's words that name it. */
+	command?: { named: string; words: string };
+	/** The draft is a message the person sent in Work, taken back from the
+	 * agent's queue to be edited: sent, it goes back to Work as that message. */
+	editsWorkMessage?: boolean;
 }
 
 /** What the port says of Send: `held` while the composer takes no message,
  * with its words; `inDure`, the line of what only Dure can do; `sending`. */
-type QuickChatSays = Pick<QuickPromptPort, "held" | "unread" | "inDure" | "inDurePane" | "sending">;
+type QuickChatSays = Pick<
+	QuickPromptPort,
+	"held" | "heldForWords" | "unread" | "inDure" | "inDurePane" | "sending"
+>;
 
 /** Send is off for now, and the composer has no words for it here. A draft
  * on its way between windows is such a state: the host says that, in the
@@ -116,9 +123,18 @@ export function quickChatSays(composer: QuickChatComposer): QuickChatSays {
 	}
 	// Send is open, or closed only for an empty draft, which the box sees
 	// itself. One of Dure's own commands runs on the agent's pane alone: the
-	// way to Dure leads there, not to Work's column, which runs neither.
+	// way to Dure leads there, not to Work's column, which runs neither. It
+	// is held for those words only: other words are a message again.
 	if (composer.command !== undefined) {
-		return { ...dureActs(t("app.quickMessage.commandInDure", { command: composer.command })), inDurePane: true };
+		return {
+			...dureActs(t("app.quickMessage.commandInDure", { command: composer.command.named })),
+			heldForWords: composer.command.words,
+			inDurePane: true,
+		};
 	}
-	return { sending: false, ...(composer.waitsFor ? { inDure: composer.waitsFor } : {}) };
+	// What the agent waits on comes first. Then what the composer heads a
+	// message of Work's with while it is edited: the box shows its words, and
+	// Dure the rest of it (its files, and the way to drop it).
+	const inDure = composer.waitsFor || (composer.editsWorkMessage ? t("agents.chat.editingWorkMessage") : undefined);
+	return { sending: false, ...(inDure ? { inDure } : {}) };
 }

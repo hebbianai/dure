@@ -3,6 +3,7 @@ import {
 	mirrorAttach,
 	mirrorAwaitsSend,
 	mirrorChoose,
+	mirrorChoosing,
 	mirrorDetach,
 	mirrorOn,
 	mirrorSend,
@@ -315,6 +316,71 @@ describe("the quick message box's words", () => {
 		mirror = take(mirror, state({ rev: 3, chosen: "ray", body: "For Ray", applied: { from: "box-1", seq: 1 } }));
 		expect(mirror).toMatchObject({ to: "ray", body: "For Ray" });
 		expect(mirrorWaits(mirror)).toBe(false);
+	});
+
+	it("keeps what is typed while a choice waits for its answer, tells none of it, then writes it once after what the chosen one's draft holds", () => {
+		let mirror = take(quickMirror("box-1"), state({ body: "For the lead" }));
+		mirror = mirrorChoose(mirror, "ray");
+		expect(mirrorChoosing(mirror)).toBe(true);
+		mirror = mirrorWrite(mirror, "He");
+		mirror = mirrorWrite(mirror, "Hello");
+		// A state from before the choice was applied: the words stay as typed,
+		// and nothing is told.
+		const before = mirrorState(mirror, state({ rev: 2, body: "For the lead" }));
+		expect(before?.asks).toEqual([]);
+		mirror = before?.mirror ?? mirror;
+		expect(mirror).toMatchObject({ to: "ray", body: "Hello" });
+		expect(mirrorChoosing(mirror)).toBe(true);
+
+		// Ray's draft was empty: the words are it, written as typed on the
+		// state that said so.
+		const ray = (body: string, seq: number, rev = 3) => state({ rev, chosen: "ray", body, applied: { from: "box-1", seq } });
+		const empty = mirrorState(mirror, ray("", 1));
+		expect(empty?.asks).toEqual([{ kind: "write", seq: 4, to: "ray", body: "Hello" }]);
+		expect(empty?.mirror).toMatchObject({ to: "ray", body: "Hello", awaits: null, seq: 4 });
+		expect(empty && mirrorOn(empty.mirror)).toEqual({ host: "host-1", rev: 3 });
+
+		// Ray's draft held words: they stay, and what was typed follows them
+		// on a line of its own.
+		const kept = mirrorState(mirror, ray("For Ray", 1));
+		expect(kept?.asks).toEqual([{ kind: "write", seq: 4, to: "ray", body: "For Ray\nHello" }]);
+		expect(kept?.mirror).toMatchObject({ to: "ray", body: "For Ray\nHello", awaits: null });
+		expect(mirrorState(mirror, ray("For Ray\n", 1))?.mirror.body).toBe("For Ray\nHello");
+
+		// Until the main window applied that write, an echo of the draft
+		// before it takes nothing back; then the box follows it again.
+		mirror = take(kept?.mirror ?? mirror, ray("For Ray", 1, 4));
+		expect(mirror.body).toBe("For Ray\nHello");
+		expect(mirrorWaits(mirror)).toBe(false);
+		mirror = take(mirror, ray("For Ray\nHello now", 4, 5));
+		expect(mirror.body).toBe("For Ray\nHello now");
+		expect(mirrorOn(mirror)).toEqual({ host: "host-1", rev: 5 });
+	});
+
+	it("shows the state as it is where a choice was not taken, whatever was typed meanwhile, and waits for none of those words", () => {
+		let mirror = take(quickMirror("box-1"), state({ body: "For the lead" }));
+		mirror = mirrorChoose(mirror, "ray");
+		mirror = mirrorWrite(mirror, "Hello");
+		const refused = mirrorState(mirror, state({ rev: 2, body: "For the lead", applied: { from: "box-1", seq: 1 } }));
+		expect(refused?.asks).toEqual([]);
+		expect(refused?.mirror).toMatchObject({ to: "lead", body: "For the lead", awaits: null });
+	});
+
+	it("keeps a file added while a choice waits beside the words typed then, and waits as before where only a file was added", () => {
+		const chosen = mirrorChoose(take(quickMirror("box-1"), state({})), "ray");
+		const added = mirrorAttach(chosen, [{ fileName: "a.txt", mediaType: "text/plain", bytes: 4 }]).mirror;
+		const ray = (seq: number, rev: number) => state({ rev, chosen: "ray", body: "For Ray", applied: { from: "box-1", seq } });
+		// The file alone: the choice applied and the attach not yet, the box
+		// still waits, with no words of its own to write.
+		const alone = mirrorState(added, ray(1, 2));
+		expect(alone?.asks).toEqual([]);
+		expect(alone?.mirror).toMatchObject({ body: "", files: [{ fileName: "a.txt" }] });
+		expect(take(alone?.mirror ?? added, ray(2, 3))).toMatchObject({ body: "For Ray", files: [], awaits: null });
+		// With words: they go after Ray's, and the file stays shown until the
+		// main window answered for it.
+		const typed = mirrorState(mirrorWrite(added, "Hello"), ray(1, 2));
+		expect(typed?.asks).toEqual([{ kind: "write", seq: 4, to: "ray", body: "For Ray\nHello" }]);
+		expect(typed?.mirror).toMatchObject({ body: "For Ray\nHello", files: [{ fileName: "a.txt" }] });
 	});
 
 	it("waits for a Send to be taken in hand", () => {

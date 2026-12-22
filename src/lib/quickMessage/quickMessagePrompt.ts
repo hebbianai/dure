@@ -105,6 +105,11 @@ export interface QuickPromptPort {
 	 * none for it, or has not read the conversation yet. Absent while Send is
 	 * open. */
 	held?: string;
+	/** The draft's words `held` is said of, where it takes no prompt only for
+	 * what they are (one of Dure's own commands, which is not sent as a
+	 * message): its Send, asked for with other words in the draft, answers
+	 * for those at the render that shows them. */
+	heldForWords?: string;
 	/** It has not read the conversation, or read nothing of it to show: it
 	 * says nothing yet of whether it takes a prompt. */
 	unread?: true;
@@ -223,6 +228,7 @@ export function quickPromptDraft(
 		})),
 		sending: port?.sending === true,
 		...(held === undefined ? {} : { held }),
+		...(held !== undefined && says?.heldForWords !== undefined ? { heldForWords: says.heldForWords } : {}),
 		...(port?.failure ? { failure: port.failure } : {}),
 		...(says?.inDure ? { inDure: says.inDure } : {}),
 	};

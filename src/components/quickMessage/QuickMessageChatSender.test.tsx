@@ -3,6 +3,7 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isAgentUnread, useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { openWorkMessage } from "@/lib/agents/attachmentPrompt";
 import type {
 	AgentPendingRequestV1,
 	AgentTimelinePageV1,
@@ -28,6 +29,7 @@ import { agentFixture } from "@/test/agentFixtures";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { Agent, Project } from "@/types";
+import workMessages from "../../../crates/dure-app/testdata/work-message-v1.json";
 
 const mocks = vi.hoisted(() => ({
 	/** The backend's conversation client, as the test at hand answers. */
@@ -610,6 +612,39 @@ describe("QuickMessageChatSender", () => {
 		expect(deliverInput).toHaveBeenCalledOnce();
 	});
 
+	it("says of a message of Work's that is being edited what the composer heads it with, takes its slash for the person's text as the composer does, and sends it by the composer's own send", async () => {
+		const [{ prompt }] = workMessages.messages;
+		const words = openWorkMessage(prompt)?.words ?? "";
+		const { chat, deliverInput, delivered } = stage((chat) => withRows(chat.page(), commandsRow(2)));
+		want(chat);
+		const { submit } = await composer();
+		// Taken back from the agent's queue into its composer, in Dure.
+		const workMessage = { clientMessageId: "team-mention-0123456789abcdef0123456789abcdef", input: prompt };
+		act(() => {
+			useStore.getState().updateChatDraft(chat.draft, () => ({ text: words, attachments: [], workMessage }));
+			port()?.edited();
+		});
+		expect(words).not.toBe("");
+		expect(draftText(chat)).toBe(words);
+		// Send stays on, beside the composer's heading and the way to Dure,
+		// which shows the rest of that message.
+		expect(says()).toMatchObject({ held: undefined, inDure: t("agents.chat.editingWorkMessage") });
+		expect(port()?.inDurePane).toBeUndefined();
+		// A slash there names no command of Dure's.
+		act(() => {
+			useStore.getState().updateChatDraft(chat.draft, (draft) => ({ ...draft, text: "/clear the cache first" }));
+			port()?.edited();
+		});
+		expect(says()).toMatchObject({ held: undefined, inDure: t("agents.chat.editingWorkMessage") });
+		expect(port()?.heldForWords).toBeUndefined();
+		expect(await sendBy(submit)).toBe("sent");
+		expect(deliverInput).toHaveBeenCalledOnce();
+		expect(delivered()).toContain("/clear the cache first");
+		// Sent, the draft is no message of Work's any more.
+		expect(draftText(chat)).toBe("");
+		expect(says().inDure).toBeUndefined();
+	});
+
 	it("passes a provider's command as the composer does, and says the composer's own notice for one that did not run", async () => {
 		const { chat, deliverInput, delivered, changed } = stage((chat) => withRows(chat.page(), commandsRow(2)));
 		want(chat);
@@ -755,6 +790,39 @@ describe("QuickMessageChatSender", () => {
 		expect(host.last()?.draft).not.toHaveProperty("held");
 		expect(host.last()?.draft).not.toHaveProperty("inDure");
 		// Sent once, and the box hides.
+		await host.tell({ kind: "send", seq: 4, to: chat.row, body: "Ship it" });
+		await waitFor(() => expect(host.hide).toHaveBeenCalledOnce());
+		expect(deliverInput).toHaveBeenCalledOnce();
+		expect(delivered()).toContain("Ship it");
+		expect(draftText(chat)).toBe("");
+	});
+
+	it("sends at once the words the box enters in place of one of Dure's own commands, and none where they name another", async () => {
+		const { chat, deliverInput, delivered } = stage();
+		const host = hostOver(chat);
+		await host.tell({ kind: "opened", opening: 1 });
+		await host.tell({ kind: "choose", seq: 1, id: chat.row });
+		await composer();
+		await host.tell({ kind: "write", seq: 2, to: chat.row, body: "/clear" });
+		await waitFor(() =>
+			expect(host.last()?.draft).toMatchObject({ body: "/clear", held: "", heldForWords: "/clear" }),
+		);
+		// Another of them, entered in its place: the composer is asked for the
+		// words the Send brought, and sends none of them either.
+		await host.tell({ kind: "send", seq: 3, to: chat.row, body: "/model" });
+		await waitFor(() =>
+			expect(host.last()?.draft).toMatchObject({
+				body: "/model",
+				sending: false,
+				held: "",
+				heldForWords: "/model",
+				inDure: t("app.quickMessage.commandInDure", { command: "/model" }),
+			}),
+		);
+		expect(deliverInput).not.toHaveBeenCalled();
+		expect(host.hide).not.toHaveBeenCalled();
+		// Words, entered before this window heard of them: sent once, by the
+		// first Enter, and the box hides.
 		await host.tell({ kind: "send", seq: 4, to: chat.row, body: "Ship it" });
 		await waitFor(() => expect(host.hide).toHaveBeenCalledOnce());
 		expect(deliverInput).toHaveBeenCalledOnce();

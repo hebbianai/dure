@@ -150,13 +150,17 @@ describe("what a Chat agent's composer says to the quick message box", () => {
 			),
 		).toEqual(exited);
 		// What waits or is typed says nothing over it.
-		expect(quickChatSays(composer({ providerExited: true }, { waitsFor: "Read file", command: "/clear" }))).toEqual(exited);
+		expect(
+			quickChatSays(composer({ providerExited: true }, { waitsFor: "Read file", command: { named: "/clear", words: "/clear" } })),
+		).toEqual(exited);
 	});
 
 	it("turns Send off for one of Dure's own commands, names it, and shows the way to the agent's pane in Dure, which alone runs it", () => {
 		for (const command of ["/clear", "/model"]) {
-			expect(quickChatSays(composer({}, { command }))).toEqual({
+			// Held for those words alone, as written: other words are a message.
+			expect(quickChatSays(composer({}, { command: { named: command, words: ` ${command} ` } }))).toEqual({
 				held: "",
+				heldForWords: ` ${command} `,
 				sending: false,
 				inDure: t("app.quickMessage.commandInDure", { command }),
 				inDurePane: true,
@@ -166,13 +170,32 @@ describe("what a Chat agent's composer says to the quick message box", () => {
 		expect(quickChatSays(composer({}, { waitsFor: "Read file" }))).not.toHaveProperty("inDurePane");
 		expect(quickChatSays(composer({ providerExited: true }))).not.toHaveProperty("inDurePane");
 		// Over what the agent waits for: it is what the person is doing now.
-		expect(quickChatSays(composer({}, { command: "/clear", waitsFor: "Read file" })).inDure).toBe(
+		const clear = { named: "/clear", words: "/clear" };
+		expect(quickChatSays(composer({}, { command: clear, waitsFor: "Read file" })).inDure).toBe(
 			t("app.quickMessage.commandInDure", { command: "/clear" }),
 		);
-		// Not over a rule that closes Send for now.
-		expect(quickChatSays(composer({ sessionSending: true }, { command: "/clear" }))).toEqual({
+		// Not over a rule that closes Send for now, which is of no words.
+		expect(quickChatSays(composer({ sessionSending: true }, { command: clear }))).toEqual({
 			held: t("agents.nativeChat.reason.sending"),
 			sending: true,
 		});
+		for (const rule of [{ providerExited: true }, { sessionReady: false }, { switching: true }, { draftMoving: true }]) {
+			expect(quickChatSays(composer(rule, { command: clear }))).not.toHaveProperty("heldForWords");
+		}
+	});
+
+	it("leaves Send on for a message of Work's that is being edited, and says so in the composer's heading, with the way to Dure", () => {
+		const editing = { sending: false, inDure: t("agents.chat.editingWorkMessage") };
+		expect(quickChatSays(composer({}, { editsWorkMessage: true }))).toEqual(editing);
+		// Also with its words deleted: it is still that message.
+		expect(quickChatSays(composer({ hasContent: false }, { editsWorkMessage: true }))).toEqual(editing);
+		// What the agent waits on comes first, and a rule that closes Send.
+		expect(quickChatSays(composer({}, { editsWorkMessage: true, waitsFor: "Read file" })).inDure).toBe("Read file");
+		expect(quickChatSays(composer({ providerExited: true }, { editsWorkMessage: true })).inDure).toBe(
+			t("agents.chat.providerExited"),
+		);
+		expect(quickChatSays(composer({ switching: true }, { editsWorkMessage: true }))).not.toHaveProperty("inDure");
+		// It leads to the agent's row in Work, where the composer shows it.
+		expect(quickChatSays(composer({}, { editsWorkMessage: true }))).not.toHaveProperty("inDurePane");
 	});
 });

@@ -51,8 +51,15 @@ describe("readQuickMessageState", () => {
 			},
 		};
 		expect(readQuickMessageState(JSON.parse(JSON.stringify(prompt)))).toEqual(prompt);
+		// A hold that is of the draft's own words says so, and only a hold does.
+		const ofWords = { ...prompt, draft: { ...prompt.draft!, body: "/clear", heldForWords: "/clear" } };
+		expect(readQuickMessageState(JSON.parse(JSON.stringify(ofWords)))).toEqual(ofWords);
+		const { held: _, ...open } = ofWords.draft;
+		expect(readQuickMessageState({ ...prompt, draft: open })?.draft).not.toHaveProperty("heldForWords");
 		for (const draft of [
 			{ ...prompt.draft, held: 3 },
+			{ ...prompt.draft, heldForWords: true },
+			{ ...prompt.draft, heldForWords: 3 },
 			{ ...prompt.draft, failure: "failed" },
 			{ ...prompt.draft, failure: { detail: "backend_unreachable" } },
 			{ ...prompt.draft, failure: { message: "Failed.", over: false } },

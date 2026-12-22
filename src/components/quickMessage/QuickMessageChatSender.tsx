@@ -58,6 +58,8 @@ export function QuickMessageChatSender({
 		({ shown }) => session.draftIdentity.backendProfileId === "local" && shown.updatingData,
 	);
 	const waits = session.page?.pendingRequests[0]?.request;
+	// In a message of Work's a slash is the person's text, as in the composer.
+	const named = send.editsWorkMessage ? undefined : dureCommandNamed(send.draft);
 	// Whether it has said anything of Send since it stands: until then a
 	// session that is still connecting says nothing, and after that it says
 	// that it connects.
@@ -75,7 +77,8 @@ export function QuickMessageChatSender({
 		uploadingHost: send.uploadingHost,
 		exitedSendReturning: send.exitedSendReturning,
 		waitsFor: waits && pendingRequestHeading(waits),
-		command: dureCommandNamed(send.draft),
+		command: named === undefined ? undefined : { named, words: send.draft },
+		editsWorkMessage: send.editsWorkMessage,
 	});
 	if (!says.unread && !said) setSaid(true);
 
@@ -102,11 +105,12 @@ export function QuickMessageChatSender({
 		return commandNotice ? { message: commandNotice } : undefined;
 	}, [attachmentError?.message, attachmentError?.detail, attachmentError?.cause, attachmentError?.atMs, commandNotice]);
 
-	const { held, unread, inDure, inDurePane, sending } = says;
+	const { held, heldForWords, unread, inDure, inDurePane, sending } = says;
 	useEffect(() => {
 		useQuickPrompt.getState().hand({
 			row,
 			...(held === undefined ? {} : { held }),
+			...(heldForWords === undefined ? {} : { heldForWords }),
 			...(unread ? { unread: true as const } : {}),
 			...(inDure === undefined ? {} : { inDure }),
 			...(inDurePane ? { inDurePane } : {}),
@@ -115,7 +119,7 @@ export function QuickMessageChatSender({
 			submit,
 			edited,
 		});
-	}, [row, held, unread, inDure, inDurePane, failure, sending, submit, edited]);
+	}, [row, held, heldForWords, unread, inDure, inDurePane, failure, sending, submit, edited]);
 	useQuickPromptPortReturned(row);
 	return null;
 }

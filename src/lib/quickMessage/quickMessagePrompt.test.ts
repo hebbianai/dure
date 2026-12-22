@@ -116,6 +116,24 @@ describe("quickPromptDraft", () => {
 		});
 		expect(shown({ inDure: "" })).not.toHaveProperty("inDure");
 	});
+
+	it("says which words Send is held for, where the composer holds it for the words alone, and nothing of words otherwise", () => {
+		const shown = (more: Partial<QuickPromptPort>, lost = false) =>
+			quickPromptDraft({ text: "/clear", attachments: [] }, { fileId: () => "", port: port("local\nclaude", more), lost });
+		expect(shown({ held: "", heldForWords: "/clear", inDure: "/clear runs in Dure" })).toEqual({
+			body: "/clear",
+			files: [],
+			sending: false,
+			held: "",
+			heldForWords: "/clear",
+			inDure: "/clear runs in Dure",
+		});
+		// Of no hold, of one the composer has not said yet, or of one the box
+		// lost, no words are named.
+		expect(shown({ heldForWords: "/clear" })).not.toHaveProperty("heldForWords");
+		expect(shown({ held: "", unread: true, heldForWords: "/clear" })).not.toHaveProperty("heldForWords");
+		expect(shown({ held: "", heldForWords: "/clear" }, true)).not.toHaveProperty("heldForWords");
+	});
 });
 
 describe("quickChatPromptAgent", () => {

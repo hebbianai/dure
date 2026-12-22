@@ -84,7 +84,11 @@ export function QuickMessageBox({
 	const said = held ?? (locked ? t("agents.nativeChat.reason.sending") : undefined);
 	const inDure = said ? undefined : draft?.inDure;
 	const line = said || inDure;
-	const readOnly = !state || !recipient || mirrorWaits(mirror) || sending || fixed;
+	// The main window has not said yet what the draft of the one just chosen
+	// holds, or has a Send of the box to answer: no Send goes meanwhile. The
+	// field takes words all the same while a choice waits (`mirrorState`).
+	const waits = mirrorWaits(mirror);
+	const readOnly = !state || !recipient || sending || fixed;
 	const chips: QuickChip[] = mirrorFiles(mirror, draft?.files ?? []);
 	const pickerShown = state !== undefined && !locked && (picking || mirror.to === null);
 	// The one written to went away under the person's hands: the list opened
@@ -134,7 +138,11 @@ export function QuickMessageBox({
 
 	const send = () => {
 		const now = session.latest();
-		if (readOnly || now.to === null || held !== undefined) return;
+		if (readOnly || mirrorWaits(now) || now.to === null) return;
+		// The composer takes no prompt. Where it said so only of the words the
+		// draft held (one of Dure's own commands) and the field holds others
+		// by now, they go to it with the Send, and it answers for them.
+		if (held !== undefined && (draft?.heldForWords === undefined || draft.heldForWords === now.body)) return;
 		// A file still being read goes with it: this comes back once it is in.
 		if (attachments.deferSubmit()) return;
 		// Files the box shows count, the main window's and its own on their way.
@@ -328,7 +336,7 @@ export function QuickMessageBox({
 				action={
 					<ChatComposerSendButton
 						label={t("agents.chat.send")}
-						disabled={readOnly || held !== undefined || (!mirror.body.trim() && chips.length === 0)}
+						disabled={readOnly || waits || held !== undefined || (!mirror.body.trim() && chips.length === 0)}
 					/>
 				}
 			/>

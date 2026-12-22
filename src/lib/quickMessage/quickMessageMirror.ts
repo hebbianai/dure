@@ -3,7 +3,9 @@
 // main window, and takes the main window's words only once it has applied
 // every edit the box sent: an older echo never takes back what was typed
 // since. Shown again, it takes keys at once too, and tells the main window
-// what they changed only once that has said what the draft is now.
+// what they changed only once that has said what the draft is now. So it
+// does for the one just chosen: what is typed before the main window said
+// what that one's draft holds goes after it, once it has.
 import type { QuickMessageAsk, QuickMessageState, QuickStateRef } from "@/lib/quickMessage/quickMessageProtocol";
 
 /** A file the box added that the main window has not answered for yet:
@@ -32,8 +34,10 @@ export interface QuickMirror {
 	me: string;
 	/** The box's last edit, counted from one; none sent yet is 0. */
 	seq: number;
-	/** The choice or the Send the main window has not applied yet: until it
-	 * has, the words shown are not the recipient's, or are on their way. */
+	/** The choice or the Send the main window has not applied yet. Until it
+	 * applied a choice, the box does not know the chosen one's draft: words
+	 * typed meanwhile stay here, told to nobody, and no Send goes
+	 * (`mirrorState`). Until it applied a Send, the words are on their way. */
 	awaits: { seq: number; for: "choice" | "send" } | null;
 	/** The run of the main window last heard, and its last state's number. */
 	host?: string;
@@ -141,6 +145,12 @@ export function mirrorOn(mirror: QuickMirror): QuickStateRef {
  * nothing typed on what an earlier showing left is written over a draft
  * that changed since, and no Send of it goes.
  *
+ * Words typed while a choice waited for its answer were typed on a field
+ * shown empty. The answer says what the chosen one's draft holds: they go
+ * after that, on a line of their own, and are told to the main window now,
+ * as typed on that state. Where the choice was not taken, the box shows
+ * the state as it is.
+ *
  * After that the words and the recipient follow the main window's only once
  * it applied the box's last edit; until then they stay as typed. Then the
  * box shows the draft as the main window holds it, also where that draft
@@ -177,6 +187,20 @@ export function mirrorState(mirror: QuickMirror, state: QuickMessageState): Quic
 	// A file the main window answered for is in its draft, or was refused.
 	const answered = state.applied.from === mirror.me ? state.applied.seq : 0;
 	const files = mirror.files.filter((file) => file.seq > answered);
+	// Words typed for the one just chosen, whose draft this state is the
+	// first to tell.
+	if (mirror.awaits?.for === "choice" && answered >= mirror.awaits.seq && mirror.body !== "") {
+		const { to } = mirror;
+		if (to === null || state.chosen !== to) return { mirror: { ...shown, files }, asks: [] };
+		const theirs = state.draft?.body ?? "";
+		const body = theirs === "" ? mirror.body : `${theirs}${theirs.endsWith("\n") ? "" : "\n"}${mirror.body}`;
+		// Numbered anew: what goes now is the last thing the box did.
+		const seq = mirror.seq + 1;
+		return {
+			mirror: { ...next, awaits: null, on: state.rev, seq, body, files },
+			asks: [{ kind: "write", seq, to, body }],
+		};
+	}
 	if (mirror.seq > next.settled && answered < mirror.seq) return { mirror: { ...next, files }, asks: [] };
 	// Words of this box that had nobody to be kept for, theirs gone: they are
 	// only here, and stay shown with nobody to go to until the person picks
@@ -212,9 +236,15 @@ function restarted(next: QuickMirror, state: QuickMessageState): QuickMirrorVerd
 }
 
 /** Whether the box waits for the main window to apply a choice or a Send:
- * the field takes no words meanwhile. */
+ * no Send goes meanwhile. */
 export function mirrorWaits(mirror: QuickMirror): boolean {
 	return mirror.awaits !== null;
+}
+
+/** Whether the main window has not said yet what the draft of the one just
+ * chosen holds: words typed meanwhile are told to nobody until it has. */
+export function mirrorChoosing(mirror: QuickMirror): boolean {
+	return mirror.awaits?.for === "choice";
 }
 
 /** Whether a Send of the box is on its way to the main window. */

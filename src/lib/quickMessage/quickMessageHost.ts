@@ -441,8 +441,13 @@ export function installQuickMessageHost({
 	 * the showing Send was pressed in. */
 	const sendPrompt = async (target: QuickTarget, from: QuickOpening | undefined) => {
 		const port = portOf(target);
-		// Its composer takes no prompt now, or does not run yet: the draft stays.
-		if (!port || port.held !== undefined || going !== undefined) return;
+		// Its composer does not run yet, or a Send of it is on its way.
+		if (!port || going !== undefined) return;
+		// It takes no prompt now: the draft stays. Not where it said so only of
+		// other words than the draft holds now (`heldForWords`): it has not
+		// drawn these yet, and its Send answers for them once it has.
+		const words = target.prompt && promptDraft(target.prompt).text;
+		if (port.held !== undefined && (port.heldForWords === undefined || port.heldForWords === words)) return;
 		let sent: NativeAgentPromptSent | undefined;
 		going = target.recipient.id;
 		try {

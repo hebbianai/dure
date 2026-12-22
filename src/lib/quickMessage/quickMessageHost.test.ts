@@ -784,6 +784,60 @@ describe("installQuickMessageHost", () => {
 		expect(chatComposer.submit).not.toHaveBeenCalled();
 	});
 
+	it("asks the agent's composer for a Send of other words than the ones it held Send for, which it has not drawn yet, and for none of those very words", async () => {
+		const host = rig();
+		const chat: QuickTarget = { ...codex, prompt: { ...(codex.prompt as QuickPromptAgent), read: "", chat: true } };
+		host.setTargets([lead, chat]);
+		const chatComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: chat.recipient.id });
+		await host.tell({ kind: "write", seq: 2, to: chat.recipient.id, body: "/clear" });
+		// One of Dure's own commands: Send is off for those words, and the box
+		// is told which they are.
+		const held = { held: "", heldForWords: "/clear", inDure: "/clear runs in Dure", inDurePane: true as const };
+		chatComposer.say(held);
+		await host.flush();
+		expect(host.last().draft).toEqual({
+			body: "/clear",
+			files: [],
+			sending: false,
+			held: "",
+			heldForWords: "/clear",
+			inDure: "/clear runs in Dure",
+		});
+		// Enter on those words: nothing is asked of the composer.
+		await host.tell({ kind: "send", seq: 3, to: chat.recipient.id, body: "/clear" });
+		expect(chatComposer.submit).not.toHaveBeenCalled();
+		// Enter on other words, before the composer has drawn them: it is
+		// asked, and answers for them. Here it sends them.
+		await host.tell({ kind: "send", seq: 4, to: chat.recipient.id, body: "Ship it" });
+		expect(codexDraft().text).toBe("Ship it");
+		expect(chatComposer.submit).toHaveBeenCalledOnce();
+		expect(host.last().draft).toMatchObject({ body: "Ship it", sending: true });
+		chatComposer.answer("sent");
+		await host.flush();
+		expect(host.deps.hide).toHaveBeenCalledOnce();
+	});
+
+	it("asks the agent's composer for no Send while it holds Send whatever the words, though the Send brings other words", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		await host.tell({ kind: "write", seq: 2, to: codex.recipient.id, body: "Next" });
+		codexComposer.say({ held: WORKING });
+		await host.flush();
+		expect(host.last().draft).not.toHaveProperty("heldForWords");
+		await host.tell({ kind: "send", seq: 3, to: codex.recipient.id, body: "Next, the tests" });
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		expect(host.last().draft).toMatchObject({ body: "Next, the tests", sending: false, held: WORKING });
+		// Nor where what it held for is no hold any more: it says nothing of words then.
+		codexComposer.say({ heldForWords: "Next" });
+		await host.flush();
+		expect(host.last().draft).not.toHaveProperty("heldForWords");
+	});
+
 	it("hides the box only for a send the agent's composer says it sent, also one made beside what only Dure can do", async () => {
 		const host = rig();
 		host.setTargets([lead, codex]);

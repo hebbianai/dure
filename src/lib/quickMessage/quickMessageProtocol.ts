@@ -61,6 +61,10 @@ export interface QuickDraft {
 	 * the draft stays, and Send comes back by itself. In the composer's own
 	 * words; empty where it says so elsewhere, or has not said yet. */
 	held?: string;
+	/** The words `held` is said of, where it is said of the words alone (they
+	 * name what is not sent as a message): other words the person types in
+	 * the box go to the composer with a Send, and it answers for those. */
+	heldForWords?: string;
 	/** What that composer says of a send, or of files, that failed. */
 	failure?: QuickFailure;
 	/** That composer's draft takes no edit for now (it is on its way between
@@ -248,6 +252,7 @@ function readDraft(value: unknown): QuickDraft | undefined {
 	const quote = draft.quote === undefined ? undefined : readQuote(draft.quote);
 	if ((draft.notice !== undefined && !notice) || (draft.quote !== undefined && !quote)) return undefined;
 	if (draft.held !== undefined && !text(draft.held)) return undefined;
+	if (draft.heldForWords !== undefined && !text(draft.heldForWords)) return undefined;
 	const failure = draft.failure === undefined ? undefined : readFailure(draft.failure);
 	if (draft.failure !== undefined && !failure) return undefined;
 	if (draft.readOnly !== undefined && draft.readOnly !== true) return undefined;
@@ -259,6 +264,8 @@ function readDraft(value: unknown): QuickDraft | undefined {
 		...(notice ? { notice } : {}),
 		...(quote ? { quote } : {}),
 		...(draft.held === undefined ? {} : { held: draft.held }),
+		// Of no hold, it says nothing.
+		...(draft.held !== undefined && draft.heldForWords !== undefined ? { heldForWords: draft.heldForWords } : {}),
 		...(failure ? { failure } : {}),
 		...(draft.readOnly ? { readOnly: true as const } : {}),
 		// A line with no words is no line: the button says nothing alone.

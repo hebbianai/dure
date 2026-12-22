@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	mirrorAttach,
 	mirrorChoose,
+	mirrorChoosing,
 	mirrorDetach,
 	mirrorSend,
 	mirrorSending,
@@ -14,7 +15,9 @@ import {
 } from "@/lib/quickMessage/quickMessageMirror";
 import type { QuickFileAdded, QuickMessageAsk, QuickMessageState } from "@/lib/quickMessage/quickMessageProtocol";
 
-/** How long typing gathers before its words go to the main window. */
+/** How long typing gathers before its words go to the main window, counted
+ * from the first key that has not gone: a person who types without a pause
+ * is followed all the same, this far behind at most. */
 const WRITE_MS = 100;
 
 /** What the box shows and does: its words, as typed, and the main window's
@@ -24,7 +27,8 @@ const WRITE_MS = 100;
  * While the main window has not answered a showing, what the person does
  * to the draft is kept here and told to nobody: the words and a Send in the
  * mirror, files and what was taken away in a list. Its answer says whether
- * they go (`mirrorState`). */
+ * they go (`mirrorState`). Words typed for one just chosen wait the same
+ * way for the answer to the choice, which says what that one's draft holds. */
 export interface QuickMessageSession {
 	/** This run of the box. */
 	me: string;
@@ -133,10 +137,12 @@ export function useQuickMessageMirror({
 		sending: () => mirrorSending(latest.current, taken.current),
 		write: (body) => {
 			update(mirrorWrite(latest.current, body));
-			// Unanswered, the words wait in the mirror for the showing's answer.
-			if (mirrorUnanswered(latest.current)) return;
-			clearTimeout(pending.current);
-			pending.current = setTimeout(flush, WRITE_MS);
+			// Unanswered, the words wait in the mirror for the showing's answer,
+			// or for the answer to a choice.
+			if (mirrorUnanswered(latest.current) || mirrorChoosing(latest.current)) return;
+			// One timer for the words that have not gone, never started over
+			// by the next key: what goes is what the field holds then.
+			pending.current ??= setTimeout(flush, WRITE_MS);
 		},
 		flush,
 		choose: (id) => {
