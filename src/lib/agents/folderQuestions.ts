@@ -84,6 +84,7 @@ export async function answerFolderQuestion(
 	const others = waiting.filter(
 		(other) =>
 			other.operationId !== question.operationId &&
+			!other.accountGone &&
 			other.provider === question.provider &&
 			other.account === question.account,
 	);
