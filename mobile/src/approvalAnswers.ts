@@ -1,0 +1,73 @@
+/**
+ * The one way an answer to what an agent or a server key asks leaves this
+ * phone: Allow, Deny, and a key's accept or decline. Each goes through an
+ * `ApprovalGate`, which asks for the owner by the person's setting, or for a
+ * key's accept every time. `undefined`: the sheet did not pass, so nothing was
+ * sent.
+ *
+ * Only this module calls the commands that answer; `approvalAnswers.test.ts`
+ * lists every way out and holds the rest of the app to it. Keys typed in a
+ * terminal pass the same gate as its `guardInput`.
+ */
+
+import type { ApprovalGate } from "./approvalGate";
+import { type AgentChatAction, type AgentChatActionAnswer, type AgentChatTarget, ipc } from "./ipc";
+import { type HubKeyAnswerResult, keyAskCommands } from "./keyAskWire";
+
+/** `send` once `gate` lets the answer to `approvalId` go. */
+function past<T>(gate: ApprovalGate, approvalId: string, send: () => Promise<T>): Promise<T | undefined> {
+	return new Promise((resolve, reject) => {
+		gate.answer(approvalId, () => void send().then(resolve, reject), () => resolve(undefined));
+	});
+}
+
+type ApprovalAnswerArgs = Parameters<typeof ipc.hubAgentApprovalAnswer>;
+
+/** Answers a terminal agent's approval. */
+export function sendApprovalAnswer(
+	gate: ApprovalGate,
+	approvalId: string,
+	...answer: ApprovalAnswerArgs
+): Promise<Awaited<ReturnType<typeof ipc.hubAgentApprovalAnswer>> | undefined> {
+	return past(gate, approvalId, () => ipc.hubAgentApprovalAnswer(...answer));
+}
+
+/**
+ * The same from the chat of an attached session: past its attachment's gate,
+ * which what is typed in the terminal passes too, or past home's while no
+ * terminal is mounted. Home's gate serves every agent, and a Host counts its
+ * attention ids from each terminal's start, so there the approval goes by its
+ * full name, as on home's card (`needsYouKey`).
+ */
+export function sendAttachedApprovalAnswer(
+	attached: ApprovalGate | undefined,
+	home: () => ApprovalGate,
+	...answer: ApprovalAnswerArgs
+): ReturnType<typeof sendApprovalAnswer> {
+	const [hubId, { sessionId }, terminalEpoch, attentionId] = answer;
+	return attached
+		? sendApprovalAnswer(attached, attentionId, ...answer)
+		: sendApprovalAnswer(home(), JSON.stringify([hubId, sessionId, terminalEpoch, attentionId]), ...answer);
+}
+
+/** Acts on a chat-owned agent. A message, a stop, and an answer to a question
+ * or a sign-in allow nothing and go at once, as they do in a terminal. */
+export function sendChatAction(
+	gate: () => ApprovalGate,
+	agent: { readonly hubId: string; readonly target: AgentChatTarget; readonly terminalEpoch: string },
+	action: AgentChatAction,
+): Promise<AgentChatActionAnswer | undefined> {
+	const { hubId, target, terminalEpoch } = agent;
+	const send = () => ipc.hubAgentChatAction(hubId, target, action);
+	if (action.kind !== "answer" || action.answer.kind !== "permission") return send();
+	return past(gate(), JSON.stringify([hubId, target.agentId, terminalEpoch, action.requestId]), send);
+}
+
+/** Accepts or declines a server key that waits on the person. */
+export function sendKeyAnswer(
+	gate: ApprovalGate,
+	key: string,
+	...answer: Parameters<typeof keyAskCommands.hubSshKeyAnswer>
+): Promise<HubKeyAnswerResult | undefined> {
+	return past(gate, key, () => keyAskCommands.hubSshKeyAnswer(...answer));
+}
