@@ -1596,15 +1596,41 @@ mod tests {
         )
     }
 
+    /// Waits until cold history settles, for as long as the commit worker
+    /// keeps retiring transfers. A commit that never settles stops them,
+    /// while a busy runner only slows them, so how fast the machine is
+    /// decides nothing.
     fn wait_for_cold_storage(replay: &mut TerminalReplay) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while std::time::Instant::now() < deadline {
-            if replay.reconcile_terminal_history().unwrap() {
-                return;
+        const STALL: std::time::Duration = std::time::Duration::from_secs(10);
+        // A hang guard for a change that would slow every transfer without
+        // stopping any.
+        const CEILING: std::time::Duration = std::time::Duration::from_secs(300);
+        let retired = |replay: &mut TerminalReplay| {
+            replay
+                .terminal
+                .history_transfer_source()
+                .retired_history_transfer_watermark()
+                .unwrap()
+        };
+        let started = std::time::Instant::now();
+        let mut progressed = started;
+        let mut retired_through = retired(replay);
+        while !replay.reconcile_terminal_history().unwrap() {
+            let now_retired = retired(replay);
+            if now_retired != retired_through {
+                retired_through = now_retired;
+                progressed = std::time::Instant::now();
             }
+            assert!(
+                progressed.elapsed() < STALL,
+                "cold PAGE publication did not settle: no transfer retired for {STALL:?} after transfer {retired_through}"
+            );
+            assert!(
+                started.elapsed() < CEILING,
+                "cold PAGE publication did not settle within {CEILING:?}, through transfer {retired_through}"
+            );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        panic!("cold PAGE publication did not settle");
     }
 
     fn checkpoint_after_cold_storage_settles(replay: &mut TerminalReplay) -> TerminalCheckpoint {

@@ -1036,8 +1036,12 @@ mod tests {
         }
     }
 
+    /// The batch probes only the selected session, and returns as soon as it
+    /// has, long before its budget: a batch that probed a slow prefix would
+    /// count it, and one that waited for its budget would take a minute.
     #[test]
     fn exact_batch_probes_the_selected_catalog_tail_without_touching_slow_prefixes() {
+        const BUDGET: Duration = Duration::from_secs(60);
         let catalog = (0..128).map(ready_descriptor).collect::<Vec<_>>();
         let target = SessionSelector::new("session-127", Some("workspace".into()));
         let probed = Arc::new(AtomicUsize::new(0));
@@ -1047,7 +1051,7 @@ mod tests {
         let results = inspect_local_sessions_exact_with_probe(
             vec![target],
             8,
-            Duration::from_millis(100),
+            BUDGET,
             move |selector| {
                 catalog
                     .iter()
@@ -1072,7 +1076,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(started.elapsed() < Duration::from_millis(100));
+        assert!(started.elapsed() < BUDGET / 2);
         assert_eq!(probed.load(Ordering::Relaxed), 1);
         let ExactSessionProbeResult::Inspection(inspection) = &results[0] else {
             panic!("selected exact target was not inspected")
@@ -1234,22 +1238,36 @@ mod tests {
         );
     }
 
+    /// Every probe's deadline is capped by the batch's budget as well as by
+    /// its own quantum. Each probe records the deadline it was given and
+    /// waits for it, so the first wave ends with its quantum and the second
+    /// starts with a quantum that reaches past the budget. The deadlines are
+    /// checked against when the probes began, which no runner's speed moves.
     #[test]
     fn large_silent_catalog_respects_the_global_probe_budget() {
+        /// Under two quanta, so each worker probes at most twice.
+        const BUDGET: Duration = Duration::from_millis(900);
         let descriptors = (0..128).map(ready_descriptor).collect::<Vec<_>>();
-        let started = Instant::now();
-        let inspections = inspect_local_sessions_with_probe(
-            descriptors,
-            64,
-            Duration::from_millis(550),
-            |_descriptor, deadline| {
+        let probes = Mutex::new(Vec::new());
+        let inspections =
+            inspect_local_sessions_with_probe(descriptors, 64, BUDGET, |_descriptor, deadline| {
+                probes.lock().unwrap().push((Instant::now(), deadline));
                 std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
                 Some(SessionProbeStatus::StaleTransport)
-            },
-        );
-        let elapsed = started.elapsed();
+            });
 
-        assert!(elapsed < Duration::from_millis(900), "{elapsed:?}");
+        let probes = probes.into_inner().unwrap();
+        // The batch sets its deadline before any probe begins.
+        let first_began = probes.iter().map(|(began, _)| *began).min().unwrap();
+        for (began, deadline) in &probes {
+            assert!(
+                *deadline <= first_began + BUDGET,
+                "a probe that began {:?} into the batch was given until {:?}, past the batch's {BUDGET:?}",
+                *began - first_began,
+                *deadline - first_began,
+            );
+            assert!(*deadline <= *began + SESSION_PROBE_QUANTUM);
+        }
         assert_eq!(inspections.len(), 128);
         assert!(
             inspections
