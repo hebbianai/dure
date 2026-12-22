@@ -1761,6 +1761,12 @@ pub(crate) async fn remote_hmux_managed_rehost(
                     provider_state_environment,
                     recipe,
                 )
+                .and_then(|replacement| {
+                    replacement.with_first_run_prompts(crate::launch_features::first_run_prompts(
+                        &provider_id,
+                        &launch_features,
+                    ))
+                })
                 .map_err(|error| format!("remote_hmux_managed_rehost_invalid: {error}"))?;
                 let replacement = if conversation_id.is_none() {
                     let plan = remote_managed_launch_plan(&provider_id, permission_mode, None)?;
