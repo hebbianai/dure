@@ -66,6 +66,7 @@ it.each([
 	["words", `[the notes](${FIRST})`, FIRST],
 	["another address", `[${SECOND}](${FIRST})`, FIRST],
 	["its own address", FIRST, null],
+	["its own address, not in Latin letters", "https://example.com/한국", null],
 ])("says where a link goes unless its text does: %s", (_text, markdown, shown) => {
 	render(<SafeMarkdown markdown={markdown} onOpenExternal={() => {}} />);
 	fireEvent.keyDown(screen.getByRole("button"), { key: "F10", shiftKey: true });

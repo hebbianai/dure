@@ -11,7 +11,7 @@ import {
 import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { openContextMenuFromKey } from "@/lib/ui/keyboardContextMenu";
-import { linkAddress } from "@/lib/ui/linkAddress";
+import { isAddressItself, linkAddress } from "@/lib/ui/linkAddress";
 
 /** The menu of a link that leaves the app, on a right-click, the Menu key or
  * Shift+F10. It says where the link goes when the link's words don't.
@@ -35,7 +35,7 @@ export function LinkMenu({
 				{children}
 			</ContextMenuTrigger>
 			<ContextMenuContent>
-				{words !== url && (
+				{!isAddressItself(words, url) && (
 					// One line; a host too long for it goes on to the next, never cut.
 					<ContextMenuLabel className="max-w-[min(26rem,var(--radix-context-menu-content-available-width))] font-normal wrap-anywhere">
 						{linkAddress(url)}

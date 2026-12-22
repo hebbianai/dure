@@ -1,8 +1,8 @@
 import type { MouseEvent, PointerEvent } from "react";
 import { dropPressSelection, type PressedSelection, selectionAtPress } from "@/lib/ui/pressedSelection";
 
-/** What was selected when the button of the last right-click went down, until
- * its menu opens. Elements inside each other share it: there is one press. */
+/** What was selected when the button of the last right-click went down.
+ * Elements inside each other share it: there is one press. */
 let pressed: PressedSelection | undefined;
 
 /** A menu opened from inside the element is drawn elsewhere, but its events
@@ -21,11 +21,14 @@ export const rightClickSelection = {
 				? selectionAtPress(document.getSelection(), event.clientX, event.clientY)
 				: undefined;
 	},
+	// A menu opened by a key has no press, also after a Ctrl+click that opened
+	// none (it does only on macOS).
+	onKeyDownCapture() {
+		pressed = undefined;
+	},
 	onContextMenuCapture(event: MouseEvent) {
 		if (!isInside(event)) return;
-		const before = pressed;
-		pressed = undefined;
-		if (before?.onWords) event.stopPropagation();
-		else dropPressSelection(document.getSelection(), before);
+		if (pressed?.onWords) event.stopPropagation();
+		else dropPressSelection(document.getSelection(), pressed);
 	},
 };

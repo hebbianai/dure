@@ -17,3 +17,10 @@ export function linkAddress(address: string): string {
 	const end = Math.floor((room - 1) / 2);
 	return `${place}${path.slice(0, room - 1 - end)}…${path.slice(-end)}`;
 }
+
+/** Whether `words` are the address itself, as it is or as a browser writes it
+ * (`한국` for `%ED%95%9C%EA%B5%AD`). */
+export function isAddressItself(words: string, address: string): boolean {
+	if (words === address) return true;
+	return URL.canParse(words) && URL.canParse(address) && new URL(words).href === new URL(address).href;
+}
