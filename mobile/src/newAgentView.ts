@@ -327,8 +327,13 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		if (text) feedback.append(element("p", undefined, text));
 		if (trouble?.details) {
 			const details = element("details", "new-agent__details");
+			const summary = element("summary", undefined, t("new.errorDetails"));
+			summary.append(
+				" ",
+				glyph(iconChevronRight, 12, "new-agent__details-chevron"),
+			);
 			details.append(
-				element("summary", undefined, t("new.errorDetails")),
+				summary,
 				element("pre", undefined, trouble.details),
 			);
 			details.open = detailsOpen;
