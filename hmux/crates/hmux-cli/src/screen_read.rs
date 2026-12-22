@@ -109,7 +109,7 @@ pub(crate) fn read(
             })?,
         None => resolve_local_session_isolated(
             catalog,
-            &CatalogCensusWorker::new(std::env::current_exe()?),
+            &CatalogCensusWorker::new(crate::current_hmux_executable()?),
             &args.session,
             deadline.saturating_duration_since(Instant::now()),
         )
