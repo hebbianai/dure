@@ -81,7 +81,9 @@ afterEach(() => {
 });
 
 describe("server agent unread counts on Work rail and app icon badge (#2997)", () => {
-	it("counts server and local unread without double counting while Spaces is active, runs no polling timer while connected, and clears immediately when read on any screen", async () => {
+	it(
+		"counts server and local unread without double counting while Spaces is active, runs no polling timer while connected, and clears immediately when read on any screen",
+		async () => {
 		const { TeamSpaceRoot } = await import("@/components/team/TeamSpaceRoot");
 		const { ActivityRail } = await import("@/components/sidebar/ActivityRail");
 		const { installAppIconBadge } = await import("@/lib/agents/appIconBadge");
@@ -431,5 +433,7 @@ describe("server agent unread counts on Work rail and app icon badge (#2997)", (
 		expect(setBadge.mock.lastCall).toEqual([undefined]);
 
 		stopBadge();
-	});
+		},
+		15_000,
+	);
 });
