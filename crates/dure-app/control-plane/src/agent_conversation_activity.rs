@@ -372,11 +372,9 @@ pub(crate) async fn observe(
     let (lifecycle, binding) = match chat_runtime(store, agent_id).await? {
         Some(ChatRuntime::Running(binding)) => (ActivityLifecycle::Running, binding),
         Some(ChatRuntime::Changing(binding)) => (ActivityLifecycle::Starting, binding),
-        Some(
-            ChatRuntime::RepairRequired(binding)
-            | ChatRuntime::Stopped(binding)
-            | ChatRuntime::Dormant(binding),
-        ) => (ActivityLifecycle::Exited, binding),
+        Some(ChatRuntime::RepairRequired(binding) | ChatRuntime::Stopped(binding)) => {
+            (ActivityLifecycle::Exited, binding)
+        }
         None => return Ok(None),
     };
     activity(store, runtimes, lifecycle, binding)

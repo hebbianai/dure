@@ -3741,17 +3741,11 @@ pub(crate) async fn latest_failure_on(
         return Ok(None);
     };
     // A turn its runtime's replacement closed failed for that replacement
-    // alone. Once the replacement's session is ready — or exited cleanly
-    // (code 0, no signal) in older builds that did not record `session_ready`
-    // — the conversation is no longer in error; the failed turn's row stays
-    // where it is. A replacement that never comes up keeps it.
+    // alone. Once the replacement's session is ready the conversation is no
+    // longer in error; the failed turn's row stays where it is. A replacement
+    // that never comes up keeps it.
     if reason == dure_app::AgentTurnFailureReasonV1::RuntimeReplaced
-        && session_recovered_or_exited_cleanly_after_on(
-            connection,
-            binding,
-            failure.cursor.sequence,
-        )
-        .await?
+        && session_ready_after_on(connection, binding, failure.cursor.sequence).await?
     {
         return Ok(None);
     }
@@ -3785,9 +3779,9 @@ pub(crate) async fn latest_failure_on(
     }))
 }
 
-/// Whether a provider session became ready, or exited cleanly (exit code 0,
-/// no signal), in the conversation after the row at `sequence`.
-async fn session_recovered_or_exited_cleanly_after_on(
+/// Whether a provider session became ready in the conversation after the row
+/// at `sequence`.
+async fn session_ready_after_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     sequence: i64,
@@ -3796,11 +3790,7 @@ async fn session_recovered_or_exited_cleanly_after_on(
         "SELECT EXISTS (SELECT 1 FROM agent_timeline_rows \
          WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence > ?3 \
          AND json_extract(body_json, '$.type') = 'lifecycle' \
-         AND (json_extract(body_json, '$.state') = 'session_ready' \
-              OR (json_extract(body_json, '$.state') = 'session_exited' \
-                  AND json_valid(json_extract(body_json, '$.detail')) \
-                  AND json_extract(json_extract(body_json, '$.detail'), '$.code') = 0 \
-                  AND json_extract(json_extract(body_json, '$.detail'), '$.signal') IS NULL)))",
+         AND json_extract(body_json, '$.state') = 'session_ready')",
     )
     .bind(binding.interaction_session_id.as_str())
     .bind(binding.timeline_epoch.as_str())

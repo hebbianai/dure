@@ -231,8 +231,6 @@ pub(crate) enum ChatRuntime {
     Running(AgentInteractionBindingV1),
     /// A change of runtime from or to chat is in progress.
     Changing(AgentInteractionBindingV1),
-    /// The chat runtime hibernated while idle and waits for input to wake it.
-    Dormant(AgentInteractionBindingV1),
     /// A change of runtime stopped the source and parked for repair; nothing
     /// runs until a person resumes or repairs it (#2439).
     RepairRequired(AgentInteractionBindingV1),
@@ -284,8 +282,6 @@ pub(crate) async fn chat_runtime(
             .map(|binding| {
                 if transition.state == AgentRuntimeTransitionStateV1::RepairRequired {
                     ChatRuntime::RepairRequired(binding)
-                } else if transition.is_dormant() {
-                    ChatRuntime::Dormant(binding)
                 } else {
                     ChatRuntime::Changing(binding)
                 }
@@ -305,9 +301,7 @@ pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) ->
     };
     let binding = match observed {
         Ok(Some(ChatRuntime::Running(binding))) => binding,
-        Ok(Some(
-            ChatRuntime::Stopped(_) | ChatRuntime::RepairRequired(_) | ChatRuntime::Dormant(_),
-        )) => {
+        Ok(Some(ChatRuntime::Stopped(_) | ChatRuntime::RepairRequired(_))) => {
             return Some(json!({ "state": "stopped" }));
         }
         Ok(Some(ChatRuntime::Changing(_)) | None) => return None,
