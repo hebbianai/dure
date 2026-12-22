@@ -47,8 +47,12 @@ export function quickMirror(me: string): QuickMirror {
 /** The box once `state` came, or undefined when the state is no newer than
  * one taken from the same main window: then none of it is shown. The words
  * and the recipient follow the main window's only once it applied the box's
- * last edit; until then they stay as typed, and so do words it says it could
- * not write. */
+ * last edit; until then they stay as typed. After that the box shows the
+ * draft as the main window holds it, also where that draft took none of the
+ * box's last words (a send of it on its way, a draft between windows): words
+ * typed before the box saw that are dropped, so nothing typed over an older
+ * draft is written later over what it became. Only words whose recipient is
+ * gone stay, with nobody chosen. */
 export function mirrorState(mirror: QuickMirror, state: QuickMessageState): QuickMirrorVerdict | undefined {
 	if (state.host === mirror.host && state.rev <= mirror.rev) return undefined;
 	const next = { ...mirror, host: state.host, rev: state.rev };
@@ -57,12 +61,11 @@ export function mirrorState(mirror: QuickMirror, state: QuickMessageState): Quic
 	const answered = state.applied.from === mirror.me ? state.applied.seq : 0;
 	const files = mirror.files.filter((file) => file.seq > answered);
 	if (mirror.seq > 0 && answered < mirror.seq) return { mirror: { ...next, files }, asks: [] };
-	// Words the main window heard and could not write are only here: they stay
-	// as typed, a Send of them is over, and they have nobody to go to once
-	// theirs is no longer the one chosen.
-	if (mirror.seq > 0 && state.applied.unwritten) {
-		const to = state.chosen === mirror.to ? mirror.to : null;
-		return { mirror: { ...next, files, awaits: null, to }, asks: [] };
+	// Words of this box that had nobody to be kept for, theirs gone: they are
+	// only here, and stay shown with nobody to go to until the person picks
+	// someone, whose own draft the box shows then.
+	if (state.applied.from === mirror.me && state.applied.unwritten && state.chosen === null) {
+		return { mirror: { ...next, files, awaits: null, to: null }, asks: [] };
 	}
 	return {
 		mirror: { ...next, files, awaits: null, to: state.chosen, body: state.draft?.body ?? "" },

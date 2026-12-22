@@ -1,5 +1,5 @@
 import { Check, Plus } from "lucide-react";
-import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type MouseEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { composerPaletteOptionId } from "@/components/agents/chat/ChatComposerPalette";
 import { SearchField } from "@/components/ui/search-field";
@@ -18,8 +18,9 @@ type Item = { is: "recipient"; recipient: QuickRecipient } | { is: "new" };
  * only Work shows is greyed and says so; picking it opens Work on it. The
  * list sits under the box, in the window, and the search field keeps the
  * keyboard: arrows move, Enter picks, Esc closes the list. A list the
- * person did not open (`unasked`) marks no row, so Enter picks none, until
- * they move in it or type. */
+ * person did not open (`unasked`) marks no row until they move in it, with
+ * an arrow key or the pointer: what they type there was on its way to the
+ * field, so it finds rows and marks none, and Enter picks nobody. */
 export function QuickMessagePicker({
 	recipients,
 	chosen,
@@ -35,9 +36,10 @@ export function QuickMessagePicker({
 	onNewAgent(): void;
 	onClose(): void;
 	/** It opened by itself, the one written to gone: the keys it takes were
-	 * meant for the field. Read when it opens. */
+	 * meant for the field. Read when it opens, and over once the box is shown
+	 * again, which the person asked for. */
 	unasked?: boolean;
-	/** Takes the focus again each time this changes: the box was shown. */
+	/** Counts the times the box was shown: each takes the focus again. */
 	focusKey?: number;
 }) {
 	const id = useId();
@@ -51,9 +53,25 @@ export function QuickMessagePicker({
 		() => [...found.map((recipient): Item => ({ is: "recipient", recipient })), { is: "new" }],
 		[found],
 	);
-	// No row, where the person did not open the list: -1.
-	const [active, setActive] = useState(unasked ? -1 : 0);
-	const at = Math.min(active, items.length - 1);
+	const [active, setActive] = useState(0);
+	// The showing in which the list opened by itself, until the person moves
+	// in it: no row is marked there (-1), whatever is typed.
+	const [unaskedIn, setUnaskedIn] = useState(unasked ? { showing: focusKey } : undefined);
+	const unmarked = unaskedIn !== undefined && unaskedIn.showing === focusKey;
+	const at = unmarked ? -1 : Math.min(active, items.length - 1);
+	const move = (to: number) => {
+		setUnaskedIn(undefined);
+		setActive(to);
+	};
+	// Where the pointer was last seen over the list in this showing. A list
+	// that appears, or whose rows shift, under a pointer at rest is told of a
+	// move the person did not make: only one to another place marks a row.
+	const pointer = useRef<{ showing: number | undefined; x: number; y: number }>(undefined);
+	const pointerMoved = (event: MouseEvent) => {
+		const was = pointer.current;
+		pointer.current = { showing: focusKey, x: event.screenX, y: event.screenY };
+		return was !== undefined && was.showing === focusKey && (was.x !== event.screenX || was.y !== event.screenY);
+	};
 	// The row the arrows reach is shown, in the list and in a window too
 	// short for it.
 	const activeRow = useRef<HTMLDivElement>(null);
@@ -76,7 +94,7 @@ export function QuickMessagePicker({
 			event.preventDefault();
 			const step = event.key === "ArrowDown" ? 1 : -1;
 			// From no row, down reaches the first and up the last.
-			setActive(at < 0 && step < 0 ? items.length - 1 : (at + step + items.length) % items.length);
+			move(at < 0 && step < 0 ? items.length - 1 : (at + step + items.length) % items.length);
 		} else if (event.key === "Enter") {
 			event.preventDefault();
 			pick(items[at]);
@@ -133,8 +151,8 @@ export function QuickMessagePicker({
 							)}
 							// The search field keeps the focus.
 							onMouseDown={(event) => event.preventDefault()}
-							onMouseMove={() => {
-								if (!shown) setActive(index);
+							onMouseMove={(event) => {
+								if (pointerMoved(event) && !shown) move(index);
 							}}
 							onClick={() => pick(item)}
 						>

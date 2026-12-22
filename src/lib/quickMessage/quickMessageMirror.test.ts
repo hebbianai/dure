@@ -80,40 +80,65 @@ describe("the quick message box's words", () => {
 		expect(mirrorWaits(mirror)).toBe(false);
 	});
 
-	it("keeps words the main window heard and could not write, and takes its words again once it wrote some", () => {
-		let mirror = take(quickMirror("box-1"), state({ body: "Ship" }));
-		mirror = mirrorWrite(mirror, "Ship it");
-		// Their draft takes no edit now: it still holds what it held.
-		mirror = take(mirror, state({ rev: 2, body: "Ship", applied: { from: "box-1", seq: 1, unwritten: true } }));
-		expect(mirror).toMatchObject({ to: "lead", body: "Ship it" });
-		// Said again with every later state, as long as it is so.
-		mirror = take(mirror, state({ rev: 3, body: "Ship", applied: { from: "box-1", seq: 1, unwritten: true } }));
-		expect(mirror.body).toBe("Ship it");
+	it("follows a draft that took none of its last words, so they are never written later over what it became", () => {
+		let mirror = take(quickMirror("box-1"), state({ body: "Ship it" }));
 		mirror = mirrorWrite(mirror, "Ship it now");
-		mirror = take(mirror, state({ rev: 4, body: "Ship it now", applied: { from: "box-1", seq: 2 } }));
-		expect(mirror.body).toBe("Ship it now");
-		mirror = take(mirror, state({ rev: 5, body: "Typed in Work", applied: { from: "box-1", seq: 2 } }));
-		expect(mirror.body).toBe("Typed in Work");
+		// Another surface is sending that draft: it took no edit, and the main
+		// window answers with the draft as it stands.
+		const sending = { body: "Ship it", files: [], sending: true };
+		mirror = take(mirror, state({ rev: 2, draft: sending, applied: { from: "box-1", seq: 1 } }));
+		expect(mirror).toMatchObject({ to: "lead", body: "Ship it" });
+		// It went, and the draft is clear: so is the box, with nothing to send again.
+		mirror = take(mirror, state({ rev: 3, body: "", applied: { from: "box-1", seq: 1 } }));
+		expect(mirror).toMatchObject({ to: "lead", body: "" });
 	});
 
-	it("ends a Send whose words the main window could not write, with the words kept", () => {
-		let mirror = take(quickMirror("box-1"), state({ body: "" }));
+	it("keeps no words of its own while their recipient stays chosen, whatever the main window says of them", () => {
+		let mirror = take(quickMirror("box-1"), state({ body: "Ship it" }));
+		mirror = mirrorWrite(mirror, "Ship it now");
+		mirror = take(mirror, state({ rev: 2, body: "", applied: { from: "box-1", seq: 1, unwritten: true } }));
+		expect(mirror).toMatchObject({ to: "lead", body: "" });
+	});
+
+	it("ends a Send whose words the draft could not take, and shows the draft", () => {
+		let mirror = take(quickMirror("box-1"), state({ body: "Ship" }));
 		mirror = mirrorSend(mirrorWrite(mirror, "Ship it"));
 		expect(mirrorAwaitsSend(mirror)).toBe(true);
-		mirror = take(mirror, state({ rev: 2, body: "", applied: { from: "box-1", seq: 2, unwritten: true } }));
+		mirror = take(mirror, state({ rev: 2, draft: { body: "Ship", files: [], sending: false, readOnly: true }, applied: { from: "box-1", seq: 2 } }));
 		expect(mirrorWaits(mirror)).toBe(false);
-		expect(mirror).toMatchObject({ to: "lead", body: "Ship it" });
+		expect(mirror).toMatchObject({ to: "lead", body: "Ship" });
 	});
 
-	it("shows words that have nobody to go to, once the one they were for is no longer chosen", () => {
+	it("shows words that have nobody to go to once theirs is gone, for as long as nobody is chosen", () => {
 		let mirror = take(quickMirror("box-1"), state({ body: "Ship" }));
 		mirror = mirrorWrite(mirror, "Ship it");
-		// The main window no longer writes to them here, and wrote none of it.
-		mirror = take(mirror, state({ rev: 2, chosen: null, draft: null, applied: { from: "box-1", seq: 1, unwritten: true } }));
+		// The main window no longer writes to them here, and had nobody to keep
+		// the words for.
+		const gone = { chosen: null, draft: null, applied: { from: "box-1", seq: 1, unwritten: true as const } };
+		mirror = take(mirror, state({ rev: 2, ...gone }));
 		expect(mirror).toMatchObject({ to: null, body: "Ship it" });
-		// The person picks someone: the words shown are theirs from then on.
+		// Said again with every later state, until the person picks someone.
+		mirror = take(mirror, state({ rev: 3, ...gone }));
+		expect(mirror).toMatchObject({ to: null, body: "Ship it" });
+		// Words another run of the box left with nobody are not this one's.
+		let others = take(quickMirror("box-2"), state({ body: "From Work" }));
+		others = take(others, state({ rev: 3, ...gone }));
+		expect(others).toMatchObject({ to: null, body: "" });
+		// The person picks someone: the words shown are that one's own draft
+		// from then on, and nothing of the kept words goes with the choice.
 		mirror = mirrorChoose(mirror, "lead");
 		expect(mirror).toMatchObject({ to: "lead", body: "" });
+		mirror = take(mirror, state({ rev: 4, body: "Lead's own", applied: { from: "box-1", seq: 2 } }));
+		expect(mirror).toMatchObject({ to: "lead", body: "Lead's own" });
+	});
+
+	it("ends a Send of words whose recipient is gone, and keeps them with nobody to go to", () => {
+		let mirror = take(quickMirror("box-1"), state({ body: "Ship" }));
+		mirror = mirrorSend(mirrorWrite(mirror, "Ship it"));
+		mirror = take(mirror, state({ rev: 2, chosen: null, draft: null, applied: { from: "box-1", seq: 2, unwritten: true } }));
+		// Nothing is on its way: the person can pick someone.
+		expect(mirrorWaits(mirror)).toBe(false);
+		expect(mirror).toMatchObject({ to: null, body: "Ship it" });
 	});
 
 	it("does not take an edit of another run of the box for its own", () => {

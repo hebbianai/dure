@@ -363,23 +363,54 @@ describe("the quick message box (#3098)", () => {
 		expect(screen.getByRole("button", { name: t("agents.chat.attachmentRemove") })).toBeTruthy();
 	});
 
-	it("keeps the words the main window could not write, and takes its words again once it wrote some", async () => {
+	it("shows the draft that took none of its last words, so what another surface sent of it is not left in the box to send again", async () => {
+		vi.useFakeTimers();
+		await show(state({ draft: draft({ body: "Ship it" }) }));
+		const send = () => screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
+		fireEvent.change(field(), { target: { value: "Ship it now" } });
+		act(() => vi.advanceTimersByTime(150));
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "write", seq: 1, to: lead.id, body: "Ship it now" }]);
+		// Heard while Work sent that draft: it took no edit, and stands.
+		await answerQuickWindow(state({ draft: draft({ body: "Ship it", sending: true }), applied: { from: quickBoxRun(), seq: 1 } }));
+		expect(field()).toHaveProperty("value", "Ship it");
+		// It went, and the draft is clear: so is the box, with Send off.
+		await answerQuickWindow(state({ applied: { from: quickBoxRun(), seq: 1 } }));
+		expect(field()).toHaveProperty("value", "");
+		expect(field()).toHaveProperty("readOnly", false);
+		expect(send().disabled).toBe(true);
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "write", seq: 1, to: lead.id, body: "Ship it now" }]);
+	});
+
+	it("keeps words whose recipient is gone, with nobody to go to, and shows the next one picked that one's own draft", async () => {
 		vi.useFakeTimers();
 		await show(state({ draft: draft({ body: "Ship" }) }));
 		fireEvent.change(field(), { target: { value: "Ship it" } });
 		act(() => vi.advanceTimersByTime(150));
 		await settleQuickWindow();
-		expect(quickAsks()).toEqual([{ kind: "write", seq: 1, to: lead.id, body: "Ship it" }]);
-		// Heard, and not written: its draft still holds what it held.
-		await answerQuickWindow(state({ draft: draft({ body: "Ship" }), applied: { from: quickBoxRun(), seq: 1, unwritten: true } }));
-		expect(field()).toHaveProperty("value", "Ship it");
-		// The one written to is gone too: the words stay, with nobody to go to.
-		await answerQuickWindow(state({ chosen: null, draft: null, applied: { from: quickBoxRun(), seq: 1, unwritten: true } }));
+		// The one written to is gone, and the words had nobody to be kept for.
+		const gone = { chosen: null, draft: null, applied: { from: quickBoxRun(), seq: 1, unwritten: true as const } };
+		await answerQuickWindow(state(gone));
 		expect(screen.getByDisplayValue("Ship it")).toHaveProperty("readOnly", true);
 		expect(screen.getByRole("listbox")).toBeTruthy();
+		await answerQuickWindow(state({ ...gone, recipients: [lead, near] }));
+		expect(screen.getByDisplayValue("Ship it")).toHaveProperty("readOnly", true);
+		// Another is picked: nothing of the kept words goes with the choice.
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([
+			{ kind: "write", seq: 1, to: lead.id, body: "Ship it" },
+			{ kind: "choose", seq: 2, id: near.id },
+		]);
+		await answerQuickWindow(state({ chosen: near.id, draft: draft({ body: "Fixer's own" }), applied: { from: quickBoxRun(), seq: 2 } }));
+		expect(field("fixer")).toHaveProperty("value", "Fixer's own");
 	});
 
-	it("takes no Enter in a list that opened by itself, the one written to gone, until the person moves or types in it", async () => {
+	it("takes no Enter in a list that opened by itself, the one written to gone, until the person moves in it", async () => {
 		await show();
 		expect(document.activeElement).toBe(field());
 		// The one written to went away under the person's hands.
@@ -404,14 +435,91 @@ describe("the quick message box (#3098)", () => {
 		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: lead.id }]);
 	});
 
-	it("marks the first agent found once the person types in a list that opened by itself", async () => {
+	it("marks no row for what the person types in a list that opened by itself, since those keys were on their way to the field: Enter after them picks nobody", async () => {
 		await show();
 		await answerQuickWindow(state({ chosen: null, draft: null }));
+		const marked = () => screen.getAllByRole("option").map((each) => each.getAttribute("aria-selected") === "true");
+		// The rest of the sentence lands in the search field, then the Enter
+		// that was meant as Send.
 		fireEvent.change(search(), { target: { value: "fix" } });
-		expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
+		expect(options()).toHaveLength(3);
+		expect(marked()).toEqual([false, false, false]);
+		fireEvent.keyDown(search(), { key: "Enter" });
+		// A space alone finds every row, and marks none either.
+		fireEvent.change(search(), { target: { value: " " } });
+		expect(marked()).toEqual([false, false, false, false, false]);
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([]);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		// An arrow key is theirs: from then on the list is one they are in, and
+		// what they type marks the first found, as in any list.
+		fireEvent.keyDown(search(), { key: "ArrowDown" });
+		expect(marked()).toEqual([true, false, false, false, false]);
+		fireEvent.change(search(), { target: { value: "fix" } });
+		expect(marked()).toEqual([true, false, false]);
 		fireEvent.keyDown(search(), { key: "Enter" });
 		await settleQuickWindow();
 		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: near.id }]);
+	});
+
+	it("marks the row under the pointer only once the pointer moves, not when the list appears or shifts under a pointer at rest", async () => {
+		await show();
+		await answerQuickWindow(state({ chosen: null, draft: null }));
+		const rows = () => screen.getAllByRole("option");
+		const marked = () => rows().map((each) => each.getAttribute("aria-selected") === "true");
+		// The list appeared under the pointer: a move the person did not make.
+		fireEvent.mouseMove(rows()[2] as HTMLElement, { screenX: 400, screenY: 300 });
+		expect(marked()).toEqual([false, false, false, false, false]);
+		// Its rows shifted under it as the person typed: nor that one.
+		fireEvent.change(search(), { target: { value: "fix" } });
+		fireEvent.mouseMove(rows()[1] as HTMLElement, { screenX: 400, screenY: 300 });
+		expect(marked()).toEqual([false, false, false]);
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([]);
+		// The person moves it: the row it is over is marked, and Enter picks it.
+		fireEvent.mouseMove(rows()[1] as HTMLElement, { screenX: 402, screenY: 301 });
+		expect(marked()).toEqual([false, true, false]);
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: far.id }]);
+	});
+
+	it("keeps the first row marked in a list the person opened while the pointer rests over another row", async () => {
+		await show();
+		fireEvent.keyDown(field(), { key: "Tab" });
+		const rows = () => screen.getAllByRole("option");
+		const marked = () => rows().map((each) => each.getAttribute("aria-selected") === "true");
+		fireEvent.mouseMove(rows()[3] as HTMLElement, { screenX: 400, screenY: 300 });
+		fireEvent.mouseMove(rows()[3] as HTMLElement, { screenX: 400, screenY: 300 });
+		expect(marked()).toEqual([true, false, false, false, false]);
+		fireEvent.mouseMove(rows()[2] as HTMLElement, { screenX: 400, screenY: 280 });
+		expect(marked()).toEqual([false, false, true, false, false]);
+	});
+
+	it("marks the first row again once the box is shown again, as a box just opened does: that showing the person asked for", async () => {
+		await show();
+		await answerQuickWindow(state({ chosen: null, draft: null }));
+		const marked = () => screen.getAllByRole("option").map((each) => each.getAttribute("aria-selected") === "true");
+		// The pointer rested over the list in the first showing.
+		fireEvent.mouseMove(screen.getAllByRole("option")[1] as HTMLElement, { screenX: 400, screenY: 300 });
+		expect(marked()).toEqual([false, false, false, false, false]);
+		// Esc hides the box; the person summons it again.
+		fireEvent.keyDown(search(), { key: "Escape" });
+		await settleQuickWindow();
+		expect(quickWindow.hide).toHaveBeenCalledOnce();
+		await act(async () => quickWindow.shown?.());
+		await answerQuickWindow(state({ chosen: null, draft: null }));
+		expect(marked()).toEqual([true, false, false, false, false]);
+		expect(document.activeElement).toBe(search());
+		// The pointer went elsewhere while the box was hidden: the list shown
+		// under it there is not a move of it either.
+		fireEvent.mouseMove(screen.getAllByRole("option")[3] as HTMLElement, { screenX: 420, screenY: 360 });
+		expect(marked()).toEqual([true, false, false, false, false]);
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: lead.id }]);
 	});
 
 	it("says what the agent's composer says of a send that failed, with its token", async () => {

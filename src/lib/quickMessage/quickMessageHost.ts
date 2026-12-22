@@ -99,9 +99,9 @@ export function installQuickMessageHost({
 	/** The recipient last picked or sent to: in memory, for this run. */
 	let last: string | undefined;
 	let applied: QuickMessageState["applied"] = { from: "", seq: 0 };
-	/** The box holds words the host could not write where their draft is
-	 * kept. Over at the next words it writes, or once the box takes
-	 * another's. */
+	/** The box's last words had nobody to be kept for: the one they were for
+	 * is no longer the one chosen. Only the box has them. Over at the next
+	 * words it writes, or once the box takes another's. */
 	let behind = false;
 	let rev = 0;
 	let sent: string | undefined;
@@ -340,8 +340,9 @@ export function installQuickMessageHost({
 		else sync();
 	};
 
-	/** Answers the box's edit. It is never told that words were written which
-	 * were not: those stay in the box (`behind`). */
+	/** Answers the box's edit: the state that carries the answer shows the
+	 * draft as it stands after it, which the box follows. Words that had
+	 * nobody to be kept for are answered as unwritten (`behind`). */
 	const edit = (intent: { from: string; seq: number }) => {
 		applied = { from: intent.from, seq: intent.seq, ...(behind ? { unwritten: true as const } : {}) };
 	};
@@ -364,7 +365,9 @@ export function installQuickMessageHost({
 	/** Changes the agent's draft where its composer keeps it, as that
 	 * composer may: not while a send of it is on its way (what goes is what
 	 * the box showed at Send), nor while it moves between windows. The box
-	 * is read-only then (`view`). Says whether the draft took the change. */
+	 * is read-only then (`view`), and follows the draft as it stands: words
+	 * typed before it saw that are dropped, never written later over what the
+	 * draft became meanwhile. Says whether the draft took the change. */
 	const changePrompt = (
 		here: { target: QuickTarget; prompt: QuickPromptAgent },
 		change: (draft: AgentChatDraft) => AgentChatDraft,
@@ -429,13 +432,14 @@ export function installQuickMessageHost({
 			case "send": {
 				const prompt = shownPrompt(intent.to);
 				if (prompt) {
-					behind =
-						promptDraft(prompt.prompt).text !== intent.body &&
-						!changePrompt(prompt, (draft) => ({ ...draft, text: intent.body }));
+					behind = false;
+					const written =
+						promptDraft(prompt.prompt).text === intent.body ||
+						changePrompt(prompt, (draft) => ({ ...draft, text: intent.body }));
 					edit(intent);
-					// What goes is what the box shows: nothing, where the draft
-					// could not take it.
-					if (intent.kind === "send" && !behind) void sendPrompt(prompt.target);
+					// What goes is what the draft holds: nothing of the box's, where
+					// the draft could not take its words.
+					if (intent.kind === "send" && written) void sendPrompt(prompt.target);
 					sync();
 					return;
 				}
@@ -443,9 +447,9 @@ export function installQuickMessageHost({
 				if (here && !draftAt(useComposerDrafts.getState(), here.place).sending) {
 					change(here.place, () => ({ body: intent.body }));
 				}
-				// Words for one the box no longer writes to here, or for a draft
-				// on its way, land nowhere: the box keeps them.
-				behind = !here || draftAt(useComposerDrafts.getState(), here.place).body !== intent.body;
+				// Words for one the box no longer writes to have nobody to be kept
+				// for. A draft on its way stays as it is, and the box follows it.
+				behind = !here;
 				edit(intent);
 				if (here && intent.kind === "send") void sendDraft(here.target);
 				sync();

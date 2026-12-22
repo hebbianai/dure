@@ -89,10 +89,10 @@ export interface QuickMessageState {
 	chosen: string | null;
 	draft: QuickDraft | null;
 	/** The latest edit of the box (`from`, `seq`) the host heard: words the
-	 * box wrote since are not in `draft` yet. `unwritten` where the host could
-	 * not write the box's words (their draft takes no edit now, or the one
-	 * they were for is no longer chosen): they are only in the box, which
-	 * keeps them. */
+	 * box wrote since are not in `draft` yet, and `draft` is what stands after
+	 * it, also where it took none of that edit's words (`readOnly`, or a send
+	 * of it on its way). `unwritten` where those words had nobody to be kept
+	 * for, the one they were for no longer chosen: only the box has them. */
 	applied: { from: string; seq: number; unwritten?: true };
 }
 
