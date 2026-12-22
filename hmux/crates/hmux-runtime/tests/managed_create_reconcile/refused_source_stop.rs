@@ -1207,6 +1207,33 @@ fn with_exiting_provider(
     (serde_json::from_value(request).unwrap(), runs)
 }
 
+/// Waits until nothing of a generation runs, however far its launch got.
+fn wait_for_generation_to_end(fixture: &RefreshFixture, identity: &ManagedCreateReconcileRequest) {
+    let catalog = LocalSessionCatalog::new(&fixture.discovery_root);
+    let selector = SessionSelector::new(
+        identity.session_id(),
+        Some(identity.workspace_id().to_string()),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let ended = match reconcile_identity(&fixture.discovery_root, identity).unwrap() {
+            ManagedCreateReconcileLedgerState::LaunchReleased { host_process, .. } => {
+                probe_local_process_generation(&host_process).unwrap()
+                    == LocalProcessGenerationStatus::Absent
+            }
+            ManagedCreateReconcileLedgerState::Completed(_) => catalog
+                .find(&selector)
+                .is_ok_and(|session| session.lifecycle == SessionLifecycle::Exited),
+            _ => true,
+        };
+        if ended {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the generation did not end");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The launch is cut before it can see its Host Ready, so only the provider's
 /// own exit is on record: what a launch that polls too late finds.
 fn assert_next_refresh_replaces_an_exited_target(name: &'static str, corrected: bool) {
@@ -1226,7 +1253,6 @@ fn assert_next_refresh_replaces_an_exited_target(name: &'static str, corrected: 
     let exited = replacement_root(&exiting);
     wait_for_unfinished_launch_to_exit(&fixture.discovery_root, &exited);
 
-    let mut settles_by = None;
     if !corrected {
         // The same request runs the provider once more, as a new generation.
         let again = fixture.creator().replace_current_and_advance(exiting);
@@ -1235,24 +1261,15 @@ fn assert_next_refresh_replaces_an_exited_target(name: &'static str, corrected: 
             "the exited target still blocks Refresh: {again:?}"
         );
         assert_eq!(fs::read_to_string(&runs).unwrap(), "run\nrun\n");
-        settles_by = Some(Instant::now() + Duration::from_secs(10));
+        // That Refresh can return while its provider still runs.
+        wait_for_generation_to_end(&fixture, &chain_tip(&fixture, &exited));
     }
-    // That Refresh can return while its provider still runs. Until it is gone,
-    // its generation keeps its launch and refuses a corrected one.
-    let target = loop {
-        match fixture
+    let target = advanced(
+        fixture
             .creator()
             .replace_current_and_advance(fixture.request.clone())
-        {
-            Err(error)
-                if error.code() == MANAGED_CREATE_SUCCESSOR_DIGEST_CONFLICT_CODE
-                    && settles_by.is_some_and(|deadline| Instant::now() < deadline) =>
-            {
-                thread::sleep(Duration::from_millis(20));
-            }
-            corrected => break advanced(corrected.expect("the corrected Refresh must start")),
-        }
-    };
+            .expect("the corrected Refresh must start"),
+    );
     assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
     assert_ne!(target.session_id, exited.session_id());
     fixture.release(&target);

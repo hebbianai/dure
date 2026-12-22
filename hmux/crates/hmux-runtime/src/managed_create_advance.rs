@@ -536,6 +536,11 @@ fn ended_generation_stop(
     identity: &ManagedCreateReconcileRequest,
     receipt: hmux_runtime_contract::ManagedCreateReceipt,
 ) -> Option<ManagedStopRequest> {
+    // The stop carries the fence of the receipt, so a manifest of another
+    // generation ends in a refusal. No conversation gates it: its provider may
+    // have continued into another one, and nothing of it runs any more.
+    let evidence = completed_source_evidence(discovery_root, identity, &receipt).ok()?;
+    let stop = super::managed_create_failure::exact_generation_stop_request(&evidence).ok()?;
     #[cfg(unix)]
     if let Ok(hmux_host::local_discovery::DiscoveryManifest::Ready(ready)) =
         hmux_host::local_discovery::DiscoveryRoot::open(discovery_root)
@@ -545,16 +550,11 @@ fn ended_generation_stop(
             .map(|found| found.manifest)
         && super::managed_abandonment::require_provider_gone(&ready).is_ok()
     {
-        // The stop's fence still has to match the generation of the receipt.
-        let evidence = completed_source_evidence(discovery_root, identity, &receipt).ok()?;
-        return super::managed_create_failure::exact_stop_request(&evidence).ok();
+        return Some(stop);
     }
-    #[cfg(windows)]
-    let _ = identity;
     let error =
         super::managed_create_intent::replay_completed_receipt(discovery_root, receipt).err()?;
-    super::managed_create_failure::exact_exited_generation(error.as_ref())
-        .map(|exited| exited.stop_request().clone())
+    super::managed_create_failure::exact_exited_generation(error.as_ref()).map(|_| stop)
 }
 
 fn allocate_successor(
