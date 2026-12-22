@@ -279,6 +279,23 @@ describe("SafeMarkdown fenced code copy", () => {
 		expect(copyButtons()).toHaveLength(0);
 	});
 
+	it("copies a harmless quoted command with quotes intact, without prose or a prompt (#3501)", async () => {
+		const command = `printf '%s\\n' "hello world"`;
+		render(
+			<SafeMarkdown
+				markdown={`Check \`settings.json\` quoting before continuing:\n\n\`\`\`sh\n${command}\n\`\`\``}
+			/>,
+		);
+		expect(screen.getByText("settings.json").tagName).toBe("CODE");
+		const buttons = copyButtons();
+		expect(buttons).toHaveLength(1);
+		fireEvent.click(buttons[0]);
+		await waitFor(() =>
+			expect(buttons[0].querySelector(".lucide-check")).not.toBeNull(),
+		);
+		expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith(command);
+	});
+
 	it("shows the shared clipboard failure message when the write fails", async () => {
 		mocks.writeText.mockRejectedValue(new Error("denied"));
 		render(<SafeMarkdown markdown={"```\nls\n```"} />);

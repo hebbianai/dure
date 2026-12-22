@@ -129,6 +129,28 @@ describe("an agent's message on the phone", () => {
 		expect(drawn.querySelector("hr.chat__rule")).not.toBeNull();
 	});
 
+	it("copies a harmless quoted command with quotes intact, without prose or a prompt (#3501)", () => {
+		const fence = "```";
+		const command = `printf '%s\\n' "hello world"`;
+		const copied = vi.fn(async () => true);
+		const drawn = messageRow(
+			"agent",
+			[
+				"Check `settings.json` quoting before continuing:",
+				"",
+				`${fence}sh`,
+				command,
+				fence,
+			].join("\n"),
+			false,
+			copied,
+		);
+		const buttons = drawn.querySelectorAll<HTMLButtonElement>(".chat__code-copy");
+		expect(buttons).toHaveLength(1);
+		buttons[0].click();
+		expect(copied).toHaveBeenCalledExactlyOnceWith(command);
+	});
+
 	// The desktop opens a Markdown link to a file (#2908); the phone opens no
 	// file on its author's computer, so the link is the text it was written as.
 	it("shows a Markdown link to a file as it was written, with nothing to tap", () => {

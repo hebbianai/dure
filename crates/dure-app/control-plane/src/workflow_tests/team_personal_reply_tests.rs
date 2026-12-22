@@ -1194,6 +1194,10 @@ async fn antigravity_direct_message_gets_auto_reply_guidance_and_posts_final_tra
         body.contains("Your final response returns to this conversation automatically"),
         "{body}"
     );
+    assert!(
+        body.contains(crate::phone_hub::personal_replies::COMMAND_BLOCK_REMINDER),
+        "{body}"
+    );
 
     // Antigravity holds wakes until its first provider hook report; derive the
     // exact wake prompt from the committed delivery receipt as interaction_wake does.
@@ -1336,6 +1340,10 @@ async fn unsupported_native_provider_gets_explicit_notify_guidance_and_nudges_on
     );
     assert!(body.contains("`dure notify -- <text>`"), "{body}");
     assert!(
+        body.contains(crate::phone_hub::personal_replies::COMMAND_BLOCK_REMINDER),
+        "{body}"
+    );
+    assert!(
         !body.contains("returns to this conversation automatically"),
         "{body}"
     );
@@ -1392,6 +1400,10 @@ async fn unsupported_native_provider_gets_explicit_notify_guidance_and_nudges_on
     assert!(
         remind_body
             .contains("Your terminal response is not sent to this conversation automatically"),
+        "{remind_body}"
+    );
+    assert!(
+        remind_body.contains(crate::phone_hub::personal_replies::COMMAND_BLOCK_REMINDER),
         "{remind_body}"
     );
     assert!(

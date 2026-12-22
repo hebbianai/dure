@@ -193,8 +193,20 @@ describe("dure notify", () => {
     expect(help.stdout).toContain("On a\nserver or SSH host it reaches the person");
     expect(help.stdout).toContain("paired phones get it too when\ntheir notifications are set to All");
     expect(help.stdout).not.toContain("issues/1297");
-    // A command the person pastes goes in a code block (#3014).
-    expect(help.stdout).toContain("fenced code block (```sh on its own line, the command,\nthen ```), which gets a copy button");
+    // A command the person pastes goes in a copyable fenced code block (#3014, #3501).
+    const reminder =
+      "When asking the person to run a command, explain why first. "
+      + "Put only the exact text to paste in a separate fenced code block, without a prompt or commentary. "
+      + "Use one block per independent action.";
+    const collapse = (text) => text.replace(/\s+/g, " ");
+    expect(collapse(help.stdout)).toContain(reminder);
+    expect(collapse(help.stdout)).toContain("```sh on its own line, the command, then ```, which gets a copy button");
+    expect(collapse(help.stdout)).toContain("keep ordinary inline references inline");
+    for (const doc of ["../cli/skills/dure/SKILL.md", "../cli/skills/dure/GUIDE.md"]) {
+      const content = collapse(readFileSync(new URL(doc, import.meta.url), "utf8"));
+      expect(content, doc).toContain(reminder);
+      expect(content, doc).toContain("copy button");
+    }
     const result = await run(["Disk almost full"]);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("no Dure backend that takes messages");

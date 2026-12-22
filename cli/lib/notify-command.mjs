@@ -82,11 +82,13 @@ the person's computer's limits). A message from anywhere else is shown and not
 kept.
 
 The conversation shows an agent's message as Markdown, as Chat does:
-headings, lists, tables, **bold**, \`code\` and links. Put a command the person
-should paste in a fenced code block (\`\`\`sh on its own line, the command,
-then \`\`\`), which gets a copy button, and begin with a plain sentence: the
-notification shows the beginning as written. Pass several lines as one
-argument, for example "$(cat file.md)".
+headings, lists, tables, **bold**, \`code\` and links. When asking the person to
+run a command, explain why first. Put only the exact text to paste in a
+separate fenced code block, without a prompt or commentary. Use one block per
+independent action. Put \`\`\`sh on its own line, the command, then \`\`\`, which
+gets a copy button; keep ordinary inline references inline. Begin with a plain
+sentence: the notification shows the beginning as written. Pass several lines
+as one argument, for example "$(cat file.md)".
 
 --file PATH sends a file with an agent's message, up to 10 files of at most
 32 MiB each. This command reads each one and sends it to this host's Dure
