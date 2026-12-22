@@ -357,6 +357,7 @@ async fn reclaim(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
     })
     .await
     .map_err(|_| "storage_reclaim_failed")?;
+    state.credential_profiles.prune_worktree_trust().await;
     Ok(json!({ "schemaVersion": SCHEMA_VERSION, "outcomes": outcomes }))
 }
 

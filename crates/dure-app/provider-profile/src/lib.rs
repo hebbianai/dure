@@ -22,6 +22,7 @@ mod conversation_projects;
 pub mod conversation_sharing;
 pub mod login_usage;
 mod trust_file;
+mod trust_ledger;
 #[cfg(test)]
 mod trust_project_tests;
 pub mod usage_check;
@@ -41,8 +42,8 @@ struct WorkspaceTrustRecord {
     carry: Option<CarryRepositoryTrust>,
 }
 
-/// Takes the record, the repository's main folder and the worktree.
-type CarryRepositoryTrust = fn(&Path, &Path, &Path) -> Result<bool, String>;
+/// Takes the record, Dure's home, the repository's main folder and the worktree.
+type CarryRepositoryTrust = fn(&Path, &Path, &Path, &Path) -> Result<bool, String>;
 
 /// Claude's project trust, read with the same bounded, owned-file reader as
 /// managed profile preparation, and Antigravity's `trustedWorkspaces`.
@@ -150,10 +151,12 @@ pub fn asks_in_each_worktree(provider: &str) -> bool {
 /// provider already trusts `repository` there, the main folder of the
 /// repository that `worktree` is linked to. Says whether it wrote; an error
 /// says why the record was left as it is. The trust is always the person's
-/// own answer: a repository the record does not name gives none.
+/// own answer: a repository the record does not name gives none. Dure's home
+/// keeps which entries are Dure's, for `prune_worktree_trust`.
 pub fn carry_repository_trust(
     provider: &str,
     root: &Path,
+    dure_home: &Path,
     repository: &Path,
     worktree: &Path,
 ) -> Result<bool, String> {
@@ -162,10 +165,18 @@ pub fn carry_repository_trust(
         .find(|record| record.provider == provider)
         .and_then(|record| Some((record, record.carry?)))
         .map_or(Ok(false), |(record, carry)| {
-            carry(&root.join(record.path), repository, worktree)
+            carry(&root.join(record.path), dure_home, repository, worktree)
                 .map_err(|error| format!("{}: {error}", record.path))
         })
 }
+
+/// Takes back the trust Dure carried to worktrees that are gone or replaced.
+/// Never an entry the person made. An entry that can't be taken back is named in
+/// the error and tried again the next time.
+pub fn prune_worktree_trust(dure_home: &Path) -> Result<(), String> {
+    antigravity_trust::prune_worktree_trust(dure_home)
+}
+
 mod codex_approvals;
 #[cfg(test)]
 mod codex_config_tests;
