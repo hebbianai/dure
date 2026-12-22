@@ -35,11 +35,11 @@ const ACCOUNT_REFUSALS = {
   provider_account_login_untrusted: "The account's sign-in is not a private file of this user, so Dure won't " +
     "start the provider with it. Remove the account with dure accounts remove and add it again.",
   // Codex was asked before the Run was recorded (#3532).
-  [CODEX_LOGIN_UNAVAILABLE]: "Codex says nobody is signed in to the account this Run would use, so nothing was " +
+  [CODEX_LOGIN_UNAVAILABLE]: "No one is signed in to Codex on the account this Run would use, so nothing was " +
     "started. Sign in to it (see dure accounts help) or choose another one with --account ACCOUNT, then run the " +
     "command again. dure accounts list codex shows the accounts; give it the same --backend as the Run.",
-  codex_app_server_credential_stale: "Codex runs on another folder than the account's, so nothing was started. " +
-    "Choose another account with --account ACCOUNT, or sign in to this one again (see dure accounts help), then run " +
+  codex_app_server_credential_stale: "Codex on that computer is using a different sign-in than the account's, so " +
+    "nothing was started. Choose another account with --account ACCOUNT, or sign in to this one again (see dure accounts help), then run " +
     "the command again.",
 };
 

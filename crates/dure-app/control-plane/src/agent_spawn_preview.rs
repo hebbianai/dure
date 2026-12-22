@@ -358,12 +358,12 @@ pub(super) fn account_refusal(refusal: String) -> BackendDispatchError {
     let refused = BackendDispatchError::from(refusal);
     let message = match refused.code.as_str() {
         "codex_app_server_credential_unavailable" => Some(
-            "Codex says nobody is signed in to this account, so nothing was started. Sign in to \
-             it or choose another account, then try again.",
+            "No one is signed in to Codex on this account, so nothing was started. Sign in to it or \
+             choose another account, then try again.",
         ),
         "codex_app_server_credential_stale" => Some(
-            "Codex runs on another folder than this account's, so nothing was started. Choose \
-             another account or sign in to this one again, then try again.",
+            "Codex on this computer is using a different sign-in than this account's, so nothing was \
+             started. Choose another account or sign in to this one again, then try again.",
         ),
         code if [
             "credential_overlay_",
