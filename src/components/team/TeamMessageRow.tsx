@@ -291,7 +291,7 @@ export function TeamMessageRow({
 						quote={messageQuote(snapshot.messages.get(conversation), answered)}
 						onGo={() => useChannelsView.getState().goToMessage(conversation, answered)}
 						// As wide as its own words, and no wider than those it stands above.
-						className="w-fit max-w-[min(75ch,100%)]"
+						className="w-fit max-w-[min(var(--prose-message-max-width,75ch),100%)]"
 					/>
 				)}
 				{deleted ? (
@@ -321,7 +321,7 @@ export function TeamMessageRow({
 						// mean any.
 						files={author?.kind === "agent" ? fileLinks : undefined}
 						// A reading line length, whatever the column's width.
-						className="max-w-[75ch]"
+						className="max-w-[var(--prose-message-max-width,75ch)]"
 					/>
 				)}
 				{!deleted && <TeamAttachments conversation={conversation} message={message} />}

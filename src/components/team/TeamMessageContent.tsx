@@ -111,8 +111,8 @@ const INLINE: Renderers<ContentInline> = {
 	},
 };
 
-/** A heading keeps its level for the outline; `.prose-message` gives the
- * six of them three sizes that fit a message. */
+/** A heading keeps its level for the outline; `.prose-message` scales h1–h4
+ * clearly above body prose so sections stand out in a message. */
 const HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
 
 const BLOCK: Renderers<ContentBlock> = {
