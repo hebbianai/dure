@@ -352,7 +352,8 @@ later with `dure runs notify CHILD MODE`
 `dure runs notify CHILD` with no mode shows the current one. A change applies
 from the child's next reading. An outcome held back reaches the parent if a
 later mode covers it while it is still the child's current outcome. Only a Run
-with a parent has a mode. `--notify` is refused when the Run records no parent.
+with a parent has a mode. Without one, `--notify none` changes nothing and the
+other modes are refused.
 
 A parent on the chat runtime (a Run linked by `parentAgent`) gets the same text
 in its conversation instead
