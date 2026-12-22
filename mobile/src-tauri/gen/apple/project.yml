@@ -71,8 +71,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 0.1.16
-        CFBundleVersion: "16"
+        CFBundleShortVersionString: 0.2.0
+        CFBundleVersion: "17"
     entitlements:
       path: dure-mobile_iOS/dure-mobile_iOS.entitlements
       properties:
@@ -127,8 +127,8 @@ targets:
         CFBundleDisplayName: Dure
         DureAppGroup: $(DURE_APP_GROUP)
         # The app's version, which the extension must carry too.
-        CFBundleShortVersionString: 0.1.16
-        CFBundleVersion: "16"
+        CFBundleShortVersionString: 0.2.0
+        CFBundleVersion: "17"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: NotificationService
