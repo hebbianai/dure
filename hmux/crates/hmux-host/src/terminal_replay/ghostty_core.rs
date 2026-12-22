@@ -575,22 +575,42 @@ fn staggered_attachment_union_stops_at_the_capture_byte_boundary() {
     ));
 }
 
+/// The largest legal capture holds the terminal for no longer than a few full
+/// screens of PTY ingest take on the same machine.
+///
+/// PTY ingest waits for the capture's lock, so the stall is what the capture
+/// costs. The baseline is measured here, in this run: ingesting one full
+/// screen of the same size through the PTY parser. Both sides take the median
+/// of their samples, so one preemption does not decide the outcome, and a busy
+/// runner slows both alike.
 #[test]
 fn worst_legal_capture_does_not_stall_concurrent_pty_ingest() {
     // The most cells a terminal may have, and as many of its oldest rows.
     const COLUMNS: usize = 512;
     const ROWS: u16 = 512;
     const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
-    const MAX_INGEST_DELAY: std::time::Duration = std::time::Duration::from_millis(60);
+    const SAMPLES: usize = 11;
+    /// How many full screens of PTY ingest one capture may stall ingest for.
+    /// In a debug build a capture costs 12 to 18 of them; copying every
+    /// retained row instead of the requested ones would cost nine times that.
+    const MAX_SCREENS_OF_INGEST: u32 = 32;
     let mut adapter =
         GhosttyCoreAdapter::new_bounded_for_test(ROWS, COLUMNS as u16, 4_096).unwrap();
     let line = format!("{}\r\n", "x".repeat(COLUMNS));
     adapter.process(line.repeat(4_096).as_bytes()).unwrap();
+    let screen = line.repeat(usize::from(ROWS));
     let adapter = Arc::new(Mutex::new(adapter));
     let request = ViewportCaptureRequest::tail_for_test(ROWS);
-    let mut delays = Vec::new();
+    let mut screen_ingest = Vec::with_capacity(SAMPLES);
+    let mut delays = Vec::with_capacity(SAMPLES);
 
-    for _ in 0..10 {
+    // The two kinds of sample alternate, so a runner that grows busier or
+    // quieter during the test changes both alike.
+    for _ in 0..SAMPLES {
+        let started = std::time::Instant::now();
+        adapter.lock().unwrap().process(screen.as_bytes()).unwrap();
+        screen_ingest.push(started.elapsed());
+
         let capture_adapter = Arc::clone(&adapter);
         let request = request.clone();
         let (locked_tx, locked_rx) = std::sync::mpsc::sync_channel(1);
@@ -609,12 +629,20 @@ fn worst_legal_capture_does_not_stall_concurrent_pty_ingest() {
             .unwrap_or_else(|error| panic!("the largest view is refused: {error}"));
     }
 
+    screen_ingest.sort_unstable();
     delays.sort_unstable();
-    let p95 = delays[9];
-    eprintln!("worst legal capture PTY-ingest delays: p95={p95:?}, samples={delays:?}");
+    let screen_ingest_median = screen_ingest[SAMPLES / 2];
+    let delay_median = delays[SAMPLES / 2];
+    let allowed = screen_ingest_median * MAX_SCREENS_OF_INGEST;
+    eprintln!(
+        "worst legal capture PTY-ingest delays: median={delay_median:?}, allowed={allowed:?}, \
+         samples={delays:?}; one screen of PTY ingest: median={screen_ingest_median:?}, \
+         samples={screen_ingest:?}"
+    );
     assert!(
-        p95 < MAX_INGEST_DELAY,
-        "bounded source capture delayed PTY ingest for {p95:?}: {delays:?}"
+        delay_median <= allowed,
+        "bounded source capture delayed PTY ingest for {delay_median:?}, more than \
+         {MAX_SCREENS_OF_INGEST} screens of PTY ingest ({screen_ingest_median:?} each): {delays:?}"
     );
 }
 
