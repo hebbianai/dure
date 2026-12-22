@@ -19,6 +19,8 @@ keeps its stricter options-before-text rule). A separate own option after the
 text is refused with exit 2 if it would become message words, including after
 `--`. Quote it inside the message to send it as words:
 `dure notify --json -- "use --json here"`.
+`dure send NAME --help` prints the usage and sends nothing. A message that is only
+a flag-shaped word goes after `--`: `dure send NAME -- --version`.
 
 ## Browser tasks
 
@@ -1724,9 +1726,16 @@ question's message: once it needs no answer any more, withdraw it with
 `dure notify --withdraw SEQ`. Never ask for a password, a key or a token in a
 message or a field: a command that needs one gets it with `dure secret run`.
 
+When you can go on without an answer, say with what: `--otherwise TEXT` with
+`--by TIME` (`18:00`, or a date and time with its zone) or `--in DURATION`
+(`30m`, `2h`, `1d`), within 7 days. The card shows the person both. If no
+answer came by then, the question passes and Dure tells you: go on as you
+said. The person may still answer it later; that comes as their message.
+
 ```sh
 dure notify --option "Add the column now" --option "Wait for the backfill" "Which migration should I run?"
 dure notify --field "Day=Monday" --field "Time" "When should the release go out?"
+dure notify --option "Monday" --option "Tuesday" --otherwise "I'll take Monday" --in 2h "Which day for the release?"
 ```
 
 The person can keep an answer as decided for the project, for every agent of

@@ -26,8 +26,10 @@ import {
 	type AgentChatRuntimeInvalidationListener,
 	AgentChatRuntimeInvalidationRelay,
 } from "@/lib/agents/chat/agentChatRuntimeInvalidationRelay";
+import { resendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import {
 	type AgentChatSessionSnapshot,
+	type RestoreRetainedInput,
 	settledAgentChatSnapshot,
 } from "@/lib/agents/chat/agentChatSessionView";
 import type {
@@ -168,6 +170,7 @@ export class AgentChatSessionController {
 			update: (patch) => this.update(patch),
 			authority: () => this.requireConversationAuthority(),
 			reobserve: () => this.connect(false),
+			send: (input, restore) => this.submissions.send(input, restore),
 		};
 	}
 
@@ -355,8 +358,13 @@ export class AgentChatSessionController {
 	async send(
 		input: string,
 		restore?: (input: string, error: unknown) => void,
+		editOf?: string,
 	): Promise<void> {
-		await this.submissions.send(input, restore);
+		await this.submissions.send(input, restore, editOf);
+	}
+
+	resendFailedTurn(): Promise<void> {
+		return resendFailedTurn(this.port);
 	}
 
 	deliverFromSender(input: string): Promise<AgentInputDelivery> {
@@ -420,7 +428,7 @@ export class AgentChatSessionController {
 		await this.submissions.retryTurn();
 	}
 
-	async editRetryableTurn(restore: (input: string) => void, forExit?: string): Promise<void> {
+	async editRetryableTurn(restore: RestoreRetainedInput, forExit?: string): Promise<void> {
 		await this.submissions.editRetryableTurn(restore, forExit);
 	}
 
@@ -501,12 +509,7 @@ export class AgentChatSessionController {
 			...patch,
 			pendingQueueEdits: reuseStableRows(
 				this.snapshot.pendingQueueEdits,
-				this.pendingSubmissions
-					.filter((input) => input.kind === "edit")
-					.map((input) => ({
-						clientMessageId: input.request.clientMessageId,
-						preview: input.request.input.slice(0, 512),
-					})),
+				this.submissions.pendingQueueEdits,
 			),
 		};
 		if (shallow(this.snapshot, next)) return;

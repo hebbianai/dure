@@ -11,7 +11,10 @@ import {
 	type createAgentChatActionRequests,
 } from "./agentChatActionRequests";
 import { agentChatErrorMessage } from "./agentChatConnectionError";
-import type { AgentChatSessionSnapshot } from "./agentChatSessionView";
+import type {
+	AgentChatSessionSnapshot,
+	RestoreRetainedInput,
+} from "./agentChatSessionView";
 import { currentProviderExit } from "./agentChatRuntimeRecovery";
 import {
 	type AgentChatDeliverySubmission,
@@ -20,6 +23,7 @@ import {
 	agentChatSubmissionKey,
 	submissionBelongsToRoute,
 } from "./agentChatSubmission";
+import { editedInputIdScope } from "./workMessageDraft";
 import {
 	sameAgentStartTurnIntent,
 	type AgentInteractionBindingV1,
@@ -135,6 +139,17 @@ export class AgentChatSubmissionController {
 	get pendingSubmissions(): AgentChatSubmission[] {
 		return [...this.pendingInputs.values()].map(({ input }) => input);
 	}
+	/** Local edits whose original input has not yet reached its draft. */
+	get pendingQueueEdits(): NonNullable<
+		AgentChatSessionSnapshot["pendingQueueEdits"]
+	> {
+		return this.pendingSubmissions
+			.filter((input) => input.kind === "edit")
+			.map((input) => ({
+				clientMessageId: input.request.clientMessageId,
+				preview: input.request.input.slice(0, 512),
+			}));
+	}
 	get retryableTurn(): AgentChatDeliverySubmission | undefined {
 		return this.pendingSubmissions.find(
 			(input): input is AgentChatDeliverySubmission => input.kind !== "edit",
@@ -154,15 +169,17 @@ export class AgentChatSubmissionController {
 	 * cannot confirm stays retained, offered as Retry or Edit. Input it
 	 * neither delivered nor retained, such as a steer an older backend
 	 * refused, goes back through `restore` with the error, which is also
-	 * thrown.
+	 * thrown. An edited Work message goes out as an edit of the input it was,
+	 * `editOf`.
 	 */
 	async send(
 		input: string,
 		restore?: (input: string, error: unknown) => void,
+		editOf?: string,
 	): Promise<void> {
 		await this.sendFromSession(
 			input,
-			(text) => this.newTurn("start", text, TYPED_INPUT_ORIGIN),
+			(text) => this.newTurn("start", text, TYPED_INPUT_ORIGIN, editOf),
 			restore,
 		);
 	}
@@ -233,6 +250,7 @@ export class AgentChatSubmissionController {
 		kind: AgentChatDeliverySubmission["kind"],
 		input: AgentChatInput,
 		inputOrigin?: DureBackendInputOriginV1,
+		editOf?: string,
 	): AgentChatDeliverySubmission {
 		this.refuseWhileProviderExited();
 		const { binding, routeAuthority } = this.requireConversationAuthority();
@@ -240,7 +258,11 @@ export class AgentChatSubmissionController {
 			agentId: this.agentId,
 			kind,
 			routeAuthority,
-			request: this.actionRequests.startTurn(binding.runtime, input),
+			request: this.actionRequests.startTurn(
+				binding.runtime,
+				input,
+				editOf && editedInputIdScope(editOf),
+			),
 			...(inputOrigin ? { inputOrigin } : {}),
 		};
 	}
@@ -514,15 +536,16 @@ export class AgentChatSubmissionController {
 		void this.refresh();
 	}
 
-	/** Returns the send kept unconfirmed to its draft through `restore`.
-	 * `forExit` names the provider's exit a composer returns it for with
-	 * nobody asking. The session does that once for that send and that exit,
-	 * however many composers run over it and whenever each of them opens: a
-	 * return whose record could not be retired has put the words in the draft
-	 * already, and the next composer must not write them there again. The
-	 * person's own Edit names no exit and always returns it. */
+	/** Gives the retained send back through `restore`, which answers false to
+	 * leave it retained. `forExit` names the provider's exit a composer
+	 * returns it for with nobody asking. The session asks that once for that
+	 * send and that exit, however many composers run over it and whenever
+	 * each of them opens: a return whose record could not be retired has put
+	 * the words in the draft already, and the next composer must not write
+	 * them there again; one a draft could not take is not asked of the next
+	 * either. The person's own Edit names no exit and always asks. */
 	async editRetryableTurn(
-		restore: (input: string) => void,
+		restore: RestoreRetainedInput,
 		forExit?: string,
 	): Promise<void> {
 		if (this.snapshot.sending) return;
@@ -537,7 +560,8 @@ export class AgentChatSubmissionController {
 		try {
 			// Transfer the text synchronously before retiring its recovery record.
 			// A window move can then capture the restored draft during persistence.
-			restore(turn.request.input);
+			if (restore(turn.request.input, turn.request.clientMessageId) === false)
+				return;
 			await this.submissionStore.remove(turn);
 			this.pendingInputs.delete(agentChatSubmissionKey(turn));
 			this.update({

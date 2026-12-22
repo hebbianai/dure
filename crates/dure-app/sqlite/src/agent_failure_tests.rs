@@ -91,7 +91,8 @@ async fn long_failed_input_survives_pagination_and_store_reopen() {
 #[tokio::test]
 async fn current_turn_boundaries_replace_failure_even_on_historical_pages() {
     let root = TempDir::new().unwrap();
-    let store = provision(&root.path().join("current-boundary.sqlite")).await;
+    let path = root.path().join("current-boundary.sqlite");
+    let store = provision(&path).await;
     store
         .record_agent_turn_intent(&start_turn(), None)
         .await
@@ -148,6 +149,9 @@ async fn current_turn_boundaries_replace_failure_even_on_historical_pages() {
         .await
         .unwrap();
     assert_eq!(tail(&store).await.latest_failure, None);
+    drop(store);
+    let reopened = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(tail(&reopened).await.latest_failure, None);
 }
 
 #[tokio::test]

@@ -77,6 +77,8 @@ export const team: Record<string, string> = {
 	"team.question.answeredInWords": "Respondida con tus palabras",
 	"team.question.withdrawn": "El agente retiró esta pregunta",
 	"team.question.passed": "No llegó ninguna respuesta a tiempo",
+	"team.question.otherwise": "Si no hay respuesta antes de las {time}, el agente sigue con: {otherwise}",
+	"team.question.wentOnWith": "El agente siguió con: {otherwise}",
 	"team.question.newerDure": "Una versión más reciente de Dure puede responder esto",
 	"team.question.permissionOn": "Pide permiso en {server}",
 	"team.secret.as": "Solo este comando lo recibe, como {name}. El agente ve lo que imprime el comando.",

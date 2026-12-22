@@ -107,20 +107,17 @@ function workMessageFiles(after) {
 	return [...lines, cut].map((line) => line.slice("- ".length)).filter(Boolean);
 }
 
-/** A message the person wrote in Work, as its agent was given it: the
- * backend's instructions for answering, the person's words quoted, then the
- * files sent with them (`phone_hub/personal_route.rs`). The instructions are
- * for the agent, so a view shows the words and the files alone. A file the
- * backend could not put on the computer has no path: its line stays with the
- * words.
+/** The parts of a message the person wrote in Work, as its agent was given
+ * it: the backend's instructions for answering, the person's words quoted,
+ * then the files sent with them (`phone_hub/personal_route.rs`). A file the
+ * backend could not put on the computer has no path: its line says so.
  *
  * Only what Dure writes, word for word, is taken away: undefined for any
  * other text, however alike, so no text can say something to the agent that
- * its person does not see. Undefined too for a message that says nothing, and
- * for an agent's, whose first sentence names who wrote it.
- * `dure_app::work_message_preview` reads the same text, and both are held to
- * `crates/dure-app/testdata/work-message-v1.json`. */
-function splitWorkMessage(text) {
+ * its person does not see. Undefined too for an agent's message, whose first
+ * sentence names who wrote it. `dure_app::work_message_preview` reads the same
+ * text, and both are held to `crates/dure-app/testdata/work-message-v1.json`. */
+export function openWorkMessage(text) {
 	const message = afterWorkInstructions(text);
 	if (message === undefined) return undefined;
 	const lines = message.split("\n");
@@ -129,13 +126,9 @@ function splitWorkMessage(text) {
 	if (quoted.length === 0) return undefined;
 	const files = workMessageFiles(end === -1 ? "" : lines.slice(end).join("\n"));
 	if (!files) return undefined;
-	const missing = files.filter((file) => !ABSOLUTE_PATH.test(file));
-	const body = [quoted.map((line) => line.slice("> ".length)).join("\n"), missing.join("\n")]
-		.filter(Boolean)
-		.join("\n\n");
-	if (!body.trim() && files.length === 0) return undefined;
 	return {
-		body,
+		instructions: text.slice(0, text.length - message.length),
+		words: quoted.map((line) => line.slice("> ".length)).join("\n"),
 		attachments: files
 			.filter((file) => ABSOLUTE_PATH.test(file))
 			.map((path) => ({
@@ -143,7 +136,30 @@ function splitWorkMessage(text) {
 				fileName: attachmentFileName(path),
 				received: true,
 			})),
+		missing: files.filter((file) => !ABSOLUTE_PATH.test(file)),
 	};
+}
+
+/** The text the backend gives an agent for these words and files under the
+ * same instructions: what `openWorkMessage` reads, written back. */
+export function writeWorkMessage({ instructions, words, paths, missing }) {
+	const quoted = words
+		.split("\n")
+		.map((line) => (line ? `> ${line}\n` : ">\n"))
+		.join("");
+	const files = [...paths, ...missing].map((file) => `- ${file}\n`).join("");
+	return `${instructions}${quoted}${files && WORK_MESSAGE_FILES}${files}`;
+}
+
+/** A message the person wrote in Work as a view shows it: the words and the
+ * files, for the instructions are the agent's. The line of a file that is not
+ * on the computer stays with the words. Undefined for one that says nothing. */
+function splitWorkMessage(text) {
+	const message = openWorkMessage(text);
+	if (!message) return undefined;
+	const { words, attachments, missing } = message;
+	const body = [words, missing.join("\n")].filter(Boolean).join("\n\n");
+	return body.trim() || attachments.length > 0 ? { body, attachments } : undefined;
 }
 
 /** Recovers the user's own text and the referenced attachment paths from a

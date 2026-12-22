@@ -141,19 +141,16 @@ pub(crate) async fn hibernate_if_idle(
         Err(error) => {
             // The refusal's own reason, or the error itself; of what it names,
             // only a digest is kept, since a label can hold a command line.
-            let details = error.details.as_ref();
-            let reason = details
-                .and_then(|details| details.get("reasonCode"))
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(error.code.as_str())
-                .to_owned();
-            let work = details
+            let reason = crate::agent_runtime_transition_apply::refusal_reason(&error);
+            let work = error
+                .details
+                .as_ref()
                 .and_then(|details| details.get("backgroundWork"))
                 .map(|work| digest([work.to_string().as_str()]))
                 .unwrap_or_default();
             state.runtime_idle.record_scheduled_refusal(
                 agent_id,
-                &reason,
+                reason,
                 work,
                 position,
                 &binding.runtime.runtime_generation,

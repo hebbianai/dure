@@ -176,6 +176,7 @@ export async function runChatDraftWindowsProbe(): Promise<void> {
 		},
 		dequeueMessage: async () => "",
 		loadMoreQueued: async () => {},
+		resendFailedTurn: async () => {},
 		retryTurn: async () => {},
 		editRetryableTurn: async () => undefined,
 		answerPending: async () => {},

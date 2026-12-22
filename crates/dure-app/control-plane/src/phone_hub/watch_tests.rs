@@ -1426,7 +1426,7 @@ async fn a_sign_in_recovery_takes_is_no_wait_until_it_gives_up() {
     };
     let store = &watched.hosts.state.store;
     let attempt_id = store
-        .prepare_agent_recovery(&agent_id, 300, Some(&failure))
+        .prepare_agent_recovery(&agent_id, 300, Some((&failure).into()))
         .await
         .unwrap()
         .unwrap()

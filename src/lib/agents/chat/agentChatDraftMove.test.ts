@@ -44,6 +44,7 @@ async function fixture() {
 				fileName: `${i}.png`,
 				dataB64: "aW1hZ2U=",
 			})),
+			workMessage: { clientMessageId: "team-mention-1", input: "> 한글\n" },
 		}));
 	const expected = source.getState().chatDrafts.chat;
 	const request = parseAgentChatDraftMoveRequest({
