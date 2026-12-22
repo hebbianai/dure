@@ -34,6 +34,7 @@ import { messageWaitsOn, needsPersonOnWork, workNeedsPerson } from "@/lib/work/w
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { readWorkConversationList, readWorkNeedsPerson } from "@/lib/work/workRows";
+import { changeRow, noChoices, rowChoices } from "@/lib/work/workSections";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
@@ -223,6 +224,10 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		starts();
 		expect(orangeKeys()).toEqual(["local\napproval", "local\nasked", "local\nlost"]);
 		expect(nextUp()).toEqual(["approval", "asked", "lost"]);
+		// Hidden before, it shows while it counts; once it is removed it can go.
+		const [lost] = readWorkConversationList().rows.filter((row) => row.key === "local\nlost");
+		const hidden = changeRow(noChoices, { ...lost, startWaits: false }, { operation: "hide" });
+		expect(rowChoices(lost, hidden)).toMatchObject({ hidden: false, canHide: false });
 		// The rail, the Next up chip, the Dock badge and the menu bar's count.
 		expect([counted(), nextUp().length, waitingCount()]).toEqual([3, 3, 3]);
 		expect(readWorkNeedsPerson().get("lost")).toEqual({ reason: "start_failed", sinceMs: 5_000 });

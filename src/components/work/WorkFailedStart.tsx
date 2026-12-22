@@ -37,7 +37,7 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 						void remove(row.key).then((removed) => {
 							// Nothing is left to do in it, so it waits no longer. Its words
 							// stay under the hidden ones.
-							if (removed) return changeWorkRow({ ...row, waits: false }, { operation: "hide" });
+							if (removed) return changeWorkRow({ ...row, startWaits: false }, { operation: "hide" });
 						})
 					}
 				/>

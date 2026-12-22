@@ -77,7 +77,7 @@ describe("the line of a start that failed (#3532)", () => {
 		press("common.remove");
 		expect(question()).not.toBeNull();
 		press("common.remove");
-		await waitFor(() => expect(calls.change).toHaveBeenCalledExactlyOnceWith({ ...row, waits: false }, { operation: "hide" }));
+		await waitFor(() => expect(calls.change).toHaveBeenCalledExactlyOnceWith({ ...row, startWaits: false }, { operation: "hide" }));
 		expect(useFailedStarts.getState().starts.size).toBe(0);
 	});
 
