@@ -464,9 +464,16 @@ export function installQuickMessageHost({
 
 	/** Answers the box's edit: the state that carries the answer shows the
 	 * draft as it stands after it, which the box follows. Words that had
-	 * nobody to be kept for are answered as unwritten (`behind`). */
-	const edit = (intent: { from: string; seq: number }) => {
-		applied = { from: intent.from, seq: intent.seq, ...(behind ? { unwritten: true as const } : {}) };
+	 * nobody to be kept for are answered as unwritten (`behind`); words not
+	 * written for another's change of the draft as `refused`, which the box
+	 * follows at once. */
+	const edit = (intent: { from: string; seq: number }, refused = false) => {
+		applied = {
+			from: intent.from,
+			seq: intent.seq,
+			...(behind ? { unwritten: true as const } : {}),
+			...(refused ? { refused: true as const } : {}),
+		};
 	};
 	/** The chosen recipient, when the box still shows it. */
 	const shown = (to: string) => {
@@ -594,7 +601,7 @@ export function installQuickMessageHost({
 				// draft as it stands.
 				if (theirs && !after && typedBefore(theirs, intent.on.rev)) {
 					behind = false;
-					edit(intent);
+					edit(intent, true);
 					sync();
 					return;
 				}

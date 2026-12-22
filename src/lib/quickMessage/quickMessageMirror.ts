@@ -169,7 +169,8 @@ export function mirrorOn(mirror: QuickMirror): QuickStateRef {
  * the state as it is, and waits for none of those words.
  *
  * After that the words and the recipient follow the main window's only once
- * it applied the box's last edit; until then they stay as typed. Then the
+ * it applied the box's last edit; until then they stay as typed, unless it
+ * says it wrote none of an edit's words for another's change. Then the
  * box shows the draft as the main window holds it, also where that draft
  * took none of the box's last words (a send of it on its way, a draft
  * between windows, words another put there since the state they were typed
@@ -244,6 +245,15 @@ function followed(mirror: QuickMirror, next: QuickMirror, state: QuickMessageSta
 			mirror: { ...next, awaits: null, on: state.rev, seq, body, files },
 			asks: [{ kind: "write", seq, to, body }],
 		};
+	}
+	// The main window wrote none of an edit's words, another having changed
+	// the draft since the state they were typed on. The box takes the draft
+	// as it stands at once, not when the person next pauses: it loses what
+	// was typed in that instant, and no more. What it told before this is
+	// refused the same way, and is not waited for. Not while a choice or a
+	// Send waits: its answer says what the box shows.
+	if (state.applied.refused && !mirror.awaits && answered > next.settled) {
+		return { mirror: { ...shown, files, settled: mirror.seq }, asks: [] };
 	}
 	if (mirror.seq > next.settled && answered < mirror.seq) return { mirror: { ...next, files }, asks: [] };
 	// Words of this box that had nobody to be kept for, theirs gone: they are

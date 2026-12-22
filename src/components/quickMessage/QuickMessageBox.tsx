@@ -1,5 +1,5 @@
 import { Paperclip } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
@@ -62,6 +62,11 @@ export function QuickMessageBox({
 	const [picking, setPicking] = useState(false);
 	const [attachError, setAttachError] = useState<string>();
 	const field = useRef<HTMLTextAreaElement>(null);
+	/** The words the field holds: those drawn last, or typed since. */
+	const fieldHolds = useRef(mirror.body);
+	useLayoutEffect(() => {
+		fieldHolds.current = mirror.body;
+	}, [mirror.body]);
 	const search = useRef<HTMLInputElement>(null);
 	const fileInput = useRef<HTMLInputElement>(null);
 	const recipient = state?.recipients.find((each) => each.id === mirror.to);
@@ -293,7 +298,20 @@ export function QuickMessageBox({
 					"aria-busy": sending || undefined,
 					"aria-describedby": line ? reasonId : undefined,
 					onValueChange: (body) => {
-						if (!readOnly) session.write(body);
+						if (readOnly) return;
+						const held = fieldHolds.current;
+						const now = session.latest().body;
+						if (held === now) {
+							fieldHolds.current = body;
+							return session.write(body);
+						}
+						// The box took other words (the main window's, or none for
+						// one just chosen) and has not drawn them yet: this key was
+						// typed on the words before them. Written whole, it would
+						// put those back as if typed on the new ones. Typed at their
+						// end, it goes at the end of the new ones; anywhere else it
+						// has no place in them, and the field is drawn as they are.
+						if (body.length > held.length && body.startsWith(held)) session.write(now + body.slice(held.length));
 					},
 					onKeyDown: (event) => {
 						// Tab goes to the list of whom to write to.

@@ -92,6 +92,42 @@ describe("the quick message box (#3098)", () => {
 		expect(quickAsks()).toEqual([{ kind: "write", seq: 2, to: lead.id, body: "Ship" }]);
 	});
 
+	it("puts a key that lands before the box drew the main window's words at the end of those words, and writes back none of the words they replaced", async () => {
+		vi.useFakeTimers();
+		await show(state({ draft: draft({ body: "Ship" }) }));
+		fireEvent.change(field(), { target: { value: "Ship it" } });
+		act(() => void vi.advanceTimersByTime(150));
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "write", seq: 1, to: lead.id, body: "Ship it" }]);
+		// The main window's words hold another's by now. The next key reaches
+		// the field before the box has drawn them.
+		const theirs = state({ draft: draft({ body: "Kept\nShip it" }), applied: { from: quickBoxRun(), seq: 1 } });
+		act(() => {
+			quickWindow.heard?.(theirs);
+			fireEvent.change(field(), { target: { value: "Ship it!" } });
+		});
+		expect(field()).toHaveProperty("value", "Kept\nShip it!");
+		act(() => void vi.advanceTimersByTime(150));
+		await settleQuickWindow();
+		expect(quickAsks().slice(1)).toEqual([{ kind: "write", seq: 2, to: lead.id, body: "Kept\nShip it!" }]);
+		// A key typed inside the words that were replaced has no place in the
+		// new ones: the field is drawn as they are, and nothing is written.
+		const more = state({ draft: draft({ body: "Kept\nShip it! Now" }), applied: { from: quickBoxRun(), seq: 2 } });
+		act(() => {
+			quickWindow.heard?.(more);
+			fireEvent.change(field(), { target: { value: "Kept\nShip that!" } });
+		});
+		expect(field()).toHaveProperty("value", "Kept\nShip it! Now");
+		act(() => void vi.advanceTimersByTime(150));
+		await settleQuickWindow();
+		expect(quickAsks()).toHaveLength(2);
+		// The next key is typed on what the field shows, and written as it is.
+		fireEvent.change(field(), { target: { value: "Kept\nShip it! Now." } });
+		act(() => void vi.advanceTimersByTime(150));
+		await settleQuickWindow();
+		expect(quickAsks().slice(2)).toEqual([{ kind: "write", seq: 3, to: lead.id, body: "Kept\nShip it! Now." }]);
+	});
+
 	it("sends the words of a person who types without a pause as they go, never waiting for the keys to stop", async () => {
 		vi.useFakeTimers();
 		await show();

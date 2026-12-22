@@ -958,7 +958,9 @@ describe("installQuickMessageHost", () => {
 		await host.tell(typed);
 		expect(codexDraft().text).toBe("kept\n");
 		expect(codexComposer.edited).not.toHaveBeenCalled();
-		expect(host.last()).toMatchObject({ draft: { body: "kept\n" }, applied: { from: "box-1", seq: typed.seq } });
+		expect(host.last().draft?.body).toBe("kept\n");
+		// The answer says so, for the box to take the draft at once.
+		expect(host.last().applied).toEqual({ from: "box-1", seq: typed.seq, refused: true });
 		expect(box.shows()).toEqual({ to: codex.recipient.id, body: "kept\n" });
 
 		// The same where the box was told of them while its words were on their
@@ -970,7 +972,7 @@ describe("installQuickMessageHost", () => {
 		expect(late.on.rev).toBeLessThan(host.last().rev);
 		await host.tell(late);
 		expect(codexDraft().text).toBe("more\nkept\n");
-		expect(host.last().applied).toEqual({ from: "box-1", seq: late.seq });
+		expect(host.last().applied).toEqual({ from: "box-1", seq: late.seq, refused: true });
 		expect(box.shows()).toEqual({ to: codex.recipient.id, body: "more\nkept\n" });
 
 		// Typed on the draft as it stands, the box's words are written.
@@ -1035,6 +1037,31 @@ describe("installQuickMessageHost", () => {
 		expect(box.shows()).toEqual({ to: codex.recipient.id, body: "kept\ntyped unseen" });
 	});
 
+	it("lets the box take the draft at once where it wrote none of the box's words for another's change, though the person typed on: what is typed next is written, and no more is lost than was typed in that instant", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		const box = boxOver(host);
+		await host.tell(box.shown());
+		await host.tell(box.choose(codex.recipient.id));
+		codexComposer.say();
+		await host.flush();
+		await host.tell(box.write("one"));
+		// Typed without a pause while another's words land in the draft.
+		const told = box.write("one two");
+		useStore.getState().updateChatDraft(CODEX_DRAFT, (draft) => ({ ...draft, text: `kept\n${draft.text}` }));
+		await host.flush();
+		await host.tell(told);
+		expect(codexDraft().text).toBe("kept\none");
+		box.types("one two three");
+		// The box is ahead of that answer, and takes the draft all the same.
+		expect(box.shows()).toEqual({ to: codex.recipient.id, body: "kept\none" });
+		await host.tell(box.write("kept\none, two"));
+		expect(codexDraft().text).toBe("kept\none, two");
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 5 });
+		expect(box.shows()).toEqual({ to: codex.recipient.id, body: "kept\none, two" });
+	});
+
 	it("writes each of the box's own words typed fast on one state, though this window told it newer ones meanwhile", async () => {
 		const host = rig();
 		host.setTargets([lead, codex]);
@@ -1095,7 +1122,7 @@ describe("installQuickMessageHost", () => {
 		await host.tell({ kind: "send", seq: 6, to: lead.recipient.id, body: "Typed in the box", on: shown });
 		expect(host.post).not.toHaveBeenCalled();
 		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("Typed in Work");
-		expect(host.last().applied).toEqual({ from: "box-1", seq: 6 });
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 6, refused: true });
 		await host.tell({ kind: "send", seq: 7, to: lead.recipient.id, body: "Typed in Work, and the box" });
 		await vi.waitFor(() => expect(host.post).toHaveBeenCalledOnce());
 	});

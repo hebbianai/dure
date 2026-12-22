@@ -101,6 +101,13 @@ describe("readQuickMessageState", () => {
 		}
 	});
 
+	it("reads that the main window wrote none of an edit's words for another's change, and drops a state that does not say so plainly", () => {
+		const refused = { ...state, applied: { from: "box-1", seq: 4, refused: true as const } };
+		expect(readQuickMessageState(JSON.parse(JSON.stringify(refused)))?.applied).toEqual(refused.applied);
+		expect(readQuickMessageState(state)?.applied).not.toHaveProperty("refused");
+		expect(readQuickMessageState({ ...state, applied: { from: "box-1", seq: 4, refused: "yes" } })).toBeUndefined();
+	});
+
 	it("reads the showing a state names, and one that names none", () => {
 		const named: QuickMessageState = { ...state, opening: { from: "box-1", count: 3 } };
 		expect(readQuickMessageState(JSON.parse(JSON.stringify(named)))).toEqual(named);

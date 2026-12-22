@@ -115,8 +115,11 @@ export interface QuickMessageState {
 	 * box wrote since are not in `draft` yet, and `draft` is what stands after
 	 * it, also where it took none of that edit's words (`readOnly`, or a send
 	 * of it on its way). `unwritten` where those words had nobody to be kept
-	 * for, the one they were for no longer chosen: only the box has them. */
-	applied: { from: string; seq: number; unwritten?: true };
+	 * for, the one they were for no longer chosen: only the box has them.
+	 * `refused` where none were written because another changed the draft's
+	 * words since the state they were typed on: the box takes the draft as it
+	 * stands at once, though the person typed on. */
+	applied: { from: string; seq: number; unwritten?: true; refused?: true };
 }
 
 /** A file the box read in, with its bytes, by the box's own id for it: the
@@ -291,6 +294,7 @@ export function readQuickMessageState(value: unknown): QuickMessageState | undef
 	const applied = fields(state.applied);
 	if (!recipients || !applied || !text(applied.from) || !count(applied.seq)) return undefined;
 	if (applied.unwritten !== undefined && applied.unwritten !== true) return undefined;
+	if (applied.refused !== undefined && applied.refused !== true) return undefined;
 	if (state.chosen !== null && !text(state.chosen)) return undefined;
 	const draft = state.draft === null ? null : readDraft(state.draft);
 	if (draft === undefined) return undefined;
@@ -303,7 +307,12 @@ export function readQuickMessageState(value: unknown): QuickMessageState | undef
 		recipients,
 		chosen: state.chosen,
 		draft,
-		applied: { from: applied.from, seq: applied.seq, ...(applied.unwritten ? { unwritten: true as const } : {}) },
+		applied: {
+			from: applied.from,
+			seq: applied.seq,
+			...(applied.unwritten ? { unwritten: true as const } : {}),
+			...(applied.refused ? { refused: true as const } : {}),
+		},
 	};
 }
 

@@ -503,6 +503,35 @@ describe("the quick message box's words", () => {
 		expect(mirror).toMatchObject({ to: "lead", body: "" });
 	});
 
+	it("takes the draft as it stands at once where the main window wrote none of its words for another's change, though the person typed on, and waits for nothing it told before that", () => {
+		let mirror = take(quickMirror("box-1"), state({ body: "Ship" }));
+		mirror = mirrorWrite(mirror, "Ship it");
+		mirror = mirrorWrite(mirror, "Ship it now");
+		// Another's words alone, while the box is ahead: not taken.
+		mirror = take(mirror, state({ rev: 2, body: "Kept\nShip" }));
+		expect(mirror.body).toBe("Ship it now");
+		// The answer to the first words says none of them were written.
+		mirror = take(mirror, state({ rev: 3, body: "Kept\nShip", applied: { from: "box-1", seq: 1, refused: true } }));
+		expect(mirror).toMatchObject({ body: "Kept\nShip", awaits: null });
+		expect(mirrorOn(mirror)).toEqual({ host: "host-1", rev: 3 });
+		// Typed on from there. The answer to the second words, told before the
+		// box took the draft, changes nothing; the answer to these is followed.
+		mirror = mirrorWrite(mirror, "Kept\nShip it");
+		mirror = take(mirror, state({ rev: 4, body: "Kept\nShip", applied: { from: "box-1", seq: 2, refused: true } }));
+		expect(mirror.body).toBe("Kept\nShip it");
+		expect(mirrorOn(mirror)).toEqual({ host: "host-1", rev: 3 });
+		mirror = take(mirror, state({ rev: 5, body: "Kept\nShip it", applied: { from: "box-1", seq: 3 } }));
+		expect(mirror.body).toBe("Kept\nShip it");
+		expect(mirrorOn(mirror)).toEqual({ host: "host-1", rev: 5 });
+
+		// While a choice waits, such an answer to older words ends nothing:
+		// the choice's own answer says what the box shows.
+		let chosen = mirrorChoose(mirrorWrite(take(quickMirror("box-1"), state({ body: "Ship" })), "Ship it"), "ray");
+		chosen = take(chosen, state({ rev: 2, body: "Kept\nShip", applied: { from: "box-1", seq: 1, refused: true } }));
+		expect(chosen).toMatchObject({ to: "ray", body: "" });
+		expect(mirrorChoosing(chosen)).toBe(true);
+	});
+
 	it("keeps no words of its own while their recipient stays chosen, whatever the main window says of them", () => {
 		let mirror = take(quickMirror("box-1"), state({ body: "Ship it" }));
 		mirror = mirrorWrite(mirror, "Ship it now");
