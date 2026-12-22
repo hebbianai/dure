@@ -142,7 +142,8 @@ async fn follow<R: AccountUsageReader>(
     // A schedule starts out checking; this one checks once it is the
     // authority, from a catalog it has read.
     accounts.check_here(false);
-    let run = accounts.run(&[accounts.signals()]);
+    let providers = [accounts.signals()];
+    let run = accounts.run(&providers);
     tokio::pin!(run);
     let watching = async {
         let mut was_current = false;
