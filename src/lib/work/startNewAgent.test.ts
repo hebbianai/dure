@@ -296,7 +296,7 @@ describe("New's shared start adapter", () => {
 			fixture.request.mock.calls[0],
 		);
 	});
-	it("doesn't say that a cloud agent's program failed on this computer", async () => {
+	it("tells a failed cloud start from one on a computer", async () => {
 		const cloud = { kind: "cloud" as const, environmentId: "ws~asenvcfg_qa" };
 		const executionProfile = {
 			kind: "credential_reference",
@@ -321,7 +321,7 @@ describe("New's shared start adapter", () => {
 		);
 		await expect(startNewAgent(request({ cloud, folderPath: "/repo", accountId: "codex-personal" }))).rejects.toMatchObject({
 			code: "agent_run_stage_failed",
-			details: { sentence: t("agents.startFailure.general") },
+			details: { errorCode: "cloud_runtime_unsupported", cloud: true },
 		});
 	});
 	it("rejects a receipt from another backend without opening a conversation", async () => {

@@ -61,6 +61,14 @@ describe("the sentence of a failed step", () => {
 		).toBe(t("agents.startFailure.general"));
 	});
 
+	it("doesn't say of a cloud agent that its program failed on this computer", () => {
+		const cloud = (errorCode: string) =>
+			startStepSentence({ ...step({ stage: "structured_launch", errorCode }), cloud: true }, null);
+
+		expect(cloud("cloud_runtime_unsupported")).toBe(t("agents.startFailure.general"));
+		expect(cloud("claude_conversation_credential_stale")).toBe(t("agents.startFailure.signIn"));
+	});
+
 	it("says what to do about a sign-in, whichever provider names it", () => {
 		for (const errorCode of [
 			"claude_conversation_credential_stale",

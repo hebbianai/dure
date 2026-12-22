@@ -30,8 +30,8 @@ import {
 } from "@/lib/agents/addAgentCanonicalRun";
 import { addAgent } from "@/lib/agents/agentRegistration";
 import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
-import { startFailureDetails } from "@/lib/agents/startStepFailure";
 import { t } from "@/lib/i18n";
+import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import { ensureProviderLaunchDefaultsProjection } from "@/lib/settings/providerLaunchDefaults";
 import {
@@ -243,7 +243,7 @@ export function useRepositoryQuickAdd(
 				await showSshFailureToast(
 					cause,
 					(e) =>
-						startFailureDetails(cause)
+						cause instanceof DureAgentRunError
 							? quickDispatchFailureMessage(cause, targetHost(target)?.name ?? null)
 							: t("spaces.repository.startFailed", { e }),
 					paneId ? { paneId } : undefined,

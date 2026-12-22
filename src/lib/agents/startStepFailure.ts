@@ -24,6 +24,8 @@ export interface StartStepFailure {
 	/** The branch of the worktree the start was to make. Without one the start
 	 *  makes no worktree. */
 	branch?: string;
+	/** The agent runs in its provider's cloud, not on a computer of the person's. */
+	cloud?: boolean;
 	/** The sentence, where the caller has a better one. */
 	sentence?: string;
 }
@@ -95,6 +97,7 @@ export function startStepFailure(cause: unknown): StartStepFailure | undefined {
 		detail: text(details.detail),
 		providerId: text(details.providerId),
 		branch: text(details.branch),
+		cloud: details.cloud === true,
 		sentence: text(details.sentence),
 	};
 }
@@ -123,7 +126,7 @@ function worktreeSentence({ errorCode, detail, branch }: StartStepFailure): stri
 export function startStepSentence(step: StartStepFailure, hostName: string | null): string {
 	const said = step.sentence ?? runtimeSentence(step, hostName);
 	if (said) return said;
-	const { stage, errorCode, providerId } = step;
+	const { stage, errorCode, providerId, cloud } = step;
 	if (LOGIN_CODES.has(errorCode)) return t("agents.startFailure.signIn");
 	if (errorCode === FOLDER_GONE) return t("agents.startFailure.folderGone");
 	if (stage === "worktree") return worktreeSentence(step);
@@ -131,7 +134,7 @@ export function startStepSentence(step: StartStepFailure, hostName: string | nul
 		return t("agents.startFailure.messageNotDelivered");
 	}
 	const provider = PROVIDERS[providerId as Provider]?.label;
-	if (!provider) return t("agents.startFailure.general");
+	if (!provider || cloud) return t("agents.startFailure.general");
 	if (NOT_CONNECTED.has(errorCode)) return t("agents.startFailure.notConnected", { provider });
 	const place = { provider, host: hostName ?? "" };
 	if (stage === "structured_launch") {

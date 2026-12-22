@@ -69,6 +69,7 @@ vi.mock("@tauri-apps/api/webviewWindow", async (original) => ({
 
 import { useRepositoryQuickAdd } from "@/components/spaces/useRepositoryQuickAdd";
 import { t } from "@/lib/i18n";
+import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 
 const project = {
 	id: "project-1",
@@ -320,19 +321,29 @@ describe("repository quick Add Agent action", () => {
 		expect(openDialog).not.toHaveBeenCalled();
 	});
 
-	it("says the failed step in words, without its code", async () => {
-		mocks.runPrepared.mockRejectedValueOnce(
-			Object.assign(new Error("general"), {
-				code: "agent_run_stage_failed",
-				details: { stage: "structured_launch", errorCode: "a_code", providerId: "claude" },
+	it.each([
+		[
+			"a failed step",
+			new DureAgentRunError("agent_run_stage_failed", "general", {
+				stage: "structured_launch",
+				errorCode: "a_code",
+				providerId: "claude",
 			}),
-		);
+			() => t("agents.startFailure.chatHere", { provider: "Claude Code" }),
+		],
+		[
+			"a start still going on",
+			new DureAgentRunError("agent_spawn_applying", t("work.new.startPending"), {}),
+			() => t("work.new.startPending"),
+		],
+	])("says only the sentence for %s", async (_name, cause, sentence) => {
+		mocks.runPrepared.mockRejectedValueOnce(cause);
 		const { result } = renderHook(() => useRepositoryQuickAdd(vi.fn()));
 
 		await act(() => result.current.onAddRepositoryAgent("space-1", target, "claude"));
 
 		expect(mocks.showErrorToast).toHaveBeenCalledWith(
-			t("agents.startFailure.chatHere", { provider: "Claude Code" }),
+			sentence(),
 			undefined,
 		);
 	});

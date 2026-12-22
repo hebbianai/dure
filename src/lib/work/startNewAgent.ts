@@ -353,13 +353,8 @@ async function completeStart(
 		if (lifecycle.state === "retry_required") {
 			const { stage, errorCode, detail } = lifecycle.recovery;
 			const worktree = asRecord(planned.worktree);
-			// No program of a cloud agent starts on this computer.
 			const sentence =
-				request.cloud &&
-				(cloudProvider(request.provider)?.failure(errorCode) ??
-					(stage === "structured_launch"
-						? t("agents.startFailure.general")
-						: undefined));
+				request.cloud && cloudProvider(request.provider)?.failure(errorCode);
 			throw stageFailed(
 				{
 					stage,
@@ -370,6 +365,7 @@ async function completeStart(
 					typeof worktree.branch === "string"
 						? { branch: worktree.branch }
 						: {}),
+					...(request.cloud ? { cloud: true } : {}),
 					...(sentence ? { sentence } : {}),
 				},
 				details,
