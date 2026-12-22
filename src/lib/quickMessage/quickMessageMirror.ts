@@ -289,10 +289,11 @@ function restarted(next: QuickMirror, state: QuickMessageState): QuickMirrorVerd
 	};
 }
 
-/** Whether the box waits for the main window to apply a choice or a Send:
- * no Send goes meanwhile. */
+/** Whether the box waits for the main window to apply a choice or a Send,
+ * or to say what the draft of one chosen before this showing holds: no Send
+ * goes meanwhile. */
 export function mirrorWaits(mirror: QuickMirror): boolean {
-	return mirror.awaits !== null;
+	return mirror.awaits !== null || mirror.unanswered?.unseen === true;
 }
 
 /** Whether the main window has not said yet what the draft of the one just

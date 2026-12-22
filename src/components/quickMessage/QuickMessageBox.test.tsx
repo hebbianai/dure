@@ -313,12 +313,17 @@ describe("the quick message box (#3098)", () => {
 			{ kind: "write", seq: 2, to: far.id, body: "Hello", after: true },
 		]);
 		expect(field("fixer")).toHaveProperty("value", "");
-		// Typed on before the main window answered this showing.
+		// Typed on before the main window answered this showing: Send is off
+		// until the box shows what that draft holds.
 		fireEvent.change(field("fixer"), { target: { value: "there" } });
+		const send = () => screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
+		expect(send().disabled).toBe(true);
+		fireEvent.keyDown(field("fixer"), { key: "Enter" });
 		await answerQuickWindow(
 			state({ chosen: far.id, draft: draft({ body: "Fixer's own\nHello" }), applied: { from: quickBoxRun(), seq: 2 } }),
 		);
 		expect(field("fixer")).toHaveProperty("value", "Fixer's own\nHello\nthere");
+		expect(send().disabled).toBe(false);
 		await settleQuickWindow();
 		expect(quickAsks().slice(2)).toEqual([{ kind: "write", seq: 4, to: far.id, body: "Fixer's own\nHello\nthere" }]);
 	});

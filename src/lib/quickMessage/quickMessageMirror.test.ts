@@ -264,6 +264,8 @@ describe("the quick message box's words", () => {
 		mirror = mirrorLeaves(mirrorWrite(mirror, "Deploy at 5")).mirror;
 		mirror = shown(mirror, last);
 		expect(mirror).toMatchObject({ to: "ray", body: "", awaits: null });
+		// No Send goes of words typed on a draft the box has not seen.
+		expect(mirrorWaits(mirror)).toBe(true);
 		const ray = answer(2, { rev: 5, chosen: "ray", body: "For Ray\nDeploy at 5", applied: { from: "box-1", seq: 2 } });
 		// Nothing typed: the answer is shown as it is, and nothing is told.
 		expect(mirrorState(mirror, ray)).toMatchObject({
