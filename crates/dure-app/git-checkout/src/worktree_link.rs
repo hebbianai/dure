@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 
 const MAX_POINTER_BYTES: u64 = 16 * 1024;
 
-/// The main folder of the repository `checkout` is a linked worktree of, or
-/// the repository's own folder when it is bare. None for any other folder.
+/// The main folder of the repository `checkout` is a linked worktree of. None
+/// for any other folder, and for a worktree of a bare repository, which has no
+/// main folder.
 ///
 /// A folder can hold any `.git` file, so its word alone proves nothing. The
 /// repository's own record of the worktree has to name this folder back. No
@@ -16,17 +17,14 @@ pub fn linked_worktree_repository(checkout: &Path) -> Option<PathBuf> {
     let record = pointed(&checkout, read_pointer(&marker)?.strip_prefix("gitdir: ")?)?;
     let worktrees = record.parent()?;
     let common = worktrees.parent()?;
-    if worktrees.file_name()? != "worktrees"
+    if common.file_name()? != ".git"
+        || worktrees.file_name()? != "worktrees"
         || pointed(&record, &read_pointer(&record.join("commondir"))?)? != common
         || pointed(&record, &read_pointer(&record.join("gitdir"))?)? != marker
     {
         return None;
     }
-    if common.file_name()? == ".git" {
-        common.parent().map(Path::to_path_buf)
-    } else {
-        Some(common.to_path_buf())
-    }
+    common.parent().map(Path::to_path_buf)
 }
 
 /// The one line of a Git pointer file; a link or another kind of file is none.

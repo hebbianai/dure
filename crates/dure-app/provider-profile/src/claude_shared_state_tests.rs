@@ -169,7 +169,9 @@ fn workspace_trust_covers_the_folders_claude_opens_without_asking() {
     assert_eq!(opened(child, Some("parent/project")), &folders[1..3]);
     assert_eq!(opened("elsewhere", None), [""; 0]);
     assert_eq!(opened("parent/planted", None), [""; 0]);
-    assert_eq!(opened("parent/bare.git", None), ["parent/bare-tree"]);
+    // Claude asked about some worktrees of an accepted bare repository and
+    // opened others, so Dure counts none.
+    assert_eq!(opened("parent/bare.git", None), [""; 0]);
     for folder in &folders[11..] {
         assert_eq!(opened(folder, None), [*folder], "its own answer counts");
     }
