@@ -1,5 +1,5 @@
 import { ArrowUp } from "lucide-react";
-import type { ComponentProps, KeyboardEvent, ReactNode } from "react";
+import { type ComponentProps, type KeyboardEvent, type ReactNode, useEffect, useState } from "react";
 import type { ChatColumnLayout } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
@@ -145,10 +145,16 @@ export function ChatComposerShell({
 	);
 }
 
+/** How long a line that moves waits before it shows. What is on its way is
+ * most often there sooner, and a line shown for that moment only flashes. */
+export const CHAT_COMPOSER_REASON_SHOW_MS = 500;
+
 /** A composer's one quiet line in its control row: why it takes no message
- * now. It moves only while `active`. A state is read whole: it keeps its
- * one-line width, so where the controls leave too little room for all of it,
- * it takes the next line and wraps only there. */
+ * now. It moves only while `active`, and one that comes up moving shows only
+ * once it has lasted (`CHAT_COMPOSER_REASON_SHOW_MS`); a line that stands
+ * shows at once, and one that is shown stays as its words change. A state is
+ * read whole: it keeps its one-line width, so where the controls leave too
+ * little room for all of it, it takes the next line and wraps only there. */
 export function ChatComposerReason({
 	id,
 	active = false,
@@ -158,6 +164,14 @@ export function ChatComposerReason({
 	active?: boolean;
 	children: string;
 }) {
+	const [shown, setShown] = useState(!active);
+	if (!shown && !active) setShown(true);
+	useEffect(() => {
+		if (shown) return;
+		const timer = setTimeout(() => setShown(true), CHAT_COMPOSER_REASON_SHOW_MS);
+		return () => clearTimeout(timer);
+	}, [shown]);
+	if (!shown) return null;
 	return (
 		<TextShimmer
 			id={id}
