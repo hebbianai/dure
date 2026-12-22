@@ -895,3 +895,46 @@ async fn a_turn_the_agent_never_received_asks_to_send_it_again() {
         &"Error provider_error: The agent never received this message. Send it again.".into()
     ));
 }
+
+/// An ACP agent's `usage_update` projects into durable `context_usage` evidence
+/// without breaking streamed assistant text.
+#[tokio::test]
+async fn usage_update_projects_context_usage_evidence() {
+    let (temporary, service, binding) = conversation_fixture("antigravity", SESSION).await;
+    let first = settings(ProviderPermissionModeV1::Default);
+    let (acp, attached) = attach_again(
+        &temporary,
+        &service,
+        &binding,
+        "usage.sock",
+        Agent::in_mode("default"),
+        first,
+    )
+    .await;
+    let attached = attached.unwrap();
+    send(&service, &binding, &attached, 1).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    acp.update(json!({"sessionUpdate": "usage_update", "used": 64_000, "size": 200_000}));
+    acp.update(json!({"sessionUpdate": "usage_update", "used": 64_000, "size": 200_000}));
+    acp.update(json!({"sessionUpdate": "usage_update", "used": 70_000, "size": 0}));
+    acp.update(json!({"sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": {"type": "text", "text": "Done"}}));
+    acp.end_prompt(json!({"result": {"stopReason": "end_turn"}}))
+        .await;
+    let page = until(&service, &binding, |page| turn_ends(page).len() == 1).await;
+    let usage_rows: Vec<&Value> = page
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::ProviderEvidence {
+                namespace,
+                kind,
+                value,
+            } if namespace == "provider.acp" && kind == "context_usage" => Some(value),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        usage_rows,
+        vec![&json!({ "usedTokens": 64_000, "capacityTokens": 200_000 })]
+    );
+}

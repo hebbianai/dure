@@ -74,10 +74,30 @@ pub(super) struct Projection {
     live: BTreeMap<AgentTimelineStreamIdV1, AgentTimelineLiveTextV1>,
     /// Each tool call's fields so far, until it ends.
     tools: BTreeMap<String, Map<String, Value>>,
+    /// The newest context window reading projected into the timeline.
+    context_usage: Option<(u64, u64)>,
 }
 
 impl Projection {
     pub(super) fn new(session: &str, timeline: &HydratedTimeline) -> Self {
+        let mut context_usage = None;
+        for row in &timeline.rows {
+            if let AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. } = &row.item.body {
+                if kind == "context_usage"
+                    && let (Some(used), Some(capacity)) = (
+                        value.get("usedTokens").and_then(Value::as_u64),
+                        value
+                            .get("capacityTokens")
+                            .and_then(Value::as_u64)
+                            .filter(|&capacity| capacity > 0),
+                    )
+                {
+                    context_usage = Some((used, capacity));
+                } else if kind == AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1 {
+                    context_usage = None;
+                }
+            }
+        }
         Self {
             session: session.to_owned(),
             open: None,
@@ -93,6 +113,7 @@ impl Projection {
                 .map(|text| (text.stream_id.clone(), text.clone()))
                 .collect(),
             tools: BTreeMap::new(),
+            context_usage,
         }
     }
 
@@ -140,6 +161,31 @@ impl Projection {
                 };
                 changes.push(Change::Row(item(&self.session, &key, context, body, at)?));
                 changes
+            }
+            Some("usage_update") => {
+                if let (Some(used), Some(capacity)) = (
+                    update.get("used").and_then(Value::as_u64),
+                    update
+                        .get("size")
+                        .and_then(Value::as_u64)
+                        .filter(|&value| value > 0),
+                ) && self.context_usage != Some((used, capacity))
+                {
+                    self.context_usage = Some((used, capacity));
+                    let turn = context.map_or("", |turn| turn.client_message_id.as_str());
+                    let key = format!("context-usage:{turn}:{used}:{capacity}:{at}");
+                    let body = AgentTimelineItemBodyV1::ProviderEvidence {
+                        namespace: "provider.acp".into(),
+                        kind: "context_usage".into(),
+                        value: json!({
+                            "usedTokens": used,
+                            "capacityTokens": capacity,
+                        }),
+                    };
+                    vec![Change::Row(item(&self.session, &key, context, body, at)?)]
+                } else {
+                    Vec::new()
+                }
             }
             _ => Vec::new(),
         })
