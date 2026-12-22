@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 	put: vi.fn(),
 	register: vi.fn(),
 	profiles: vi.fn(),
+	interfaceMode: "pro" as "basic" | "pro",
 	state: {
 		accounts: [
 			{
@@ -29,6 +30,9 @@ const mocks = vi.hoisted(() => ({
 				dir: "/fixture/accounts/codex-personal",
 			},
 		],
+		agents: [] as unknown[],
+		agentActivity: {} as Record<string, string>,
+		sshHosts: [] as unknown[],
 	},
 }));
 vi.mock("@/store", () => ({
@@ -37,8 +41,8 @@ vi.mock("@/store", () => ({
 }));
 vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
 	createAccountRecoveryClient: (backendId: string) => ({
-		get: (providerId: string, authority?: unknown) =>
-			mocks.get(backendId, providerId, authority),
+		get: (providerId: string, authority?: unknown, options?: unknown) =>
+			mocks.get(backendId, providerId, authority, options),
 		put: mocks.put,
 	}),
 }));
@@ -48,10 +52,9 @@ vi.mock("@/lib/ipc/dureBackendProfiles", () => ({
 vi.mock("@/lib/ipc/dureProviderCredentialProfile", () => ({
 	registerDureProviderCredentialProfile: mocks.register,
 }));
-// Settings shows the editor in Pro.
 vi.mock("@/components/workspace/useInterfaceMode", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/components/workspace/useInterfaceMode")>()),
-	useInterfaceMode: () => "pro",
+	useInterfaceMode: () => mocks.interfaceMode,
 }));
 
 function snapshot(
@@ -75,6 +78,10 @@ function snapshot(
 beforeEach(() => {
 	setLang("en");
 	vi.clearAllMocks();
+	mocks.interfaceMode = "pro";
+	mocks.state.agents = [];
+	mocks.state.agentActivity = {};
+	mocks.state.sshHosts = [];
 	mocks.profiles.mockResolvedValue([
 		{ id: "local", kind: "local", default: true },
 		{ id: "team", kind: "ssh", default: false },
@@ -121,7 +128,9 @@ it("edits the viewed server's allowed account order without selecting or copying
 	);
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 	await waitFor(() => expect(mocks.put).toHaveBeenCalledOnce());
-	expect(mocks.get).toHaveBeenCalledWith("team", "codex", undefined);
+	expect(mocks.get).toHaveBeenCalledWith("team", "codex", undefined, {
+		observeLogins: true,
+	});
 	expect(mocks.register).not.toHaveBeenCalled();
 	expect(mocks.put.mock.calls[0][0]).toMatchObject({
 		enabled: true,
@@ -145,7 +154,9 @@ it("saves continuing after a reset on its own, without allowing any account", as
 	fireEvent.click(reset);
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 	await waitFor(() => expect(mocks.put).toHaveBeenCalledOnce());
-	expect(mocks.get).toHaveBeenCalledWith("team", "codex", undefined);
+	expect(mocks.get).toHaveBeenCalledWith("team", "codex", undefined, {
+		observeLogins: true,
+	});
 	expect(mocks.put.mock.calls[0][0]).toMatchObject({
 		providerId: "codex",
 		enabled: false,
@@ -296,4 +307,111 @@ it("keeps a policy conflict visible without retrying the write", async () => {
 	await act(async () => view.result.current.save());
 	expect(view.result.current.error).toContain("provider_recovery_conflict");
 	expect(mocks.put).toHaveBeenCalledOnce();
+});
+
+it("renders in Basic mode, displays observed usage and running agents, and honors deep-link props", async () => {
+	mocks.interfaceMode = "basic";
+	const nowSec = Math.floor(Date.now() / 1000);
+	const resetMs = (nowSec + 7200) * 1000;
+	const p1 = {
+		schemaVersion: 1 as const,
+		providerId: "codex",
+		referenceId: "codex-one",
+		credentialGeneration: "gen-one",
+	};
+	const p2 = {
+		schemaVersion: 1 as const,
+		providerId: "codex",
+		referenceId: "codex-two",
+		credentialGeneration: "gen-two",
+	};
+	mocks.state.agentActivity = { "agent-1": "working", "agent-2": "waiting" };
+	mocks.state.agents = [
+		{
+			id: "agent-1",
+			name: "Lead A",
+			provider: "codex",
+			projectId: "proj-1",
+			worktreePath: "/srv/repo",
+			branch: "main",
+			sessionId: "agent-1",
+			sessionKind: "ssh",
+			executionProfile: {
+				kind: "credential_reference",
+				reference_id: "codex-one",
+				credential_generation: "gen-one",
+			},
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "team",
+				interactionSessionId: "int-1",
+			},
+		},
+		{
+			id: "agent-2",
+			name: "Lead B",
+			provider: "codex",
+			projectId: "proj-1",
+			worktreePath: "/srv/repo",
+			branch: "main",
+			sessionId: "agent-2",
+			sessionKind: "ssh",
+			executionProfile: { kind: "provider_default" },
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "team",
+				interactionSessionId: "int-2",
+			},
+		},
+	];
+	mocks.get.mockResolvedValue({
+		...snapshot("team", "codex"),
+		profiles: [p1, p2],
+		names: new Map([
+			["gen-one", "Primary"],
+			["gen-two", "Backup"],
+		]),
+		logins: new Map([
+			[
+				"gen-one",
+				{
+					signedIn: true,
+					usage: {
+						capturedAtMs: nowSec * 1000,
+						source: "check",
+						fiveHour: { usedPercent: 40, resetsAtMs: resetMs },
+						weekly: { usedPercent: 86, resetsAtMs: resetMs },
+						modelWeekly: [],
+						otherWindows: [],
+						groupWindows: [],
+						quotaGroups: [],
+						separateLimits: [],
+						resetWindows: [],
+						credits: null,
+						usageResetsAvailable: null,
+						lastCheck: null,
+					},
+				},
+			],
+			["gen-two", { signedIn: false, usage: null }],
+		]),
+	});
+	render(
+		<AccountRecoverySettings initialBackendId="team" initialProvider="codex" />,
+	);
+	expect(await screen.findByText("Primary")).toBeTruthy();
+	expect(screen.getByText("86%")).toBeTruthy();
+	expect(screen.getByText("Signed out")).toBeTruthy();
+	expect(screen.getByText(/1 running · Lead A/)).toBeTruthy();
+	expect(screen.getByText(/1 running on System default \(Lead B\)/)).toBeTruthy();
+
+	fireEvent.click(screen.getByRole("button", { name: "Allow all" }));
+	expect(
+		(screen.getByRole("checkbox", { name: /Primary/ }) as HTMLInputElement).checked,
+	).toBe(true);
+	expect(
+		(screen.getByRole("checkbox", { name: /Backup/ }) as HTMLInputElement).checked,
+	).toBe(true);
 });

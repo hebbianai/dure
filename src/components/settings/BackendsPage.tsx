@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
+import { BackendRecoverySummary } from "@/components/settings/BackendRecoverySummary";
 import {
 	BackendMessages,
 	type ClientLinkConsentsRead,
@@ -55,7 +56,7 @@ import {
 } from "@/lib/platform/publicDocs";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
-import type { SshHostConfig } from "@/types";
+import type { Provider, SshHostConfig } from "@/types";
 import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
 
 /** Settings → Servers: every SSH backend this app reaches and how it stands
@@ -76,10 +77,13 @@ import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
 export function BackendsPage({
 	onClose,
 	shown,
+	onOpenAccounts,
 }: {
 	onClose: () => void;
 	/** The backend profile whose row the person was sent to, if any. */
 	shown?: string;
+	/** Navigates to Settings → Accounts focused on this backend and provider. */
+	onOpenAccounts?: (backendId: string, provider?: Provider) => void;
 }) {
 	const { rows, backends, settled, appVersion } = useBackendsPageState();
 	// Once, when the rows are final: they go on changing while the person does
@@ -170,6 +174,10 @@ export function BackendsPage({
 								<BackendLaunchFeatures
 									backend={row.backend}
 									name={nameOf(row.backend.profileId)}
+								/>
+								<BackendRecoverySummary
+									backend={row.backend}
+									onOpenAccounts={onOpenAccounts}
 								/>
 							</BackendRow>
 						) : (

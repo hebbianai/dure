@@ -169,4 +169,9 @@ export const work: Record<string, string> = {
 	"work.side.terminal.noCheckout": "이 에이전트의 체크아웃 폴더를 사용할 수 없습니다.",
 	"work.side.terminal.computerLabel": "컴퓨터",
 	"work.side.terminal.folderLabel": "폴더",
+	"work.recoveryRisk.message": "{server} · {provider}({login}) {window} 한도 {pct}% — {count}개 실행 중({names})이지만 자동 복구가 적용되지 않습니다.",
+	"work.recoveryRisk.messageWithReset": "{server} · {provider}({login}) {window} 한도 {pct}%({reset}) — {count}개 실행 중({names})이지만 자동 복구가 적용되지 않습니다.",
+	"work.recoveryRisk.quickEnable": "{account} 허용하고 켜기",
+	"work.recoveryRisk.configure": "설정…",
+	"work.recoveryRisk.more": "+{count}건 더",
 };

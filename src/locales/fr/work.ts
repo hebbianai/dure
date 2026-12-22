@@ -169,4 +169,9 @@ export const work: Record<string, string> = {
 	"work.side.terminal.noCheckout": "Aucun dossier de travail n'est disponible pour cet agent.",
 	"work.side.terminal.computerLabel": "Ordinateur",
 	"work.side.terminal.folderLabel": "Dossier",
+	"work.recoveryRisk.message": "{server} · {provider} ({login}) limite {window} à {pct}% — {count} en cours ({names}) sans récupération automatique.",
+	"work.recoveryRisk.messageWithReset": "{server} · {provider} ({login}) limite {window} à {pct}% ({reset}) — {count} en cours ({names}) sans récupération automatique.",
+	"work.recoveryRisk.quickEnable": "Autoriser {account} et activer",
+	"work.recoveryRisk.configure": "Configurer…",
+	"work.recoveryRisk.more": "+{count} de plus",
 };
