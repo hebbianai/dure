@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createDiagnosticReport,
@@ -10,6 +11,7 @@ import {
   formatDiagnosticReport,
   inspectAppRuntime,
   inspectCliIdentity,
+  inspectLocalRefusals,
   parseDiagnosticRequirements,
   supportsHmuxCapability,
   versionReport,
@@ -916,5 +918,317 @@ fi
     expect(withoutCheck.status).toBe(1);
     expect(unknown.status).toBe(1);
     expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it("counts local blocked starts, linked transition retries, and automatic sleep without leaking private data", async () => {
+    const dir = temporaryDirectory("dure-cli-refusals-");
+    const storePath = path.join(dir, "application-state.sqlite3");
+    const now = Date.UTC(2026, 11, 22, 12, 0, 0);
+    const db = new DatabaseSync(storePath);
+    try {
+      db.exec(`
+        CREATE TABLE agent_spawn_receipts (
+          operation_id TEXT PRIMARY KEY,
+          idempotency_key TEXT NOT NULL UNIQUE,
+          plan_token TEXT NOT NULL,
+          state TEXT NOT NULL,
+          last_sequence INTEGER NOT NULL,
+          receipt_json TEXT NOT NULL,
+          created_at_ms INTEGER NOT NULL,
+          updated_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE agent_spawn_events (
+          event_id TEXT PRIMARY KEY,
+          operation_id TEXT NOT NULL,
+          sequence INTEGER NOT NULL,
+          plan_token TEXT NOT NULL,
+          body_json TEXT NOT NULL,
+          recorded_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE agent_runtime_transitions (
+          operation_id TEXT PRIMARY KEY,
+          idempotency_key TEXT NOT NULL UNIQUE,
+          agent_id TEXT NOT NULL,
+          state TEXT NOT NULL,
+          journal_revision INTEGER NOT NULL,
+          record_json TEXT NOT NULL,
+          created_at_ms INTEGER NOT NULL,
+          updated_at_ms INTEGER NOT NULL
+        );
+      `);
+
+      // 1. Preview-only receipt (only `planned` event) -> adds zero.
+      db.prepare(
+        `INSERT INTO agent_spawn_receipts VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run("op-preview", "k-preview", "tok-1", "applying", 1, "{}", now - 10_000, now - 10_000);
+      db.prepare(
+        `INSERT INTO agent_spawn_events VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run("ev-preview-1", "op-preview", 1, "tok-1", JSON.stringify({ kind: "planned", plan: {} }), now - 10_000);
+
+      // 2. Blocked start followed by linked successful retry -> 1 eligible, 1 blockedAction, 1 rawRefusal, nextTry.succeeded = 1.
+      db.prepare(
+        `INSERT INTO agent_spawn_receipts VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run("op-start-1", "k-start-1", "tok-2", "succeeded", 4, "{}", now - 9_000, now - 5_000);
+      db.prepare(
+        `INSERT INTO agent_spawn_events VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run("ev-s1-1", "op-start-1", 1, "tok-2", JSON.stringify({ kind: "planned", plan: {} }), now - 9_000);
+      db.prepare(
+        `INSERT INTO agent_spawn_events VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(
+        "ev-s1-2",
+        "op-start-1",
+        2,
+        "tok-2",
+        JSON.stringify({
+          kind: "stage_failed",
+          stage: "worktree",
+          attempt: 1,
+          error_code: "workspace_busy",
+          error_detail: "/Users/secret-person/private-repo message text",
+        }),
+        now - 8_000,
+      );
+      db.prepare(
+        `INSERT INTO agent_spawn_events VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run("ev-s1-3", "op-start-1", 3, "tok-2", JSON.stringify({ kind: "retry_authorized", stage: "worktree", failed_attempt: 1 }), now - 7_000);
+      db.prepare(
+        `INSERT INTO agent_spawn_events VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run("ev-s1-4", "op-start-1", 4, "tok-2", JSON.stringify({ kind: "succeeded" }), now - 5_000);
+
+      // 3. Three explicitly linked move refusals ending in a commit -> 1 blockedAction, 3 rawRefusals, nextTry.refused = 1.
+      const moveIntent = {
+        source: {
+          providerId: "claude",
+          interactionProfile: "native_cli",
+          executionProfile: { kind: "credential_reference", reference_id: "acct-secret-a" },
+        },
+        targetInteractionProfile: "native_cli",
+        targetExecutionProfile: { kind: "credential_reference", reference_id: "acct-secret-b" },
+      };
+      const insertTransition = db.prepare(
+        `INSERT INTO agent_runtime_transitions VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      insertTransition.run(
+        "op-move-1",
+        "k-move-1",
+        "agent-secret-id",
+        "source_retained",
+        1,
+        JSON.stringify({ intent: moveIntent, supersededByOperationId: "op-move-2" }),
+        now - 6_000,
+        now - 6_000,
+      );
+      insertTransition.run(
+        "op-move-2",
+        "k-move-2",
+        "agent-secret-id",
+        "superseded",
+        2,
+        JSON.stringify({
+          intent: moveIntent,
+          predecessorOperationId: "op-move-1",
+          supersededByOperationId: "op-move-3",
+          targetFailure: { kind: "credential_stale", providerCode: "expired" },
+        }),
+        now - 5_000,
+        now - 5_000,
+      );
+      insertTransition.run(
+        "op-move-3",
+        "k-move-3",
+        "agent-secret-id",
+        "superseded",
+        3,
+        JSON.stringify({
+          intent: moveIntent,
+          predecessorOperationId: "op-move-2",
+          supersededByOperationId: "op-move-4",
+          targetFailure: { kind: "credential_stale", providerCode: "expired" },
+        }),
+        now - 4_000,
+        now - 4_000,
+      );
+      insertTransition.run(
+        "op-move-4",
+        "k-move-4",
+        "agent-secret-id",
+        "committed",
+        4,
+        JSON.stringify({ intent: moveIntent, predecessorOperationId: "op-move-3" }),
+        now - 3_000,
+        now - 3_000,
+      );
+
+      // 4. Separate deliberate committed switch -> adds another eligible move, 0 refusals.
+      insertTransition.run(
+        "op-move-clean",
+        "k-move-clean",
+        "agent-secret-id",
+        "committed",
+        1,
+        JSON.stringify({ intent: moveIntent }),
+        now - 2_000,
+        now - 2_000,
+      );
+
+      // 5. Automatic sleep refusal -> counted separately, excluded from eligible.
+      insertTransition.run(
+        "op-sleep-1",
+        "k-sleep-1",
+        "agent-secret-id",
+        "source_retained",
+        1,
+        JSON.stringify({
+          intent: {
+            ...moveIntent,
+            targetExecutionProfile: moveIntent.source.executionProfile,
+            sourceStopPolicy: {
+              preserve_observed: { runtimeRevision: 4, observedThroughOutputSeq: 9 },
+            },
+          },
+        }),
+        now - 1_000,
+        now - 1_000,
+      );
+
+      // 6. Older than 30-day window -> excluded.
+      insertTransition.run(
+        "op-old",
+        "k-old",
+        "agent-secret-id",
+        "source_retained",
+        1,
+        JSON.stringify({ intent: moveIntent }),
+        now - 35 * 86_400_000,
+        now - 35 * 86_400_000,
+      );
+    } finally {
+      db.close();
+    }
+
+    const summary = await inspectLocalRefusals({ storePath, now });
+    expect(summary.coverage).toBe("partial");
+    expect(summary.blockedActions).toBe(2);
+    expect(summary.rawRefusals).toBe(4);
+    expect(summary.nextTry).toEqual({
+      succeeded: 1,
+      refused: 1,
+      unknown: 0,
+      notObserved: 0,
+    });
+    expect(
+      summary.nextTry.succeeded +
+        summary.nextTry.refused +
+        summary.nextTry.unknown +
+        summary.nextTry.notObserved,
+    ).toBe(summary.blockedActions);
+    expect(summary.automaticSleep).toEqual({
+      blockedActions: 1,
+      rawRefusals: 1,
+      nextTry: { succeeded: 0, refused: 0, unknown: 0, notObserved: 1 },
+    });
+    expect(summary.reliability).toEqual({
+      eligible: 3,
+      confirmedMistakes: 0,
+      needsReview: 2,
+      rate: null,
+    });
+    expect(summary.rows).toEqual([
+      {
+        operation: "move",
+        firstReason: "unknown",
+        release: "unknown",
+        blockedActions: 1,
+        rawRefusals: 3,
+        nextTry: { succeeded: 0, refused: 1, unknown: 0, notObserved: 0 },
+      },
+      {
+        operation: "start",
+        firstReason: "workspace_busy",
+        release: "unknown",
+        blockedActions: 1,
+        rawRefusals: 1,
+        nextTry: { succeeded: 1, refused: 0, unknown: 0, notObserved: 0 },
+      },
+    ]);
+
+    const report = createDiagnosticReport({
+      cli: {
+        packageVersion: "0.3.12",
+        buildId: "0.3.12+cli",
+        invokedAs: "dure",
+        deprecatedInvocation: false,
+        resolvedPath: "/usr/local/bin/dure",
+        pathResolvedPath: "/usr/local/bin/dure",
+        pathMatchesCurrent: true,
+      },
+      app: {
+        state: "running",
+        channel: "stable",
+        packageVersion: "0.3.12",
+        buildId: "0.3.12+app",
+        compatibility: { state: "available", mode: "current", detail: currentCompatibility() },
+      },
+      hmux: { command: "hmux", version: "0.3.12", compatible: true },
+      refusals: summary,
+      now,
+    });
+    expect(report.status).toBe("ok");
+    expect(report.issues).toEqual([]);
+    expect(evaluateDiagnosticCheck(report, ["app", "hmux", "path", "cli"]).passed).toBe(true);
+
+    const rendered = formatDiagnosticReport(report);
+    const serialized = JSON.stringify(report);
+    expect(rendered).toContain("refusals:");
+    expect(rendered).toContain("blocked_actions: 2");
+    expect(rendered).toContain("raw_refusals: 4");
+    expect(rendered).toContain("automatic_sleep: blocked_actions=1 raw_refusals=1");
+    for (const secret of [
+      "op-start-1",
+      "op-move-1",
+      "agent-secret-id",
+      "acct-secret-a",
+      "acct-secret-b",
+      "secret-person",
+      "private-repo",
+    ]) {
+      expect(rendered).not.toContain(secret);
+      expect(serialized).not.toContain(secret);
+    }
+  });
+
+  it("degrades cleanly on old stores, locked stores, and unavailable sqlite", async () => {
+    const dir = temporaryDirectory("dure-cli-refusals-edge-");
+
+    // Old store with unrelated tables only.
+    const oldStore = path.join(dir, "old.sqlite3");
+    const oldDb = new DatabaseSync(oldStore);
+    oldDb.exec("CREATE TABLE legacy_meta (k TEXT PRIMARY KEY, v TEXT)");
+    oldDb.close();
+    const oldResult = await inspectLocalRefusals({ storePath: oldStore });
+    expect(oldResult.coverage).toBe("unavailable");
+    expect(oldResult.gaps).toContain("store_unsupported_schema");
+
+    // Locked store under an exclusive write lock.
+    const lockedStore = path.join(dir, "locked.sqlite3");
+    const locker = new DatabaseSync(lockedStore);
+    locker.exec("CREATE TABLE agent_spawn_receipts (operation_id TEXT PRIMARY KEY, state TEXT, receipt_json TEXT, created_at_ms INTEGER, updated_at_ms INTEGER)");
+    locker.exec("BEGIN EXCLUSIVE");
+    try {
+      const lockedResult = await inspectLocalRefusals({ storePath: lockedStore, timeoutMs: 10 });
+      expect(lockedResult.coverage).toBe("unavailable");
+      expect(lockedResult.gaps).toContain("store_locked");
+    } finally {
+      locker.exec("ROLLBACK");
+      locker.close();
+    }
+
+    // Node runtime without node:sqlite (e.g. Node 18).
+    const noSqlite = await inspectLocalRefusals({
+      storePath: oldStore,
+      loadSqliteImpl: async () => null,
+    });
+    expect(noSqlite.coverage).toBe("unavailable");
+    expect(noSqlite.gaps).toContain("sqlite_unavailable");
   });
 });

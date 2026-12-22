@@ -22,7 +22,10 @@ import { resolveChannelCommand, validAppIdentity } from "./dure-cli-channel-laun
 import { parseWebviewDiagnostics } from "./contracts/webview-diagnostics.mjs";
 import { parsePaneRecoveryDiagnostics } from "./contracts/pane-recovery-diagnostics.mjs";
 import { parseLocalApiHealth } from "./contracts/local-api-health.mjs";
+import { formatRefusalLines, inspectLocalRefusals } from "./local-refusals.mjs";
 import { processExists } from "./process-exists.mjs";
+
+export { inspectLocalRefusals };
 
 const DEPRECATED_COMMANDS = new Set(["hebbian-ade", "hebbian-ide"]);
 const MAX_JSON_BYTES = 64 * 1024;
@@ -527,6 +530,7 @@ export function createDiagnosticReport({
   hmux,
   hub = null,
   runtimeIdentity = null,
+  refusals = null,
   selectedChannel = app.channel ?? null,
   now = Date.now(),
 }) {
@@ -554,6 +558,7 @@ export function createDiagnosticReport({
     hmux,
     ...(hub ? { hub } : {}),
     ...(runtimeIdentity ? { runtimeIdentity } : {}),
+    ...(refusals ? { refusals } : {}),
     selectedChannel,
     recovery: {
       backendHealth: "not_inspected",
@@ -739,6 +744,7 @@ export function formatDiagnosticReport(report) {
     `  compatible: ${label(report.hmux.compatible)}`,
     ...formatHubRunLines(report.hub),
     ...formatRuntimeIdentity(report.runtimeIdentity),
+    ...formatRefusalLines(report.refusals),
     ...checkLines,
     "issues:",
     ...(report.issues.length === 0
