@@ -1,6 +1,6 @@
 import { Copy, ExternalLink } from "lucide-react";
 import type { ReactElement } from "react";
-import { useRightClickSelection } from "@/components/common/useRightClickSelection";
+import { rightClickSelection } from "@/components/common/rightClickSelection";
 import {
 	ContextMenu,
 	ContextMenuContent,
@@ -24,10 +24,9 @@ export function LinkMenu({
 	onOpen: () => void;
 	children: ReactElement;
 }) {
-	const selection = useRightClickSelection();
 	return (
 		<ContextMenu>
-			<ContextMenuTrigger asChild onKeyDown={openContextMenuFromKey} {...selection}>
+			<ContextMenuTrigger asChild onKeyDown={openContextMenuFromKey} {...rightClickSelection}>
 				{children}
 			</ContextMenuTrigger>
 			<ContextMenuContent>

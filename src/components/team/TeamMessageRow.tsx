@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
-import { useRightClickSelection } from "@/components/common/useRightClickSelection";
+import { rightClickSelection } from "@/components/common/rightClickSelection";
 import { TeamAttachments } from "@/components/team/TeamAttachments";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
@@ -117,7 +117,6 @@ export function TeamMessageRow({
 	// taken after the person already left it must not move focus again.
 	const modeNow = useRef(mode);
 	modeNow.current = mode;
-	const rightClickSelection = useRightClickSelection();
 	const author = directory.get(message.author);
 	// Given where the conversation is one agent's, and its files can be read.
 	const fileLinks = useChatFileLinks();
