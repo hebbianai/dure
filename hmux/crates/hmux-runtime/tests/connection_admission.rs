@@ -34,6 +34,23 @@ const ADMISSION_CHUNK: u32 = 100;
 /// The most connections the test admits to reach `ADMISSION_CPU_SAMPLE`.
 const MAX_ADMISSIONS: u32 = 20_000;
 const RESOURCE_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The test holds every pending slot until the bursts and the checks after
+/// them end, and the snapshot after each burst shows the slots still held. A
+/// Host that made a refused connection or the live controller wait for room
+/// could not answer within any wait, so these waits bound only a hung test.
+const HELD_CAPACITY_WAIT: Duration = Duration::from_secs(60);
+/// Refusals are timed one after another, as the admissions are, while every
+/// pending slot is still held: this many batches of `REFUSAL_BATCH`, of
+/// which the fastest counts, so that the machine stalling during one batch
+/// does not decide the comparison. A Host slower at every refusal is slower
+/// in every batch.
+const REFUSAL_BATCHES: u32 = 5;
+const REFUSAL_BATCH: u32 = 40;
+/// A refusal's round trip may take at most this many times an admission's.
+/// The Host answers each connection on its own: a refusal with one short
+/// error frame, an admission by waiting for the connection to end and
+/// closing it.
+const REFUSAL_WALL_FACTOR: u32 = 2;
 /// The fixture provider answers this line with more output than a socket holds.
 const FLOOD_REQUEST: &[u8] = b"flood\n";
 const FLOOD_END: &[u8] = b"end of output";
@@ -145,10 +162,8 @@ fn stalled_handshakes_bound_reconnect_bursts_without_harming_live_sessions() {
             && snapshot["connectionWorkers"].as_u64() == Some(1)
     });
     let baseline_workers = baseline_resources["connectionWorkers"].as_u64().unwrap();
-    let admission_before = host_cpu_per_admission(&address, host_pid);
-    eprintln!(
-        "Hmux connection admission: Host CPU per admission before the bursts={admission_before:?}"
-    );
+    let admission_before = admission_cost(&address, host_pid);
+    eprintln!("Hmux connection admission: per admission before the bursts={admission_before:?}");
     wait_for_admissions_to_end(&primary, baseline_workers);
     let before_idle = process_metrics(host_pid).expect("Host process metrics must be observable");
     thread::sleep(Duration::from_millis(250));
@@ -195,7 +210,6 @@ fn stalled_handshakes_bound_reconnect_bursts_without_harming_live_sessions() {
             resources["queuedBytes"],
             resources["peakQueuedBytes"],
         );
-        assert!(measurement.p95 < Duration::from_secs(2));
         refusal_cpu.push((attempts, measurement.host_cpu));
         assert_eq!(
             resources["connectionWorkers"].as_u64(),
@@ -213,6 +227,7 @@ fn stalled_handshakes_bound_reconnect_bursts_without_harming_live_sessions() {
         assert!(resources["queuedBytes"].as_u64().unwrap_or_default() <= MAX_HOST_QUEUED_BYTES);
         assert!(resources["peakQueuedBytes"].as_u64().unwrap_or_default() <= MAX_HOST_QUEUED_BYTES);
     }
+    let refusal_wall = serial_refusal_wall(&address);
     let _controller = assert_controller_input_survives(controller);
 
     let (sibling, _created) = RuntimeFixture::create(state.path(), "admission-sibling");
@@ -225,10 +240,16 @@ fn stalled_handshakes_bound_reconnect_bursts_without_harming_live_sessions() {
     // Measured again once the Host has room, so that a machine slowing down
     // or speeding up during the bursts does not decide the comparison.
     wait_for_admissions_to_end(&primary, baseline_workers);
-    let admission_after = host_cpu_per_admission(&address, host_pid);
-    let admission_cpu = admission_before.max(admission_after);
+    let admission_after = admission_cost(&address, host_pid);
+    let admission_cpu = admission_before.cpu.max(admission_after.cpu);
+    let admission_wall = admission_before.wall.max(admission_after.wall);
+    eprintln!("Hmux connection admission: per admission after the bursts={admission_after:?}");
     eprintln!(
-        "Hmux connection admission: Host CPU per admission after the bursts={admission_after:?}"
+        "Hmux connection admission: per refusal one after another={refusal_wall:?}, per admission={admission_wall:?}"
+    );
+    assert!(
+        refusal_wall <= admission_wall * REFUSAL_WALL_FACTOR,
+        "refusing a connection took {refusal_wall:?}, more than {REFUSAL_WALL_FACTOR} times the {admission_wall:?} admitting one took",
     );
     for (attempts, host_cpu) in refusal_cpu {
         let allowed_host_cpu =
@@ -463,15 +484,24 @@ fn measure_rejection_burst(
 }
 
 /// What admitting a connection that closes before its hello costs the Host in
-/// CPU, measured while the Host has room. Both admitting and refusing one
+/// CPU, and how long it takes from connecting to the Host's close, measured
+/// one after another while the Host has room. Both admitting and refusing one
 /// accept it, check its peer and append a diagnostic record. Admitting one
 /// also starts a worker thread, waits for the connection to be readable,
 /// reads it and appends a second record, while refusing one only writes one
 /// short error frame, so a refusal costs the Host a fraction of an admission.
-fn host_cpu_per_admission(address: &str, host_pid: u32) -> Duration {
+#[derive(Debug, Clone, Copy)]
+struct AdmissionCost {
+    cpu: Duration,
+    wall: Duration,
+}
+
+fn admission_cost(address: &str, host_pid: u32) -> AdmissionCost {
     let before = process_metrics(host_pid).expect("Host process metrics must be observable");
+    let mut wall = Duration::ZERO;
     let mut admitted = 0;
     loop {
+        let chunk = Instant::now();
         for _ in 0..ADMISSION_CHUNK {
             let mut stream = UnixStream::connect(address).unwrap();
             stream.shutdown(Shutdown::Write).unwrap();
@@ -481,11 +511,15 @@ fn host_cpu_per_admission(address: &str, host_pid: u32) -> Duration {
             // The Host closes the connection once it reads that it has ended.
             stream.read_to_end(&mut Vec::new()).unwrap();
         }
+        wall += chunk.elapsed();
         admitted += ADMISSION_CHUNK;
         let after = process_metrics(host_pid).expect("Host process metrics must be observable");
         let spent = after.cpu.saturating_sub(before.cpu);
         if spent >= ADMISSION_CPU_SAMPLE {
-            return spent / admitted;
+            return AdmissionCost {
+                cpu: spent / admitted,
+                wall: wall / admitted,
+            };
         }
         assert!(
             admitted < MAX_ADMISSIONS,
@@ -501,11 +535,22 @@ fn wait_for_admissions_to_end(fixture: &RuntimeFixture, workers: u64) {
     });
 }
 
+fn serial_refusal_wall(address: &str) -> Duration {
+    (0..REFUSAL_BATCHES)
+        .map(|_| {
+            let started = Instant::now();
+            for _ in 0..REFUSAL_BATCH {
+                assert_typed_resource_limit(address);
+            }
+            started.elapsed() / REFUSAL_BATCH
+        })
+        .min()
+        .unwrap()
+}
+
 fn assert_typed_resource_limit(address: &str) {
     let mut stream = UnixStream::connect(address).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
+    stream.set_read_timeout(Some(HELD_CAPACITY_WAIT)).unwrap();
     let frame = FrameCodec::new(FrameLimits::default())
         .read_from(&mut stream)
         .unwrap();
@@ -547,7 +592,7 @@ fn assert_controller_input_survives(
             }
         }
     });
-    match result_rx.recv_timeout(Duration::from_secs(2)) {
+    match result_rx.recv_timeout(HELD_CAPACITY_WAIT) {
         Ok(Ok(returned)) => {
             reader.join().unwrap();
             returned

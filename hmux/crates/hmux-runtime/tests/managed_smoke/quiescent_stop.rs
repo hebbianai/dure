@@ -294,7 +294,7 @@ fn a_stop_that_accepts_ending_scheduled_work_never_ends_running_work() {
     // The fence for what the Host shows, once it published `scheduled_only`:
     // it does so when the turn's end settled.
     let observe = |scheduled_only: bool| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + STATE_WAIT;
         loop {
             let observer = LocalSessionObserver::connect(
                 &LocalSessionCatalog::new(&discovery_root),
