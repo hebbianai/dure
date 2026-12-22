@@ -218,6 +218,7 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
 fn over(receipt: &AgentSpawnJournalReceiptV1) -> bool {
     match receipt.recovery {
         AgentSpawnRecoveryDirectiveV1::None
+        | AgentSpawnRecoveryDirectiveV1::Finish
         | AgentSpawnRecoveryDirectiveV1::DoNotReplayPrompt { .. } => true,
         AgentSpawnRecoveryDirectiveV1::RetryRequired { .. } => !waits(receipt),
         AgentSpawnRecoveryDirectiveV1::Continue { .. }
