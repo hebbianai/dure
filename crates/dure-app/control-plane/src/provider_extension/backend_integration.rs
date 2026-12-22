@@ -191,10 +191,12 @@ fn write_files(
                 ProviderRuntimeIntegrationV1::CommandWrapper { path },
             );
         }
-        Err(errno) => crate::backend_log::record(crate::backend_log::event::provider_left_out(
-            crate::backend_log::event::LeftOut::Codex,
-            errno,
-        )),
+        Err(errno) => {
+            crate::backend_log::record_once_open(crate::backend_log::event::provider_left_out(
+                crate::backend_log::event::LeftOut::Codex,
+                errno,
+            ))
+        }
     }
     publish_hooks(control_dir, hmux_runtime, &mut integrations);
     Ok(integrations)
@@ -244,7 +246,7 @@ fn publish_hooks(
         _ => require_owner_directory(&directory).map_err(|_| None),
     };
     if let Err(errno) = created {
-        crate::backend_log::record(provider_left_out(LeftOut::Scripts, errno));
+        crate::backend_log::record_once_open(provider_left_out(LeftOut::Scripts, errno));
         return;
     }
     for provider in MANAGED_HOOK_PROVIDERS_V1 {
@@ -271,7 +273,10 @@ fn publish_hooks(
                 );
             }
             Err(errno) => {
-                crate::backend_log::record(provider_left_out(LeftOut::named(provider), errno));
+                crate::backend_log::record_once_open(provider_left_out(
+                    LeftOut::named(provider),
+                    errno,
+                ));
             }
         }
     }

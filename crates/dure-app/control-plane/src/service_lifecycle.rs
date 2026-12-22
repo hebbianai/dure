@@ -817,14 +817,17 @@ pub async fn prepare_with_agent_conversation_runtimes(
         &hmux_identity.runtime_executable_path,
     ) {
         Ok(provider_extension::BackendIntegration::Unavailable(requirement)) => {
-            crate::backend_log::record(crate::backend_log::event::integrations_kept(
+            crate::backend_log::record_once_open(crate::backend_log::event::integrations_kept(
                 crate::backend_log::event::Reason::of(requirement.as_str()),
             ));
         }
         Ok(_) => {}
         Err(error) => {
             use crate::backend_log::event::{LeftOut, SystemRefusal as _, provider_left_out};
-            crate::backend_log::record(provider_left_out(LeftOut::All, error.system_code()));
+            crate::backend_log::record_once_open(provider_left_out(
+                LeftOut::All,
+                error.system_code(),
+            ));
         }
     }
     let agent_providers = Arc::new(provider_extension::local_agent_provider_registry(
