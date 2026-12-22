@@ -9,6 +9,7 @@ import { inspectManagedRunPresentationBinding } from "@/lib/cli/cliManagedRunPre
 import {
 	type CliManagedRunPresentationState,
 	failCliManagedRunPresentation,
+	type ManagedRunPresentationBinding,
 	type ManagedRunProjectionInput,
 	type ManagedRunSpawnProjectionInput,
 	projectManagedRunPresentationAgent,
@@ -16,6 +17,10 @@ import {
 import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { DureNativeAgentRunResultV1 } from "@/lib/ipc/dureAgentRun";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import {
+	hmuxManagedBinding,
+	remoteHmuxManagedBinding,
+} from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";
 
@@ -135,9 +140,47 @@ export async function presentManagedRunInBackground(
 	);
 }
 
-export async function presentManagedRunProjectionInBackground(
+function endedManagedRunBinding(
 	request: ManagedRunProjectionInput,
-	dependencies: BackgroundManagedRunPresentationDependencies = backgroundManagedRunPresentationDependencies,
+	sshHostId: string | undefined,
+): ManagedRunPresentationBinding {
+	const createIdempotencyKey = request.launchIdempotencyKey ?? request.sessionId;
+	if (request.source === "local") {
+		return {
+			...hmuxManagedBinding(
+				request.sessionId,
+				request.workspaceId,
+				undefined,
+				undefined,
+				request.generation,
+				request.backendProfileId,
+			),
+			createIdempotencyKey,
+		};
+	}
+	if (!sshHostId) {
+		failCliManagedRunPresentation(
+			"client_backend_host_unmapped",
+			"backend profile does not map to one registered SSH host",
+		);
+	}
+	return remoteHmuxManagedBinding(
+		request.sessionId,
+		request.workspaceId,
+		sshHostId,
+		`bridge_${request.agentId}`,
+		createIdempotencyKey,
+		request.generation,
+		undefined,
+		undefined,
+		request.backendProfileId,
+	);
+}
+
+async function presentManagedRunBackground(
+	request: ManagedRunProjectionInput,
+	dependencies: BackgroundManagedRunPresentationDependencies,
+	ended: boolean,
 ): Promise<Agent> {
 	if (!request.projectPath)
 		throw new Error(
@@ -151,7 +194,9 @@ export async function presentManagedRunProjectionInBackground(
 	);
 	const existing = exactExistingProjection(initial, request, sshHostId);
 	if (existing) return existing;
-	const binding = await dependencies.inspectBinding(request, initial);
+	const binding = ended
+		? endedManagedRunBinding(request, sshHostId)
+		: await dependencies.inspectBinding(request, initial);
 	const project = await dependencies.ensureProject(
 		request.projectPath,
 		sshHostId,
@@ -170,6 +215,38 @@ export async function presentManagedRunProjectionInBackground(
 		project,
 		binding,
 	);
-	dependencies.setState(() => projected.patch);
+	if (ended) {
+		const { stats: _stats, ...patch } = projected.patch;
+		dependencies.setState(() =>
+			projected.outcome === "created"
+				? {
+						...patch,
+						agentActivity: {
+							...patch.agentActivity,
+							[projected.agent.id]: "exited",
+						},
+					}
+				: patch,
+		);
+	} else {
+		dependencies.setState(() => projected.patch);
+	}
 	return projected.agent;
+}
+
+export async function presentManagedRunProjectionInBackground(
+	request: ManagedRunProjectionInput,
+	dependencies: BackgroundManagedRunPresentationDependencies = backgroundManagedRunPresentationDependencies,
+): Promise<Agent> {
+	return presentManagedRunBackground(request, dependencies, false);
+}
+
+/** Store-projection-only registration of an already-stopped or exited Run so
+ * Work can group, identify and resume it without requiring a live Hmux session
+ * or opening a pane. */
+export async function presentEndedManagedRunProjectionInBackground(
+	request: ManagedRunProjectionInput,
+	dependencies: BackgroundManagedRunPresentationDependencies = backgroundManagedRunPresentationDependencies,
+): Promise<Agent> {
+	return presentManagedRunBackground(request, dependencies, true);
 }

@@ -830,7 +830,8 @@ export function startApp(root: HTMLElement): () => void {
   /** The chat-only screen's chat: a chat-owned agent's, or an ended one's. */
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
     agent: (id) => home.agentWay(id, actionsOpenSession), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
-    asks: { listing: () => home.current(), answers: () => state.homeApprovals, open: actionsOpenSession, answer: answerHomeCard } });
+    asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
+      open: actionsOpenSession, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer) } });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   /**
@@ -874,10 +875,8 @@ export function startApp(root: HTMLElement): () => void {
 
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
-    publishHome({}, true, homeVisible());
-    chatOnly.told(hubId);
-    incoming.heard();
-  });
+    publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
+  }, { changed: () => !disposed && setState({}), approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
   const homeListing = home.current;
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
   const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
@@ -2368,7 +2367,7 @@ export function startApp(root: HTMLElement): () => void {
         ...homeListing(),
         failures: reports ? failures(reports) : [],
         busy: state.censusBusy,
-        approvalAnswers: state.homeApprovals, keyAnswers: keyAnswering.answers(),
+        approvalAnswers: state.homeApprovals, chatAnswers: home.chatAnswers(), keyAnswers: keyAnswering.answers(),
         opening: state.opening,
         // The conversation beside the list in a wide window, or under it.
         current: conversationOf(selectedTerminal(state.screen) ?? state.screen) ??
@@ -2405,7 +2404,7 @@ export function startApp(root: HTMLElement): () => void {
         refresh: () => void census(),
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
-        answerApproval: (card, choice) => void answerHomeCard(card, choice), answerKey: keyAnswering.answer,
+        answerApproval: (card, choice) => void answerHomeCard(card, choice), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: keyAnswering.answer,
         openLink: (url) => void openLink(url),
         dismissPhoneUpdate: (notice) => { savePhoneUpdateDismissal(notice); setState({}); },
       },
@@ -3852,9 +3851,7 @@ export function startApp(root: HTMLElement): () => void {
   async function answerHomeCard(card: NeedsYouCard, choice: AgentApprovalChoice): Promise<void> {
     const landed = await answerHomeApproval(card, choice, {
       answers: () => state.homeApprovals,
-      update: (homeApprovals) => {
-        if (!disposed) setState({ homeApprovals });
-      },
+      update: (homeApprovals) => !disposed && setState({ homeApprovals }),
       gate: homeGate,
     });
     if (landed && !disposed) void readHubs({ fresh: true });

@@ -1,3 +1,7 @@
+import {
+	parseAgentExecutionProfileV1,
+	parseAgentInteractionBindingV1,
+} from "@/lib/agents/chat/agentConversationContract";
 import { asRecord } from "@/lib/payloadGuards";
 import { validWorktree } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
 import {
@@ -29,6 +33,27 @@ export async function readAgentRun(
 	return { operationId };
 }
 
+function structuredLaunchSessionId(
+	completed: unknown[],
+	agentId: string,
+	providerId: string,
+): string | undefined {
+	const stage = asRecord(completed[1]);
+	const evidence = asRecord(stage?.evidence);
+	if (
+		stage?.stage !== "structured_launch" ||
+		evidence?.stage !== "structured_launch" ||
+		evidence.binding === undefined
+	) {
+		return undefined;
+	}
+	const binding = parseAgentInteractionBindingV1(evidence.binding);
+	if (!binding || binding.agentId !== agentId || binding.providerId !== providerId) {
+		throw invalidRunReceipt();
+	}
+	return binding.interactionSessionId;
+}
+
 /** Read only the launch facts the current runtime cannot supply, on the
  * same backend generation that reported the Agent: what `dure run` presents
  * a Run with (its name, project, workspace, parent and start), and for a
@@ -49,6 +74,10 @@ export async function readRunLaunch(
 	const launch = asRecord(plan?.launch);
 	const completed = receipt?.completed;
 	const target = asRecord(plan?.authority);
+	const executionProfile =
+		request?.executionProfile === undefined
+			? undefined
+			: parseAgentExecutionProfileV1(request.executionProfile);
 	if (
 		result.schemaVersion !== 1 ||
 		receipt?.schemaVersion !== 1 ||
@@ -65,6 +94,7 @@ export async function readRunLaunch(
 		!request ||
 		typeof request.agentName !== "string" ||
 		!isDureDomainIdV1(request.providerId) ||
+		(request.executionProfile !== undefined && !executionProfile) ||
 		!validWorktree(request.worktree)
 	)
 		throw invalidRunReceipt();
@@ -78,6 +108,7 @@ export async function readRunLaunch(
 		agentId,
 		agentName: request.agentName as string,
 		projectId: target.projectId,
+		...(executionProfile ? { executionProfile } : {}),
 		parent: request.parentAgent ?? request.parent ?? undefined,
 		startedAtMs: receipt.createdAtMs,
 		worktree: runWorktreeEvidence(
@@ -89,11 +120,21 @@ export async function readRunLaunch(
 			receipt.checkoutRegistration,
 		),
 	};
-	return launch.interactionProfile === "native_cli"
-		? {
-				interactionProfile: "native_cli" as const,
-				...facts,
-				...nativeRunEvidence(completed, identity, launch.sessionId as string),
-			}
-		: { interactionProfile: "structured_protocol" as const, ...facts };
+	if (launch.interactionProfile === "native_cli") {
+		return {
+			interactionProfile: "native_cli" as const,
+			...facts,
+			...nativeRunEvidence(completed, identity, launch.sessionId as string),
+		};
+	}
+	const interactionSessionId = structuredLaunchSessionId(
+		completed,
+		agentId,
+		request.providerId,
+	);
+	return {
+		interactionProfile: "structured_protocol" as const,
+		...facts,
+		...(interactionSessionId ? { interactionSessionId } : {}),
+	};
 }

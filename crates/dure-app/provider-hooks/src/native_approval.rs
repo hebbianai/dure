@@ -325,12 +325,59 @@ pub fn claude_approval_summary_fields() -> impl Iterator<Item = &'static str> {
     CLAUDE_SUMMARY_FIELDS.iter().map(|(_, field)| *field)
 }
 
+/// The input field that says what `tool_name` acts on, or None for a tool whose
+/// prompt shows its whole input.
+fn claude_summary_field(tool_name: &str) -> Option<&'static str> {
+    CLAUDE_SUMMARY_FIELDS
+        .iter()
+        .find(|(tool, _)| *tool == tool_name)
+        .map(|(_, field)| *field)
+}
+
+/// How many characters a reporter keeps of each text of an oversized event:
+/// more than any summary has bytes, so the summary stays as it was.
+pub const CLAUDE_SLIM_TEXT_CHARS: usize = 4096;
+
+/// The tool input an oversized `event` keeps when its prompt shows all of it:
+/// each text cut to `CLAUDE_SLIM_TEXT_CHARS`. None for a tool summarized from
+/// one field, which `claude_approval_summary_fields` keeps.
+#[must_use]
+pub fn claude_bounded_tool_input(event: &Map<String, Value>) -> Option<Value> {
+    let tool_name = event.get("tool_name").and_then(Value::as_str)?;
+    if claude_summary_field(tool_name).is_some() {
+        return None;
+    }
+    event
+        .get("tool_input")
+        .filter(|input| !input.is_null())
+        .map(|input| bounded_texts(input, CLAUDE_SLIM_TEXT_CHARS))
+}
+
+fn bounded_texts(value: &Value, chars: usize) -> Value {
+    match value {
+        Value::String(text) => Value::String(text.chars().take(chars).collect()),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| bounded_texts(item, chars))
+                .collect(),
+        ),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, item)| (key.clone(), bounded_texts(item, chars)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// Reads one Claude `PermissionRequest` hook event. The summary is printable
 /// (control characters other than line breaks and tabs become spaces) and at
 /// most `max_summary_bytes`, cut on a character boundary. Cutting each text in
 /// the input to at least `max_summary_bytes` characters leaves the summary
-/// unchanged, which is how the script hook slims an oversized event. That hook
-/// also says so (`tool_input_slimmed`): what it dropped does not show, so the
+/// unchanged, which is how the hooks slim an oversized event. They
+/// also say so (`tool_input_slimmed`): what they dropped does not show, so the
 /// summary of such an event is never the whole input.
 #[must_use]
 pub fn claude_permission_prompt(
@@ -351,10 +398,7 @@ pub fn claude_permission_prompt(
         return ClaudePermissionPrompt::Approval(None);
     }
     let input = event.get("tool_input");
-    let field = CLAUDE_SUMMARY_FIELDS
-        .iter()
-        .find(|(tool, _)| *tool == tool_name)
-        .map(|(_, field)| *field);
+    let field = claude_summary_field(tool_name);
     let text = match (field, input) {
         (Some(field), Some(input)) => input
             .get(field)
@@ -855,25 +899,10 @@ mod tests {
         assert!(!bash.summary.contains('\u{1b}'));
     }
 
-    /// The script hook slims an oversized event by cutting each text of its
-    /// tool input to 4096 characters; the summary must not notice.
+    /// The hooks slim an oversized event by cutting each text of its tool input;
+    /// the summary must not notice.
     #[test]
     fn bounding_each_input_text_past_the_summary_keeps_the_summary() {
-        fn bounded(value: &Value, chars: usize) -> Value {
-            match value {
-                Value::String(text) => Value::String(text.chars().take(chars).collect()),
-                Value::Array(items) => {
-                    Value::Array(items.iter().map(|item| bounded(item, chars)).collect())
-                }
-                Value::Object(fields) => Value::Object(
-                    fields
-                        .iter()
-                        .map(|(key, item)| (key.clone(), bounded(item, chars)))
-                        .collect(),
-                ),
-                other => other.clone(),
-            }
-        }
         for event in [
             serde_json::json!({
                 "tool_name": "mcp__notion__create_page",
@@ -896,7 +925,7 @@ mod tests {
             }),
         ] {
             let mut slimmed = event.clone();
-            slimmed["tool_input"] = bounded(&event["tool_input"], 4096);
+            slimmed["tool_input"] = bounded_texts(&event["tool_input"], CLAUDE_SLIM_TEXT_CHARS);
             assert_eq!(
                 prompt(slimmed),
                 prompt(event.clone()),
@@ -910,7 +939,7 @@ mod tests {
             "tool_input": { "text": "x".repeat(5_000) },
         });
         let mut short = event.clone();
-        short["tool_input"] = bounded(&event["tool_input"], 2_000);
+        short["tool_input"] = bounded_texts(&event["tool_input"], 2_000);
         assert_ne!(prompt(short), prompt(event));
     }
 
