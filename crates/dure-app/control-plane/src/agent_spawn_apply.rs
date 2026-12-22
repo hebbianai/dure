@@ -98,6 +98,18 @@ pub(crate) trait AgentSpawnProviderStatePreparer: Send + Sync {
     ) -> WorkspaceTrustFuture<'a> {
         Box::pin(async { Err("workspace_trust_unavailable".to_string()) })
     }
+
+    /// Carries the provider's recorded trust in a repository to `worktree`,
+    /// which Dure made in it, where the provider would ask again. Says
+    /// whether it recorded anything.
+    fn carry_repository_trust<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+        _worktree: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        Box::pin(async { Ok(false) })
+    }
 }
 
 impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<SqliteDomainStore> {
@@ -125,6 +137,20 @@ impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<Sqlit
             provider_id,
             execution_profile,
             workspace,
+        ))
+    }
+
+    fn carry_repository_trust<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        execution_profile: &'a AgentExecutionProfileV1,
+        worktree: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        Box::pin(ProviderCredentialProfileRegistry::carry_repository_trust(
+            self,
+            provider_id,
+            execution_profile,
+            worktree,
         ))
     }
 }
@@ -720,6 +746,20 @@ async fn execute_prepared_stage(
                     &receipt.plan.request.execution_profile,
                 )
                 .await?;
+            // Only a worktree Dure made takes on its repository's trust. When
+            // it cannot, the provider asks as before, which the gate names.
+            if matches!(
+                receipt.plan.request.worktree,
+                AgentSpawnWorktreePolicyV1::Dedicated { .. }
+            ) {
+                let _ = provider_state_preparer
+                    .carry_repository_trust(
+                        &receipt.plan.request.provider_id,
+                        &receipt.plan.request.execution_profile,
+                        Path::new(workspace_root),
+                    )
+                    .await;
+            }
             // Behind a gate the provider reads nothing until the person
             // answers, so a prompt the launch command carries is queued, not
             // accepted; the receipt says so instead of claiming delivery.

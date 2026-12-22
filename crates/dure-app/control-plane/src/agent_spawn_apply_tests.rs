@@ -1481,9 +1481,17 @@ async fn native_exact_resume_reaches_the_existing_launcher_and_durable_binding()
 async fn planned_native_claude_prompt_spawn(
     store: &SqliteDomainStore,
 ) -> AgentSpawnJournalReceiptV1 {
+    planned_native_claude_prompt_spawn_in(store, AgentSpawnWorktreePolicyV1::ProjectRoot).await
+}
+
+async fn planned_native_claude_prompt_spawn_in(
+    store: &SqliteDomainStore,
+    worktree: AgentSpawnWorktreePolicyV1,
+) -> AgentSpawnJournalReceiptV1 {
     register_project(store).await;
     let providers = crate::provider_extension::test_local_agent_provider_registry();
     let mut request = request();
+    request.worktree = worktree;
     request.idempotency_key = "spawn-native-claude-prompt".into();
     request.provider_id = ProviderIdV1::new("claude").unwrap();
     request.agent_name = "claude-1".into();
@@ -2474,6 +2482,95 @@ async fn claude_spawn_into_an_untrusted_folder_reports_the_trust_prompt_to_the_h
     assert_eq!(replayed, applied);
     assert_eq!(launcher.calls.load(Ordering::SeqCst), 1);
     assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 0);
+}
+
+/// A provider that trusts the repository, and a worktree only once that trust
+/// was carried to it.
+#[derive(Default)]
+struct RepositoryTrustPreparer {
+    carried: Mutex<Vec<PathBuf>>,
+}
+
+impl AgentSpawnProviderStatePreparer for RepositoryTrustPreparer {
+    fn prepare<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+    ) -> ProviderStatePreparationFuture<'a> {
+        Box::pin(async { Ok(provider_default_state_environment()) })
+    }
+
+    fn workspace_trusted<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+        workspace: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        let trusted = self
+            .carried
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|it| it == workspace);
+        Box::pin(async move { Ok(trusted) })
+    }
+
+    fn carry_repository_trust<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+        worktree: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        self.carried.lock().unwrap().push(worktree.into());
+        Box::pin(async { Ok(true) })
+    }
+}
+
+/// The trust reaches the provider's record before the launch reads it, so the
+/// receipt names no question. A folder Dure did not make takes on nothing.
+#[tokio::test]
+async fn a_worktree_dure_made_is_trusted_before_its_agent_starts() {
+    let dedicated = dedicated_request().worktree;
+    for (worktree, made_by_dure) in [
+        (dedicated, true),
+        (AgentSpawnWorktreePolicyV1::ProjectRoot, false),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+            .await
+            .unwrap();
+        let planned = planned_native_claude_prompt_spawn_in(&store, worktree).await;
+        let body = apply_body(&planned, "private prompt");
+        let launcher = RecordingLauncher::default();
+        let prompt_deliverer = FixturePromptDeliverer {
+            calls: Arc::new(AtomicUsize::new(0)),
+            uncertain: false,
+        };
+        let preparer = RepositoryTrustPreparer::default();
+        let applied = apply(
+            &store,
+            authorize(&store, "dure-local", &body).await.unwrap(),
+            &body,
+            Some(execution_with_prompt_target(
+                &launcher,
+                &prompt_deliverer,
+                &preparer,
+                &FixturePromptActivityObserver::observed(),
+                dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+            )),
+        )
+        .await
+        .unwrap();
+        assert_eq!(launcher.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            preparer.carried.lock().unwrap().len(),
+            usize::from(made_by_dure)
+        );
+        assert_eq!(
+            runtime_launch_startup_gate(&applied).map(|gate| gate.kind),
+            (!made_by_dure).then_some(AgentSpawnStartupGateKindV1::WorkspaceTrust)
+        );
+    }
 }
 
 /// Claude's brief never rides its launch command (#865), so behind the trust
