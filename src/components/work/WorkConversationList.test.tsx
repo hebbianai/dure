@@ -127,7 +127,7 @@ describe("a Work row whose agent never started (#3532)", () => {
 		useFailedStarts.setState({ starts: new Map([["lost", { onlyRemove: true } as FailedStart]]) });
 		render(<WorkConversationList />);
 		expect(screen.getByText(t("work.conversations.notStarted"))).toBeTruthy();
-		expect(dotTone("lost")).toBeUndefined();
+		expect(dotTone("lost")).toBe("neutral");
 		expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
 	});
 });

@@ -57,7 +57,7 @@ const state: DirectConversationsState = {
 		source: { profile: "local" },
 		conversation: `dm-${name}`,
 		kind: "dm",
-		with: [{ principal: `prn-${name}`, kind: "agent", agentId: `agent-${name}`, name }, { principal: ME, kind: "person", name: "You" }],
+		with: [{ principal: `prn-${name}`, kind: "agent", agentId: `agent-${name}`, name }],
 		newest: { seq: 1, atMs: messages[at].createdAtMs, author: messages[at].author, text: messages[at].body, files: 0 },
 		unread: 0,
 		lastReadSeq: 1,
