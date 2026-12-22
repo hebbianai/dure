@@ -509,6 +509,8 @@ async fn a_value_given_after_an_update_reaches_the_agent_without_a_terminal_rest
 /// nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn this_build_serves_secrets_and_to_an_agents_own_command_alone() {
+    // The app sends it on a connection of its own, as this socket serves it.
+    assert!(dure_backend_client::served_alone(OPERATION));
     let (_root, state) = setup().await;
     let request = test_request(&state, OPERATION, &[], lead_run());
     let answer = exchange_over_test_connection(Arc::clone(&state), &request).await;
