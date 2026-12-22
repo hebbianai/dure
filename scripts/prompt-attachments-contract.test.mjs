@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildPromptWithAttachments,
   splitPromptAttachments,
+  WORK_MESSAGE_FORMS,
 } from "../cli/lib/contracts/prompt-attachments.mjs";
 
 // The Rust copy (dure-provider-transcript's prompt_attachments) reads the same
@@ -58,6 +59,14 @@ describe("a message the person wrote in Work", () => {
     expect(work.schemaVersion).toBe(1);
     expect(work.messages.length).toBeGreaterThan(0);
     expect(work.whole.length).toBeGreaterThan(0);
+  });
+
+  it("knows every form the backend knows", () => {
+    const forms = readFileSync(
+      new URL("../crates/dure-app/src/work_message_forms.txt", import.meta.url),
+      "utf8",
+    );
+    expect(WORK_MESSAGE_FORMS).toEqual(forms.trimEnd().split("\n"));
   });
 
   it.each(work.messages)("is the person's words and files: $case", ({ prompt, body, files }) => {
