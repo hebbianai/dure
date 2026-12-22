@@ -96,7 +96,7 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
     ) -> StructuredProviderRuntimeFuture<'_, AgentInteractionBindingV1> {
         Box::pin(async move {
             if let Some(run) = cloud::run(&self.store, &request.agent_id).await? {
-                let binding = self.ensure_binding(&request).await?;
+                let (binding, _) = self.ensure_binding(&request).await?;
                 return self.open_cloud(binding, run).await;
             }
             self.open_runtime(request).await

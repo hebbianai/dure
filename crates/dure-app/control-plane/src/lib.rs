@@ -4442,6 +4442,7 @@ async fn dispatch_authorized(
         | "provider_credential_profile.select"
         | provider_account_name::RENAME_OPERATION
         | provider_account_name::CLEAR_NAME_OPERATION
+        | provider_credential_profile::FORGET_OPERATION
         | provider_sign_in::START_OPERATION
         | provider_sign_in::READ_OPERATION
         | provider_sign_in::ANSWER_OPERATION

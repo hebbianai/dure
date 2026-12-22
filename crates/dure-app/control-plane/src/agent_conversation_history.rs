@@ -107,9 +107,10 @@ async fn transcript_page(
     before: u64,
     after: u64,
 ) -> Result<Value, AgentConversationApiErrorV1> {
+    // The session's own account, also after the person forgot it.
     let resolved = state
         .credential_profiles
-        .resolve(&binding.provider_id, &binding.execution_profile)
+        .resolve_bound(&binding.provider_id, &binding.execution_profile)
         .await
         .map_err(|_| AgentConversationApiErrorV1::HistoryUnavailable)?;
     let home = provider_state_directory(&binding.provider_id, resolved.as_ref())

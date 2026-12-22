@@ -157,6 +157,7 @@
       "account_recovery.boundary.v1",
       "provider_credential_profile.sign_in.v1",
       "provider_credential_profile.clear_name.v1",
+      "provider_credential_profile.forget.v1",
       "provider_credential_profile.rename.v1",
       "provider_credential_profile.servers.v1",
       "provider_launch_defaults.features.v1"

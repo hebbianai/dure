@@ -19,6 +19,9 @@ use serde::Deserialize;
 #[path = "provider_account_conversations.rs"]
 mod account_conversations;
 pub(crate) use account_conversations::SharingRefusalV1;
+#[path = "provider_credential_profile_forget.rs"]
+mod forget;
+pub(crate) use forget::{AccountLookup, FORGET_OPERATION, ForgetProviderCredentialProfileBodyV1};
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
 #[path = "provider_credential_profile_servers.rs"]
@@ -74,6 +77,9 @@ struct ObservedRegistration {
     registration: ProviderCredentialProfileRegistrationV1,
     directory: marker::ProfileDirectoryObservation,
     marker_generation: Option<String>,
+    /// Whether the account is a forgotten one an Agent is bound to, found by
+    /// its folder's marker ([`AccountLookup::Bound`]) with no registration.
+    forgotten: bool,
 }
 
 #[derive(Clone)]
@@ -801,6 +807,8 @@ impl ProviderCredentialLaunchFailureV1 {
             "provider_account_login_",
             "credential_overlay_unwritable: ",
             "credential_overlay_home_unreadable: ",
+            // An Agent on a forgotten account whose folder isn't known.
+            forget::FORGOTTEN,
         ];
         let detail = self.detail.as_deref()?;
         CHECKS
@@ -1274,7 +1282,7 @@ where
         execution_profile: &AgentExecutionProfileV1,
     ) -> Result<(), ProviderCredentialLaunchFailureV1> {
         if let Some(profile) = self
-            .inspect_registration(provider_id, execution_profile)
+            .inspect_registration(provider_id, execution_profile, AccountLookup::Registered)
             .await?
         {
             self.launch_preparer
@@ -1290,7 +1298,19 @@ where
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
     ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialProfileErrorV1> {
-        self.resolve_with_detail(provider_id, execution_profile)
+        self.resolve_with_detail(provider_id, execution_profile, AccountLookup::Registered)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    /// `resolve` for an Agent already bound to `execution_profile`, which
+    /// keeps its account after the person forgot it ([`AccountLookup::Bound`]).
+    pub(crate) async fn resolve_bound(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+    ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialProfileErrorV1> {
+        self.resolve_with_detail(provider_id, execution_profile, AccountLookup::Bound)
             .await
             .map_err(|failure| failure.error)
     }
@@ -1299,6 +1319,7 @@ where
         &self,
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
+        lookup: AccountLookup,
     ) -> Result<Option<ObservedRegistration>, ProviderCredentialLaunchFailureV1> {
         let AgentExecutionProfileV1::CredentialReference {
             reference_id,
@@ -1312,18 +1333,27 @@ where
                 }
             };
         };
-        let registration = self
+        let registration = match self
             .store
             .provider_credential_profile(provider_id, reference_id)
             .await
             .map_err(map_store_error)?
-            .ok_or_else(|| {
-                ProviderCredentialLaunchFailureV1::unavailable(format!(
+        {
+            Some(registration) => registration,
+            None if lookup == AccountLookup::Bound => {
+                return self
+                    .inspect_forgotten(provider_id, reference_id, expected_generation)
+                    .await
+                    .map(Some);
+            }
+            None => {
+                return Err(ProviderCredentialLaunchFailureV1::unavailable(format!(
                     "{provider} account {reference_id} is not registered on this backend; \
                      dure recovery get {provider} lists the registered account IDs",
                     provider = provider_id.as_str()
-                ))
-            })?;
+                )));
+            }
+        };
         if registration.profile.credential_generation != *expected_generation {
             return Err(ProviderCredentialProfileErrorV1::StaleGeneration.into());
         }
@@ -1358,6 +1388,7 @@ where
             registration,
             directory: observation,
             marker_generation,
+            forgotten: false,
         }))
     }
 
@@ -1366,14 +1397,16 @@ where
         &self,
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
+        lookup: AccountLookup,
     ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialLaunchFailureV1>
     {
         let Some(ObservedRegistration {
             registration,
             directory: observation,
             marker_generation,
+            forgotten,
         }) = self
-            .inspect_registration(provider_id, execution_profile)
+            .inspect_registration(provider_id, execution_profile, lookup)
             .await?
         else {
             return Ok(None);
@@ -1405,20 +1438,25 @@ where
         {
             return Err(ProviderCredentialProfileErrorV1::StaleGeneration.into());
         }
-        let final_registration = self
+        // A forgotten account stays forgotten, or comes back as it was.
+        let unchanged = match self
             .store
             .provider_credential_profile(provider_id, reference_id)
             .await
             .map_err(map_store_error)?
-            .ok_or(ProviderCredentialProfileErrorV1::StaleGeneration)?;
-        if final_registration.profile_directory_name != registration.profile_directory_name
-            || final_registration.profile.credential_generation
-                != registration.profile.credential_generation
         {
+            Some(final_registration) => {
+                final_registration.profile_directory_name == registration.profile_directory_name
+                    && final_registration.profile.credential_generation
+                        == registration.profile.credential_generation
+            }
+            None => forgotten,
+        };
+        if !unchanged {
             return Err(ProviderCredentialProfileErrorV1::StaleGeneration.into());
         }
         Ok(Some(ResolvedProviderCredentialProfileV1 {
-            profile: final_registration.profile,
+            profile: registration.profile,
             directory: final_observation.canonical_path,
             directory_device: final_observation.device,
             directory_inode: final_observation.inode,
@@ -1535,11 +1573,9 @@ where
         policy: &ProviderRecoveryPolicyV1,
         observed_at_ms: i64,
     ) -> RecoveryPoolObservationV1 {
-        let registered = self
-            .store
-            .provider_credential_profiles(provider_id)
-            .await
-            .unwrap_or_default();
+        let registered = self.store.provider_credential_profiles(provider_id).await;
+        let read_registered = registered.is_ok();
+        let registered = registered.unwrap_or_default();
         // A source that names its account ID alone may run another login than
         // the one registered for it now: nothing known of that one decides.
         let source_login = match source.unclaimed_reference_id() {
@@ -1551,6 +1587,16 @@ where
         };
         let mut pool = RecoveryPoolObservationV1::default();
         for account in &policy.accounts {
+            // A forgotten account takes no Agent, though the policy may still
+            // list it: only one already on it keeps it.
+            if read_registered
+                && !registered
+                    .iter()
+                    .any(|profile| profile.reference_id == account.profile.reference_id)
+            {
+                pool.set_aside.unusable.push(account.profile.clone());
+                continue;
+            }
             let target = account.execution_profile();
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
@@ -1873,8 +1919,20 @@ where
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
     ) -> Result<PreparedProviderCredentialLaunchV1, ProviderCredentialLaunchFailureV1> {
+        self.prepare_for_launch_found(provider_id, execution_profile, AccountLookup::Registered)
+            .await
+    }
+
+    /// `prepare_for_launch_with_detail` with the account `lookup` finds: an
+    /// Agent's launch on its own binding takes a forgotten account too.
+    pub(crate) async fn prepare_for_launch_found(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+        lookup: AccountLookup,
+    ) -> Result<PreparedProviderCredentialLaunchV1, ProviderCredentialLaunchFailureV1> {
         let resolved = self
-            .resolve_with_detail(provider_id, execution_profile)
+            .resolve_with_detail(provider_id, execution_profile, lookup)
             .await?;
         let prepared_launch = match resolved.as_ref() {
             Some(profile) => Some(
@@ -1887,7 +1945,7 @@ where
             None => None,
         };
         let prepared = self
-            .resolve_with_detail(provider_id, execution_profile)
+            .resolve_with_detail(provider_id, execution_profile, lookup)
             .await?;
         if resolved.as_ref().map(|profile| profile.profile())
             != prepared.as_ref().map(|profile| profile.profile())
@@ -2069,12 +2127,14 @@ where
         }
     }
 
-    /// The folder registered for the account `execution_profile` names,
-    /// while it is in place under accounts/, whatever its sign-in or
-    /// generation: its provider keeps that account's conversations there.
-    /// `None` for the provider's own login, an account not registered here
-    /// or a folder that is gone. It only looks: nothing is prepared.
-    pub(crate) async fn registered_folder(
+    /// The folder of the account an Agent bound to `execution_profile` runs
+    /// on, while it is in place under accounts/: the one registered for it,
+    /// whatever its sign-in or generation, or the one of a forgotten account
+    /// that carries the generation the binding names. Its provider keeps
+    /// that account's conversations there. `None` for the provider's own
+    /// login, an account not known here or a folder that is gone. It only
+    /// looks: nothing is prepared.
+    pub(crate) async fn bound_folder(
         &self,
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
@@ -2083,10 +2143,13 @@ where
         else {
             return None;
         };
-        let registered = self
-            .registered_reference(provider_id, reference_id)
-            .await
-            .ok()?;
+        let Ok(registered) = self.registered_reference(provider_id, reference_id).await else {
+            return self
+                .forgotten_folder(provider_id, execution_profile)
+                .await
+                .ok()
+                .flatten();
+        };
         observe_profile_directory(
             &self.home,
             &registered.profile_directory_name,
