@@ -17,7 +17,7 @@ use crate::managed_provider_connection::{
     ActivityFuture, AttachLogin, AttachedProviderConnection, ManagedProviderConnection,
 };
 use crate::pi_session_client::{
-    Entries, HistoryWindowBounds, PI_REQUEST_TIMEOUT_CODE, PiSessionClient, rpc_error,
+    Entries, HistoryWindowBounds, PiSessionClient, REQUEST_TIMEOUT_CODE, rpc_error,
 };
 use crate::provider_timeline_journal::{
     ProviderTimelineJournal, evidence_value, now_ms, protocol_error, store_error,
@@ -360,7 +360,7 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
                 {
                     // A single slow sync reply while the socket stays open does
                     // not mean Pi died; keep the bridge alive for later events (#2976).
-                    if error.code == PI_REQUEST_TIMEOUT_CODE && bridge.client.rpc.is_connected() {
+                    if error.code == REQUEST_TIMEOUT_CODE && bridge.client.rpc.is_connected() {
                         continue;
                     }
                     break;

@@ -15,11 +15,11 @@ use crate::json_rpc_socket_client::{
 use crate::managed_provider_connection::{REQUEST_TIMEOUT, RequestPatience};
 use crate::provider_timeline_journal::{digest, protocol_error, store_error};
 
-pub(crate) const PI_REQUEST_TIMEOUT_CODE: &str = "pi_request_timeout";
+pub(crate) const REQUEST_TIMEOUT_CODE: &str = "request_timeout";
 
 pub(crate) fn rpc_error(error: JsonRpcSocketClientError) -> Error {
-    if error.code == "request_timeout" {
-        return Error::new(PI_REQUEST_TIMEOUT_CODE, error.to_string());
+    if error.code == REQUEST_TIMEOUT_CODE {
+        return Error::new(REQUEST_TIMEOUT_CODE, error.to_string());
     }
     store_error(error)
 }
