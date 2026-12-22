@@ -77,6 +77,8 @@ export const team: Record<string, string> = {
 	"team.question.answeredInWords": "직접 쓴 말로 답했습니다",
 	"team.question.withdrawn": "에이전트가 이 질문을 거두었습니다",
 	"team.question.passed": "제때 답이 오지 않았습니다",
+	"team.question.otherwise": "{time}까지 답이 없으면 에이전트는 이렇게 진행합니다: {otherwise}",
+	"team.question.wentOnWith": "에이전트는 이렇게 진행했습니다: {otherwise}",
 	"team.question.newerDure": "최신 Dure에서 답할 수 있습니다",
 	"team.question.permissionOn": "{server}에서 권한을 요청합니다",
 	"team.secret.as": "이 명령만 {name} 변수로 받습니다. 에이전트는 명령이 출력하는 내용을 봅니다.",

@@ -56,9 +56,10 @@ const NOTIFY_OPTIONS = {
   json: { type: "boolean" }, help: { type: "boolean", short: "h" }, file: { type: "string", multiple: true },
   option: { type: "string", multiple: true }, many: { type: "boolean" }, field: { type: "string", multiple: true },
   withdraw: { type: "string" }, permission: { type: "boolean" }, "decisions-read": { type: "string" },
+  otherwise: { type: "string" }, by: { type: "string" }, in: { type: "string" },
 };
 const NOTIFY_HELP = `dure notify [--file PATH]... [--option LABEL... [--many] | --field LABEL[=VALUE]...] [--permission]
-            [--decisions-read N] [--json] [--] <message...>
+            [--otherwise TEXT (--by TIME | --in DURATION)] [--decisions-read N] [--json] [--] <message...>
 dure notify --withdraw SEQ [--json]
 
 Send the person one short message through this host's Dure backend. The Dure
@@ -501,7 +502,8 @@ function withAppDesktop(backend, app) {
 async function withdraw(values, positionals, { loadBackend, environment, requestBackend, stdout, refuse }) {
   const seq = Number(values.withdraw);
   if (positionals.length > 0 || values.option || values.field || values.many || values.file
-    || values.permission || values["decisions-read"] !== undefined) {
+    || values.permission || values["decisions-read"] !== undefined || values.otherwise !== undefined
+    || values.by !== undefined || values.in !== undefined) {
     refuse("notify_usage", "--withdraw SEQ takes nothing else: it sends no message.");
     return 2;
   }

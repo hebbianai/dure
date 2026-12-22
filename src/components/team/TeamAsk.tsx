@@ -13,6 +13,8 @@ import { t, tAround } from "@/lib/i18n";
 import { answerFitsResponse } from "@/lib/interactions/interactionProjection";
 import {
 	askNoteKey,
+	askOtherwise,
+	askTakesAnswer,
 	fieldsAnswer,
 	keptFor,
 	pastesLines,
@@ -26,9 +28,9 @@ import {
 	conversationOf,
 	type TeamAnswerGiven,
 	type TeamAnswerValue,
-	type TeamAsk as TeamAskState,
 	type TeamAskField,
 	type TeamAskResponse,
+	type TeamAsk as TeamAskState,
 	type TeamHeldSecret,
 	type TeamMessage,
 	type TeamNotice,
@@ -473,8 +475,9 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 	const { response } = ask;
 	const settled = settledAnswer(ask, message.seq, snapshot.messages.get(conversation));
 	const note = askNoteKey(ask, settled);
+	const later = askOtherwise(ask);
 	const answering: Answering = {
-		allowed: ask.state === "open" && message.author !== snapshot.viewer,
+		allowed: askTakesAnswer(ask) && message.author !== snapshot.viewer,
 		off: busy || sent || closed,
 		send: (value) => {
 			setBusy(true);
@@ -505,6 +508,13 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 			)}
 			{server !== undefined && <AsksOn server={server} />}
 			{note && <p className="m-0 text-muted-foreground">{t(note)}</p>}
+			{later && (
+				<p className="m-0 text-muted-foreground">
+					{later.key === "team.question.otherwise"
+						? t(later.key, { time: clockTime(later.byMs), otherwise: later.otherwise })
+						: t(later.key, { otherwise: later.otherwise })}
+				</p>
+			)}
 			{notice && <TeamInlineNotice notice={notice} />}
 			{project && <TeamKeepDecided conversation={conversation} seq={message.seq} project={project} />}
 		</div>

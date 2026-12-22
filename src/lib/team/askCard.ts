@@ -67,6 +67,25 @@ export function askNoteKey(ask: TeamAsk, settled: TeamAnswerValue | "words" | un
 	return undefined;
 }
 
+/** The line of a question that says what its agent goes on with without an
+ * answer (#2843): by when, and what, while it is open; what the agent went
+ * on with once it passed. The agent's words are shown whole. */
+export function askOtherwise(
+	ask: TeamAsk,
+): { key: "team.question.otherwise"; byMs: number; otherwise: string } | { key: "team.question.wentOnWith"; otherwise: string } | undefined {
+	const { otherwise } = ask;
+	if (!otherwise) return undefined;
+	if (ask.state === "open" && ask.byMs !== undefined) return { key: "team.question.otherwise", byMs: ask.byMs, otherwise };
+	if (ask.state === "passed") return { key: "team.question.wentOnWith", otherwise };
+	return undefined;
+}
+
+/** Whether the person may still answer it: while it is open, and once it
+ * passed, as the host takes a choice or the fields then (#2843). */
+export function askTakesAnswer(ask: TeamAsk): boolean {
+	return ask.state === "open" || ask.state === "passed";
+}
+
 /** The project the person may keep this question's answer for (#2846):
  * one they chose or filled in on its card, to a question that names its
  * project and asks no leave. Their own words may say more than it asked,

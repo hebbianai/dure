@@ -576,3 +576,8 @@ CREATE INDEX decision_of_project ON decision (project, number);
 -- decision always has a higher one: an agent names the list it read by the
 -- highest it saw.
 ALTER TABLE organization ADD COLUMN decided INTEGER NOT NULL DEFAULT 0 CHECK (decided >= 0);
+
+-- step 15 -> 16
+-- The questions that wait with a time, soonest first (#2843): the backend
+-- passes each once its time has come, and rests until the next one.
+CREATE INDEX open_ask_by ON open_ask (by_ms) WHERE by_ms IS NOT NULL;

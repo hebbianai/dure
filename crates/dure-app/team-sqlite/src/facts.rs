@@ -491,6 +491,19 @@ impl HostFacts for Facts<'_> {
         self.found(sql::OPEN_ASKS.many(self.connection, values, seq))
     }
 
+    fn due_asks(&self, at_ms: i64, limit: usize) -> Vec<(ResourceId, u64)> {
+        let values = params![at_ms, bound(limit)];
+        let due = |row: &rusqlite::Row<'_>| {
+            Ok((row::token(row, "conversation")?, row::number(row, "seq")?))
+        };
+        self.found(sql::DUE_ASKS.many(self.connection, values, due))
+    }
+
+    fn next_due(&self, after_ms: i64) -> Option<i64> {
+        let by = |row: &rusqlite::Row<'_>| Ok(row.get("by_ms")?);
+        self.found(sql::NEXT_DUE.one(self.connection, params![after_ms], by))
+    }
+
     fn message_by_client(&self, author: &PrincipalId, client_id: &ClientId) -> Option<Message> {
         let values = [author.as_str(), client_id.as_str()];
         let found = sql::MESSAGE_BY_CLIENT.one(self.connection, values, row::message);

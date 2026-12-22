@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
 	askNoteKey,
+	askOtherwise,
+	askTakesAnswer,
 	FIELD_ANSWER_BYTES,
 	fieldsAnswer,
 	keptFor,
@@ -23,6 +25,20 @@ const choices: TeamAsk["response"] = {
 };
 
 describe("the card under a question", () => {
+	it("says by when and what the agent goes on with, and once it passed what it went on with (#2843)", () => {
+		const otherwise = "I'll keep the old tokens, and ask again on Monday if that fails";
+		const open: TeamAsk = { response: choices, state: "open", otherwise, byMs: 1_800_000_000_000 };
+		expect(askOtherwise(open)).toEqual({ key: "team.question.otherwise", byMs: 1_800_000_000_000, otherwise });
+		expect(askOtherwise({ ...open, state: "passed" })).toEqual({ key: "team.question.wentOnWith", otherwise });
+		for (const state of ["answered", "withdrawn"] as const) expect(askOtherwise({ ...open, state })).toBeUndefined();
+		expect(askOtherwise({ response: choices, state: "open" })).toBeUndefined();
+		expect(askOtherwise({ response: choices, state: "open", byMs: 1 })).toBeUndefined();
+		// One that passed still takes the person's choice; one settled does not.
+		expect(askTakesAnswer(open)).toBe(true);
+		expect(askTakesAnswer({ ...open, state: "passed" })).toBe(true);
+		for (const state of ["answered", "withdrawn", "unknown"] as const) expect(askTakesAnswer({ ...open, state })).toBe(false);
+	});
+
 	it("knows how the question was settled once the settling message is there", () => {
 		const answered: TeamAsk = { response: choices, state: "answered", settledBy: 4 };
 		const chose = { seq: 4, answers: { seq: 3, value: { kind: "select" as const, optionIds: ["o2"] } } };

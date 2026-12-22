@@ -77,6 +77,8 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.question.answeredInWords": "Answered in your words",
 	"team.question.withdrawn": "The agent withdrew this question",
 	"team.question.passed": "No answer came in time",
+	"team.question.otherwise": "If there's no answer by {time}, the agent goes on with: {otherwise}",
+	"team.question.wentOnWith": "The agent went on with: {otherwise}",
 	"team.question.newerDure": "A newer Dure can answer this",
 	"team.question.permissionOn": "Asks permission on {server}",
 	"team.secret.as": "Only this command gets it, as {name}. The agent sees what the command prints.",

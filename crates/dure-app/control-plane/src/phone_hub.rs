@@ -77,6 +77,7 @@ mod personal_direct;
 mod personal_files;
 pub(crate) mod personal_nudges;
 pub(crate) mod personal_ops;
+pub(crate) mod personal_passed;
 mod personal_phones;
 mod personal_receipts;
 pub(crate) mod personal_replies;
