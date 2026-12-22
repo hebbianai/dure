@@ -3,6 +3,8 @@
 #[path = "managed_smoke/rehost_cli.rs"]
 mod rehost_cli;
 
+#[path = "support/published_process.rs"]
+mod published_process;
 #[path = "support/smoke_waits.rs"]
 mod smoke_waits;
 use smoke_waits::STATE_WAIT;

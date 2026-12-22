@@ -35,8 +35,9 @@ const ID_LIMIT = 512;
 interface StructuredAgentPaneRecoveryV1 {
 	/** The account the handoff policy chose from fresh usage, by name. */
 	readonly switchAccountTarget: string | null;
-	/** A local provider sign-in in the pane's dock (not for remote panes). */
-	readonly signIn: boolean;
+	/** The button that signs the Agent's login in again, in words that name it
+	 * and its computer when that is another one; null when the pane can't. */
+	readonly signIn: string | null;
 	/** The failure was already answered by a move to another account. */
 	readonly answered: boolean;
 	/** The backend continues the failed turn at this Unix millisecond, once
@@ -214,7 +215,7 @@ function parseRecovery(
 			"moves",
 		]) ||
 		!nullableText(candidate.switchAccountTarget, ID_LIMIT) ||
-		typeof candidate.signIn !== "boolean" ||
+		!nullableText(candidate.signIn) ||
 		typeof candidate.answered !== "boolean" ||
 		!(
 			candidate.continuesAtMs === null ||
@@ -227,7 +228,7 @@ function parseRecovery(
 	if (held === undefined || !moves) return undefined;
 	return {
 		switchAccountTarget: candidate.switchAccountTarget as string | null,
-		signIn: candidate.signIn,
+		signIn: candidate.signIn as string | null,
 		answered: candidate.answered,
 		continuesAtMs: candidate.continuesAtMs as number | null,
 		held,

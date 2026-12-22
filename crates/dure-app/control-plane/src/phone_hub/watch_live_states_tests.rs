@@ -328,6 +328,30 @@ async fn a_phone_that_takes_no_alerts_reads_what_an_approval_asks() {
     assert_eq!(presentation["approval"], asks("attention-1", "Bash", &BOTH));
 }
 
+/// The same reader serves what a question asks, beside the row's `input`
+/// (#2011).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_reads_what_a_question_asks() {
+    let mut watched = Watched::hosting().await;
+    watched.quiet_phone();
+    watched.hosts.add("a", OTHER).await;
+    let asked = json!([{ "question": "Which database?", "options": [{ "label": "PostgreSQL" }, { "label": "SQLite" }] }]);
+    let mut waiting = question("a-terminal", 0, "attention-1");
+    waiting["question_request"] = json!({ "questions": asked });
+    watched.hosts.show("a", waiting);
+    let mut live = watched.reader().await;
+    let _ = watched.rows(&[]).await;
+    watched.pass_of(&mut [&mut live]).await;
+    let [Some(presentation)] = &watched.presentations(&["a"]).await[..] else {
+        panic!("the row has no presentation");
+    };
+    assert_eq!(presentation["displayState"], "input");
+    assert_eq!(
+        presentation["question"],
+        json!({ "attentionId": "attention-1", "request": { "questions": asked } })
+    );
+}
+
 /// The watch and the rows' reader write one store. The watch stopping, as
 /// when the phone turns its alerts off, costs the rows nothing: not their
 /// state and not their times.

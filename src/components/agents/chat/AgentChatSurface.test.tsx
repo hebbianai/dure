@@ -1567,7 +1567,7 @@ describe("AgentChatSurface", () => {
 				recovery={{
 					switchAccount: { targetName: "other", run: vi.fn() },
 					manageAccounts: vi.fn(),
-					signIn: vi.fn(),
+					signIn: { label: "Sign in", run: vi.fn() },
 				}}
 			/>,
 		);

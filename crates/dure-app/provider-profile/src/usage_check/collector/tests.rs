@@ -4,12 +4,24 @@ use crate::usage_check::{
     ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
 };
 
-/// A Dure home in a test folder, kept owner-only as a host keeps its own.
-struct TestHome(PathBuf);
+/// A Dure home in a test folder, kept owner-only as a host keeps its own,
+/// and the person's home its owner gives: a folder of the test's, never the
+/// `HOME` of the person running it.
+struct TestHome {
+    root: PathBuf,
+    person: Option<PathBuf>,
+}
+
+/// The name of the person's home a test home gives, inside its own folder.
+const PERSON_HOME: &str = "person-home";
 
 impl UsageHome for TestHome {
     fn root(&self) -> Result<PathBuf, String> {
-        Ok(self.0.clone())
+        Ok(self.root.clone())
+    }
+
+    fn person_home(&self) -> Option<PathBuf> {
+        self.person.clone()
     }
 
     fn keep_private(&self, root: &Path) -> std::io::Result<()> {
@@ -20,7 +32,78 @@ impl UsageHome for TestHome {
 }
 
 fn in_home<R: AccountUsageReader>(root: &Path) -> ProviderAccounts<R> {
-    ProviderAccounts::new(Arc::new(TestHome(root.to_path_buf())))
+    ProviderAccounts::new(Arc::new(TestHome {
+        root: root.to_path_buf(),
+        person: Some(root.join(PERSON_HOME)),
+    }))
+}
+
+/// A reader whose reading names the homes it was prepared and read with.
+struct HomeUsage;
+
+impl AccountUsageReader for HomeUsage {
+    const PROVIDER: &'static str = "home";
+    const CACHE_FILE_NAME: &'static str = "home-usage-snapshots.json";
+    const HOME_UNAVAILABLE: &'static str = "home_usage_home_unavailable";
+    const CREDENTIAL_UNAVAILABLE: &'static str = "home_usage_credential_unavailable";
+    type Reading = GatedReading;
+    type Context = PathBuf;
+    type Login = ();
+    type Renewal = ();
+
+    fn default_directory(home: &Path) -> PathBuf {
+        home.join(".home")
+    }
+
+    async fn prepare(home: &Path) -> Result<PathBuf, &'static str> {
+        Ok(home.to_path_buf())
+    }
+
+    async fn login<'a>(_account: &'a UsageAccount, _directory: &'a Path) {}
+
+    async fn read<'a>(
+        prepared: &'a PathBuf,
+        home: &'a Path,
+        _account: &'a UsageAccount,
+        _directory: &'a Path,
+    ) -> Result<GatedReading, &'static str> {
+        Ok(GatedReading {
+            login: format!("{} {}", prepared.display(), home.display()),
+        })
+    }
+}
+
+/// A check is prepared and read with the person's home its owner gives,
+/// never the process's `HOME` (#3202). An owner that gives none has no
+/// account read: each says the home is unavailable.
+#[tokio::test]
+async fn a_check_reads_with_the_home_its_owner_gives_and_with_none_reads_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("home-a");
+    std::fs::create_dir(&directory).unwrap();
+    let account = UsageAccount {
+        credential_id: Some("acc-a".into()),
+        directory: Some(directory),
+    };
+    let catalog = BTreeMap::from([(credential_key(Some("acc-a")), account)]);
+
+    let given = in_home::<HomeUsage>(root.path());
+    given.sync(catalog.clone()).1.unwrap();
+    assert_eq!(given.refresh().await, Round::Read);
+    let person = root.path().join(PERSON_HOME).display().to_string();
+    let snapshot = given.snapshots().pop().unwrap();
+    assert_eq!(snapshot.error, None);
+    assert_eq!(snapshot.reading.login, format!("{person} {person}"));
+
+    let none = ProviderAccounts::<HomeUsage>::new(Arc::new(TestHome {
+        root: root.path().join("no-person"),
+        person: None,
+    }));
+    none.sync(catalog).1.unwrap();
+    assert_eq!(none.refresh().await, Round::Failed);
+    let snapshot = none.snapshots().pop().unwrap();
+    assert_eq!(snapshot.error.as_deref(), Some(HomeUsage::HOME_UNAVAILABLE));
+    assert_eq!(snapshot.reading, GatedReading::default());
 }
 
 /// A reader shaped like the desktop's Claude reader: its reading, its cache

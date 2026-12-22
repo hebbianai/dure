@@ -20,7 +20,7 @@ const presentation: StructuredAgentPanePresentationV1 = {
 	conversationFailure: null,
 	recovery: {
 		switchAccountTarget: "Work",
-		signIn: true,
+		signIn: "Sign in to Personal on build-box again…",
 		answered: true,
 		continuesAtMs: 1_800_000_000_000,
 		held: { reason: "other_organization", account: "Personal" },

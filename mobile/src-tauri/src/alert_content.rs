@@ -6,7 +6,7 @@
 //! extension (`NotificationService.m`) hands each delivered alert to
 //! [`dure_alert_text`], which asks that computer over the same pinned
 //! channel the screen uses. Its catalog names the agent, its project and its
-//! pending approval, and its transcript carries a finished turn's answer.
+//! pending approval or question, and its transcript carries a finished turn's answer.
 //! Anything missing, refused or late keeps the alert as the relay sent it.
 //!
 //! An alert offers Allow once only when it shows the whole request. The relay
@@ -99,7 +99,8 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         PushKind::Done if row.conversation && started.elapsed() < ANSWER_BUDGET => {
             final_response(&entry, row).as_deref().and_then(answer_line)
         }
-        PushKind::Done | PushKind::Input | PushKind::Message => None,
+        PushKind::Input => question_line(row),
+        PushKind::Done | PushKind::Message => None,
     };
     compose(&probe, row, context.approval.as_ref(), generic, detail)
 }
@@ -291,6 +292,15 @@ fn approval_detail(
     } else {
         format!("{line}\n{more}")
     })
+}
+
+/// The first line of the question the computer last read the agent waiting on,
+/// at most half a minute ago. The alert does not name the one that raised it,
+/// and has no answer to give, so a late alert says the current one. None when it waits on no question, or its computer
+/// does not carry it: the alert then keeps the relay's sentence.
+fn question_line(row: &HubProbeSession) -> Option<String> {
+    let question = row.presentation.as_ref()?.question.as_ref()?;
+    first_line(&question.request.questions.first()?.question)
 }
 
 /// The agent's last answer, as home's finished card reads it: the
@@ -918,14 +928,15 @@ mod tests {
         files
     }
 
-    /// A computer behind a relay on one port, for an alert's two connections:
-    /// the session list that names the agent, then the notice. Its thread
-    /// returns what each connection asked.
+    /// A computer behind a relay on one port, for an alert's `connections`:
+    /// the session list that names the agent, then a message's notice. Its
+    /// thread returns what each connection asked.
     fn computer_behind_a_relay(
-        catalog: HubCatalog,
+        catalog: serde_json::Value,
         notice: HubNoticeAnswer,
+        connections: usize,
     ) -> (String, String, std::thread::JoinHandle<Vec<String>>) {
-        use dure_hub_protocol::{catalog as wire, frame, hello, notice as said, relay};
+        use dure_hub_protocol::{frame, hello, notice as said, relay};
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
         use std::io::Write as _;
         let certified = rcgen::generate_simple_self_signed(vec!["hub.invalid".into()]).unwrap();
@@ -948,7 +959,7 @@ mod tests {
         let relay_endpoint = listener.local_addr().unwrap().to_string();
         let served = std::thread::spawn(move || {
             let mut asked = Vec::new();
-            for _ in 0..2 {
+            for _ in 0..connections {
                 let (mut stream, _) = listener.accept().unwrap();
                 let _: relay::RelayHello =
                     frame::read(&mut stream, relay::MAX_RELAY_FRAME_BYTES).unwrap();
@@ -963,7 +974,8 @@ mod tests {
                 match greeting.request {
                     HubRequest::Catalog => {
                         asked.push("catalog".to_string());
-                        tls.write_all(&wire::encode(&catalog).unwrap()).unwrap();
+                        let list = frame::encode(&catalog, frame::MAX_CATALOG_BYTES);
+                        tls.write_all(&list.unwrap()).unwrap();
                     }
                     HubRequest::NoticeV1 { notice: id } => {
                         asked.push(format!("notice {id}"));
@@ -976,6 +988,130 @@ mod tests {
             asked
         });
         (relay_endpoint, fingerprint, served)
+    }
+
+    /// The phone's configuration in `root`, paired with the computer behind
+    /// `relay_endpoint`, whose alerts say what an agent asks or said where
+    /// `details` are on.
+    fn paired_with(root: &Path, relay_endpoint: &str, fingerprint: &str, details: bool) {
+        std::fs::write(
+            root.join(hub_store::HUB_STORE_FILE),
+            serde_json::to_vec(&serde_json::json!({
+                "version": hub_store::HUB_STORE_VERSION,
+                "hubs": [{
+                    "id": fingerprint,
+                    "box_label": "Laptop",
+                    "endpoint": "127.0.0.1:1",
+                    "fingerprint": fingerprint,
+                    "token": "device-token",
+                    "relay_endpoint": relay_endpoint,
+                    "server_id": "server-1",
+                }],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            AlertActions::path_in(root),
+            serde_json::to_vec(&serde_json::json!({
+                "ownerCheck": false,
+                "details": details,
+                "approve": "Allow once",
+                "deny": "Deny",
+                "failed": "Dure could not answer that approval.",
+                "reply": "Reply",
+                "send": "Send",
+                "placeholder": "Message the agent",
+                "replyFailed": "Dure could not send that reply.",
+                "via": "via {server}",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// The list of a computer whose one agent waits on `question`, as it is on
+    /// the wire.
+    fn catalog_asking(question: serde_json::Value) -> serde_json::Value {
+        let presentation = SessionPresentation {
+            project_name: Some("dure".into()),
+            display_state: Some("input".into()),
+            ..SessionPresentation::default()
+        };
+        let mut row =
+            serde_json::to_value(entry("managed_1", Some("Fix the login"), presentation)).unwrap();
+        row["presentation"]["question"] = question;
+        serde_json::json!({
+            "hub_catalog_version": HUB_CATALOG_VERSION,
+            "sessions": [row],
+            "unreachable": [],
+        })
+    }
+
+    /// What the alert that an agent waits for an answer says, from a computer
+    /// whose list is `catalog`.
+    fn input_alert(catalog: serde_json::Value) -> (Option<String>, String) {
+        let (relay_endpoint, fingerprint, served) =
+            computer_behind_a_relay(catalog, HubNoticeAnswer::gone(), 1);
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "aps": { "alert": { "title": "Dure", "body": ANSWER_WANTED }, "mutable-content": 1 },
+            "dure": { "session": "managed_1", "kind": "input", "hub": fingerprint },
+        }))
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        // With details off the computer is not asked: its one connection is
+        // still there for the read that follows.
+        paired_with(root.path(), &relay_endpoint, &fingerprint, false);
+        assert_eq!(read(&payload, root.path()), None);
+        paired_with(root.path(), &relay_endpoint, &fingerprint, true);
+        let text = read(&payload, root.path()).expect("the list was read");
+        assert_eq!(served.join().unwrap(), ["catalog".to_string()]);
+        assert_eq!(text.title, "Fix the login · dure");
+        assert_eq!((text.category, text.thread), (None, None));
+        (text.subtitle, text.body)
+    }
+
+    const ANSWER_WANTED: &str = "An agent is waiting for your answer.";
+
+    /// The alert of a question says its first line, under the sentence that
+    /// says the agent waits for an answer (#2011).
+    #[test]
+    fn a_question_alert_says_the_first_line_of_the_question() {
+        let options = serde_json::json!([{ "label": "PostgreSQL" }, { "label": "SQLite" }]);
+        let question = serde_json::json!({
+            "attentionId": "attention-4",
+            "request": { "questions": [
+                { "question": "Which database?\nFor the image.", "options": options },
+                { "question": "Deploy now?", "options": options },
+            ] },
+        });
+        assert_eq!(
+            input_alert(catalog_asking(question)),
+            (Some(ANSWER_WANTED.into()), "Which database?".into())
+        );
+    }
+
+    /// An agent that waits on no question now, one whose question is over the
+    /// Host's bounds and one of a wrong type: the list still loads, and the
+    /// alert names the agent over today's sentence.
+    #[test]
+    fn a_question_alert_without_a_readable_question_keeps_its_sentence() {
+        let asking = |text: String| {
+            serde_json::json!({
+                "attentionId": "attention-4",
+                "request": { "questions": [{ "question": text, "options": [{ "label": "Yes" }] }] },
+            })
+        };
+        for question in [
+            serde_json::Value::Null,
+            asking("Which? ".repeat(1_500)),
+            serde_json::json!({ "attentionId": 4, "request": "Which database?" }),
+        ] {
+            assert_eq!(
+                input_alert(catalog_asking(question)),
+                (None, ANSWER_WANTED.into())
+            );
+        }
     }
 
     /// The extension writes nothing while it reads a notice: not the words,
@@ -1003,44 +1139,12 @@ mod tests {
         };
         let canary = "canary-9e1b: tests pass.";
         let (relay_endpoint, fingerprint, served) = computer_behind_a_relay(
-            catalog,
+            serde_json::to_value(catalog).unwrap(),
             HubNoticeAnswer::found(canary.into(), None, "managed_1".into()),
+            2,
         );
         let root = tempfile::tempdir().unwrap();
-        std::fs::write(
-            root.path().join(hub_store::HUB_STORE_FILE),
-            serde_json::to_vec(&serde_json::json!({
-                "version": hub_store::HUB_STORE_VERSION,
-                "hubs": [{
-                    "id": fingerprint,
-                    "box_label": "Laptop",
-                    "endpoint": "127.0.0.1:1",
-                    "fingerprint": fingerprint,
-                    "token": "device-token",
-                    "relay_endpoint": relay_endpoint,
-                    "server_id": "server-1",
-                }],
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        std::fs::write(
-            AlertActions::path_in(root.path()),
-            serde_json::to_vec(&serde_json::json!({
-                "ownerCheck": false,
-                "details": true,
-                "approve": "Allow once",
-                "deny": "Deny",
-                "failed": "Dure could not answer that approval.",
-                "reply": "Reply",
-                "send": "Send",
-                "placeholder": "Message the agent",
-                "replyFailed": "Dure could not send that reply.",
-                "via": "via {server}",
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+        paired_with(root.path(), &relay_endpoint, &fingerprint, true);
         let before = snapshot(root.path());
         let payload = serde_json::json!({
             "aps": {
