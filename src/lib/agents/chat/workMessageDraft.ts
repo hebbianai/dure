@@ -32,12 +32,18 @@ export function workDraftFiles(
 	return openWorkMessage(draft.workMessage.input)?.attachments ?? [];
 }
 
+/** A Work message stays a draft while its words are deleted, so new words
+ * still go back to Work. */
 export function chatDraftIsEmpty(draft: AgentChatDraft): boolean {
-	return (
-		!draft.text &&
-		draft.attachments.length === 0 &&
-		workDraftFiles(draft).length === 0
-	);
+	return !draft.text && draft.attachments.length === 0 && !draft.workMessage;
+}
+
+/** Whether a draft says anything: words or files, also a Work message's file
+ * that is not on the Agent's computer. */
+export function chatDraftHasContent(draft: AgentChatDraft): boolean {
+	if (draft.text.trim() || draft.attachments.length > 0) return true;
+	const work = draft.workMessage && openWorkMessage(draft.workMessage.input);
+	return !!work && work.attachments.length + work.missing.length > 0;
 }
 
 /** `draft` with a queued or unconfirmed input taken back into it. A Work

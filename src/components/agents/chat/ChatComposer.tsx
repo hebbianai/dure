@@ -164,6 +164,7 @@ export function ChatComposer({
 		gate,
 		submit,
 		editsWorkMessage,
+		discardWorkMessage,
 		workFiles,
 		removeWorkFile,
 		editQueuedMessage,
@@ -416,9 +417,20 @@ export function ChatComposer({
 						</div>
 					)}
 					{editsWorkMessage && (
-						<p className="m-0 px-1 pt-0.5 text-[0.85em] text-muted-foreground">
-							{t("agents.chat.editingWorkMessage")}
-						</p>
+						<div className="flex items-center gap-1 px-1 pt-0.5 text-[0.85em] text-muted-foreground">
+							<span className="min-w-0 flex-1">
+								{t("agents.chat.editingWorkMessage")}
+							</span>
+							{!submissionInFlight && (
+								<IconButton
+									title={t("agents.chat.queuedRemove")}
+									className="size-5"
+									onClick={discardWorkMessage}
+								>
+									<X aria-hidden="true" />
+								</IconButton>
+							)}
+						</div>
 					)}
 					<ChatComposerAttachments
 						attachments={[...workFiles, ...attachments]}

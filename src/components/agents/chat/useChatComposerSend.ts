@@ -5,6 +5,7 @@ import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunc
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import type { ActionErrorPresentation } from "@/lib/agents/chat/actionErrorPresentation";
 import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
+import { EMPTY_CHAT_DRAFT } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import {
 	CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
@@ -20,6 +21,7 @@ import {
 	resolveSlashCommand,
 } from "@/lib/agents/chat/slashCommands";
 import {
+	chatDraftHasContent,
 	chatDraftIsEmpty,
 	draftWithInput,
 	editedWorkInput,
@@ -111,8 +113,7 @@ export function useChatComposerSend({
 	const draft = composed.text;
 	const { workMessage } = composed;
 	const workFiles = useMemo(() => workDraftFiles({ workMessage }), [workMessage]);
-	const hasContent =
-		draft.trim() !== "" || composed.attachments.length > 0 || workFiles.length > 0;
+	const hasContent = useMemo(() => chatDraftHasContent(composed), [composed]);
 	const [attachmentError, setAttachmentError] =
 		useState<ActionErrorPresentation | null>(null);
 	const rows = session.page?.rows;
@@ -475,6 +476,8 @@ export function useChatComposerSend({
 		/** Whether the draft is a message sent in Work, and the files it came
 		 * with. */
 		editsWorkMessage: workMessage !== undefined,
+		/** Drops the message being edited, words and files. */
+		discardWorkMessage: () => updateDraft(() => EMPTY_CHAT_DRAFT),
 		workFiles,
 		removeWorkFile: (path: string) =>
 			updateDraft((current) => withoutWorkFile(current, path)),

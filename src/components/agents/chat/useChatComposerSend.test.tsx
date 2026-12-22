@@ -679,6 +679,43 @@ describe("useChatComposerSend with a queued message sent in Work", () => {
 		expect(mounted.send.editsWorkMessage).toBe(false);
 	});
 
+	it("still goes back to Work when its words are deleted and written anew", async () => {
+		const mounted = mount({ session: queued() });
+		await act(async () => mounted.send.editQueuedMessage(ID));
+		act(() => mounted.send.setDraft(""));
+		expect(mounted.send.editsWorkMessage).toBe(true);
+		expect(await submit(mounted)).toBeUndefined();
+		act(() => mounted.send.setDraft("New words"));
+		expect(await submit(mounted)).toBe("sent");
+		expect(mounted.session.send).toHaveBeenCalledExactlyOnceWith(
+			`${instructions}> New words\n`,
+			expect.any(Function),
+			ID,
+		);
+	});
+
+	it("is dropped when the person discards it", async () => {
+		const mounted = mount({ session: queued() });
+		await act(async () => mounted.send.editQueuedMessage(ID));
+		act(() => mounted.send.discardWorkMessage());
+		expect(mounted.send.draft).toBe("");
+		expect(mounted.send.editsWorkMessage).toBe(false);
+	});
+
+	it("keeps a message that is only a file that is not on the computer", async () => {
+		const only = `${instructions}>\n\nFiles sent with it, on this computer:\n\n- a.png: it could not be put on this computer\n`;
+		const session = queued();
+		session.dequeueMessage = vi.fn(async (_id, restore) => {
+			restore?.(only);
+			return only;
+		});
+		const mounted = mount({ session });
+		await act(async () => mounted.send.editQueuedMessage(ID));
+		expect(mounted.send.editsWorkMessage).toBe(true);
+		expect(await submit(mounted)).toBe("sent");
+		expect(session.send).toHaveBeenCalledExactlyOnceWith(only, expect.any(Function), ID);
+	});
+
 	it("comes back as the same edit when the session gives it back", async () => {
 		const session = queued();
 		session.send = vi.fn(async (input, restore) => {
