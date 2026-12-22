@@ -49,6 +49,17 @@ describe("dure run --notify", () => {
     });
   });
 
+  it("records it too when the parent is an agent of this computer and the Run is on another backend (#3523)", async () => {
+    const parent = { clientId: "computer-0123456789", agentId: "agent-lead" };
+    const requestBackend = spawnBackend();
+    const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, parent, notify: "attention",
+      backend: capable([CHILD_RESULT_POLICY_CAPABILITY]), requestBackend,
+      recordRun: async () => parent, introduce: async () => parent });
+    expect(report.receipt.state).toBe("succeeded");
+    expect(requestBackend.mock.calls.map(([, envelope]) => envelope.operation))
+      .toEqual(["agent_spawn.preview", "agent_spawn.child_result_policy.put", "agent_spawn.apply"]);
+  });
+
   it("sends no policy when --notify is not given", async () => {
     const requestBackend = spawnBackend();
     const { report } = await collectAgentRun({ ...request(), prompt: PROMPT, backend: capable([]), requestBackend });
