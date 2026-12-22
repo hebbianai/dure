@@ -66,7 +66,7 @@ beforeEach(() => {
 		accounts: [],
 		activeAccounts: {},
 		stats: { ...state.stats, agentsStarted: 0 },
-		ensureProjectForRun: vi.fn(async () => {
+		ensureProjectForPath: vi.fn(async () => {
 			useStore.setState({ projects: [project] });
 			return project;
 		}),

@@ -60,7 +60,7 @@ beforeEach(() => {
 		accounts: [],
 		activeAccounts: {},
 		stats: { ...state.stats, agentsStarted: 0 },
-		ensureProjectForRun: vi.fn(async () => {
+		ensureProjectForPath: vi.fn(async () => {
 			useStore.setState({ projects: [project] });
 			return project;
 		}),
@@ -134,7 +134,7 @@ describe("launchDiscoveredLocalConversationPane", () => {
 				});
 				expect(mocks.ensureManagedAgentRuntime).not.toHaveBeenCalled();
 				expect(mocks.openAgentPanel).not.toHaveBeenCalled();
-				expect(useStore.getState().ensureProjectForRun).not.toHaveBeenCalled();
+				expect(useStore.getState().ensureProjectForPath).not.toHaveBeenCalled();
 				expect(useStore.getState().agents).toEqual([existing]);
 			}
 		},
@@ -204,7 +204,7 @@ describe("launchDiscoveredLocalConversationPane", () => {
 			desktopId: "desktop-active",
 		});
 
-		expect(useStore.getState().ensureProjectForRun).toHaveBeenCalledWith(
+		expect(useStore.getState().ensureProjectForPath).toHaveBeenCalledWith(
 			"/repo",
 		);
 		expect(agent).toMatchObject({
@@ -319,7 +319,7 @@ describe("launchDiscoveredLocalConversationPane", () => {
 				existingOwner: "return",
 			}),
 		).resolves.toEqual(existing);
-		expect(useStore.getState().ensureProjectForRun).not.toHaveBeenCalled();
+		expect(useStore.getState().ensureProjectForPath).not.toHaveBeenCalled();
 		expect(mocks.ensureManagedAgentRuntime).not.toHaveBeenCalled();
 		expect(mocks.openAgentPanel).not.toHaveBeenCalled();
 	});

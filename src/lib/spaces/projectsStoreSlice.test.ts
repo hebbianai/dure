@@ -144,7 +144,7 @@ describe("projectsStoreSlice", () => {
 
 it("registers a Run's project like any other, and leaves trust to the person who adds a folder", async () => {
 	const host = harness();
-	const registered = await host.state.ensureProjectForRun("/repo/run");
+	const registered = await host.state.ensureProjectForPath("/repo/run");
 	expect(registered).toMatchObject({
 		path: "/repo/run",
 		name: "run",
@@ -153,19 +153,15 @@ it("registers a Run's project like any other, and leaves trust to the person who
 	});
 	expect(host.state.projects).toEqual([registered]);
 	expect(track).toHaveBeenCalledWith("project_added", { kind: "local" });
-	expect(await host.state.ensureProjectForRun("/repo/run")).toBe(registered);
-	expect(await host.state.registerLocalProject("/repo/run")).toBe(registered);
+		expect(await host.state.registerLocalProject("/repo/run")).toBe(registered);
 	expect(trustProjectFolderMock).not.toHaveBeenCalled();
 
-	// Working in a listed project is no choice of its folder; adding it is.
+	// Working in a folder is no choice of it, listed or not; adding it is.
 	expect(await host.state.ensureProjectForPath("/repo/run")).toBe(registered);
+	await host.state.ensureProjectForPath("/repo/other");
 	expect(trustProjectFolderMock).not.toHaveBeenCalled();
 	expect(await host.state.addLocalProject("/repo/run")).toBe(registered);
-	await host.state.ensureProjectForPath("/repo/chosen");
-	expect(trustProjectFolderMock.mock.calls).toEqual([
-		["/repo/run"],
-		["/repo/chosen"],
-	]);
+	expect(trustProjectFolderMock.mock.calls).toEqual([["/repo/run"]]);
 	expect(host.state.projects).toHaveLength(2);
 });
 

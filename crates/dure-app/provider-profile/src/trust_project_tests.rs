@@ -113,3 +113,23 @@ fn a_record_that_cannot_be_written_is_named_and_the_others_are_written() {
         json!({"trustedWorkspaces": [homes.project]})
     );
 }
+
+#[test]
+fn claude_records_wait_for_whoever_else_writes_them() {
+    let homes = Homes::new();
+    let file = homes.put(".claude.json", &json!({}));
+    homes.put(".dure/accounts/claude-work/.claude.json", &json!({}));
+    let held = claude_shared_state::lock(&homes.home.join(".dure/accounts")).unwrap();
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| homes.trust(&homes.project));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(read(&file), json!({}));
+        drop(held);
+        writer.join().unwrap().unwrap();
+    });
+    assert!(
+        workspace_trusted("claude", &homes.home, &homes.project)
+            .unwrap()
+            .unwrap()
+    );
+}

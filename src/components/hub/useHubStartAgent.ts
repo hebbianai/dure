@@ -263,7 +263,7 @@ export function useHubStartAgent(): void {
 					folder: async (path) => {
 						const project = await useStore
 							.getState()
-							.ensureProjectForRun(path);
+							.ensureProjectForPath(path);
 						return {
 							projectId: project.id,
 							startable: project.kind === "local",

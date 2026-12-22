@@ -105,14 +105,20 @@ pub fn trust_project(dure_home: &Path, platform_home: &Path, folder: &Path) -> R
             .and_then(|entries| entries.map(|entry| Ok(entry?.path())).collect())
             .map_err(|error| format!("accounts: {error}"))?,
     };
-    // Everyone who writes Claude's records takes this lock.
-    let _claude = if accounts.is_empty() {
-        None
-    } else {
-        Some(claude_shared_state::lock(&account_root)?)
-    };
     let mut refused = Vec::new();
     for record in WORKSPACE_TRUST_RECORDS {
+        // Everyone who writes Claude's records takes this lock.
+        let _claude = if record.provider == "claude" && !accounts.is_empty() {
+            match claude_shared_state::lock(&account_root) {
+                Ok(lock) => Some(lock),
+                Err(error) => {
+                    refused.push(error);
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
         let prefix = format!("{}-", record.provider);
         let own = accounts.iter().filter(|directory| {
             directory

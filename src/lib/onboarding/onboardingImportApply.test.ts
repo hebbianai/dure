@@ -211,35 +211,27 @@ describe("applyOnboardingImportDraft", () => {
 		});
 	});
 
-	it("only registers an unlisted folder, or adds it as its caller says", async () => {
-		const registered = (id: string) => vi.fn(async (path: string) => {
-			const project = { id, name: "repo", path, kind: "local" as const, isRepo: true };
+	it("registers an unlisted folder and does not add it as a person's choice", async () => {
+		const before = useStore.getState();
+		const project = { id: "found", name: "repo", path: "/repo", kind: "local" as const, isRepo: true };
+		const ensureProjectForPath = vi.fn(async () => {
 			useStore.setState({ projects: [project] });
 			return project;
 		});
-		const { ensureProjectForRun } = useStore.getState();
+		const addLocalProject = vi.fn();
+		mountedDesktop();
+		useStore.setState({ projects: [], ensureProjectForPath, addLocalProject });
 		try {
-			for (const byCli of [false, true]) {
-				mountedDesktop();
-				const picked = registered("picked");
-				const named = registered("named");
-				useStore.setState({ projects: [], ensureProjectForRun: picked });
-				await applyOnboardingImportDraft(draft(), {
-					storage: storage(),
-					...(byCli ? { ensureProject: named } : {}),
-				});
-				expect((byCli ? named : picked).mock.calls).toEqual([["/repo", undefined]]);
-				expect(byCli ? picked : named).not.toHaveBeenCalled();
-				expect(useStore.getState().agents[0].projectId).toBe(byCli ? "named" : "picked");
-				for (const { api, element } of fixtures.splice(0)) {
-					unregisterDockview("desk-first", api);
-					api.dispose();
-					element.remove();
-				}
-			}
+			await applyOnboardingImportDraft(draft(), { storage: storage() });
 		} finally {
-			useStore.setState({ ensureProjectForRun });
+			useStore.setState({
+				ensureProjectForPath: before.ensureProjectForPath,
+				addLocalProject: before.addLocalProject,
+			});
 		}
+		expect(ensureProjectForPath.mock.calls).toEqual([["/repo", undefined]]);
+		expect(addLocalProject).not.toHaveBeenCalled();
+		expect(useStore.getState().agents[0].projectId).toBe("found");
 	});
 
 	it("refuses a malformed journal before project registration or layout mutation", async () => {
@@ -249,7 +241,7 @@ describe("applyOnboardingImportDraft", () => {
 		const journal = beginOnboardingImportJournal(draft(), {}, memory);
 		const raw = JSON.stringify({ ...journal, paneIds: null });
 		memory.setItem("dure:first-run-session-import:v1", raw);
-		const ensureProject = vi.spyOn(useStore.getState(), "ensureProjectForRun");
+		const ensureProject = vi.spyOn(useStore.getState(), "ensureProjectForPath");
 		await expect(
 			applyOnboardingImportDraft(draft(), { storage: memory }),
 		).rejects.toThrow("onboarding import journal is invalid");

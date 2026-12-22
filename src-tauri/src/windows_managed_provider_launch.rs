@@ -161,10 +161,15 @@ pub(crate) fn prepare_windows_managed_provider_command(
         let home = dirs::home_dir().ok_or_else(|| {
             "codex_workspace_trust_unavailable: home directory is unavailable".to_string()
         })?;
-        match crate::codex_trust::ensure_workspace_trusted(&home, cwd)? {
-            crate::codex_trust::CodexWorkspaceTrust::Added
-            | crate::codex_trust::CodexWorkspaceTrust::AlreadyTrusted => {}
-            crate::codex_trust::CodexWorkspaceTrust::ExistingUntrusted => {
+        match crate::codex_trust::ensure_workspace_trusted(&home, cwd) {
+            Ok(
+                crate::codex_trust::CodexWorkspaceTrust::Added
+                | crate::codex_trust::CodexWorkspaceTrust::AlreadyTrusted,
+            ) => {}
+            // A config Dure must not write is no reason to refuse the start:
+            // Codex asks about the folder itself.
+            Err(error) => eprintln!("codex workspace trust not recorded: {error}"),
+            Ok(crate::codex_trust::CodexWorkspaceTrust::ExistingUntrusted) => {
                 return Err(
                     "codex_workspace_explicitly_untrusted: trust the workspace before starting Codex Chat"
                         .to_string(),
