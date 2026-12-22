@@ -1402,10 +1402,7 @@ impl PhoneHubService {
         // A phone that remembers the sidebar is sent it from the first catalog
         // on, so this waits for the disk before the link starts.
         let (kept, switch) = (Arc::clone(&hosting.kept), hosting.kept_switch());
-        let read = tokio::task::spawn_blocking(move || kept.follow(switch)).await;
-        if let Ok(Err(error)) = read {
-            record_file_failed(OwnFile::Sidebar, FileStep::Read, &error);
-        }
+        let _ = tokio::task::spawn_blocking(move || kept.follow(switch)).await;
         self.open_home(&mut hosting);
         hosting.screen.listen();
         self.refresh_team(&mut hosting).await;

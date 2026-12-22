@@ -9,12 +9,12 @@ use dure_app::AgentIdV1;
 use dure_team::host::{AskTo, Command};
 use dure_team::id::{HomeId, ResourceId};
 
-use crate::ServiceState;
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
+use crate::agent_inbox::{AgentInbox, Away, Hearing, InboxMessage, InboxMessageIds};
 use crate::backend_log;
 use crate::backend_log::event::{AgentId, Reason, WorkStep, work_step_failed};
 use crate::child_result_delivery::ChildParent;
 use crate::team::{Decided, Due, Opened, PersonalError, Who, record_work_failed};
+use crate::{BackendDispatchError, ServiceState};
 
 /// The longest the route goes without looking while a question waits for
 /// its time or for its agent to hear it: a sleeping computer's monotonic
@@ -91,18 +91,24 @@ async fn told(state: &ServiceState, opened: &Opened, question: &Due) -> bool {
         agent_id: agent_id.clone(),
         session: None,
     };
+    // One that is only stopped is told later.
+    let not_told = |error: &BackendDispatchError| {
+        if Away::of(error).is_none() {
+            record_work_failed(WorkStep::TellPassed, Some(&agent_id), error);
+        }
+    };
     let inbox = match AgentInbox::of(state, &recipient).await {
         Ok(Some(inbox)) => inbox,
         Ok(None) => return true,
         Err(error) => {
-            record_work_failed(WorkStep::TellPassed, Some(&agent_id), &error);
+            not_told(&error);
             return false;
         }
     };
     match inbox.deliver(state, message(opened, question)).await {
         Ok(()) => true,
         Err(error) => {
-            record_work_failed(WorkStep::TellPassed, Some(&agent_id), &error);
+            not_told(&error);
             false
         }
     }

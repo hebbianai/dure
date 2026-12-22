@@ -254,7 +254,7 @@ impl<T: Kept> KeptFile<T> {
             let _ = writer.join();
         }
         // What no thread did, and once more what did not work.
-        self.record.settle_or_record();
+        let _ = self.record.settle();
     }
 
     /// What is kept now, or nothing while it is off or not read yet.
@@ -301,19 +301,15 @@ impl<T: Kept> Record<T> {
                 }
                 state.awake = false;
             }
-            self.settle_or_record();
+            let _ = self.settle();
         }
     }
 
-    /// [`Self::settle`], with a failure in the backend's log.
-    fn settle_or_record(&self) {
-        if let Err(error) = self.settle() {
-            record_file_failed(T::LOGGED_AS, FileStep::Write, &error);
-        }
-    }
-
-    /// Make the disk follow what was said, also what is said meanwhile.
+    /// Make the disk follow what was said, also what is said meanwhile. The
+    /// step that fails is in the backend's log.
     fn settle(&self) -> Result<(), ControlPlaneError> {
+        let failed =
+            |step| move |error: &ControlPlaneError| record_file_failed(T::LOGGED_AS, step, error);
         let _disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             let (switch, saved, value, change) = {
@@ -328,12 +324,13 @@ impl<T: Kept> Record<T> {
                 (state.switch, state.saved, value, state.change)
             };
             let read = if switch == Switch::On && saved == Saved::Unread {
-                Some(self.load()?)
+                Some(self.load().inspect_err(failed(FileStep::Read))?)
             } else if value == T::nothing() {
-                self.delete()?;
+                self.delete().inspect_err(failed(FileStep::Remove))?;
                 None
             } else {
-                self.write(&value).inspect_err(|_| {
+                self.write(&value).inspect_err(|error| {
+                    failed(FileStep::Write)(error);
                     if saved == Saved::Stale {
                         // The next host can't know that it is.
                         let _ = self.delete();

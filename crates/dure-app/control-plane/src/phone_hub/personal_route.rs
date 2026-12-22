@@ -384,7 +384,9 @@ pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalW
             Ok(Passed { waiting: true, .. }) => (Some(rest), rest * 2),
             Ok(Passed { waiting: false, .. }) => (None, FIRST_REST),
             Err(error) => {
-                record_work_failed(WorkStep::Route, None, &error);
+                if !error.is_let_go() {
+                    record_work_failed(WorkStep::Route, None, &error);
+                }
                 (Some(rest), rest * 2)
             }
         };
@@ -492,7 +494,9 @@ pub(crate) async fn sweep_files(workspace: Weak<PersonalWorkspace>) {
         };
         match workspace.opened_if_kept().await {
             Ok(Some(opened)) => {
-                if let Err(error) = opened.sweep_files().await {
+                if let Err(error) = opened.sweep_files().await
+                    && !error.is_let_go()
+                {
                     record_work_failed(WorkStep::SweepFiles, None, &error);
                 }
             }

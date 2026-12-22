@@ -314,9 +314,10 @@ async fn a_directory_is_pinned_to_the_organization_it_is_named_for() {
         .ask(&impostor, proven(), &[], conversations())
         .await
         .unwrap_err();
-    let TeamHostError::Unavailable(why) = refused else {
+    let TeamHostError::Unopened(error) = refused else {
         panic!("{refused:?}");
     };
+    let why = error.to_string();
     assert!(why.contains(harbor.as_str()), "{why}");
     for organization in [&harbor, &quay] {
         served(
@@ -443,9 +444,17 @@ async fn an_organization_that_could_not_be_opened_is_opened_when_next_asked_for(
         .ask(&organization, proven(), &[], conversations())
         .await;
     assert!(
-        matches!(&answer, Err(TeamHostError::Unavailable(why)) if why.contains("open elsewhere")),
+        matches!(&answer, Err(TeamHostError::Unopened(StoreError::InUse))),
         "{answer:?}"
     );
+    // The backend's log tells this from a store that is broken.
+    let told = crate::backend_log::take_recorded();
+    let opening = told
+        .iter()
+        .find(|event| event.name() == "team_store_failed");
+    let opening = opening.expect("a store that did not open is in the log");
+    assert_eq!(opening.field("step"), Some(&"open".into()));
+    assert_eq!(opening.field("reason"), Some(&"in_use".into()));
     elsewhere.close().await.unwrap();
     served(
         host.ask(&organization, proven(), &[], conversations())

@@ -548,6 +548,9 @@ pub(super) fn personal_error(error: PersonalError) -> BackendDispatchError {
         PersonalError::Unavailable(why) => {
             BackendDispatchError::from(format!("team_personal_unavailable: {why}"))
         }
+        PersonalError::Unopened(error) => {
+            BackendDispatchError::from(format!("team_personal_unavailable: {error}"))
+        }
         PersonalError::Store(error) => {
             BackendDispatchError::from(format!("team_storage_failed: {error}"))
         }

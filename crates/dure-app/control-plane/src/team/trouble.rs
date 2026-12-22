@@ -57,7 +57,7 @@ impl SystemRefusal for StoreError {
 impl SystemRefusal for TeamHostError {
     fn system_code(&self) -> Option<SystemCode> {
         match self {
-            Self::Store(error) => error.system_code(),
+            Self::Unopened(error) | Self::Store(error) => error.system_code(),
             Self::Storage(error) => error.system_code(),
             _ => None,
         }
@@ -72,7 +72,7 @@ impl SystemRefusal for TeamHostError {
             Self::Closed => Reason::of("not_hosted"),
             Self::NoRoute => Reason::of("no_route"),
             Self::TooMany => Reason::of("too_many"),
-            Self::Store(error) => error.reason(),
+            Self::Unopened(error) | Self::Store(error) => error.reason(),
             Self::Storage(_) => Reason::of("storage"),
         }
     }
@@ -81,7 +81,7 @@ impl SystemRefusal for TeamHostError {
 impl SystemRefusal for PersonalError {
     fn system_code(&self) -> Option<SystemCode> {
         match self {
-            Self::Store(error) => error.system_code(),
+            Self::Unopened(error) | Self::Store(error) => error.system_code(),
             Self::Storage(error) => error.system_code(),
             _ => None,
         }
@@ -91,7 +91,7 @@ impl SystemRefusal for PersonalError {
         match self {
             Self::Closed => Reason::of("not_hosted"),
             Self::Unavailable(_) => Reason::of("unavailable"),
-            Self::Store(error) => error.reason(),
+            Self::Unopened(error) | Self::Store(error) => error.reason(),
             Self::Storage(_) => Reason::of("storage"),
         }
     }

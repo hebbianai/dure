@@ -107,8 +107,18 @@ pub(crate) enum PersonalError {
     Closed,
     /// It is kept here and could not be opened, for this reason.
     Unavailable(String),
+    /// It is kept here, and its store refused to open.
+    Unopened(StoreError),
     Store(StoreError),
     Storage(ControlPlaneError),
+}
+
+impl PersonalError {
+    /// Whether this backend let go of the workspace, as when another takes
+    /// over: nothing failed.
+    pub(crate) fn is_let_go(&self) -> bool {
+        matches!(self, Self::Closed | Self::Store(StoreError::Closed))
+    }
 }
 
 impl std::fmt::Display for PersonalError {
@@ -117,6 +127,12 @@ impl std::fmt::Display for PersonalError {
             Self::Closed => formatter.write_str("this backend no longer hosts"),
             Self::Unavailable(why) => {
                 write!(formatter, "the personal workspace cannot be opened: {why}")
+            }
+            Self::Unopened(error) => {
+                write!(
+                    formatter,
+                    "the personal workspace cannot be opened: {error}"
+                )
             }
             Self::Store(error) => error.fmt(formatter),
             Self::Storage(error) => error.fmt(formatter),
@@ -266,7 +282,7 @@ impl PersonalWorkspace {
                     .map_err(PersonalError::Storage)?;
                 self.found().await
             }
-            Err(error) => Err(PersonalError::Unavailable(error.to_string())),
+            Err(error) => Err(PersonalError::Unopened(error)),
         }
     }
 
