@@ -36,6 +36,7 @@ mod terminal_core;
 mod terminal_dialog;
 mod terminal_history_transfer;
 mod turnless_submit;
+mod unreported_end;
 mod view_projection;
 mod viewport_source;
 mod working_directory;
@@ -65,7 +66,7 @@ pub use held_brief::FreshPromptHold;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
 pub use process_load::ProcessLoadObservation;
-pub use program_status::OpenReviewCheck;
+pub use program_status::ProgramStatusAdapter;
 pub use provider_prompt::{ALWAYS_RULE_SETTLE, APPROVAL_ANSWER_DELAY};
 use provider_prompt::{AlwaysRule, AnswerableSince, AskedRequest, ProviderPrompt};
 use reported_prompt::PromptRequest;
@@ -682,6 +683,9 @@ pub struct TerminalReplay {
     // dropped its prompt there. Host-owned and not on the wire. See
     // `dropped_prompt`.
     limit_behind_prompt: Option<dropped_prompt::LimitBehindPrompt>,
+    // Since when the program rests beside a turn the provider reports working.
+    // Host-owned and not on the wire. See `unreported_end`.
+    rest_beside_turn: Option<program_status::ShownSince>,
     // Since when the raised approval's dialog takes an answer from outside
     // the terminal, for the attention it is raised as. Host-owned and not on
     // the wire. See `attention_response_waits`.
@@ -705,6 +709,10 @@ pub struct TerminalReplay {
     // that end until one of them reports its own: a turn the person
     // interrupts reports none, and the work stands (`at_rest`).
     turn_left_work: bool,
+    // The last turn ended without the provider's report, so work may still
+    // run that nothing names. Host-owned and not on the wire: the next turn
+    // end the provider reports says what is left. See `unreported_end`.
+    may_have_left_work: bool,
     // The confirmation the provider shows once it signed in, which its
     // program status does not report as a dialog. Host-owned and not on the
     // wire: while it holds the keys (`terminal_dialog_open`), the published
@@ -1030,10 +1038,12 @@ impl TerminalReplay {
             interrupt_requested: false,
             keys_since_raised: KeysSinceRaised::default(),
             limit_behind_prompt: None,
+            rest_beside_turn: None,
             answerable_since: None,
             always_rule: None,
             provider_prompt: ProviderPrompt::default(),
             turn_left_work: false,
+            may_have_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
             first_run_prompt: FirstRunPrompt::Unexpected,
             first_run_prompt_end: FirstRunPromptEnd::ProgramStatus,
@@ -2031,12 +2041,16 @@ impl TerminalReplay {
         // may end a person's hold on the keys after their Enter, and the wait
         // of an Enter that started no turn. A dialog the program reports open,
         // or prompts the person's input holds, is raised once its grace is up. A
-        // prompt the provider dropped at its limit leaves the agent there.
+        // prompt the provider dropped at its limit leaves the agent there, and
+        // a turn whose end it never reports ends as its program rests.
         self.read_person_line(now);
         self.end_counted_draft_gone_from_line(now);
         self.settle_person_enter(now);
         self.settle_turnless_submit(now);
         if let Some(projection) = self.settle_dropped_prompt(now)? {
+            return Ok(Some(projection));
+        }
+        if let Some(projection) = self.settle_unreported_end(now)? {
             return Ok(Some(projection));
         }
         if let Some(projection) = self.republish_presentation(now)? {

@@ -1010,7 +1010,7 @@ impl TerminalReplay {
 
     /// Folds the running provider, past its prompt or at none, into
     /// `activity` with nothing asked.
-    fn fold_asking_nothing(
+    pub(super) fn fold_asking_nothing(
         &mut self,
         activity: AgentRuntimeActivity,
         background_work: bool,
@@ -1033,7 +1033,7 @@ impl TerminalReplay {
         self.fold_agent_runtime_observation(past, false, false, now)
     }
 
-    fn running_agent(&self) -> Option<&AgentRuntimeStateProjection> {
+    pub(super) fn running_agent(&self) -> Option<&AgentRuntimeStateProjection> {
         self.agent_runtime_state
             .as_ref()
             .filter(|state| state.lifecycle == AgentRuntimeLifecycle::Running)

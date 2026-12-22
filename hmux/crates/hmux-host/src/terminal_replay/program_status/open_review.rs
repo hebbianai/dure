@@ -2,7 +2,7 @@
 //!
 //! A program may report `blocked` for one although its prompt is up and
 //! takes a message: a turn that wrote something for the person to look at
-//! can end that way. Its adapter knows that report (`OpenReviewCheck`). The
+//! can end that way. Its adapter knows that report (`ProgramStatusAdapter`). The
 //! program may say the same of a plan that waits for the person's approval,
 //! which text and Enter would give, so its word alone frees nothing: the
 //! review holds the keys as any dialog does, until the provider reports that
@@ -31,7 +31,7 @@
 //! starts. It says nothing of the agent otherwise, and no reader of the Host's
 //! state hears of it.
 use super::report::RecordId;
-use super::{ProgramStatus, follow_blocked};
+use super::{ProgramStatus, ProgramStatusCheck, follow_blocked};
 use crate::local_protocol::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
     AgentRuntimeStateProjection, ProgramStatusProjection, ProgramStatusState,
@@ -40,10 +40,6 @@ use crate::terminal_replay::{
     AgentStateReportFold, AgentStateReportObservation, TerminalReplay, TerminalReplayError,
 };
 use std::time::Instant;
-
-/// Whether a program's status only says that it left a review open, from an
-/// adapter that knows the program.
-pub type OpenReviewCheck = fn(&ProgramStatusProjection) -> bool;
 
 /// A turn the provider named: it ended, and asks the person for nothing.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -56,7 +52,7 @@ enum NamedTurn {
 }
 
 pub(super) struct OpenReviews {
-    is_one: OpenReviewCheck,
+    pub(super) is_one: ProgramStatusCheck,
     /// The turn that left the review the program shows, as far as the
     /// provider has named it.
     named: Option<NamedTurn>,
@@ -140,12 +136,6 @@ impl ProgramStatus {
 }
 
 impl TerminalReplay {
-    /// Has the Host know the reviews a program of this terminal leaves open
-    /// at its prompt, as `is_one` tells them, from now on.
-    pub fn recognize_open_reviews(&mut self, is_one: OpenReviewCheck) {
-        self.program_status.open_reviews.is_one = is_one;
-    }
-
     /// Follows what the provider's `report` says of a review left open.
     /// Returns the projection to publish when that review is now the end of
     /// its turn.

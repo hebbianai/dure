@@ -7,9 +7,9 @@
 //! provider's lifecycle, begin a turn or count one the provider did not
 //! report ending, and are published only beside a running agent. They change
 //! the agent's activity and attention, and when a reported end settles, only
-//! as the last three items below say; nothing else lets them. The one key
+//! as the last four items below say; nothing else lets them. The one key
 //! they ever lead the Host to write is a brief's Enter the program never read
-//! (`brief_submit`, below). The Host reads them in nine places:
+//! (`brief_submit`, below). The Host reads them in ten places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
@@ -42,6 +42,9 @@
 //!   which the program shows its `error` again and the provider reports
 //!   nothing more, was dropped, and the agent stands at that limit still
 //!   (`dropped_prompt`);
+//! - a turn whose end the provider never reports, such as one the person
+//!   cancelled, is over once a program known to say so shows itself at rest
+//!   (`unreported_end`);
 //! - where the provider is reported through ordered events, the question or
 //!   approval it reported is raised once the program shows a dialog and ends
 //!   when that dialog closes. Elsewhere a dialog that closes after key input
@@ -62,12 +65,12 @@ mod report;
 
 use super::agent_runtime::InputAcknowledgement;
 use super::osc_scanner::{OscFilter, OscScanEvent, OscScanner, OscTerminator};
+use super::provider_prompt::REPORT_DELAY;
 use super::{TerminalReplay, TerminalReplayError};
 use crate::local_protocol::{
     AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
     ProgramStatusProjection, ProgramStatusState,
 };
-pub use open_review::OpenReviewCheck;
 use open_review::OpenReviews;
 use records::ProgramStatusRecords;
 use report::{ProgramStatusCommand, RecordId};
@@ -92,7 +95,23 @@ const FILTERS: &[OscFilter] = &[
     },
 ];
 
+/// What an adapter that knows a program says of its status.
+type ProgramStatusCheck = fn(&ProgramStatusProjection) -> bool;
+
+/// How the Host is to read what this terminal's program reports, from the
+/// adapter that knows the program.
+#[derive(Clone, Copy, Debug)]
+pub struct ProgramStatusAdapter {
+    /// The status only says that the program left a review open
+    /// (`open_review`).
+    pub is_open_review: ProgramStatusCheck,
+    /// The status says that the program's turn is over, though the provider
+    /// may never report its end (`unreported_end`).
+    pub ends_turn: ProgramStatusCheck,
+}
+
 pub(super) struct ProgramStatus {
+    ends_turn: ProgramStatusCheck,
     scanner: OscScanner,
     open_reviews: OpenReviews,
     records: ProgramStatusRecords,
@@ -129,12 +148,29 @@ struct NamedDialog {
 impl Default for ProgramStatus {
     fn default() -> Self {
         Self {
+            ends_turn: |_| false,
             scanner: OscScanner::new(FILTERS),
             open_reviews: OpenReviews::default(),
             records: ProgramStatusRecords::default(),
             open_dialog: None,
             busy_reports: 0,
         }
+    }
+}
+
+/// Since when the program has shown what it shows, and how many times it had
+/// reported itself busy by then: a rest it left for work and came back to
+/// is another one, however short that work was.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct ShownSince {
+    busy_reports: u64,
+    since: Instant,
+}
+
+impl ShownSince {
+    /// Whether that is as long ago as a provider's report may take.
+    pub(super) fn outlasts_a_report(self, now: Instant) -> bool {
+        now.saturating_duration_since(self.since) >= REPORT_DELAY
     }
 }
 
@@ -152,6 +188,7 @@ impl ProgramStatus {
     /// Applies one serialized PTY read in stream order, received at `now`.
     pub(super) fn ingest(&mut self, bytes: &[u8], now: Instant) -> ProgramStatusIngest {
         let Self {
+            ends_turn: _,
             scanner,
             open_reviews,
             records,
@@ -236,6 +273,23 @@ impl ProgramStatus {
 
     fn state(&self) -> Option<ProgramStatusState> {
         self.records.root_state()
+    }
+
+    /// Whether the program says that its turn is over
+    /// (`ProgramStatusAdapter::ends_turn`).
+    pub(super) fn ends_turn(&self) -> bool {
+        self.root().is_some_and(|root| (self.ends_turn)(&root))
+    }
+
+    /// Since when the program shows what it shows `now`: since `before`, if it
+    /// was not busy in between.
+    pub(super) fn shown_since(&self, before: Option<ShownSince>, now: Instant) -> ShownSince {
+        before
+            .filter(|before| before.busy_reports == self.busy_reports)
+            .unwrap_or(ShownSince {
+                busy_reports: self.busy_reports,
+                since: now,
+            })
     }
 
     /// How many times the program has reported itself busy (`working` or
@@ -368,6 +422,13 @@ fn at_rest(state: ProgramStatusState) -> bool {
 }
 
 impl TerminalReplay {
+    /// Has the Host read this terminal's program as `adapter` knows it, from
+    /// now on.
+    pub fn read_program_status_with(&mut self, adapter: ProgramStatusAdapter) {
+        self.program_status.open_reviews.is_one = adapter.is_open_review;
+        self.program_status.ends_turn = adapter.ends_turn;
+    }
+
     /// What the program last reported about itself, if anything.
     pub(super) fn program_state(&self) -> Option<ProgramStatusState> {
         self.program_status.state()
