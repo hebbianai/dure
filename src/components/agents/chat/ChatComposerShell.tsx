@@ -154,11 +154,12 @@ export const CHAT_COMPOSER_REASON_SHOW_MS = 1_000;
 /** A composer's one quiet line in its control row: why it takes no message
  * now. It moves only while `active`, and one that comes up moving shows only
  * once it has lasted (`CHAT_COMPOSER_REASON_SHOW_MS`) in a page somebody
- * sees: in a hidden one it waits, and counts anew once the page is seen. A
- * line that stands shows at once, and one that is shown stays as its words
- * change. A state is read whole: it keeps its one-line width, so where the
- * controls leave too little room for all of it, it takes the next line and
- * wraps only there. */
+ * sees: a moving line goes when its page is hidden, so none is left over
+ * for when the page is next shown, and counts anew once the page is seen. A
+ * line that stands shows at once, and one that is shown stays as it starts
+ * to move or its words change. A state is read whole: it keeps its one-line
+ * width, so where the controls leave too little room for all of it, it
+ * takes the next line and wraps only there. */
 export function ChatComposerReason({
 	id,
 	active = false,
@@ -171,11 +172,13 @@ export function ChatComposerReason({
 	const [shown, setShown] = useState(!active);
 	if (!shown && !active) setShown(true);
 	useEffect(() => {
-		if (shown) return;
+		if (!active) return;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const wait = () => {
 			clearTimeout(timer);
-			timer = document.hidden ? undefined : setTimeout(() => setShown(true), CHAT_COMPOSER_REASON_SHOW_MS);
+			timer = undefined;
+			if (document.hidden) setShown(false);
+			else timer = setTimeout(() => setShown(true), CHAT_COMPOSER_REASON_SHOW_MS);
 		};
 		wait();
 		document.addEventListener("visibilitychange", wait);
@@ -183,7 +186,7 @@ export function ChatComposerReason({
 			clearTimeout(timer);
 			document.removeEventListener("visibilitychange", wait);
 		};
-	}, [shown]);
+	}, [active]);
 	if (!shown) return null;
 	return (
 		<TextShimmer

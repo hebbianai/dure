@@ -31,7 +31,7 @@ describe("a composer's reason line", () => {
 		expect(screen.queryByRole("status")).toBeNull();
 	});
 
-	it("shows no moving line in a hidden page, and counts anew once the page is seen", () => {
+	it("shows no moving line in a hidden page, takes a shown one away as the page hides, and counts anew once the page is seen", () => {
 		vi.useFakeTimers();
 		const hidden = vi.spyOn(document, "hidden", "get");
 		const page = (isHidden: boolean) => {
@@ -49,6 +49,13 @@ describe("a composer's reason line", () => {
 			act(() => void vi.advanceTimersByTime(CHAT_COMPOSER_REASON_SHOW_MS - 1));
 			expect(screen.queryByRole("status")).toBeNull();
 			act(() => void vi.advanceTimersByTime(1));
+			expect(screen.getByRole("status").textContent).toBe("Sending…");
+			// Shown, it goes with the page: none is left for the next showing.
+			page(true);
+			expect(screen.queryByRole("status")).toBeNull();
+			page(false);
+			expect(screen.queryByRole("status")).toBeNull();
+			act(() => void vi.advanceTimersByTime(CHAT_COMPOSER_REASON_SHOW_MS));
 			expect(screen.getByRole("status").textContent).toBe("Sending…");
 		} finally {
 			hidden.mockRestore();
