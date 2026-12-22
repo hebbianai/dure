@@ -1116,7 +1116,11 @@ log_events! {
     phone_alert_not_sent(why: AlertUnsent);
 
     /// A phone's terminal did not open.
-    phone_terminal_failed(step: PhoneTerminalStep, errno: Option<SystemCode>);
+    phone_terminal_failed(
+        step: PhoneTerminalStep,
+        reason: Option<Reason>,
+        errno: Option<SystemCode>,
+    );
 
     /// An answer to a phone or a team's member was too large to send. `what` is
     /// the library's code for it.

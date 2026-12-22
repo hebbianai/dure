@@ -32,7 +32,6 @@
 use super::devices::DeviceRegistry;
 use super::identity::{DeviceToken, IdentityError, Redeemed, random_token};
 use super::listener::{self, TlsConnection};
-use super::trouble::ListStep;
 use dure_hub_protocol::redemption::{self, KnownAs, RedemptionId};
 use serde::{Deserialize, Serialize};
 use std::io::Write as _;
@@ -133,12 +132,13 @@ enum Unredeemed {
     /// code. One answer for every reason: a stranger learns nothing from it.
     Refused,
     /// This hub could not do it. The code is as good as before.
-    Failed(IdentityError),
+    Failed,
 }
 
 impl From<IdentityError> for Unredeemed {
-    fn from(error: IdentityError) -> Self {
-        Self::Failed(error)
+    /// The registry reported why.
+    fn from(_: IdentityError) -> Self {
+        Self::Failed
     }
 }
 
@@ -383,10 +383,7 @@ pub(super) fn serve(
             let _ = tls.flush();
             return;
         }
-        Err(Unredeemed::Failed(error)) => {
-            error.report(ListStep::Write);
-            return;
-        }
+        Err(Unredeemed::Failed) => return,
     };
     if listener::write_ack(&mut tls, &device).is_err() {
         return;

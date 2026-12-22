@@ -33,19 +33,29 @@ pub(super) fn serve(tls: TlsConnection, hub: &ServedHub<'_>, writable: bool, box
             .map(|widths| widths.connect(terminal_width::Route::local()));
         serve_gateway(tls, gateway, writable, observer, hub);
     } else if let Some(host) = hub.source.remote_host(box_id) {
-        match hub.source.remote_gateway(&host, writable, &asked) {
-            Ok(gateway) => {
-                let observer = hub
-                    .terminal_widths
-                    .map(|widths| widths.connect(terminal_width::Route::remote(host.id.clone())));
-                if let Some(connection) = hub.connection {
-                    let ends = Arc::clone(&gateway.interrupt);
-                    connection.ends_with(move || ends.interrupt());
-                }
-                serve_remote_gateway(tls, gateway, observer, asked);
+        // Whoever could not open it reported why.
+        if let Ok(gateway) = hub.source.remote_gateway(&host, writable, &asked) {
+            let observer = hub
+                .terminal_widths
+                .map(|widths| widths.connect(terminal_width::Route::remote(host.id.clone())));
+            if let Some(connection) = hub.connection {
+                let ends = Arc::clone(&gateway.interrupt);
+                connection.ends_with(move || ends.interrupt());
             }
-            Err(error) => not_opened(TerminalStep::OtherHost, None, &error),
+            serve_remote_gateway(tls, gateway, observer, asked);
         }
+    }
+}
+
+/// Report that a phone that is still there gets no terminal of another Host,
+/// with the code for why, if there is one.
+pub(crate) fn other_host_not_opened(
+    asked: &PhonePermission,
+    why: Option<&'static str>,
+    words: &dyn std::fmt::Display,
+) {
+    if asked.holds() {
+        not_opened(TerminalStep::OtherHost(why), None, words);
     }
 }
 

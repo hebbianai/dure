@@ -110,7 +110,7 @@ impl TeamFaults {
             }
             Admission::Admitted(_) | Admission::Unknown => {}
             Admission::NotJudged => {
-                // The gate reports the failure itself, with its cause.
+                // Whoever could not judge it reported why.
                 if faulty.len() < MAX_FAULTS {
                     faulty.insert(organization_id.to_string());
                 }
@@ -393,12 +393,17 @@ fn admit(gate: &dyn TeamGate, tls: &TlsConnection, call: &Call, token: &str) -> 
     if tls.conn.protocol_version() != Some(rustls::ProtocolVersion::TLSv1_3) {
         return Admission::Unknown;
     }
-    let Ok(session) =
-        tls.conn
+    let session =
+        match tls
+            .conn
             .export_keying_material(SessionValue::default(), HELLO_EXPORTER_LABEL, None)
-    else {
-        return Admission::NotJudged;
-    };
+        {
+            Ok(session) => session,
+            Err(error) => {
+                report(HubTrouble::TeamCallNotJudged, None, &error);
+                return Admission::NotJudged;
+            }
+        };
     gate.admit(&TeamHello {
         organization_id: &call.organization_id,
         kind: call.kind,

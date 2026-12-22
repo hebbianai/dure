@@ -22,7 +22,6 @@
 //! revoke` 가 서버별로 키를 지우는 것과 같은 이유다.
 
 use crate::push::{AlertRoute, AlertState, PushApi};
-use crate::trouble::{HubTrouble, ListStep, report};
 use base64::Engine as _;
 use dure_hub_protocol::held_hosts::HeldHost;
 use dure_hub_protocol::push::PushSubscription;
@@ -85,17 +84,6 @@ pub enum IdentityError {
     /// A file of an identity a host was given is gone. The host stops rather
     /// than become a new hub that no paired phone can pin.
     Missing(&'static str),
-}
-
-impl IdentityError {
-    /// Report that the list of paired phones failed with this.
-    pub(crate) fn report(&self, step: ListStep) {
-        let errno = match self {
-            Self::Io(error) => error.raw_os_error(),
-            _ => None,
-        };
-        report(HubTrouble::PairedPhones(step), errno, self);
-    }
 }
 
 impl std::fmt::Display for IdentityError {

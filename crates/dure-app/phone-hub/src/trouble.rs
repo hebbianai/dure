@@ -25,6 +25,9 @@ pub enum HubTrouble {
     /// This process may hold fewer files open than the hub can need. The limit
     /// is not there when the system did not tell it.
     OpenFilesLow { limit: Option<u64>, needed: u64 },
+    /// Whether a team's device may come in was not found out: its session has no
+    /// value to check the device's proof against.
+    TeamCallNotJudged,
     /// A team's store that had failed answers again.
     TeamStoreRecovered,
 }
@@ -32,8 +35,9 @@ pub enum HubTrouble {
 /// How far a phone's terminal had come.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TerminalStep {
-    /// Reaching the other Host it runs on.
-    OtherHost,
+    /// Reaching the other Host it runs on, with the code for why not. The app,
+    /// where it reaches the Host for the hub, gives none.
+    OtherHost(Option<&'static str>),
     /// Checking that the program is the one the host chose.
     Verify,
     /// Asking the program what it can do.
@@ -63,6 +67,7 @@ impl fmt::Display for HubTrouble {
                 formatter,
                 "The phone hub may need {needed} open files; connections may fail with \"too many open files\""
             ),
+            Self::TeamCallNotJudged => formatter.write_str("A team's device could not be judged"),
             Self::TeamStoreRecovered => formatter.write_str("A team's store works again"),
         }
     }
