@@ -21,7 +21,8 @@ use serde_json::{Value, json};
 
 use super::notices::Sender;
 use super::personal_ops::{Versioned, decided, here, opened, parse, personal_error};
-use crate::team::{Decided, PersonalWorkspace, Said};
+use crate::backend_log::event::WorkStep;
+use crate::team::{Decided, PersonalWorkspace, Said, record_work_failed};
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const OPEN: &str = "team.personal_open";
@@ -178,7 +179,7 @@ pub(crate) async fn keep_notice(state: &ServiceState, sender: &Sender, said: Sai
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             Err(error) => {
-                eprintln!("[team-personal] Could not keep an agent's notice: {error:?}");
+                record_work_failed(WorkStep::KeepNotice, Some(&sender.agent_id), &error);
                 return unavailable;
             }
         }
@@ -199,7 +200,7 @@ pub(crate) async fn keep_notice(state: &ServiceState, sender: &Sender, said: Sai
         Ok(Decided::Refused(refusal)) => Keeping::NotKept("refused", Some(json!(refusal))),
         Ok(Decided::RefusedAtHome(refusal)) => Keeping::NotKept("refused", Some(json!(refusal))),
         Err(error) => {
-            eprintln!("[team-personal] Could not keep an agent's notice: {error}");
+            record_work_failed(WorkStep::KeepNotice, Some(&sender.agent_id), &error);
             unavailable
         }
     }

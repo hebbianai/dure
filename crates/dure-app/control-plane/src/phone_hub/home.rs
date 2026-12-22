@@ -40,6 +40,8 @@
 //! hub's, which no app is the screen of (#2247). The record keeps which
 //! ([`HomeOwner`]), and a home never changes from one to the other.
 
+use crate::backend_log::event::{FileStep, OwnFile};
+use crate::backend_log::record_file_failed;
 use crate::{ControlPlaneError, ensure_owner_subdirectory, owner_file, private_record};
 use dure_phone_hub::app_host::app_data::MOVED_SUFFIX;
 use dure_phone_hub::devices::DeviceRegistry;
@@ -427,7 +429,7 @@ impl HubHome {
         if let Some(fingerprint) = retiring
             && let Err(error) = self.retire(lock, fingerprint)
         {
-            eprintln!("[phone-hub] Could not remember the identity set aside: {error}");
+            record_file_failed(OwnFile::RetiredIdentity, FileStep::Write, &error);
         }
         self.create(lock, owner)
     }

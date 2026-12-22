@@ -66,6 +66,10 @@ use super::held_pushes::{DesktopReads, PHONE_WAIT, unread_after};
 use super::personal_direct::{Keeping, KeptAt, keep_notice};
 use super::{Alerting, PhoneHubService};
 use crate::agent_conversation_api::{serve_subscription, write_subscription_event};
+use crate::backend_log::event::{
+    AlertUnsent, FileStep, OwnFile, notice_slow, phone_alert_not_sent,
+};
+use crate::backend_log::{self, record_file_failed};
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::team::Said;
 use crate::{BackendDispatchError, BackendRequest, ServiceState, private_record};
@@ -917,7 +921,7 @@ impl Day {
             count: self.count.ok_or(())? + 1,
         };
         private_record::write(&self.path, &record).map_err(|error| {
-            eprintln!("[phone-hub] Could not keep the count of today's notices: {error}");
+            record_file_failed(OwnFile::NoticeCount, FileStep::Write, &error);
         })?;
         self.count = Some(record.count);
         Ok(())
@@ -1141,10 +1145,13 @@ impl NoticeTimings {
 
     fn log_if_slow(&self) {
         if self.total_ms >= SLOW_NOTICE_LOG_MS {
-            eprintln!(
-                "[phone-hub] Agent notice took {}ms (resolve={}ms keep={}ms admit={}ms alert={}ms)",
-                self.total_ms, self.resolve_ms, self.keep_ms, self.admit_ms, self.alert_ms
-            );
+            backend_log::record(notice_slow(
+                Duration::from_millis(self.resolve_ms),
+                Duration::from_millis(self.keep_ms),
+                Duration::from_millis(self.admit_ms),
+                Duration::from_millis(self.alert_ms),
+                Duration::from_millis(self.total_ms),
+            ));
         }
     }
 }
@@ -1869,8 +1876,8 @@ async fn raise(alerting: Alerting, alert: Alert, told_by_host: Vec<String>) {
             &told_by_host,
         )
         .await;
-    if let dure_phone_hub::alerts::Raised::Failed(why) = raised {
-        eprintln!("[phone-hub] A notice did not reach every phone: {why}");
+    if let dure_phone_hub::alerts::Raised::Failed(_) = raised {
+        backend_log::record(phone_alert_not_sent(AlertUnsent::NotEveryPhone));
     }
 }
 

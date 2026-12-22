@@ -50,8 +50,11 @@ pub(crate) use route::{AnsweredBy, Mention, Planned, Reading};
 use super::cursor::{CursorKey, SealedCursors};
 use super::home::{Audited, NotKept, TeamHome};
 use super::ports::{Clock, HostKeys};
+use super::trouble::record_work_failed;
 use super::watch::Wake;
 use crate::ControlPlaneError;
+use crate::backend_log::event::{FileStep, OwnFile, WorkStep};
+use crate::backend_log::record_file_failed;
 use crate::phone_hub::HostLock;
 
 /// What the workspace is called in its store. Each app names it in its own
@@ -295,7 +298,7 @@ impl PersonalWorkspace {
                     by: None,
                 };
                 if let Err(error) = self.home.audit(&audited) {
-                    eprintln!("[team-personal] Could not add to the home audit: {error}");
+                    record_file_failed(OwnFile::TeamAudit, FileStep::Write, &error);
                 }
                 // Its route waits for it to be founded.
                 self.route.notify_one();
@@ -331,7 +334,7 @@ impl PersonalWorkspace {
     fn ports(&self) -> Ports {
         let cursors = self.home.cursor_key().map_or_else(
             |error| {
-                eprintln!("[team-personal] Could not keep the watch cursor key: {error}");
+                record_file_failed(OwnFile::WatchKey, FileStep::Write, &error);
                 CursorKey::new()
             },
             |key| CursorKey::of(&key),
@@ -875,6 +878,6 @@ async fn close(opened: Option<Opened>) {
     if let Some(opened) = opened
         && let Err(error) = opened.store.close().await
     {
-        eprintln!("[team-personal] Could not close the personal workspace: {error}");
+        record_work_failed(WorkStep::Close, None, &error);
     }
 }

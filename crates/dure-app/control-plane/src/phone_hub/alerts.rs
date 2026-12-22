@@ -17,6 +17,8 @@
 //! instead, and nothing of it is recorded (`alert_notices.rs`).
 
 use super::kept_file::Switch;
+use crate::backend_log::event::{FileStep, OwnFile, SystemRefusal as _, own_file_failed};
+use crate::backend_log::{self, record_file_failed};
 use crate::private_record;
 use dure_app::AgentIdV1;
 use dure_hub_protocol::push::PushKind;
@@ -481,8 +483,8 @@ impl AlertOwner {
                     state.forget_choices();
                 }
                 let deleted = self.delete();
-                if let (Err(error), false) = (&deleted, there == (There::Gone { owed: true })) {
-                    eprintln!("[phone-hub] Could not delete the phone alerts' record: {error}");
+                if let Err(error) = &deleted {
+                    record_file_failed(OwnFile::PhoneAlerts, FileStep::Remove, error);
                 }
                 state.there = There::Gone {
                     owed: deleted.is_err(),
@@ -732,7 +734,7 @@ impl AlertOwner {
         })
         .await;
         if written.is_err() {
-            eprintln!("[phone-hub] Could not record the phone alerts");
+            backend_log::record(own_file_failed(OwnFile::PhoneAlerts, FileStep::Write, None));
         }
     }
 
@@ -746,7 +748,7 @@ impl AlertOwner {
                 state.on_disk = true;
                 state.unwritten = false;
             }
-            Err(error) => eprintln!("[phone-hub] Could not record the phone alerts: {error}"),
+            Err(error) => record_file_failed(OwnFile::PhoneAlerts, FileStep::Write, &error),
         }
     }
 
@@ -806,7 +808,7 @@ impl AlertOwner {
             state.record.closed_at_ms = state.current_at_ms.filter(|_| state.look.owes_nothing());
             state.record.chats_current = state.chats_current && state.chats_look.owes_nothing();
             if let Err(error) = private_record::write(&self.path, &state.record) {
-                eprintln!("[phone-hub] Could not record the phone alerts: {error}");
+                record_file_failed(OwnFile::PhoneAlerts, FileStep::Write, &error);
             }
         }
         state.closed = true;
@@ -1081,18 +1083,18 @@ impl Drop for Flight {
 /// moved aside, so it is never taken for no record at all, and the owner
 /// starts with an empty one.
 fn read(path: &Path) -> (Record, Found) {
-    let unreadable = match private_record::read_bounded(path, MAX_FILE_BYTES) {
+    let errno = match private_record::read_bounded(path, MAX_FILE_BYTES) {
         Ok(None) => return (Record::empty(), Found::Absent),
         Ok(Some(bytes)) => match serde_json::from_slice::<Record>(&bytes) {
             Ok(record) if record.alerts_version == VERSION => {
                 return (record.capped(), Found::Read);
             }
-            Ok(_) => "it has another version".to_string(),
-            Err(error) => error.to_string(),
+            // Of another version, or damaged.
+            Ok(_) | Err(_) => None,
         },
-        Err(error) => error.to_string(),
+        Err(error) => error.system_code(),
     };
-    eprintln!("[phone-hub] The phone alert record is not readable ({unreadable}): set aside");
+    backend_log::record(own_file_failed(OwnFile::PhoneAlerts, FileStep::Read, errno));
     set_aside(path);
     (Record::empty(), Found::SetAside)
 }
@@ -1106,10 +1108,16 @@ fn set_aside(path: &Path) {
     let aside = (1..1000)
         .map(|number| aside(path, number))
         .find(|aside| std::fs::symlink_metadata(aside).is_err());
-    let moved = aside.map(|aside| std::fs::rename(path, aside));
-    if !matches!(moved, Some(Ok(()))) {
-        eprintln!("[phone-hub] Could not set the unreadable phone alert record aside");
-    }
+    let errno = match aside.map(|aside| std::fs::rename(path, aside)) {
+        Some(Ok(())) => return,
+        Some(Err(error)) => error.system_code(),
+        None => None,
+    };
+    backend_log::record(own_file_failed(
+        OwnFile::PhoneAlerts,
+        FileStep::SetAside,
+        errno,
+    ));
 }
 
 pub(super) fn now_ms() -> u64 {

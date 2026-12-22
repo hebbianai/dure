@@ -38,8 +38,9 @@ use serde_json::{Value, json};
 
 use super::{PhoneHubService, personal_direct, personal_files, switch_not_kept};
 use crate::agent_runtime_projection::read_from;
+use crate::backend_log::event::WorkStep;
 use crate::caller_agent_claim::CallerAgentClaimV1;
-use crate::team::{Decided, Opened, PersonalError, PersonalWorkspace, Who};
+use crate::team::{Decided, Opened, PersonalError, PersonalWorkspace, Who, record_work_failed};
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const STATUS: &str = "team.status";
@@ -514,11 +515,7 @@ pub(crate) async fn withdraw_left_open(
             Err(error) => Err(error),
         };
         if let Err(error) = withdrawn {
-            eprintln!(
-                "[team-personal] Could not withdraw what agent {} asks: {}",
-                agent_id.as_str(),
-                error.code
-            );
+            record_work_failed(WorkStep::WithdrawQuestions, Some(&agent_id), &error);
         }
     }
     Ok(())

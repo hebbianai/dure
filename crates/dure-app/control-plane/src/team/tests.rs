@@ -1365,7 +1365,19 @@ async fn a_cursor_key_that_does_not_read_is_replaced() {
         let before = fs::read(&key).unwrap();
         spoil(&key, &aside);
 
+        let _ = crate::backend_log::take_recorded();
         let again = host(dure_home.path(), fixed(NOW)).await;
+        let steps: Vec<_> = crate::backend_log::take_recorded()
+            .iter()
+            .filter(|event| event.field("file") == Some(&"watch_key".into()))
+            .map(|event| event.field("step").cloned().unwrap_or_default())
+            .collect();
+        let expected: &[&str] = if how == "a directory" {
+            &["read", "write"]
+        } else {
+            &["read"]
+        };
+        assert_eq!(steps, expected, "{how}");
         let opens = again.cursors().open_for(b"mina", &cursor);
         if how == "a directory" {
             // Not replaced, since a file cannot take a directory's place:

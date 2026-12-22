@@ -22,8 +22,11 @@ use super::attested::SignedCommand;
 use super::cursor::{CursorKey, SealedCursors};
 use super::home::{self, NotKept, TeamHome};
 use super::ports::{Clock, HostKeys, stand_in};
+use super::trouble::record_team_failed;
 use super::watch::{Closer, Wake};
 use crate::ControlPlaneError;
+use crate::backend_log::event::{FileStep, OwnFile, TeamStep};
+use crate::backend_log::record_file_failed;
 use crate::phone_hub::HostLock;
 
 /// The organizations kept in a home, open while this backend holds the
@@ -198,7 +201,7 @@ impl TeamHost {
         // this host does.
         let cursors = home.cursor_key().map_or_else(
             |error| {
-                eprintln!("[team-host] Could not keep the watch cursor key: {error}");
+                record_file_failed(OwnFile::WatchKey, FileStep::Write, &error);
                 CursorKey::new()
             },
             |key| CursorKey::of(&key),
@@ -332,13 +335,11 @@ impl TeamHost {
             Ok(kept) => {
                 for organization in kept {
                     if let Err(error) = self.open_kept(&organization).await {
-                        eprintln!(
-                            "[team-host] Could not open organization {organization}: {error}"
-                        );
+                        record_team_failed(TeamStep::Open, &error);
                     }
                 }
             }
-            Err(error) => eprintln!("[team-host] Could not read the team home: {error}"),
+            Err(error) => record_file_failed(OwnFile::TeamFolder, FileStep::Read, &error),
         }
     }
 
@@ -797,7 +798,7 @@ impl TeamHost {
             by,
         };
         if let Err(error) = self.home.audit(&row) {
-            eprintln!("[team-host] Could not add to the home audit: {error}");
+            record_file_failed(OwnFile::TeamAudit, FileStep::Write, &error);
         }
     }
 
@@ -964,9 +965,9 @@ impl TeamHost {
 
 /// Lets go of each store, once it finished what it was asked before.
 async fn close_each(stores: BTreeMap<OrgId, TeamStore>) {
-    for (organization, store) in stores {
+    for store in stores.into_values() {
         if let Err(error) = store.close().await {
-            eprintln!("[team-host] Could not close organization {organization}: {error}");
+            record_team_failed(TeamStep::Close, &error);
         }
     }
 }

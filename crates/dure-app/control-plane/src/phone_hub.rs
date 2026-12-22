@@ -96,6 +96,10 @@ pub(crate) mod test_support;
 mod unplaced;
 mod watch;
 
+use crate::backend_log::event::{
+    self, Event, FileStep, HostingStep, OwnFile, RelayLinkFor, SystemRefusal as _,
+};
+use crate::backend_log::{record, record_file_failed};
 use crate::backend_runtime_root::BackendRuntimeRoot;
 use crate::host_pass::Nudges;
 use crate::team::{self, TeamHome, TeamHost};
@@ -442,8 +446,6 @@ struct Hosting {
     /// Whether the phone list held none when it was last read. The home notes
     /// it too, for the next host.
     no_phone: bool,
-    /// The home could not note it, which was said once.
-    note_failed: bool,
     /// The service this hub answers for.
     backend: Weak<ServiceState>,
     /// Last, so that it goes last: whatever above still writes to the home does
@@ -524,11 +526,9 @@ impl Hosting {
         if matches!(self.state, HomeState::Broken(_)) || home.notes_no_phone() == self.no_phone {
             return;
         }
-        let noted = home.note_no_phone(&self.lock, self.no_phone);
-        if let (Err(error), false) = (&noted, self.note_failed) {
-            eprintln!("[phone-hub] Could not note whether a phone is paired: {error}");
+        if let Err(error) = home.note_no_phone(&self.lock, self.no_phone) {
+            record_file_failed(OwnFile::PhoneNote, FileStep::Write, &error);
         }
-        self.note_failed = noted.is_err();
     }
 
     /// Whether a phone is paired with this identity. A list that is gone or can't
@@ -948,7 +948,7 @@ impl PhoneHubService {
             return;
         };
         let Ok(tls) = dure_phone_hub::listener::server_config(&identity.certificate) else {
-            eprintln!("[team-host] Could not build the team link's TLS config");
+            record(event::relay_link_not_started(RelayLinkFor::Team));
             return;
         };
         let digest = sha2::Sha256::digest(&identity.certificate.der);
@@ -1215,8 +1215,8 @@ impl PhoneHubService {
                     rest = FIRST_REST;
                     FOLLOW_PACE
                 }
-                Err(error) => {
-                    eprintln!("[phone-hub] Could not host the phone hub yet: {error}");
+                Err(not_hosted) => {
+                    record(not_hosted);
                     let wait = rest;
                     rest = (rest * 2).min(LONGEST_REST);
                     wait
@@ -1231,20 +1231,19 @@ impl PhoneHubService {
     }
 
     /// One step toward hosting while this backend is the authority: take
-    /// the hub when it is `current`, let go of it once it was `replaced`.
+    /// the hub when it is `current`, let go of it once it was `replaced`. What
+    /// kept it from hosting is the error, for the log.
     async fn follow(
         &self,
         backend: &Weak<ServiceState>,
         current: bool,
         replaced: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), Event> {
         let hosting = self.hosting.lock().await.is_some();
         if current && !hosting {
             self.try_host(backend).await?;
         } else if replaced && hosting {
-            eprintln!(
-                "[phone-hub] Another backend is the current one: letting go of the phone hub"
-            );
+            record(event::phones_let_go());
             self.shutdown().await;
         } else if let Some(hosting) = self.hosting.lock().await.as_mut() {
             self.tend_link(hosting).await;
@@ -1300,17 +1299,17 @@ impl PhoneHubService {
     /// Host for `backend` unless another process holds the host lock: open
     /// the home and restore what it records. Whether it hosts now. It doesn't
     /// while the person's mutes can't be read: it would alert about them all.
-    async fn try_host(&self, backend: &Weak<ServiceState>) -> Result<bool, String> {
+    async fn try_host(&self, backend: &Weak<ServiceState>) -> Result<bool, Event> {
         let Some(lock) = self
             .home
             .try_lock_host()
-            .map_err(|error| error.to_string())?
+            .map_err(|error| event::phones_not_hosted(HostingStep::Lock, error.system_code()))?
         else {
             return Ok(false);
         };
         if let Some(backend) = backend.upgrade() {
             let recalled = backend.agent_mutes.recall().await;
-            recalled.map_err(|error| format!("the muted agents can't be read: {error}"))?;
+            recalled.map_err(|_| event::phones_not_hosted(HostingStep::ReadMutes, None))?;
         }
         self.begin(lock, Weak::clone(backend)).await;
         Ok(true)
@@ -1323,7 +1322,8 @@ impl PhoneHubService {
     #[cfg(test)]
     pub(crate) async fn host(&self, backend: Weak<ServiceState>) -> Result<(), String> {
         for _ in 0..400 {
-            if self.try_host(&backend).await? {
+            let hosted = self.try_host(&backend).await;
+            if hosted.map_err(|not_hosted| format!("{not_hosted:?}"))? {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -1395,7 +1395,6 @@ impl PhoneHubService {
             wanted_until: None,
             last_words_until: None,
             no_phone: self.home.notes_no_phone(),
-            note_failed: false,
             backend,
         };
         hosting.state = self.home.state(&hosting.lock);
@@ -1405,7 +1404,7 @@ impl PhoneHubService {
         let (kept, switch) = (Arc::clone(&hosting.kept), hosting.kept_switch());
         let read = tokio::task::spawn_blocking(move || kept.follow(switch)).await;
         if let Ok(Err(error)) = read {
-            eprintln!("[phone-hub] Could not go by the kept sidebar layout: {error}");
+            record_file_failed(OwnFile::Sidebar, FileStep::Read, &error);
         }
         self.open_home(&mut hosting);
         hosting.screen.listen();
@@ -1539,7 +1538,7 @@ impl PhoneHubService {
 
     fn start_link(&self, hosting: &Hosting, identity: &HostedIdentity, endpoint: String) {
         let Ok(tls) = dure_phone_hub::listener::server_config(&identity.certificate) else {
-            eprintln!("[phone-hub] Could not build the hub's TLS config");
+            record(event::relay_link_not_started(RelayLinkFor::Phones));
             return;
         };
         relay_dial::start_with_gateway(
@@ -1877,7 +1876,7 @@ fn user_home() -> Option<PathBuf> {
 }
 
 fn switch_not_kept(error: crate::ControlPlaneError) -> BackendDispatchError {
-    eprintln!("[phone-hub] Could not keep whether team chat is on: {error}");
+    record_file_failed(OwnFile::TeamSwitch, FileStep::Write, &error);
     BackendDispatchError::from("team_switch_not_kept")
 }
 
