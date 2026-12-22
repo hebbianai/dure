@@ -979,8 +979,9 @@ async fn an_agents_notice_reports_step_timings_and_caps_desktop_wait_on_spent_bu
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_whose_time_came_passes_and_its_agent_is_told_once() {
     use crate::phone_hub::personal_route::{Route, Runtimes, pass};
+    use dure_app::DomainStore as _;
     let (_root, state) = hosting().await;
-    let (_chat, commands) = super::child_result_delivery_tests::chat_agent(
+    let (chat, commands) = super::child_result_delivery_tests::chat_agent(
         &state,
         "timed-agent",
         "Timed agent",
@@ -1009,18 +1010,25 @@ async fn a_question_whose_time_came_passes_and_its_agent_is_told_once() {
         let asked = messages.into_iter().find(|it| it["seq"] == kept["seq"]);
         asked.expect("the question")["ask"].clone()
     };
-    let told = || {
-        let inputs = commands.inputs();
-        inputs
-            .into_iter()
-            .filter(|it| it.contains("did not answer your question"))
-            .collect::<Vec<_>>()
+    // What the agent was given: a turn of its own, a step of the one
+    // running, or the turn that waits for it.
+    let heard = async || {
+        let session = &chat.binding.interaction_session_id;
+        let queued = state.store.read_queued_agent_turns(session, 0).await;
+        let queued = queued.unwrap().inputs.into_iter().map(|it| it.preview);
+        let given = commands.inputs().into_iter().chain(commands.steered());
+        given.chain(queued).collect::<Vec<_>>()
+    };
+    let told = async || {
+        let heard = heard().await.into_iter();
+        let told = heard.filter(|it| it.contains("did not answer your question"));
+        told.collect::<Vec<_>>()
     };
     let opened = crate::phone_hub::personal_ops::opened_at_home(&state).await;
     let mut route = Route::default();
     pass(&state, &opened, &mut route, &Runtimes).await.unwrap();
     assert_eq!(ask().await["state"], "open");
-    assert!(told().is_empty());
+    assert!(told().await.is_empty());
 
     let left = by_ms - crate::team::system_clock()() + 100;
     tokio::time::sleep(Duration::from_millis(u64::try_from(left).unwrap_or(0))).await;
@@ -1028,12 +1036,20 @@ async fn a_question_whose_time_came_passes_and_its_agent_is_told_once() {
     let passed = ask().await;
     assert_eq!(passed["state"], "passed", "{passed}");
     assert_eq!(passed["otherwise"], "I'll take Monday");
-    until("the agent is told", async || told().len() == 1).await;
-    let line = &told()[0];
+    for _ in 0..400 {
+        if !told().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let lines = told().await;
+    let [line] = lines.as_slice() else {
+        panic!("told once: {lines:?}; it heard {:?}", heard().await);
+    };
     assert!(line.contains("I'll take Monday"), "{line}");
     assert!(line.contains(&format!("message {}", kept["seq"])), "{line}");
     pass(&state, &opened, &mut route, &Runtimes).await.unwrap();
-    assert_eq!(told().len(), 1, "told once");
+    assert_eq!(told().await.len(), 1, "told once");
 
     let choose = json!({
         "schemaVersion": 1,
