@@ -9,7 +9,10 @@ import {
 	splitWaitingInputs,
 	transcriptTailFacts,
 } from "@/lib/agents/chat/agentChatProjection";
-import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
+import {
+	type AgentTimelinePageV1,
+	parseAgentTimelineReadV1,
+} from "@/lib/agents/chat/agentConversationContract";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
 import { observedConversationActivity } from "@/lib/agents/chat/observedRuntimeFacts";
 import resendVectors from "../../../../crates/dure-app/testdata/failed-turn-resend-v1.json";
@@ -1518,8 +1521,31 @@ describe("turn failure reason projection", () => {
 
 describe("a failed turn sent again", () => {
 	it.each(resendVectors.cases)("follows the shared vectors: $case", (vector) => {
-		const rows = vector.rows as unknown as AgentTimelineRowV1[];
-		const failure = projectAgentChatTranscript(rows).flatMap((block) =>
+		// As a page crosses: some evidence, such as a compaction's, reads as a
+		// row of its own.
+		const read = parseAgentTimelineReadV1(
+			{
+				type: "page",
+				page: {
+					...page(vector.rows.length),
+					rows: vector.rows,
+					queuedInputs: {
+						interactionSessionId: "interaction-1",
+						inputs: [],
+						nextAfter: null,
+					},
+				},
+			},
+			{
+				schemaVersion: 1,
+				interactionSessionId: "interaction-1",
+				direction: "tail",
+				cursor: null,
+				limit: 128,
+			},
+		);
+		if (read?.type !== "page") throw new Error("the page does not read");
+		const failure = projectAgentChatTranscript(read.page.rows).flatMap((block) =>
 			block.kind === "turn" && block.failure ? [block.failure] : [],
 		);
 		expect(failure).toHaveLength(1);

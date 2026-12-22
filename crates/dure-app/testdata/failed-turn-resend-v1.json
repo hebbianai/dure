@@ -84,7 +84,7 @@
       "rows": [
         {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
         {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
-        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"tool","toolCallId":"call-1","name":"Bash","state":"completed","input":{"command":"pnpm build"},"output":null},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"tool","tool_call_id":"call-1","name":"Bash","state":"completed","input":{"command":"pnpm build"},"output":null},"createdAtMs":3}},
         {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":4}},
         {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
       ],
@@ -118,6 +118,17 @@
         {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
         {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
         {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"steer-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Also run lint"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
+      ],
+      "onlyItsMessage": false
+    },
+    {
+      "case": "the conversation was compacted inside the turn",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"conversation_summary","value":{"markdown":"Summary","trigger":"auto"}},"createdAtMs":3}},
         {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":4}},
         {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
       ],

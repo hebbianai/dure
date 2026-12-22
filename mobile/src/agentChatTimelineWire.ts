@@ -9,7 +9,8 @@ import type { AgentChatPending } from "./agentChatPendingWire";
 /**
  * The conversation's latest turn failed at this status row and nothing has
  * started since. `user_input`: the person's message that opened it, whole,
- * which the phone may send again. Absent once the agent had begun work on it.
+ * which the phone may send again. Absent unless the turn holds only that
+ * message: the agent had not begun.
  */
 export interface AgentChatLatestFailure {
   sequence: number;

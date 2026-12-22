@@ -917,10 +917,13 @@ fn project(
             .find(|row| row.item.item_id == failure.item_id)
             .map(|row| AgentChatLatestFailure {
                 sequence: sequence(row.cursor.sequence),
-                user_input: failure
-                    .user_input
-                    .clone()
-                    .filter(|_| failed_turn_holds_only_its_message(&page.rows, &failure.item_id)),
+                user_input: failure.user_input.clone().filter(|_| {
+                    failed_turn_holds_only_its_message(
+                        &page.rows,
+                        &page.live_text,
+                        &failure.item_id,
+                    )
+                }),
             })
     });
     // A refused notice stays in the journal. Its queued fallback is

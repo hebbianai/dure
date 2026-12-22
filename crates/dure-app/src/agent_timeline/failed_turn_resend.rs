@@ -1,14 +1,15 @@
 //! Whether a failed turn may be sent again: only when it holds nothing but the
 //! message that opened it.
 //!
-//! The desktop chat reads the same rule from the rows it shows
-//! (`onlyItsMessage` in `src/lib/agents/chat/agentChatProjection.ts`). Both
-//! are held to `testdata/failed-turn-resend-v1.json`, so the desktop and the
-//! phone offer Try again on the same failures.
+//! The desktop chat reads the same rule from what it shows: the turn's rows
+//! (`onlyItsMessage` in `src/lib/agents/chat/agentChatProjection.ts`, held
+//! with this one to `testdata/failed-turn-resend-v1.json`) and an answer the
+//! failure cut off (`src/lib/agents/chat/failedTurnResend.ts`).
 
 use super::{
-    AGENT_PROVIDER_ERROR_CODE_V1, AgentTimelineItemBodyV1, AgentTimelineItemIdV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelineRowV1,
+    AGENT_PROVIDER_ERROR_CODE_V1, AgentConversationSummaryV1, AgentTimelineItemBodyV1,
+    AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1,
+    AgentTimelineMessageRoleV1, AgentTimelineRowV1,
 };
 
 /// Whether `rows` show the whole turn that failed at `failure`, and it holds
@@ -16,19 +17,27 @@ use super::{
 /// otherwise repeat work the agent had begun, or leave out what else the turn
 /// was given.
 ///
-/// What the provider said about the failure itself is not work. Any body this
-/// does not name counts as work.
+/// `live_text` is the page's: a failure that cuts an answer off leaves what
+/// was written of it there, with no row. What the provider said about the
+/// failure itself is not work; any body this does not name is.
 #[must_use]
 pub fn failed_turn_holds_only_its_message(
     rows: &[AgentTimelineRowV1],
+    live_text: &[AgentTimelineLiveTextV1],
     failure: &AgentTimelineItemIdV1,
 ) -> bool {
+    if !live_text.is_empty() {
+        return false;
+    }
     let Some(end) = rows.iter().position(|row| &row.item.item_id == failure) else {
         return false;
     };
     let prompt = rows[end].item.client_message_id.as_ref();
     let mut message = false;
     for row in rows[..end].iter().rev() {
+        if AgentConversationSummaryV1::read(&row.item.body).is_some() {
+            return false;
+        }
         match &row.item.body {
             // The store writes the start before the message. One a runtime
             // repeats after it does not open the turn.
@@ -91,7 +100,7 @@ mod tests {
         for case in &vectors.cases {
             let failure = &case.rows.last().expect("a failure row").item.item_id;
             assert_eq!(
-                failed_turn_holds_only_its_message(&case.rows, failure),
+                failed_turn_holds_only_its_message(&case.rows, &[], failure),
                 case.only_its_message,
                 "{}",
                 case.case

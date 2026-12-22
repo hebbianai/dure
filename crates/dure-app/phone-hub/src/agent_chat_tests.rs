@@ -928,11 +928,21 @@ fn tool_inputs_and_reasoning_never_cross() {
 /// A backend whose newest page holds `rows` and names `latest_failure` (an
 /// item id) as the conversation's latest failure, with no turn running.
 fn backend_with_rows(rows: Vec<Value>, latest_failure: Option<&'static str>) -> Arc<Scripted> {
+    backend_with_page(rows, json!([]), latest_failure)
+}
+
+/// The same, with `live_text` a failure left behind.
+fn backend_with_page(
+    rows: Vec<Value>,
+    live_text: Value,
+    latest_failure: Option<&'static str>,
+) -> Arc<Scripted> {
     Scripted::new(move |operation, _| match operation {
         "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
         "agent_conversation.read" => {
             let mut read = page(false);
             read["page"]["rows"] = Value::Array(rows.clone());
+            read["page"]["liveText"] = live_text.clone();
             read["page"]["latestFailure"] = latest_failure.map_or(Value::Null, |item_id| {
                 json!({
                     "itemId": item_id, "createdAtMs": 1, "reason": "provider_error",
@@ -1036,14 +1046,20 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
         })
     );
 
-    // Once the agent had begun, or while the turn's start is above the page,
-    // the failure is named without the message, so no phone offers to send it
-    // again: that would repeat what the agent did (#1230).
+    // Once the agent had begun, also when the failure cut its first answer
+    // off, or while the turn's start is above the page, the failure is named
+    // without the message, so no phone offers to send it again: that would
+    // repeat what the agent did (#1230).
     let mut begun = rows.clone();
     begun[2]["item"]["body"] = said("assistant", "I'll look at the build first.");
-    for rows in [begun, rows[1..].to_vec()] {
+    let cut_off = page(false)["page"]["liveText"].clone();
+    for (rows, live_text) in [
+        (begun, json!([])),
+        (rows.clone(), cut_off),
+        (rows[1..].to_vec(), json!([])),
+    ] {
         let timeline = shown(read(
-            &chats(&backend_with_rows(rows, Some("item-7"))),
+            &chats(&backend_with_page(rows, live_text, Some("item-7"))),
             "agent-1",
             None,
             None,
