@@ -1,6 +1,6 @@
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
-import { LayoutGrid, PanelRight, SquareTerminal, X } from "lucide-react";
+import { PanelRight, SquareTerminal, X } from "lucide-react";
 import {
 	createContext,
 	type ReactNode,
@@ -419,11 +419,12 @@ function WorkConversationHead({
 				row={row}
 				name={name}
 				onOpenAbout={onOpenAbout}
+				onOpenPane={agent ? () => revealAgent(agent.id) : undefined}
 				onOpenTerminal={onOpenTerminal}
 			/>
 			{project && <span className="max-w-1/4 shrink-0 truncate text-meta text-muted-foreground">{project}</span>}
 			{decided && <TeamDecidedCount project={decided} />}
-			{(working > 0 || agent || onOpenTerminal || onShowWork) && (
+			{(working > 0 || onOpenTerminal || onShowWork) && (
 				<div className="ml-auto flex shrink-0 items-center gap-2">
 					{working > 0 && onOpenTeam && (
 						<button
@@ -446,17 +447,6 @@ function WorkConversationHead({
 							{t("work.conversation.openTerminal")}
 						</ToolbarControl>
 					)}
-					{agent && (
-						<ToolbarControl
-							label={t("work.conversation.openPane")}
-							icon={<LayoutGrid aria-hidden="true" className="size-3.5" />}
-							reveal={0}
-							className="text-meta"
-							onClick={() => revealAgent(agent.id)}
-						>
-							{t("work.conversation.openPane")}
-						</ToolbarControl>
-					)}
 					{onShowWork && (
 						<ToolbarControl
 							data-slot="work-show-work"
@@ -472,7 +462,7 @@ function WorkConversationHead({
 			{close && (
 				<IconButton
 					title={t("common.close")}
-					className={agent || onShowWork ? "-ml-1.5 shrink-0" : "ml-auto shrink-0"}
+					className={working > 0 || onOpenTerminal || onShowWork ? "-ml-1.5 shrink-0" : "ml-auto shrink-0"}
 					onClick={close}
 				>
 					<X />

@@ -170,7 +170,7 @@ afterEach(() => {
 	useWorkSideStore.setState({ byRow: new Map() });
 });
 
-it("opens the current agent's pane from the conversation head only when the app knows the agent", () => {
+it("moves Open agent pane into the conversation title menu when the app knows the agent", () => {
 	const app = agent("solo");
 	const row: WorkRow = {
 		key: "local\nsolo",
@@ -198,14 +198,19 @@ it("opens the current agent's pane from the conversation head only when the app 
 	};
 	const { rerender } = render(<WorkDirectConversation row={row} />);
 	const open = { name: t("work.conversation.openPane") };
-	fireEvent.click(screen.getByRole("button", open));
-	expect(mocks.revealAgent).toHaveBeenCalledExactlyOnceWith(app.id);
+	expect(screen.queryByRole("button", open)).toBeNull();
 	expect(
 		screen.getByRole("button", { name: t("work.conversation.showWork") }),
 	).toBeTruthy();
 
+	const title = within(screen.getByRole("heading", { name: "Agent solo" })).getByRole("button");
+	fireEvent.keyDown(title, { key: "Enter" });
+	fireEvent.click(screen.getByRole("menuitem", open));
+	expect(mocks.revealAgent).toHaveBeenCalledExactlyOnceWith(app.id);
+
 	rerender(<WorkDirectConversation row={{ ...row, agent: undefined }} />);
 	expect(screen.queryByRole("button", open)).toBeNull();
+	expect(within(screen.getByRole("heading")).queryByRole("button")).toBeNull();
 });
 
 describe("the Work screen, for an agent that never wrote to the person", () => {
