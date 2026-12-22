@@ -155,6 +155,7 @@ fn entry_for(offer: &HubOffer, token: String) -> HubEntry {
         boxes: Vec::new(),
         held_hosts: false,
         told_hosts: Vec::new(),
+        offline_since_unix_ms: None,
     }
 }
 

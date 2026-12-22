@@ -62,13 +62,13 @@ export interface PairingOutcome {
  * 언제나 되돌리기 쉽다 — 붙는 데 필요한 값은 Rust 쪽 저장소에만 남는다.
  */
 export interface HubRow {
-  /** 인증서 지문이 곧 신원이다. 주소는 네트워크마다 달라진다. */
-  id: string;
+  id: string; // 인증서 지문이 곧 신원이다. 주소는 네트워크마다 달라진다.
   box_label: string;
   endpoint: string;
   relay_offered: boolean;
   /** A full Host's own hub's account, from its code (#2247); null for a computer. */
   account?: HostAccount | null;
+  offline_since_unix_ms?: number | null;
 }
 
 /**
@@ -187,14 +187,14 @@ export interface ConversationTranscriptAnswer extends ConversationToolsWire {
   detail?: string | null;
 }
 
-/** Rust `HubAgentPromptResult`. */
+/** Rust `HubAgentPromptResult` (plus phone-local `ssh_agent_prompt` fields). */
 export interface AgentPromptAnswer {
-  /** `unknown`: the answer was lost after writing may have started. */
-  state: "written_to_pty" | "refused" | "unknown";
+  state: "written_to_pty" | "refused" | "unknown"; // unknown: the answer was lost after writing may have started
   record_id?: string | null;
   terminal_epoch?: string | null;
   code?: ConversationRefusal | null;
   detail?: string | null;
+  prompt_while_working_negotiated?: boolean | null;
 }
 
 /** Rust `AgentChatRefusal`: why the computer did not answer a chat-owned agent's request. */
