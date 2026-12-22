@@ -786,7 +786,7 @@ echo '{"type":"turn.completed"}'
 async fn discard(state: &ServiceState, operation: &Value) -> Result<Value, BackendDispatchError> {
     let mut wire = orchestration_backend_request(state, "discard", "", Value::Null);
     wire.operation = agent_spawn_discard::OPERATION.into();
-    wire.expected.required_capabilities = vec![agent_spawn_discard::CAPABILITY.into()];
+    wire.expected.required_capabilities = vec!["agent_spawn.discard.v1".into()];
     wire.body = json!({"schemaVersion":1, "operationId":operation});
     dispatch(state, &wire).await
 }

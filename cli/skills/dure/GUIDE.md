@@ -142,6 +142,9 @@ again on the same conversation. Its children go on, and their results wait in
 its inbox. Its worktree stays registered to it, so reclaiming the worktree needs
 `dure remove` first; `dure storage` says which Agent holds it.
 
+`dure remove` also takes an Agent whose start failed: its Run ends as `failed`, and
+its worktree and branch are kept.
+
 `dure remove` stops the selected Agent through its owning runtime, then removes
 its registration and panes. Use it for a finished temporary worker you started.
 Workspaces, worktrees and conversation history are preserved, but the Agent

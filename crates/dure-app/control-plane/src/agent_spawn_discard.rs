@@ -26,7 +26,6 @@ use crate::{
 };
 
 pub(crate) const OPERATION: &str = "agent_spawn.discard";
-pub(crate) const CAPABILITY: &str = "agent_spawn.discard.v1";
 /// The agent has a runtime, or may have one: its removal is a stop.
 pub(crate) const HAS_RUNTIME: &str = "agent_spawn_discard_runtime_present";
 const DISCARDED: &str = "agent_spawn_discarded";
