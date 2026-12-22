@@ -543,6 +543,125 @@ async fn this_build_serves_secrets_and_to_an_agents_own_command_alone() {
     assert_eq!(recent_dms(&state).await, json!([]), "nothing was asked");
 }
 
+/// A Chat agent of the person's to remove: its session root is the made-up
+/// 700, and 800 a command below it.
+const GONE: &str = "removed-agent";
+
+async fn agent_to_remove(
+    state: &ServiceState,
+) -> super::child_result_delivery_tests::ChatConversation {
+    let (chat, _) = super::child_result_delivery_tests::chat_agent(
+        state,
+        GONE,
+        "Removed agent",
+        "removed-conversation",
+        "removed-interaction",
+    )
+    .await;
+    let mut computer = state.phone_hub.secrets.test();
+    computer.roots.insert(GONE.to_string(), made_up(700).0);
+    let parents = computer.parents.get_or_insert_with(HashMap::new);
+    parents.extend([(800, 700), (700, 1)]);
+    chat
+}
+
+async fn ask_state(state: &ServiceState, card: &Value) -> Value {
+    let messages = timeline(state, &card["conversation"]).await;
+    let message = messages.iter().find(|it| it["seq"] == card["seq"]).unwrap();
+    message["ask"]["state"].clone()
+}
+
+async fn held_in(state: &ServiceState, card: &Value) -> Value {
+    let held = json!({ "schemaVersion": 1, "held": { "conversation": card["conversation"] }});
+    secret(state, None, held).await.unwrap()["cards"].clone()
+}
+
+/// An agent removed has its open questions withdrawn at once, as it would
+/// withdraw them: it never reads an answer, and no command of it can fetch
+/// a value any more, so none is given; a value held for it is taken back.
+/// Another agent's card stays open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_agents_questions_are_withdrawn_and_its_value_taken_back() {
+    let (_root, state) = setup().await;
+    let chat = agent_to_remove(&state).await;
+    let gone = |name: &str| run(GONE, name, "npm publish", "/work/site");
+    let given = secret(&state, Some(800), gone("NPM_TOKEN")).await.unwrap()["asked"].clone();
+    secret(&state, None, give(&given, MARKER)).await.unwrap();
+    let open = secret(&state, Some(800), gone("DEPLOY_KEY")).await.unwrap()["asked"].clone();
+    assert_eq!(ask_state(&state, &open).await, "open");
+    let question = json!({ "schemaVersion": 1, "agent": { "agentId": GONE }, "command": {
+        "do": "post", "conversation": open["conversation"], "body": "Which day?",
+        "clientId": "c-day",
+        "ask": { "response": { "kind": "fields", "fields": [{ "id": "1", "label": "Day" }] }},
+    }});
+    let posted = personal(&state, "team.personal_command", question)
+        .await
+        .unwrap();
+    let day = json!({ "conversation": open["conversation"], "seq": posted["reply"]["seq"] });
+    assert_eq!(ask_state(&state, &day).await, "open", "{posted}");
+    let lead = asked(&state).await;
+
+    chat.stop(&state).await;
+    let body = crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+        schema_version: 1,
+        agent_id: chat.binding.agent_id.clone(),
+    };
+    crate::agent_runtime_remove_apply::apply(&state, "remove-gone", body)
+        .await
+        .unwrap();
+
+    assert_eq!(ask_state(&state, &open).await, "withdrawn");
+    assert_eq!(ask_state(&state, &day).await, "withdrawn");
+    assert_eq!(ask_state(&state, &given).await, "answered");
+    let settled = reason(secret(&state, None, give(&open, MARKER)).await);
+    assert_eq!(settled, ("team_refused".into(), "settled".into()));
+    let cards = held_in(&state, &given).await;
+    assert_eq!(cards.as_array().unwrap().len(), 1, "{cards}");
+    assert_eq!(cards[0]["seq"], given["seq"], "{cards}");
+    assert_eq!(cards[0]["state"], "taken_back", "{cards}");
+    assert_eq!(ask_state(&state, &lead).await, "open");
+}
+
+/// A card its agent's removal left open, as when the workspace was not
+/// hosted then, takes no value: the give withdraws it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_give_to_a_removed_agents_card_left_open_withdraws_it() {
+    let (_root, state) = setup().await;
+    let chat = agent_to_remove(&state).await;
+    let card = secret(
+        &state,
+        Some(800),
+        run(GONE, "NPM_TOKEN", "npm publish", "/work/site"),
+    )
+    .await
+    .unwrap()["asked"]
+        .clone();
+    // Removed as the store keeps it, without the step that withdraws.
+    let close = chat.stop(&state).await;
+    let intent = state
+        .store
+        .agent_runtime_close(&close)
+        .await
+        .unwrap()
+        .unwrap()
+        .intent;
+    let plan = dure_app::AgentRuntimeRemovalPlanV1 {
+        checkout: None,
+        managed_roots: Vec::new(),
+    };
+    state
+        .store
+        .admit_agent_runtime_removal(&intent, &plan)
+        .await
+        .unwrap();
+    assert_eq!(ask_state(&state, &card).await, "open");
+
+    let settled = reason(secret(&state, None, give(&card, MARKER)).await);
+    assert_eq!(settled, ("team_refused".into(), "settled".into()));
+    assert_eq!(ask_state(&state, &card).await, "withdrawn");
+    assert_eq!(held_in(&state, &card).await, json!([]));
+}
+
 async fn recent_dms(state: &ServiceState) -> Value {
     let body = json!({
         "schemaVersion": 1,

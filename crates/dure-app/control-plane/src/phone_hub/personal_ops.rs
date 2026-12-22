@@ -293,16 +293,20 @@ pub(crate) async fn opened(
     state: &ServiceState,
     given: Option<&Arc<PersonalWorkspace>>,
 ) -> Result<(Opened, HomeId), BackendDispatchError> {
-    // The backend's own data scope names it as the home of its agents: it
-    // is the one id this backend's data has wherever it runs.
-    let home = HomeId::new(state.scope_id.as_str())
-        .map_err(|_| BackendDispatchError::from("team_storage_failed: no home id"))?;
+    let home = home_of(state)?;
     let workspace = match given {
         Some(workspace) => Arc::clone(workspace),
         None => state.phone_hub.personal().await?.0,
     };
     let opened = workspace.opened().await.map_err(personal_error)?;
     Ok((opened, home))
+}
+
+/// The home of this backend's agents: its own data scope names it, the one
+/// id this backend's data has wherever it runs.
+pub(crate) fn home_of(state: &ServiceState) -> Result<HomeId, BackendDispatchError> {
+    HomeId::new(state.scope_id.as_str())
+        .map_err(|_| BackendDispatchError::from("team_storage_failed: no home id"))
 }
 
 /// Reads an existing workspace without founding it for a status request.
@@ -448,6 +452,32 @@ pub(super) async fn removed(
     }
     let observed = read_from(&state.store, agent).await.map_err(failed)?;
     Ok(observed.is_removed())
+}
+
+/// What an agent this backend removed leaves its person (#2843): its open
+/// questions are withdrawn at once, as it never reads an answer, so nobody
+/// gives a value that no command of it can fetch; and what was held for it
+/// is taken back. A backend that never kept a workspace has no question of
+/// it.
+pub(crate) async fn withdraw_removed(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+) -> Result<(), BackendDispatchError> {
+    let Ok(agent) = AgentRef::new(agent.as_str()) else {
+        return Ok(());
+    };
+    // The questions first: a give that holds its value meanwhile is
+    // refused at its card, or taken back below.
+    let withdrawn = match existing(state).await {
+        Ok(Some(opened)) => opened
+            .withdraw_questions(&home_of(state)?, agent.clone())
+            .await
+            .map_err(personal_error),
+        Ok(None) => Ok(()),
+        Err(error) => Err(error),
+    };
+    super::personal_secret::take_back_all(state, &agent);
+    withdrawn
 }
 
 /// What a request came to. A refusal is an answer, not a failure.

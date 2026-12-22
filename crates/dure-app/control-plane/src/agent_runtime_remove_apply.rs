@@ -111,6 +111,11 @@ pub(super) async fn finish_locked(
     if removal.completed_at_ms.is_some() {
         return Ok(());
     }
+    // It reads as removed from here: what it asks the person goes now,
+    // before its folders do. The removal goes on whatever this comes to;
+    // a give to a card left open is refused there.
+    let _ = crate::phone_hub::personal_ops::withdraw_removed(state, &close.intent.source.agent_id)
+        .await;
     CheckoutSessionRuntime::at_root(
         state.store.as_ref().clone(),
         state.hmux_identity.runtime_executable_path.clone(),
