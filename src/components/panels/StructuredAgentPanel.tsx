@@ -491,6 +491,13 @@ export function StructuredAgentPanel({
 				}
 			: {}),
 	});
+	const signInLabel = signIn
+		? chatSignInLabel(
+				agent.provider,
+				currentAccount,
+				remoteHost?.name ?? accountChoices.backend?.profileId,
+			)
+		: null;
 	const runtimeRepair = useAgentRuntimeRepair(agent.id, {
 		canSignIn: signIn !== undefined,
 		canChooseAccount: supportsAccounts(agent.provider),
@@ -515,7 +522,7 @@ export function StructuredAgentPanel({
 							handoffDecision?.kind === "handoff"
 								? handoffDecision.targetName
 								: null,
-						signIn: signIn !== undefined,
+						signIn: signInLabel,
 						answered: handoffView.kind === "handled" && handoffView.answered,
 						continuesAtMs:
 							handoffView.kind === "continues" ? handoffView.atMs : null,
@@ -572,12 +579,8 @@ export function StructuredAgentPanel({
 					runtimeRepair.resume();
 					return;
 				case "sign_in": {
-					if (!signIn) throw new StructuredAgentPaneRefusal();
-					const title = chatSignInLabel(
-						agent.provider,
-						currentAccount,
-						remoteHost?.name ?? accountChoices.backend?.profileId,
-					);
+					if (!signIn || !signInLabel) throw new StructuredAgentPaneRefusal();
+					const title = signInLabel;
 					if (signIn.kind === "command") {
 						openCommandTerminalOn(panelProps.containerApi, {
 							title,

@@ -39,6 +39,16 @@ it("signs in on this computer as before for an agent that runs here", () => {
 	).toEqual({ kind: "command", command: "claude auth login" });
 });
 
+it("never signs the default login in for an account this app no longer lists", () => {
+	expect(
+		chatSignIn({
+			provider: "claude",
+			referenceId: "removed-account",
+			localAccount: undefined,
+		}),
+	).toBeUndefined();
+});
+
 it("signs a remote login in again in its own folder, through its backend", () => {
 	expect(
 		chatSignIn({
@@ -49,7 +59,7 @@ it("signs a remote login in again in its own folder, through its backend", () =>
 		}),
 	).toEqual({
 		kind: "command",
-		command: "dure accounts add claude --name 'work' --backend 'backend-1'",
+		command: "dure accounts add claude --backend backend-1 --name work",
 	});
 });
 
@@ -64,12 +74,12 @@ it("signs a host's default login in on that host, with a code where a browser ca
 	expect(signIn("claude")).toEqual({
 		kind: "host_terminal",
 		host,
-		commandLine: "claude auth login",
+		commandLine: "env -u CLAUDE_CONFIG_DIR claude auth login",
 	});
 	expect(signIn("codex")).toEqual({
 		kind: "host_terminal",
 		host,
-		commandLine: "codex login --device-auth",
+		commandLine: "env -u CODEX_HOME codex login --device-auth",
 	});
 });
 

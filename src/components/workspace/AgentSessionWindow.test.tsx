@@ -519,7 +519,7 @@ function chatPanePresentation(patch: Record<string, unknown> = {}) {
 		conversationFailure: null,
 		recovery: {
 			switchAccountTarget: "Work",
-			signIn: true,
+			signIn: "Sign in to Work again…",
 			answered: true,
 			continuesAtMs: null,
 			held: null,

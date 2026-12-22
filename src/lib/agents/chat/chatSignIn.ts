@@ -1,3 +1,4 @@
+import { backendAddLoginCommand } from "@/lib/agents/agentAccountChoices";
 import {
 	providerDefaultRemoteLoginCmd,
 	providerLoginCmd,
@@ -6,7 +7,6 @@ import {
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
-import { shellQuote } from "@/lib/platform/shell";
 import type { AccountProfile, Provider, SshHostConfig } from "@/types";
 
 /** How a Chat pane signs its Agent's login in again: a command in a pane of
@@ -26,8 +26,9 @@ const SIGN_IN_NAME = /^[a-z0-9_-]{1,150}$/u;
 /**
  * How to sign the login an Agent runs on in again, where that login lives.
  * Undefined when it can't be told which login that is, so a sign-in never
- * lands in another one: a login of a remote backend whose folder no ID of it
- * names, or a Host this app does not know.
+ * lands in another one: an account this app no longer lists, a login of a
+ * remote backend whose folder no ID of it names, or a Host this app does not
+ * know.
  */
 export function chatSignIn({
 	provider,
@@ -50,6 +51,9 @@ export function chatSignIn({
 }): ChatSignIn | undefined {
 	if (!supportsAccounts(provider)) return undefined;
 	if (!remote) {
+		// An account this app no longer lists: its folder is unknown here, and a
+		// sign-in without one would replace the provider's default login.
+		if (referenceId && !localAccount) return undefined;
 		return { kind: "command", command: providerLoginCmd(provider, localAccount) };
 	}
 	if (!referenceId) {
@@ -62,17 +66,12 @@ export function chatSignIn({
 			: undefined;
 	}
 	const name = remote.loginDirectory?.slice(provider.length + 1);
-	if (
-		!name ||
-		!SIGN_IN_NAME.test(name) ||
-		!remote.backendProfileId ||
-		!PROVIDERS[provider].backendSignIn
-	)
-		return undefined;
-	return {
-		kind: "command",
-		command: `dure accounts add ${provider} --name ${shellQuote(name)} --backend ${shellQuote(remote.backendProfileId)}`,
-	};
+	const addLogin =
+		remote.backendProfileId &&
+		backendAddLoginCommand(provider, remote.backendProfileId);
+	if (!name || !SIGN_IN_NAME.test(name) || !addLogin) return undefined;
+	// Unquoted: the name needs no quotes, and Windows' cmd would pass them on.
+	return { kind: "command", command: `${addLogin} --name ${name}` };
 }
 
 /** The sign-in's button: whose login it signs in, and on which computer when

@@ -29,7 +29,6 @@ import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelect
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { resumeChoosesAccountAgain } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
-import { chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import type {
 	StructuredAgentPaneCommand,
 	StructuredAgentPaneSurface,
@@ -167,11 +166,6 @@ function StructuredAgentViewContent({
 		project?.kind === "ssh"
 			? sshHosts.find((host) => host.id === project.sshHostId)
 			: undefined;
-	const signInLabel = chatSignInLabel(
-		agent.provider,
-		currentAccount,
-		remoteHost?.name ?? backend?.profileId,
-	);
 	const accountFailure =
 		presentation.accountFailure ??
 		(localFailure?.scope === "account" ? localFailure.message : undefined);
@@ -193,7 +187,7 @@ function StructuredAgentViewContent({
 		presentation.runtimeRepair
 			? {
 					...presentation.runtimeRepair,
-					signInLabel,
+					signInLabel: presentation.recovery?.signIn ?? undefined,
 					run: (step) => {
 						if (step === "choose_account") setAccountMenuOpen(true);
 						else
@@ -238,7 +232,7 @@ function StructuredAgentViewContent({
 				...(presentation.recovery.signIn
 					? {
 							signIn: {
-								label: signInLabel,
+								label: presentation.recovery.signIn,
 								run: () => send({ kind: "sign_in" }, "conversation"),
 							},
 						}
