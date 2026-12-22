@@ -1,12 +1,10 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { reportManagedHook } from "./managed-hook-report.mjs";
+import { managedFence, managedStateReport, reportManagedHook } from "./managed-hook-report.mjs";
 import { enrollManagedLaunch } from "./managed-orchestration-launch.mjs";
 
 const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";
-const fenceKeys = ["workspace_id", "session_id", "runner_principal", "runner_instance",
-  "channel_epoch", "host_instance_id", "terminal_epoch"];
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/iu;
 const mainConversation = (input) => input && typeof input.conversation_id === "string"
   && uuid.test(input.conversation_id) && input.is_background_agent !== true
@@ -16,8 +14,8 @@ const mainConversation = (input) => input && typeof input.conversation_id === "s
 // prompt. Only a completed stop counts as a completed turn. A tool finishing,
 // a subprocess exiting or a cancelled generation does not.
 export function normalizeCursorReport(input, environment) {
-  const fence = Object.fromEntries(fenceKeys.map((key) => [key, environment[`HMUX_${key.toUpperCase()}`]]));
-  if (fenceKeys.some((key) => typeof fence[key] !== "string" || !fence[key])) return;
+  const fence = managedFence(environment);
+  if (!fence) return;
   if (!mainConversation(input)) return;
   let activity = "waiting";
   let attention = "none";
@@ -25,11 +23,8 @@ export function normalizeCursorReport(input, environment) {
   switch (input.hook_event_name) {
     case "sessionStart":
       // A delayed session-start hook must not end a turn already in flight.
-      return {
-        schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
-        report: { request_id: randomUUID(), identity_only: true,
-          conversation_identity: { provider_id: "cursor", conversation_id: input.conversation_id } },
-      };
+      return managedStateReport(fence, { request_id: randomUUID(), identity_only: true,
+        conversation_identity: { provider_id: "cursor", conversation_id: input.conversation_id } });
     case "beforeSubmitPrompt":
       activity = "working";
       break;
@@ -42,15 +37,11 @@ export function normalizeCursorReport(input, environment) {
     default:
       return;
   }
-  return {
-    schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
-    report: {
-      request_id: randomUUID(), identity_only: false, activity, attention, turn_completed: completed,
-      ...(activity === "working" ? { working_ttl_ms: "86400000" } : {}),
-      ...(completed ? { turn_completion_id: `${input.conversation_id}:${input.generation_id}` } : {}),
-      conversation_identity: { provider_id: "cursor", conversation_id: input.conversation_id },
-    },
-  };
+  return managedStateReport(fence, {
+    request_id: randomUUID(), activity, attention, turn_completed: completed,
+    ...(completed ? { turn_completion_id: `${input.conversation_id}:${input.generation_id}` } : {}),
+    conversation_identity: { provider_id: "cursor", conversation_id: input.conversation_id },
+  });
 }
 
 export async function enrollCursorSession(input, environment, run) {

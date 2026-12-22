@@ -3,8 +3,9 @@
 use super::CodexConnectionDriverError;
 use dure_app::AgentTurnFailureReasonV1;
 use hmux_client::{
-    AgentRuntimeActivity, AgentRuntimeAttention, AgentStartupGate, AgentStateReport,
-    AgentTurnFailure, ProviderConversationIdentity, SessionFence,
+    AGENT_STATE_REPORT_MAX_WORKING_TTL_MS, AgentRuntimeActivity, AgentRuntimeAttention,
+    AgentStartupGate, AgentStateReport, AgentTurnFailure, ProviderConversationIdentity,
+    SessionFence,
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf};
@@ -416,7 +417,7 @@ impl Lifecycle {
             report.identity_only = false;
             report.turn_completed = false;
             report.turn_completion_id = None;
-            report.working_ttl_ms = Some(86_400_000);
+            report.working_ttl_ms = Some(AGENT_STATE_REPORT_MAX_WORKING_TTL_MS);
             // A gate, a turn's failure and their attention are reported only
             // while the provider waits; the Host refuses them beside work. The
             // kept report repeats them once the work settles.
@@ -922,7 +923,8 @@ impl Lifecycle {
             turn_completed: completion.is_some(),
             turn_completion_id: completion,
             causality: None,
-            working_ttl_ms: (activity == AgentRuntimeActivity::Working).then_some(86_400_000),
+            working_ttl_ms: (activity == AgentRuntimeActivity::Working)
+                .then_some(AGENT_STATE_REPORT_MAX_WORKING_TTL_MS),
             conversation_identity: self.conversation_identity(fence),
             expected_observation: None,
             background_work: false,
