@@ -124,7 +124,7 @@ impl Local {
 
     /// The keys the endpoint must offer, when `ssh` can get that far. A jump
     /// host `ssh` would refuse is named first, with the command that enrols it.
-    fn pins(&self, located: &Located) -> Result<Vec<String>, String> {
+    pub(super) fn pins(&self, located: &Located) -> Result<Vec<String>, String> {
         if let Some(jump_host) = self.untrusted_jump_host(&located.destination)? {
             let UntrustedJumpHost { known_host, why, .. } = jump_host;
             let refusal = known_hosts::refusal(&known_host, true, &why);
@@ -158,7 +158,6 @@ impl Local {
     /// The keys a Host's endpoint must offer. The russh trust command and
     /// every libssh2 connection that carries no fingerprints both take this
     /// one lookup, so a Host trusted for remote Hmux is trusted here too.
-    #[cfg(not(windows))]
     pub(crate) fn host_fingerprints(
         &self,
         saved: SavedHost<'_>,

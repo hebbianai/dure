@@ -349,8 +349,7 @@ fn prepare_staging(opts: &crate::ssh::SshOptions) -> Result<PreparedStaging, Str
 }
 
 fn upload(opts: &crate::ssh::SshOptions, path: String, bytes: &[u8]) -> Result<(), String> {
-    crate::ssh::upload_once(opts, &path, bytes.to_vec())
-        .map(|_| ())
+    crate::ssh::upload(opts, &path, bytes, crate::ssh::UploadCheck::Sha256)
         .map_err(|error| format!("remote_hmux_provision_upload_failed: {error}"))
 }
 

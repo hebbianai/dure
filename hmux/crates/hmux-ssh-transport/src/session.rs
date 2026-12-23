@@ -141,12 +141,19 @@ fn key_exchanges() -> Vec<kex::Name> {
     exchanges
 }
 
+/// How often a quiet connection is asked whether it is still there, unless its
+/// config says otherwise. The third question without an answer ends it.
+pub(crate) const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+
 /// A client that asks for host keys of `known_types` first.
-pub(crate) fn client_config(known_types: &[String]) -> Arc<russh::client::Config> {
+pub(crate) fn client_config(
+    known_types: &[String],
+    keepalive_interval: Duration,
+) -> Arc<russh::client::Config> {
     Arc::new(russh::client::Config {
         // A phone's connection dies quietly. Without keepalives a session that
         // has already gone away stays open until a write eventually fails.
-        keepalive_interval: Some(Duration::from_secs(30)),
+        keepalive_interval: Some(keepalive_interval),
         keepalive_max: 3,
         preferred: russh::Preferred {
             kex: Cow::Owned(key_exchanges()),
@@ -588,6 +595,9 @@ pub struct SshExecConfig {
     /// because a deployment may install it under a path.
     pub command: String,
     pub connect_timeout: Duration,
+    /// How often a quiet connection is asked whether it is still there. After
+    /// three questions without an answer what runs over it ends.
+    pub keepalive_interval: Duration,
     /// How long a writer waits for a stalled channel to drain before giving
     /// up. `None` waits forever. Bounding it is safe here in a way that
     /// `SO_SNDTIMEO` is not: the wait happens before a frame is admitted, so
@@ -648,6 +658,7 @@ impl SshExecConfig {
             host_key,
             command: DEFAULT_GATEWAY_COMMAND.to_string(),
             connect_timeout: Duration::from_secs(20),
+            keepalive_interval: KEEPALIVE_INTERVAL,
             write_admission_timeout: None,
             still_wanted: StillWanted::default(),
             gateway: GatewayRequest::default(),
@@ -835,7 +846,7 @@ async fn connect_as(
     let connected = match proxy {
         None => {
             russh::client::connect(
-                client_config(&config.host_key.known_types),
+                client_config(&config.host_key.known_types, config.keepalive_interval),
                 (
                     destination.endpoint.host.as_str(),
                     destination.endpoint.port,
@@ -849,7 +860,7 @@ async fn connect_as(
             match proxy.into_async() {
                 Ok(stream) => {
                     let connecting = russh::client::connect_stream(
-                        client_config(&config.host_key.known_types),
+                        client_config(&config.host_key.known_types, config.keepalive_interval),
                         stream,
                         handler,
                     );
@@ -1340,7 +1351,7 @@ mod tests {
 
     #[test]
     fn russh_and_openssh_share_one_host_key_preference() {
-        let config = client_config(&[]);
+        let config = client_config(&[], KEEPALIVE_INTERVAL);
         let (sha_1, asked): (Vec<_>, Vec<_>) = HOST_KEY_ALGORITHMS
             .iter()
             .partition(|algorithm| algorithm.as_ref() == "ssh-rsa");
@@ -1366,7 +1377,7 @@ mod tests {
     fn a_host_is_asked_first_for_the_key_types_it_is_known_by() {
         let asked = |known: &[&str]| {
             let known = known.iter().map(|known| (*known).to_string());
-            client_config(&known.collect::<Vec<_>>())
+            client_config(&known.collect::<Vec<_>>(), KEEPALIVE_INTERVAL)
                 .preferred
                 .key
                 .iter()

@@ -97,14 +97,14 @@ type RemoteLocation = (
 /// easily thirty round trips per directory. The same questions are one
 /// shell command on the box, answered in one round trip.
 struct RemoteLocations<'a> {
-    session: &'a ssh2::Session,
+    opts: &'a crate::ssh::SshOptions,
     cache: HashMap<String, Option<RemoteLocation>>,
 }
 
 impl<'a> RemoteLocations<'a> {
-    fn new(session: &'a ssh2::Session) -> Self {
+    fn new(opts: &'a crate::ssh::SshOptions) -> Self {
         Self {
-            session,
+            opts,
             cache: HashMap::new(),
         }
     }
@@ -113,7 +113,7 @@ impl<'a> RemoteLocations<'a> {
         if let Some(known) = self.cache.get(cwd) {
             return known.clone();
         }
-        match remote_location(self.session, cwd) {
+        match remote_location(self.opts, cwd) {
             RemoteAnswer::Answered(location) => {
                 self.cache.insert(cwd.to_string(), location.clone());
                 location
@@ -695,7 +695,7 @@ enum RemoteAnswer {
     Unanswered,
 }
 
-fn remote_location(session: &ssh2::Session, cwd: &str) -> RemoteAnswer {
+fn remote_location(opts: &crate::ssh::SshOptions, cwd: &str) -> RemoteAnswer {
     let original = cwd.trim();
     if !Path::new(original).is_absolute() {
         return RemoteAnswer::Answered(None);
@@ -705,7 +705,7 @@ fn remote_location(session: &ssh2::Session, cwd: &str) -> RemoteAnswer {
         "sh -c {}",
         crate::shell_words::quote(&remote_location_script(original))
     );
-    match crate::ssh::exec_on(session, &command) {
+    match crate::ssh::exec_once(opts, &command) {
         Ok(result) if result.code == 0 => {
             RemoteAnswer::Answered(parse_remote_location(original, &result.stdout))
         }
@@ -2677,7 +2677,7 @@ pub fn list_remote(
     let mut scan = RemoteScan {
         sftp: &sftp,
         host_id,
-        locations: RemoteLocations::new(sftp.session()),
+        locations: RemoteLocations::new(opts),
         minimum_mtime: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()

@@ -426,11 +426,11 @@ fn route_while(
             shell_words::quote(&serde_json::to_string(&paths).map_err(|e| e.to_string())?),
         );
         go_on()?;
-        let result = super::ssh::exec_once_with_timeout(
-            &opts,
-            &command,
-            std::time::Duration::from_secs(330),
-        )?;
+        let budget = super::ssh::ExecBudget {
+            timeout: std::time::Duration::from_secs(330),
+            ..super::ssh::DEFAULT_BUDGET
+        };
+        let result = super::ssh::exec_once_within(&opts, &command, None, budget)?;
         if result.code != 0 {
             return Err(format!(
                 "session_file_remote_route_failed: {}",
@@ -658,8 +658,7 @@ pub(crate) fn ssh_upload_files_to_directory(
 ) -> Result<Vec<String>, String> {
     let decoded = decode_payloads(files)?;
     validate_publish_file_names(&decoded)?;
-    let session = super::ssh::acquire(&opts)?;
-    let created = super::ssh::exec_on(&session, &remote_publish_directory_command(&directory))?;
+    let created = super::ssh::exec_once(&opts, &remote_publish_directory_command(&directory))?;
     if created.code != 0 {
         return Err(format!(
             "dropped_files_remote_directory_create_failed: {}",
@@ -671,27 +670,18 @@ pub(crate) fn ssh_upload_files_to_directory(
     let (staged_paths, destination_paths) = remote_publish_paths(&staging, &parent, &decoded);
 
     for (path, file) in staged_paths.iter().zip(&decoded) {
-        match super::ssh::upload_on(&session, path, &file.data) {
-            Ok(uploaded) if uploaded == *path => {}
-            Ok(_) => {
-                let _ = super::ssh::exec_on(&session, &cleanup);
-                return Err(
-                    "dropped_files_remote_path_mismatch: upload returned another path".to_string(),
-                );
-            }
-            Err(error) => {
-                let _ = super::ssh::exec_on(&session, &cleanup);
-                return Err(error);
-            }
+        if let Err(error) = super::ssh::upload(&opts, path, &file.data, super::ssh::UploadCheck::Size) {
+            let _ = super::ssh::exec_once(&opts, &cleanup);
+            return Err(error);
         }
     }
 
-    let published = super::ssh::exec_on(
-        &session,
+    let published = super::ssh::exec_once(
+        &opts,
         &remote_publish_command(&staging, &staged_paths, &destination_paths),
     )?;
     if published.code != 0 {
-        let _ = super::ssh::exec_on(&session, &cleanup);
+        let _ = super::ssh::exec_once(&opts, &cleanup);
         return Err(format!(
             "dropped_files_remote_publish_failed: {}",
             published.stderr.trim()
@@ -701,7 +691,7 @@ pub(crate) fn ssh_upload_files_to_directory(
 }
 
 /// Uploads terminal-dropped files to a fresh private directory on the remote
-/// host and returns their absolute paths, over one connection.
+/// host and returns their absolute paths.
 ///
 /// This is the remote half of a terminal file drop. The retired interactive
 /// SSH session daemon used to own it; keying on connect options instead means
@@ -757,8 +747,8 @@ pub(crate) fn paste_on_remote_box(
         .ok_or_else(|| "session_file_paths_invalid: the route gave no path".to_string())
 }
 
-/// Upload `decoded` to a fresh private directory on the remote host, over one
-/// connection, and answer their absolute paths there.
+/// Upload `decoded` to a fresh private directory on the remote host and answer
+/// their absolute paths there.
 fn upload_to_temp_directory(
     opts: &super::ssh::SshOptions,
     decoded: &[DecodedDroppedFile],
@@ -767,7 +757,7 @@ fn upload_to_temp_directory(
 }
 
 /// [`upload_to_temp_directory`], asking `go_on` before it connects and again before it
-/// writes anything there.
+/// writes each file there.
 fn upload_while(
     opts: &super::ssh::SshOptions,
     decoded: &[DecodedDroppedFile],
@@ -775,9 +765,7 @@ fn upload_while(
 ) -> Result<Vec<String>, String> {
     validate_publish_file_names(decoded)?;
     go_on()?;
-    let session = super::ssh::acquire(opts)?;
-    go_on()?;
-    let created = super::ssh::exec_on(&session, &remote_drop_directory_command())?;
+    let created = super::ssh::exec_once(opts, &remote_drop_directory_command())?;
     if created.code != 0 {
         return Err(format!(
             "dropped_files_remote_directory_create_failed: {}",
@@ -792,18 +780,11 @@ fn upload_while(
         .collect();
 
     for (path, file) in paths.iter().zip(decoded) {
-        match super::ssh::upload_on(&session, path, &file.data) {
-            Ok(uploaded) if uploaded == *path => {}
-            Ok(_) => {
-                let _ = super::ssh::exec_on(&session, &cleanup);
-                return Err(
-                    "dropped_files_remote_path_mismatch: upload returned another path".to_string(),
-                );
-            }
-            Err(error) => {
-                let _ = super::ssh::exec_on(&session, &cleanup);
-                return Err(error);
-            }
+        let uploaded = go_on()
+            .and_then(|()| super::ssh::upload(opts, path, &file.data, super::ssh::UploadCheck::Size));
+        if let Err(error) = uploaded {
+            let _ = super::ssh::exec_once(opts, &cleanup);
+            return Err(error);
         }
     }
 

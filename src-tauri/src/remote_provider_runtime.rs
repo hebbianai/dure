@@ -247,7 +247,7 @@ pub(crate) fn ensure(
         start,
         settings,
         &mut |command, stdin| {
-            crate::ssh::exec_once_within(opts, command, stdin, crate::ssh::ExecBudget::DEFAULT)
+            crate::ssh::exec_once_within(opts, command, stdin, crate::ssh::DEFAULT_BUDGET)
         },
     )
 }

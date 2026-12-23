@@ -5,16 +5,29 @@
 mod query;
 
 use crate::{remote_path::RemotePosixPath, shell_words, ssh};
+use hmux_ssh_transport::{SshExecDialer, SshFrameReader, SshFrameWriter};
+use hmux_client::transport::{FrameReader, FrameWriter};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 const CLIENT: &str = include_str!("remote_github/client.py");
 const SERVER: &str = include_str!("remote_github/server.py");
 const MAX_REQUEST: u64 = 16_384;
+/// How long the remote side may take for each line. It says that it is there
+/// every ten seconds.
+const LINE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The bridge's stdin and stdout, on the Host's shared SSH connection. The
+/// remote side ends when it is dropped.
+struct Transport {
+    reader: BufReader<SshFrameReader>,
+    writer: SshFrameWriter,
+}
 
 struct Bridge {
     directory: String,
@@ -77,7 +90,7 @@ fn ensure(
     if let Some(bridge) = bridges.get(&key) {
         return Ok(Some(bridge.directory.clone()));
     }
-    let Some((session, transport, repository)) = connect(opts, &directory, cwd, None)? else {
+    let Some((mut transport, repository)) = connect(opts, &directory, cwd, None)? else {
         return Ok(None);
     };
     let alive = Arc::new(AtomicBool::new(true));
@@ -87,20 +100,18 @@ fn ensure(
     let cwd = cwd.to_owned();
     std::thread::Builder::new().name("remote-github".into()).spawn(move || {
         let _liveness = liveness;
-        let mut connection = (session, transport);
         // ponytail: one worker per scope lives until the desktop exits, as did
         // the original bridge. Add session leases if inactive scopes accumulate.
         loop {
-            if let Err(error) = serve(&mut connection.1, &repository) {
+            if let Err(error) = serve(&mut transport, &repository) {
                 eprintln!("remote_github_disconnected: {error}");
             }
-            let _ = connection.1.get_mut().close();
-            drop(connection);
+            drop(transport);
             let mut delay = 1;
-            connection = loop {
-                std::thread::sleep(std::time::Duration::from_secs(delay));
+            transport = loop {
+                std::thread::sleep(Duration::from_secs(delay));
                 match connect(&options, &bridge_directory, &cwd, Some(&repository)) {
-                    Ok(Some((session, transport, _))) => break (session, transport),
+                    Ok(Some((transport, _))) => break transport,
                     Ok(None) => eprintln!("remote_github_reconnect: GitHub origin is unavailable"),
                     Err(error) => eprintln!("remote_github_reconnect: {error}"),
                 }
@@ -123,9 +134,7 @@ fn connect(
     directory: &str,
     cwd: &str,
     expected_repository: Option<&str>,
-) -> Result<Option<(ssh2::Session, BufReader<ssh2::Channel>, String)>, String> {
-    let session = ssh::connect(opts)?;
-    session.set_timeout(30_000);
+) -> Result<Option<(Transport, String)>, String> {
     let script = format!(
         "CLIENT_SOURCE = {}\n{SERVER}",
         serde_json::to_string(CLIENT).map_err(|error| error.to_string())?
@@ -136,20 +145,20 @@ fn connect(
         shell_words::quote(directory),
         shell_words::quote(cwd)
     );
-    let mut transport = session
-        .channel_session()
-        .map_err(|error| error.to_string())?;
-    transport
-        .exec(&command)
-        .map_err(|error| error.to_string())?;
-    let mut transport = BufReader::new(transport);
-    let hello = read_request(&mut transport)?;
+    let mut config = ssh::command::config_for(opts)?;
+    config.command = command;
+    config.write_admission_timeout = Some(LINE_TIMEOUT);
+    let halves = SshExecDialer::open_halves(config).map_err(|error| error.to_string())?;
+    let mut transport = Transport {
+        reader: BufReader::new(halves.reader),
+        writer: halves.writer,
+    };
+    let hello = transport.read_request()?;
     let Some(repository) = hello
         .get("origin")
         .and_then(Value::as_str)
         .and_then(query::repository)
     else {
-        let _ = transport.get_mut().close();
         return Ok(None);
     };
     if hello.get("directory").and_then(Value::as_str) != Some(directory) {
@@ -158,16 +167,16 @@ fn connect(
     if expected_repository.is_some_and(|expected| expected != repository) {
         return Err("remote GitHub origin changed from the pinned repository".into());
     }
-    write_response(&mut transport, &json!({"ready": true}))?;
-    if read_request(&mut transport)? != json!({"listening": true}) {
+    transport.write_response(&json!({"ready": true}))?;
+    if transport.read_request()? != json!({"listening": true}) {
         return Err("remote GitHub listener did not become ready".into());
     }
-    Ok(Some((session, transport, repository)))
+    Ok(Some((transport, repository)))
 }
 
-fn serve(transport: &mut BufReader<ssh2::Channel>, repository: &str) -> Result<(), String> {
+fn serve(transport: &mut Transport, repository: &str) -> Result<(), String> {
     loop {
-        let request = read_request(transport)?;
+        let request = transport.read_request()?;
         let response = if request == json!({"heartbeat": true}) {
             json!({"ready": true})
         } else {
@@ -176,7 +185,7 @@ fn serve(transport: &mut BufReader<ssh2::Channel>, repository: &str) -> Result<(
             }))
         };
         // Reconnect the transport, never replay a GitHub command.
-        write_response(transport, &response)?;
+        transport.write_response(&response)?;
     }
 }
 
@@ -191,13 +200,22 @@ fn read_request(reader: &mut impl BufRead) -> Result<Value, String> {
     serde_json::from_slice(&bytes).map_err(|_| "remote GitHub request is invalid".into())
 }
 
-fn write_response(writer: &mut BufReader<ssh2::Channel>, value: &Value) -> Result<(), String> {
-    serde_json::to_writer(writer.get_mut(), value).map_err(|error| error.to_string())?;
-    writer
-        .get_mut()
-        .write_all(b"\n")
-        .and_then(|()| writer.get_mut().flush())
-        .map_err(|error| error.to_string())
+impl Transport {
+    fn read_request(&mut self) -> Result<Value, String> {
+        if self.reader.buffer().is_empty() {
+            self.reader
+                .get_mut()
+                .wait_readable(Some(LINE_TIMEOUT))
+                .map_err(|error| error.to_string())?;
+        }
+        read_request(&mut self.reader)
+    }
+
+    fn write_response(&mut self, value: &Value) -> Result<(), String> {
+        let mut line = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+        line.push(b'\n');
+        self.writer.write_frame(&line).map_err(|error| error.to_string())
+    }
 }
 
 #[cfg(test)]

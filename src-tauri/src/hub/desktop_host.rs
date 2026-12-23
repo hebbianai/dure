@@ -201,7 +201,7 @@ fn paste_by_upload(
     let opts = match crate::remote_hmux::hub_remote_target(host)
         .and_then(|target| target.checkout_options())
     {
-        Ok(opts) => opts,
+        Ok(opts) => opts.for_a_phone(),
         Err(detail) => return route_refusal(&detail),
     };
     let file_name = format!("pasted-image.{}", kind.extension());

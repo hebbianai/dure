@@ -106,7 +106,6 @@ export interface SshConnectOpts {
 	knownHostsName?: string;
 	/** How the alias reached that machine then. */
 	routeDigest?: string;
-	passphrase?: string;
 	/** 원격 hebbian-session 데몬 경로(있으면 지속). 없으면 생 셸. */
 	sessionBin?: string;
 	/** 데몬 세션 id */

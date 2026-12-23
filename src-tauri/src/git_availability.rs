@@ -134,10 +134,11 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let _ = stream.write_all(b"not an SSH server\r\n");
         });
+        let key = tempfile::NamedTempFile::new().unwrap();
         let result = git_availability(Some(crate::ssh::SshOptions {
             host: "127.0.0.1".into(), port: Some(port), user: "fixture".into(),
-            auth: Some("key".into()), key_path: Some("/no-fixture-key".into()),
-            secret_id: None, password: None, passphrase: None,
+            auth: Some("key".into()), key_path: Some(key.path().display().to_string()),
+            secret_id: None, password: None, for_phone: false,
             // A pinned key, so the connection is dialled and meets the
             // fixture rather than stopping at the known_hosts lookup.
             host_key_fingerprints: vec!["SHA256:fixture-pin-that-no-server-offers".into()],

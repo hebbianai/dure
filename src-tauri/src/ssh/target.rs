@@ -55,7 +55,7 @@ impl SshTargetRequest {
             secret_id: self.secret_id.clone(),
             password: None,
             key_path: self.key_path.clone(),
-            passphrase: None,
+            for_phone: false,
             host_key_fingerprints: self.host_key_fingerprints.clone(),
             ssh_config_alias: self.ssh_config_alias.clone(),
             known_hosts_name: self.known_hosts_name.clone(),
@@ -124,7 +124,7 @@ mod tests {
         assert_eq!(options.host_key_fingerprints, target.host_key_fingerprints);
         assert_eq!(options.ssh_config_alias, None);
         assert!(options.password.is_none());
-        assert!(options.passphrase.is_none());
+        assert!(!options.for_phone);
     }
 
     #[test]

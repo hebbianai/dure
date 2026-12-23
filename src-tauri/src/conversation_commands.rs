@@ -111,7 +111,7 @@ pub(crate) async fn ssh_provider_conversation_metadata(
             &opts,
             &command,
             Some(request.as_str()),
-            ssh::ExecBudget::DEFAULT,
+            ssh::DEFAULT_BUDGET,
         )
     })
     .await

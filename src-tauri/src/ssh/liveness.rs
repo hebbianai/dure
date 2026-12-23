@@ -4,10 +4,8 @@
 //!
 //! libssh2 never reads a reply to its keepalives, so a keepalive cannot tell
 //! this client that the server stopped answering. What it does is put data on
-//! the link. libssh2 sends one itself when it is due and a blocking call waits
-//! on the socket. Non-blocking work that waits on a quiet remote, such as a
-//! command `exec` runs, sends one through [`keep_alive`]. The OS of a dialled
-//! socket drops the connection once data has waited [`UNACKNOWLEDGED_LIMIT`]
+//! the link: libssh2 sends one when it is due and a blocking call waits on the
+//! socket. The OS of a dialled socket drops the connection once data has waited [`UNACKNOWLEDGED_LIMIT`]
 //! for an acknowledgement ([`bound_unacknowledged`]). The work then fails on
 //! the socket about 45 s after the server last answered, instead of waiting
 //! for its deadline.
@@ -27,50 +25,6 @@ const UNACKNOWLEDGED_LIMIT: Duration = Duration::from_secs(30);
 /// hours.
 pub(super) fn configure(session: &Session) {
     session.set_keepalive(false, KEEPALIVE_INTERVAL_S);
-}
-
-/// A keepalive on `session` when one is due and its socket has room for it,
-/// otherwise nothing. An error means the link is gone.
-///
-/// libssh2 builds a keepalive in its own stack frame. If the socket took only
-/// part of one, libssh2 would keep the rest pending under that frame's address
-/// and refuse every other packet until a send from the same address finished
-/// it. A keepalive that waits for room goes out whole.
-pub(super) fn keep_alive(session: &Session) -> Result<(), String> {
-    if !has_room_to_send(session) {
-        return Ok(());
-    }
-    session
-        .keepalive_send()
-        .map(drop)
-        .map_err(|error| format!("keepalive: {error}"))
-}
-
-/// Whether `socket` would take a write now. A socket in error is left to the
-/// reads and writes that report it.
-#[cfg(unix)]
-fn has_room_to_send(socket: &impl std::os::fd::AsRawFd) -> bool {
-    let mut descriptor = libc::pollfd {
-        fd: socket.as_raw_fd(),
-        events: libc::POLLOUT,
-        revents: 0,
-    };
-    // SAFETY: one valid `pollfd` for one descriptor, and no wait.
-    let ready = unsafe { libc::poll(&raw mut descriptor, 1, 0) };
-    ready > 0 && descriptor.revents & libc::POLLOUT != 0
-}
-
-#[cfg(windows)]
-fn has_room_to_send(socket: &impl std::os::windows::io::AsRawSocket) -> bool {
-    use windows::Win32::Networking::WinSock::{WSAPoll, POLLWRNORM, SOCKET, WSAPOLLFD};
-    let mut descriptor = WSAPOLLFD {
-        fd: SOCKET(socket.as_raw_socket() as usize),
-        events: POLLWRNORM,
-        revents: Default::default(),
-    };
-    // SAFETY: one valid `WSAPOLLFD` for one socket, and no wait.
-    let ready = unsafe { WSAPoll(&raw mut descriptor, 1, 0) };
-    ready > 0 && descriptor.revents.0 & POLLWRNORM.0 != 0
 }
 
 /// Has the OS drop `stream`'s connection once data has waited
@@ -162,36 +116,6 @@ mod platform {
 
     pub(super) fn bound_unacknowledged(_: &TcpStream, _: Duration) -> io::Result<()> {
         Ok(())
-    }
-}
-
-#[cfg(all(test, unix))]
-mod room_tests {
-    use super::*;
-    use std::io::Write as _;
-    use std::net::TcpListener;
-
-    #[test]
-    fn a_keepalive_waits_while_the_send_buffer_is_full() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let _peer = listener.accept().unwrap();
-        assert!(has_room_to_send(&stream));
-
-        // The peer never reads. Data in flight can still free room as it is
-        // acknowledged, so write until the peer's window is closed too and
-        // the socket stays without room.
-        stream.set_nonblocking(true).unwrap();
-        let chunk = [0_u8; 64 * 1024];
-        let full = (0..1_000).any(|_| {
-            while stream.write(&chunk).is_ok() {}
-            !has_room_to_send(&stream) && {
-                std::thread::sleep(Duration::from_millis(20));
-                !has_room_to_send(&stream)
-            }
-        });
-
-        assert!(full, "a full send buffer still reported room");
     }
 }
 

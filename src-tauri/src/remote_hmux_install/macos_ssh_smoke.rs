@@ -123,12 +123,11 @@ fn provisions_a_mac_and_keeps_a_managed_session_across_ssh_connections() {
     assert_eq!(repeated.build_id, installed.build_id);
     println!("Provisioned {} over SSH", installed.build_id);
 
-    let session = crate::ssh::acquire(&options).expect("SSH session");
-    let helper = crate::remote_git_checkout_helper::ensure_from_resources(resources, &session)
+    let helper = crate::remote_git_checkout_helper::ensure_from_resources(resources, &options)
         .expect("checkout helper over SSH");
     assert!(helper.starts_with(&fixture.home));
     let host = RemoteCheckoutHost::with_helper(
-        session,
+        options.clone(),
         helper,
         installed.runtime().home().clone(),
         Some(installed.runtime().executable().clone()),
