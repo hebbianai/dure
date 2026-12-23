@@ -364,11 +364,9 @@ pub fn find_local_candidates(missing_path: &str, limit: usize) -> Vec<String> {
 
     // git ls-files는 빠르고 .gitignore를 따른다(node_modules/target 제외).
     // 저장소가 아니면 깊이 제한 순회로 대체한다.
-    let listed = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&root)
-        .arg("ls-files")
-        .arg("-z")
+    let mut list = std::process::Command::new("git");
+    list.arg("-C").arg(&root).arg("ls-files").arg("-z");
+    let listed = hebbian_bounded_process::without_console_window(&mut list)
         .output()
         .ok()
         .filter(|o| o.status.success())

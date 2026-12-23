@@ -3,6 +3,7 @@ use std::process::Command;
 
 use crate::shell_words;
 use dure_app::worktree_directory_name;
+use hebbian_bounded_process::without_console_window;
 use serde::{Deserialize, Serialize};
 
 /// Child Git commands must not inherit repository-routing variables from the
@@ -68,7 +69,7 @@ pub(crate) fn run_git(repo: &str, args: &[&str]) -> Result<String, String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(repo).args(args);
     scrub_git_environment(&mut command);
-    let out = command
+    let out = without_console_window(&mut command)
         .output()
         .map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
@@ -95,7 +96,9 @@ pub struct ExecOut {
 /// Run an arbitrary git subcommand in `repo`, returning combined output +
 /// exit code (never errors on non-zero — the caller shows stderr to the user).
 pub fn exec(repo: &str, args: &[String]) -> ExecOut {
-    match Command::new("git").arg("-C").arg(repo).args(args).output() {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(repo).args(args);
+    match without_console_window(&mut command).output() {
         Ok(out) => ExecOut {
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -510,7 +513,8 @@ fn ignored_names(dir: &str, names: &[String]) -> std::collections::HashSet<Strin
     if names.is_empty() {
         return std::collections::HashSet::new();
     }
-    let mut child = match Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(dir)
         .args(["check-ignore", "--stdin", "-z"])
@@ -519,9 +523,8 @@ fn ignored_names(dir: &str, names: &[String]) -> std::collections::HashSet<Strin
         .env_remove("GIT_INDEX_FILE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
+        .stderr(std::process::Stdio::null());
+    let mut child = match without_console_window(&mut command).spawn() {
         Ok(child) => child,
         Err(_) => return std::collections::HashSet::new(),
     };

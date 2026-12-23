@@ -9,6 +9,7 @@ use crate::control_plane::{
     SESSION_PROBE_QUANTUM, inspect_local_sessions_exact_streaming, inspection_from_probe,
     validate_exact_probe_targets,
 };
+use crate::runtime_broker::without_console_window;
 use crate::{
     ExactSessionProbeBatchError, ExactSessionProbeResult, LocalSessionCatalog, SessionDescriptor,
     SessionLifecycle, SessionProbeStatus, SessionSelector, inspect_local_sessions_exact,
@@ -399,6 +400,8 @@ impl ExactDiscoveryWorker {
             .arg("--discovery-root")
             .arg(discovery_root)
             .args(self.arguments.iter());
+        // The app asks every few seconds, each time through a new worker.
+        without_console_window(&mut command);
         command
     }
 }
