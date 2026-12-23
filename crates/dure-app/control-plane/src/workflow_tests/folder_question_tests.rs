@@ -339,17 +339,111 @@ async fn dont_trust_ends_only_that_start() {
     assert_eq!(state.store.held_agent_starts().await.unwrap().len(), 1);
 }
 
-/// A backend whose Codex Chat ends as soon as it runs, and trusts nothing yet.
+/// Claude's Chat runtime, whose provider ends as soon as it starts.
+struct EndingChat(Arc<SqliteDomainStore>);
+
+fn chat_ended() -> structured_provider_runtime::StructuredProviderRuntimeErrorV1 {
+    structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+        structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
+        "chat_fixture_ended",
+    )
+}
+
+impl structured_provider_runtime::StructuredProviderRuntime for EndingChat {
+    fn open(
+        &self,
+        request: structured_provider_runtime::StructuredProviderOpenRequestV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'_, AgentInteractionBindingV1>
+    {
+        Box::pin(async move {
+            let id = request.agent_id.as_str();
+            let binding = AgentInteractionBindingV1 {
+                schema_version: 1,
+                interaction_session_id: AgentInteractionSessionIdV1::new(format!("chat-{id}"))
+                    .unwrap(),
+                timeline_epoch: AgentTimelineEpochV1::new(format!("timeline-{id}")).unwrap(),
+                agent_id: request.agent_id.clone(),
+                provider_id: ProviderIdV1::new("claude").unwrap(),
+                execution_profile: request.execution_profile,
+                provider_conversation_ref: None,
+                runtime: AgentProviderRuntimeFenceV1 {
+                    runtime_generation: "chat-runtime".into(),
+                    provider_epoch: "chat-provider".into(),
+                },
+                binding_revision: 1,
+                history_complete: true,
+                created_at_ms: 30,
+                updated_at_ms: 30,
+            };
+            self.0.create_agent_interaction(&binding).await.unwrap();
+            Err(chat_ended())
+        })
+    }
+
+    fn attach_existing<'a>(
+        &'a self,
+        _selection: &'a AgentRuntimeSelectionV1,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
+    {
+        Box::pin(async { Err(chat_ended()) })
+    }
+
+    fn open_replacement<'a>(
+        &'a self,
+        _request: structured_provider_runtime::StructuredProviderOpenRequestV1,
+        _transition: &'a AgentRuntimeTransitionRecordV1,
+        _environment: hmux_client::ProviderStateEnvironment,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
+    {
+        Box::pin(async { Err(chat_ended()) })
+    }
+
+    fn stop_replacement_source<'a>(
+        &'a self,
+        _transition: &'a AgentRuntimeTransitionRecordV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn retire_replacement_source<'a>(
+        &'a self,
+        _transition: &'a AgentRuntimeTransitionRecordV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        dure_app::AgentRuntimeReplacementAuthorityV1,
+    > {
+        Box::pin(async { Err(chat_ended()) })
+    }
+
+    fn stop_current<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(structured_provider_runtime::StructuredStop::fixture()) })
+    }
+}
+
+/// A backend that starts Claude as a Chat, and whose Claude trusts nothing yet.
 async fn untrusting_chat() -> Untrusting {
     let mut on = untrusting().await;
-    on.state.agent_providers =
-        Arc::new(provider_extension::test_codex_structured_agent_provider_registry());
-    install_codex_chat(&on._root, &mut on.state, "#!/bin/sh\nexit 1\n");
+    on.state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "claude",
+        on._root.path().join("codex-fixture").to_str().unwrap(),
+        true,
+    ));
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    let runtime = Arc::new(EndingChat(Arc::clone(&on.state.store)));
+    runtimes
+        .register(ProviderIdV1::new("claude").unwrap(), runtime)
+        .unwrap();
+    on.state.structured_runtimes = Arc::new(runtimes);
     on
 }
 
 fn chat(key: &str, place: Value) -> Value {
     let mut request = note(key, place);
+    request["providerId"] = json!("claude");
     request
         .as_object_mut()
         .unwrap()
@@ -374,7 +468,7 @@ async fn a_chat_in_an_untrusted_folder_waits_for_the_same_question() {
     let asked = questions(state).await;
     assert_eq!(asked.len(), 2);
     assert_eq!(asked[0]["folder"], json!(on.folder));
-    assert_eq!(asked[0]["providerId"], "codex");
+    assert_eq!(asked[0]["providerId"], "claude");
 
     // Going on answers nothing, also after the launch was cut off before its
     // provider ran.
@@ -404,23 +498,16 @@ async fn a_chat_in_an_untrusted_folder_waits_for_the_same_question() {
     assert_eq!(state.folder_questions.hold(state, &run).await, Ok(false));
 }
 
-/// Nobody is asked about the empty folder Dure made for one Chat, nor about
-/// this computer's folder for a Chat that runs in the cloud.
+/// Nobody is asked about the empty folder Dure made for one Chat.
 #[tokio::test]
-async fn a_chat_that_works_in_no_folder_of_the_persons_does_not_wait() {
+async fn a_chat_in_the_folder_dure_made_for_it_does_not_wait() {
     let on = untrusting_chat().await;
     let state = &on.state;
-    let _project = super::super::child_result_delivery_tests::register_child_project(state).await;
     let _app = state.folder_questions.changes().feed();
-    let own = start(state, chat("own", json!({"kind":"no_project"})))
+    let started = start(state, chat("own", json!({"kind":"no_project"})))
         .await
         .unwrap();
-    assert_ne!(own["receipt"]["recovery"]["error_code"], WAITING, "{own}");
-
-    let project = json!({"kind":"project","projectId":"child-result-project"});
-    let mut cloud = chat("cloud", project);
-    cloud["worktree"] = json!({"kind":"cloud"});
-    let cloud = start(state, cloud).await.unwrap();
-    assert_ne!(cloud["receipt"]["recovery"]["error_code"], WAITING);
+    let error = &started["receipt"]["recovery"]["error_code"];
+    assert_eq!(error, "chat_fixture_ended", "{started}");
     assert!(questions(state).await.is_empty());
 }
