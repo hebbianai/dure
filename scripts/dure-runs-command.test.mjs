@@ -6,7 +6,8 @@ import { defaultAgentRunName } from "../cli/lib/agent-run.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
-import { sameAgentExecutionProfile } from "../cli/lib/contracts/agent-runtime.mjs";
+import { agentRuntimeChangeOutcome, agentRuntimeRestartChange, sameAgentExecutionProfile,
+} from "../cli/lib/contracts/agent-runtime.mjs";
 import { MANAGED_REHOST_RUNNING_EXIT_CODE, formatManagedRehostNamed } from "../cli/lib/managed-rehost-named.mjs";
 import { CONVERSATION_RESOLVE_CAPABILITY } from "../cli/lib/conversation-holders.mjs";
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
@@ -508,6 +509,21 @@ describe("durable Run commands", () => {
     const { report } = await failedRestart("agent_runtime_transition_conflict", after);
     expect(report).toMatchObject({ ok: false, recovery: { state: "unknown", backendExecution: "unconfirmed" } });
     expect(runsCommandExitCode(report)).toBe(2);
+  });
+
+  it.each([
+    ["g-1", "g-1", "under_way", "completed"],
+    // The backend fills in the generation a source does not record.
+    [null, "g-1", "under_way", "completed"],
+    ["g-1", "g-2", "unknown", "unknown"],
+  ])("knows a restart by its login (generation %s, then %s) (#3702)", (before, after, underWay, done) => {
+    const login = (generation) => ({ kind: "credential_reference", reference_id: "acc-1", credential_generation: generation });
+    const f = fixture();
+    const source = { ...f.runtime.receipt, executionProfile: login(before) };
+    const change = agentRuntimeRestartChange(source);
+    expect(agentRuntimeChangeOutcome({ ...restartAt("admitted", f), targetExecutionProfile: login(after) }, change)).toBe(underWay);
+    expect(agentRuntimeChangeOutcome({ ...f.runtime, receipt: { ...source, executionProfile: login(after),
+      selectionRevision: source.selectionRevision + 1 } }, change)).toBe(done);
   });
 
   it("says a restart whose target did not start left nothing running, when only the runtime shows it (#3702)", async () => {
