@@ -6,7 +6,7 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 pub use dure_provider_profile::usage_check::collector::AccountLoginUsage;
 pub use dure_provider_profile::usage_check::CodexRateLimitUsage;
@@ -19,30 +19,6 @@ const PRIMARY_CODEX_LIMIT_ID: &str = "codex";
 
 type TokenCounts = (u64, u64, u64, u64);
 type DatedTokenCounts = (TokenCounts, String);
-
-/// One quota an Antigravity account reported (#1925): a window over a group
-/// of models, such as the Gemini models' five hours.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AntigravityUsageBucket {
-    /// agy's ID for the quota, such as `gemini-5h`.
-    pub id: String,
-    /// The quota's name, as agy shows it.
-    pub name: String,
-    /// The group of models it limits, as agy names it.
-    pub group: String,
-    /// agy's name for its window, such as `5h` or `weekly`.
-    pub window: String,
-    pub used_percent: f64,
-    /// Epoch seconds; `None` when agy reports no reset.
-    pub resets_at: Option<u64>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AntigravityUsageReading {
-    pub buckets: Vec<AntigravityUsageBucket>,
-}
 
 #[derive(Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
