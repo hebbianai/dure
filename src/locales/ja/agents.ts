@@ -641,7 +641,7 @@ export const agents: Record<string, string> = {
 	"agents.startFailure.terminalThere": "{host} のターミナルで {provider} が起動しませんでした。",
 	"agents.startFailure.notConnected": "{provider} は起動しましたが、Dure が接続できませんでした。",
 	"agents.startFailure.messageNotDelivered": "エージェントは起動しましたが、メッセージが届きませんでした。",
-	"agents.startFailure.folderWaiting": "エージェントを実行するコンピューターの Dure で、フォルダーを信頼するか回答すると、エージェントが開始されます。",
+	"agents.startFailure.folderWaiting": "エージェントは、フォルダーを信頼するかどうかの回答を待っています。エージェントを実行するコンピューターの Dure で回答してください。",
 	"agents.startFailure.folderNotTrusted": "フォルダーが信頼されなかったため、エージェントは開始されませんでした。",
 	"agents.folderTrust.title": "{provider} にこのフォルダーを信頼させますか？",
 	"agents.folderTrust.account": "アカウント：{account}",

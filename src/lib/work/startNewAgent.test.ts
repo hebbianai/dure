@@ -1,4 +1,5 @@
 import { t } from "@/lib/i18n";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { readNewAgentAttempt } from "./newAgentAttempt";
@@ -348,7 +349,10 @@ describe("New's shared start adapter", () => {
 					.mockResolvedValueOnce(response({ state: "inspect_before_retry" }))
 					.mockResolvedValueOnce(response());
 				const started = startNewAgent(request());
-				await vi.advanceTimersByTimeAsync(4_800);
+				await vi.advanceTimersByTimeAsync(1_400);
+				expect(useWorkNewStore.getState().folderWaits).toBe(true);
+				await vi.advanceTimersByTimeAsync(3_400);
+				expect(useWorkNewStore.getState().folderWaits).toBe(false);
 				expect(fixture.open).not.toHaveBeenCalled();
 				await vi.advanceTimersByTimeAsync(1_600);
 				await expect(started).resolves.toMatchObject({ agentId: "agent-1" });
@@ -370,6 +374,7 @@ describe("New's shared start adapter", () => {
 				);
 				await vi.advanceTimersByTimeAsync(1_600);
 				await ended;
+				expect(useWorkNewStore.getState().folderWaits).toBe(false);
 			} finally {
 				vi.useRealTimers();
 			}

@@ -3,7 +3,7 @@
 // count, the Next up chip and the app's waiting count. The agent's own pane,
 // its team line and Spaces read the needs-person authority itself
 // (`needsPersonOf`), so they keep an exit's notice with Resume.
-import type { NeedsPerson, NeedsPersonMap } from "@/lib/agents/needsPerson";
+import type { NeedsPerson, NeedsPersonMap, StartNeedReason } from "@/lib/agents/needsPerson";
 import { readerMessageWaits, recentAgent } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { agentKey, type ListDirect, partyAgentId } from "@/lib/work/conversationList";
@@ -26,23 +26,29 @@ export function messageWaitsOn(conversations: readonly TeamRecentConversation[])
 	return on;
 }
 
-/** The rows whose agent never started and whose message from the person still
- * waits for another try (#3532), by row key. A start that nothing can go on
- * with holds no message. */
+/** The rows whose agent has not started and needs the person, by row key: its
+ * start waits for their answer about its folder (#3460), or it failed and
+ * their message still waits for another try (#3532). A start that nothing can
+ * go on with holds no message. */
 export function waitingStarts(
-	starts: ReadonlyMap<string, { readonly onlyRemove?: true }>,
+	{ starts, waits }: {
+		readonly starts: ReadonlyMap<string, { readonly onlyRemove?: true }>;
+		readonly waits: ReadonlyMap<string, unknown>;
+	},
 	conversations: readonly ListDirect[],
 	agents: readonly { readonly id: string }[],
-): ReadonlyMap<string, { readonly agentId: string; readonly sinceMs: number }> {
-	const waiting = new Map<string, { agentId: string; sinceMs: number }>();
-	if (starts.size === 0) return waiting;
+): ReadonlyMap<string, { readonly agentId: string; readonly reason: StartNeedReason; readonly sinceMs: number }> {
+	const waiting = new Map<string, { agentId: string; reason: StartNeedReason; sinceMs: number }>();
+	if (starts.size === 0 && waits.size === 0) return waiting;
 	const listed = new Set(agents.map(({ id }) => id));
 	for (const row of conversations) {
 		const agentId = partyAgentId(row);
 		if (agentId === undefined || listed.has(agentId)) continue;
 		const key = agentKey(row.source.profile, agentId);
 		const start = starts.get(key);
-		if (start && !start.onlyRemove && readerMessageWaits(row)) waiting.set(key, { agentId, sinceMs: row.newest.atMs });
+		const sinceMs = row.newest.atMs;
+		if (waits.has(key)) waiting.set(key, { agentId, reason: "folder_trust", sinceMs });
+		else if (start && !start.onlyRemove && readerMessageWaits(row)) waiting.set(key, { agentId, reason: "start_failed", sinceMs });
 	}
 	return waiting;
 }
@@ -51,7 +57,7 @@ export function waitingStarts(
  * person's conversations with their agents: the same map when it leaves
  * nothing out. The agents in `unread` are on a backend whose conversations
  * aren't read yet, which can't say whose words came last: their exits stay.
- * `starts` are the failed starts that wait (`waitingStarts`). */
+ * `starts` are the agents not started that wait (`waitingStarts`). */
 export function workNeedsPerson(
 	needs: NeedsPersonMap,
 	conversations: readonly TeamRecentConversation[],
@@ -67,9 +73,9 @@ export function workNeedsPerson(
 		kept ??= new Map(needs);
 		kept.delete(agentId);
 	}
-	for (const { agentId, sinceMs } of starts.values()) {
+	for (const { agentId, ...need } of starts.values()) {
 		kept ??= new Map(needs);
-		kept.set(agentId, { reason: "start_failed", sinceMs });
+		kept.set(agentId, need);
 	}
 	return kept ?? needs;
 }

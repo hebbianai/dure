@@ -283,6 +283,14 @@ describe("New's shared conversation box", () => {
 		expect(fixture.opened).not.toHaveBeenCalled();
 		expect(launch.mock.calls[0]?.[0].name).toBeNull();
 	});
+	it("says why nothing has started while the folder question waits (#3460)", () => {
+		render(<WorkNewComposer launch={vi.fn<StartNewAgent>()} />);
+		expect(screen.queryByText(t("work.new.folderWaits"))).toBeNull();
+		act(() => useWorkNewStore.setState({ folderWaits: true }));
+		expect(screen.getByRole("status").textContent).toBe(t("work.new.folderWaits"));
+		act(() => useWorkNewStore.setState({ folderWaits: false }));
+		expect(screen.queryByText(t("work.new.folderWaits"))).toBeNull();
+	});
 	it("does not send Shift+Enter or either form of IME confirmation", () => {
 		const launch = vi.fn<StartNewAgent>();
 		render(<WorkNewComposer launch={launch} />);

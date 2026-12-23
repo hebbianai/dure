@@ -4,7 +4,8 @@
 // is a chat program that didn't start; `cut` a start that was cut off;
 // `retrying` another try under way; `remove` the question before it goes;
 // `menu` the row's menu; `ended` one that can only be removed; `narrow` the
-// failed one in a narrow column.
+// failed one in a narrow column; `waits` and `waits-narrow` one that waits for
+// the person's answer about its folder (#3460).
 import { createRoot } from "react-dom/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
@@ -88,8 +89,11 @@ const start = {
 		? {}
 		: { step: { stage: "structured_launch", errorCode: "claude_conversation_host_attach_failed", detail: "host_exited_before_ready", providerId: "claude" } }),
 } as FailedStart;
+const narrow = scene.endsWith("narrow");
+const waits = scene.startsWith("waits");
 useFailedStarts.setState({
-	starts: new Map([[FAILED, start]]),
+	starts: new Map(waits ? [] : [[FAILED, start]]),
+	waits: new Map(waits ? [[FAILED, start]] : []),
 	busy: new Set(scene === "retrying" ? [FAILED] : []),
 	confirming: scene === "remove" ? FAILED : null,
 });
@@ -97,10 +101,10 @@ useFailedStarts.setState({
 createRoot(document.getElementById("root")!).render(
 	<TooltipProvider>
 		<div className="flex h-screen bg-background text-foreground">
-			{scene !== "narrow" && (
+			{!narrow && (
 				<WorkConversationList className="w-64 shrink-0 border-r border-glass-hairline bg-sidebar pt-2" />
 			)}
-			<main className={scene === "narrow" ? "relative w-80" : "relative min-w-0 flex-1"}>
+			<main className={narrow ? "relative w-80" : "relative min-w-0 flex-1"}>
 				<WorkMain />
 			</main>
 		</div>

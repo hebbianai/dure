@@ -45,6 +45,7 @@ import { t } from "@/lib/i18n";
 import type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 export type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { useWorkNewStore } from "./workNewStore";
 import { useStore } from "@/store";
 
 export type StartNewAgent = (
@@ -341,18 +342,27 @@ async function folderAnswered(
 	if (attempt.request.hostId || !waitsForFolderTrust(asRecord(latest.result.receipt)))
 		return latest;
 	let started = 0;
-	for (;;) {
-		const receipt = asRecord(latest.result.receipt);
-		if (waitsForFolderTrust(receipt)) started = 0;
-		// Answered: the agent is starting, until the start says how it went.
-		else if (receipt?.state === "applying" || receipt?.state === "inspect_before_retry") {
-			started ||= Date.now();
-			if (Date.now() - started >= FOLDER_ANSWER_START_MS) return latest;
-		} else return latest;
-		await new Promise((resolve) => setTimeout(resolve, FOLDER_ANSWER_POLL_MS));
-		latest = await statusOf(attempt).catch((cause: unknown) => {
-			throw agentRunTransportError(cause);
-		});
+	const tellWaits = (folderWaits: boolean) => {
+		if (useWorkNewStore.getState().folderWaits !== folderWaits) useWorkNewStore.setState({ folderWaits });
+	};
+	try {
+		for (;;) {
+			const receipt = asRecord(latest.result.receipt);
+			const waits = waitsForFolderTrust(receipt);
+			tellWaits(waits);
+			if (waits) started = 0;
+			// Answered: the agent is starting, until the start says how it went.
+			else if (receipt?.state === "applying" || receipt?.state === "inspect_before_retry") {
+				started ||= Date.now();
+				if (Date.now() - started >= FOLDER_ANSWER_START_MS) return latest;
+			} else return latest;
+			await new Promise((resolve) => setTimeout(resolve, FOLDER_ANSWER_POLL_MS));
+			latest = await statusOf(attempt).catch((cause: unknown) => {
+				throw agentRunTransportError(cause);
+			});
+		}
+	} finally {
+		tellWaits(false);
 	}
 }
 

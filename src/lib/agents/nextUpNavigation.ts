@@ -7,7 +7,7 @@ import {
 	nextUpTarget,
 } from "@/lib/agents/nextUp";
 import { workOpensAgent } from "@/lib/work/agentInWork";
-import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { startingAgent, useFailedStarts } from "@/lib/work/failedStartStore";
 import { openWorkRow } from "@/lib/work/openWorkRow";
 import { openAgentInWork } from "@/lib/work/openWorkConversation";
 import { readWorkNeedsPerson } from "@/lib/work/workRows";
@@ -113,7 +113,7 @@ export function revealAgent(agentId: string): boolean {
 /** Opens an agent that waits for the person, from the list of what waits or
  * its shortcut: its row in Work while Work shows conversations and answers
  * what it asks, with the card that takes the answer, as a click on its alert
- * does (#3113); otherwise its pane. One that never started has only its row
+ * does (#3113); otherwise its pane. One that has not started has only its row
  * (#3532). */
 export function openWaitingAgent(agentId: string): boolean {
 	const state = useStore.getState();
@@ -126,9 +126,9 @@ export function openWaitingAgent(agentId: string): boolean {
 		return true;
 	}
 	if (!agent) {
-		const [key] = [...useFailedStarts.getState().starts].find(([, start]) => start.agentId === agentId) ?? [];
-		if (key === undefined) return false;
-		void openWorkRow({ key });
+		const starting = startingAgent(useFailedStarts.getState(), agentId);
+		if (!starting) return false;
+		void openWorkRow({ key: starting.key });
 		return true;
 	}
 	return revealAgent(agentId);

@@ -34,10 +34,12 @@ export interface FailedStart {
 	readonly note?: { readonly conversation: string; readonly seq: number };
 }
 
-/** `starting`: it may still be at it. `other`: it has, had or will have no
- * agent that this could say anything of. */
+/** `starting`: it may still be at it. `waits`: for the person's answer about its
+ * folder (#3460). `other`: it has, had or will have no agent that this could
+ * say anything of. */
 type StartReading =
 	| { readonly is: "failed"; readonly start: FailedStart }
+	| { readonly is: "waits"; readonly name: string }
 	| { readonly is: "starting" | "other" };
 
 /** A start that recorded nothing for this long was cut off. Its first use of
@@ -100,8 +102,7 @@ function readingOf(
 	let step: StartStepFailure | undefined;
 	if (lifecycle.state === "retry_required") {
 		if (!BEFORE_RUNTIME.has(lifecycle.recovery.stage)) return { is: "other" };
-		// Its card asks the person (#3460), and their answer starts or ends it.
-		if (lifecycle.recovery.errorCode === FOLDER_WAITING) return { is: "starting" };
+		if (lifecycle.recovery.errorCode === FOLDER_WAITING) return { is: "waits", name: request.agentName };
 		step = failedStep(lifecycle.recovery, request);
 	} else if (lifecycle.state === "applying" || lifecycle.state === "inspect_before_retry") {
 		if (nowMs - Number(receipt.updatedAtMs) < CUT_OFF_MS) return { is: "starting" };

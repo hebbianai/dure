@@ -14,6 +14,8 @@ interface Attempt {
 	seq: number;
 	busy: boolean;
 	retry: boolean;
+	/** Its start was under way when last read, or is being read. */
+	underWay: boolean;
 	/** Reads that failed in a row. */
 	missed: number;
 }
@@ -66,7 +68,7 @@ export function installWorkAgentListing(
 				}
 			}
 
-			const attempt: Attempt = { conversation, seq, busy: true, retry: false, missed: previous?.missed ?? 0 };
+			const attempt: Attempt = { conversation, seq, busy: true, retry: false, underWay: false, missed: previous?.missed ?? 0 };
 			attempts.set(key, attempt);
 			const current = () => !stopped && attempts.get(key) === attempt &&
 				!useStore.getState().agents.some((agent) => agent.id === agentId);
@@ -85,15 +87,20 @@ export function installWorkAgentListing(
 			const priority = picked === key || useWorkConversationStore.getState().selected === key;
 			void limit(priority ? `selected\n${profile}` : profile, async () => {
 				if (!current()) return;
+				attempt.underWay = true;
 				try {
 					const { keep } = useFailedStarts.getState();
-					if (await list(agentId, { work: { profile, current, startedHere } })) return keep(key, undefined);
+					if (await list(agentId, { work: { profile, current, startedHere } })) {
+						attempt.underWay = false;
+						return keep(key, undefined);
+					}
 					if (!current()) return;
 					const read = await start(profile, agentId);
 					if (!current()) return;
-					keep(key, read.is === "failed" ? read.start : undefined);
+					keep(key, read.is === "failed" ? read.start : undefined, read.is === "waits" ? { agentId, name: read.name } : undefined);
 					attempt.missed = 0;
-					if (read.is === "starting") readLater();
+					attempt.underWay = read.is === "starting" || read.is === "waits";
+					if (attempt.underWay) readLater();
 				} catch {
 					attempt.missed += 1;
 					if (current() && attempt.missed < MOST_MISSED) readLater();
@@ -119,8 +126,8 @@ export function installWorkAgentListing(
 		if (pending) consider(pending.profile, pending.agentId, pending.conversation, pending.seq);
 		for (const key of attempts.keys()) if (!wanted.has(key)) attempts.delete(key);
 		// Listed since, by any way, or its conversation is gone.
-		const { starts, keep } = useFailedStarts.getState();
-		for (const key of starts.keys()) if (!wanted.has(key) && !away.has(key)) keep(key, undefined);
+		const { starts, waits, keep } = useFailedStarts.getState();
+		for (const key of [...starts.keys(), ...waits.keys()]) if (!wanted.has(key) && !away.has(key)) keep(key, undefined);
 	};
 
 	const stops = [
@@ -134,8 +141,10 @@ export function installWorkAgentListing(
 		useWorkConversationStore.subscribe(({ selected }, before) => {
 			if (selected && selected !== before.selected) sync(selected);
 		}),
-		useFailedStarts.subscribe(({ again }, before) => {
+		useFailedStarts.subscribe(({ again, questions }, before) => {
 			if (again && again !== before.again) sync(again.key);
+			if (questions !== before.questions)
+				for (const [key, { underWay }] of [...attempts]) if (underWay) sync(key);
 		}),
 	];
 	sync();

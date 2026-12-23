@@ -34,6 +34,7 @@ vi.mock("@/store", async () => {
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { followWaitingCount, waitingCount } from "@/lib/agents/waitingCount";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 
 beforeEach(() => {
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
@@ -67,11 +68,18 @@ describe("followWaitingCount", () => {
 		mocks.store.setState({ agents: [{ id: "a" }] });
 		for (const listener of direct.listeners) listener();
 		expect(changed).toHaveBeenCalledTimes(4);
+		useFailedStarts.getState().keep("local\na", undefined, { agentId: "a", name: "a" });
+		expect(changed).toHaveBeenCalledTimes(5);
+		// Read again, it waits as before.
+		useFailedStarts.getState().keep("local\na", undefined, { agentId: "a", name: "a" });
+		expect(changed).toHaveBeenCalledTimes(5);
+		useFailedStarts.getState().keep("local\na", undefined);
+		expect(changed).toHaveBeenCalledTimes(6);
 		mocks.store.setState({ notifyPrefs: { ...DEFAULT_NOTIFY_PREFS, appIconBadge: false } });
-		expect(changed).toHaveBeenCalledTimes(4);
+		expect(changed).toHaveBeenCalledTimes(6);
 		stop();
 		useTeamUnread.setState({ channels: 2 });
-		expect(changed).toHaveBeenCalledTimes(4);
+		expect(changed).toHaveBeenCalledTimes(6);
 		expect(direct.listeners.size).toBe(0);
 	});
 });

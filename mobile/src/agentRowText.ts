@@ -31,6 +31,7 @@ const NEEDS_PERSON_TEXT: Readonly<
 	unexpected_exit: "home.needsYou.unexpectedExit",
 	sign_in_exit: "home.needsYou.signInExit",
 	start_failed: "agents.startFailure.general",
+	folder_trust: "agents.startFailure.folderWaiting",
 };
 
 /** The words that name where the person acts, for an agent on a server:

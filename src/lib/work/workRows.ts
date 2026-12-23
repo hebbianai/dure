@@ -45,7 +45,7 @@ export function readWorkConversationList(
 		),
 		directs,
 		startedRowKey(useWorkNewStore.getState()),
-		waitingStarts(useFailedStarts.getState().starts, directs, state.agents),
+		waitingStarts(useFailedStarts.getState(), directs, state.agents),
 	);
 }
 
@@ -55,6 +55,7 @@ let workNeedsCache: {
 	sources?: DirectConversationsState["sources"];
 	agents?: readonly Agent[];
 	starts?: ReturnType<typeof useFailedStarts.getState>["starts"];
+	waits?: ReturnType<typeof useFailedStarts.getState>["waits"];
 	value?: NeedsPersonMap;
 } = {};
 
@@ -71,7 +72,7 @@ export function readWorkNeedsPerson(): NeedsPersonMap {
 	const needs = readNeedsPerson();
 	const { rows, sources } = directConversations().getState();
 	const { agents } = useStore.getState();
-	const { starts } = useFailedStarts.getState();
+	const { starts, waits } = useFailedStarts.getState();
 	const cache = workNeedsCache;
 	if (
 		cache.value &&
@@ -79,7 +80,8 @@ export function readWorkNeedsPerson(): NeedsPersonMap {
 		cache.rows === rows &&
 		cache.sources === sources &&
 		cache.agents === agents &&
-		cache.starts === starts
+		cache.starts === starts &&
+		cache.waits === waits
 	)
 		return cache.value;
 	const said = new Set(rows.map((row) => row.source.profile));
@@ -91,10 +93,10 @@ export function readWorkNeedsPerson(): NeedsPersonMap {
 	);
 	const notRead = (profile: string) => (told.has(profile) ? !read.has(profile) : read.size === 0);
 	const unread = new Set(agents.filter((agent) => notRead(agentBackendProfileId(agent))).map((agent) => agent.id));
-	const next = workNeedsPerson(needs, rows, unread, waitingStarts(starts, rows, agents));
+	const next = workNeedsPerson(needs, rows, unread, waitingStarts({ starts, waits }, rows, agents));
 	// The conversations are read again with every change of the list.
 	const value = workNeedsCache.value && sameNeedsPersonMap(workNeedsCache.value, next) ? workNeedsCache.value : next;
-	workNeedsCache = { needs, rows, sources, agents, starts, value };
+	workNeedsCache = { needs, rows, sources, agents, starts, waits, value };
 	return value;
 }
 
