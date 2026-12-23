@@ -20,6 +20,7 @@ use dure_hub_protocol::prompt_image::PromptImageHeader;
 use dure_hub_protocol::session_file::SessionFileResult;
 use hmux_client::transport::{FrameWriter, TransportInterrupt};
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor, SessionFence};
+use std::collections::HashMap;
 use std::io::Read;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -139,6 +140,13 @@ pub trait UnplacedAgents: Send + Sync {
         chats: &[ChatAgent],
         within: Duration,
     ) -> Vec<UnplacedAgent>;
+
+    /// The names somebody gave those of `agents` this host keeps names of,
+    /// within `within`: seats a screen left don't hear of a new one. None
+    /// where they can't be read, and by a host whose screen never leaves it.
+    fn given_names(&self, _agents: &[String], _within: Duration) -> HashMap<String, String> {
+        HashMap::new()
+    }
 }
 
 /// A host whose screen seats every agent it knows: the desktop app.
