@@ -26,7 +26,8 @@ export function NameEditDialog({
 	description: string;
 	value: string;
 	placeholder: string;
-	/** Typing stops here, where the name would be cut. */
+	/** Typing stops here, so a saved name is never cut. An emoji counts as two
+	 * or more, as the browser counts it. */
 	maxLength?: number;
 	onOpenChange: (open: boolean) => void;
 	onSave: (value: string) => void;

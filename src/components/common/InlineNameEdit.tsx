@@ -29,7 +29,8 @@ export function InlineNameEdit({
 	tooltip: string;
 	/** The field's accessible name. */
 	label: string;
-	/** Typing stops here, where the name would be cut. */
+	/** Typing stops here, so a saved name is never cut. An emoji counts as two
+	 * or more, as the browser counts it. */
 	maxLength: number;
 	editing: boolean;
 	onEditingChange: (editing: boolean) => void;

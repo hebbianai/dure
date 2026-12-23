@@ -192,6 +192,19 @@ describe("agent name sync", () => {
 		expect([title(), backend.called]).toEqual(["Release", "Release"]);
 	});
 
+	it("lets go of a name cleared before an older backend ever held it", async () => {
+		start({ displayName: "Login" });
+		backend.failure = unreachable;
+		await read();
+		backend.failure = undefined;
+		backend.predates = true;
+		renameAgentDisplayName(ID, "");
+		await vi.advanceTimersByTimeAsync(3 * AGENT_NAME_RETRY_MS);
+		expect(backend.changes.filter(({ name }) => name === null)).toHaveLength(1);
+		expect(agent().displayName).toBeUndefined();
+		expect(showErrorToast).not.toHaveBeenCalled();
+	});
+
 	it("drops an initial name an older backend refuses, without a word or a retry", async () => {
 		backend.predates = true;
 		start({ displayName: "Login" });

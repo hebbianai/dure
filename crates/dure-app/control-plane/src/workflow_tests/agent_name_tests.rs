@@ -316,9 +316,16 @@ async fn an_agent_is_called_by_the_name_its_run_was_given() {
 }
 
 /// A Run a schedule began is titled by that schedule beside the names, which
-/// stay what somebody gave: the schedule names no Agent.
+/// stay what somebody gave: the schedule names no Agent. Only the schedule's
+/// version that began this very Run titles it, and only while it is kept.
 #[tokio::test]
 async fn clients_read_the_schedule_that_began_a_run_beside_the_names() {
+    for deleted in [false, true] {
+        a_schedule_titles_its_run_until_it_changes(deleted).await;
+    }
+}
+
+async fn a_schedule_titles_its_run_until_it_changes(deleted: bool) {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let repository = crate::workspace_git::tests::repository().await;
     let folder = repository.path().canonicalize().unwrap();
@@ -355,7 +362,7 @@ async fn clients_read_the_schedule_that_began_a_run_beside_the_names() {
     };
     assert!(links().await.get("scheduleNames").is_none());
 
-    let schedule: SchedulePutRequestV1 = serde_json::from_value(json!({
+    let mut put: SchedulePutRequestV1 = serde_json::from_value(json!({
         "schemaVersion": 1, "scheduleId": "morning-triage", "expectedRevision": 0,
         "idempotencyKey": "schedule-create", "name": "Morning triage", "enabled": true,
         "expression": "* * * * *", "timezone": "UTC",
@@ -363,23 +370,41 @@ async fn clients_read_the_schedule_that_began_a_run_beside_the_names() {
     }))
     .unwrap();
     let store = &state.store;
-    let schedule = store.put_schedule(&schedule, 60_000).await.unwrap();
-    store
-        .run_schedule_once(&schedule.schedule_id, 1, "occurrence-1", 120_000)
-        .await
-        .unwrap();
-    store
-        .finish_schedule_launch("occurrence-1", Some(run), None, 120_001)
-        .await
-        .unwrap();
-    assert_eq!(
-        links().await,
-        json!({
-            "schemaVersion": 1,
-            "links": [],
-            "names": { id: null },
-            "scheduleNames": { id: "Morning triage" },
-            "unread": [],
-        })
-    );
+    let schedule = store.put_schedule(&put, 60_000).await.unwrap();
+    let untitled = json!({
+        "schemaVersion": 1, "links": [], "names": { id: null }, "unread": [],
+    });
+    let mut titled = untitled.clone();
+    titled["scheduleNames"] = json!({ id: "Morning triage" });
+    // The schedule began another Run first: that titles this one nothing.
+    for (occurrence, operation, answer) in [
+        ("occurrence-0", "another-operation", &untitled),
+        ("occurrence-1", run, &titled),
+    ] {
+        store
+            .run_schedule_once(&schedule.schedule_id, 1, occurrence, 120_000)
+            .await
+            .unwrap();
+        store
+            .finish_schedule_launch(occurrence, Some(operation), None, 120_001)
+            .await
+            .unwrap();
+        assert_eq!(&links().await, answer, "{occurrence}");
+    }
+
+    if deleted {
+        let delete = dure_app::ScheduleDeleteRequestV1 {
+            schema_version: SCHEDULE_SCHEMA_VERSION_V1,
+            schedule_id: schedule.schedule_id,
+            expected_revision: 1,
+            idempotency_key: "schedule-delete".into(),
+        };
+        store.delete_schedule(&delete, 120_002).await.unwrap();
+    } else {
+        put.expected_revision = 1;
+        put.idempotency_key = "schedule-edit".into();
+        put.name = "Evening triage".into();
+        store.put_schedule(&put, 120_002).await.unwrap();
+    }
+    assert_eq!(links().await, untitled, "deleted: {deleted}");
 }

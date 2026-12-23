@@ -151,11 +151,11 @@ export function installAgentNameSync(
 					: withHeldName(now, answer, naming.shown !== shown);
 			});
 		} catch (error) {
-			if (shown === null && predatesChange(error)) {
+			if (shown === null && held && predatesChange(error)) {
 				// The name stands there, so it does here.
 				updateAgents((now) =>
 					now.id === agent.id && agentNaming(now).shown === null
-						? { ...now, displayName: held ?? undefined }
+						? { ...now, displayName: held }
 						: now,
 				);
 				showErrorToast(t("agents.clearName.backendOutdated"));
