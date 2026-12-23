@@ -222,8 +222,25 @@ async fn a_hosts_phone_answers_once_the_persons_app_signed_for_it() {
     put_key(dure_home.path(), 2);
     let before = refused(signed(1, &server, device, true, 7)).await;
     assert_eq!(before, "phone_answers_other_app");
-    operation(&service, PHONE_ANSWERS, signed(2, &server, device, true, 8)).await;
+    // Its clock is behind the first one's.
+    operation(&service, PHONE_ANSWERS, signed(2, &server, device, true, 3)).await;
     assert_eq!(allowed().await, true);
+    // With the first one's back, its old answers still don't count.
+    put_key(dure_home.path(), 1);
+    let repeated = refused(signed(1, &server, device, true, 5)).await;
+    assert_eq!(repeated, "phone_answers_clock_behind");
+
+    // A key file that others may write, or a link, is one the app can replace.
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let loose = refused(signed(1, &server, device, true, 9)).await;
+    assert_eq!(loose, "phone_answers_other_app");
+    let linked = dure_home.path().join("linked");
+    std::fs::rename(&key_file, &linked).unwrap();
+    std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&linked, &key_file).unwrap();
+    let link = refused(signed(1, &server, device, true, 9)).await;
+    assert_eq!(link, "phone_answers_other_app");
     service.shutdown().await;
 }
 

@@ -69,7 +69,13 @@ export function usePhonesToAllow(asking: boolean) {
 	}, [asking, refused, wanted, onServer]);
 	// Another may have been asked about while a server took its time.
 	const takeOff = useCallback(
-		(phone: PhoneToAllow) => setOnServer((now) => (now === phone ? undefined : now)),
+		(phone: PhoneToAllow) =>
+			setOnServer((now) =>
+				now?.device_id === phone.device_id &&
+				now.server?.profileId === phone.server?.profileId
+					? undefined
+					: now,
+			),
 		[],
 	);
 	const answered = useCallback(

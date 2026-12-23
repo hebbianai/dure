@@ -214,7 +214,14 @@ pub(crate) async fn dure_backend_setup(
     profile_id: String,
     on_stage: Channel<BackendUpdateStage>,
 ) -> Result<BackendUpdated, BackendUpdateError> {
-    installed(app, BackendAction::Setup, profile_id, Some(host_id), on_stage).await
+    installed(
+        app,
+        BackendAction::Setup,
+        profile_id,
+        Some(host_id),
+        on_stage,
+    )
+    .await
 }
 
 #[tauri::command(async)]

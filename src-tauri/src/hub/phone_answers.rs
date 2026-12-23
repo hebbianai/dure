@@ -21,6 +21,7 @@ use dure_phone_hub::devices::{DeviceRegistry, PairedDevice, HOME_DIRECTORY};
 use dure_phone_hub::signed_answers::signed_bytes;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use tauri::Manager as _;
@@ -150,8 +151,9 @@ fn app_key(app_data: &Path) -> Result<AppKey, String> {
 pub(crate) async fn put_key_on_host(app: &tauri::AppHandle, profile_id: &str) {
     let put = async {
         let app_data = super::commands::hub_root(app).map_err(unprepared)?;
-        let key = app_key(&app_data).map_err(unprepared)?;
-        host_key::put(&machine(app, profile_id).await?, &key.public(), false).await
+        let key = in_the_keystore(move || app_key(&app_data).map(|key| key.public())).await;
+        let key = key.map_err(unprepared)?;
+        host_key::put(&machine(app, profile_id).await?, &key, false).await
     };
     if let Err(failure) = put.await {
         eprintln!(
@@ -159,6 +161,15 @@ pub(crate) async fn put_key_on_host(app: &tauri::AppHandle, profile_id: &str) {
             failure.message
         );
     }
+}
+
+/// Run `work`, which the system's keychain may hold up, off the async runtime.
+async fn in_the_keystore<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 fn unprepared(why: String) -> HostHubFailure {
@@ -221,25 +232,37 @@ pub(crate) async fn hub_host_phone_answers<R: tauri::Runtime>(
     let hub = HostHub::through(&machine);
     let answer = || {
         hub.decide_answers(&device_id, allow, |server_id| {
-            sign(&app_data, server_id, &device_id, allow, now_ms())
+            let (app_data, device_id) = (app_data.clone(), device_id.clone());
+            in_the_keystore(move || sign(&app_data, &server_id, &device_id, allow, now_ms()))
         })
     };
-    let put = async || {
-        let key = app_key(&app_data).map_err(unprepared)?;
-        host_key::put(&machine, &key.public(), replace).await
+    let put = || async {
+        let app_data = app_data.clone();
+        let key = in_the_keystore(move || app_key(&app_data).map(|key| key.public())).await;
+        host_key::put(&machine, &key.map_err(unprepared)?, replace).await
     };
-    if replace {
-        put().await?;
-        return answer().await;
-    }
-    match answer().await {
-        // Its backend was set up before an app put its key there.
-        Err(failure) if failure.code == NO_KEY => {
-            put().await?;
-            answer().await
+    answer_with_key(replace, answer, put).await
+}
+
+/// Give `answer`, after `put` put this app's key there where the person replaces
+/// another's, or where the Host has none: its backend was set up before an app did.
+async fn answer_with_key<A, P>(
+    replace: bool,
+    answer: impl Fn() -> A,
+    put: impl FnOnce() -> P,
+) -> Result<(), HostHubFailure>
+where
+    A: Future<Output = Result<(), HostHubFailure>>,
+    P: Future<Output = Result<(), HostHubFailure>>,
+{
+    if !replace {
+        match answer().await {
+            Err(failure) if failure.code == NO_KEY => {}
+            answered => return answered,
         }
-        answered => answered,
     }
+    put().await?;
+    answer().await
 }
 
 fn decide(phones: &DeviceRegistry, device_id: &str, allow: bool) -> Result<(), String> {
@@ -281,6 +304,47 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(listed()[0]["drawn_here"], false, "the oldest went");
+    }
+
+    /// What was done, in order, where the Host answers with `codes` ("" for yes).
+    async fn done(replace: bool, codes: &[&'static str], put: &'static str) -> (String, String) {
+        let done = std::sync::Mutex::new((String::new(), codes.iter()));
+        let said = |code: &str| match code {
+            "" => Ok(()),
+            code => Err(HostHubFailure::new(code, "")),
+        };
+        let answer = || async {
+            let mut done = done.lock().unwrap();
+            done.0.push_str("answer ");
+            said(done.1.next().unwrap())
+        };
+        let place = || async {
+            done.lock().unwrap().0.push_str("put ");
+            said(put)
+        };
+        let ended = answer_with_key(replace, answer, place).await;
+        let did = done.lock().unwrap().0.trim().to_owned();
+        (
+            did,
+            ended.err().map_or(String::new(), |failure| failure.code),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_key_goes_to_a_host_only_where_it_has_none_or_the_person_replaces_it() {
+        let other = "phone_answers_other_app";
+        for (replace, codes, put, did, ended) in [
+            (false, &[""][..], "", "answer", ""),
+            (false, &[other], "", "answer", other),
+            (false, &[NO_KEY, ""], "", "answer put answer", ""),
+            (false, &[NO_KEY, other], "", "answer put answer", other),
+            (false, &[NO_KEY], "unreachable", "answer put", "unreachable"),
+            (true, &[""], "", "put answer", ""),
+            (true, &[], "unreachable", "put", "unreachable"),
+        ] {
+            let was = done(replace, codes, put).await;
+            assert_eq!(was, (did.to_owned(), ended.to_owned()));
+        }
     }
 
     #[test]

@@ -289,6 +289,8 @@ describe("the phones that wait", () => {
 			// Of a phone the card no longer asks about.
 			await act(async () => result.current[outcome](onServer()));
 			expect(result.current.phones[0]).toBe(asked);
+			// Its row was pressed again while the server took its time.
+			await act(async () => askAboutPhone({ ...device, server }));
 			await act(async () => result.current[outcome](asked));
 			expect(result.current.phones).toEqual([phone()]);
 		}

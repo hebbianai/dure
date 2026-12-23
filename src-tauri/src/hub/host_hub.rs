@@ -323,12 +323,15 @@ impl<R: PhoneHubRequests> HostHub<R> {
 
     /// Tell the Host's hub whether the person lets the phone `device_id` answer
     /// for them. `sign` signs it for that hub alone, by its server id.
-    pub(super) async fn decide_answers(
+    pub(super) async fn decide_answers<S>(
         &self,
         device_id: &str,
         allow: bool,
-        sign: impl FnOnce(&str) -> Result<SignedAnswer, String>,
-    ) -> Result<(), HostHubFailure> {
+        sign: impl FnOnce(String) -> S,
+    ) -> Result<(), HostHubFailure>
+    where
+        S: Future<Output = Result<SignedAnswer, String>>,
+    {
         let server_id = match self.status().await? {
             Some(status) => status.hub.server_id,
             None => None,
@@ -338,7 +341,8 @@ impl<R: PhoneHubRequests> HostHub<R> {
             at_ms,
             key,
             signature,
-        } = sign(&server_id)
+        } = sign(server_id)
+            .await
             .map_err(|why| HostHubFailure::new("host_hub_computer_not_ready", why))?;
         let body = json!({
             "deviceId": device_id,
@@ -872,7 +876,7 @@ mod tests {
         let script = ScriptedBackend::default()
             .then("phone_hub.status", Ok(host_at("hosted", false, link(true))));
         let refused = HostHub(&script)
-            .decide_answers("device_1", true, |_| panic!("signed"))
+            .decide_answers("device_1", true, |_| async { panic!("signed") })
             .await;
         assert_eq!(refused.unwrap_err().code, "host_hub_not_its_own");
     }

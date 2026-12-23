@@ -17,6 +17,7 @@ use crate::{BackendDispatchError, private_record, team};
 use dure_phone_hub::signed_answers::{KEY_FILE, KeyFile, signed_bytes};
 use dure_team::identity::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// The last answer, in the hub's home.
@@ -45,6 +46,10 @@ pub(super) struct SignedAnswer {
     signature: Signature,
 }
 
+/// The last answer of each app this hub went by, by its key: the clock of one
+/// says nothing about another's, and one that is put back repeats nothing.
+type LastByKey = BTreeMap<String, Last>;
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Last {
@@ -68,16 +73,20 @@ pub(super) fn follow(
     } = answer;
     let refused =
         |code: &str, message: &str| BackendDispatchError::from(code).with_message(message);
-    let pinned = private_record::read(&dure_home.join(KEY_FILE)).map_err(storage_failure)?;
-    let Some(pinned) = pinned else {
-        return Err(refused(
-            NO_KEY,
-            "No Dure app put its key on this server yet.",
-        ));
+    let pinned = match private_record::read(&dure_home.join(KEY_FILE)) {
+        Ok(None) => {
+            return Err(refused(
+                NO_KEY,
+                "No Dure app put its key on this server yet.",
+            ));
+        }
+        Ok(pinned) => pinned,
+        Err(_) => None,
     };
-    // One that can't be read is not this app's either, which can replace it.
-    let goes_by = serde_json::from_slice::<KeyFile>(&pinned)
-        .ok()
+    // One that can't be read, or that others may write, is not this app's
+    // either, which can replace it.
+    let goes_by = pinned
+        .and_then(|bytes| serde_json::from_slice::<KeyFile>(&bytes).ok())
         .and_then(|file| PublicKey::parse(&file.key).ok());
     if goes_by != Some(*key) {
         return Err(refused(OTHER_APP, "This server goes by another Dure app."));
@@ -87,12 +96,17 @@ pub(super) fn follow(
         return Err(INVALID.into());
     }
     let path = identity.directory.join(LAST_FILE);
-    let last: Option<Last> = private_record::read(&path)
+    let mut last: LastByKey = private_record::read(&path)
         .map_err(storage_failure)?
         .map(|bytes| serde_json::from_slice(&bytes))
         .transpose()
-        .map_err(|error| BackendDispatchError::from(error.to_string()))?;
-    if last.is_some_and(|last| last.at_ms >= *at_ms && last.signature != *signature) {
+        .map_err(|error| BackendDispatchError::from(error.to_string()))?
+        .unwrap_or_default();
+    let mine = key.to_string();
+    if last
+        .get(&mine)
+        .is_some_and(|last| last.at_ms >= *at_ms && last.signature != *signature)
+    {
         return Err(refused(
             OLDER,
             "This computer's clock is behind the last answer this server took.",
@@ -111,10 +125,13 @@ pub(super) fn follow(
         return Err(no_phone());
     }
     // First, so that an answer that was followed never counts again.
-    let last = Last {
-        at_ms: *at_ms,
-        signature: *signature,
-    };
+    last.insert(
+        mine,
+        Last {
+            at_ms: *at_ms,
+            signature: *signature,
+        },
+    );
     private_record::write(&path, &last).map_err(storage_failure)?;
     if registry.decide_answers(device_id, *allow).map_err(failed)? {
         Ok(())

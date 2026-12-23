@@ -35,24 +35,31 @@ fn script(key: &str, replace: bool) -> Result<String, String> {
     }
     let file =
         serde_json::to_string(&KeyFile { key: key.into() }).map_err(|error| error.to_string())?;
+    let kept = if replace {
+        ""
+    } else {
+        r#"if [ -e "$file" ] || [ -L "$file" ]; then
+  if [ -f "$file" ] && [ ! -L "$file" ] && [ "$(cat "$file")" = "$want" ]; then echo this; else echo other; fi
+  exit 0
+fi"#
+    };
     let place = if replace {
         r#"mv -f "$staged" "$file""#
     } else {
-        // Fails where a file came to be there meanwhile.
-        r#"ln "$staged" "$file" 2>/dev/null || { echo other; exit 0; }"#
+        // Fails where a file came to be there meanwhile, which then stays.
+        r#"if ! ln "$staged" "$file"; then
+  if [ -e "$file" ] || [ -L "$file" ]; then echo other; exit 0; fi
+  exit 1
+fi"#
     };
-    let keep = if replace { "" } else { "echo other; exit 0" };
     Ok(format!(
         r#"set -eu
 umask 077
 home="${{HOME:?}}/.dure"
 file="$home/{KEY_FILE}"
 want='{file}'
-if [ -e "$file" ] || [ -L "$file" ]; then
-  if [ -f "$file" ] && [ ! -L "$file" ] && [ "$(cat "$file")" = "$want" ]; then echo this; exit 0; fi
-  [ ! -d "$file" ]
-  {keep}
-fi
+{kept}
+if [ -d "$file" ]; then exit 1; fi
 staged=$(mktemp "$home/.{KEY_FILE}.XXXXXX")
 trap 'rm -f "${{staged:?}}"' EXIT
 printf '%s\n' "$want" > "$staged"
@@ -110,8 +117,11 @@ mod tests {
             assert_eq!(run(home.path(), key, replace).as_deref(), Some(said));
             assert_eq!(kept(), now);
         }
-        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(), 0o600);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert_eq!(run(home.path(), "bb", true).as_deref(), Some("this"));
+        assert_eq!(mode(), 0o600);
         // Nothing it wrote on the way is left.
         assert_eq!(std::fs::read_dir(&dure).unwrap().count(), 1);
     }
