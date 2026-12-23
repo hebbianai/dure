@@ -10,6 +10,11 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 const answer = vi.hoisted(() =>
 	vi.fn(async (..._args: unknown[]): Promise<{ kind: string }> => ({ kind: "ended" })),
 );
+const errors = vi.hoisted(() => ({ show: vi.fn() }));
+vi.mock("@/lib/toast", async (original) => ({
+	...(await original<typeof import("@/lib/toast")>()),
+	showErrorToast: errors.show,
+}));
 vi.mock("@/lib/agents/folderQuestions", async (original) => ({
 	...(await original<typeof import("@/lib/agents/folderQuestions")>()),
 	answerFolderQuestion: answer,
@@ -191,6 +196,18 @@ describe("the card that asks whether to trust a folder", () => {
 			cleanup();
 			render(show([question({ server, accountGone: true })]));
 			expect(card().textContent).toContain(server);
+		});
+
+		it("says where to confirm a server whose ID isn't pinned, and keeps the question", async () => {
+			answer.mockRejectedValueOnce({ code: "backend_scope_mismatch", message: "" });
+			render(show([there]));
+			await act(() => vi.advanceTimersByTimeAsync(600));
+			await act(async () => press(button("agents.folderTrust.trust")));
+			const page = t("settings.nav.servers");
+			expect(errors.show).toHaveBeenCalledWith(
+				t("settings.mobile.answers.serverId", { server, page }),
+			);
+			expect(button("agents.folderTrust.trust")).toBeTruthy();
 		});
 
 		it("asks before it replaces the app the server goes by, and holds again", async () => {

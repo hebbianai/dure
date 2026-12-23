@@ -12,6 +12,11 @@ const ipc = vi.hoisted(() => ({
 	takeBack: vi.fn(async (_grant: unknown, _server?: string) => undefined),
 	main: true,
 }));
+const errors = vi.hoisted(() => ({ show: vi.fn() }));
+vi.mock("@/lib/toast", async (original) => ({
+	...(await original<typeof import("@/lib/toast")>()),
+	showErrorToast: errors.show,
+}));
 vi.mock("@/lib/ipc", async (original) => ({
 	...(await original<typeof import("@/lib/ipc")>()),
 	backendSupports: vi.fn(async () => true),
@@ -115,6 +120,12 @@ describe("the folders the person trusted", () => {
 		await waitFor(() => expect(view.container.textContent).toContain(unread));
 		expect(view.container.textContent).toContain("build-box");
 		expect(view.container.textContent).not.toContain("old-box");
+		ipc.takeBack.mockRejectedValueOnce({ code: "server_id_shared", message: "" });
+		await act(async () => fireEvent.click(back));
+		const page = t("settings.nav.servers");
+		expect(errors.show).toHaveBeenCalledWith(
+			t("settings.mobile.answers.serverId", { server: "build-box", page }),
+		);
 		ipc.onServer.mockImplementation(async () => []);
 		await act(async () => fireEvent.click(back));
 		expect(ipc.takeBack).toHaveBeenCalledWith(grant, "build-box");

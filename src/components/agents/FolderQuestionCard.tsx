@@ -14,7 +14,7 @@ import {
 import { listUnlistedAgent } from "@/lib/agents/unlistedAgentListing";
 import { t } from "@/lib/i18n";
 import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
-import { refusalDetails } from "@/lib/settings/serverPhones";
+import { refusalDetails, unpinnedServerLine } from "@/lib/settings/serverPhones";
 import { showErrorToast, showToast } from "@/lib/toast";
 import { visiblePath } from "@/lib/ui/visibleText";
 import { cn } from "@/lib/utils";
@@ -88,7 +88,10 @@ function FolderQuestionCard({
 			else if (outcome.kind !== "other_app")
 				followTrust(outcome, { provider: names.provider, folder, agent, profile: question.server });
 		} catch (error) {
-			showErrorToast(t("agents.folderTrust.failed", { error: refusalDetails(error) }));
+			showErrorToast(
+				(names.server && unpinnedServerLine(error, names.server)) ||
+					t("agents.folderTrust.failed", { error: refusalDetails(error) }),
+			);
 		} finally {
 			setBusy(false);
 		}

@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { trustPlace } from "@/lib/agents/folderQuestions";
 import { listOf, t } from "@/lib/i18n";
 import { type FolderTrustGrant, takeBackFolderTrust } from "@/lib/ipc/dureFolderQuestions";
-import { type PhoneServer, refusalDetails } from "@/lib/settings/serverPhones";
+import { type PhoneServer, refusalDetails, unpinnedServerLine } from "@/lib/settings/serverPhones";
 import { showErrorToast } from "@/lib/toast";
 import { formatMoment } from "@/lib/ui/moment";
 import { visiblePath } from "@/lib/ui/visibleText";
@@ -68,7 +68,10 @@ function TrustedFolder({
 			await takeBackFolderTrust(grant, server?.profileId);
 			onTakenBack();
 		} catch (error) {
-			showErrorToast(t("settings.trustedFolders.failed", { error: refusalDetails(error) }));
+			showErrorToast(
+				(server && unpinnedServerLine(error, server.name)) ||
+					t("settings.trustedFolders.failed", { error: refusalDetails(error) }),
+			);
 		} finally {
 			setBusy(false);
 		}
