@@ -195,6 +195,28 @@ async fn a_start_whose_provider_may_run_already_is_not_held() {
     assert_eq!(state.folder_questions.hold(state, &run).await, Ok(false));
 }
 
+/// The prompt of a start that ended while no backend ran, or whose record is
+/// gone, is forgotten when the backend starts. One that waits keeps its own.
+#[tokio::test]
+async fn a_backend_that_starts_forgets_the_prompts_of_ended_starts() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    start(state, claude("waits", &on.folder)).await.unwrap();
+    start(state, claude("ended", &on.folder)).await.unwrap();
+    let asked = questions(state).await;
+    let mut rows = state.store.held_agent_starts().await.unwrap();
+    settle(state, &asked[1], "end").await.unwrap();
+    let waits = rows[0].clone();
+    rows[0].operation_id = OperationIdV1::new("operation-whose-record-is-gone").unwrap();
+    for row in &rows {
+        state.store.hold_agent_start(row).await.unwrap();
+    }
+    assert_eq!(state.store.held_agent_starts().await.unwrap().len(), 3);
+    crate::folder_questions::forget_ended(state).await.unwrap();
+    assert_eq!(state.store.held_agent_starts().await.unwrap(), [waits]);
+}
+
 /// The backend stopped, or the launch broke off, after the person's answer.
 #[tokio::test]
 async fn a_start_that_broke_off_keeps_its_question_until_it_is_over() {
@@ -258,8 +280,12 @@ async fn a_start_in_an_untrusted_folder_waits_until_the_folder_is_trusted() {
     // Neither asking to go on nor the same start again answers the question,
     // also after this backend started anew and before an app asked it.
     state.folder_questions = Default::default();
+    let record = _root.path().join(".claude.json");
+    fs::write(&record, r#"{"keepMe":1}"#).unwrap();
     let same = settle(&state, &asked[0], "go_on").await.unwrap();
     assert_eq!(same["receipt"]["recovery"]["error_code"], WAITING);
+    let untouched = fs::read_to_string(&record).unwrap();
+    assert_eq!(untouched, r#"{"keepMe":1}"#, "going on grants nothing");
     let again = start(&state, request).await.unwrap();
     assert_eq!(again["receipt"]["recovery"]["error_code"], WAITING);
     assert!(launcher.requests().is_empty());

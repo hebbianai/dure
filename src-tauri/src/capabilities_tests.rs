@@ -225,15 +225,15 @@ fn only_the_main_windows_own_page_trusts_a_folder() {
         window(&app, crate::design_mode::DESIGN_MODE_WINDOW_LABEL),
         window(&app, "win-popout-desk-a"),
     ];
-    // Neither names a provider whose record Dure writes, so nothing is written
-    // even where the call gets through.
+    // No agent waits for the one, and the other names a provider whose record
+    // Dure doesn't write, so nothing is written even where a call gets through.
     let question = json!({ "folder": "/nowhere", "provider": "none", "account": null });
     let grant = json!({ "folder": "/nowhere", "provider": "none", "account": null, "answeredOn": "window", "atMs": 1 });
     let calls = [
-        ("folder_trust_give", json!({ "question": question })),
-        ("folder_trust_take_back", json!({ "grant": grant })),
+        ("folder_trust_give", json!({ "question": question }), "this app has no backend"),
+        ("folder_trust_take_back", json!({ "grant": grant }), "keeps no folder trust"),
     ];
-    for (command, body) in &calls {
+    for (command, body, reaches) in &calls {
         for page in &pages {
             let label = page.label();
             for url in ["https://example.com/", "http://localhost:3000/", "file:///tmp/page.html", "about:srcdoc"] {
@@ -243,9 +243,9 @@ fn only_the_main_windows_own_page_trusts_a_folder() {
             }
         }
         let refused = invoke(&pages[2], command, body.clone()).unwrap_err();
-        assert!(refused.contains(&format!("{command}_refused")), "{refused}");
+        assert!(refused.contains(&format!("{command}_refused: only the main window")), "{refused}");
         let reached = invoke(&main, command, body.clone()).unwrap_err();
-        assert!(reached.contains("keeps no folder trust"), "{reached}");
+        assert!(reached.contains(reaches), "{reached}");
     }
 }
 

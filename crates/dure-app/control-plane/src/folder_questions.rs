@@ -126,11 +126,7 @@ pub(crate) async fn settle_held(
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Result<(), String> {
     let changed = if over(receipt) {
-        state
-            .store
-            .release_agent_start(&receipt.operation_id)
-            .await
-            .map_err(store_error)?
+        forget(state, &receipt.operation_id).await?
     } else {
         held(state, &receipt.operation_id).await?.is_some()
     };
@@ -139,6 +135,24 @@ pub(crate) async fn settle_held(
             .folder_questions
             .changes
             .announce(&receipt.plan.agent_id);
+    }
+    Ok(())
+}
+
+async fn forget(state: &ServiceState, operation_id: &OperationIdV1) -> Result<bool, String> {
+    let forgotten = state.store.release_agent_start(operation_id).await;
+    forgotten.map_err(store_error)
+}
+
+/// At the backend's start: forgets the prompt of every start that ended, or
+/// whose record is gone, while no backend ran to do it.
+pub(crate) async fn forget_ended(state: &ServiceState) -> Result<(), String> {
+    for start in state.store.held_agent_starts().await.map_err(store_error)? {
+        let receipt = state.store.agent_spawn_receipt(&start.operation_id).await;
+        match receipt.map_err(store_error)? {
+            Some(receipt) => settle_held(state, &receipt).await?,
+            None => drop(forget(state, &start.operation_id).await?),
+        }
     }
     Ok(())
 }
@@ -179,6 +193,7 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
             .await
             .map_err(store_error)?;
         let Some(receipt) = receipt else {
+            forget(state, &start.operation_id).await?;
             continue;
         };
         if !waits(&receipt) {

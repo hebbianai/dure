@@ -1,6 +1,7 @@
 import { FolderKey } from "lucide-react";
 import { useId, useState } from "react";
 import { useFolderQuestionNames } from "@/components/agents/useFolderQuestionNames";
+import { FilePath } from "@/components/common/FilePath";
 import { useHeldAnswers } from "@/components/common/useHeldAnswers";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -83,8 +84,8 @@ function FolderQuestionCard({
 					)}
 				</div>
 			</div>
-			<p className="mt-3 max-h-40 overflow-y-auto rounded-md bg-muted px-2.5 py-2 font-mono text-xs leading-4 break-words whitespace-pre-wrap select-text">
-				{folder}
+			<p className="mt-3 max-h-40 overflow-y-auto rounded-md bg-muted px-2.5 py-2 text-xs leading-4">
+				<FilePath path={folder} className="text-xs leading-4" />
 			</p>
 			<p className="mt-2 text-meta break-words text-muted-foreground">
 				{names.askedBy

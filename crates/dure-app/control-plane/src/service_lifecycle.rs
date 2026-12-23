@@ -423,6 +423,11 @@ impl PreparedControlPlane {
         background_tasks.spawn(
             crate::provider_credential_profile::prune_worktree_trust_hourly(Arc::clone(&state)),
         );
+        let held = Arc::clone(&state);
+        background_tasks.spawn(async move {
+            // What stays is forgotten when an app next lists the questions.
+            let _ = crate::folder_questions::forget_ended(&held).await;
+        });
         background_tasks.spawn(crate::agent_conversation::continuation::run(Arc::clone(
             &state,
         )));

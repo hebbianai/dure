@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useFolderTrustNames } from "@/components/agents/useFolderQuestionNames";
+import { FilePath } from "@/components/common/FilePath";
 import { SettingsSection } from "@/components/settings/SettingsSection";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
@@ -73,7 +74,9 @@ function TrustedFolder({
 	return (
 		<div className="flex w-full items-start gap-3">
 			<div className="flex min-w-0 flex-1 flex-col gap-1">
-				<p className="font-mono text-xs break-words whitespace-pre-wrap select-text">{folder}</p>
+				<p className="text-xs">
+					<FilePath path={folder} className="text-xs" />
+				</p>
 				<p className="text-xs break-words text-muted-foreground">
 					{[
 						names.provider,

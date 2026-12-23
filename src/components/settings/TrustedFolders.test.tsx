@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TrustedFolders } from "@/components/settings/TrustedFolders";
 import { t } from "@/lib/i18n";
@@ -63,7 +63,7 @@ describe("the folders the person trusted", () => {
 		ipc.main = false;
 		ipc.given.mockResolvedValueOnce([grant]);
 		render(<TrustedFolders />);
-		expect(await screen.findByText(grant.folder)).toBeTruthy();
+		await waitFor(() => expect(document.querySelector("code")?.textContent).toBe(grant.folder));
 		expect(screen.queryByRole("button")).toBeNull();
 	});
 });

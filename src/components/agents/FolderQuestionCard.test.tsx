@@ -55,7 +55,11 @@ describe("the card that asks whether to trust a folder", () => {
 			t("agents.folderTrust.more", { count: 1 }),
 		])
 			expect(text).toContain(said);
-		expect(within(card()).getByText(folder).className).not.toMatch(/truncate|line-clamp|text-ellipsis/u);
+		const path = card().querySelector("code");
+		expect(path?.textContent).toBe(folder);
+		expect(path?.className).not.toMatch(/truncate|line-clamp|text-ellipsis/u);
+		// It breaks after a slash only, so no wrap reads as part of a name.
+		expect(within(card()).getAllByText("a-long-folder-name")[0].parentElement?.className).toContain("inline-block");
 	});
 
 	it("offers only to end a start whose account is gone", async () => {

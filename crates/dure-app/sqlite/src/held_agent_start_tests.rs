@@ -21,6 +21,10 @@ async fn a_held_start_keeps_its_prompt_until_it_is_released() {
         held("operation-b", Some("Do it"), 1),
         held("operation-a", None, 2),
     );
+    assert!(
+        !format!("{first:?}").contains("Do it"),
+        "a log could show it"
+    );
     store.hold_agent_start(&second).await.unwrap();
     store.hold_agent_start(&first).await.unwrap();
     // Asked again later: it has waited since the first time.
