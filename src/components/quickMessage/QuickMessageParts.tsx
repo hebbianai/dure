@@ -1,9 +1,12 @@
 import { ChevronDown, Reply, X } from "lucide-react";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
+import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { TeamMessageQuote } from "@/components/team/TeamMessageQuote";
+import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
+import type { QuickPictureOf, QuickPictureRefusal } from "@/lib/quickMessage/quickMessagePicture";
 import type { QuickQuote, QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
 import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
@@ -140,5 +143,47 @@ export function QuickMessageQuote({
 				</IconButton>
 			)}
 		</div>
+	);
+}
+
+/** What the box's picture button says it takes: the window in front by its
+ * app's name, where the system gave one, or the screen. */
+export function quickPictureLabel(of: QuickPictureOf): string {
+	if (of.kind === "screen") return t("app.quickMessage.picture.ofScreen");
+	return of.app ? t("app.quickMessage.picture.ofApp", { app: of.app }) : t("app.quickMessage.picture.ofWindow");
+}
+
+/** Why the box took no picture, with the way on. Before the system asks the
+ * person, the line says that it will and what for, and is no warning; the
+ * press on it has the system ask. Once it was asked, the line says where
+ * the person turns it on, and the press opens the system's settings there. */
+export function QuickMessagePictureNotice({
+	notice,
+	onContinue,
+	onOpenSettings,
+	onClose,
+}: {
+	notice: QuickPictureRefusal;
+	onContinue(): void;
+	onOpenSettings(): void;
+	onClose(): void;
+}) {
+	const before = notice === "notAsked";
+	return (
+		<ChatAlert
+			tone={before ? "neutral" : "warn"}
+			role="status"
+			className="mb-2 items-center"
+			action={
+				notice !== "failed" && (
+					<Button type="button" variant="outline" size="xs" onClick={before ? onContinue : onOpenSettings}>
+						{before ? t("app.quickMessage.picture.continue") : t("app.quickMessage.picture.openSystemSettings")}
+					</Button>
+				)
+			}
+			dismiss={{ label: t("common.close"), onClick: onClose }}
+		>
+			{t(`app.quickMessage.picture.${notice}`)}
+		</ChatAlert>
 	);
 }

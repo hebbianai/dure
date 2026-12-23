@@ -7,7 +7,7 @@ import { QuickMessageFrame } from "@/components/quickMessage/QuickMessageParts";
 import { useQuickMessageWindow } from "@/components/quickMessage/useQuickMessageWindow";
 import { useAppLanguage } from "@/components/settings/useAppLanguage";
 import { t } from "@/lib/i18n";
-import { quickMessageResize } from "@/lib/ipc/quickMessage";
+import { quickMessagePicture, quickMessageResize } from "@/lib/ipc/quickMessage";
 import { nativeWindowTitle } from "@/lib/platform/windowAppearance";
 import { useRootDarkClass } from "@/lib/theme/themePreference";
 import { startWebviewKeyboardFocus } from "@/lib/workspace/window/windows";
@@ -35,7 +35,7 @@ export function QuickMessageRoot() {
 	// Said by the native side when it builds the window where the desktop
 	// draws no see-through windows (X11 with no compositor).
 	const [opaque] = useState(() => new URLSearchParams(window.location.search).has("opaque"));
-	const { session, shown, opening } = useQuickMessageWindow(me);
+	const { session, shown, opening, taking, takesIn, held } = useQuickMessageWindow(me);
 
 	// The window is as tall as the box, or as the display has room for: the
 	// page then scrolls. The node watched is the box at its whole height,
@@ -60,7 +60,15 @@ export function QuickMessageRoot() {
 	return (
 		<QuickMessageFrame content={content} style={{ fontSize, lineHeight }} opaque={opaque} onPressOutside={session.hide}>
 			<FileDropArea key={lang}>
-				<QuickMessageBox session={session} shown={shown} opening={opening} />
+				<QuickMessageBox
+					session={session}
+					shown={shown}
+					opening={opening}
+					picture={quickMessagePicture}
+					onTaking={taking}
+					takesIn={takesIn}
+					onSendHeld={held}
+				/>
 			</FileDropArea>
 		</QuickMessageFrame>
 	);
