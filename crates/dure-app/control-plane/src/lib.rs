@@ -3816,18 +3816,27 @@ async fn open_exact_session_message(
     state: &ServiceState,
     body: ExactSessionMessageOpenBody,
 ) -> Result<agent_orchestration::contract::OpenInteractionReceipt, BackendDispatchError> {
-    open_session_message(state, body, None).await
+    let opened = open_session_message(state, body, None).await?;
+    opened.wake?;
+    Ok(opened.receipt)
+}
+
+// The Message commits before the separate wake. A sender that needs only
+// inbox acceptance must not treat a failed wake as permission to resend.
+struct OpenedSessionMessage {
+    receipt: agent_orchestration::contract::OpenInteractionReceipt,
+    wake: Result<(), BackendDispatchError>,
 }
 
 /// Opens a Message in a managed Session's inbox. Its sender is the one this
 /// backend `recorded` itself, an agent on another backend as a link read it
 /// (#1799), else the body's claim, resolved here: a request never names a
 /// recorded sender.
-pub(crate) async fn open_session_message(
+async fn open_session_message(
     state: &ServiceState,
     body: ExactSessionMessageOpenBody,
     recorded: Option<InteractionSender>,
-) -> Result<agent_orchestration::contract::OpenInteractionReceipt, BackendDispatchError> {
+) -> Result<OpenedSessionMessage, BackendDispatchError> {
     if body.schema_version != agent_orchestration::domain::INTERACTION_SCHEMA_VERSION {
         return Err(BackendDispatchError::terminal(
             "orchestration_request_invalid",
@@ -3878,15 +3887,15 @@ pub(crate) async fn open_session_message(
         })
         .await
         .map_err(exact_message_error)?;
-    interaction_wake::wake_exact_session_delivery(
+    let wake = interaction_wake::wake_exact_session_delivery(
         state,
         &session,
         &context,
         &mut receipt.deliveries,
         body.opened_at_ms,
     )
-    .await?;
-    Ok(receipt)
+    .await;
+    Ok(OpenedSessionMessage { receipt, wake })
 }
 
 async fn answer_exact_session_decision(

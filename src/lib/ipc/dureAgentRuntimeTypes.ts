@@ -37,9 +37,15 @@ export interface StructuredRuntimeTransitionProjectionV1
 	binding?: AgentInteractionBindingV1;
 }
 
+export interface ScheduleNotice {
+	readonly state: "failed" | "uncertain";
+	readonly revision: number;
+}
+
 export interface NativeRuntimeTransitionProjectionV1
 	extends RuntimeTransitionProjectionV1 {
 	interactionProfile: "native_cli";
+	scheduleNotice?: ScheduleNotice;
 	sessionId: string;
 	workspaceId: string;
 	launchIdempotencyKey: string | null;

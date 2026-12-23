@@ -177,7 +177,7 @@ pub(super) async fn tell_committed_target(
     let operation_id = target_attempt_operation_id(committed);
     match target {
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
-            send_successor_prompt(
+            if let Some(uncertain) = send_successor_prompt(
                 state,
                 notice,
                 &authority.binding.runtime_kind_id,
@@ -187,7 +187,13 @@ pub(super) async fn tell_committed_target(
                 ),
                 operation_id,
             )
-            .await;
+            .await
+                && intent.pending_scheduled_prompts.is_some()
+            {
+                // The move has committed. Even a failed journal write must
+                // leave the new session available.
+                let _ = super::schedule_notice::missed(state, operation_id, uncertain).await;
+            }
         }
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
             if still_stopped(state, binding).await {
@@ -320,14 +326,15 @@ async fn recovery_continues(state: &ServiceState, intent: &AgentRuntimeTransitio
 
 /// Sends `notice` to `session` as its first prompt, or leaves it in the
 /// session's inbox. The provider runs either way, so a notice that could not
-/// be sent never undoes the change; the backend's log says so.
+/// be sent never undoes the change. On failure return whether the Host
+/// may have written it.
 async fn send_successor_prompt(
     state: &ServiceState,
     notice: SuccessorNotice,
     runtime_kind_id: &RuntimeKindIdV1,
     session: &WorkflowSessionGenerationV1,
     operation_id: &OperationIdV1,
-) {
+) -> Option<bool> {
     let delivery = WorkflowPromptDeliveryRequestV1 {
         runtime_kind_id: runtime_kind_id.clone(),
         delivery_idempotency_key: format!("transition-prompt:{}", operation_id.as_str()),
@@ -336,8 +343,8 @@ async fn send_successor_prompt(
         handoff: notice.text.clone(),
     };
     let host = match state.workflow_prompt_deliverer.deliver(delivery).await {
-        Ok(_) => return,
-        Err(failure) if failure.code == WORKFLOW_PROMPT_HELD_FOR_START => return,
+        Ok(_) => return None,
+        Err(failure) if failure.code == WORKFLOW_PROMPT_HELD_FOR_START => return None,
         Err(failure) => failure,
     };
     // A notice that may have reached the provider is not repeated as a
@@ -348,7 +355,7 @@ async fn send_successor_prompt(
             .await
             .is_ok()
     {
-        return;
+        return None;
     }
     backend_log::record(successor_not_told(
         SuccessorTarget::Session,
@@ -356,6 +363,7 @@ async fn send_successor_prompt(
         None,
         host.may_have_written,
     ));
+    Some(host.may_have_written)
 }
 
 /// `notice` as Dure's own Message, heard at the recipient's next step.
