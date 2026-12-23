@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type HubHostState, WAITING_HOST } from "@/lib/hub/hostState";
+import { HUB_NOTICE_ACTION, type HubHostState, WAITING_HOST } from "@/lib/hub/hostState";
 import { en } from "@/locales/en";
 import {
 	HUB_NOTICES,
@@ -161,6 +161,8 @@ describe("mobilePageBody", () => {
 		{ route: "backend", notice: { cause: "broken", reason: "the device list is unreadable" } },
 		{ route: "waiting", notice: { cause: "backend_unsupported" } },
 		{ route: "waiting", notice: { cause: "handover_failed", reason: "disk full" } },
+		{ route: "backend", notice: { cause: "lock_failed", file: "/l", reason: "denied" } },
+		{ route: "backend", notice: { cause: "mutes_unreadable", reason: "busy" } },
 	] as const)("shows only the $notice.cause notice, even over an open pairing step", (host) => {
 		for (const stage of [undefined, "install", "pair"] as const) {
 			expect(mobilePageBody({ ...read, host, stage, deviceCount: 3 })).toBe("notice");
@@ -170,6 +172,13 @@ describe("mobilePageBody", () => {
 	it("asks before the two actions that cost phones their connection", () => {
 		const asked = Object.entries(HUB_NOTICES).filter(([, copy]) => copy.confirm);
 		expect(asked.map(([cause]) => cause)).toEqual(["copied", "broken"]);
+	});
+
+	it("labels an action exactly where the cause has one", () => {
+		for (const [cause, copy] of Object.entries(HUB_NOTICES)) {
+			const action = HUB_NOTICE_ACTION[cause as keyof typeof HUB_NOTICE_ACTION];
+			expect(copy.action !== undefined, cause).toBe(action !== null);
+		}
 	});
 
 	// The page hands these IDs to t() through the table, which the catalog

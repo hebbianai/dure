@@ -459,6 +459,8 @@ export const settingsEnglishTranslations = {
 	"settings.mobile.connection.broken": "Phone connection to this computer is off: its saved settings can’t be read.",
 	"settings.mobile.connection.backendUnsupported": "Phone connection to this computer is off because the running Dure backend does not support it.",
 	"settings.mobile.connection.handoverFailed": "Phone connection to this computer is off: moving it to the Dure backend didn’t finish.",
+	"settings.mobile.connection.lockFailed": "Phone connection to this computer is off: the Dure backend can’t use {file}. It has to be a file that only your account can read and write, on a disk that isn’t full. Dure keeps trying by itself.",
+	"settings.mobile.connection.mutesUnreadable": "Phone connection to this computer is off: the Dure backend can’t read which agents you muted. Dure keeps trying by itself.",
 	"settings.mobile.connection.waiting": "Getting the phone connection ready…",
 	"settings.mobile.connection.actionFailed": "That didn’t work.",
 	"settings.mobile.connectionOff": "Phone connection to this computer is off. It turns on when you pair a phone with it, and off again when you remove the last one.",

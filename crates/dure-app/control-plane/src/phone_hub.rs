@@ -99,9 +99,7 @@ pub(crate) mod test_support;
 mod unplaced;
 mod watch;
 
-use crate::backend_log::event::{
-    self, Event, FileStep, HostingStep, OwnFile, RelayLinkFor, SystemRefusal as _,
-};
+use crate::backend_log::event::{self, Event, FileStep, HostingStep, OwnFile, SystemRefusal as _};
 use crate::backend_log::{record, record_file_failed};
 use crate::backend_runtime_root::BackendRuntimeRoot;
 use crate::host_pass::Nudges;
@@ -115,6 +113,7 @@ use dure_hub_protocol::push::PushId;
 use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::agent_read::AgentReads;
 use dure_phone_hub::alerts::{AgentFacts, Alert, AlertRules, Producer, Raised};
+use dure_phone_hub::app_host::CannotHost;
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::devices::{DeviceRegistry, REMOVAL_UNSAVED};
 use dure_phone_hub::host::{
@@ -357,6 +356,8 @@ pub(crate) struct PhoneHubService {
     /// Set as the backend ends: hosting stops, and does not begin again
     /// ([`PhoneHubService::host_while`]).
     closing: tokio::sync::watch::Sender<bool>,
+    /// What kept the last try to host from it, for whoever asks this hub.
+    cannot_host: std::sync::Mutex<Option<CannotHost>>,
     /// The notices this backend takes, also with no hub hosted here.
     pub(crate) notices: notices::Notices,
     /// The values the person gave its agents' commands (#2843).
@@ -502,9 +503,18 @@ impl Hosting {
         Ok(revoked.any())
     }
 
+    /// What the home holds now. One that can't be read is logged as it is found.
+    fn read_state(&mut self, home: &HubHome) {
+        let was_broken = matches!(self.state, HomeState::Broken(_));
+        self.state = home.state(&self.lock);
+        if !was_broken && matches!(self.state, HomeState::Broken(_)) {
+            record(event::phone_home_broken());
+        }
+    }
+
     /// Read the home again, after something changed it.
     fn read(&mut self, home: &HubHome) {
-        self.state = home.state(&self.lock);
+        self.read_state(home);
         self.retired = home.retired(&self.lock);
         self.look_for_phones(home);
         // Before a screen may attach, which tells it at once.
@@ -754,6 +764,7 @@ impl PhoneHubService {
             nudges: Nudges::default(),
             stopped_unsaved: tokio::sync::Notify::new(),
             closing: tokio::sync::watch::Sender::new(false),
+            cannot_host: std::sync::Mutex::new(None),
             notices: notices::Notices::new(dure_home, notices::offered()),
             secrets: personal_secret::Secrets::default(),
             personal_progress: personal_progress::PersonalProgressStore::new(dure_home),
@@ -878,7 +889,14 @@ impl PhoneHubService {
             return Ok(json!({ "schemaVersion": 1, "devices": devices }));
         }
         let mut hosting = self.hosting.lock().await;
-        let hosting = hosting.as_mut().ok_or_else(not_hosted)?;
+        let hosting = hosting.as_mut().ok_or_else(|| {
+            // Only the answer to an app that asks how the hub is says why.
+            if operation == STATUS {
+                self.why_not_hosted()
+            } else {
+                not_hosted()
+            }
+        })?;
         self.switch
             .keep_stopped(&hosting.lock, &mut hosting.unsaved);
         let answer = if team_ops::OPERATIONS.contains(&operation) {
@@ -973,10 +991,6 @@ impl PhoneHubService {
         let (Some(route), HomeState::Hosted(identity)) = (serving, &hosting.state) else {
             return;
         };
-        let Ok(tls) = dure_phone_hub::listener::server_config(&identity.certificate) else {
-            record(event::relay_link_not_started(RelayLinkFor::Team));
-            return;
-        };
         let digest = sha2::Sha256::digest(&identity.certificate.der);
         let fingerprint = dure_team::identity::HostFingerprint::new(digest.into());
         let gate = Arc::new(team::Gate::new(
@@ -990,7 +1004,7 @@ impl PhoneHubService {
             route.relay.clone(),
             route.server_id.clone(),
             Arc::clone(&identity.certificate),
-            tls,
+            Arc::clone(&identity.tls),
             gate,
             Arc::clone(&hosting.team_faults),
         );
@@ -1244,18 +1258,23 @@ impl PhoneHubService {
             let is_current = current();
             let replaced = !is_current && !was_current;
             was_current = is_current;
-            let wait = match self.follow(&backend, is_current, replaced).await {
+            let followed = self.follow(&backend, is_current, replaced).await;
+            let (wait, cannot_host) = match followed {
                 Ok(()) => {
                     rest = FIRST_REST;
-                    FOLLOW_PACE
+                    (FOLLOW_PACE, None)
                 }
-                Err(not_hosted) => {
-                    record(not_hosted);
+                Err(failed) => {
+                    record(failed.event);
                     let wait = rest;
                     rest = (rest * 2).min(LONGEST_REST);
-                    wait
+                    (wait, Some(failed.why))
                 }
             };
+            *self
+                .cannot_host
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = cannot_host;
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
                 _ = closing.changed() => {}
@@ -1264,15 +1283,29 @@ impl PhoneHubService {
         self.shutdown().await;
     }
 
+    /// [`not_hosted`], with what keeps the hub from being hosted where a try
+    /// failed.
+    fn why_not_hosted(&self) -> BackendDispatchError {
+        let refusal = not_hosted();
+        let cannot_host = self
+            .cannot_host
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match &*cannot_host {
+            Some(why) => refusal.with_details(json!({ (CannotHost::DETAIL): why })),
+            None => refusal,
+        }
+    }
+
     /// One step toward hosting while this backend is the authority: take
     /// the hub when it is `current`, let go of it once it was `replaced`. What
-    /// kept it from hosting is the error, for the log.
+    /// kept it from hosting is the error.
     async fn follow(
         &self,
         backend: &Weak<ServiceState>,
         current: bool,
         replaced: bool,
-    ) -> Result<(), Event> {
+    ) -> Result<(), HostingFailed> {
         let hosting = self.hosting.lock().await.is_some();
         if current && !hosting {
             self.try_host(backend).await?;
@@ -1333,17 +1366,25 @@ impl PhoneHubService {
     /// Host for `backend` unless another process holds the host lock: open
     /// the home and restore what it records. Whether it hosts now. It doesn't
     /// while the person's mutes can't be read: it would alert about them all.
-    async fn try_host(&self, backend: &Weak<ServiceState>) -> Result<bool, Event> {
-        let Some(lock) = self
-            .home
-            .try_lock_host()
-            .map_err(|error| event::phones_not_hosted(HostingStep::Lock, error.system_code()))?
-        else {
+    async fn try_host(&self, backend: &Weak<ServiceState>) -> Result<bool, HostingFailed> {
+        let locked = self.home.try_lock_host().map_err(|error| HostingFailed {
+            event: event::phones_not_hosted(HostingStep::Lock, error.system_code()),
+            why: CannotHost::Lock {
+                file: self.home.lock_file().to_string_lossy().into_owned(),
+                reason: one_line(&error),
+            },
+        })?;
+        let Some(lock) = locked else {
             return Ok(false);
         };
         if let Some(backend) = backend.upgrade() {
             let recalled = backend.agent_mutes.recall().await;
-            recalled.map_err(|_| event::phones_not_hosted(HostingStep::ReadMutes, None))?;
+            recalled.map_err(|error| HostingFailed {
+                event: event::phones_not_hosted(HostingStep::ReadMutes, None),
+                why: CannotHost::ReadMutes {
+                    reason: one_line(&error),
+                },
+            })?;
         }
         self.begin(lock, Weak::clone(backend)).await;
         Ok(true)
@@ -1431,7 +1472,7 @@ impl PhoneHubService {
             no_phone: self.home.notes_no_phone(),
             backend,
         };
-        hosting.state = self.home.state(&hosting.lock);
+        hosting.read_state(&self.home);
         hosting.look_for_phones(&self.home);
         // A phone that remembers the sidebar is sent it from the first catalog
         // on, so this waits for the disk before the link starts.
@@ -1568,16 +1609,12 @@ impl PhoneHubService {
     }
 
     fn start_link(&self, hosting: &Hosting, identity: &HostedIdentity, endpoint: String) {
-        let Ok(tls) = dure_phone_hub::listener::server_config(&identity.certificate) else {
-            record(event::relay_link_not_started(RelayLinkFor::Phones));
-            return;
-        };
         relay_dial::start_with_gateway(
             &hosting.link,
             endpoint,
             identity.server_id.clone(),
             Arc::clone(&identity.certificate),
-            tls,
+            Arc::clone(&identity.tls),
             Arc::clone(&identity.registry),
             self.services(hosting),
         );
@@ -1854,6 +1891,19 @@ fn status(hosting: &Hosting, push: &PushService) -> Value {
         // break the file that does, while this backend runs.
         "pushService": push.in_use(),
     })
+}
+
+/// Why a try to host failed: for the log, which takes no words of the
+/// system's, and for the person.
+#[derive(Debug)]
+struct HostingFailed {
+    event: Event,
+    why: CannotHost,
+}
+
+/// A reason the person is told, bounded as a refusal's message is.
+fn one_line(error: &impl std::fmt::Display) -> String {
+    crate::wire_error_message(&error.to_string(), "")
 }
 
 /// What a pairing code says about the computer that drew it.
