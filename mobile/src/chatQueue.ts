@@ -43,7 +43,7 @@
  */
 
 import { isCommandError } from "./commandError";
-import type { ConversationRefusal } from "./ipc";
+import type { ConversationRefusal } from "./conversationRefusalWire";
 import type { AgentPromptAnswer } from "./agentPromptCommands";
 import { MAX_PROMPT_PICTURES, type PromptPicture } from "./promptPictures";
 

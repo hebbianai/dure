@@ -30,9 +30,9 @@ import { appendedCalls, callsAfterDropping, placeCalls, type ToolRun, transcript
 import { isCommandError } from "./commandError";
 import type { ConversationEntry, ConversationImage, InboxWake } from "./conversationEntryWire";
 import { t } from "./i18n";
+import type { ConversationRefusal } from "./conversationRefusalWire";
 import type {
   ConversationCursor,
-  ConversationRefusal,
   ConversationTranscriptAnswer,
   HubProbeSession,
 } from "./ipc";
