@@ -194,8 +194,9 @@ struct Operations {
     local: BTreeMap<String, String>,
     /// Sent by QA pages as well, in a development build alone.
     qa: BTreeMap<String, String>,
-    /// Sent by the app itself, for the phone hub and the phone's chat. No
-    /// window may send one that is only here.
+    /// Sent by the app itself: for the phone hub and the phone's chat, and
+    /// the usage refresh its usage check asks of the backend on this
+    /// computer (#3202). No window may send one that is only here.
     app: BTreeMap<String, String>,
 }
 
