@@ -13,7 +13,7 @@ import "@/index.css";
 const scene = new URLSearchParams(location.search).get("scene") ?? "project";
 const provider = new URLSearchParams(location.search).get("provider") === "claude" || scene === "failed" ? "claude" : "codex";
 const accountId = provider + "-personal";
-const narrow = scene === "narrow";
+const narrow = scene === "narrow" || scene === "name-narrow";
 if (scene === "cloud") setLang("en");
 const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> } }).__TAURI_INTERNALS__;
 const original = bridge.invoke.bind(bridge);
@@ -71,6 +71,17 @@ if (scene === "failed") {
     const view = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("common.viewErrorDetails")}"]`);
     if (view) return view.click();
     if (form && !sent) { sent = true; form.requestSubmit(); }
+    setTimeout(step, 100);
+  };
+  setTimeout(step, 500);
+}
+if (scene === "name" || scene === "name-narrow") {
+  // Opens the name's edit box once the backend's title for the task is there.
+  const step = () => {
+    const box = document.querySelector<HTMLInputElement>(`input[aria-label="${t("work.new.name")}"]`);
+    const preview = [...document.querySelectorAll("button")].find((button) => button.textContent === t("work.new.namedAfterTask"));
+    if (box) return;
+    preview?.click();
     setTimeout(step, 100);
   };
   setTimeout(step, 500);

@@ -64,6 +64,7 @@ export const work: Record<string, string> = {
 	"work.new.chooseFolder": "フォルダーを選択…",
 	"work.new.name": "エージェント名",
 	"work.new.named": "名前: {name}",
+	"work.new.namedAfterTask": "名前: タスクから付けます",
 	"work.new.placeholder": "何をしますか？",
 	"work.new.hasLead": "{project}にはリードがいます。",
 	"work.new.writeToLead": "{name}に書く",

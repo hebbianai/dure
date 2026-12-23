@@ -29,8 +29,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
-    scenes: ["empty", "project", "menu", "narrow", "limit", "failed"],
-    about: "Work New with the shared composer, its run menu, a narrow pane, a limited account, and a start that failed",
+    scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed"],
+    about: "Work New with the shared composer, its run menu, a narrow pane, the agent's name being edited, a limited account, and a start that failed",
   },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",

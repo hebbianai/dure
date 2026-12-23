@@ -408,7 +408,7 @@ function NewComposer({
 						{editingName ? (
 							<Input
 								autoFocus
-								className="h-6 w-80 max-w-full text-xs"
+								className="h-6 w-96 max-w-full text-xs"
 								maxLength={MAX_AGENT_DISPLAY_NAME_LENGTH}
 								aria-label={t("work.new.name")}
 								value={state.choices.name ?? name}
@@ -430,7 +430,9 @@ function NewComposer({
 								disabled={draft.sending || Boolean(state.attempt)}
 								onClick={() => setEditingName(true)}
 							>
-								{name ? t("work.new.named", { name }) : t("work.new.name")}
+								{state.choices.name?.trim()
+									? t("work.new.named", { name: state.choices.name })
+									: t(shown.body.trim() ? "work.new.namedAfterTask" : "work.new.name")}
 							</button>
 						)}
 					</div>

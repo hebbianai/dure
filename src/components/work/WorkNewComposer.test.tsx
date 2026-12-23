@@ -47,7 +47,8 @@ vi.mock("@/components/ssh/SshHostDialogs", () => ({
 	AddRemoteProjectDialog: () => null,
 }));
 vi.mock("./useNewAgentName", () => ({
-	useNewAgentName: () => "suggested-name",
+	useNewAgentName: (_note: string, _hostId: string | null, edited: string | null) =>
+		edited ?? "Look at the cache",
 }));
 vi.mock("./WorkNewRunLine", () => ({
 	WorkNewRunLine: ({
@@ -147,6 +148,18 @@ describe("New's shared conversation box", () => {
 			fireEvent.change(container.querySelector("input[type=file]")!, { target: { files: [file] } });
 		});
 		await vi.waitFor(() => expect(screen.queryByTestId("failure")).toBeNull());
+	});
+	it("says the agent is named after the task until somebody gives it another name", () => {
+		render(<WorkNewComposer launch={vi.fn(async () => result)} />);
+		write("Look at the cache");
+		fireEvent.click(screen.getByRole("button", { name: t("work.new.namedAfterTask") }));
+		const nameBox = () => screen.getByRole<HTMLInputElement>("textbox", { name: t("work.new.name") });
+		expect(nameBox().value).toBe("Look at the cache");
+		fireEvent.keyDown(nameBox(), { key: "Enter" });
+		fireEvent.click(screen.getByRole("button", { name: t("work.new.namedAfterTask") }));
+		fireEvent.change(nameBox(), { target: { value: "Phone messages" } });
+		fireEvent.keyDown(nameBox(), { key: "Enter" });
+		expect(screen.getByRole("button", { name: t("work.new.named", { name: "Phone messages" }) })).toBeTruthy();
 	});
 	it("explains Claude’s checkout and sends only the cloud destination", async () => {
 		const choices = useWorkNewStore.getState().choices!;
