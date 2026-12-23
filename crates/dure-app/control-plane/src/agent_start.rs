@@ -420,6 +420,18 @@ pub(crate) fn execution_project(
         .ok_or_else(|| "agent_spawn_project_not_found".into())
 }
 
+/// The folder Dure makes for this start's agent; `None` for a start somewhere
+/// else.
+pub(crate) fn own_folder(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Option<PathBuf> {
+    let plan = &receipt.plan;
+    let own = is_start(receipt) && plan.authority.project_id.as_str() == plan.agent_id.as_str();
+    own.then(|| place::own_folder(state, &plan.agent_id, &plan.request.agent_name))
+        .flatten()
+}
+
 fn place_projection(receipt: &AgentSpawnJournalReceiptV1, root: &Path) -> Value {
     if receipt.plan.authority.project_id.as_str() == receipt.plan.agent_id.as_str() {
         json!({"kind":"no_project", "path": root})

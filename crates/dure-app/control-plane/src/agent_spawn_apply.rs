@@ -29,6 +29,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::agent_spawn_support::{random_nonce, store_error};
+use crate::folder_questions::FolderHold;
 use crate::project_catalog::ProjectAuthority;
 use crate::provider_credential_profile::ProviderCredentialProfileRegistry;
 use crate::workflow_launch::{
@@ -59,9 +60,9 @@ pub(crate) struct AgentSpawnExecution<'a> {
     pub(crate) project_root: PathBuf,
     pub(crate) project_display_name: String,
     pub(crate) workspace_acquirer: &'a dyn WorkspaceAcquirer,
-    /// Whether a start in a folder its provider doesn't trust waits for the
+    /// Where a start whose provider doesn't trust the folder waits for the
     /// person's answer in Dure instead of stopping at the provider's dialog.
-    pub(crate) hold_untrusted_folder: bool,
+    pub(crate) hold_untrusted_folder: FolderHold,
     pub(crate) launch: AgentSpawnLaunchExecution<'a>,
 }
 
@@ -225,7 +226,7 @@ async fn folder_trust_before_launch(
     receipt: &AgentSpawnJournalReceiptV1,
     attempt: u32,
     body: &AgentSpawnApplyBody,
-    hold: bool,
+    hold: &FolderHold,
     preparer: &dyn AgentSpawnProviderStatePreparer,
     workspace_root: &str,
 ) -> Result<FolderTrust, String> {
@@ -246,12 +247,15 @@ async fn folder_trust_before_launch(
             .await;
     }
     let gate = startup_gate_before_launch(preparer, receipt, workspace_root).await;
-    if !hold || gate != Some(AgentSpawnStartupGateKindV1::WorkspaceTrust) {
+    if gate != Some(AgentSpawnStartupGateKindV1::WorkspaceTrust) {
         return Ok(FolderTrust::Launch(gate));
     }
     let Some(folder) = crate::folder_questions::whole_path(workspace_root) else {
         return Ok(FolderTrust::Launch(gate));
     };
+    if !hold.holds(&folder) {
+        return Ok(FolderTrust::Launch(gate));
+    }
     store
         .hold_agent_start(&dure_app::HeldAgentStartV1 {
             operation_id: receipt.operation_id.clone(),
@@ -854,7 +858,7 @@ async fn execute_prepared_stage(
                 &receipt,
                 attempt,
                 body,
-                execution.hold_untrusted_folder,
+                &execution.hold_untrusted_folder,
                 *provider_state_preparer,
                 workspace_root,
             )
@@ -1180,7 +1184,7 @@ async fn execute_prepared_stage(
                 &receipt,
                 attempt,
                 body,
-                execution.hold_untrusted_folder,
+                &execution.hold_untrusted_folder,
                 *provider_state_preparer,
                 workspace_root,
             )

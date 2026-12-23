@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use super::*;
-use crate::folder_questions::{DECLINED, LIST, SETTLE, WAITING};
+use crate::folder_questions::{DECLINED, FolderHold, LIST, SETTLE, WAITING};
 use crate::provider_credential_profile::{
     NativeProviderCredentialProfileLaunchPreparer, ProviderCredentialLaunchFailureV1,
     ProviderCredentialProfileLaunchPreparer, ProviderCredentialProfileRegistry,
@@ -175,7 +175,8 @@ async fn a_start_whose_provider_may_run_already_is_not_held() {
     let _app = state.folder_questions.changes().feed();
     start(state, claude("found", &on.folder)).await.unwrap();
     let run = cut_off(state, "found").await;
-    assert_eq!(state.folder_questions.hold(state, &run).await, Ok(true));
+    let held = state.folder_questions.hold(state, &run).await;
+    assert_eq!(held, Ok(FolderHold::Anywhere));
     state
         .store
         .release_agent_start(&run.operation_id)
@@ -192,7 +193,8 @@ async fn a_start_whose_provider_may_run_already_is_not_held() {
         &"a".repeat(64),
     )
     .unwrap();
-    assert_eq!(state.folder_questions.hold(state, &run).await, Ok(false));
+    let held = state.folder_questions.hold(state, &run).await;
+    assert_eq!(held, Ok(FolderHold::AnywhereBut(on.folder.into())));
 }
 
 /// The prompt of a start that ended while no backend ran, or whose record is
@@ -340,7 +342,11 @@ async fn dont_trust_ends_only_that_start() {
 }
 
 /// Claude's Chat runtime, whose provider ends as soon as it starts.
-struct EndingChat(Arc<SqliteDomainStore>);
+struct EndingChat {
+    store: Arc<SqliteDomainStore>,
+    /// The account its conversation is recorded with, when not the asked one.
+    account: Option<AgentExecutionProfileV1>,
+}
 
 fn chat_ended() -> structured_provider_runtime::StructuredProviderRuntimeErrorV1 {
     structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
@@ -364,7 +370,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for EndingChat {
                 timeline_epoch: AgentTimelineEpochV1::new(format!("timeline-{id}")).unwrap(),
                 agent_id: request.agent_id.clone(),
                 provider_id: ProviderIdV1::new("claude").unwrap(),
-                execution_profile: request.execution_profile,
+                execution_profile: self.account.clone().unwrap_or(request.execution_profile),
                 provider_conversation_ref: None,
                 runtime: AgentProviderRuntimeFenceV1 {
                     runtime_generation: "chat-runtime".into(),
@@ -375,7 +381,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for EndingChat {
                 created_at_ms: 30,
                 updated_at_ms: 30,
             };
-            self.0.create_agent_interaction(&binding).await.unwrap();
+            self.store.create_agent_interaction(&binding).await.unwrap();
             Err(chat_ended())
         })
     }
@@ -425,7 +431,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for EndingChat {
 }
 
 /// A backend that starts Claude as a Chat, and whose Claude trusts nothing yet.
-async fn untrusting_chat() -> Untrusting {
+async fn untrusting_chat(account: Option<AgentExecutionProfileV1>) -> Untrusting {
     let mut on = untrusting().await;
     on.state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
         "claude",
@@ -433,7 +439,10 @@ async fn untrusting_chat() -> Untrusting {
         true,
     ));
     let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
-    let runtime = Arc::new(EndingChat(Arc::clone(&on.state.store)));
+    let runtime = Arc::new(EndingChat {
+        store: Arc::clone(&on.state.store),
+        account,
+    });
     runtimes
         .register(ProviderIdV1::new("claude").unwrap(), runtime)
         .unwrap();
@@ -456,7 +465,7 @@ fn chat(key: &str, place: Value) -> Value {
 async fn a_chat_in_an_untrusted_folder_waits_for_the_same_question() {
     use dure_app::AgentTimelineStore as _;
 
-    let on = untrusting_chat().await;
+    let on = untrusting_chat(None).await;
     let state = &on.state;
     let _app = state.folder_questions.changes().feed();
     let place = json!({"kind":"folder","path":on.folder});
@@ -474,7 +483,8 @@ async fn a_chat_in_an_untrusted_folder_waits_for_the_same_question() {
     // provider ran.
     let run = cut_off(state, "goes-on").await;
     let agent = &run.plan.agent_id;
-    assert_eq!(state.folder_questions.hold(state, &run).await, Ok(true));
+    let held = state.folder_questions.hold(state, &run).await;
+    assert_eq!(held, Ok(FolderHold::Anywhere));
     let same = settle(state, &asked[0], "go_on").await.unwrap();
     assert_eq!(same["receipt"]["recovery"]["error_code"], WAITING, "{same}");
     let bound = state.store.agent_interaction_for_agent(agent).await;
@@ -489,19 +499,63 @@ async fn a_chat_in_an_untrusted_folder_waits_for_the_same_question() {
     assert!(bound.unwrap().is_some(), "{launched}");
     assert!(questions(state).await.is_empty());
 
-    // Its provider may run now, so it is not held again: neither as it failed
-    // nor cut off.
+    // Its provider may run now, so it is not held there again: neither as it
+    // failed nor cut off.
     on.given.store(false, Ordering::SeqCst);
+    let not_there = Ok(FolderHold::AnywhereBut(on.folder.clone().into()));
     let failed = recorded(state, "goes-on").await;
-    assert_eq!(state.folder_questions.hold(state, &failed).await, Ok(false));
+    let held = state.folder_questions.hold(state, &failed).await;
+    assert_eq!(held, not_there);
     let run = cut_off(state, "goes-on").await;
-    assert_eq!(state.folder_questions.hold(state, &run).await, Ok(false));
+    let held = state.folder_questions.hold(state, &run).await;
+    assert_eq!(held, not_there);
+}
+
+/// An earlier try speaks for its own folder and account only.
+#[tokio::test]
+async fn a_retry_waits_unless_its_try_had_the_same_folder_and_account() {
+    let on = untrusting_chat(None).await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let request = chat("again", json!({"kind":"folder","path":on.folder}));
+    on.given.store(true, Ordering::SeqCst);
+    start(state, request.clone()).await.unwrap();
+    on.given.store(false, Ordering::SeqCst);
+    let again = start(state, request.clone()).await.unwrap();
+    let error = &again["receipt"]["recovery"]["error_code"];
+    assert_eq!(error, "chat_fixture_ended", "{again}");
+    assert!(questions(state).await.is_empty());
+
+    let run = recorded(state, "again").await;
+    let tried = state.store.workspace(&run.plan.workspace_id).await;
+    let mut tried = tried.unwrap().unwrap();
+    let elsewhere = on._root.path().join("elsewhere");
+    tried.root_path = elsewhere.to_str().unwrap().into();
+    state.store.upsert_workspace(&tried).await.unwrap();
+    let moved = start(state, request).await.unwrap();
+    let error = &moved["receipt"]["recovery"]["error_code"];
+    assert_eq!(error, WAITING, "{moved}");
+    assert_eq!(questions(state).await.len(), 1);
+
+    let account = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "another-account".into(),
+        credential_generation: None,
+    };
+    let on = untrusting_chat(Some(account)).await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    on.given.store(true, Ordering::SeqCst);
+    let place = json!({"kind":"folder","path":on.folder});
+    start(state, chat("switched", place)).await.unwrap();
+    let run = recorded(state, "switched").await;
+    let held = state.folder_questions.hold(state, &run).await;
+    assert_eq!(held, Ok(FolderHold::Anywhere));
 }
 
 /// Nobody is asked about the empty folder Dure made for one Chat.
 #[tokio::test]
 async fn a_chat_in_the_folder_dure_made_for_it_does_not_wait() {
-    let on = untrusting_chat().await;
+    let on = untrusting_chat(None).await;
     let state = &on.state;
     let _app = state.folder_questions.changes().feed();
     let started = start(state, chat("own", json!({"kind":"no_project"})))
@@ -510,4 +564,24 @@ async fn a_chat_in_the_folder_dure_made_for_it_does_not_wait() {
     let error = &started["receipt"]["recovery"]["error_code"];
     assert_eq!(error, "chat_fixture_ended", "{started}");
     assert!(questions(state).await.is_empty());
+}
+
+/// A link in that folder's place starts the Chat in a folder Dure didn't make.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_chat_with_no_project_waits_in_any_other_folder() {
+    let on = untrusting_chat(None).await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let request = chat("linked", json!({"kind":"no_project"}));
+    let mut prepare = request.clone();
+    prepare["prepareOnly"] = json!(true);
+    let planned = start(state, prepare).await.unwrap();
+    let own = PathBuf::from(planned["place"]["path"].as_str().unwrap());
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&on.folder, &own).unwrap();
+    let started = start(state, request).await.unwrap();
+    let error = &started["receipt"]["recovery"]["error_code"];
+    assert_eq!(error, WAITING, "{started}");
+    assert_eq!(questions(state).await[0]["folder"], json!(on.folder));
 }

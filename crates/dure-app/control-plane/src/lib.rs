@@ -2676,8 +2676,10 @@ async fn apply_agent_spawn_once(
             project_root: project.root().to_path_buf(),
             project_display_name: project.projection().display_name.clone(),
             workspace_acquirer: state.workspace_acquirer.as_ref(),
-            hold_untrusted_folder: untrusted_folder == UntrustedFolder::Ask
-                && state.folder_questions.hold(state, &receipt).await?,
+            hold_untrusted_folder: match untrusted_folder {
+                UntrustedFolder::Ask => state.folder_questions.hold(state, &receipt).await?,
+                UntrustedFolder::Launch => folder_questions::FolderHold::Nowhere,
+            },
             launch,
         })
     } else {

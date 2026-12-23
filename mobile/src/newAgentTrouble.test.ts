@@ -52,7 +52,7 @@ describe("a start on the phone that needs the person", () => {
 
 	it("says where to answer when the start waits on its folder", () => {
 		const waits = failed("structured_launch", "agent_spawn_waiting_for_folder_trust");
-		expect(waits).toEqual({ next: t("new.folderWaiting") });
+		expect(waits).toEqual({ next: t("new.folderWaiting"), folderQuestion: "operation-demo" });
 		expect(waits.next).not.toBe("new.folderWaiting");
 	});
 

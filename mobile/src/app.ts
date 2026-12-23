@@ -8,7 +8,7 @@ import { projectWork, type WorkSearch, workItems } from "./workList";
 import { createIncomingBanner } from "./incomingBanner";
 import { countListBack } from "./listBack";
 import { swipeOpensList } from "./swipeToList";
-import { preserveHomeScroll } from "./homeScroll";
+import { preserveHomeScroll, showRequest } from "./homeScroll";
 import {
   type RememberedListing,
   type ServerReport,
@@ -88,7 +88,7 @@ import { stagePastedImage } from "./terminalPaste";
 import type { ApprovalGate } from "./approvalGate";
 import { ownerGate } from "./ownerGate";
 import { createHomeAsks } from "./homeAsks";
-import { folderCards } from "./homeFolderQuestion";
+import { folderCardKey, folderCards } from "./homeFolderQuestion";
 import {
   type BiometricBridge,
   type BiometryKind,
@@ -934,6 +934,12 @@ export function startApp(root: HTMLElement): () => void {
       if (!talk) throw new Error("The lead conversation could not be read");
       if (note && !chatOnly.putBack(hubId, conversation, { text: note })) throw new Error("The lead draft could not be saved");
       setState({ screen: { kind: "talk", talk, returnTo: { kind: "home" } } });
+    },
+    answerOnHome: (hubId, operationId) => {
+      newAgent.release(); setState({ screen: { kind: "home" } });
+      const show = () => folderCards(Object.values(state.hubSessions)).some((card) =>
+        card.hubId === hubId && card.question.operation_id === operationId && showRequest(view, folderCardKey(card)));
+      if (!show()) void readHubs({ fresh: true }).then(() => { if (!disposed && state.screen.kind === "home") show(); });
     },
     close: () => { newAgent.release(); setState({ screen: { kind: "home" } }); },
     changed: () => { if (state.screen.kind === "new") setState({}); },

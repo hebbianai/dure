@@ -37,6 +37,7 @@ export type NewDraft = Omit<NewInput, "schemaVersion" | "idempotencyKey"> & {
 export interface NewResult {
 	schemaVersion: 1;
 	receipt: null | {
+		operationId?: string;
 		state: string;
 		recovery?: {
 			kind: string;

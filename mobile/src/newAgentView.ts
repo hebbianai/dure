@@ -66,6 +66,8 @@ export interface NewAgentPorts {
 		name: string,
 	): Promise<FolderBrowserOutcome>;
 	opened(hubId: string, result: NewResult): Promise<void>;
+	/** Opens Home at the card that asks whether to trust the start's folder. */
+	answerOnHome(hubId: string, operationId: string): void;
 	moveToLead(hubId: string, agentId: string, note: string): Promise<void>;
 	close(): void;
 	changed(): void;
@@ -82,6 +84,10 @@ type Sheet =
 	| "effort"
 	| "permissions"
 	| "reports";
+/** How often New asks after a start that waits for the person's answer about
+ * its folder, which they can give elsewhere: as often as Home reads. */
+const FOLDER_READ_MS = 2_000;
+
 export function createNewAgentView(ports: NewAgentPorts) {
 	let kept: KeptNew = {
 		version: 1,
@@ -124,6 +130,34 @@ export function createNewAgentView(ports: NewAgentPorts) {
 	frame.input.placeholder = t("new.placeholder");
 	frame.send.setAttribute("aria-label", t("new.send"));
 	const frozen = () => !!kept.attempt;
+	/** The question this start waits on, while New says so. */
+	const folderQuestion = () =>
+		typeof notice === "object" ? notice.folderQuestion : undefined;
+	let folderRead: ReturnType<typeof setTimeout> | undefined;
+	/** Goes on by itself once the question is answered, while New is shown. */
+	function followFolder(): void {
+		if (!folderQuestion()) return;
+		folderRead ??= setTimeout(async () => {
+			const attempt = kept.attempt;
+			const waits = () => !busy && feedback.isConnected && !!folderQuestion();
+			if (attempt && waits()) {
+				const answer = await ports
+					.status(attempt.hubId, {
+						schemaVersion: 1,
+						idempotencyKey: attempt.input.idempotencyKey,
+						includeStart: true,
+					})
+					.catch(() => undefined);
+				const receipt =
+					answer && "result" in answer ? answer.result.receipt : undefined;
+				const answered =
+					receipt && !newAgentTrouble(receipt, "").folderQuestion;
+				if (answered && waits() && kept.attempt === attempt) void send();
+			}
+			folderRead = undefined;
+			if (feedback.isConnected) followFolder();
+		}, FOLDER_READ_MS);
+	}
 	const canEditRefusal = () =>
 		kept.attempt?.uncertain === false && !!kept.attempt.refusal;
 	const computer = () =>
@@ -344,7 +378,14 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			});
 			feedback.append(details);
 		}
-		if (!busy && (frozen() || !hub?.reachable)) {
+		const question = hub?.reachable ? folderQuestion() : undefined;
+		if (!busy && question) {
+			feedback.append(
+				button(t("new.answerOnHome"), () =>
+					ports.answerOnHome(kept.draft.hubId, question),
+				),
+			);
+		} else if (!busy && (frozen() || !hub?.reachable)) {
 			feedback.append(
 				button(
 					t(frozen() ? "new.checkAgain" : "new.reconnect"),
@@ -361,6 +402,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			);
 		}
 		frame.fitInput();
+		followFolder();
 	}
 	async function editAfterRefusal(): Promise<void> {
 		const attempt = kept.attempt;
@@ -465,7 +507,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 	async function refresh(): Promise<void> {
 		try {
 			await ports.refresh();
-			notice = undefined;
+			if (!folderQuestion()) notice = undefined;
 		} catch {
 			notice = t("new.offline");
 		}

@@ -8,6 +8,8 @@ export interface NewTrouble {
 	/** What failed, where the computer said so. It may end with a folder. */
 	said?: string;
 	next: string;
+	/** The start waits for the person's answer about its folder, by this id. */
+	folderQuestion?: string;
 	/** The step, the code and the evidence, for a report. */
 	details?: string;
 }
@@ -36,7 +38,7 @@ export function newAgentTrouble(
 			sameAccount: true,
 		};
 		// Nothing failed: Home asks about the folder, as the computer does.
-		if (step.errorCode === FOLDER_WAITING) return { next: t("new.folderWaiting") };
+		if (step.errorCode === FOLDER_WAITING) return { next: t("new.folderWaiting"), folderQuestion: receipt.operationId };
 		return {
 			said: startStepSentence(step, computer, t),
 			next,
