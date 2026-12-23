@@ -1156,9 +1156,9 @@ async fn read_chat(
     else {
         return Ok(None);
     };
-    // Input behind a login recovery could not reattach the child's runtime
-    // on waits on that error: the child needs attention, and nothing about
-    // it is settled, as its input stays queued (#2662).
+    // Input behind a login the child's runtime could not be reattached on
+    // waits on that error: the child needs attention, and nothing about it
+    // is settled, as its input stays queued (#2662).
     let mut reading = ConversationOutcome::read(&page, &state.agent_conversation_runtimes);
     // An idle child settles on its newest finished turn, and an ended one
     // carries its answer, however far behind the tail that turn is.

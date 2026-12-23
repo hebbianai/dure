@@ -118,8 +118,8 @@ pub(crate) async fn agent_runtime(
         // says whether a turn is running, waiting on a person or failed.
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
             let page = super::conversation::read(state, &binding).await?;
-            // Input behind a login recovery could not reattach it on waits
-            // on that error, and stays queued (#2662).
+            // Input behind a login its runtime could not be reattached on
+            // waits on that error, and stays queued (#2662).
             let conversation = crate::agent_conversation_outcome::ConversationOutcome::read(
                 &page,
                 &state.agent_conversation_runtimes,
