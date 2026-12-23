@@ -117,8 +117,13 @@ describe("a start that failed (#3532)", () => {
 		expect(await reading(patch)).toEqual({ is: "other" });
 	});
 
-	it("leaves only Remove once its Run was ended, so a removal cut short can finish", async () => {
-		const ended = { state: "failed", recovery: { kind: "none" }, terminalCode: "agent_spawn_discarded" };
+	it("is still starting, however long it waits for the person to trust its folder (#3460)", async () => {
+		const waits = { ...failed, stage: "runtime_launch", error_code: "agent_spawn_waiting_for_folder_trust" };
+		expect(await reading({ recovery: waits, updatedAtMs: 1 })).toEqual({ is: "starting" });
+	});
+
+	it.each(["agent_spawn_discarded", "agent_spawn_folder_not_trusted"])("leaves only Remove once its Run ended with %s", async (terminalCode) => {
+		const ended = { state: "failed", recovery: { kind: "none" }, terminalCode };
 		expect(await reading(ended)).toEqual({ is: "failed", start: { ...start, onlyRemove: true } });
 	});
 

@@ -99,6 +99,21 @@ export function startupGateGuidance({ receipt, source }, presentation = null) {
   return [`${GATE_QUESTIONS[gate]} ${where}`, task].join("\n");
 }
 
+/** What `dure run` says about a Run whose folder the person hasn't trusted:
+ * Dure asks them in its own window and starts the agent on their answer, or
+ * they said no. Null for any other Run. */
+export function folderTrustGuidance({ receipt }) {
+  if (receipt?.recovery?.error_code === "agent_spawn_waiting_for_folder_trust") {
+    return "The agent has not started: Dure's window is asking the person whether to trust its folder, and only " +
+      "they can answer. Once they trust it, the agent starts by itself: do not run the command again. See where " +
+      `it stands with ${dureCommandLine(["runs", "show", receipt.plan.agentId])}.`;
+  }
+  if (receipt?.terminalCode !== "agent_spawn_folder_not_trusted") return null;
+  const folder = receipt.checkoutRegistration?.instance?.canonicalPath;
+  return `The agent did not start, because the person chose not to trust ${typeof folder === "string" ? folder : "its folder"}. ` +
+    "Starting an agent there again asks them again.";
+}
+
 /** Why each listed Chat whose prompt waits for its own login waits, in the
  * words the CLI gives that login's failure (#2662). */
 export function loginWaitNotices(sessions) {
