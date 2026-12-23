@@ -7,7 +7,7 @@ import { OWN_LOGIN_WORDS, resumeLoginFailure } from "./contracts/agent-login-fai
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
-import { collectSessionQuery } from "./session-query.mjs";
+import { collectFilteredSessionQuery } from "./session-census.mjs";
 import { CHAT_INPUT_TRACKING, MESSAGE_NOT_STORED, writeMessageTracking } from "./tracked-message.mjs";
 
 // `dure send --track` to a Chat agent and `dure wait --message` on its
@@ -92,7 +92,7 @@ async function trackedInput(call, tracking) {
  * only newer rows.
  */
 export function chatInputObserver(tracking, {
-  requestBackend = performBackendProfileRequest, now = Date.now, listSessions = collectSessionQuery,
+  requestBackend = performBackendProfileRequest, now = Date.now, listSessions = collectFilteredSessionQuery,
 } = {}) {
   let cursor = tracking.cursor;
   let promptState;
@@ -102,15 +102,16 @@ export function chatInputObserver(tracking, {
   // A queued input whose agent waits on its own login runs only once someone
   // signs in again (#2662). Its conversation can't say so: a provider that
   // ended and is being relaunched for the input reads the same. The backend's
-  // listing names that login beside the Chat's row, which `dure ls` reads.
+  // listing names that login beside the Chat's row, which `dure ls` reads; the
+  // whole census, as the row may be past its first page.
+  const ours = ({ chatRuntime: chat }) =>
+    chat?.agentId === tracking.agentId && chat.interactionSessionId === tracking.interactionSessionId;
   const loginWait = async ({ backend, deadlineMs, signal }) => {
     if (loginReadAtMs !== undefined && now() - loginReadAtMs < LOGIN_CHECK_MS) return {};
     loginReadAtMs = now();
-    const listed = await listSessions({ action: "list", backend, requestBackend, deadlineMs, signal, prioritized: [] })
-      .catch(() => null);
-    const chat = listed?.kind === "dure.sessions.list" ? listed.sessions.map(({ chatRuntime }) => chatRuntime)
-      .find((row) => row?.agentId === tracking.agentId && row.interactionSessionId === tracking.interactionSessionId)
-      : undefined;
+    const listed = await listSessions({ action: "list", backend, requestBackend, deadlineMs, signal, prioritized: [] },
+      ours).catch(() => null);
+    const chat = listed?.kind === "dure.sessions.list" ? listed.sessions.find(ours)?.chatRuntime : undefined;
     const login = resumeLoginFailure(chat?.reasonCode);
     return login ? { login, name: chat.name } : {};
   };

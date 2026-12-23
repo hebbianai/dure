@@ -10,6 +10,7 @@ import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
 import {
   STEER_REFUSED, appendTimelineRow as append, promptState, refusal, sendBackend, turnEnded,
 } from "./fixtures/send-backend.mjs";
+import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
 
 const homes = [];
 afterEach(() => {
@@ -153,6 +154,28 @@ describe("dure wait --message on a tracked Chat input", () => {
       const { wait } = await queuedBehindLogin(rows);
       expect(await wait()).toMatchObject({ exitCode: 124, observation: { state: "queued" },
         diagnostic: { message: "Queued in agent-chat's conversation until its current turn ends." } });
+    });
+
+    it("reads the backend's own listing, Claude's code included, and a code only beside an error", async () => {
+      const listed = (chatRuntime) => ({ schemaVersion: 1, complete: true, sessions: [hmuxSession(1, {
+        provider_id: "claude", chatRuntime: { agentId: "agent-chat", name: "fix-12",
+          interactionSessionId: "claude-chat-conversation", lifecycle: "running", activity: "waiting",
+          attention: "error", attentionId: "login:claude_conversation_credential_stale:message-1",
+          timelineEpoch: "timeline-1", turnCompletedSequence: "1", executionProfile: { kind: "provider_default" },
+          reasonCode: "claude_conversation_credential_stale", ...chatRuntime } })] });
+      const queued = async (chatRuntime) => {
+        const c = conversation({ running: { turnId: "turn-9", clientMessageId: "prompt-9" },
+          answers: { "agent_conversation.steer_turn": STEER_REFUSED, "sessions.list": listed(chatRuntime) } });
+        const { tracking } = await trackedSend(c);
+        return waiter(c, tracking)();
+      };
+      const waited = await queued({});
+      expect(waited).toMatchObject({ state: "unknown", exitCode: 2,
+        observation: { state: "queued", login: "managed_provider_credential_stale", name: "fix-12" },
+        error: { code: "wait_response_attention_required" } });
+      expect(waited.error.message).toContain("The session's account was registered again since the session started");
+      expect(await queued({ activity: "working", attention: "none", attentionId: undefined }))
+        .toMatchObject({ exitCode: 124, observation: { state: "queued" } });
     });
 
     it("reads the listing again only after a while, and stops once it names the login", async () => {
