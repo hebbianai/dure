@@ -54,7 +54,7 @@ describe("schedule contracts", () => {
 			parseOccurrence({
 				...occurrence,
 				idempotencyKey,
-				...(errorCode ? { launchState: "failed", operationId: null, errorCode } : {}),
+				...(errorCode ? { launchState: "failed", operationId: undefined, errorCode } : {}),
 			});
 		const skipped = (key: string) => run(key, "schedule_skipped_folder_question");
 		const lines = foldSkippedRuns([
