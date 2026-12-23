@@ -22,6 +22,7 @@ import {
 	useBackendActionStore,
 } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import type { ServerIdNotice } from "@/lib/ipc/serverIds";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import {
@@ -66,6 +67,15 @@ const messages = vi.hoisted(() => ({
 vi.mock("@/lib/ipc/dureClientLinkConsents", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc/dureClientLinkConsents")>()),
 	readClientLinkConsents: messages.read,
+}));
+
+const ids = vi.hoisted(() => ({
+	notices: vi.fn(async (): Promise<ServerIdNotice[]> => []),
+	confirm: vi.fn(async (_notice: ServerIdNotice) => {}),
+}));
+vi.mock("@/lib/ipc/serverIds", () => ({
+	serverIdNotices: ids.notices,
+	confirmServerId: ids.confirm,
 }));
 
 const remote = { host: "build.example.test", port: 2222, user: "dure" };
@@ -1135,5 +1145,53 @@ describe("BackendsPage with SSH Hosts", () => {
 		setDesktopPlatform("windows");
 		await showRead([], [], [gpu]);
 		expect(hostRow("ssh-gpu")).toBeNull();
+	});
+
+	describe("a server's ID that this app hasn't pinned (#3460)", () => {
+		const servers: BackendStatus[] = [
+			{ profileId: "lab", remote, kind: "current", version: "0.2.117" },
+			{ profileId: "gpu-box", remote, kind: "current", version: "0.2.117" },
+		];
+		const notice = {
+			profileId: "lab",
+			said: { account: "a" },
+			news: "id",
+			sharedWith: null,
+		} as const;
+		const line = (profileId: string) => row(profileId)?.querySelector("[data-server-id]");
+
+		it("counts once the person confirms it in the server's row", async () => {
+			ids.notices.mockResolvedValueOnce([notice]).mockResolvedValueOnce([]);
+			show(servers);
+			const confirm = await screen.findByRole("button", { name: "Confirm server: lab" });
+			expect(line("lab")?.textContent).toContain("This server reports a new ID");
+			expect(line("gpu-box")).toBeNull();
+			await act(async () => fireEvent.click(confirm));
+			expect(ids.confirm).toHaveBeenCalledWith(notice);
+			expect(line("lab")).toBeNull();
+		});
+
+		it("says what is new about the server", async () => {
+			ids.notices.mockResolvedValueOnce([
+				{ ...notice, news: "first" },
+				{ ...notice, profileId: "gpu-box", news: "account" },
+			]);
+			show(servers);
+			await screen.findByRole("button", { name: "Confirm server: lab" });
+			expect(line("lab")?.textContent).toContain("hasn't confirmed this server's ID yet");
+			expect(line("gpu-box")?.textContent).toContain("sign-in or host key changed");
+		});
+
+		it("can't be confirmed while another server reports the same one", async () => {
+			ids.notices.mockResolvedValueOnce([
+				{ ...notice, sharedWith: "gpu-box" },
+				{ ...notice, profileId: "gpu-box", sharedWith: "lab" },
+			]);
+			show(servers);
+			await screen.findByText(/reports the same ID/, { selector: '[data-backend-row="lab"] span' });
+			expect(line("lab")?.textContent).toContain("gpu-box reports the same ID");
+			expect(line("gpu-box")?.textContent).toContain("lab reports the same ID");
+			expect(screen.queryByRole("button", { name: /Confirm server/ })).toBeNull();
+		});
 	});
 });
