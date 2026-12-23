@@ -376,7 +376,7 @@ fn a_codex_answer_is_written_in_that_home_and_taken_back() {
         assert_eq!(homes.grant(&answer), Ok(true));
         let trusted = || crate::workspace_trusted("codex", &root, &homes.folder).unwrap();
         assert_eq!(trusted(), Ok(true));
-        assert_eq!(homes.grants(), [answer.clone()]);
+        assert_eq!(homes.grants(), std::slice::from_ref(&answer));
         assert_eq!(std::fs::read(at(other)).unwrap(), before);
         homes.take_back(&answer).unwrap();
         assert_eq!(trusted(), Ok(false));
