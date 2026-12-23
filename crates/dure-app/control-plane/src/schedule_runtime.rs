@@ -636,8 +636,9 @@ pub(super) async fn execute_occurrence(
         }
         Err((operation_id, code)) => {
             let code = bounded_error_code(&code);
-            // Before the run is over, which its later time tells, so that it stays pending where the
-            // schedule can't be paused now, and none starts in between.
+            // Before the run is over, so that it stays pending where the
+            // schedule can't be paused now, and none starts in between. The
+            // run's later time is how the apps tell why it is paused.
             if let Some(operation_id) = operation_id
                 .as_ref()
                 .filter(|_| code == folder_questions::DECLINED)
