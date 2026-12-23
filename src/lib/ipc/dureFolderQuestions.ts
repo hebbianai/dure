@@ -162,7 +162,8 @@ export function subscribeFolderQuestionChanges(
 	return subscribeDureAgentChanges(
 		{
 			operation: "agent_spawn.folder_questions.changes.subscribe",
-			capability: profileId === "local" ? "agent_spawn.folder_questions.v1" : "folder_trust.signed.v1",
+			capability:
+				profileId === "local" ? "agent_spawn.folder_questions.v1" : "folder_trust.signed.v1",
 			topic: "agent_spawn.folder_questions.changes",
 			subscriptionPrefix: "folder-question-changes",
 			invalidResponseCode: "agent_folder_questions_changes_response_invalid",

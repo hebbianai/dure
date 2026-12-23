@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 
 use super::{
-    compare_version, operation_capability::requestable_capabilities,
+    compare_version,
+    operation_capability::requestable_capabilities,
     subscription::{subscription_capabilities, FOLDER_ANSWERS},
     ExpectedBackend, ProtocolVersion,
 };

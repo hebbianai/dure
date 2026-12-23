@@ -335,6 +335,7 @@ describe("listDureBackendProfiles", () => {
 		target: { source: "ssh", hostId: "build-vm", remote: B },
 		missingCapabilities: ["agent_manager.v1"],
 		protocolSupported: true,
+		takesFolderAnswers: true,
 	};
 
 	it("reads what each profile's backend lacks of what the app asks for", async () => {
