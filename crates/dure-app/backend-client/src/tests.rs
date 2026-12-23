@@ -12,6 +12,7 @@ use tokio::io::BufReader;
 use tokio::net::UnixStream;
 use tokio::time::{Duration, Instant};
 
+use crate::pinned_keys::PinnedKey;
 use crate::test_support::*;
 use crate::*;
 #[test]
