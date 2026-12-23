@@ -1,31 +1,12 @@
-//! How a libssh2 session notices that its link went quiet: a laptop slept, a
-//! NAT forgot the connection, or a network went away without closing
-//! anything.
-//!
-//! libssh2 never reads a reply to its keepalives, so a keepalive cannot tell
-//! this client that the server stopped answering. What it does is put data on
-//! the link: libssh2 sends one when it is due and a blocking call waits on the
-//! socket. The OS of a dialled socket drops the connection once data has waited [`UNACKNOWLEDGED_LIMIT`]
-//! for an acknowledgement ([`bound_unacknowledged`]). The work then fails on
-//! the socket about 45 s after the server last answered, instead of waiting
-//! for its deadline.
+//! How reading a server's key notices that its link went quiet: the OS of the
+//! dialled socket drops the connection once data has waited
+//! [`UNACKNOWLEDGED_LIMIT`] for an acknowledgement.
 
-use ssh2::Session;
 use std::{io, net::TcpStream, time::Duration};
 
-/// Seconds between keepalives while work waits on a session.
-const KEEPALIVE_INTERVAL_S: u32 = 15;
 /// How long data the server has not acknowledged may wait before the OS gives
 /// up on the connection.
 const UNACKNOWLEDGED_LIMIT: Duration = Duration::from_secs(30);
-
-/// Keepalives for `session`, every [`KEEPALIVE_INTERVAL_S`], asking for no
-/// reply. libssh2 never reads one, and each reply would stay queued on the
-/// session for as long as it lives, every 15 s on a session that blocks for
-/// hours.
-pub(super) fn configure(session: &Session) {
-    session.set_keepalive(false, KEEPALIVE_INTERVAL_S);
-}
 
 /// Has the OS drop `stream`'s connection once data has waited
 /// [`UNACKNOWLEDGED_LIMIT`] for an acknowledgement. Where the OS has no such

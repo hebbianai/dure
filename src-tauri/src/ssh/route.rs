@@ -1,5 +1,4 @@
-//! Where a libssh2 session goes, the stream it runs over, and the keys it
-//! must be offered.
+//! Where a Host's connection goes, and the keys its endpoint must offer.
 //!
 //! A Host registered from an SSH config alias goes where `ssh -G <alias>`
 //! says, through the alias's route (`hmux_ssh_transport::SshRoute`). Any other
@@ -9,11 +8,10 @@
 
 use super::accepted::{DureKeys, Said};
 use super::known_hosts;
-use super::SshOptions;
 use hmux_ssh_transport::{
-    ask_for_known_types_first, filed_in, Destination, HostKey, KnownHost, LearnedRoute, Located,
-    NotLocated, OpenSsh, Presentation, ProxyRoute, RejectedKey, RouteChange, RouteProcess,
-    SavedAlias, SavedHost, ShownKey, SshEndpoint, SshTransportError, UntrustedJumpHost,
+    ask_for_known_types_first, filed_in, Destination, KnownHost, LearnedRoute, Located,
+    NotLocated, OpenSsh, ProxyRoute, RouteChange, RouteProcess,
+    SavedAlias, SavedHost, SshEndpoint, SshTransportError, UntrustedJumpHost,
 };
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
@@ -155,9 +153,7 @@ impl Local {
         }
     }
 
-    /// The keys a Host's endpoint must offer. The russh trust command and
-    /// every libssh2 connection that carries no fingerprints both take this
-    /// one lookup, so a Host trusted for remote Hmux is trusted here too.
+    /// The keys a Host's endpoint must offer.
     pub(crate) fn host_fingerprints(
         &self,
         saved: SavedHost<'_>,
@@ -166,132 +162,6 @@ impl Local {
         let located = self.locate(saved, ssh_config_alias)?;
         self.pins(&located)
     }
-}
-
-/// What a session was given: its stream's route, the keys its endpoint must
-/// offer, and the account to authenticate as.
-pub(super) struct Attached {
-    proxy: Option<RouteProcess>,
-    target: String,
-    pins: Vec<String>,
-    /// The refusal of another machine, where an alias leads to another place
-    /// than the Host was saved with.
-    moved: Option<String>,
-    /// What is noted about the key presented at the end of the alias.
-    presentation: Option<Presentation>,
-    known_host: KnownHost,
-    /// The host key algorithms the session asks for, in their order.
-    asked: Vec<&'static str>,
-    user: String,
-}
-
-impl Attached {
-    /// `failure`, with what the route's proxy said, when the stream is one.
-    pub(super) fn explain(&self, failure: String) -> String {
-        match &self.proxy {
-            Some(proxy) => proxy.explain(failure),
-            None => failure,
-        }
-    }
-
-    /// Refuses an endpoint whose key is not pinned.
-    pub(super) fn verify(&self, session: &Session) -> Result<(), String> {
-        let (key, _) = session
-            .host_key()
-            .ok_or_else(|| "ssh host key is unavailable after handshake".to_string())?;
-        let fingerprint = super::host_key_fingerprint(key);
-        let pinned = self.pins.contains(&fingerprint);
-        if let Some(presentation) = &self.presentation {
-            presentation.note(&fingerprint, pinned);
-        }
-        if pinned {
-            return Ok(());
-        }
-        if let Some(moved) = &self.moved {
-            return Err(moved.clone());
-        }
-        // The pins may come from a lookup that known_hosts has changed since.
-        let shown = HostKey::from_wire(key).map_or_else(ShownKey::default, ShownKey::from);
-        let case = RejectedKey::of(&self.known_host, &shown, &self.asked);
-        // Kept before it is printed; left out where it could not be kept.
-        let printed = match &self.known_host.accepted_in_dure {
-            Some(file) if !matches!(case, RejectedKey::OnFile { .. }) => {
-                super::accepted::keep_rejected_key(file, &self.known_host.entry, &fingerprint)
-            }
-            _ => true,
-        };
-        if let RejectedKey::Untrusted { known_host, why } = &case {
-            return Err(known_hosts::refusal(known_host, false, why));
-        }
-        let rejected = SshTransportError::HostKeyRejected {
-            target: self.target.clone(),
-            fingerprint: if printed { fingerprint } else { String::new() },
-            advice: Some(case.advice()),
-        };
-        Err(format!("ssh host key rejected: {rejected}"))
-    }
-
-    pub(super) fn user(&self) -> &str {
-        &self.user
-    }
-}
-
-/// Gives `session` its stream, the Host's route when it has one, and the order
-/// to ask for host keys in. Nothing is dialled for a Host whose key is not
-/// pinned.
-pub(super) fn attach(
-    session: &mut Session,
-    opts: &SshOptions,
-    local: &Local,
-) -> Result<Attached, String> {
-    let endpoint = SshEndpoint {
-        host: opts.host.clone(),
-        port: opts.port.unwrap_or(22),
-    };
-    let saved = saved_host(
-        &endpoint,
-        &opts.user,
-        saved_alias(&opts.known_hosts_name, &opts.route_digest),
-        opts.auth.as_deref(),
-    );
-    let alias = opts.ssh_config_alias.as_deref();
-    let located = local.locate(saved, alias)?;
-    let pins = match &located.same_machine {
-        // Also for pins from a lookup the alias has moved since.
-        Some(keys) => keys.clone(),
-        None if opts.host_key_fingerprints.is_empty() => local.pins(&located)?,
-        None => opts.host_key_fingerprints.clone(),
-    };
-    // Pins carried in the request were trusted when they were read, and a
-    // Dure line the person's own files stand in for goes now too.
-    local.remember(&located.known_host.entry, Said::Trusted(&pins));
-    local.retire_superseded(&located.known_host);
-    let moved = located.same_machine.as_ref().and(alias);
-    let moved = moved.map(|alias| located.destination.moved(alias, saved).to_string());
-    let presentation = alias.map(|alias| located.destination.presentation(alias, saved));
-    let Located {
-        mut destination,
-        known_host,
-        ..
-    } = located;
-    let known_types = known_hosts::types_of(&pins, || {
-        // Only to learn the types: a Host with none keeps the usual order.
-        let _ = known_hosts::fingerprints(&known_host);
-    });
-    let (proxy, asked) = open_stream(session, &mut destination, &known_types)?;
-    Ok(Attached {
-        proxy,
-        target: format!(
-            "{}:{}",
-            destination.endpoint.host, destination.endpoint.port
-        ),
-        pins,
-        moved,
-        presentation,
-        known_host,
-        asked,
-        user: destination.user,
-    })
 }
 
 /// Asks `session` for host keys of `known_types` first and gives it its

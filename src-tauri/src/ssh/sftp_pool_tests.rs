@@ -70,14 +70,13 @@ fn sftp_work_replaces_a_parked_connection_that_went_away() {
     options.host = "127.0.0.1".into();
     options.port = Some(relay.port);
 
-    // The first call leaves an authenticated session parked for this target.
+    // The first call leaves an idle connection to this target.
     let listing = directory::browse(&options, Some(&repository)).unwrap();
     assert_eq!(listing.path, repository);
     assert!(listing.is_repo);
-    assert_eq!(relay.drop_connections(), 1, "one parked session");
+    assert_eq!(relay.drop_connections(), 1, "one connection");
 
-    // libssh2 reports the dead socket under SFTP as a plain channel failure.
-    // It must neither surface as the remote's answer nor stay in the pool.
+    // The dead one must neither surface as the remote's answer nor be used again.
     for attempt in 1..=2 {
         let listing = directory::browse(&options, Some(&repository))
             .unwrap_or_else(|error| panic!("browse attempt {attempt}: {error}"));
@@ -87,13 +86,12 @@ fn sftp_work_replaces_a_parked_connection_that_went_away() {
     assert_eq!(project.path, repository);
     assert!(project.is_repo);
 
-    // The same holds when the parked session is reused by project lookup,
-    // the step `dure runs open` takes to register the Run's remote project.
-    // Its command has a connection of its own.
+    // The same holds for project lookup, the step `dure runs open` takes to
+    // register the Run's remote project. Its command shares the connection.
     assert_eq!(
         relay.drop_connections(),
-        2,
-        "one parked session and the commands' connection"
+        1,
+        "folders and commands share one"
     );
     let project = directory::project(&options, &repository).unwrap();
     assert_eq!(project.path, repository);

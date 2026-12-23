@@ -4,9 +4,9 @@
 //! these keys.
 
 use super::refusal::{record, HostRefusal, Reason};
+use hmux_ssh_transport::{KnownHost, Untrusted};
 #[cfg(not(windows))]
 use hmux_ssh_transport::{SavedAlias, SshEndpoint};
-use hmux_ssh_transport::{trusted_fingerprints, KnownHost, Untrusted};
 
 pub(crate) use hmux_ssh_transport::types_of;
 
@@ -24,12 +24,6 @@ pub(crate) fn host_fingerprints(
 ) -> Result<Vec<String>, String> {
     let saved = super::route::saved_host(endpoint, user, reached, Some(auth));
     super::route::Local::of_user().host_fingerprints(saved, ssh_config_alias)
-}
-
-/// The SHA-256 pins of the keys trusted for `known_host`, or why there are
-/// none and what the person can do about it.
-pub(super) fn fingerprints(known_host: &KnownHost) -> Result<Vec<String>, String> {
-    trusted_fingerprints(known_host).map_err(|untrusted| refusal(known_host, false, &untrusted))
 }
 
 /// Why no key is trusted for `known_host`, with the way to trust one, as

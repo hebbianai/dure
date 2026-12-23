@@ -595,6 +595,9 @@ pub struct SshExecConfig {
     /// The command sshd runs. The default is the gateway; it is configurable
     /// because a deployment may install it under a path.
     pub command: String,
+    /// Whether [`Self::command`] names a subsystem of the server instead, such
+    /// as `sftp`.
+    pub subsystem: bool,
     pub connect_timeout: Duration,
     /// How often a quiet connection is asked whether it is still there. What
     /// runs over it ends after four times this without an answer.
@@ -658,6 +661,7 @@ impl SshExecConfig {
             authentication,
             host_key,
             command: DEFAULT_GATEWAY_COMMAND.to_string(),
+            subsystem: false,
             connect_timeout: Duration::from_secs(20),
             keepalive_interval: KEEPALIVE_INTERVAL,
             write_admission_timeout: None,
@@ -1080,13 +1084,15 @@ pub(crate) async fn start_exec(
         let _ = write.close().await;
         return Err(given_up);
     }
-    write
-        .exec(true, config.command.as_bytes())
-        .await
-        .map_err(|error| SshTransportError::Exec {
-            command: config.command.clone(),
-            detail: error.to_string(),
-        })?;
+    let sent = if config.subsystem {
+        write.request_subsystem(true, config.command.as_str()).await
+    } else {
+        write.exec(true, config.command.as_bytes()).await
+    };
+    sent.map_err(|error| SshTransportError::Exec {
+        command: config.command.clone(),
+        detail: error.to_string(),
+    })?;
 
     let mut events = Vec::new();
     loop {
@@ -1101,7 +1107,11 @@ pub(crate) async fn start_exec(
             ChannelMsg::Failure => {
                 return Err(SshTransportError::Exec {
                     command: config.command.clone(),
-                    detail: "the server refused the exec request".to_string(),
+                    detail: if config.subsystem {
+                        format!("the server has no {} subsystem", config.command)
+                    } else {
+                        "the server refused the exec request".to_string()
+                    },
                 });
             }
             // Nothing should arrive before the confirmation, but a message
