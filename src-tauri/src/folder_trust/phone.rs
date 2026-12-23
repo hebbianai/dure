@@ -339,6 +339,7 @@ impl<R: Runtime> AppFolderAnswers<R> {
                     "agentName": agent_name(&held, &answer.operation_id),
                     "folder": answer.folder,
                     "provider": answer.provider_id,
+                    "phone": phone.label,
                 });
                 tauri::async_runtime::spawn(go_on(app, starts, question));
                 Ok(HubFolderAnswerResult::new(FolderAnswerOutcome::Trusted))

@@ -42,7 +42,8 @@ export interface FolderQuestion extends FolderTrustScope {
 
 /** One answer that trusted a folder, as the app keeps it. */
 export interface FolderTrustGrant extends FolderTrustScope {
-	readonly answeredOn: "window";
+	/** `unknown`: somewhere a later version of Dure knows. */
+	readonly answeredOn: "window" | "unknown";
 	/** The person's own paired phone, where it was answered there instead. */
 	readonly phone?: { readonly name: string; readonly deviceId: string };
 	readonly atMs: number;
@@ -187,6 +188,8 @@ export interface FolderTrustedOnPhone {
 	readonly agentName: string;
 	readonly folder: string;
 	readonly provider: string;
+	/** The phone's name in Dure. */
+	readonly phone: string;
 	/** The start asked about first. None: it couldn't go on. */
 	readonly receipts: readonly (Record<string, unknown> | undefined)[];
 }
@@ -201,12 +204,14 @@ export const onFolderTrustedOnPhone = (
 			text(told?.agentName) &&
 			text(told.folder) &&
 			text(told.provider) &&
+			text(told.phone) &&
 			Array.isArray(told.receipts)
 		)
 			callback({
 				agentName: told.agentName,
 				folder: told.folder,
 				provider: told.provider,
+				phone: told.phone,
 				receipts: told.receipts.map(asRecord),
 			});
 	});

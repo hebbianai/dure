@@ -20,7 +20,7 @@ const EFFECTS: Record<string, string> = {
 };
 
 /** Long enough to read a whole path. */
-const NOT_STARTED_MS = 6_000;
+export const FOLDER_NOTE_MS = 6_000;
 
 /** The corner card that asks the person whether a provider may trust the
  *  folder a start waits on. It never takes the focus, and Don't trust comes
@@ -47,7 +47,7 @@ function FolderQuestionCard({
 		try {
 			const outcome = await answerFolderQuestion(question, trust, waiting);
 			if (outcome.kind === "ended") {
-				if (!question.accountGone) showToast(t("agents.folderTrust.notStarted", { agent, folder }), NOT_STARTED_MS);
+				if (!question.accountGone) showToast(t("agents.folderTrust.notStarted", { agent, folder }), FOLDER_NOTE_MS);
 			} else followTrust(outcome, { provider: names.provider, folder, agent });
 		} catch (error) {
 			showErrorToast(t("agents.folderTrust.failed", { error: errorMessage(error) }));

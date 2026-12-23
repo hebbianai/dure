@@ -138,6 +138,21 @@ fn only_the_question_that_is_served_can_be_answered() {
     assert_eq!(app.0.lock().unwrap().len(), 2);
 }
 
+/// The folders are the owner's. A team member's device gets no list from the hub
+/// that has the questions; on the members' link nobody gets one
+/// (`a_members_token_reads_no_list_on_the_team_link`).
+#[test]
+fn a_team_member_is_served_no_folder_question() {
+    let questions = FolderQuestions::new(published(), Arc::new(Answered::default()));
+    let hub = TestHub::start(|services| services.asking_folders(questions));
+    let member = format!("dk1.mdev-1.{}", "07".repeat(32));
+    let hello = dure_hub_protocol::hello::encode_hello_for(&member, HubRequest::Catalog).unwrap();
+    let mut heard = Vec::new();
+    // Cut off or closed in order: either way it has said all it will.
+    let _ = std::io::Read::read_to_end(&mut hub.send(&hello), &mut heard);
+    assert!(heard.is_empty(), "{}", String::from_utf8_lossy(&heard));
+}
+
 /// Over the real path: a paired phone's catalog carries the questions, and its
 /// answer reaches the app with the name this hub knows the phone by. A hub
 /// where no app publishes any says nothing of them and answers none.

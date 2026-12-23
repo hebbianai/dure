@@ -186,24 +186,37 @@ impl TrustLedger {
     }
 
     pub(crate) fn add_grant(&self, grant: &FolderTrustGrant) -> Result<(), String> {
-        self.change_grants(|grants| {
-            grants.retain(|other| {
-                (&other.provider, &other.account, &other.folder)
-                    != (&grant.provider, &grant.account, &grant.folder)
-            });
-            grants.push(grant.clone());
-        })
+        let others = |other: &FolderTrustGrant| {
+            (&other.provider, &other.account, &other.folder)
+                != (&grant.provider, &grant.account, &grant.folder)
+        };
+        self.change_grants(others, Some(grant))
     }
 
     pub(crate) fn remove_grant(&self, grant: &FolderTrustGrant) -> Result<(), String> {
-        self.change_grants(|grants| grants.retain(|other| other != grant))
+        self.change_grants(|other| other != grant, None)
     }
 
-    fn change_grants(&self, change: impl FnOnce(&mut Vec<FolderTrustGrant>)) -> Result<(), String> {
+    /// Those that stay keep what a later version wrote in them.
+    fn change_grants(
+        &self,
+        stays: impl Fn(&FolderTrustGrant) -> bool,
+        added: Option<&FolderTrustGrant>,
+    ) -> Result<(), String> {
         self.write(|document| {
-            let mut grants = parse_grants(document)?;
-            change(&mut grants);
-            document[GRANTS] = serde_json::to_value(grants).map_err(|error| error.to_string())?;
+            let read = parse_grants(document)?;
+            let written = document.get(GRANTS).and_then(Value::as_array).cloned();
+            let mut grants: Vec<Value> = written
+                .unwrap_or_default()
+                .into_iter()
+                .zip(read)
+                .filter(|(_, grant)| stays(grant))
+                .map(|(written, _)| written)
+                .collect();
+            if let Some(grant) = added {
+                grants.push(serde_json::to_value(grant).map_err(|error| error.to_string())?);
+            }
+            document[GRANTS] = grants.into();
             Ok(())
         })
     }
@@ -215,7 +228,7 @@ impl TrustLedger {
             self.change(|claims| claims.retain(|claim| claim.entry != entry))?;
         }
         if self.grants()?.iter().any(|grant| grant.folder == entry) {
-            self.change_grants(|grants| grants.retain(|grant| grant.folder != entry))?;
+            self.change_grants(|grant| grant.folder != entry, None)?;
         }
         Ok(())
     }

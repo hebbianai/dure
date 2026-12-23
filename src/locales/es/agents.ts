@@ -657,6 +657,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.dontTrust": "No confiar",
 	"agents.folderTrust.more": "{count} más en espera",
 	"agents.folderTrust.notStarted": "{agent} no se inició porque no confiaste en {folder}.",
+	"agents.folderTrust.startedFromPhone": "{agent} se inició porque confiaste en {folder} desde {phone}.",
 	"agents.folderTrust.stillUntrusted": "{provider} aún no confía en {folder}, así que el agente sigue esperando.",
 	"agents.folderTrust.startFailed": "Confiaste en la carpeta, pero {agent} no pudo iniciarse.",
 	"agents.folderTrust.failed": "Dure no pudo aplicar tu respuesta. {error}",

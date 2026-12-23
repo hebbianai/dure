@@ -15,14 +15,18 @@ use crate::{
     prepare_provider_default_profile_state, prune_worktree_trust,
 };
 
-/// Where the person answered. Released versions read nothing but `window` here,
-/// and none of the answers where one says something else: an answer from a phone
-/// keeps it, and names the phone in [`FolderTrustGrant::phone`], which they skip.
+/// Where the person answered. Versions up to 0.3.31 read nothing but `window`
+/// here, and none of the answers where one says something else. While they are
+/// supported, an answer from a phone keeps it, and names the phone in
+/// [`FolderTrustGrant::phone`], which they skip.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrustAnsweredOn {
     /// The app's main window.
     Window,
+    /// Somewhere a later version knows.
+    #[serde(other)]
+    Unknown,
 }
 
 /// The person's own paired phone, by the name and ID it has in Dure.
