@@ -650,10 +650,10 @@ describe("Dure backend status CLI", () => {
       const log = path.join(fx.appHome, "backend", "logs", "backend.log");
       const lines = formatBackendStatus(report).split("\n").filter((line) => /^ {2}(open files|log):/.test(line));
       expect(lines).toEqual(logOff ? [
-        "  open files: the backend may open 256, and phones can need 1438, so their connections can fail. " +
+        "  open files: the backend may hold 256 files open, and phones can need 1438, so their connections can fail. " +
           "Raise your account's hard limit (ulimit -Hn shows it) to at least 1438, then restart this computer",
         `  log: off, because the backend can't write ${log}. Check that the disk has room, and that ` +
-          "logs is a folder and backend.log a file, both the account's own and open to nobody else (chmod 700 and 600)",
+          "logs is a folder and backend.log a file, both owned by the account the backend runs as and closed to others (chmod 700 logs, chmod 600 logs/backend.log)",
       ] : [`  log: ${log}`]);
       if (!logOff) return;
       const target = { kind: "remote", id: "build-box", transport: "ssh" };
