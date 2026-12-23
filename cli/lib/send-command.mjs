@@ -544,7 +544,7 @@ async function followingSuccessor(agent, { first, successor }, { registry, opts,
  * them runs now (listedAgentsAmbiguity). */
 async function sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }) {
   const matches = matchingAgents(registry, query, { callerSessionId: environment.HMUX_SESSION_ID });
-  const clash = matches.length === 1 && await listedNameClash({ selector: query, registry, resolveBackend: targetBackend,
+  const clash = matches.length === 1 && await listedNameClash({ selector: query, agent: matches[0], resolveBackend: targetBackend,
     requestBackend, retry: (agentId) => ["send", agentId] });
   if (clash) throw ambiguousSendTarget(clash);
   if (matches.length < 2) return matches[0] ?? query;

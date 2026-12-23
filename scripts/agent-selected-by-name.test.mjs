@@ -9,7 +9,7 @@ import { ambiguousSelectionText, listRunRecords, listedNameClash, liveAgentsInCa
 import { collectRunsCommand, parseRunsOptions } from "../cli/lib/runs-command.mjs";
 import { findUnlistedTarget } from "../cli/lib/send-unlisted-target.mjs";
 import { listRunRecords as listRunRecordsV0333 } from "./fixtures/run-list-reader-v0.3.33.mjs";
-import { refusal, runOf, sendBackend } from "./fixtures/send-backend.mjs";
+import { refusal, runOf, runtimeOf, sendBackend } from "./fixtures/send-backend.mjs";
 
 const terminal = (name) => ({ interactionProfile: "native_cli", sessionId: `session-${name}`, workspaceId: `workspace-${name}` });
 const handled = runOf({ agentId: "agent-handle", name: "fix-login" });
@@ -88,13 +88,26 @@ describe("a word that is one Agent's handle and another's name", () => {
     expect((await select(f, "fix-login", { narrow })).error.code).toBe("run_selector_ambiguous");
   });
 
-  it("does not count an Agent that is gone, and counts one it can't read", async () => {
-    const narrow = (runs, inspect) => liveAgentsInCallerProject({ backend: f.backend, requestBackend: f.requestBackend,
-      environment: {} })(runs, inspect);
-    let f = clashing({ agents: { ...here, "agent-handle": { state: "closed" } } });
-    expect((await select(f, "fix-login", { narrow })).run.agentId).toBe("agent-named");
-    f = clashing({ answers: { "agent_runtime.projection.inspect": refusal("agent_runtime_unavailable") } });
-    expect((await select(f, "fix-login", { narrow })).error.code).toBe("run_selector_ambiguous");
+  it("does not count a removed Agent, and counts one that was stopped or can't be read", async () => {
+    const closed = (rest) => clashing({ answers: { "agent_runtime.projection.inspect": ({ body: { agentId } }) =>
+      agentId === "agent-handle" ? { ...runtimeOf(agentId, { state: "closed" }), ...rest } : runtimeOf(agentId, here[agentId]) } });
+    expect((await select(closed({ closedBy: "agent_removal" }), "fix-login")).run.agentId).toBe("agent-named");
+    for (const f of [closed({ closedBy: "agent_stop" }), closed({}),
+      clashing({ answers: { "agent_runtime.projection.inspect": refusal("agent_runtime_unavailable") } })]) {
+      const narrow = liveAgentsInCallerProject({ backend: f.backend, requestBackend: f.requestBackend, environment: {} });
+      expect((await select(f, "fix-login", { narrow })).error.code).toBe("run_selector_ambiguous");
+    }
+  });
+
+  it("tells them apart by project, and prints each by its ID", async () => {
+    const options = { runs: [handled, { ...named, projectId: "other" }], projects: { qa: "qa-app", other: "other-app" },
+      agents: { ...here, "agent-named": { ...terminal("named"), projectId: "other" } } };
+    expect((await select(clashing(options), "other-app/fix-login")).run.agentId).toBe("agent-named");
+    const { error } = await select(clashing(options), "fix-login");
+    expect(ambiguousSelectionText(error)).toContain("  fix-login\tqa-app\tstable\n    dure runs show agent-handle\n");
+    const f = clashing(options);
+    expect(await listedNameClash({ selector: "qa/fix-login", agent: listed.agents[0], requestBackend: f.requestBackend,
+      resolveBackend: async () => f.backend, retry })).toBeNull();
   });
 
   const listed = { state: "available", agents: [{ id: "agent-handle", name: "fix-login", project: "qa", provider: "claude",
@@ -138,12 +151,12 @@ describe("a word that is one Agent's handle and another's name", () => {
 
   it("is found for send and send-keys to an Agent of the list, and not for its ID", async () => {
     const f = clashing();
-    const clash = (selector) => listedNameClash({ selector, registry: listed, requestBackend: f.requestBackend,
+    const clash = (selector) => listedNameClash({ selector, agent: listed.agents[0], requestBackend: f.requestBackend,
       resolveBackend: async () => f.backend, retry: (agentId) => ["send-keys", agentId] });
     expect((await clash("fix-login")).candidates.map((candidate) => candidate.retry)).toEqual([
       ["send-keys", "agent-handle"], ["send-keys", "agent-named"]]);
     expect(await clash("agent-handle")).toBeNull();
-    expect(await clash("qa/fix-login")).toBeNull();
+    expect((await clash("qa/fix-login")).candidates).toHaveLength(2);
   });
 
   it("selects neither in the app's own list, whatever the caller's project", () => {

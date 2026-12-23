@@ -47,7 +47,7 @@ export async function listRunRecords({ backend, requestBackend, selector, cursor
   try {
     response = await requestRunPage({ backend, requestBackend, selector, cursor });
   } catch (error) {
-    if (!selector || isDureDomainIdV1(selector) || error?.code !== "agent_spawn_list_request_invalid") throw error;
+    if (!selector || isDureDomainIdV1(selector) || error?.details?.code !== "agent_spawn_list_request_invalid") throw error;
     return { error: { code: "run_not_found", message: `No agent is named "${selector}" on ${backend.profile.id}. ` +
       "That backend finds agents by handle or ID only: use one of those (dure runs list shows them)." } };
   }
@@ -183,9 +183,13 @@ export async function selectRunRecord({ page, selector, name = selector, retry, 
     return selectRunByBeginning({ selector, beginning, retry, backend, workspaceId, listAfter, listed });
   }
   const exact = page.runs.filter((entry) => entry.agentId === selector || entry.operationId === selector);
-  const clash = exact.length ? null
-    : clashRefusal({ selector, name, candidates: await clashing(page.runs, name, inspect), backend, retry });
-  if (clash) return { error: clash };
+  if (!exact.length && severalMeanings(page.runs, name, calledNow)) {
+    const here = (await placeRuns(page.runs, inspect)).filter((run) => !isGone(run));
+    const clash = clashRefusal({ selector, name, placed: here, backend, retry });
+    if (clash) return { error: clash };
+    // The handle of an Agent that is gone doesn't stand in the way of a name.
+    if (here.length) page = { ...page, runs: here.map(({ entry }) => entry) };
+  }
   let matches = exact.length ? exact : page.runs.length > 1 && page.nextCursor === null
     ? await launchedRunMatches(page.runs, inspect) : page.runs;
   if (!exact.length && matches.length > 1 && page.nextCursor === null && narrow) matches = await narrow(matches, inspect);
@@ -197,47 +201,47 @@ export async function selectRunRecord({ page, selector, name = selector, retry, 
   return { run: matches[0] };
 }
 
-/** An Agent that is gone keeps its Run record, and its handle in it. One whose
- * runtime can't be read may be here still. */
-const isGone = ({ entry, observation }) => observation?.state === "closed" ||
+/** An Agent that is gone keeps its Run record, and its handle in it. A stopped
+ * one is still here, and one whose runtime can't be read may be. */
+const isGone = ({ entry, observation }) => (observation?.state === "closed" && observation.closedBy === "agent_removal") ||
   (observation?.state === "unmanaged" && STOPPED_LAUNCH_STATES.has(entry.launchState));
 
-/** The `runs` whose Agents are here, when `word` is the handle of one of them
- * and the name of another; else none. */
-async function clashing(runs, word, inspect) {
-  if (!severalMeanings(runs, word, calledNow)) return [];
-  const here = (await placeRuns(runs, inspect)).filter((run) => !isGone(run));
-  return severalMeanings(here.map(({ entry }) => entry), word, calledNow)
-    ? liveFirst(here).map(({ entry, state }) => ({ ...entry, state })) : [];
-}
-
-/** The refusal of a word that is one Agent's handle and another's name: nothing
- * says which was meant, not even which of them runs or in which project. */
-function clashRefusal({ selector, name, candidates, backend, retry }) {
-  if (candidates.length === 0) return null;
-  return { code: "run_selector_ambiguous", candidates: candidates.map((entry) => runCandidate(entry, retry)),
-    message: `${candidates.length} Agents on ${backend.profile.id} match "${selector}": ${name} is the handle of one and the ` +
+/** The refusal of a `name` that is the handle of one of the `placed` Runs'
+ * Agents and the name of another, or null when it is not: nothing says which
+ * was meant, not even which of them runs. Each is retried by its ID, since the
+ * word selects both. */
+function clashRefusal({ selector, name, placed, backend, retry }) {
+  if (!severalMeanings(placed.map(({ entry }) => entry), name, calledNow)) return null;
+  return { code: "run_selector_ambiguous",
+    candidates: liveFirst(placed).map(({ entry, state }) => runCandidate({ ...entry, state }, retry)),
+    message: `${placed.length} Agents on ${backend.profile.id} match "${selector}": ${name} is the handle of one and the ` +
       "name of another. Retry with one of them:" };
 }
 
-/** The refusal of a word (clashRefusal) by which the app's list selects one
- * Agent, by its handle or its name, while its backend has another Agent, not in the
- * list, that goes by the word the other way; null when there is none, for an
- * ID or project/name, and where the records can't be read. */
-export async function listedNameClash({ selector, registry, retry, resolveBackend,
+/** The refusal (clashRefusal) of a `selector` that chose `agent` in the app's
+ * list by its handle or its name, while its backend has another Agent that
+ * goes by the word the other way, which the list may not have; for
+ * project/name, one in the same project. Null when there is none, for an ID,
+ * and where the records can't be read. */
+export async function listedNameClash({ selector, agent, retry, resolveBackend,
   requestBackend = performBackendProfileRequest }) {
-  const matches = registry?.state === "available" ? matchingAgents(registry, selector, { beginnings: false }) : [];
-  const listed = matches.length === 1 && { ...matches[0], agentId: matches[0].id, givenName: agentDisplayName(matches[0]) };
-  if (!listed || [listed.id, listed.sessionId].includes(selector) || !goesBy(listed, selector)) return null;
+  if (!agent || [agent.id, agent.sessionId].includes(selector)) return null;
+  const listed = { ...agent, agentId: agent.id, givenName: agentDisplayName(agent) };
+  const byProject = !goesBy(listed, selector) && selector.startsWith(`${agent.project}/`);
+  const name = byProject ? selector.slice(agent.project.length + 1) : selector;
+  if (!goesBy(listed, name)) return null;
   try {
-    const backend = await resolveBackend(matches[0]);
-    if (!backend?.profile || backend.error || !agentMayRunOn(matches[0], backend)) return null;
+    const backend = await resolveBackend(agent);
+    if (!backend?.profile || backend.error || !agentMayRunOn(agent, backend)) return null;
     const scope = { backend, requestBackend };
-    const { page } = await listRunRecords({ ...scope, selector });
-    const own = page?.runs.find((entry) => entry.agentId === listed.id);
-    const others = page?.runs.filter((entry) => entry !== own) ?? [];
-    const candidates = await clashing([{ ...own, ...listed }, ...others], selector, runtimeReader(scope, page?.runs));
-    return clashRefusal({ selector, name: selector, candidates, backend, retry });
+    const { page } = await listRunRecords({ ...scope, selector: name });
+    const own = page?.runs.find((entry) => entry.agentId === agent.id);
+    const runs = [{ ...own, ...listed }, ...(page?.runs.filter((entry) => entry !== own) ?? [])];
+    if (!severalMeanings(runs, name, calledNow)) return null;
+    const [chosen, ...others] = await placeRuns(runs, runtimeReader(scope, runs));
+    const elsewhere = ({ projectId }) => byProject && projectId && chosen.projectId && projectId !== chosen.projectId;
+    return clashRefusal({ selector, name, backend, retry,
+      placed: [chosen, ...others.filter((run) => !isGone(run) && !elsewhere(run))] });
   } catch {
     return null;
   }
@@ -321,6 +325,13 @@ function listedCandidates(registry, agents, backend) {
     .map((agent) => listedCandidate(registry, agent));
 }
 
+/** Candidates of a word that is one's handle and another's name are each
+ * retried by ID: project/name would hold the word that means both. */
+function byIdInClash(candidates, word) {
+  const called = candidates.map(({ name, handle, givenName = name }) => ({ name: handle ?? name, givenName }));
+  return severalMeanings(called, word, calledNow) ? candidates.map((candidate) => ({ ...candidate, selector: undefined })) : candidates;
+}
+
 /** The refusal of a selector that names several Agents: it selects none of
  * the `candidates`, and lists each with its runtime state, as `inspect` reads
  * the first MAX_INSPECTED_CANDIDATES of them, and the exact `retry(agentId)`
@@ -332,7 +343,7 @@ async function ambiguousSelection({ selector, candidates, inspect, retry, bySess
       ? runtimeStateLabel((await inspect(candidate.agentId)).observation) : "not_inspected",
     retry: retry(candidate.agentId),
   })));
-  return { code: "run_selector_ambiguous", candidates: inspected,
+  return { code: "run_selector_ambiguous", candidates: byIdInClash(inspected, selector),
     message: `${candidates.length} Agents ${bySession ? "are bound to Session" : "match"} ${selector}. ` +
       "Retry with one of them:" };
 }
@@ -494,7 +505,7 @@ async function selectRecordedRun({ selector, qualified, retry, backend, requestB
   if (selection.error?.candidates && namesakes.length && listed.page.nextCursor === null) {
     const candidates = await withProjectNames({ candidates: selection.error.candidates, namesakes, name,
       names: placed.names, ...scope, inspect });
-    return { error: { ...selection.error, candidates } };
+    return { error: { ...selection.error, candidates: byIdInClash(candidates, name) } };
   }
   return qualified && selection.run ? { run: { ...selection.run, selector } } : selection;
 }
@@ -560,7 +571,8 @@ function uniqueAgents(candidates) {
 export async function resolveRunAgent({ selector, retry, registry, backend, requestBackend, workspaceId, narrow }) {
   let projected = clientAgentCandidates(registry, selector, backend, { beginnings: false });
   if (projected.length === 1) {
-    const clash = await listedNameClash({ selector, registry, retry, requestBackend, resolveBackend: async () => backend });
+    const clash = await listedNameClash({ selector, agent: registry.agents.find(({ id }) => id === projected[0].agentId),
+      retry, requestBackend, resolveBackend: async () => backend });
     if (clash) return { error: clash };
   }
   // A listed Agent has its ID.

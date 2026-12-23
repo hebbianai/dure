@@ -7,7 +7,7 @@ import { agentDisplayName, agentNamedBackend, agentPlacement, candidateDetails, 
   from "./client-registry.mjs";
 import { exactKeys } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { inspectAgentRuntime, resolveRunAgent, wholeAgentId } from "./run-agent-selection.mjs";
+import { inspectAgentRuntime, listedNameClash, resolveRunAgent, wholeAgentId } from "./run-agent-selection.mjs";
 import { shortForm } from "./short-id.mjs";
 
 /** The month from which a plain `dure stop` keeps the Agent (#2424). */
@@ -95,7 +95,7 @@ const ambiguous = (selector, listed, retry) =>
  * from here on: a name could mean another Agent to the next reader. `agent` is
  * undefined, with the reason in `error`, when that backend runs none, and
  * `backend` is undefined when no backend runs the Agent at all. */
-async function stopTarget({ listed, selector, registry, resolveBackend, requestBackend, retry }) {
+async function stopTarget({ listed, selector, byPane, registry, resolveBackend, requestBackend, retry }) {
   const { agent: entry, elsewhere = [], backendId } = listed;
   const known = entry && { id: entry.id, name: agentDisplayName(entry) ?? selector };
   let backend;
@@ -106,6 +106,9 @@ async function stopTarget({ listed, selector, registry, resolveBackend, requestB
     if (entry && placedOnHostOnly(entry) && NO_SUCH_PROFILE.has(error?.code)) return known;
     throw error;
   }
+  const clash = byPane ? null : await listedNameClash({ selector, agent: entry, requestBackend, resolveBackend: async () => backend,
+    retry: (agentId) => retry(agentId, backend.profile.id) });
+  if (clash) return { backend, error: clash };
   const resolved = await resolveRunAgent({ selector: entry?.id ?? selector, registry, backend, requestBackend,
     retry: (agentId) => retry(agentId, backend.profile.id) });
   const found = resolved.run ?? resolved.agent;
@@ -152,7 +155,7 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
   let target;
   try {
     listed = listedTarget({ selector, targetPanelId, registry, backendId, retry });
-    target = await stopTarget({ listed, selector, registry, resolveBackend, requestBackend, retry });
+    target = await stopTarget({ listed, selector, byPane: Boolean(targetPanelId), registry, resolveBackend, requestBackend, retry });
   } catch (error) {
     const failure = failureOf(error);
     if (keep || !isBackendRequestError(error)) return refuse(failure);

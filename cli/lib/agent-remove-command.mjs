@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure, CAPABILITY_MISSING } from "./backend-request-failure.mjs";
 import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
-import { agentNamedBackend } from "./client-registry.mjs";
+import { agentNamedBackend, matchingAgents } from "./client-registry.mjs";
 import {
   canonicalAgentStopApplyRevisionV1,
   parseCanonicalAgentStopResultV1,
@@ -93,9 +93,9 @@ export function appServerMissingReceipt() {
  * launched without the app, such as a schedule occurrence, is owned by its
  * backend Run record until `dure runs open` presents it, so the stop continues
  * there. */
-export function removesRunRecord(receipt, { selector, targetPanelId }) {
+export function removesRunRecord(receipt, { targetPanelId }) {
   return receipt?.ok === false && NO_APP_PRESENTATION.has(receipt.error?.code) &&
-    !targetPanelId && selector.trim() !== "";
+    !targetPanelId;
 }
 
 /** The app's stop receipt. The app owns an Agent it presents: it stops it and
@@ -130,8 +130,10 @@ export async function collectAgentRemoval({ selector: typed, targetPanelId, appS
   const whole = targetPanelId || !shortForm(typed) ? {} : await resolveBackend().then((backend) => wholeAgentId({
     selector: typed, registry, backend, requestBackend, retry }))
     .catch(() => ({}));
-  const refusal = whole.error ?? (whole.agentId || targetPanelId ? null : await listedNameClash({ selector: typed, registry,
-    resolveBackend: (agent) => resolveBackend(agentNamedBackend(agent)), requestBackend, retry }));
+  // The app refuses a name several of its Agents share.
+  const named = whole.agentId || targetPanelId ? [] : matchingAgents(registry, typed);
+  const refusal = whole.error ?? (named.length === 1 ? await listedNameClash({ selector: typed, agent: named[0],
+    resolveBackend: (agent) => resolveBackend(agentNamedBackend(agent)), requestBackend, retry }) : null);
   if (refusal) return agentStopReport({ ok: false, error: refusal }, true);
   const selector = whole.agentId ?? typed;
   const request = { selector, targetPanelId };

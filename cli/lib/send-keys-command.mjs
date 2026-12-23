@@ -213,7 +213,7 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel }) {
       agents: matches, retry: (agentId) => ["send-keys", agentId] })));
   }
   const agent = matches[0];
-  const clash = agent && await listedNameClash({ selector: name, registry, resolveBackend: listedAgentBackend,
+  const clash = agent && await listedNameClash({ selector: name, agent, resolveBackend: listedAgentBackend,
     retry: (agentId) => ["send-keys", agentId] });
   if (clash) return failure("target_not_unique", ambiguousSelectionText(clash));
   const executable = hmuxCommand();
