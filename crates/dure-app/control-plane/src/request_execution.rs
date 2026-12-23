@@ -6,7 +6,10 @@ use tokio::net::UnixStream;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{sleep, timeout};
 
-use crate::{agent_conversation_api, agent_spawn_discard, client_link, client_outbox, storage_api};
+use crate::{
+    account_usage, agent_conversation_api, agent_spawn_discard, client_link, client_outbox,
+    storage_api,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ResponseDeadlineAction {
@@ -84,6 +87,12 @@ pub(super) fn policy_for(
         },
         client_outbox::READ => RequestExecutionPolicy {
             response_deadline: request_deadline.saturating_add(client_outbox::READ_WAIT),
+            action: ResponseDeadlineAction::CancelOperation,
+        },
+        // A usage refresh waits for its round that long, and then answers
+        // that the round has not ended.
+        account_usage::REFRESH_OPERATION => RequestExecutionPolicy {
+            response_deadline: request_deadline.saturating_add(account_usage::REFRESH_DEADLINE),
             action: ResponseDeadlineAction::CancelOperation,
         },
         "workflow.delegate_once"
@@ -193,6 +202,20 @@ mod tests {
             policy_for(client_outbox::SEND, request, workflow).response_deadline,
             request
         );
+    }
+
+    /// A usage refresh may wait 60 s for its round, so it has an ordinary
+    /// request's 20 s and those 60 s: its `unreachable` answer always comes
+    /// before the request's deadline, inside what the gateway relays.
+    #[test]
+    fn a_usage_refresh_has_its_wait_beyond_an_ordinary_deadline() {
+        let request = Duration::from_secs(20);
+        let workflow = Duration::from_secs(180);
+        let refresh = policy_for(account_usage::REFRESH_OPERATION, request, workflow);
+        assert_eq!(refresh.response_deadline, Duration::from_secs(80));
+        assert!(refresh.response_deadline > account_usage::REFRESH_DEADLINE);
+        assert_eq!(refresh.action, ResponseDeadlineAction::CancelOperation);
+        assert!(refresh.response_deadline <= longest_response_deadline(request, workflow));
     }
 
     #[test]

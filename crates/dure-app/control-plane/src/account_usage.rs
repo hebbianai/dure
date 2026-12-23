@@ -44,8 +44,12 @@ pub(crate) const REFRESH_OPERATION: &str = "account_usage.refresh";
 const REFRESH_WITHIN: Duration = Duration::from_secs(30);
 /// How long a refresh waits for its round. Past it the answer is
 /// `unreachable`, and the round goes on to its end: a login renewal in it is
-/// never cut, and what it reads lands in the file.
-const REFRESH_DEADLINE: Duration = Duration::from_secs(60);
+/// never cut, and what it reads lands in the file. The request has this
+/// beyond an ordinary one's deadline (`request_execution::policy_for`), so
+/// the answer always comes.
+pub(crate) const REFRESH_DEADLINE: Duration = Duration::from_secs(60);
+// Refusal harm (data): a backend that does not check the provider here, or stopped during the round, would answer as if it had checked, and the app would show the last round as a new check.
+const NOT_CHECKED_HERE: &str = "account_usage_not_checked_here";
 
 /// How often the backend looks again whether it is the authority, as the
 /// phone hub does, and reads its registry again: nothing tells it of a
@@ -285,18 +289,26 @@ pub(crate) async fn refresh(
     state: &ServiceState,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
+    let accounts = requested(&state.account_usage, body)?;
+    Ok(answer(refresh_now(accounts, REFRESH_DEADLINE).await?))
+}
+
+/// The accounts a refresh's body asks for, `None` when this build does not
+/// check that provider.
+fn requested<'a>(
+    usage: &'a AccountUsage,
+    body: &Value,
+) -> Result<Option<&'a Arc<ProviderAccounts<ClaudeUsage>>>, &'static str> {
     let body = serde_json::from_value::<RefreshBodyV1>(body.clone())
         .ok()
         .filter(|body| body.schema_version == 1)
         // Refused as `provider_recovery.get` refuses a body it can't read:
         // the readings it serves are the ones this checks (#2877).
         .ok_or("provider_recovery_request_invalid")?;
-    let accounts = state
-        .account_usage
+    Ok(usage
         .claude
         .as_ref()
-        .filter(|_| body.provider == ClaudeUsage::PROVIDER);
-    Ok(answer(refresh_now(accounts, REFRESH_DEADLINE).await?))
+        .filter(|_| body.provider == ClaudeUsage::PROVIDER))
 }
 
 /// The round's state, and nothing the provider said.
@@ -312,22 +324,22 @@ fn answer(round: Round) -> Value {
 /// Runs a round of `accounts` now, or answers with one under way or just
 /// ended ([`REFRESH_WITHIN`]), within `deadline`, else `Unreachable`. The
 /// round runs in a task of its own, so a refresh that stops waiting never
-/// cuts it.
+/// cuts it. Refused when this backend does not check them, or stopped
+/// during the round.
 async fn refresh_now<R: AccountUsageReader>(
     accounts: Option<&Arc<ProviderAccounts<R>>>,
     deadline: Duration,
 ) -> Result<Round, &'static str> {
     let Some(accounts) = accounts.filter(|accounts| accounts.checks_here()) else {
-        // Refusal harm (data): a backend that does not check the provider here would answer as if it had, and the app would show its last round as a new check.
-        return Err("account_usage_not_checked_here");
+        return Err(NOT_CHECKED_HERE);
     };
     let accounts = Arc::clone(accounts);
     let round = tokio::spawn(async move { accounts.refresh_unless_within(REFRESH_WITHIN).await });
-    Ok(tokio::time::timeout(deadline, round)
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or(Round::Unreachable))
+    match tokio::time::timeout(deadline, round).await {
+        Ok(Ok(Some(round))) => Ok(round),
+        Ok(Ok(None)) => Err(NOT_CHECKED_HERE),
+        Ok(Err(_)) | Err(_) => Ok(Round::Unreachable),
+    }
 }
 
 #[cfg(test)]
