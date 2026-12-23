@@ -28,7 +28,7 @@
 //! dialog needs no wait of its own: the dialog holds the keys until it closes
 //! (`terminal_dialog_open`, `has_open_provider_prompt`). An agent that exits takes its panels along, and
 //! what one showed before its prompt is over with its provider's first report
-//! at rest (`acknowledge_provider_report`).
+//! showing it started (`acknowledge_provider_report`).
 use std::time::Instant;
 
 use super::agent_runtime::SubmitWrite;
