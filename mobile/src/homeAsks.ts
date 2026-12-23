@@ -42,11 +42,12 @@ export function createHomeAsks(port: HomeAsksPort) {
 	const folder = homeFolderQuestion(({ question }) => {
 		// Nobody was asked to trust the folder of a start that can't go on.
 		if (question.account_gone) return;
+		const { schedule, agent_name: agent } = question;
+		const folder = visiblePath(question.folder);
 		port.report(
-			t("home.folderAsk.notStarted", {
-				agent: question.agent_name,
-				folder: visiblePath(question.folder),
-			}),
+			schedule
+				? t("home.folderAsk.schedulePaused", { schedule, folder })
+				: t("home.folderAsk.notStarted", { agent, folder }),
 		);
 	});
 	return {

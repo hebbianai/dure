@@ -100,7 +100,7 @@ impl ConversationActivity {
         }
     }
 
-    /// The reading while runtime recovery could not reattach the
+    /// The reading while runtime recovery or a Resume could not reattach the
     /// conversation's runtime on its own login (`login`, as the runtime
     /// registry keeps it; #2662). Nothing takes the input that waits for
     /// that runtime until someone signs in again, so the conversation waits

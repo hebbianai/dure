@@ -7,18 +7,20 @@ use dure_app::{
     AGENT_SPAWN_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentSpawnEffortSelectionV1,
     AgentSpawnInteractionPreferenceV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
     AgentSpawnModelSelectionV1, AgentSpawnPermissionModeV1, AgentSpawnPromptDigestV1,
-    OperationIdV1, ProjectIdV1, ProviderIdV1, ProviderLaunchPermissionOverrideV1,
-    SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1, ScheduleIdV1, ScheduleOccurrenceRecordV2,
-    SchedulePutRequestV1, ScheduleRecordV1, ScheduleRunTemplateV1, ScheduleWorkspacePolicyV1,
+    AgentSpawnStageV1, OperationIdV1, ProjectIdV1, ProviderIdV1,
+    ProviderLaunchPermissionOverrideV1, SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1,
+    ScheduleIdV1, ScheduleOccurrenceRecordV2, SchedulePutRequestV1, ScheduleRecordV1,
+    ScheduleRunTemplateV1, ScheduleWorkspacePolicyV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::{Duration, MissedTickBehavior};
 
+use crate::folder_questions::{self, FolderHold, Standing, UntrustedFolder};
 use crate::{
     BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply,
-    apply_agent_spawn, now_ms, preview_agent_spawn, projects_catalog, valid_project_id,
+    apply_agent_spawn_in, now_ms, preview_agent_spawn, projects_catalog, valid_project_id,
     valid_project_path,
 };
 
@@ -306,6 +308,7 @@ pub(crate) async fn run_once(
         )
         .await
         .map_err(schedule_store_error)?;
+    let occurrence = skip_if_asked(state, occurrence, observed_at_ms).await?;
     Ok(json!({ "schemaVersion": 1, "occurrence": occurrence }))
 }
 
@@ -358,8 +361,18 @@ pub(crate) async fn tick(
         .pending_schedule_occurrences(MAX_OCCURRENCE_ITEMS)
         .await
         .map_err(schedule_store_error)?;
+    let mut waiting = Vec::new();
     for (occurrence, template) in pending {
-        execute_occurrence(state, occurrence, template, observed_at_ms).await;
+        if occurrence.operation_id.is_none() && asked_already(&waiting, &occurrence, &template) {
+            let _ = skip(state, &occurrence, observed_at_ms).await;
+            continue;
+        }
+        let run = (occurrence.schedule_id.clone(), template.clone());
+        if execute_occurrence(state, occurrence, template, observed_at_ms).await
+            == Execution::WaitsForPerson
+        {
+            waiting.push(run);
+        }
     }
 
     let minute_ms = observed_at_ms - observed_at_ms.rem_euclid(60_000);
@@ -387,9 +400,165 @@ pub(crate) async fn tick(
         else {
             continue;
         };
-        execute_occurrence(state, occurrence, template, observed_at_ms).await;
+        if asked_already(&waiting, &occurrence, &template) {
+            let _ = skip(state, &occurrence, observed_at_ms).await;
+        } else {
+            execute_occurrence(state, occurrence, template, observed_at_ms).await;
+        }
     }
     Ok(())
+}
+
+/// Why a run never started: an earlier one of its schedule waited for the
+/// person's answer about its folder, and this one would only ask the same.
+pub(crate) const SKIPPED: &str = "schedule_skipped_folder_question";
+
+/// Whether two runs ask about the same folder: a schedule edited meanwhile may
+/// start elsewhere.
+fn asks_the_same(one: &ScheduleRunTemplateV1, other: &ScheduleRunTemplateV1) -> bool {
+    one.project_id == other.project_id
+        && one.provider_id == other.provider_id
+        && one.execution_profile == other.execution_profile
+        && one.worktree == other.worktree
+}
+
+fn asked_already(
+    waiting: &[(ScheduleIdV1, ScheduleRunTemplateV1)],
+    run: &ScheduleOccurrenceRecordV2,
+    template: &ScheduleRunTemplateV1,
+) -> bool {
+    waiting
+        .iter()
+        .any(|(schedule, asked)| *schedule == run.schedule_id && asks_the_same(asked, template))
+}
+
+/// Records a run as skipped, so that none is left to start later. One that
+/// can't be recorded now is skipped by the next tick.
+async fn skip(
+    state: &ServiceState,
+    occurrence: &ScheduleOccurrenceRecordV2,
+    observed_at_ms: i64,
+) -> Result<ScheduleOccurrenceRecordV2, dure_app::DomainStoreErrorV1> {
+    let key = &occurrence.idempotency_key;
+    let at_ms = now_ms().unwrap_or(observed_at_ms);
+    let store = &state.store;
+    let skipped = store.finish_schedule_launch(key, None, Some(SKIPPED), at_ms);
+    skipped.await
+}
+
+/// A run asked for by hand, skipped at once where an earlier one waits: the
+/// answer may come before the next tick.
+async fn skip_if_asked(
+    state: &ServiceState,
+    asked_for: ScheduleOccurrenceRecordV2,
+    observed_at_ms: i64,
+) -> Result<ScheduleOccurrenceRecordV2, BackendDispatchError> {
+    let pending = state
+        .store
+        .pending_schedule_occurrences(MAX_OCCURRENCE_ITEMS)
+        .await
+        .map_err(schedule_store_error)?;
+    let key = &asked_for.idempotency_key;
+    let unbound = pending
+        .iter()
+        .find(|(run, _)| run.idempotency_key == *key && run.operation_id.is_none());
+    let Some((_, template)) = unbound else {
+        return Ok(asked_for);
+    };
+    for (run, asked) in &pending {
+        let operation = run.operation_id.clone().map(OperationIdV1::new);
+        let Some(Ok(operation)) = operation else {
+            continue;
+        };
+        if run.schedule_id == asked_for.schedule_id
+            && asks_the_same(asked, template)
+            && folder_questions::standing(state, &operation)
+                .await
+                .is_ok_and(|(standing, _)| standing != Standing::Settled)
+        {
+            let skipped = skip(state, &asked_for, observed_at_ms).await;
+            return skipped.map_err(schedule_store_error);
+        }
+    }
+    Ok(asked_for)
+}
+
+/// The run that made this start, while it isn't recorded as started or ended.
+async fn pending_run(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+) -> Result<Option<(ScheduleOccurrenceRecordV2, ScheduleRunTemplateV1)>, String> {
+    let pending = state
+        .store
+        .pending_schedule_occurrences(MAX_OCCURRENCE_ITEMS)
+        .await
+        .map_err(|_| "schedule_store_unavailable".to_string())?;
+    Ok(pending
+        .into_iter()
+        .find(|(run, _)| run.operation_id.as_deref() == Some(operation_id.as_str())))
+}
+
+/// The schedule this start's question would come from again, which Don't trust
+/// therefore pauses.
+pub(crate) async fn asking_schedule(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+) -> Result<Option<ScheduleRecordV1>, String> {
+    let Some((run, template)) = pending_run(state, operation_id).await? else {
+        return Ok(None);
+    };
+    let schedule = state.store.schedule(&run.schedule_id).await;
+    let schedule = schedule.map_err(|_| "schedule_store_unavailable".to_string())?;
+    Ok(schedule.filter(|schedule| asks_the_same(&schedule.run_template, &template)))
+}
+
+/// Records the end of a run at once whose start the person ended. The next tick
+/// does where this can't.
+pub(crate) async fn record_ended(state: &ServiceState, operation_id: &OperationIdV1) {
+    if let (Ok(Some((run, template))), Ok(at_ms)) =
+        (pending_run(state, operation_id).await, now_ms())
+    {
+        execute_occurrence(state, run, template, at_ms).await;
+    }
+}
+
+/// Pauses the schedule of a start that ended as the person didn't trust its
+/// folder, as they can themselves: it would ask the same each time it is due.
+async fn pause(state: &ServiceState, operation_id: &OperationIdV1) -> Result<(), String> {
+    let Some(schedule) = asking_schedule(state, operation_id).await? else {
+        return Ok(());
+    };
+    if !schedule.enabled {
+        return Ok(());
+    }
+    let request = SchedulePutRequestV1 {
+        schema_version: SCHEDULE_SCHEMA_VERSION_V1,
+        schedule_id: schedule.schedule_id,
+        expected_revision: schedule.revision,
+        idempotency_key: format!(
+            "folder-not-trusted:{}:{}",
+            operation_id.as_str(),
+            schedule.revision
+        ),
+        name: schedule.name,
+        enabled: false,
+        expression: schedule.expression,
+        timezone: schedule.timezone,
+        run_template: schedule.run_template,
+    };
+    let at_ms = now_ms().map_err(|_| "schedule_clock_unavailable".to_string())?;
+    let paused = state.store.put_schedule(&request, at_ms).await;
+    paused
+        .map(drop)
+        .map_err(|_| "schedule_store_unavailable".to_string())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Execution {
+    Finished,
+    /// The person has yet to answer whether to trust its folder. It stays
+    /// pending, and the tick after their answer finishes it.
+    WaitsForPerson,
 }
 
 pub(super) async fn execute_occurrence(
@@ -397,7 +566,7 @@ pub(super) async fn execute_occurrence(
     occurrence: ScheduleOccurrenceRecordV2,
     template: ScheduleRunTemplateV1,
     observed_at_ms: i64,
-) {
+) -> Execution {
     let authority = BackendRequestAuthority {
         backend_id: state.descriptor.backend_id.clone(),
         generation: state.descriptor.generation.clone(),
@@ -441,43 +610,65 @@ pub(super) async fn execute_occurrence(
         "permissionOverride": permission_override,
         "promptDigest": AgentSpawnPromptDigestV1::sha256(&template.prompt),
     });
-    let outcome = spawn_occurrence(state, authority, preview_body, template.prompt).await;
+    // Once bound, its start's own record says where it stands, also after its
+    // account or project is gone.
+    let bound = occurrence.operation_id.clone().map(OperationIdV1::new);
+    let outcome = match bound {
+        Some(Ok(operation_id)) => {
+            go_on_with_occurrence(state, authority, operation_id, template.prompt).await
+        }
+        _ => spawn_occurrence(state, authority, preview_body, template.prompt).await,
+    };
 
-    let completed_at_ms = now_ms().unwrap_or(observed_at_ms);
+    let completed_at_ms = || now_ms().unwrap_or(observed_at_ms);
     let completion = match outcome {
-        Ok(operation_id) => {
+        Ok(None) => return Execution::WaitsForPerson,
+        Ok(Some(operation_id)) => {
             state
                 .store
                 .finish_schedule_launch(
                     &occurrence.idempotency_key,
                     Some(operation_id.as_str()),
                     None,
-                    completed_at_ms,
+                    completed_at_ms(),
                 )
                 .await
         }
         Err((operation_id, code)) => {
             let code = bounded_error_code(&code);
+            // Before the run is over, so that it stays pending where the
+            // schedule can't be paused now, and none starts in between. The
+            // run's later time is how the apps tell why it is paused.
+            if let Some(operation_id) = operation_id
+                .as_ref()
+                .filter(|_| code == folder_questions::DECLINED)
+                && pause(state, operation_id).await.is_err()
+            {
+                return Execution::WaitsForPerson;
+            }
             state
                 .store
                 .finish_schedule_launch(
                     &occurrence.idempotency_key,
                     operation_id.as_ref().map(OperationIdV1::as_str),
                     Some(&code),
-                    completed_at_ms,
+                    completed_at_ms(),
                 )
                 .await
         }
     };
     let _ = completion;
+    Execution::Finished
 }
 
+/// The start of one occurrence. None while it waits for the person's answer
+/// about its folder.
 async fn spawn_occurrence(
     state: &ServiceState,
     authority: BackendRequestAuthority,
     preview_body: Value,
     prompt: String,
-) -> Result<OperationIdV1, (Option<OperationIdV1>, String)> {
+) -> Result<Option<OperationIdV1>, (Option<OperationIdV1>, String)> {
     let preview = preview_agent_spawn(state, &authority, &preview_body)
         .await
         .map_err(|error| (None, error))?;
@@ -489,37 +680,6 @@ async fn spawn_occurrence(
     )
     .map_err(|_| (None, "schedule_run_receipt_invalid".to_string()))?;
     let operation_id = receipt.operation_id.clone();
-    // An unattended launch must not sit at an unseen folder-trust dialog.
-    // Reuse the selected profile's existing decisions; never write an approval.
-    // A replay of an already launched occurrence retains its original evidence.
-    if receipt.plan.request.provider_id.as_str() == "claude"
-        && !receipt.completed.iter().any(|stage| {
-            matches!(
-                stage.evidence,
-                dure_app::AgentSpawnStageEvidenceV1::RuntimeLaunch { .. }
-            )
-        })
-    {
-        let catalog = projects_catalog(state)
-            .await
-            .map_err(|error| (Some(operation_id.clone()), error))?;
-        let project = catalog
-            .project(receipt.plan.request.project_id.as_str())
-            .ok_or_else(|| {
-                (
-                    Some(operation_id.clone()),
-                    "schedule_project_not_found".into(),
-                )
-            })?;
-        state
-            .credential_profiles
-            .check_unattended_claude_workspace(
-                &receipt.plan.request.execution_profile,
-                project.root(),
-            )
-            .await
-            .map_err(|error| (Some(operation_id.clone()), error))?;
-    }
     state
         .store
         .bind_schedule_spawn(&receipt.plan.request.idempotency_key, operation_id.as_str())
@@ -530,7 +690,60 @@ async fn spawn_occurrence(
                 "schedule_spawn_binding_failed".into(),
             )
         })?;
-    let applied = apply_agent_spawn(
+    go_on_with_occurrence(state, authority, operation_id, prompt).await
+}
+
+/// The same for one whose start is recorded.
+async fn go_on_with_occurrence(
+    state: &ServiceState,
+    authority: BackendRequestAuthority,
+    operation_id: OperationIdV1,
+    prompt: String,
+) -> Result<Option<OperationIdV1>, (Option<OperationIdV1>, String)> {
+    let failed = |code: String| (Some(operation_id.clone()), code);
+    let (question, receipt) = folder_questions::standing(state, &operation_id)
+        .await
+        .map_err(failed)?;
+    if question == Standing::Undecided {
+        return Ok(None);
+    }
+    let hold = state
+        .folder_questions
+        .hold(state, &receipt)
+        .await
+        .map_err(failed)?;
+    // Its account is gone, or can't take an answer any more: the person ends it.
+    if hold == FolderHold::Nowhere && question == Standing::BrokeOff {
+        return Ok(None);
+    }
+    // An unattended launch must not sit at an unseen folder-trust dialog. Where
+    // no app can ask the person, reuse the selected profile's existing
+    // decisions; never write an approval.
+    // A replay of an already launched occurrence retains its original evidence.
+    if hold == FolderHold::Nowhere
+        && receipt.plan.request.provider_id.as_str() == "claude"
+        && receipt.terminal_code.is_none()
+        && !receipt.completed.iter().any(|stage| {
+            matches!(
+                stage.evidence.stage(),
+                AgentSpawnStageV1::RuntimeLaunch | AgentSpawnStageV1::StructuredLaunch
+            )
+        })
+    {
+        let catalog = projects_catalog(state).await.map_err(failed)?;
+        let project = catalog
+            .project(receipt.plan.request.project_id.as_str())
+            .ok_or_else(|| failed("schedule_project_not_found".into()))?;
+        state
+            .credential_profiles
+            .check_unattended_claude_workspace(
+                &receipt.plan.request.execution_profile,
+                project.root(),
+            )
+            .await
+            .map_err(failed)?;
+    }
+    let applied = apply_agent_spawn_in(
         state,
         &authority,
         agent_spawn_apply::AgentSpawnApplyBody {
@@ -540,9 +753,16 @@ async fn spawn_occurrence(
             expected_last_sequence: receipt.last_sequence,
             prompt: Some(prompt),
         },
+        UntrustedFolder::Decided(hold),
     )
-    .await
-    .map_err(|error| (Some(operation_id.clone()), error.code))?;
+    .await;
+    let applied = match applied {
+        Ok(applied) => applied,
+        // The person's answer may have moved the start on meanwhile, and its
+        // question stands until the start is over: the next tick reads it.
+        Err(_) if question == Standing::BrokeOff => return Ok(None),
+        Err(error) => return Err(failed(error.code)),
+    };
     let receipt: AgentSpawnJournalReceiptV1 =
         serde_json::from_value(applied.get("receipt").cloned().ok_or_else(|| {
             (
@@ -556,6 +776,9 @@ async fn spawn_occurrence(
                 "schedule_run_receipt_invalid".to_string(),
             )
         })?;
+    if folder_questions::waits(&receipt) {
+        return Ok(None);
+    }
     if receipt.state != AgentSpawnJournalStateV1::Succeeded {
         // A failed stage awaiting retry carries its own code, such as a
         // provider with no login on this host; that is what the user fixes.
@@ -565,7 +788,7 @@ async fn spawn_occurrence(
             .to_owned();
         return Err((Some(operation_id), code));
     }
-    Ok(operation_id)
+    Ok(Some(operation_id))
 }
 
 fn bounded_error_code(value: &str) -> String {

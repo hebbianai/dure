@@ -664,6 +664,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         account_name: None,
         agent_name: "outside".into(),
         asked_by: None,
+        schedule: None,
         account_gone: false,
     }]);
     let mut sessions = sessions_reaching(Arc::new(RowsOnly));

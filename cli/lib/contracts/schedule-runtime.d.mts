@@ -10,6 +10,8 @@ export type ScheduleRuntime = { observedAtMs: number } & ({
   state: "unavailable";
   session?: Session;
   errorCode: string;
+  /** Where the run waits for the person to answer whether to trust it. */
+  folder?: string;
   /** Chat-runtime runs only, next to `schedule_runtime_not_native`. */
   conversation?: {
     activity: "working" | "waiting";
@@ -18,6 +20,6 @@ export type ScheduleRuntime = { observedAtMs: number } & ({
 });
 export function isScheduleRuntime(value: unknown): value is ScheduleRuntime;
 export function isScheduleChatRuntime(runtime: ScheduleRuntime | undefined): boolean;
-export function scheduleRuntimeStatus(runtime: ScheduleRuntime | undefined): "runtimeUnavailable" | "chatIdle" | "turnFailed" | "asleep" | "stopped" | "exitedWithoutReport" | "inputRequired" | "approvalRequired" | "providerError" | "providerStarting" | "providerWorking" | "providerWaiting" | undefined;
+export function scheduleRuntimeStatus(runtime: ScheduleRuntime | undefined): "runtimeUnavailable" | "chatIdle" | "turnFailed" | "asleep" | "stopped" | "folderWaits" | "exitedWithoutReport" | "inputRequired" | "approvalRequired" | "providerError" | "providerStarting" | "providerWorking" | "providerWaiting" | undefined;
 /** A Run that holds its runtime but runs no turn: stuck, waiting on a person, or done without a report. */
 export function isScheduleRuntimeIdle(runtime: ScheduleRuntime | undefined): boolean;

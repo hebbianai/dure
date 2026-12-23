@@ -19,6 +19,7 @@ const question = (patch: Partial<FolderQuestion> = {}): FolderQuestion => ({
 	account: "agy-work",
 	agentName: "review",
 	askedBy: { agentId: "agent-lead" },
+	schedule: null,
 	askedAtMs: 1,
 	accountGone: false,
 	...patch,
@@ -95,6 +96,17 @@ describe("the card that asks whether to trust a folder", () => {
 		expect(within(card()).getAllByRole("button")).toHaveLength(1);
 		await act(async () => press(button("agents.folderTrust.endStart")));
 		expect(answer).toHaveBeenLastCalledWith(asked, false, [asked]);
+	});
+
+	it("says Don't trust pauses the schedule whose run it is, not when only ending it", () => {
+		const schedule = { id: "nightly", name: "Nightly review" };
+		render(show([question({ askedBy: null, schedule })]));
+		expect(card().textContent).toContain(t("agents.folderTrust.forSchedule", { schedule: schedule.name }));
+		const pauses = button("agents.folderTrust.dontTrust").getAttribute("aria-describedby") ?? "";
+		expect(document.getElementById(pauses)?.textContent).toBe(t("agents.folderTrust.pausesSchedule"));
+		cleanup();
+		render(show([question({ schedule, accountGone: true })]));
+		expect(card().textContent).not.toContain(t("agents.folderTrust.pausesSchedule"));
 	});
 
 	it("takes no focus, and puts Don't trust before Trust", async () => {

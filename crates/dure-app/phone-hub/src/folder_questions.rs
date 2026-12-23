@@ -114,8 +114,8 @@ impl FolderQuestions {
     }
 }
 
-/// The question as a phone may show it, or None when its folder, its Agent or
-/// who asked can't be shown whole and as written: the person then answers it on
+/// The question as a phone may show it, or None when its folder, its Agent,
+/// its schedule or who asked can't be shown whole and as written: the person then answers it on
 /// the computer. The ID stands for a provider's or an account's name that
 /// can't be.
 fn shown(question: HubFolderQuestion) -> Option<HubFolderQuestion> {
@@ -123,6 +123,7 @@ fn shown(question: HubFolderQuestion) -> Option<HubFolderQuestion> {
         && is_shown_line(&question.folder)
         && std::iter::once(&question.agent_name)
             .chain(&question.asked_by)
+            .chain(&question.schedule)
             .all(|name| is_shown_name(name));
     let named = [&question.operation_id, &question.provider_id]
         .into_iter()

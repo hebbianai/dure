@@ -43,10 +43,14 @@ pub(super) async fn recover(
         .resolve(&selection.provider_id)
         .ok_or(AgentConversationApiErrorV1::RuntimeUnavailable)?;
 
-    runtime
-        .attach_existing(&selection, &expected)
-        .await
-        .map_err(recovery_runtime_error)?;
+    if let Err(error) = runtime.attach_existing(&selection, &expected).await {
+        // Refused for its own login, the input queued for it waits on that
+        // login, as when recovery's reattach is refused (#2662).
+        if error.kind.is_login_failure() {
+            crate::agent_runtime_recovery::keep_refused_login(state, &expected, &error.code).await;
+        }
+        return Err(recovery_runtime_error(error));
+    }
     let (current_selection, current_binding) =
         stable_structured_authority(state, &expected.agent_id).await?;
     if current_selection != selection {

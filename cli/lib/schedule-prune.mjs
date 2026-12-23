@@ -41,7 +41,7 @@ export async function collectSchedulePrune({
   const runs = [];
   const skipped = {};
   // Only a started Run that has not reported carries a runtime observation.
-  for (const occurrence of occurrences.filter((item) => item.runtime)) {
+  for (const occurrence of occurrences.filter((item) => item.launchState === "started" && item.runtime)) {
     const runtimeStatus = scheduleRuntimeStatus(occurrence.runtime);
     if (isScheduleRuntimeIdle(occurrence.runtime)) {
       runs.push({ idempotencyKey: occurrence.idempotencyKey, operationId: occurrence.operationId, runtimeStatus,

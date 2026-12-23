@@ -138,6 +138,7 @@ describe("Toaster key ask card", () => {
 				askedBy: { agentId: "agent-gone" },
 				askedAtMs: 1,
 				accountGone: false,
+				schedule: null,
 			},
 		]);
 		const view = render(<Toaster brief={false} />);
@@ -172,6 +173,7 @@ describe("Toaster key ask card", () => {
 				askedBy: null,
 				askedAtMs: 1,
 				accountGone: false,
+				schedule: null,
 			},
 		]);
 		upsertUpdateNotice({

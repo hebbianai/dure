@@ -208,4 +208,9 @@ export const automationsEnglishTranslations: Record<string, string> = {
 	"automations.stopped": "Stopped · no report received",
 	"automations.projectTrustRequired":
 		"Start blocked: review and trust the registered project folder in Claude, then run again",
+	"automations.folderWaits": "Waiting for your answer about its folder",
+	"automations.folderNotTrusted": "Not started: you didn't trust its folder",
+	"automations.folderWaitsHere": "Waiting for your answer about this folder:",
+	"automations.folderSkipped": "Skipped: an earlier run was waiting for your answer about its folder",
+	"automations.pausedNotTrusted": "Paused: you didn't trust its folder",
 };

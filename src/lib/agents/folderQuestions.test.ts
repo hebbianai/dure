@@ -26,6 +26,7 @@ const question = (patch: Partial<FolderQuestion> = {}): FolderQuestion => ({
 	askedBy: null,
 	askedAtMs: 1,
 	accountGone: false,
+	schedule: null,
 	...patch,
 });
 

@@ -6,6 +6,7 @@ import {
 	type AutomationStep,
 } from "@/components/automations/AutomationFlow";
 import { AutomationRuns } from "@/components/automations/AutomationRuns";
+import { ScheduleStatus } from "@/components/automations/ScheduleStatus";
 import {
 	readScheduleInteractionPreference,
 	useAutomationAction,
@@ -31,6 +32,7 @@ import {
 	withScheduleInteractionPreference,
 } from "@/lib/automations/scheduleContract";
 import { t } from "@/lib/i18n";
+import type { ScheduleFolderNote } from "@/lib/automations/scheduleFolders";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type {
 	ScheduleClient,
@@ -42,6 +44,7 @@ export function AutomationEditor({
 	client,
 	authority,
 	schedule,
+	folderNote,
 	pro,
 	onSaved,
 	onClose,
@@ -49,6 +52,8 @@ export function AutomationEditor({
 	client: ScheduleClient;
 	authority: DureBackendRouteAuthorityV1;
 	schedule: AutomationSchedule;
+	/** What it says of the question about its folder. */
+	folderNote?: ScheduleFolderNote;
 	pro: boolean;
 	onSaved: () => void;
 	onClose: () => void;
@@ -163,8 +168,11 @@ export function AutomationEditor({
 							{ value: "runs", label: t("automations.runs") },
 						]}
 					/>
-					<span className="text-xs text-muted-foreground">
-						{t(saved.enabled ? "automations.active" : "automations.paused")}
+					<span className="min-w-0 text-right text-xs text-muted-foreground">
+						<ScheduleStatus
+							enabled={saved.enabled}
+							note={saved.revision === schedule.revision ? folderNote : undefined}
+						/>
 					</span>
 				</div>
 				<div className="min-h-0 overflow-y-auto">

@@ -90,8 +90,10 @@ Hibernation and worktree removal apply on both runtimes; a chat run's idle time 
 A schedule saved in the app under Default agent pane: Terminal starts terminal runs.
 --no-worktree runs in the registered project root, including non-Git directories.
 It requires backend capability schedule.worktree_project_root_v1; shared files are not isolated.
-Scheduled Claude requires prior trust of the registered project folder in the selected account.
-Review that folder and complete Claude's interactive startup before scheduling; bypass approvals does not grant folder trust.`,
+A run whose provider doesn't trust its folder waits for the person's answer in Dure while the app
+is open on the backend's computer; runs of its schedule that come due meanwhile are skipped. Only
+the person can answer, and Don't trust pauses the schedule. Without the app, a Claude run fails with schedule_claude_project_trust_required, so
+trust the project in Dure or Claude first; bypass approvals does not grant folder trust.`,
     },
     {
       about: ["set"],
