@@ -105,9 +105,7 @@ fn carry_with_hook(
     if !lists(settings, from)? {
         return Ok(false);
     }
-    if !worktree.starts_with(&repository) {
-        require_only_the_user_can_replace(&worktree)?;
-    }
+    may_take_on_trust(&repository, &worktree)?;
     let ledger = TrustLedger::open(dure_home)?;
     // What an earlier worktree at this path left behind. Another record that
     // can't be written is no reason to refuse this one; the next prune reports it.
@@ -325,6 +323,15 @@ fn settle(
 /// Makes every entry with this text the person's: they chose the folder in Dure.
 pub(crate) fn release(dure_home: &Path, folder: &str) -> Result<(), String> {
     TrustLedger::existing(dure_home)?.map_or(Ok(()), |ledger| ledger.release(folder))
+}
+
+/// Whether `worktree` may take on the trust in `repository`, both canonical:
+/// it is in that folder, or only the user can put a folder there.
+pub(crate) fn may_take_on_trust(repository: &Path, worktree: &Path) -> Result<(), String> {
+    if worktree.starts_with(repository) {
+        return Ok(());
+    }
+    require_only_the_user_can_replace(worktree)
 }
 
 /// Whether nobody but the user (and root) can put another folder at `worktree`'s

@@ -325,7 +325,7 @@ export const settings: Record<string, string> = {
 	"environments.status.cleanup_failed": "清理失败",
 	"environments.status.destroyed": "已销毁",
 	"settings.trustedFolders.title": "你信任的文件夹",
-	"settings.trustedFolders.desc": "信任这些文件夹是为了让智能体在其中启动。撤回只会移除 Dure 添加的内容；正在运行的智能体会继续。",
+	"settings.trustedFolders.desc": "信任这些文件夹是为了让智能体在其中启动；对仓库的信任也适用于它的工作树。撤回会结束这项信任（包括对其工作树的信任），且只会移除 Dure 添加的内容；正在运行的智能体会继续。",
 	"settings.trustedFolders.codexOwnLogin": "你自己的登录，以及这台电脑上你的其他 Codex 账户",
 	"settings.trustedFolders.on": "于 {date} 信任",
 	"settings.trustedFolders.onPhone": "于 {date} 在 {phone} 上信任",

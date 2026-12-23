@@ -134,6 +134,10 @@ describe("the card that asks whether to trust a folder", () => {
 		view.rerender(show([next]));
 		press(button("agents.folderTrust.trust"));
 		await act(() => vi.advanceTimersByTimeAsync(600));
+		// The same start, about another folder.
+		view.rerender(show([{ ...next, folder: "/work/other/.worktrees/one" }]));
+		press(button("agents.folderTrust.trust"));
+		await act(() => vi.advanceTimersByTimeAsync(600));
 		view.rerender(show([next], true));
 		expect(screen.queryByRole("region")).toBeNull();
 		view.rerender(show([next]));

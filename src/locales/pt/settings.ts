@@ -325,7 +325,7 @@ export const settings: Record<string, string> = {
 	"environments.status.cleanup_failed": "Falha na limpeza",
 	"environments.status.destroyed": "Destruído",
 	"settings.trustedFolders.title": "Pastas em que você confiou",
-	"settings.trustedFolders.desc": "Cada uma permitiu iniciar um agente nela. Ao retirar a confiança, só sai o que o Dure adicionou; os agentes em execução continuam.",
+	"settings.trustedFolders.desc": "Cada uma permitiu iniciar um agente nela; a confiança em um repositório vale também para os seus worktrees. Ao retirá-la, essa confiança termina, também para os worktrees, e só sai o que o Dure adicionou; os agentes em execução continuam.",
 	"settings.trustedFolders.codexOwnLogin": "Seu próprio login e as suas outras contas do Codex neste computador",
 	"settings.trustedFolders.on": "Confiada em {date}",
 	"settings.trustedFolders.onPhone": "Confiada em {date} pelo {phone}",

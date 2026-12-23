@@ -231,6 +231,30 @@ pub fn asks_in_each_worktree(provider: &str) -> bool {
         .any(|record| record.provider == provider && record.carry.is_some())
 }
 
+/// The main folder of the repository `worktree` was made in for `project`,
+/// when trust there lets `provider` start in `worktree`. None where the folder
+/// is not sure to be the repository's checkout.
+///
+/// None also for the home folder and those above it, whose trust would cover
+/// almost everything, as when a person adds a project. Who can write to the
+/// folder is the caller's to check.
+pub fn repository_to_trust(
+    provider: &str,
+    platform_home: &Path,
+    project: &Path,
+    worktree: &Path,
+) -> Option<PathBuf> {
+    let record = WORKSPACE_TRUST_RECORDS
+        .iter()
+        .find(|record| record.provider == provider)?;
+    let resolve = |path: &Path| path.canonicalize().ok();
+    let worktree = resolve(worktree)?;
+    let repository = dure_git_checkout::main_checkout_of_worktree(&worktree, project)?;
+    let covers = record.carry.is_none()
+        || antigravity_trust::may_take_on_trust(&repository, &worktree).is_ok();
+    (covers && !resolve(platform_home)?.starts_with(&repository)).then_some(repository)
+}
+
 /// Records `worktree` as trusted in `provider`'s own record in `root` when the
 /// provider already trusts `repository` there, the main folder of the
 /// repository that `worktree` is linked to. Says whether it wrote; an error
