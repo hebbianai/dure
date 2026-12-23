@@ -571,7 +571,7 @@ mod tests {
             lifecycle: ActivityLifecycle::Running,
             activity: "waiting",
             attention: "error",
-            attention_id: Some("login:runtime-1:message-1".into()),
+            attention_id: Some("login:managed_provider_credential_stale:message-1".into()),
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "3".into(),
             background_work: None,

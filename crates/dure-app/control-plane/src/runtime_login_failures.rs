@@ -1,10 +1,11 @@
-//! The own login runtime recovery could not reattach a Chat's runtime on
-//! (#2662). After a backend restart, recovery reattaches each Chat's exact
-//! runtime. When that runtime's own login can't be used (signed out, gone,
-//! or no longer the one its binding names), nothing takes the input that
-//! waits for it, while its conversation alone still reads as working.
-//! Recovery keeps that failure here, for that exact binding, so every reader
-//! of the conversation reads such input as waiting on that error
+//! The own login a Chat's runtime could not be reattached on (#2662). After
+//! a backend restart, recovery reattaches each Chat's exact runtime, and a
+//! Resume asks for the same. When that runtime's own login can't be used
+//! (signed out, gone, or no longer the one its binding names), nothing takes
+//! the input that waits for it, while its conversation alone still reads as
+//! working. Recovery and a refused Resume keep that failure here, for the
+//! binding the store holds after the refusal, so every reader of the
+//! conversation reads such input as waiting on that error
 //! (`ConversationActivity::waiting_on_login`).
 //!
 //! It is kept in memory only and never written to the store. A backend that
@@ -87,15 +88,13 @@ pub(crate) struct LoginFailure {
     /// the same login names as its `reasonCode`
     /// (`cli/lib/contracts/agent-login-failures.mjs`).
     pub(crate) reason_code: String,
-    /// The runtime that could not be reattached.
-    pub(crate) runtime_generation: String,
 }
 
 impl LoginFailure {
     /// The wait of the input queued first, `first`, on this failure.
     pub(crate) fn waiting(self, first: &AgentClientMessageIdV1) -> LoginWait {
         LoginWait {
-            attention_id: format!("login:{}:{}", self.runtime_generation, first.as_str()),
+            attention_id: format!("login:{}:{}", self.reason_code, first.as_str()),
             reason_code: self.reason_code,
         }
     }
@@ -107,11 +106,14 @@ pub(crate) struct LoginWait {
     /// The runtime's code for the login.
     pub(crate) reason_code: String,
     /// What the error attention waits on, as a failed turn's row names a
-    /// turn's: the runtime whose login failed, and the input queued first,
-    /// which the store keeps. A login that fails again after that input ran
-    /// is a new wait with its own name, also after a restart. The app and
-    /// the phone tell a person of each once by it, and a parent hears of
-    /// each once.
+    /// turn's: the runtime's code and the input queued first, which the store
+    /// keeps. Retries that fail the same way are one wait, whatever runtime
+    /// each writes (Codex writes a new binding for each relaunch it tries),
+    /// also after a restart. A login that fails another way, as after a
+    /// switch to the account again, says something new: a new wait. So is
+    /// one that fails again after that input ran, with other input first.
+    /// The app and the phone tell a person of each once by it, and a parent
+    /// hears of each once.
     pub(crate) attention_id: String,
 }
 
@@ -176,7 +178,6 @@ impl LoginFailures {
         if kept.binding.same_runtime_authority(binding) {
             return Some(LoginFailure {
                 reason_code: kept.reason_code.clone(),
-                runtime_generation: kept.binding.runtime.runtime_generation.clone(),
             });
         }
         if kept.binding.binding_revision < binding.binding_revision {
@@ -244,10 +245,9 @@ mod tests {
         }
     }
 
-    fn failure(generation: &str, code: &str) -> Option<LoginFailure> {
+    fn failure(code: &str) -> Option<LoginFailure> {
         Some(LoginFailure {
             reason_code: code.into(),
-            runtime_generation: generation.into(),
         })
     }
 
@@ -260,7 +260,7 @@ mod tests {
         assert!(failures.keep(&failed, "managed_provider_credential_stale", || false));
         assert_eq!(
             failures.of(&failed),
-            failure("runtime-1", "managed_provider_credential_stale")
+            failure("managed_provider_credential_stale")
         );
         // The same failure again tells readers nothing new; another code does.
         assert!(!failures.keep(&failed, "managed_provider_credential_stale", || false));
@@ -272,7 +272,7 @@ mod tests {
         revised.updated_at_ms = 5;
         assert_eq!(
             failures.of(&revised),
-            failure("runtime-1", "managed_provider_credential_unavailable")
+            failure("managed_provider_credential_unavailable")
         );
 
         // A binding that changed is another runtime.
@@ -314,16 +314,19 @@ mod tests {
         assert_eq!(failures.of(&failed), None, "the newer binding dropped it");
     }
 
+    /// One name for the code and the input queued first, whichever runtime
+    /// the failure was kept for: a retry that writes a new binding and fails
+    /// the same way is the same wait.
     #[test]
-    fn each_wait_is_named_by_its_runtime_and_first_queued_input() {
-        let wait = failure("runtime-1", "managed_provider_credential_stale")
+    fn each_wait_is_named_by_its_code_and_first_queued_input() {
+        let wait = failure("managed_provider_credential_stale")
             .unwrap()
             .waiting(&AgentClientMessageIdV1::new("message-1").unwrap());
         assert_eq!(
             wait,
             LoginWait {
                 reason_code: "managed_provider_credential_stale".into(),
-                attention_id: "login:runtime-1:message-1".into(),
+                attention_id: "login:managed_provider_credential_stale:message-1".into(),
             }
         );
     }
