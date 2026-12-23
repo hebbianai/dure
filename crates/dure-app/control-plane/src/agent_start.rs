@@ -241,18 +241,7 @@ pub(crate) async fn start(
         .name
         .as_deref()
         .filter(|name| dure_app::valid_agent_name(name));
-    let by_agent = ["parent", "parentAgent", "parentClient", "parentClaim"]
-        .iter()
-        .any(|parent| {
-            incoming
-                .launch
-                .get(*parent)
-                .is_some_and(|parent| !parent.is_null())
-        });
-    let titled_by = match incoming.name {
-        Some(_) if !by_agent => AgentNamedByV1::Person,
-        _ => AgentNamedByV1::Agent,
-    };
+    let named = incoming.name.is_some();
     let (name, title) = match handle {
         Some(name) => (name.to_owned(), None),
         None => {
@@ -388,16 +377,24 @@ pub(crate) async fn start(
         expected_last_sequence: receipt.last_sequence,
         prompt: Some(prompt),
     };
-    let mut result = crate::apply_agent_spawn_in(
+    let applied = crate::apply_agent_spawn_in(
         state,
         authority,
         apply,
         crate::folder_questions::UntrustedFolder::Ask,
     )
-    .await?;
-    // The Agent is registered now. Its title only labels it, so a store that
-    // can't take it leaves the made-up name.
+    .await;
+    // The Agent may be registered now, also where a later step failed. Its
+    // title only labels it, so a store that can't take it leaves the made-up
+    // name. An agent that starts another is its parent; a Session no Agent is
+    // bound to is a person in a Dure terminal pane.
     let agent_id = &receipt.plan.agent_id;
+    let request = &receipt.plan.request;
+    let titled_by = if named && request.parent_agent.is_none() && request.parent_client.is_none() {
+        AgentNamedByV1::Person
+    } else {
+        AgentNamedByV1::Agent
+    };
     if let Some(title) = title
         && let Ok(AgentRenameV1::Renamed { changed: true }) = state
             .store
@@ -406,6 +403,7 @@ pub(crate) async fn start(
     {
         state.agent_manager_changes.announce(agent_id);
     }
+    let mut result = applied?;
     result["place"] = place_projection(&receipt, project.root());
     result["conversation"] = json!({"conversation": conversation, "seq": seq});
     if let Some(project) = planned.get("presentationProject") {

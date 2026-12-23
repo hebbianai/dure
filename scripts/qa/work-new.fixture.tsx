@@ -23,7 +23,7 @@ bridge.invoke = async (command, args = {}) => {
   if (command === "dure_backend_route_assert") return route;
   if (command === "local_repository_status") return { status: "repository" };
   if (command === "dure_backend_request") {
-    if (args.operation === "agent_spawn.suggest_name") return answer({ schemaVersion: 1, name: "review-the-cache" });
+    if (args.operation === "agent_spawn.suggest_name") return answer({ schemaVersion: 1, name: "Review the cache and explain why the refresh is slow." });
     if (args.operation === "agent_spawn.start" && scene === "failed") return answer({ schemaVersion: 1, receipt: {
       schemaVersion: 1, operationId: "start-1", state: "retry_required", terminalCode: null,
       recovery: { kind: "retry_required", stage: "structured_launch", error_code: "claude_conversation_host_attach_failed", error_detail: "host_exited_before_ready: capability_boundary_mismatch" },

@@ -218,23 +218,30 @@ async fn a_name_in_plain_words_is_kept_and_makes_the_handle() {
         "agent_spawn_request_invalid"
     );
 
-    // Who starts it named it: a person, or the agent it reports to.
-    for (parent, named_by_person) in [(None, true), (Some("agent-lead"), false)] {
+    // Who starts it named it: a person, also in a Dure terminal pane, whose
+    // Session no Agent is bound to, or the agent it reports to.
+    let pane = json!({"session":{"sessionId":"pane-session", "workspaceId":"pane-workspace"}});
+    let lead = json!({"agentId":"agent-lead"});
+    for (words, handle, claim, by_person) in [
+        ("Phone messages", "phone-messages", None, true),
+        ("전화 메시지", "agent", Some(pane), true),
+        ("Phone messages", "phone-messages", Some(lead), false),
+    ] {
         let (_root, state, _, _) = backend().await;
         let mut request = note("words", json!({"kind":"no_project"}));
-        request["name"] = json!("Phone messages");
-        if let Some(parent) = parent {
-            request["parentAgent"] = json!({"agentId": parent});
+        request["name"] = json!(words);
+        if let Some(claim) = claim {
+            request["parentClaim"] = claim;
         }
         let sent = start(&state, request.clone()).await.unwrap();
         let plan = &sent["receipt"]["plan"];
-        assert_eq!(plan["request"]["agentName"], "phone-messages");
+        assert_eq!(plan["request"]["agentName"], handle);
         let agent = dure_app::AgentIdV1::new(plan["agentId"].as_str().unwrap()).unwrap();
         let named = state
             .store
             .given_agent_names(std::slice::from_ref(&agent))
             .await;
-        assert_eq!(named.unwrap()[0].1.as_deref(), Some("Phone messages"));
+        assert_eq!(named.unwrap()[0].1.as_deref(), Some(words));
 
         let again = start(&state, request).await.unwrap();
         assert_eq!(again["receipt"], sent["receipt"]);
@@ -245,10 +252,8 @@ async fn a_name_in_plain_words_is_kept_and_makes_the_handle() {
             .store
             .rename_agent(&agent, Some(&other), by_agent, false)
             .await;
-        assert_eq!(
-            renamed.unwrap() == dure_app::AgentRenameV1::NamedByPerson,
-            named_by_person
-        );
+        let kept = renamed.unwrap() == dure_app::AgentRenameV1::NamedByPerson;
+        assert_eq!(kept, by_person, "{words}");
     }
 }
 
