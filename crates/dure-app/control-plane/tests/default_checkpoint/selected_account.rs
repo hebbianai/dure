@@ -161,20 +161,28 @@ fn a_run_uses_the_account_the_closed_app_last_selected() {
         Ok(work.clone())
     );
 
-    // The usage check recorded the login signed out.
+    // The usage check recorded the login signed out. A backend that checks
+    // Codex itself (a Linux build) already keeps this file, with the
+    // person's own login, so the reading joins what it holds.
     let now_s = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
     let usage = root.join("codex-usage-snapshots.json");
+    let mut snapshots = fs::read(&usage)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|cache| cache["snapshots"].as_array().cloned())
+        .unwrap_or_default();
+    snapshots.retain(|snapshot| snapshot["credentialId"] != "acc-work");
+    snapshots.push(json!({ "credentialId": "acc-work", "capturedAt": null,
+        "attemptedAt": now_s, "error": "codex_usage_not_signed_in", "rateLimits": [] }));
+    let written = root.join("codex-usage-snapshots.json.written");
     write_owner_file(
-        &usage,
-        &serde_json::to_vec(&json!({ "schemaVersion": 1, "snapshots": [
-            { "credentialId": "acc-work", "capturedAt": null, "attemptedAt": now_s,
-                "error": "codex_usage_not_signed_in", "rateLimits": [] },
-        ] }))
-        .unwrap(),
+        &written,
+        &serde_json::to_vec(&json!({ "schemaVersion": 1, "snapshots": snapshots })).unwrap(),
     );
+    fs::rename(&written, &usage).unwrap();
     let signed_out = run_account(root, &hmux, "signed-out").unwrap_err();
     assert!(
         signed_out.contains("codex-work, is signed out on backend local"),
