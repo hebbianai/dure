@@ -16,10 +16,6 @@ use hmux_runtime_contract::{
 };
 use std::io;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::Instant;
-
-use super::{READY_POLL, READY_TIMEOUT};
 
 /// Private runtime ingress for provider lifecycle adapters. It resolves one
 /// exact managed generation, mints the one-use Host authorization grant, and
@@ -68,7 +64,9 @@ fn deliver(
         &expected_fence.workspace_id,
     )
         .map_err(|error| request_failure(error.to_string()))?;
-    wait_for_host_start(&catalog, &expected_fence)?;
+    catalog
+        .wait_for_host_start(&expected_fence)
+        .map_err(client_failure)?;
     let receipt = prepare_managed_attach_receipt(&catalog, &attach).map_err(client_failure)?;
     let authorization_proof_reference = receipt.authorization_proof_reference().to_string();
     let session = LocalSession::from_manifest(receipt.manifest().clone()).map_err(client_failure)?;
@@ -91,27 +89,6 @@ fn deliver(
         .report_agent_state(report, Some(authorization_proof_reference))
         .map(|outcome| (map_outcome(outcome), reported_conversation_id))
         .map_err(client_failure)
-}
-
-/// Waits while the source generation is still starting. The Host lets its
-/// provider run before it publishes the session as Ready, and that publication
-/// is written to disk, so on a busy disk a provider's first report comes before
-/// it. Claude reports its session start only once, and a fresh brief is typed
-/// only after it (#3483). A Host gets no longer to start than its launcher
-/// gives it, and a hook that reports ends its own wait sooner.
-fn wait_for_host_start(
-    catalog: &LocalSessionCatalog,
-    expected_fence: &hmux_host::local_protocol::SessionFence,
-) -> Result<(), ManagedAgentStateReportFailure> {
-    let deadline = Instant::now() + READY_TIMEOUT;
-    while catalog
-        .generation_is_starting(expected_fence)
-        .map_err(client_failure)?
-        && Instant::now() < deadline
-    {
-        thread::sleep(READY_POLL);
-    }
-    Ok(())
 }
 
 /// Decides a Claude hook event with the provider-owned rules, or `None` when

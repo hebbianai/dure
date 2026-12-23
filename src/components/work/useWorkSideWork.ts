@@ -3,6 +3,9 @@ import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplay
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentRevealTargets } from "@/components/agents/useNextUp";
 import { useAgentLaunchPaneId } from "@/components/work/useAgentLaunchPaneId";
+import { hostWaitOf } from "@/lib/agents/inputReason";
+import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
+import { agentNow } from "@/lib/work/agentNow";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
@@ -42,7 +45,12 @@ export function useWorkAttentionRouting(agent: Agent | undefined) {
 	const resolved = useAgentAttention((store) =>
 		agent ? store.displayStates[agent.id] : undefined,
 	);
-	const display = presentedAgentDisplayState(resolved, activity);
+	const observed = useStore((store) => agent && hasSessionAgentRuntimeObservation(
+		store.sessionAgentRuntimeState[agent.sessionId], store.sessionAgentRuntimeObservers[agent.sessionId],
+	));
+	const wait = observed && runtime?.attention === "input_required" ? hostWaitOf(runtime) : undefined;
+	const inTerminal = wait?.reason === "terminal_dialog" || wait?.reason === "first_run_prompt";
+	const display = inTerminal ? "input" : presentedAgentDisplayState(resolved, activity);
 	const routeFor = useCallback(
 		(candidateDisplay: AgentDisplayState): WorkAttentionRoute =>
 			resolveWorkAttentionRoute({
@@ -53,7 +61,11 @@ export function useWorkAttentionRouting(agent: Agent | undefined) {
 		[agent, runtime],
 	);
 	const currentRoute = useMemo(() => routeFor(display), [routeFor, display]);
-	return { currentRoute, routeFor };
+	// A Host keeps the attention id through output revisions until this question ends.
+	const dialog = inTerminal && agent && runtime?.attentionId && currentRoute.kind === "terminal"
+		? JSON.stringify([agent.sessionId, runtime.terminalEpoch, runtime.attentionId])
+		: undefined;
+	return { currentRoute, routeFor, dialog, now: agentNow(display, { runtime, observed }) };
 }
 
 /** Store and runtime wiring for the Work side panel's Work tab (#2651):

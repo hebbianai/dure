@@ -35,6 +35,40 @@ fn put_request() -> SchedulePutRequestV1 {
 }
 
 #[tokio::test]
+async fn run_names_require_the_exact_operation_and_schedule_revision() {
+    let temp = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(temp.path().join("state.sqlite"))
+        .await
+        .unwrap();
+    let mut request = put_request();
+    let schedule = store.put_schedule(&request, 60_000).await.unwrap();
+    store
+        .run_schedule_once(&schedule.schedule_id, 1, "manual-review-1", 120_123)
+        .await
+        .unwrap();
+    store
+        .finish_schedule_launch("manual-review-1", Some("spawn-1"), None, 120_124)
+        .await
+        .unwrap();
+    let operations = ["spawn-2", "spawn-1"].map(|id| dure_app::OperationIdV1::new(id).unwrap());
+    let names = store.schedule_run_names(&operations).await.unwrap();
+    assert_eq!(names.len(), 1);
+    assert_eq!(names["spawn-1"], "Morning triage");
+
+    request.expected_revision = 1;
+    request.idempotency_key = "edit-review-template".into();
+    request.name = "Evening triage".into();
+    store.put_schedule(&request, 120_125).await.unwrap();
+    assert!(
+        store
+            .schedule_run_names(&operations)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn manual_run_preserves_cron_admission_and_its_original_template_after_restart() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("state.sqlite");
@@ -262,6 +296,29 @@ async fn deleted_schedule_cannot_admit_a_new_occurrence() {
         .put_schedule(&put_request(), 1_700_000_000_000)
         .await
         .unwrap();
+    store
+        .run_schedule_once(
+            &schedule.schedule_id,
+            1,
+            "manual-before-delete",
+            schedule.updated_at_ms,
+        )
+        .await
+        .unwrap();
+    store
+        .finish_schedule_launch(
+            "manual-before-delete",
+            Some("spawn-before-delete"),
+            None,
+            schedule.updated_at_ms,
+        )
+        .await
+        .unwrap();
+    let operations = [dure_app::OperationIdV1::new("spawn-before-delete").unwrap()];
+    assert_eq!(
+        store.schedule_run_names(&operations).await.unwrap()["spawn-before-delete"],
+        "Morning triage"
+    );
     let deleted = store
         .delete_schedule(
             &ScheduleDeleteRequestV1 {
@@ -275,6 +332,13 @@ async fn deleted_schedule_cannot_admit_a_new_occurrence() {
         .await
         .unwrap();
     assert_eq!(deleted.revision, 2);
+    assert!(
+        store
+            .schedule_run_names(&operations)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         store
             .schedule(&schedule.schedule_id)

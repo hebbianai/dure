@@ -46,6 +46,12 @@ export function pinnedAgents(pinned: PinnedPanes): PinnedAgent[] {
 	return Object.entries(pinned).flatMap(([key, on]) => (on === true ? (pinnedAgentOf(key) ?? []) : []));
 }
 
+/** One ordering for Work and the phone catalog, scoped to the same backend. */
+export function agentPinOrder(pins: PinnedPanes) {
+	const order = new Map(pinnedAgents(pins).map(({ profile, agentId }, at) => [agentPinKey(profile, agentId), at]));
+	return (agent: Agent) => order.get(agentPinKeyOf(agent));
+}
+
 /** `pinned` with the agent pinned, last among the pinned ones, or not
  * pinned. An unpinned agent leaves no entry. */
 export function withAgentPinned(

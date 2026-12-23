@@ -217,3 +217,124 @@ async fn an_agent_message_queued_during_attach_loss_joins_the_recovered_turn_onc
         }
     }
 }
+
+#[tokio::test]
+async fn non_person_inbox_messages_queue_instead_of_steering_into_a_person_turn() {
+    for remote in [false, true] {
+        let mut chat = Chat::working().await;
+        let binding = chat.conversation.binding.clone();
+        let active_turn = chat.page().await.active_turn.unwrap().turn_id;
+
+        // A person's Work message steers into the running turn and marks it as
+        // carrying person input.
+        AgentInbox::Conversation(binding.clone())
+            .deliver(
+                &chat.state,
+                InboxMessage {
+                    ids: InboxMessageIds {
+                        interaction_id: "person-msg-1".into(),
+                        input_id: "person-msg-1".into(),
+                    },
+                    title: "Person message".into(),
+                    markdown: "first owner question".into(),
+                    chat_notice: None,
+                    from: None,
+                    hearing: Hearing::PersonsTurn,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(chat.provider.heard(), ["first owner question"]);
+        assert!(chat.queue().await.is_empty());
+
+        // Subsequent non-person agent traffic (local dure send or remote
+        // client-link) yields to the person's active turn and queues cleanly
+        // under its original ID without recording a refused steer.
+        send(&chat, remote).await;
+        assert_eq!(chat.provider.heard(), ["first owner question"]);
+        assert_eq!(chat.queue().await, ["inbox-agent-1"]);
+        assert!(
+            chat.state
+                .store
+                .agent_input_effect(
+                    &binding.interaction_session_id,
+                    &AgentClientMessageIdV1::new("inbox-agent-1").unwrap(),
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "yielding to a person turn must not record a refused steer effect"
+        );
+
+        // Even an explicit queue drain while the person turn is running leaves
+        // the background message queued.
+        assert!(
+            chat.state
+                .agent_conversations
+                .start_queued_turn(&binding)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(chat.queue().await, ["inbox-agent-1"]);
+
+        // Another follow-up from the person still steers into the active turn.
+        AgentInbox::Conversation(binding.clone())
+            .deliver(
+                &chat.state,
+                InboxMessage {
+                    ids: InboxMessageIds {
+                        interaction_id: "person-msg-2".into(),
+                        input_id: "person-msg-2".into(),
+                    },
+                    title: "Person follow-up".into(),
+                    markdown: "second owner question".into(),
+                    chat_notice: None,
+                    from: None,
+                    hearing: Hearing::PersonsTurn,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            chat.provider.heard(),
+            ["first owner question", "second owner question"]
+        );
+
+        // Once the person turn completes, the queued background message starts
+        // the next turn cleanly with its notice intact.
+        let finished = chat
+            .conversation
+            .lifecycle("finished", AgentTimelineLifecycleStateV1::TurnCompleted);
+        chat.conversation.commit(&chat.state, vec![finished]).await;
+        let next = chat
+            .state
+            .agent_conversations
+            .start_queued_turn(&binding)
+            .await
+            .unwrap()
+            .expect("queued background message should start the next turn");
+        assert_eq!(next.intent.client_message_id.as_str(), "inbox-agent-1");
+        assert_ne!(next.intent.turn_id, active_turn);
+        assert_eq!(next.state, AgentTurnEffectStateV1::Accepted);
+        assert_eq!(
+            chat.provider.heard(),
+            ["first owner question", "second owner question", "yes"]
+        );
+        assert!(chat.queue().await.is_empty());
+        if remote {
+            let page = chat.page().await;
+            assert!(page.rows.iter().any(|row| {
+                row.item
+                    .client_message_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == "inbox-agent-1")
+                    && matches!(
+                        &row.item.body,
+                        AgentTimelineItemBodyV1::Notice { notice, markdown }
+                            if notice.kind == AgentNoticeKindV1::RemoteMessage && markdown == "yes"
+                    )
+            }));
+        }
+    }
+}

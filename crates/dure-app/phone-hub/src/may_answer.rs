@@ -28,13 +28,15 @@ const ALLOW_IT_FIRST: &str =
 /// its command follows the greeting.
 pub(crate) fn refusal(request: &HubRequest) -> Option<(Result<Vec<u8>, FrameError>, &'static str)> {
     match request {
-        HubRequest::AgentApprovalAnswerV1 { .. } => Some((
-            conversation::encode_prompt(&HubAgentPromptResult::refused(
-                ConversationRefusal::PhoneNotAllowed,
-                ALLOW_IT_FIRST,
-            )),
-            "answer_result",
-        )),
+        HubRequest::AgentApprovalAnswerV1 { .. } | HubRequest::AgentQuestionAnswerV1 { .. } => {
+            Some((
+                conversation::encode_prompt(&HubAgentPromptResult::refused(
+                    ConversationRefusal::PhoneNotAllowed,
+                    ALLOW_IT_FIRST,
+                )),
+                "answer_result",
+            ))
+        }
         HubRequest::AgentChatAnswerV1 { .. } => Some((
             agent_chat::encode_action(
                 &HubAgentChatActionResult::refused(AgentChatRefusal::Rejected, ALLOW_IT_FIRST)

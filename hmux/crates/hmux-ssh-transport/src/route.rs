@@ -803,7 +803,14 @@ mod tests {
         let route =
             |alias| SshRoute::for_config_alias(alias, SavedAlias::default(), &OpenSsh::of_user());
         assert_eq!(route(Some("db.corp")).unwrap().alias(), Some("db.corp"));
-        for alias in ["", "-oProxyCommand=x", "two words", "tab\there", "line\n"] {
+        for alias in [
+            "",
+            "-bastion",
+            "-oProxyCommand=x",
+            "two words",
+            "tab\there",
+            "line\n",
+        ] {
             let error = route(Some(alias)).unwrap_err();
             assert_eq!(error.code(), "hmux_ssh_route_unavailable", "{alias:?}");
         }

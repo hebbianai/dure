@@ -215,11 +215,11 @@ async fn a_restarted_turn_answers_its_received_stretch_once_and_leaves_a_late_me
 }
 
 #[tokio::test]
-async fn an_agents_own_word_during_the_turn_suppresses_its_automatic_reply() {
+async fn an_agents_own_word_after_received_message_suppresses_its_automatic_reply() {
     let mentioned = Mentioned::start().await;
     let conversation = direct(&mentioned).await;
     let first = post(&mentioned, &conversation, None, "first", "A question").await;
-    let mut turn = completed(&mentioned, &conversation, vec![first], "provider-turn-1").await;
+    let turn = completed(&mentioned, &conversation, vec![first], "provider-turn-1").await;
     post(
         &mentioned,
         &conversation,
@@ -228,9 +228,6 @@ async fn an_agents_own_word_during_the_turn_suppresses_its_automatic_reply() {
         "I have answered",
     )
     .await;
-    let later = post(&mentioned, &conversation, None, "later", "One more part").await;
-    let later_turn = completed(&mentioned, &conversation, vec![later], "provider-turn-1").await;
-    turn.inputs.extend(later_turn.inputs);
     assert!(!reply(&mentioned, &turn).await);
     assert_eq!(
         messages(&mentioned, &conversation)
@@ -238,7 +235,7 @@ async fn an_agents_own_word_during_the_turn_suppresses_its_automatic_reply() {
             .as_array()
             .unwrap()
             .len(),
-        3
+        2
     );
 }
 
@@ -256,6 +253,30 @@ async fn an_edited_queued_message_is_answered_in_its_conversation() {
     assert!(!reply(&mentioned, &turn).await);
     turn.inputs[0].client_message_id = Some(format!("{original}-edited-1"));
     assert!(reply(&mentioned, &turn).await);
+}
+
+#[tokio::test]
+async fn a_later_message_after_an_earlier_agent_post_still_gets_its_automatic_reply() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let first = post(&mentioned, &conversation, None, "first", "A question").await;
+    let mut turn = completed(&mentioned, &conversation, vec![first], "provider-turn-1").await;
+    post(
+        &mentioned,
+        &conversation,
+        Some(AGENT),
+        "interim",
+        "Checking the first part",
+    )
+    .await;
+    let later = post(&mentioned, &conversation, None, "later", "One more part").await;
+    let later_turn = completed(&mentioned, &conversation, vec![later], "provider-turn-1").await;
+    turn.inputs.extend(later_turn.inputs);
+    assert!(reply(&mentioned, &turn).await);
+    let posted = messages(&mentioned, &conversation).await;
+    let list = posted.as_array().unwrap();
+    assert_eq!(list.len(), 4);
+    assert_eq!(list[3]["body"], "The final answer");
 }
 
 #[tokio::test]
@@ -454,6 +475,189 @@ async fn chat_acceptance_stays_sent_until_the_completed_turn_proves_read() {
         json!([
             { "seq": seq, "status": "read" },
             { "seq": late, "status": "sent" },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn chat_receipt_becomes_read_once_provider_commits_progress_after_input() {
+    let mut mentioned = Mentioned::start().await;
+    let (mut chat, provider) = super::super::child_result_delivery_tests::chat_agent(
+        &mentioned.state,
+        "receipt-progress-agent",
+        "Receipt progress agent",
+        "receipt-progress-conversation",
+        "receipt-progress-interaction",
+    )
+    .await;
+    mentioned.agent = add(&mentioned.state, "receipt-progress-agent", &mentioned.notes).await;
+    let conversation = direct(&mentioned).await;
+    let first = post(
+        &mentioned,
+        &conversation,
+        None,
+        "chat-progress-1",
+        "First question",
+    )
+    .await;
+    let opened = mentioned.opened().await;
+    let deliveries = opened
+        .message_deliveries(conversation.clone(), vec![first])
+        .await
+        .unwrap();
+    let first_ids = mention_ids(&opened.organization, &deliveries[0].id);
+    let turn_id = AgentTurnIdV1::new("progress-turn").unwrap();
+    let first_intent = dure_app::AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: chat.binding.interaction_session_id.clone(),
+        runtime: chat.binding.runtime.clone(),
+        turn_id: turn_id.clone(),
+        client_message_id: AgentClientMessageIdV1::new(first_ids.input_id).unwrap(),
+        input: "First question".into(),
+        requested_at_ms: chat.at_ms(),
+    };
+    let effect = mentioned
+        .state
+        .agent_conversations
+        .service()
+        .start_turn(provider.as_ref(), &first_intent, None)
+        .await
+        .unwrap();
+    assert_eq!(effect.state, dure_app::AgentTurnEffectStateV1::Accepted);
+
+    let receipts = || async {
+        super::super::team_personal_tests::query(
+            &mentioned.state,
+            None,
+            &Query::Messages {
+                conversation: conversation.clone(),
+                range: Range::Latest,
+                limit: 50,
+            },
+        )
+        .await
+        .unwrap()["answer"]["with"]["receipts"]
+            .clone()
+    };
+
+    // Acceptance alone without subsequent provider model progress stays Sent.
+    assert_eq!(
+        receipts().await,
+        json!([{ "seq": first, "status": "sent" }])
+    );
+
+    // A completion event for an already-running tool does not prove the model
+    // stepped on the newly admitted input.
+    chat.commit(
+        &mentioned.state,
+        vec![AgentTimelineMutationV1::Append {
+            item: dure_app::AgentTimelineItemDraftV1 {
+                item_id: dure_app::AgentTimelineItemIdV1::new("prior-tool-done").unwrap(),
+                turn_id: Some(turn_id.clone()),
+                client_message_id: Some(first_intent.client_message_id.clone()),
+                provider_message_id: None,
+                body: dure_app::AgentTimelineItemBodyV1::Tool {
+                    tool_call_id: "tool-old".into(),
+                    name: "commandExecution".into(),
+                    state: dure_app::AgentTimelineToolStateV1::Completed,
+                    input: None,
+                    output: None,
+                },
+                created_at_ms: chat.at_ms(),
+            },
+        }],
+    )
+    .await;
+    assert_eq!(
+        receipts().await,
+        json!([{ "seq": first, "status": "sent" }])
+    );
+
+    // Once the provider commits an assistant message in the same turn after
+    // the input's timeline sequence, Work projects Read before TurnCompleted.
+    chat.commit(
+        &mentioned.state,
+        vec![AgentTimelineMutationV1::Append {
+            item: dure_app::AgentTimelineItemDraftV1 {
+                item_id: dure_app::AgentTimelineItemIdV1::new("interim-reply").unwrap(),
+                turn_id: Some(turn_id.clone()),
+                client_message_id: Some(first_intent.client_message_id.clone()),
+                provider_message_id: None,
+                body: dure_app::AgentTimelineItemBodyV1::Message {
+                    role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+                    markdown: "Looking into the first question now.".into(),
+                },
+                created_at_ms: chat.at_ms(),
+            },
+        }],
+    )
+    .await;
+    assert_eq!(
+        receipts().await,
+        json!([{ "seq": first, "status": "read" }])
+    );
+
+    // A second steered message remains Sent until new provider progress lands
+    // after its own timeline sequence.
+    let second = post(
+        &mentioned,
+        &conversation,
+        None,
+        "chat-progress-2",
+        "Second question",
+    )
+    .await;
+    let second_deliveries = opened
+        .message_deliveries(conversation.clone(), vec![second])
+        .await
+        .unwrap();
+    let second_ids = mention_ids(&opened.organization, &second_deliveries[0].id);
+    let second_intent = dure_app::AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: chat.binding.interaction_session_id.clone(),
+        runtime: chat.binding.runtime.clone(),
+        turn_id: turn_id.clone(),
+        client_message_id: AgentClientMessageIdV1::new(second_ids.input_id).unwrap(),
+        input: "Second question".into(),
+        requested_at_ms: chat.at_ms(),
+    };
+    let steered = mentioned
+        .state
+        .agent_conversations
+        .service()
+        .steer_turn(provider.as_ref(), &second_intent, None)
+        .await
+        .unwrap();
+    assert_eq!(steered.state, dure_app::AgentTurnEffectStateV1::Accepted);
+    assert_eq!(
+        receipts().await,
+        json!([
+            { "seq": first, "status": "read" },
+            { "seq": second, "status": "sent" },
+        ])
+    );
+
+    chat.commit(
+        &mentioned.state,
+        vec![AgentTimelineMutationV1::Append {
+            item: dure_app::AgentTimelineItemDraftV1 {
+                item_id: dure_app::AgentTimelineItemIdV1::new("after-second-step").unwrap(),
+                turn_id: Some(turn_id),
+                client_message_id: Some(first_intent.client_message_id),
+                provider_message_id: None,
+                body: dure_app::AgentTimelineItemBodyV1::Reasoning {
+                    text: "Considering the second question.".into(),
+                },
+                created_at_ms: chat.at_ms(),
+            },
+        }],
+    )
+    .await;
+    assert_eq!(
+        receipts().await,
+        json!([
+            { "seq": first, "status": "read" },
+            { "seq": second, "status": "read" },
         ])
     );
 }

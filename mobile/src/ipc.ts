@@ -2,7 +2,7 @@ import type { NewAnswer, NewInput, NewOffer, NewResult } from "./newAgent";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubAgentSetting, HubAgentSettingRefusal } from "@/lib/hub/agentSettingWire";
 import { Channel } from "@tauri-apps/api/core";
-import { agentPromptCommands } from "./agentPromptCommands";
+import { type AnswerOffers, agentPromptCommands } from "./agentPromptCommands";
 import { watchCommands } from "./watchCommands";
 import { invoke } from "./invokeCommand";
 import type { BackgroundWorkAnswer } from "./backgroundWork";
@@ -504,7 +504,7 @@ export interface HubLayout {
   desktop_order: string[];
 }
 
-export interface HubProbeSession extends RemoteSession, RunsOn {
+export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers {
   presentation?: SessionPresentation | null;
   /**
    * The session's own hmux name. `session_name` carries the laptop's sidebar
@@ -537,8 +537,6 @@ export interface HubProbeSession extends RemoteSession, RunsOn {
    * older computers.
    */
   chat_watch?: boolean;
-  /** The computer answers this session's approvals from the chat card (`AgentApprovalAnswerV1`). Missing from older computers. */
-  approval_answer?: boolean;
   /**
    * The computer asks this session's Host to take a prompt during a turn too
    * (`AgentPromptV1`), as typed input. Missing from older computers, from

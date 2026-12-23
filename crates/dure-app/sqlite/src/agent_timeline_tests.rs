@@ -3225,6 +3225,118 @@ async fn latest_turn_completed_reads_lifecycle_index_without_walking_history() {
 }
 
 #[tokio::test]
+async fn closing_a_turn_clears_abandoned_live_text_and_starting_a_new_turn_heals_stale_rows() {
+    for terminal_state in [
+        AgentTimelineLifecycleStateV1::TurnCompleted,
+        AgentTimelineLifecycleStateV1::TurnFailed,
+        AgentTimelineLifecycleStateV1::TurnCanceled,
+    ] {
+        let temp_dir = TempDir::new().unwrap();
+        let store = provision(&temp_dir.path().join("domain.sqlite")).await;
+        store
+            .record_agent_turn_intent(&start_turn(), None)
+            .await
+            .unwrap();
+        let delta = provider_event(
+            1,
+            vec![AgentTimelineMutationV1::AppendText {
+                fragment: AgentTimelineTextFragmentV1 {
+                    stream_id: AgentTimelineStreamIdV1::new("abandoned-stream").unwrap(),
+                    item_id: AgentTimelineItemIdV1::new("abandoned-item").unwrap(),
+                    kind: AgentTimelineTextKindV1::Assistant,
+                    fragment: "Half-written draft before steer superseded it".into(),
+                    turn_id: Some(AgentTurnIdV1::new("turn-1").unwrap()),
+                    client_message_id: Some(
+                        AgentClientMessageIdV1::new("client-message-1").unwrap(),
+                    ),
+                    provider_message_id: AgentProviderMessageIdV1::new("abandoned-provider-msg")
+                        .unwrap(),
+                    observed_at_ms: 121,
+                },
+            }],
+        );
+        store.apply_agent_provider_event(&delta).await.unwrap();
+        assert_eq!(tail(&store).await.live_text.len(), 1);
+
+        let closed = store
+            .apply_agent_provider_event(&provider_event(
+                2,
+                vec![AgentTimelineMutationV1::Append {
+                    item: AgentTimelineItemDraftV1 {
+                        item_id: AgentTimelineItemIdV1::new("turn-closed").unwrap(),
+                        turn_id: Some(AgentTurnIdV1::new("turn-1").unwrap()),
+                        client_message_id: Some(
+                            AgentClientMessageIdV1::new("client-message-1").unwrap(),
+                        ),
+                        provider_message_id: None,
+                        body: AgentTimelineItemBodyV1::Lifecycle {
+                            state: terminal_state,
+                            detail: None,
+                        },
+                        created_at_ms: 150,
+                    },
+                }],
+            ))
+            .await
+            .unwrap();
+        assert!(closed.live_text_changed);
+        assert!(tail(&store).await.live_text.is_empty());
+    }
+
+    // Starting a new turn also heals any pre-existing stale live_text row from
+    // an older closed turn without touching turnless live heads.
+    let temp_dir = TempDir::new().unwrap();
+    let store = provision(&temp_dir.path().join("heal.sqlite")).await;
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![
+                AgentTimelineMutationV1::AppendText {
+                    fragment: AgentTimelineTextFragmentV1 {
+                        stream_id: AgentTimelineStreamIdV1::new("stale-turn-stream").unwrap(),
+                        item_id: AgentTimelineItemIdV1::new("stale-turn-item").unwrap(),
+                        kind: AgentTimelineTextKindV1::Assistant,
+                        fragment: "Leftover fragment from an earlier turn".into(),
+                        turn_id: Some(AgentTurnIdV1::new("old-closed-turn").unwrap()),
+                        client_message_id: Some(
+                            AgentClientMessageIdV1::new("old-message").unwrap(),
+                        ),
+                        provider_message_id: AgentProviderMessageIdV1::new("old-provider-msg")
+                            .unwrap(),
+                        observed_at_ms: 90,
+                    },
+                },
+                AgentTimelineMutationV1::AppendText {
+                    fragment: AgentTimelineTextFragmentV1 {
+                        stream_id: AgentTimelineStreamIdV1::new("turnless-stream").unwrap(),
+                        item_id: AgentTimelineItemIdV1::new("turnless-item").unwrap(),
+                        kind: AgentTimelineTextKindV1::Assistant,
+                        fragment: "Turnless live head".into(),
+                        turn_id: None,
+                        client_message_id: None,
+                        provider_message_id: AgentProviderMessageIdV1::new("turnless-msg").unwrap(),
+                        observed_at_ms: 95,
+                    },
+                },
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(tail(&store).await.live_text.len(), 2);
+
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let after_start = tail(&store).await;
+    assert_eq!(after_start.live_text.len(), 1);
+    assert_eq!(
+        after_start.live_text[0].stream_id.as_str(),
+        "turnless-stream"
+    );
+}
+
+#[tokio::test]
 async fn reading_a_legacy_oversized_tool_name_normalizes_it_into_contract_bounds() {
     let dir = TempDir::new().unwrap();
     let store = provision(&dir.path().join("legacy-tool-name.sqlite")).await;

@@ -23,6 +23,20 @@ pub(crate) const NEXT_INPUT: &str = "SELECT queued.record_json FROM agent_queued
           AND substr(queued.client_message_id, -7) = '-queued' AND failed.state = 'failed') \
     ORDER BY queued.queued_sequence LIMIT 1";
 
+/// When the active turn already carries a person input, only queued person
+/// inputs may steer into it; queued non-person background inputs wait for
+/// the next turn.
+pub(crate) const NEXT_PERSON_INPUT: &str = "SELECT queued.record_json FROM agent_queued_turns AS queued \
+    WHERE queued.interaction_session_id = ?1 AND queued.state = 'queued' \
+      AND EXISTS (SELECT 1 FROM agent_person_inputs AS person \
+        WHERE person.interaction_session_id = queued.interaction_session_id \
+          AND person.client_message_id = queued.client_message_id) \
+      AND NOT EXISTS (SELECT 1 FROM agent_turn_effects AS failed \
+        WHERE failed.interaction_session_id = queued.interaction_session_id \
+          AND failed.client_message_id = substr(queued.client_message_id, 1, length(queued.client_message_id) - 7) \
+          AND substr(queued.client_message_id, -7) = '-queued' AND failed.state = 'failed') \
+    ORDER BY queued.queued_sequence LIMIT 1";
+
 pub(crate) async fn prepare(
     pool: &SqlitePool,
     session: &AgentInteractionSessionIdV1,
@@ -37,13 +51,20 @@ pub(crate) async fn prepare(
     let Some(active) = active_turn_for_session(&mut tx, &binding).await? else {
         return Ok(None);
     };
+    let person_turn =
+        crate::agent_person_inputs::turn_has_person_input_on(&mut tx, session, &active.turn_id)
+            .await?;
     // A refused steer's second ID waits for a new turn instead of retrying
     // the same provider endlessly. Each claim takes at most one input.
-    let source: Option<String> = sqlx::query_scalar(NEXT_INPUT)
-        .bind(session.as_str())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|error| map_sqlx("prepare_queued_steer", error))?;
+    let source: Option<String> = sqlx::query_scalar(if person_turn {
+        NEXT_PERSON_INPUT
+    } else {
+        NEXT_INPUT
+    })
+    .bind(session.as_str())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| map_sqlx("prepare_queued_steer", error))?;
     let Some(source) = source else {
         return Ok(None);
     };

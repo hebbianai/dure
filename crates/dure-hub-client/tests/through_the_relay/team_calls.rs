@@ -113,6 +113,20 @@ fn a_query_is_asked_and_its_answer_arrives_unchanged() {
     assert_eq!(next(&hellos).request, expected);
 }
 
+/// What a team token rests on. Both ends of one session derive the same value,
+/// which `hosting` checks of every hello, and no other session has it: a hello
+/// captured from one connection is worth nothing on another.
+#[test]
+fn no_two_sessions_share_the_value_a_token_is_signed_over() {
+    let (_hub, host, hellos) = hosting(&start_relay(), opens);
+
+    for _ in 0..2 {
+        QueryCall::open(&host, sign).expect("opened");
+    }
+
+    assert_ne!(next(&hellos).token, next(&hellos).token);
+}
+
 #[test]
 fn a_command_goes_with_its_attestation_and_its_client_id() {
     const COMMAND: &[u8] = br#"{ "frame": "command", "document": {} }"#;

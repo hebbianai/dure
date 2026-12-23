@@ -31,7 +31,6 @@ use dure_hub_protocol::{agent_chat, conversation, personal};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::Read;
-use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::ipc::Channel;
@@ -49,11 +48,6 @@ pub enum WatchNotice {
 
 /// What stops one open watch: true once it was stopped.
 pub type StopWatch = Box<dyn FnOnce() -> bool + Send>;
-
-/// A computer's watch stops by shutting its socket down.
-fn stop_socket(socket: TcpStream) -> StopWatch {
-    Box::new(move || socket.shutdown(Shutdown::Both).is_ok())
-}
 
 /// The open watches, each with what stops it.
 #[derive(Default)]
@@ -142,12 +136,14 @@ async fn watch(
     hub_conversation::with_stream(&app, &id, move |mut stream, token| {
         hub_client::handshake_for(&mut stream, token, request)
             .map_err(|error| hub_conversation::client_error(&error))?;
-        let socket = stream.sock.try_clone().map_err(|error| {
+        let closer = stream.closer().map_err(|error| {
             hub_conversation::client_error(&hub_client::HubClientError::Unreachable(
                 error.to_string(),
             ))
         })?;
-        let watch_id = handle.state::<HubWatches>().open(stop_socket(socket));
+        let watch_id = handle
+            .state::<HubWatches>()
+            .open(Box::new(move || closer.close()));
         std::thread::spawn(move || {
             relay(&mut stream, read, |notice| channel.send(notice).is_ok());
             handle.state::<HubWatches>().forget(watch_id);
@@ -340,21 +336,12 @@ mod tests {
     }
 
     #[test]
-    fn stopping_a_watch_closes_its_socket_once() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("binds");
-        let phone = TcpStream::connect(listener.local_addr().expect("address")).expect("connects");
-        let (mut computer, _) = listener.accept().expect("accepts");
-        computer
-            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-            .expect("timeout");
+    fn stopping_a_watch_closes_its_connection_once() {
+        let (closed, closes) = std::sync::mpsc::channel();
         let watches = HubWatches::default();
-        let id = watches.open(stop_socket(phone));
+        let id = watches.open(Box::new(move || closed.send(()).is_ok()));
         assert!(watches.stop(id));
         assert!(!watches.stop(id), "already stopped");
-        let mut buffer = [0_u8; 1];
-        assert_eq!(
-            computer.read(&mut buffer).expect("closed, not timed out"),
-            0
-        );
+        assert_eq!(closes.iter().count(), 1);
     }
 }

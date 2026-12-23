@@ -1,10 +1,9 @@
 //! What is said inside the TLS session: the hello, and reading the answer.
 
 use crate::timed::unreachable;
-use crate::{HubClientError, HubStream, TimedStream};
+use crate::{HubClientError, HubStream, TimedStream, opened};
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
-use rustls::StreamOwned;
 use serde::Deserialize;
 use std::io::{self, Read, Write};
 
@@ -25,8 +24,7 @@ pub fn handshake(
     request: HubRequest,
 ) -> Result<(HubHelloAck, HubStream), HubClientError> {
     let ack = greet(&mut stream, credential, request)?;
-    let StreamOwned { conn, sock } = stream;
-    Ok((ack, StreamOwned::new(conn, sock.opened())))
+    Ok((ack, opened(stream)))
 }
 
 pub(crate) fn greet(

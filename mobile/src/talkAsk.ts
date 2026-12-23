@@ -10,13 +10,13 @@
  * as the row does: nothing here decides that a request was answered.
  */
 
-import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RecentListRow } from "@/lib/team/recentConversations";
 import type { ChatRequestAnswer } from "./agentChatPending";
 import type { AgentChatAnswer } from "./agentChatPendingWire";
 import type { UnifiedSource } from "./allSessions";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element } from "./dom";
+import type { HomeAnswer } from "./homeApprovalAnswer";
 import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import { drawParts } from "./textParts";
@@ -24,10 +24,11 @@ import { projectWork, type WorkList, workItems } from "./workList";
 import {
 	needsYouKey,
 	renderApprovalRow,
-	renderChatQuestionRow,
+	renderQuestionRow,
 	type WaitActions,
 	waitParts,
 	waitShown,
+	waitsInline,
 	waitsOnApproval,
 	wireCardOpen,
 } from "./workWaits";
@@ -43,14 +44,14 @@ export const workNow = (listing: WorkListing): WorkList => projectWork(listing).
  * list's own answers, so its row and the card answer as one. */
 export interface TalkAskApp {
 	readonly listing: () => WorkListing;
-	/** This phone's answers to approvals, by `needsYouKey`. */
+	/** This phone's answers to terminal agents' approvals and questions, by `needsYouKey`. */
 	readonly answers: () => Readonly<Record<string, ApprovalAnswer>>;
 	/** This phone's answers to chat-owned agent requests, by `needsYouKey`. */
 	readonly chatAnswers?: () => Readonly<Record<string, ChatRequestAnswer>>;
 	/** Opens the agent, or its terminal. */
 	readonly open: (source: UnifiedSource, intent?: "terminal") => void;
 	/** Answers the card, past the approval sheet. */
-	readonly answer: (card: NeedsYouCard, choice: AgentApprovalChoice) => Promise<void>;
+	readonly answer: (card: NeedsYouCard, picked: HomeAnswer) => Promise<void>;
 	/** Answers a chat-owned agent's pending request in place (#2471). */
 	readonly answerChat?: (card: NeedsYouCard, requestId: string, answer: AgentChatAnswer) => Promise<boolean>;
 }
@@ -80,7 +81,8 @@ export function askingTalk(list: WorkList, rowKey: string): RecentListRow | unde
 /**
  * The card above the box, or none once there is nothing to show. An approval
  * is the row's own (`renderApprovalRow`): Allow and Deny where the computer
- * takes them from the phone, else why not and Open the terminal. A question
+ * takes them from the phone, else why not and Open the terminal. So is a
+ * question answered in its row (`renderQuestionRow`). Any other question
  * says what the row says it waits for, and opens the agent, where it is
  * answered. The person is in the agent's conversation already, so the way
  * out is to its terminal, and says so; an agent its chat owns has none, and
@@ -102,11 +104,11 @@ export function renderTalkAsk(
 		head.append(element("span", "work-approval__tag", t("agents.status.approvalRequired")));
 		return renderApprovalRow(card, answers, opens, head, chatAnswers);
 	}
-	if (card.chatRequest?.kind === "question") {
+	if (waitsInline(card)) {
 		if (!waitShown(card, answers, chatAnswers)) return undefined;
 		const head = element("div", "work-approval__head");
 		head.append(element("span", "work-approval__tag", t("agents.status.awaitingInput")));
-		return renderChatQuestionRow(card, chatAnswers, opens, head);
+		return renderQuestionRow(card, answers, opens, head, chatAnswers);
 	}
 	const item = element("li", "needs-you__card talk-ask");
 	item.dataset.request = needsYouKey(card);
@@ -139,6 +141,7 @@ export function talkAskCard(app: TalkAskApp, talk: RecentListRow): HTMLElement |
 				open: (source) => app.open(source),
 				openTerminal: (source) => app.open(source, "terminal"),
 				answerApproval: (asked, choice) => void app.answer(asked, choice),
+				answerQuestion: (asked, option) => void app.answer(asked, { option }),
 				...(app.answerChat
 					? { answerChat: (asked, requestId, answer) => void app.answerChat?.(asked, requestId, answer) }
 					: {}),

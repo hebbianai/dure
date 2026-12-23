@@ -86,7 +86,7 @@ export function quickTargets(
 			...(row.provider ? { provider: row.provider as QuickRecipient["provider"] } : {}),
 			waits: row.waits,
 			kind,
-			files: kind === "prompt" ? prompt?.files === true : kind === "message" && filesOn(row.profile),
+			files: kind === "prompt" ? prompt?.files === true : (kind === "message" || kind === "first") && filesOn(row.profile),
 		};
 		const target: QuickTarget = {
 			recipient,

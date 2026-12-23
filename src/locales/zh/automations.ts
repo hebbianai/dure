@@ -14,6 +14,7 @@ export const automations: Record<string, string> = {
 	"automations.flow": "流程",
 	"automations.trigger": "触发器",
 	"automations.agent": "智能体",
+	"automations.runTitle": "定时任务 · {id}",
 	"automations.result": "结果",
 	"automations.retainedReport": "已保存的报告",
 	"automations.flowScope":
