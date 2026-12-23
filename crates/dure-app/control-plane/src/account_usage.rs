@@ -1,13 +1,15 @@
 //! The backend's own check of its accounts' usage, per provider (#3202). A
 //! build whose capability list says `account_usage.collect.<provider>.v1`
 //! ([`collect_capability`]) checks that provider's accounts registered in its
-//! Dure home, and the person's own login, while it is the authority, as the
-//! app checks its own, and the app beside it defers to it
+//! Dure home, and the person's own login where the provider reads one, while
+//! it is the authority, as the app checks its own, and the app beside it
+//! defers to it
 //! (`src-tauri/src/account_usage_collector.rs`). The check runs
 //! in the shared engine (`dure_provider_profile::usage_check`); this module
 //! gives it the backend's home, catalog and authority. The app beside it
 //! asks it to check now with [`REFRESH_OPERATION`].
 
+mod antigravity_host;
 mod claude_host;
 mod codex_host;
 mod launch;
@@ -32,6 +34,7 @@ use crate::backend_log::{
     event::{FileStep, OwnFile, own_file_failed},
 };
 use crate::{BackendDispatchError, ServiceState};
+use antigravity_host::AntigravityUsage;
 pub(crate) use claude_host::BackendHttp;
 use claude_host::ClaudeUsage;
 use codex_host::CodexUsage;
@@ -80,6 +83,9 @@ pub(crate) fn checks<R: AccountUsageReader>() -> bool {
 pub(crate) struct AccountUsage {
     claude: Option<Arc<ProviderAccounts<ClaudeUsage>>>,
     codex: Option<Arc<ProviderAccounts<CodexUsage>>>,
+    /// Registered accounts only: the person's own agy login is in their
+    /// keychain, which Dure never has agy use.
+    antigravity: Option<Arc<ProviderAccounts<AntigravityUsage>>>,
     /// The person's home it was started with (`ServeOptions::person_home`).
     person_home: Option<PathBuf>,
 }
@@ -93,6 +99,7 @@ impl AccountUsage {
         Self {
             claude: accounts_of(&home),
             codex: accounts_of(&home),
+            antigravity: accounts_of(&home),
             person_home,
         }
     }
@@ -103,6 +110,7 @@ impl AccountUsage {
         [
             self.claude.as_deref().map(ProviderAccounts::signals),
             self.codex.as_deref().map(ProviderAccounts::signals),
+            self.antigravity.as_deref().map(ProviderAccounts::signals),
         ]
         .into_iter()
         .flatten()
@@ -115,6 +123,8 @@ impl AccountUsage {
             refresh_now(self.claude.as_ref(), deadline).await
         } else if provider == CodexUsage::PROVIDER {
             refresh_now(self.codex.as_ref(), deadline).await
+        } else if provider == AntigravityUsage::PROVIDER {
+            refresh_now(self.antigravity.as_ref(), deadline).await
         } else {
             Err(NOT_CHECKED_HERE)
         }
@@ -218,7 +228,8 @@ async fn read_catalog<R: AccountUsageReader>(
 }
 
 /// Checks each provider's accounts this build checks, the login in the
-/// person's home among them, while this backend is the authority, until
+/// person's home among them where the provider reads one, while this backend
+/// is the authority, until
 /// `closing` says to stop. With no person's home each account reads as the
 /// home unavailable. Not among the tasks that are cut off: it is told to
 /// close and ends once every login renewal under way has, so a renewal it
@@ -228,7 +239,8 @@ pub(crate) async fn check_when_active(state: Arc<ServiceState>, closing: watch::
     let providers = usage.signals();
     tokio::join!(
         check_provider_when_active(&state, usage.claude.as_deref(), &providers, closing.clone()),
-        check_provider_when_active(&state, usage.codex.as_deref(), &providers, closing),
+        check_provider_when_active(&state, usage.codex.as_deref(), &providers, closing.clone()),
+        check_provider_when_active(&state, usage.antigravity.as_deref(), &providers, closing),
     );
 }
 
