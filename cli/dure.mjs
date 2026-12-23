@@ -2094,7 +2094,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     includePresentationProject: presentationTarget.state === "requested" || loadServer()?.capabilities?.includes("agent.run_background_v1"),
     executionProfile,
     ...runInterface,
-    parent: runParent.parent,
+    parent: runParent.parent, parentSource: runParent.source,
     sendDelivery: opts.sendDelivery,
     notify, noRecovery: opts.noRecovery === true, ephemeral: opts.ephemeral === true,
     backend,

@@ -614,9 +614,8 @@ impl TerminalReplay {
         // provider, its process or a controller submit now says what the turn
         // did. A repeated process-inspection baseline returned above instead.
         self.interrupt_requested = false;
-        if acknowledges_input {
-            self.acknowledge_provider_report(working_observation, true);
-        }
+        let released =
+            acknowledges_input && self.acknowledge_provider_report(working_observation, true);
         // A repeated controller-submit remains a fresh acknowledgement even
         // when the projection is a no-op. Commit these related mutations only
         // after the fallible fold so revision exhaustion cannot erase pending
@@ -627,6 +626,11 @@ impl TerminalReplay {
             // provider completion even when `working` is a projection no-op.
             self.retire_pending_turn_completion();
         }
+        let projection = if released {
+            self.republish_presentation(now)?.or(projection)
+        } else {
+            projection
+        };
         // Legacy controller estimates and semantic working observations share
         // one revision-fenced deadline. Repeated observations refresh that
         // deadline; later accepted state supersedes it. Semantic sessions do
@@ -1235,9 +1239,13 @@ impl TerminalReplay {
         if arrival == ReportArrival::Delivered {
             self.remember_report_causality(report);
         }
-        if report.expected_observation.is_none() {
-            self.acknowledge_provider_report(false, true);
-        }
+        let released =
+            report.expected_observation.is_none() && self.acknowledge_provider_report(false, true);
+        let projection = if released {
+            self.republish_presentation(now)?.or(projection)
+        } else {
+            projection
+        };
         Ok(projection.map_or(AgentStateReportFold::NoOp, |projection| {
             AgentStateReportFold::Applied(Box::new(projection))
         }))
@@ -1428,11 +1436,20 @@ impl TerminalReplay {
     ///
     /// The provider's first report that shows it started settles the keys
     /// the person pressed before it: a report of a turn says they began the
-    /// first conversation, so the brief's attempt is used up; one at rest
-    /// says they answered what it showed before its prompt, so none of them
-    /// stands at its prompt. A report that only says it is stopped at a
-    /// startup gate shows no start.
-    pub(super) fn acknowledge_provider_report(&mut self, reports_turn: bool, shows_start: bool) {
+    /// first conversation (or answered a startup screen before a launch-carried
+    /// prompt ran), so the brief's attempt is used up and no pre-prompt Enter
+    /// stands over a panel; one at rest says they answered what it showed
+    /// before its prompt, so none of them stands at its prompt. A report that
+    /// only says it is stopped at a startup gate shows no start.
+    ///
+    /// Returns whether settling this report released prompts that were held
+    /// behind the person's input so the caller can republish the projection.
+    pub(super) fn acknowledge_provider_report(
+        &mut self,
+        reports_turn: bool,
+        shows_start: bool,
+    ) -> bool {
+        let held_before = self.held_agent_prompts.holds_any();
         if shows_start && !self.provider_reported {
             self.provider_reported = true;
             if self.input_before_provider_report {
@@ -1441,8 +1458,8 @@ impl TerminalReplay {
                 } else {
                     self.change_controller_draft(ControllerDraft::Empty);
                     self.pending_controller_input = PendingControllerInput::None;
-                    self.person_enter = None;
                 }
+                self.person_enter = None;
             }
         }
         if reports_turn {
@@ -1457,5 +1474,7 @@ impl TerminalReplay {
         }
         self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
         self.person_enter_hears_provider();
+        self.release_unheld_prompts();
+        held_before && !self.held_agent_prompts.holds_any()
     }
 }

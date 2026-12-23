@@ -3,6 +3,7 @@ import {
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace } from "./cloudPlace";
+import { setAgentName } from "@/lib/ipc/dureAgentManager";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
 import { FOLDER_TRUST_DECLINED, waitsForFolderTrust } from "@/lib/ipc/dureFolderQuestions";
 import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
@@ -282,6 +283,7 @@ export const startNewAgent: StartNewAgent = async (request) => {
 		throw cause;
 	}
 	const retained = attempt;
+	await claimPlannedName(attempt.prepared);
 	const call = await createAgentStartClient()
 		.start(attempt.prepared.body, attempt.prepared.route)
 		.catch(async (cause: unknown) => {
@@ -361,6 +363,27 @@ async function folderAnswered(
 		}
 	} finally {
 		tellWaits(false);
+	}
+}
+
+/** The backend takes the agent a new one reports to for the one who named it.
+ * A person did, and only a person changes that name, so it is recorded as
+ * theirs once the start is planned and before it launches. A name that is kept
+ * already stands. The start itself reports a refused plan. Where only this
+ * can't be recorded, the agent runs under the name as one an agent gave. */
+async function claimPlannedName({ body, route }: PreparedNewAgent) {
+	const { name, parentClaim } = body;
+	if (!name || !parentClaim) return;
+	try {
+		const { result } = await createAgentStartClient().start(
+			{ ...body, prepareOnly: true },
+			route,
+		);
+		const agentId = asRecord(asRecord(result.receipt)?.plan)?.agentId;
+		if (typeof agentId === "string")
+			await setAgentName(route.profileId, { agentId, name, initial: true });
+	} catch {
+		// The start goes on, and reports what is wrong with it.
 	}
 }
 

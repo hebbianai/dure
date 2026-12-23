@@ -1460,4 +1460,72 @@ describe("WorkSide right panel", () => {
 		fireEvent.click(within(aside).getByRole("tab", { name: t("work.side.tab.work") }));
 		expect(onSelectTab).toHaveBeenCalledWith("work");
 	});
+
+	it("omits Work and Files tabs when AgentWork already renders the native session in the main pane", () => {
+		const leadAgent: Agent = {
+			...agentA,
+		};
+		const child: Agent = {
+			...agentB,
+			id: "child-1",
+			name: "child-1",
+			runParent: { agentId: leadAgent.id },
+		};
+		useStore.setState({
+			agents: [leadAgent, child],
+			sessionAgentRuntimeState: {
+				[leadAgent.sessionId]: {
+					terminalEpoch: "epoch-lead",
+					revision: "1",
+					observedThroughOutputSeq: "1",
+					lifecycle: "running",
+					activity: "waiting",
+					attention: "none",
+					source: "provider_event",
+				},
+			},
+		});
+		const row: WorkRow = {
+			key: `local\n${leadAgent.id}`,
+			waits: false,
+			agent: {
+				id: leadAgent.id,
+				profile: "local",
+				managed: false,
+				leads: true,
+				needsPerson: false,
+				session: "live",
+				app: leadAgent,
+			},
+		};
+		// Even if "work" was remembered in the side store, AgentWork must not
+		// render a duplicate Work tab or second WorkConversation beside itself.
+		useWorkSideStore.getState().openTab(row.key, "work");
+		mocks.conversationProps.mockClear();
+		renderConversation(row);
+		const aside = screen.getByRole("complementary", {
+			name: t("work.side.label"),
+		});
+		expect(
+			within(aside)
+				.getAllByRole("tab")
+				.map((tab) => tab.textContent),
+		).toEqual([
+			`${t("work.side.tab.team")}1`,
+			t("work.side.tab.about"),
+		]);
+		expect(
+			within(aside).queryByRole("tab", { name: t("work.side.tab.work") }),
+		).toBeNull();
+		expect(
+			within(aside).queryByRole("tab", { name: t("work.side.tab.files") }),
+		).toBeNull();
+		expect(
+			aside.querySelector('[data-slot="work-side-work"]'),
+		).toBeNull();
+		expect(
+			aside.querySelector('[data-slot="work-side-team"]'),
+		).toBeTruthy();
+		expect(mocks.conversationProps).toHaveBeenCalledTimes(1);
+	});
 });

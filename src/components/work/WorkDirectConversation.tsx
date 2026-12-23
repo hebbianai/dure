@@ -378,6 +378,8 @@ function AgentWork({
 					rowKey={row.key}
 					agent={agent}
 					personalTerminalTarget={personalTerminalTarget}
+					hasWork={false}
+					hasFiles={false}
 					tab={side.tab}
 					onSelectTab={(tab) => openSideTab(row.key, tab)}
 					onClose={() => closeSide(row.key)}

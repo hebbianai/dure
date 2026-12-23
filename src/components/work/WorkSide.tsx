@@ -60,6 +60,8 @@ export function WorkSide({
 	agent,
 	conversation,
 	personalTerminalTarget,
+	hasWork = true,
+	hasFiles = true,
 	review,
 	tab: remembered,
 	previewFile = null,
@@ -74,6 +76,10 @@ export function WorkSide({
 	agent: Agent;
 	conversation?: ConversationKey;
 	personalTerminalTarget?: WorkPersonalTerminalTarget;
+	/** Hide the Work tab when the main column already renders the agent's native session. */
+	hasWork?: boolean;
+	/** Hide the Files tab when there is no Work conversation to extract files from. */
+	hasFiles?: boolean;
 	review?: ReactNode;
 	tab: WorkSideTab;
 	previewFile?: WorkSidePreviewTarget | null;
@@ -93,7 +99,7 @@ export function WorkSide({
 	const hasTerminal = Boolean(
 		rowKey && (hasPersonalTerminal || remembered === "terminal"),
 	);
-	const available = workSideTabs({ hasTeam, hasTerminal });
+	const available = workSideTabs({ hasWork, hasTeam, hasFiles, hasTerminal });
 	const showingReview = remembered === "review" && Boolean(review);
 	const active = resolveWorkSideTab(remembered, available);
 	const baseId = useId();
