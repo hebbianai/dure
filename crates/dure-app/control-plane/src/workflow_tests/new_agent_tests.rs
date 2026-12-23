@@ -173,7 +173,8 @@ async fn an_agent_nobody_named_is_called_by_its_task() {
     let given = async |sent: &Value| {
         let agent = sent["receipt"]["plan"]["agentId"].as_str().unwrap();
         let agent = dure_app::AgentIdV1::new(agent).unwrap();
-        let named = state.store.given_agent_names(&[agent.clone()]).await;
+        let asked = std::slice::from_ref(&agent);
+        let named = state.store.given_agent_names(asked).await;
         (agent, named.unwrap().remove(0).1)
     };
     let request = note("untitled", json!({"kind":"no_project"}));
