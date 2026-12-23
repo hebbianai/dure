@@ -1239,6 +1239,13 @@ impl AccountUsageReader for CountingUsage {
         directory: &'a Path,
     ) -> Result<GatedReading, &'static str> {
         use std::io::Write as _;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(directory.join("starts"))
+            .unwrap()
+            .write_all(b"x")
+            .unwrap();
         while directory.join("hold").exists() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -1254,11 +1261,20 @@ impl AccountUsageReader for CountingUsage {
 
 /// Reads in each of `directories`, as [`CountingUsage`] counts them.
 fn reads(directories: &[PathBuf]) -> Vec<usize> {
+    counted(directories, "reads")
+}
+
+/// Reads begun in each of `directories`, ended or not.
+fn starts(directories: &[PathBuf]) -> Vec<usize> {
+    counted(directories, "starts")
+}
+
+fn counted(directories: &[PathBuf], file: &str) -> Vec<usize> {
     directories
         .iter()
         .map(|directory| {
-            std::fs::read(directory.join("reads"))
-                .map(|reads| reads.len())
+            std::fs::read(directory.join(file))
+                .map(|marks| marks.len())
                 .unwrap_or(0)
         })
         .collect()
@@ -1455,6 +1471,45 @@ fn the_files_readings_hold_until_the_oldest_is_a_round_old() {
     assert_eq!(accounts.readings_hold_for(now), None);
 }
 
+/// A round's reads overlap, so one that waits on its provider holds up no
+/// other: each starts a spacing after the one before, and no more than
+/// three run at once. The next starts as soon as one ends.
+#[tokio::test]
+async fn a_rounds_reads_overlap_a_spacing_apart_and_three_at_most() {
+    let root = tempfile::tempdir().unwrap();
+    let (accounts, directories) = counting_accounts(
+        root.path(),
+        &["counting-a", "counting-b", "counting-c", "counting-d"],
+    );
+    for directory in &directories {
+        std::fs::write(directory.join("hold"), b"").unwrap();
+    }
+    let providers = [&accounts.signals];
+    let run = accounts.run(&providers);
+    tokio::pin!(run);
+    run_until(&mut run, || starts(&directories) == [1, 0, 0, 0]).await;
+    let first = std::time::Instant::now();
+    run_until(&mut run, || starts(&directories) == [1, 1, 1, 0]).await;
+    assert!(
+        first.elapsed() >= READ_SPACING * 2 - Duration::from_millis(100),
+        "the third read began {:?} after the first",
+        first.elapsed()
+    );
+    assert_eq!(
+        reads(&directories),
+        [0, 0, 0, 0],
+        "every read is still held"
+    );
+    run_for(&mut run, READ_SPACING + Duration::from_millis(500)).await;
+    assert_eq!(starts(&directories), [1, 1, 1, 0], "three at most");
+    std::fs::remove_file(directories[0].join("hold")).unwrap();
+    run_until(&mut run, || starts(&directories) == [1, 1, 1, 1]).await;
+    for directory in &directories[1..] {
+        std::fs::remove_file(directory.join("hold")).unwrap();
+    }
+    run_until(&mut run, || reads(&directories) == [1, 1, 1, 1]).await;
+}
+
 /// A round under way when its host begins to defer reads no further account.
 #[tokio::test]
 async fn a_round_stops_before_its_next_account_when_its_host_defers() {
@@ -1465,11 +1520,7 @@ async fn a_round_stops_before_its_next_account_when_its_host_defers() {
     tokio::pin!(run);
     run_until(&mut run, || reads(&directories) == [1, 0]).await;
     accounts.check_here(false);
-    // Past the stagger before the next account's check.
-    run_for(
-        &mut run,
-        INACTIVE_PROBE_STAGGER + Duration::from_millis(500),
-    )
-    .await;
+    // Past the spacing before the next account's check.
+    run_for(&mut run, READ_SPACING + Duration::from_millis(500)).await;
     assert_eq!(reads(&directories), [1, 0]);
 }

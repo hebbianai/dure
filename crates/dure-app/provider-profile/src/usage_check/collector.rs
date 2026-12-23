@@ -53,7 +53,15 @@ const MAX_RETRY_JITTER: Duration = Duration::from_secs(15);
 /// longer outage, or a service Dure is never let through to, waits the poll
 /// interval instead.
 const UNREACHABLE_RETRIES: u32 = 60;
-const INACTIVE_PROBE_STAGGER: Duration = Duration::from_secs(2);
+/// The least time between the starts of two reads in a round, so a round
+/// asks a provider about one account each 2 s at most.
+const READ_SPACING: Duration = Duration::from_secs(2);
+/// How many of a round's reads run at once. A read mostly waits on its
+/// provider (a Codex read starts an App Server and takes about 3.5 s), so
+/// with reads that overlap a round of N accounts takes about N spacings
+/// (#3202). The bound keeps a provider that stopped answering from piling
+/// up programs.
+const READS_AT_ONCE: usize = 3;
 /// One read, and one more when the login changed under the first.
 const READS_PER_CHECK: usize = 2;
 /// How often one account's login may be renewed while its check keeps
@@ -749,17 +757,33 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             Ok(context) => context,
             Err(code) => return self.record_all_failures(&accounts, code),
         };
-        let mut checks = Vec::with_capacity(accounts.len());
-        for (index, account) in accounts.iter().enumerate() {
-            if index > 0 {
-                tokio::time::sleep(INACTIVE_PROBE_STAGGER).await;
-            }
-            // The host that checks now reads the rest.
-            if !self.checks_here() {
-                return Round::Read;
-            }
-            checks.push(self.check(&context, &home, account).await);
-        }
+        // Each read waits for one of the slots, then for its turn to start.
+        let slots = tokio::sync::Semaphore::new(READS_AT_ONCE);
+        let next_start = AsyncMutex::new(tokio::time::Instant::now());
+        let (slots, next_start, context, home) = (&slots, &next_start, &context, &home);
+        let reads = accounts.iter().map(|account| {
+            Box::pin(async move {
+                // Never closed.
+                let _slot = slots.acquire().await.ok()?;
+                {
+                    let mut next = next_start.lock().await;
+                    tokio::time::sleep_until(*next).await;
+                    *next = tokio::time::Instant::now() + READ_SPACING;
+                }
+                // The host that checks now reads the rest.
+                if !self.checks_here() {
+                    return None;
+                }
+                Some(self.check(context, home, account).await)
+            })
+        });
+        let Some(checks) = each(reads.collect())
+            .await
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Round::Read;
+        };
         Round::of::<R>(&checks)
     }
 
@@ -1100,6 +1124,30 @@ fn jitter(now: u64, max: Duration) -> Duration {
 fn owner_only(options: &mut std::fs::OpenOptions) {
     use std::os::unix::fs::OpenOptionsExt;
     options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+}
+
+/// The outputs of `futures`, in their order, once each is ready. They run
+/// together in the caller's task, so dropping the call drops all of them.
+async fn each<F: Future>(mut futures: Vec<std::pin::Pin<Box<F>>>) -> Vec<F::Output> {
+    let mut outputs: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+    std::future::poll_fn(|context| {
+        let mut pending = false;
+        for (future, output) in futures.iter_mut().zip(outputs.iter_mut()) {
+            if output.is_none() {
+                match future.as_mut().poll(context) {
+                    std::task::Poll::Ready(value) => *output = Some(value),
+                    std::task::Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(())
+        }
+    })
+    .await;
+    outputs.into_iter().flatten().collect()
 }
 
 fn persist_cache<T: Serialize>(home: &dyn UsageHome, path: &Path, cache: &T) -> Result<(), String> {
