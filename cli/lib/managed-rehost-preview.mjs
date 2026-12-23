@@ -4,6 +4,7 @@ import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { checkedChoice } from "./run-agent-selection.mjs";
 import { withAgentId } from "./run-reference.mjs";
 import { shortId } from "./short-id.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -192,13 +193,16 @@ export async function collectManagedRehostPreview({
     return failure({ code: "rehost_name_not_unique", candidates: nameCandidates(matches, name),
       message: `${matches.length} Agents match ${name}. Retry with one exact selector:` });
   }
-  const agentId = matches[0].id;
-  const matchedName = matches[0]?.name ? agentDisplayName(matches[0]) : undefined;
-  if (matchedName) base.agentName = matchedName;
   const backend = await resolveBackend();
   if (!backend?.profile || backend.error) {
-    return failure(backendRequestFailure(backend?.error, backend?.profile), { agentId });
+    return failure(backendRequestFailure(backend?.error, backend?.profile), { agentId: matches[0].id });
   }
+  const choice = durableAgentId !== undefined ? { agent: matches[0] } : await checkedChoice({ selector: name, agent: matches[0],
+    resolveBackend: async () => backend, requestBackend,
+    retry: (id) => ["hmux", "rehost", id, "--backend", backend.profile.id] });
+  if (choice.error) return failure(choice.error);
+  const agentId = choice.agent?.id ?? name;
+  if (choice.agent?.name) base.agentName = agentDisplayName(choice.agent);
   // Wake and restart are backend transitions, so they reach a remote backend
   // too; only a native rehost needs the execution host's own Hmux.
   const report = runtime ?? await collectAgentRuntimeCommand({

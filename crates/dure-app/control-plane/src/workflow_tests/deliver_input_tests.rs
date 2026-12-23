@@ -944,7 +944,11 @@ async fn work_reads_the_actual_message_hold_and_clears_it_after_delivery() {
             Some(reason) => assert_eq!(shown[0]["limit"], reason, "{read}"),
         }
         assert!(chat.provider.heard().is_empty());
-        let mut changed = Box::pin(crate::phone_hub::personal_delivery::changed(&chat.state));
+        let mut updates = chat.state.phone_hub.personal_progress.changes();
+        let mut changed = Box::pin(crate::phone_hub::personal_delivery::changed(
+            &chat.state,
+            &mut updates,
+        ));
         assert!(
             tokio::time::timeout(Duration::from_millis(10), changed.as_mut())
                 .await
@@ -970,7 +974,7 @@ async fn work_reads_the_actual_message_hold_and_clears_it_after_delivery() {
             .await
             .unwrap()
             .unwrap();
-        let quiet = crate::phone_hub::personal_delivery::changed(&chat.state);
+        let quiet = crate::phone_hub::personal_delivery::changed(&chat.state, &mut updates);
         assert!(
             tokio::time::timeout(Duration::from_millis(10), quiet)
                 .await

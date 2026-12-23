@@ -100,6 +100,20 @@ describe("menuBarModel", () => {
 		expect(model.targets[empty.id]).toBeUndefined();
 	});
 
+	it("gives that row no picture on Windows, which would draw it as a grey square", () => {
+		const pictures = (platform: "macos" | "windows" | "linux") => {
+			const model = menuBarModel(facts({ look: { platform, dark: false, pixelRatio: 1 } }));
+			expect(items(model.native.items)[0], platform).toMatchObject({ id: "empty", enabled: false });
+			return items(model.native.items).map((each) =>
+				each.picture === undefined ? "none" : model.pictures[each.picture]?.kind,
+			);
+		};
+		// The rows that can be chosen keep theirs, so the words line up.
+		expect(pictures("windows")).toEqual(["none", "blank", "blank", "blank", "blank"]);
+		expect(pictures("macos")).toEqual(["blank", "blank", "blank", "blank", "blank"]);
+		expect(pictures("linux")).toEqual(["blank", "blank", "blank", "blank", "blank"]);
+	});
+
 	it("leaves Quit to the native side under its fixed id", () => {
 		const model = menuBarModel(facts({ rows: [row("lead")] }));
 		const listed = items(model.native.items);

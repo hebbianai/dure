@@ -1,5 +1,5 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { newestIsReaders } from "@/lib/team/recentConversations";
+import { readerMessageWaits } from "@/lib/team/recentConversations";
 import type { WorkConversationRow } from "@/lib/work/conversationList";
 import { rowChoices, type WorkListChoices } from "@/lib/work/workSections";
 
@@ -10,7 +10,7 @@ function personMessageWaits(row: WorkConversationRow): boolean {
 	const direct = row.direct;
 	if (!direct) return false;
 	return (
-		newestIsReaders(direct) ||
+		readerMessageWaits(direct) ||
 		Boolean(direct.notSent) ||
 		direct.unread > 0 ||
 		(direct.asking ?? 0) > 0

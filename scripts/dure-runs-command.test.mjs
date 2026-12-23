@@ -54,6 +54,9 @@ const operations = (f) => f.requestBackend.mock.calls.map((call) => call[1].oper
 
 /** What an account switch asks its backend before its Apply. The last read
  * says whether the last turn failed. */
+/** Whether another Agent goes by a word that named one in the app's list (#1978). */
+const NAME_CHECK = ["agent_spawn.list"];
+
 const switchReads = (mode = "native_cli") => ["agent_spawn.list", "agent_runtime.projection.inspect", "provider_recovery.get",
   mode === "native_cli" ? "sessions.show" : "agent_conversation.inspect"];
 
@@ -3014,7 +3017,7 @@ describe("Agents without a Run record", () => {
     expect(report).toMatchObject({ ok: true, agent: { agentId: f.agentId, name: "worker-resumed",
       providerId: "claude", projectId: f.projectId }, runtime: f.runtime });
     expect(report.run).toBeUndefined();
-    expect(operations(f)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect"]);
+    expect(operations(f)).toEqual([...(key === "name" ? NAME_CHECK : []), "agent_spawn.list", "agent_runtime.projection.inspect"]);
     const text = formatRunsCommand(report);
     expect(text).toContain("worker-resumed: stable runtime selection");
     expect(text).toContain("No Run record");
@@ -3031,7 +3034,7 @@ describe("Agents without a Run record", () => {
     expect(c.start).toEqual(["runtime", "switch", f.agentId, "terminal", "--account", "work",
       "--credential-generation", "generation-2", "--expected-revision", "7", "--idempotency-key", c.requestId,
       "--backend", "local", "--json"]);
-    expect(operations(f)).toEqual(switchReads());
+    expect(operations(f)).toEqual([...NAME_CHECK, ...switchReads()]);
 
     f.requestBackend.mockClear();
     const applied = await collectRunsCommand({ ...f, opts: { rest: ["switch-account", f.sessionId], account: "work", confirmRestart: true } });
@@ -3079,7 +3082,7 @@ describe("Agents without a Run record", () => {
         projectId: f.projectId } });
       expect(report.accountSwitch?.conversationId ?? report.recovery.observation.receipt.providerConversationRef)
         .toBe("conversation-7");
-      expect(operations(f).slice(0, 3)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect",
+      expect(operations(f).slice(0, 4)).toEqual([...NAME_CHECK, "agent_spawn.list", "agent_runtime.projection.inspect",
         "agent_runtime.projection.inspect"]);
       expect(operations(f).filter((operation) => operation === "agent_runtime.projection.inspect")).toHaveLength(2);
     });
@@ -3100,7 +3103,7 @@ describe("Agents without a Run record", () => {
       expect(report).toMatchObject({ ok: false, error: { code: "run_not_found", agentId: f.agentId } });
       expect(report.error.message).toContain("has no managed runtime and no Run record on backend local. " +
         "Select the backend that runs it with --backend.");
-      expect(operations(f)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect",
+      expect(operations(f)).toEqual([...NAME_CHECK, "agent_spawn.list", "agent_runtime.projection.inspect",
         "agent_runtime.projection.inspect"]);
     });
 
@@ -3151,7 +3154,7 @@ describe("Agents without a Run record", () => {
     expect(presentRuntime).toHaveBeenCalledWith({ agent: report.agent, currentRuntime: f.runtime,
       target: await openTarget(), profile: f.backend.profile, descriptor });
     // No spawn receipt read, no runtime transition, no provider launch.
-    expect(operations(f)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect"]);
+    expect(operations(f)).toEqual([...NAME_CHECK, "agent_spawn.list", "agent_runtime.projection.inspect"]);
     expect(formatRunsCommand(report)).toBe("worker-resumed: opened space-1/panel-9");
   });
 

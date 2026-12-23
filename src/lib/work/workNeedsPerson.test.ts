@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NeedsPerson, NeedsPersonMap } from "@/lib/agents/needsPerson";
+import { readRecentPage } from "@/lib/team/client/recentContract";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 
 const mocks = vi.hoisted(() => ({
@@ -77,6 +78,16 @@ describe("messageWaitsOn", () => {
 });
 
 describe("workNeedsPerson", () => {
+	it("drops only exits with confirmed withdrawals when reading recent conversations", () => {
+		const { items } = readRecentPage({ items: [
+			{ ...talk("removed", "person"), messagesWithdrawn: true },
+			{ ...talk("unknown", "person"), messagesWithdrawn: "true" },
+			talk("waiting", "person"),
+		] });
+		const needs = new Map(items.map(({ with: [agent] }) => [agent.agentId!, EXIT]));
+		expect([...workNeedsPerson(needs, items).keys()]).toEqual(["unknown", "waiting"]);
+	});
+
 	it("leaves out an exit whose agent spoke last, or that the person never wrote to, and keeps the rest", () => {
 		const needs = new Map([
 			["asked", EXIT],

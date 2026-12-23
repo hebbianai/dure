@@ -215,6 +215,7 @@ pub fn response_for(request: &Value, backend_id: &str, generation: &str) -> Vec<
 pub fn ssh_selected(endpoint: ProfileEndpoint) -> SelectedProfile {
     SelectedProfile {
         profile: BackendProfile {
+            ssh: None,
             id: "remote-build".into(),
             default: true,
             transport: ProfileTransport::Ssh {

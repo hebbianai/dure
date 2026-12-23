@@ -145,7 +145,7 @@ export function menuBarModel({
 	const item = (
 		id: string,
 		text: string,
-		image: string,
+		image: string | undefined,
 		target?: MenuBarTarget,
 		{
 			enabled = true,
@@ -157,7 +157,7 @@ export function menuBarModel({
 			kind: "item",
 			id,
 			text,
-			picture: image,
+			...(image === undefined ? {} : { picture: image }),
 			...(enabled ? {} : { enabled: false }),
 			...(accelerator ? { accelerator } : {}),
 			...(reveal ? {} : { reveal: false }),
@@ -189,7 +189,13 @@ export function menuBarModel({
 	}
 	const unlisted = waiting - listed.filter((row) => row.waits).length;
 	if (unlisted > 0) item("more", copy.more(unlisted), blank(), { kind: "work" });
-	if (rows.length === 0) item("empty", copy.empty, blank(), undefined, { enabled: false });
+	// Windows draws the picture of a row that can't be chosen as a grey
+	// square, an empty one too, so that row has none there. Its words keep
+	// their place: Windows lines every row's words up past the widest picture.
+	if (rows.length === 0) {
+		const place = look.platform === "windows" ? undefined : blank();
+		item("empty", copy.empty, place, undefined, { enabled: false });
+	}
 	// The Dock's number counts unread channel messages too, and this row says
 	// where they are.
 	if (unreadChannels > 0) item("channels", copy.channels, avatar(CHANNELS_GLYPH, true), { kind: "channels" });

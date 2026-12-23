@@ -27,6 +27,7 @@ import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createWorkspaceFiles, type FileCalls, type WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
 import { serverWorkspaceClient } from "@/lib/team/direct/serverWorkspaceClient";
 import { createProjectDecisions, type ProjectDecisions } from "@/lib/team/projectDecisions";
+import { newestIsReaders } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 
 /** The most conversations one page asks for. */
@@ -231,7 +232,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		const { organization } = enter(word);
 		// It starts with a gap, so the list is read at once. It is held again
 		// once that is done: a connection serves one request at a time.
-		mine.unwatch = asks?.client.watch(organization, () => read());
+		mine.unwatch = asks?.client.watch(organization, ({ gap }) => read(gap));
 	};
 	const ask = async (after?: TeamRecentPlace) => {
 		const mine = run;
@@ -268,14 +269,35 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		if (seq === undefined || seq <= row.lastReadSeq) return row;
 		return { ...row, lastReadSeq: seq, unread: seq >= row.newest.seq ? 0 : row.unread };
 	};
+	/** A withdrawal or resend changes neither the order nor the sequence.
+	 * On a watch gap, refresh retained pages through the last such row. */
+	const refreshOlder = async (older: TeamRecentConversation[], cursor?: TeamRecentPlace) => {
+		const pending = new Map<string, number>();
+		older.forEach((row, index) => {
+			if (newestIsReaders(row)) pending.set(row.conversation, index);
+		});
+		for (let at = PAGE; cursor && pending.size && at < MOST; at += PAGE) {
+			const page = await ask(cursor);
+			if (!page) return undefined;
+			for (const row of page.items) {
+				const index = pending.get(row.conversation);
+				if (index === undefined) continue;
+				older[index] = asFirstSeen(row);
+				pending.delete(row.conversation);
+			}
+			if (page.next?.conversation === cursor.conversation) break;
+			cursor = page.next;
+		}
+		return older;
+	};
 	/** Reads the newest page. */
-	const read = async () => {
+	const read = async (gap: boolean) => {
 		const mine = run;
 		if (!mine) return;
 		mine.turn = mine.turn.then(async () => {
 			const page = await ask();
 			if (!page) return;
-			const items = page.items.map(asFirstSeen).map(asHeard);
+			const items = page.items.map(asFirstSeen);
 			const end = page.next;
 			const inPage = new Set(items.map((item) => item.conversation));
 			// What changed stands above what did not. So beyond a page with a
@@ -285,8 +307,10 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			const joins = items.some((item) => newest.get(item.conversation) === item.newest.seq);
 			const older =
 				end && joins ? rows.filter((row) => row.newest.atMs <= end.atMs && !inPage.has(row.conversation)) : [];
+			const retained = gap && older.length ? await refreshOlder(older, end) : older;
+			if (!retained || mine !== run) return;
 			if (older.length === 0) next = end;
-			rows = [...items, ...older].slice(0, MOST);
+			rows = [...items, ...retained].slice(0, MOST).map(asHeard);
 			since ??= performance.now();
 			if (rows.length > 0) options.shown(profile);
 			become("ready");

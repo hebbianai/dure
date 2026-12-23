@@ -3,10 +3,11 @@ import { collectAgentRemoval, formatAgentRemovalReport, parseAgentEndOptions } f
 import { describeAgentStake, readAgentStake } from "./agent-stake.mjs";
 import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { agentDisplayName, agentNamedBackend, agentPlacement, matchingAgents, placedOnHostOnly } from "./client-registry.mjs";
+import { agentDisplayName, agentNamedBackend, agentPlacement, candidateDetails, matchingAgents, placedOnHostOnly }
+  from "./client-registry.mjs";
 import { exactKeys } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { inspectAgentRuntime, resolveRunAgent, wholeAgentId } from "./run-agent-selection.mjs";
+import { checkedChoice, inspectAgentRuntime, resolveRunAgent, wholeAgentId } from "./run-agent-selection.mjs";
 import { shortForm } from "./short-id.mjs";
 
 /** The month from which a plain `dure stop` keeps the Agent (#2424). */
@@ -87,15 +88,17 @@ const ambiguous = (selector, listed, retry) =>
     candidates: listed.map((agent) => ({ agentId: agent.id, name: agentDisplayName(agent) ?? null,
       project: typeof agent.project === "string" ? agent.project : null,
       providerId: typeof agent.provider === "string" ? agent.provider : null, state: "not_inspected",
+      ...candidateDetails(agent),
       retry: retry(agent.id, agentNamedBackend(agent)) })) });
 
 /** The Agent a selector names, on the backend that runs it, by its exact ID
  * from here on: a name could mean another Agent to the next reader. `agent` is
  * undefined, with the reason in `error`, when that backend runs none, and
  * `backend` is undefined when no backend runs the Agent at all. */
-async function stopTarget({ listed, selector, registry, resolveBackend, requestBackend, retry }) {
-  const { agent: entry, elsewhere = [], backendId } = listed;
-  const known = entry && { id: entry.id, name: agentDisplayName(entry) ?? selector };
+async function stopTarget({ listed, selector, byPane, registry, resolveBackend, requestBackend, retry }) {
+  const { elsewhere = [], backendId } = listed;
+  let entry = listed.agent;
+  let known = entry && { id: entry.id, name: agentDisplayName(entry) ?? selector };
   let backend;
   try {
     backend = await resolveBackend(backendId);
@@ -103,6 +106,12 @@ async function stopTarget({ listed, selector, registry, resolveBackend, requestB
   } catch (error) {
     if (entry && placedOnHostOnly(entry) && NO_SUCH_PROFILE.has(error?.code)) return known;
     throw error;
+  }
+  if (entry && !byPane) {
+    const choice = await checkedChoice({ selector, agent: entry, requestBackend, resolveBackend: async () => backend, strict: true,
+      retry: (agentId) => retry(agentId, backend.profile.id) });
+    if (choice.error) throw refusal(choice.error.code, choice.error.message, { candidates: choice.error.candidates });
+    if (!choice.agent) entry = known = undefined;
   }
   const resolved = await resolveRunAgent({ selector: entry?.id ?? selector, registry, backend, requestBackend,
     retry: (agentId) => retry(agentId, backend.profile.id) });
@@ -150,7 +159,7 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
   let target;
   try {
     listed = listedTarget({ selector, targetPanelId, registry, backendId, retry });
-    target = await stopTarget({ listed, selector, registry, resolveBackend, requestBackend, retry });
+    target = await stopTarget({ listed, selector, byPane: Boolean(targetPanelId), registry, resolveBackend, requestBackend, retry });
   } catch (error) {
     const failure = failureOf(error);
     if (keep || !isBackendRequestError(error)) return refuse(failure);
