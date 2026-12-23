@@ -91,6 +91,24 @@ describe("readAgentManagerLinks", () => {
 		}
 	});
 
+	it("reads the schedule that began an Agent's Run beside the names", async () => {
+		const read = (scheduleNames: unknown) =>
+			readAgentManagerLinks(
+				{ profileId },
+				["worker-1"],
+				vi.fn().mockResolvedValue(
+					answer({ schemaVersion: 1, links: [], unread: [], names: { "worker-1": null }, scheduleNames }),
+				),
+			);
+		expect((await read({ "worker-1": "Morning triage" })).scheduleNames).toEqual(
+			new Map([["worker-1", "Morning triage"]]),
+		);
+		expect((await read(undefined)).scheduleNames).toEqual(new Map());
+		await expect(read({ "worker-1": null })).rejects.toMatchObject({
+			code: "agent_manager_response_invalid",
+		});
+	});
+
 	it("answers with Run parents only from a backend that predates manager links", async () => {
 		const invokeCommand = vi
 			.fn()

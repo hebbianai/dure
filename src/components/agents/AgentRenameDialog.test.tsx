@@ -29,6 +29,8 @@ describe("AgentRenameDialog", () => {
     const input = screen.getByRole<HTMLInputElement>("textbox");
     expect(input.value).toBe("Reviewer");
     expect(input.placeholder).toBe("agent-1");
+    // Typing stops where the backend would cut the name.
+    expect(input.maxLength).toBe(60);
   });
 
   it("saves through renameAgentDisplayName and closes", () => {

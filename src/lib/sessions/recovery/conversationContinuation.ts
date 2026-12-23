@@ -1,5 +1,5 @@
 import type { hasPositiveAgentRuntimeObservation } from "@/lib/agents/agentRuntimeLiveness";
-import { MAX_AGENT_DISPLAY_NAME_LENGTH } from "@/lib/agents/agentDisplayName";
+import { cutName, MAX_AGENT_DISPLAY_NAME_LENGTH } from "@/lib/agents/agentDisplayName";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import {
 	conversationRegistrationPeers,
@@ -55,7 +55,7 @@ export function sharedConversations(
  * to its number, which is what tells the two apart. */
 function earlierName(title: string, number: number): string {
 	const suffix = ` (${number})`;
-	const kept = title.slice(0, MAX_AGENT_DISPLAY_NAME_LENGTH - suffix.length);
+	const kept = cutName(title, MAX_AGENT_DISPLAY_NAME_LENGTH - suffix.length);
 	return kept.trimEnd() + suffix;
 }
 

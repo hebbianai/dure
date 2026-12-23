@@ -406,7 +406,7 @@ impl<'a> Notice<'a> {
         let steered = self
             .state
             .agent_conversations
-            .steer_input(&intent, None)
+            .steer_background_input(&intent)
             .await
             .map_err(failed)?;
         for (operation_id, before) in held_before {
@@ -450,7 +450,7 @@ impl<'a> Notice<'a> {
         self.record().await?;
         let api = &self.state.agent_conversations;
         let steered = match self.steering {
-            Steering::AtNextStep => api.steer_input(&intent, None).await.map_err(failed)?,
+            Steering::AtNextStep => api.steer_background_input(&intent).await.map_err(failed)?,
             Steering::QueueOnly => InputState::Undelivered,
         };
         let held = api

@@ -130,11 +130,10 @@ import * as commandHistory from "./commandHistory";
 import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
-import { sendAttachedApprovalAnswer } from "./approvalAnswers";
-import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
+import { hubChatAnswers } from "./chatAnswers";
+import { answerHomeApproval, type HomeAnswer, type HomeApprovalAnswers } from "./homeApprovalAnswer";
 import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
-import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
@@ -2400,7 +2399,7 @@ export function startApp(root: HTMLElement): () => void {
         refresh: () => void census(),
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
-        answerApproval: (card, choice) => void answerHomeCard(card, choice), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: keyAnswering.answer,
+        answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: keyAnswering.answer,
         openLink: (url) => void openLink(url),
         dismissPhoneUpdate: (notice) => { savePhoneUpdateDismissal(notice); setState({}); },
       },
@@ -3844,8 +3843,8 @@ export function startApp(root: HTMLElement): () => void {
   // ----------------------------------------------------------------- 터미널
 
   /** Answers a Needs you card, past its own approval sheet. */
-  async function answerHomeCard(card: NeedsYouCard, choice: AgentApprovalChoice): Promise<void> {
-    const landed = await answerHomeApproval(card, choice, {
+  async function answerHomeCard(card: NeedsYouCard, picked: HomeAnswer): Promise<void> {
+    const landed = await answerHomeApproval(card, picked, {
       answers: () => state.homeApprovals,
       update: (homeApprovals) => !disposed && setState({ homeApprovals }),
       gate: homeGate,
@@ -3868,7 +3867,7 @@ export function startApp(root: HTMLElement): () => void {
     key: string,
   ): Pick<
     ChatViewOptions,
-    "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" | "readImage" | "watch" | "follow"
+    "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" | "answerQuestion" | "readImage" | "watch" | "follow"
   > {
     const { source, session } = screenState;
     if (source.kind === "hub") {
@@ -3884,14 +3883,7 @@ export function startApp(root: HTMLElement): () => void {
         ...((session as Partial<HubProbeSession>).background_work === true
           ? { backgroundWork: () => ipc.hubAgentBackgroundWork(source.id, target) }
           : {}),
-        // Only a computer that answers approvals for this session is asked,
-        // and only past the same approval sheet as a key typed in the terminal.
-        ...((session as Partial<HubProbeSession>).approval_answer === true
-          ? {
-              answerApproval: (attentionId, choice, terminalEpoch, shown) =>
-                sendAttachedApprovalAnswer(approvalGate, homeGate, source.id, target, terminalEpoch, attentionId, choice, shown),
-            }
-          : {}),
+        ...hubChatAnswers(session, source.id, target, () => approvalGate, homeGate),
         send: (text, prompt, pictures) =>
           ipc.hubAgentPrompt(source.id, target, text, prompt.terminalEpoch, prompt.conversationId, pictures),
         // A prompt during a turn, and pictures, only where the computer takes them.

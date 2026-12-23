@@ -1291,6 +1291,7 @@ mod tests {
                 conversation,
                 background_work: false,
                 approval_answer,
+                question_answer: false,
                 conversation_watch: false,
                 prompt_while_working: false,
                 prompt_images: false,

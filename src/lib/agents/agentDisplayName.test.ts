@@ -22,4 +22,14 @@ describe("agentDisplayName", () => {
 		expect(normalizeAgentDisplayName("codex-1", "two\n lines")).toBe("two lines");
 		expect(normalizeAgentDisplayName("codex-1", "🙂".repeat(61))).toBe("🙂".repeat(60));
 	});
+
+	it("cuts an old longer name between written characters, never inside one", () => {
+		// Each family is five code points, the accented letter two.
+		const family = "👨\u200d👩\u200d👧";
+		expect(normalizeAgentDisplayName("codex-1", `${"a".repeat(57)}${family}`)).toBe("a".repeat(57));
+		expect(normalizeAgentDisplayName("codex-1", `${"a".repeat(55)}${family}${family}`)).toBe(
+			"a".repeat(55) + family,
+		);
+		expect(normalizeAgentDisplayName("codex-1", `${"a".repeat(59)}e\u0301`)).toBe("a".repeat(59));
+	});
 });

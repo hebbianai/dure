@@ -150,7 +150,7 @@ fn serve(
     {
         Ok(runtime) => runtime,
         Err(error) => {
-            record(&last_failure, Err(SshTransportError::Runtime(error).into()));
+            record(&last_failure, Err(SshTransportError::runtime(error).into()));
             return;
         }
     };
@@ -162,7 +162,7 @@ fn serve(
                     tokio::spawn(accept_each(listener, arrived.clone()));
                 }
                 Err(error) => {
-                    record(&last_failure, Err(SshTransportError::Runtime(error).into()));
+                    record(&last_failure, Err(SshTransportError::runtime(error).into()));
                 }
             }
         }
@@ -380,7 +380,7 @@ pub(crate) async fn splice(
     );
     let opened = tokio::select! {
         () = stop.halted() => {
-            return refuse(SshTransportError::Runtime(io::Error::other(
+            return refuse(SshTransportError::runtime(io::Error::other(
                 "the forward was closed",
             )));
         }
@@ -421,7 +421,7 @@ pub(crate) async fn splice(
         Ok(local) => local,
         Err(error) => {
             let _ = channel.close().await;
-            return refuse(SshTransportError::Runtime(error));
+            return refuse(SshTransportError::runtime(error));
         }
     };
     if report.send(Ok(())).is_err() {

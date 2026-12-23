@@ -80,8 +80,10 @@ impl SqliteDomainStore {
     }
 
     /// Gives the Agent `name`, as `by` asks, or takes the given one back
-    /// (None). An `initial` name, like an agent's, leaves one a person gave. An
-    /// Agent this store does not know, or whose removal finished, is not found.
+    /// (None). An agent's leaves one a person gave, and an `initial` one any
+    /// that is held: both are judged in the write's own transaction, so a
+    /// rename at the same moment stands. An Agent this store does not know, or
+    /// whose removal finished, is not found.
     pub async fn rename_agent(
         &self,
         agent_id: &AgentIdV1,
@@ -109,8 +111,10 @@ impl SqliteDomainStore {
                 .await
                 .map_err(|error| map_sqlx(OPERATION, error))?;
         let held_by = held_by.as_deref();
-        let yields = initial || by == AgentNamedByV1::Agent;
-        if yields && held_by == Some(AgentNamedByV1::Person.as_str()) {
+        if initial && held.is_some() {
+            return Ok(AgentRenameV1::Named);
+        }
+        if by == AgentNamedByV1::Agent && held_by == Some(AgentNamedByV1::Person.as_str()) {
             return Ok(AgentRenameV1::NamedByPerson);
         }
         // A person giving an agent's words again only takes them over.

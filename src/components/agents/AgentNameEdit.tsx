@@ -1,4 +1,5 @@
 import { InlineNameEdit } from "@/components/common/InlineNameEdit";
+import { MAX_AGENT_DISPLAY_NAME_LENGTH } from "@/lib/agents/agentDisplayName";
 import { renameAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
 import { t } from "@/lib/i18n";
 
@@ -23,6 +24,7 @@ export function AgentNameEdit({
 			name={title}
 			tooltip={t("common.agentRename.tooltip")}
 			label={t("common.agentRename.title")}
+			maxLength={MAX_AGENT_DISPLAY_NAME_LENGTH}
 			editing={editing}
 			onEditingChange={onEditingChange}
 			onSave={(value) => renameAgentDisplayName(agentId, value)}

@@ -3,8 +3,9 @@
 // that runs the agent, by the agent's id there, and says the words in it.
 // The conversation then stands where the box was, whatever the agent's
 // provider.
+import { sendPostFiles } from "@/lib/team/client/channelsSource";
 import type { DirectConversations } from "@/lib/team/direct/directConversations";
-import type { TeamNotice } from "@/lib/team/teamModel";
+import type { TeamDraftFile, TeamNotice } from "@/lib/team/teamModel";
 
 /** What one first send came to. A conversation is listed once a message is
  * in it, so after a refusal nothing but this box says why. */
@@ -21,6 +22,7 @@ export async function writeFirst(
 	to: { profile: string; agentId: string },
 	body: string,
 	clientId: string = crypto.randomUUID(),
+	files: readonly TeamDraftFile[] = [],
 ): Promise<WriteFirstOutcome> {
 	let opened: Awaited<ReturnType<DirectConversations["openWith"]>>;
 	try {
@@ -33,11 +35,14 @@ export async function writeFirst(
 	const there = list.workspaceOf(to.profile);
 	if (!there) return { taken: false, notice: UNAVAILABLE };
 	try {
+		const attachments = await sendPostFiles(there.files, opened.conversation, files, clientId);
+		if ("refused" in attachments) return { taken: false, notice: attachments.refused };
 		const reply = await there.client.command(there.organization, {
 			do: "post",
 			conversation: opened.conversation,
 			body,
 			mentions: [],
+			...(attachments.length ? { attachments } : {}),
 			clientId,
 		});
 		return "refused" in reply ? { taken: false, notice: reply.refused } : { taken: true };

@@ -7,7 +7,9 @@
 //! Agent when that changed.
 use std::collections::BTreeMap;
 
-use dure_app::{AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, DomainStoreErrorV1};
+use dure_app::{
+    AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, DomainStoreErrorV1, OperationIdV1,
+};
 use dure_app_sqlite::SqliteDomainStore;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -33,7 +35,7 @@ struct SetBodyV1 {
     #[serde(default)]
     by: Option<AgentNamedByV1>,
     /// A client kept it from before it knew the name here, or made it up. It
-    /// counts only where no person named the Agent.
+    /// counts only where nobody named the Agent.
     #[serde(default)]
     initial: bool,
 }
@@ -84,7 +86,7 @@ pub(crate) async fn set(state: &ServiceState, body: &Value) -> Result<Value, Bac
             };
             Ok(json!({ "schemaVersion": 1, "name": name, "changed": changed }))
         }
-        Ok(AgentRenameV1::NamedByPerson) if body.initial => {
+        Ok(AgentRenameV1::Named) => {
             let name = called_now(&state.store, &body.agent_id).await?;
             Ok(json!({ "schemaVersion": 1, "name": name, "changed": false }))
         }
@@ -131,6 +133,20 @@ pub(crate) async fn called(
         .collect())
 }
 
+/// The schedule that began each of these Runs, by its Agent. The recorded
+/// operation, never the made-up name, identifies it.
+pub(crate) async fn schedules(
+    store: &SqliteDomainStore,
+    scheduled: Vec<(AgentIdV1, OperationIdV1)>,
+) -> Result<BTreeMap<AgentIdV1, String>, DomainStoreErrorV1> {
+    let operations: Vec<_> = scheduled.iter().map(|(_, run)| run.clone()).collect();
+    let mut names = store.schedule_run_names(&operations).await?;
+    Ok(scheduled
+        .into_iter()
+        .filter_map(|(agent_id, run)| Some((agent_id, names.remove(run.as_str())?)))
+        .collect())
+}
+
 /// Adds `givenName` to the Run entries whose Agent somebody renamed. A store
 /// that can't say now leaves them as they were: the name only labels a Run.
 pub(crate) async fn attach_to_runs(store: &SqliteDomainStore, runs: &mut [Value]) {
@@ -146,9 +162,27 @@ pub(crate) async fn attach_to_runs(store: &SqliteDomainStore, runs: &mut [Value]
         .into_iter()
         .filter_map(|(agent_id, name)| Some((agent_id.as_str().to_owned(), name?)))
         .collect();
-    for run in runs {
+    for run in &mut *runs {
         if let Some(name) = run["agentId"].as_str().and_then(|id| given.get(id)) {
             run["givenName"] = json!(name);
+        }
+    }
+    // The generated prefix only narrows the query. The recorded spawn
+    // operation, never the folder or its hash, identifies the schedule.
+    let operations: Vec<_> = runs
+        .iter()
+        .filter(|run| run["agentNameSupplied"] == false)
+        .filter_map(|run| {
+            run["name"].as_str()?.strip_prefix("scheduled-")?;
+            OperationIdV1::new(run["operationId"].as_str()?).ok()
+        })
+        .collect();
+    let Ok(names) = store.schedule_run_names(&operations).await else {
+        return;
+    };
+    for run in runs {
+        if let Some(name) = run["operationId"].as_str().and_then(|id| names.get(id)) {
+            run["scheduleName"] = json!(name);
         }
     }
 }

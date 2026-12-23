@@ -10,10 +10,14 @@ import {
 } from "@/lib/agents/agentNameSync";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { AgentNameChangeV1 } from "@/lib/ipc/dureAgentManager";
-import { chosenAgentTitle } from "@/lib/workspace/pane/paneTitle";
+import { t } from "@/lib/i18n";
+import { showErrorToast } from "@/lib/toast";
+import { chosenAgentTitle, resolveAgentPaneTitle } from "@/lib/workspace/pane/paneTitle";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
+
+vi.mock("@/lib/toast", () => ({ showErrorToast: vi.fn() }));
 
 const ID = "agent-1";
 const RUN_NAME = "claude-1";
@@ -27,12 +31,28 @@ const unknownAgent = new DureBackendRequestError("agent_name_agent_not_found", "
 	disposition: "terminal",
 });
 
+const requestInvalid = new DureBackendRequestError("backend_request_invalid", "invalid", {
+	kind: "operation",
+	disposition: "terminal",
+});
+
+/** The `agent_name.set` body v0.3.28 decodes: a name that is text, and no
+ * field it doesn't know. */
+function takenByOlder(change: AgentNameChangeV1): boolean {
+	return (
+		typeof change.name === "string" &&
+		Object.keys(change).every((key) => ["agentId", "name", "caller", "by"].includes(key))
+	);
+}
+
 /** A backend that keeps the Agent's name as the real one does (`agent_name.rs`). */
 class Backend {
 	given: { name: string; by: "person" | "agent" } | undefined;
 	/** The Agent's Run was given its name. */
 	runNamed = false;
 	failure: unknown;
+	/** A Dure from before a name could be taken back (v0.3.28). */
+	predates = false;
 	changes: AgentNameChangeV1[] = [];
 
 	get called(): string | null {
@@ -41,8 +61,11 @@ class Backend {
 	set = async (_profile: string, change: AgentNameChangeV1) => {
 		this.changes.push(change);
 		if (this.failure) throw this.failure;
-		const yields = change.initial || change.by === "agent";
-		if (!yields || this.given?.by !== "person") {
+		if (this.predates && !takenByOlder(change)) throw requestInvalid;
+		const stands = change.initial
+			? this.given !== undefined
+			: change.by === "agent" && this.given?.by === "person";
+		if (!stands) {
 			this.given =
 				change.name === null
 					? undefined
@@ -79,6 +102,7 @@ describe("agent name sync", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
 		backend = new Backend();
+		vi.mocked(showErrorToast).mockClear();
 	});
 	afterEach(() => {
 		sync?.stop();
@@ -149,6 +173,51 @@ describe("agent name sync", () => {
 		expect(backend.given).toEqual({ name: "Fix the login", by: "person" });
 	});
 
+	it("keeps a name a backend put back to an older Dure can't clear, and says so once", async () => {
+		start();
+		await read();
+		renameAgentDisplayName(ID, "Phone messages");
+		await settle();
+		backend.predates = true;
+		renameAgentDisplayName(ID, "");
+		await vi.advanceTimersByTimeAsync(3 * AGENT_NAME_RETRY_MS);
+		expect([title(), backend.called]).toEqual(["Phone messages", "Phone messages"]);
+		expect(backend.changes.slice(1)).toEqual([{ agentId: ID, name: null }]);
+		expect(vi.mocked(showErrorToast).mock.calls).toEqual([
+			[t("agents.clearName.backendOutdated")],
+		]);
+		// It still takes another name.
+		renameAgentDisplayName(ID, "Release");
+		await settle();
+		expect([title(), backend.called]).toEqual(["Release", "Release"]);
+	});
+
+	it("drops an initial name an older backend refuses, without a word or a retry", async () => {
+		backend.predates = true;
+		start({ displayName: "Login" });
+		await read();
+		await vi.advanceTimersByTimeAsync(3 * AGENT_NAME_RETRY_MS);
+		expect(backend.changes).toEqual([{ agentId: ID, name: "Login", initial: true }]);
+		expect(title()).toBe("Login");
+		expect(showErrorToast).not.toHaveBeenCalled();
+	});
+
+	it("titles a scheduled Run by its schedule until that is gone, and tells nobody", async () => {
+		const name = "scheduled-aaaaaaaaaaaa";
+		start({ name });
+		const original = resolveAgentPaneTitle({ agent: agent() });
+		const says = (schedules: [string, string][]) =>
+			sync?.ask([ID])(new Map([[ID, null]]), new Map(schedules));
+		says([[ID, "Morning triage"]]);
+		await settle();
+		expect(resolveAgentPaneTitle({ agent: agent() })).toBe("Morning triage");
+		expect([agent().nameSupplied, chosenAgentTitle(agent())]).toEqual([false, undefined]);
+		says([]);
+		await settle();
+		expect(resolveAgentPaneTitle({ agent: agent() })).toBe(original);
+		expect(backend.changes).toEqual([]);
+	});
+
 	it("keeps this app's name where the backend says nothing of names", async () => {
 		start({ displayName: "Login" });
 		renameAgentDisplayName(ID, "Sign-in");
@@ -160,7 +229,7 @@ describe("agent name sync", () => {
 
 	it.each([
 		["nobody", undefined, "Login"],
-		["an agent", { name: "Worker 3", by: "agent" as const }, "Login"],
+		["an agent", { name: "Worker 3", by: "agent" as const }, "Worker 3"],
 		["a person", { name: "Release", by: "person" as const }, "Release"],
 	])("hands over a name kept from before where %s named the Agent", async (_who, given, stands) => {
 		backend.given = given;

@@ -8,7 +8,7 @@
 //! running now. The answer has the shape a client records as `runParent`.
 use std::collections::{BTreeMap, BTreeSet};
 
-use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentSpawnParentV1};
+use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentSpawnParentV1, OperationIdV1};
 use dure_app_sqlite::SqliteDomainStore;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -69,6 +69,8 @@ pub(crate) struct RunParents {
     pub(crate) unread: Vec<AgentIdV1>,
     /// The name each Agent's Run was given at its start, where one was.
     pub(crate) names: BTreeMap<AgentIdV1, String>,
+    /// The operation of each Run whose made-up name says a schedule began it.
+    pub(crate) scheduled: Vec<(AgentIdV1, OperationIdV1)>,
 }
 
 /// The parent of each requested Agent that has a Run record with one, once
@@ -82,6 +84,7 @@ pub(crate) async fn run_parents(
     let mut recorded = Vec::new();
     let mut unread = Vec::new();
     let mut names = BTreeMap::new();
+    let mut scheduled = Vec::new();
     let mut asked = BTreeSet::new();
     for agent_id in agent_ids {
         if !asked.insert(agent_id.as_str().to_owned()) {
@@ -101,6 +104,8 @@ pub(crate) async fn run_parents(
         let request = receipt.plan.request;
         if agent_name_supplied(&request) {
             names.insert(agent_id.clone(), request.agent_name.clone());
+        } else if request.agent_name.starts_with("scheduled-") {
+            scheduled.push((agent_id.clone(), receipt.operation_id));
         }
         let parent = match (request.parent_agent, request.parent) {
             (Some(parent), _) => RunParent::Agent(parent.agent_id),
@@ -144,6 +149,7 @@ pub(crate) async fn run_parents(
         parents: recorded,
         unread,
         names,
+        scheduled,
     })
 }
 

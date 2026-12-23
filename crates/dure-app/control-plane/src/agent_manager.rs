@@ -138,9 +138,10 @@ async fn own_choices(
 /// Each requested Agent's manager facts. An Agent with neither a choice nor
 /// a Run parent is left out; one whose Run record can't be read now is
 /// listed only in `unread`, so its facts are asked again whole. `names` is
-/// what each Agent this backend knows is called, null for one nobody named.
-/// Clients that predate it read past it. A server's own backend names its
-/// Agents, so it is left out for those.
+/// what each Agent this backend knows is called, null for one nobody named,
+/// and `scheduleNames` the schedule that began its Run, for those one did.
+/// Clients that predate them read past both. A server's own backend names its
+/// Agents, so they are left out for those.
 pub(crate) async fn links(
     state: &ServiceState,
     body: &Value,
@@ -153,6 +154,7 @@ pub(crate) async fn links(
             parents,
             unread,
             names,
+            scheduled,
         },
     ) = match &body.profile_id {
         Some(profile_id) => client_link::servers::managers(state, profile_id, &agent_ids).await?,
@@ -184,6 +186,12 @@ pub(crate) async fn links(
             .map_err(|_| unavailable())?;
         names.retain(|agent_id, _| !unread.contains(agent_id));
         result["names"] = json!(names);
+        let schedules = agent_name::schedules(&state.store, scheduled)
+            .await
+            .map_err(|_| unavailable())?;
+        if !schedules.is_empty() {
+            result["scheduleNames"] = json!(schedules);
+        }
     }
     Ok(result)
 }

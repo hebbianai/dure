@@ -131,6 +131,8 @@ export interface CensusActions extends PhoneUpdateActions {
   readonly info?: (row: UnifiedRow) => void;
   /** Answer a row's approval on its computer, past the approval sheet. */
   readonly answerApproval?: (card: NeedsYouCard, choice: AgentApprovalChoice) => void;
+  /** Pick an option of a row's question, by its label, the same way (#2011). */
+  readonly answerQuestion?: (card: NeedsYouCard, option: string) => void;
   /** Answer a chat-owned agent's pending request in place (#2471). */
   readonly answerChat?: (card: NeedsYouCard, requestId: string, answer: AgentChatAnswer) => void;
   /** Accept or decline a server key on its computer, past the owner check. */

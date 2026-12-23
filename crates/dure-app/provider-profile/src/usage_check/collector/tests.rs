@@ -165,7 +165,7 @@ async fn concurrent_refresh_joins_the_running_collection_result() {
     let root = tempfile::tempdir().unwrap();
     let accounts = in_home::<ClaudeShaped>(root.path());
     let mut running = accounts.refresh.lock().await;
-    *running = Round::Unreachable;
+    running.round = Round::Unreachable;
     let joined = accounts.refresh();
     tokio::pin!(joined);
     tokio::select! {
@@ -177,6 +177,89 @@ async fn concurrent_refresh_joins_the_running_collection_result() {
     // An extra pass over the empty catalog would find nothing to read.
     assert_eq!(joined.await, Round::Unreachable);
     assert_eq!(accounts.refresh().await, Round::Read);
+}
+
+/// However many refreshes come, at once or one after another, as a button
+/// pressed again and again sends, one round runs per window: five join the
+/// round under way, five more answer with the one that just ended. Past
+/// the window, a refresh checks again.
+#[tokio::test]
+async fn ten_quick_refreshes_run_one_round() {
+    let root = tempfile::tempdir().unwrap();
+    let (accounts, directories) = counting_accounts(root.path(), &["counting-a"]);
+    let hold = directories[0].join("hold");
+    std::fs::write(&hold, b"").unwrap();
+    let within = Duration::from_secs(30);
+    let refresh = || accounts.refresh_unless_within(within);
+    let release = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(reads(&directories), [0], "the round is under way");
+        std::fs::remove_file(&hold).unwrap();
+    };
+    let (a, b, c, d, e, ()) = tokio::join!(
+        refresh(),
+        refresh(),
+        refresh(),
+        refresh(),
+        refresh(),
+        release
+    );
+    assert_eq!([a, b, c, d, e], [Some(Round::Read); 5]);
+    for _ in 0..5 {
+        assert_eq!(refresh().await, Some(Round::Read));
+    }
+    assert_eq!(reads(&directories), [1]);
+
+    let short = Duration::from_millis(100);
+    tokio::time::sleep(short * 2).await;
+    assert_eq!(
+        accounts.refresh_unless_within(short).await,
+        Some(Round::Read)
+    );
+    assert_eq!(reads(&directories), [2]);
+}
+
+/// A host that stops checking during a round answers that it does not
+/// check here, and that round stands for none: checking here again, the
+/// next refresh runs a round of its own, however soon.
+#[tokio::test]
+async fn a_round_cut_by_a_host_that_stops_checking_stands_for_no_round() {
+    let root = tempfile::tempdir().unwrap();
+    let (accounts, directories) = counting_accounts(root.path(), &["counting-a"]);
+    let hold = directories[0].join("hold");
+    std::fs::write(&hold, b"").unwrap();
+    let within = Duration::from_secs(30);
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        accounts.check_here(false);
+        std::fs::remove_file(&hold).unwrap();
+    };
+    let (cut, ()) = tokio::join!(accounts.refresh_unless_within(within), stop);
+    assert_eq!(cut, None);
+    assert_eq!(accounts.refresh_unless_within(within).await, None);
+    assert_eq!(
+        accounts.refresh().await,
+        Round::Read,
+        "as it always answered"
+    );
+    accounts.check_here(true);
+    assert_eq!(
+        accounts.refresh_unless_within(within).await,
+        Some(Round::Read)
+    );
+    assert_eq!(reads(&directories), [2]);
+}
+
+/// The window is by the wall clock, and a clock that went back is outside
+/// it.
+#[test]
+fn a_round_ended_within_the_window_by_the_wall_clock() {
+    let within = Duration::from_secs(30);
+    assert!(ended_within(1_000, 1_000, within));
+    assert!(ended_within(1_000, 30_999, within));
+    assert!(!ended_within(1_000, 31_000, within));
+    assert!(!ended_within(1_000, 999, within));
+    assert!(!ended_within(1_000, 1_000, Duration::ZERO));
 }
 
 /// A round that could not reach the service runs again in a minute,
@@ -1156,6 +1239,9 @@ impl AccountUsageReader for CountingUsage {
         directory: &'a Path,
     ) -> Result<GatedReading, &'static str> {
         use std::io::Write as _;
+        while directory.join("hold").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         let mut reads = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -1284,8 +1370,10 @@ async fn a_hold_ends_when_its_reading_is_a_round_old_or_a_wake_comes() {
         credential_id: Some("counting-a".into()),
         directory: Some(directories[0].clone()),
     };
-    // Two seconds short of a round old: it holds for a second or two.
-    let nearly_a_round_ago = now_secs() - (POLL_INTERVAL.as_secs() - 2);
+    // Four seconds short of a round old: it holds for three or four, by a
+    // clock of whole seconds, so a busy machine's pause before the schedule
+    // starts leaves it holding still.
+    let nearly_a_round_ago = now_secs() - (POLL_INTERVAL.as_secs() - 4);
     accounts.record_result(&account, nearly_a_round_ago, Ok(GatedReading::default()));
     accounts.signals.failing.store(true, Ordering::Relaxed);
     let providers = [&accounts.signals];

@@ -294,6 +294,7 @@ impl CatalogSource for OneSession {
                 conversation: false,
                 background_work: false,
                 approval_answer: false,
+                question_answer: false,
                 conversation_watch: false,
                 prompt_while_working: false,
                 prompt_images: false,

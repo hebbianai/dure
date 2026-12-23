@@ -32,6 +32,7 @@ export interface SessionPresentation
 		>,
 		CatalogDisplayState {
 	readonly pinned?: boolean;
+	readonly pinOrder?: number;
 	readonly detail?: string;
 	/** Where `detail` came from (`spaceRowDetail.ts`), so the phone sets a
 	 * path in mono and a message in its UI font. A word on the wire; absent
@@ -135,6 +136,7 @@ type PresentationRow = SpacesFacetSource & {
 	readonly detail?: string;
 	readonly detailSource?: SpaceRowDetail["source"];
 	readonly pinned?: boolean;
+	readonly pinOrder?: number;
 	readonly approval?: PendingApproval;
 	readonly question?: PendingQuestion;
 	readonly notificationsMuted?: boolean;
@@ -169,6 +171,7 @@ export function sessionPresentation(
 ): SessionPresentation {
 	return {
 		pinned: row.pinned,
+		pinOrder: row.pinOrder,
 		activityAt: row.activityAt,
 		...catalogDisplayState(row.displayState),
 		projectId: row.projectId,

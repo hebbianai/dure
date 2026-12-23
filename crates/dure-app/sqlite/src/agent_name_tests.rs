@@ -160,30 +160,61 @@ async fn an_agent_never_changes_a_name_a_person_gave() {
     );
 }
 
-/// A name a client kept from before counts only where no person named the
+/// A name a client kept from before counts only where nobody named the
 /// Agent, and then is whose the client says.
 #[tokio::test]
-async fn an_initial_name_leaves_one_a_person_gave() {
+async fn an_initial_name_leaves_one_that_is_held() {
     let root = TempDir::new().unwrap();
     let store = store(&root).await;
     let kept = AgentNameInputV1::new("Kept in the app").unwrap();
-    let agent_a = agent("agent-a");
-    let initial = || store.rename_agent(&agent_a, Some(&kept), PERSON, true);
-    rename(&store, "agent-a", "Phone messages", AGENT).await;
+    let ids = [agent("agent-a"), agent("agent-b")];
+    let initial = |id| store.rename_agent(id, Some(&kept), PERSON, true);
     assert_eq!(
-        initial().await.unwrap(),
+        initial(&ids[0]).await.unwrap(),
         AgentRenameV1::Renamed { changed: true }
     );
     assert_eq!(
         held(&store, "agent-a").await,
         named("Kept in the app", PERSON)
     );
-    rename(&store, "agent-a", "Release notes", PERSON).await;
-    assert_eq!(initial().await.unwrap(), AgentRenameV1::NamedByPerson);
-    assert_eq!(
-        held(&store, "agent-a").await,
-        named("Release notes", PERSON)
-    );
+    for by in [AGENT, PERSON] {
+        rename(&store, "agent-b", "Release notes", by).await;
+        assert_eq!(initial(&ids[1]).await.unwrap(), AgentRenameV1::Named);
+        assert_eq!(held(&store, "agent-b").await, named("Release notes", by));
+    }
+}
+
+/// Whichever of the two the store takes first, the person's name stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_persons_rename_stands_over_an_initial_name_at_the_same_moment() {
+    let root = TempDir::new().unwrap();
+    let store = std::sync::Arc::new(store(&root).await);
+    for round in 0..40 {
+        let id = agent("agent-a");
+        store.rename_agent(&id, None, PERSON, false).await.unwrap();
+        let gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let give = |name: &str, by, initial| {
+            let (store, gate, id) = (store.clone(), gate.clone(), id.clone());
+            let name = AgentNameInputV1::new(name).unwrap();
+            tokio::spawn(async move {
+                gate.wait().await;
+                store.rename_agent(&id, Some(&name), by, initial).await
+            })
+        };
+        let kept = give("Kept in the app", AGENT, true);
+        let person = give("Release notes", PERSON, false);
+        kept.await.unwrap().unwrap();
+        assert_eq!(
+            person.await.unwrap().unwrap(),
+            AgentRenameV1::Renamed { changed: true },
+            "round {round}"
+        );
+        assert_eq!(
+            held(&store, "agent-a").await,
+            named("Release notes", PERSON),
+            "round {round}"
+        );
+    }
 }
 
 /// A name taken back leaves the Agent as if nobody had named it, so an agent

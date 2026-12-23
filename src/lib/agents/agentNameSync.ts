@@ -8,12 +8,17 @@
 //
 // The names come with each Agent's manager link, on the same read and feed
 // (agentManagerLinkSync.ts). A name this app kept from before backends held any
-// goes out as an initial one, which counts where no person named the Agent.
+// goes out as an initial one, which counts where nobody named the Agent.
 // Where a backend predates that, its Agents keep this app's names.
 import { normalizeAgentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import { dureBackendRefusedForGood } from "@/lib/ipc/dureBackend";
+import { t } from "@/lib/i18n";
+import {
+	DureBackendRequestError,
+	dureBackendRefusedForGood,
+} from "@/lib/ipc/dureBackend";
 import { type AgentNameChangeV1, setAgentName } from "@/lib/ipc/dureAgentManager";
+import { showErrorToast } from "@/lib/toast";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -80,6 +85,15 @@ function withHeldName(
 			};
 }
 
+/** An older backend, such as one put back to an earlier Dure, knows neither
+ * how to take a name back nor an initial one, and changes nothing. */
+function predatesChange(error: unknown): boolean {
+	return (
+		error instanceof DureBackendRequestError &&
+		error.code === "backend_request_invalid"
+	);
+}
+
 function updateAgents(update: (agent: Agent) => Agent): void {
 	useStore.setState((state) => {
 		const agents = state.agents.map(update);
@@ -93,7 +107,10 @@ export interface AgentNameSync {
 	/** Before a backend is asked about these Agents: takes its answer. */
 	ask(
 		agentIds: readonly string[],
-	): (names: ReadonlyMap<string, string | null>) => void;
+	): (
+		names: ReadonlyMap<string, string | null>,
+		scheduleNames?: ReadonlyMap<string, string>,
+	) => void;
 	stop(): void;
 }
 
@@ -134,7 +151,15 @@ export function installAgentNameSync(
 					: withHeldName(now, answer, naming.shown !== shown);
 			});
 		} catch (error) {
-			if (dureBackendRefusedForGood(error)) refused.add(agent.id);
+			if (shown === null && predatesChange(error)) {
+				// The name stands there, so it does here.
+				updateAgents((now) =>
+					now.id === agent.id && agentNaming(now).shown === null
+						? { ...now, displayName: held ?? undefined }
+						: now,
+				);
+				showErrorToast(t("agents.clearName.backendOutdated"));
+			} else if (dureBackendRefusedForGood(error)) refused.add(agent.id);
 			else resting.add(profileId);
 		} finally {
 			sending.delete(agent.id);
@@ -179,7 +204,7 @@ export function installAgentNameSync(
 					.agents.filter(({ id }) => named.has(id))
 					.map((agent) => [agent.id, agentNaming(agent)]),
 			);
-			return (names) => {
+			return (names, scheduleNames) => {
 				if (disposed) return;
 				for (const agent of useStore.getState().agents) {
 					const before = asked.get(agent.id);
@@ -206,6 +231,13 @@ export function installAgentNameSync(
 								answer,
 								shown !== before.shown || (held !== undefined && shown !== held),
 							);
+				});
+				// A schedule describes the Run, so it is no name to tell anybody.
+				updateAgents((agent) => {
+					const scheduleName = scheduleNames?.get(agent.id);
+					return !names.has(agent.id) || agent.scheduleName === scheduleName
+						? agent
+						: { ...agent, scheduleName };
 				});
 				step();
 			};

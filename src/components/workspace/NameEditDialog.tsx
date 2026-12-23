@@ -17,6 +17,7 @@ export function NameEditDialog({
 	description,
 	value,
 	placeholder,
+	maxLength,
 	onOpenChange,
 	onSave,
 }: {
@@ -25,6 +26,8 @@ export function NameEditDialog({
 	description: string;
 	value: string;
 	placeholder: string;
+	/** Typing stops here, where the name would be cut. */
+	maxLength?: number;
 	onOpenChange: (open: boolean) => void;
 	onSave: (value: string) => void;
 }) {
@@ -55,6 +58,7 @@ export function NameEditDialog({
 						autoFocus
 						value={draft}
 						placeholder={placeholder}
+						maxLength={maxLength}
 						onChange={(event) => setDraft(event.target.value)}
 						onKeyDown={(event) => {
 							if (event.key === "Enter") submit();

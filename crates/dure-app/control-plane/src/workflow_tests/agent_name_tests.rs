@@ -314,3 +314,72 @@ async fn an_agent_is_called_by_the_name_its_run_was_given() {
         assert_eq!(called(&state, &[id]).await[id], run_name);
     }
 }
+
+/// A Run a schedule began is titled by that schedule beside the names, which
+/// stay what somebody gave: the schedule names no Agent.
+#[tokio::test]
+async fn clients_read_the_schedule_that_began_a_run_beside_the_names() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let repository = crate::workspace_git::tests::repository().await;
+    let folder = repository.path().canonicalize().unwrap();
+    register_project(
+        &state.projects_catalog_path,
+        "scheduled-project".into(),
+        "Scheduled fixture".into(),
+        folder.to_str().unwrap().into(),
+    )
+    .unwrap();
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let start = json!({
+        "schemaVersion": 1,
+        "idempotencyKey": "occurrence-1",
+        "projectId": "scheduled-project",
+        "providerId": "codex",
+        "agentName": crate::agent_spawn_api::agent_name::made_up_agent_name("scheduled", "occurrence-1"),
+        "interactionPreference": "native_cli",
+        "worktree": { "kind": "project_root" },
+        "promptDigest": null,
+    });
+    let preview = preview_agent_spawn(&state, &authority, &start)
+        .await
+        .unwrap();
+    let id = preview["receipt"]["plan"]["agentId"].as_str().unwrap();
+    let run = preview["receipt"]["operationId"].as_str().unwrap();
+    known_agent(&state, id, "project-one").await;
+    let links = || async {
+        let body = json!({ "schemaVersion": 1, "agentIds": [id] });
+        request(&state, "agent_manager.links", body).await.unwrap()
+    };
+    assert!(links().await.get("scheduleNames").is_none());
+
+    let schedule: SchedulePutRequestV1 = serde_json::from_value(json!({
+        "schemaVersion": 1, "scheduleId": "morning-triage", "expectedRevision": 0,
+        "idempotencyKey": "schedule-create", "name": "Morning triage", "enabled": true,
+        "expression": "* * * * *", "timezone": "UTC",
+        "runTemplate": { "projectId": "project-1", "providerId": "codex", "prompt": "Triage" },
+    }))
+    .unwrap();
+    let store = &state.store;
+    let schedule = store.put_schedule(&schedule, 60_000).await.unwrap();
+    store
+        .run_schedule_once(&schedule.schedule_id, 1, "occurrence-1", 120_000)
+        .await
+        .unwrap();
+    store
+        .finish_schedule_launch("occurrence-1", Some(run), None, 120_001)
+        .await
+        .unwrap();
+    assert_eq!(
+        links().await,
+        json!({
+            "schemaVersion": 1,
+            "links": [],
+            "names": { id: null },
+            "scheduleNames": { id: "Morning triage" },
+            "unread": [],
+        })
+    );
+}

@@ -297,6 +297,15 @@
   white-space: nowrap;
 }
 
+.work-row__facts,
+.work-row__account {
+  min-width: 0;
+  color: var(--muted-foreground);
+  font: 400 calc(13 * var(--type))/1.42 var(--font-ui);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .work-row--waits .work-row__name {
   font-weight: 600;
 }
@@ -453,6 +462,11 @@
 .work-approval .needs-you__ask {
   margin: 0;
   font-weight: 500;
+}
+
+/* A question keeps its own lines, as on the chat's card. */
+.work-question .needs-you__ask {
+  white-space: pre-wrap;
 }
 
 .work-approval .needs-you__summary,

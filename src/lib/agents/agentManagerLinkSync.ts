@@ -245,7 +245,7 @@ export function installAgentManagerLinkSync(
 				read = { links: new Map(), unread: new Set(batch) };
 			}
 			if (disposed) return;
-			if (read.names) takeNames(read.names);
+			if (read.names) takeNames(read.names, read.scheduleNames);
 			for (const agentId of batch) {
 				const key = answerKey(source, agentId);
 				if (overtaken.has(key)) continue;

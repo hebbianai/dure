@@ -1042,13 +1042,34 @@ async fn apply_provider_event_on(
                 .await?;
             }
             AgentTimelineMutationV1::Append { item } => {
-                timeline_changed |= append_item_on(connection, &binding, item).await?;
+                let appended = append_item_on(connection, &binding, item).await?;
+                timeline_changed |= appended;
+                if appended
+                    && is_terminal_turn_lifecycle(&item.body)
+                    && let Some(turn_id) = &item.turn_id
+                {
+                    live_text_changed |= clear_turn_live_text_on(
+                        connection,
+                        &binding.interaction_session_id,
+                        turn_id,
+                    )
+                    .await?;
+                }
             }
             AgentTimelineMutationV1::StartSession { item } => {
                 timeline_changed |= start_session_on(connection, &binding, item).await?;
             }
             AgentTimelineMutationV1::StartTurn { item } => {
-                timeline_changed |= start_turn_on(connection, &binding, item).await?;
+                let appended = start_turn_on(connection, &binding, item).await?;
+                timeline_changed |= appended;
+                if appended && let Some(turn_id) = &item.turn_id {
+                    live_text_changed |= clear_other_turns_live_text_on(
+                        connection,
+                        &binding.interaction_session_id,
+                        turn_id,
+                    )
+                    .await?;
+                }
             }
             AgentTimelineMutationV1::RecordChange { item, unsaid } => {
                 timeline_changed |= record_change_on(connection, &binding, item, unsaid).await?;
@@ -2444,6 +2465,65 @@ async fn finish_text_on(
     Ok((timeline_changed, true))
 }
 
+fn is_terminal_turn_lifecycle(body: &AgentTimelineItemBodyV1) -> bool {
+    matches!(
+        body,
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnCompleted
+                | AgentTimelineLifecycleStateV1::TurnFailed
+                | AgentTimelineLifecycleStateV1::TurnCanceled,
+            ..
+        }
+    )
+}
+
+/// Ephemeral streamed text belongs only to an open turn: once a turn closes,
+/// any abandoned live fragment for that turn is dropped in the same write
+/// transaction so closed turns never pin stale drafts on the timeline.
+async fn clear_turn_live_text_on(
+    connection: &mut SqliteConnection,
+    interaction_session_id: &AgentInteractionSessionIdV1,
+    turn_id: &AgentTurnIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let deleted = sqlx::query(
+        r#"
+        DELETE FROM agent_timeline_live_text
+        WHERE interaction_session_id = ?1 AND turn_id = ?2
+        "#,
+    )
+    .bind(interaction_session_id.as_str())
+    .bind(turn_id.as_str())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("clear_turn_live_text", error))?
+    .rows_affected();
+    Ok(deleted > 0)
+}
+
+/// Clears any stale turn-scoped live text left behind by an earlier turn when
+/// a new turn starts in the same session.
+async fn clear_other_turns_live_text_on(
+    connection: &mut SqliteConnection,
+    interaction_session_id: &AgentInteractionSessionIdV1,
+    active_turn_id: &AgentTurnIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let deleted = sqlx::query(
+        r#"
+        DELETE FROM agent_timeline_live_text
+        WHERE interaction_session_id = ?1
+          AND turn_id IS NOT NULL
+          AND turn_id != ?2
+        "#,
+    )
+    .bind(interaction_session_id.as_str())
+    .bind(active_turn_id.as_str())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("clear_stale_turn_live_text", error))?
+    .rows_affected();
+    Ok(deleted > 0)
+}
+
 async fn put_pending_on(
     connection: &mut SqliteConnection,
     interaction_session_id: &AgentInteractionSessionIdV1,
@@ -2960,7 +3040,7 @@ pub(crate) async fn record_steer_intent(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("record_agent_steer_intent", error))?;
-    let result = record_steer_intent_on(&mut connection, intent, notice).await?;
+    let result = record_steer_intent_with_policy_on(&mut connection, intent, notice, false).await?;
     if result.newly_prepared {
         crate::agent_person_inputs::record_on(&mut connection, intent, origin).await?;
     }
@@ -2971,12 +3051,43 @@ pub(crate) async fn record_steer_intent(
     Ok(result)
 }
 
+/// Journals a non-person background steer into a running turn only while that
+/// turn carries no person input. When the active turn already carries a person
+/// input, refuses before writing anything so the caller queues the background
+/// input for the next turn.
+pub(crate) async fn record_background_steer_intent(
+    pool: &SqlitePool,
+    intent: &AgentStartTurnIntentV1,
+    notice: Option<&dure_app::AgentNoticeV1>,
+) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
+    intent.validate()?;
+    let mut connection = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| map_sqlx("record_agent_background_steer_intent", error))?;
+    let result = record_steer_intent_with_policy_on(&mut connection, intent, notice, true).await?;
+    connection
+        .commit()
+        .await
+        .map_err(|error| map_sqlx("record_agent_background_steer_intent", error))?;
+    Ok(result)
+}
+
 /// A steer joins the RUNNING turn: one durable user row under the active
 /// turn's id, no TurnStarted lifecycle row, same idempotent effect tracking.
 pub(crate) async fn record_steer_intent_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
     notice: Option<&dure_app::AgentNoticeV1>,
+) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
+    record_steer_intent_with_policy_on(connection, intent, notice, false).await
+}
+
+async fn record_steer_intent_with_policy_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+    notice: Option<&dure_app::AgentNoticeV1>,
+    yield_to_person_turn: bool,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     if let Some(mut receipt) = turn_effect_on(
         connection,
@@ -3013,6 +3124,20 @@ pub(crate) async fn record_steer_intent_on(
             entity: "agent_turn",
             id: intent.turn_id.to_string(),
             reason: "the steering target is no longer the active turn".into(),
+        });
+    }
+    if yield_to_person_turn
+        && crate::agent_person_inputs::turn_has_person_input_on(
+            connection,
+            &intent.interaction_session_id,
+            &intent.turn_id,
+        )
+        .await?
+    {
+        return Err(DomainStoreErrorV1::IdentityConflict {
+            entity: "agent_turn",
+            id: intent.turn_id.to_string(),
+            reason: "background input yields to an active turn carrying person input".into(),
         });
     }
     // The row is checked as any notice is when it is appended.
@@ -3145,6 +3270,8 @@ pub(crate) async fn record_turn_intent_with_body_on(
             reason: "another turn is already active in this conversation".into(),
         });
     }
+    clear_other_turns_live_text_on(connection, &binding.interaction_session_id, &intent.turn_id)
+        .await?;
     let started = AgentTimelineItemDraftV1 {
         item_id: stable_item_id(
             "turn-start",
@@ -3324,7 +3451,8 @@ async fn close_rejected_start_turn_on(
     if active_turn.client_message_id != receipt.intent.client_message_id {
         return Ok(false);
     }
-    append_item_on(
+    let turn_id = active_turn.turn_id;
+    let appended = append_item_on(
         connection,
         binding,
         &AgentTimelineItemDraftV1 {
@@ -3335,7 +3463,7 @@ async fn close_rejected_start_turn_on(
                     active_turn.client_message_id.clone(),
                 ),
             )?,
-            turn_id: Some(active_turn.turn_id),
+            turn_id: Some(turn_id.clone()),
             client_message_id: Some(active_turn.client_message_id),
             provider_message_id: None,
             body: AgentTimelineItemBodyV1::Lifecycle {
@@ -3349,7 +3477,11 @@ async fn close_rejected_start_turn_on(
             created_at_ms: failed_at_ms,
         },
     )
-    .await
+    .await?;
+    if appended {
+        clear_turn_live_text_on(connection, &binding.interaction_session_id, &turn_id).await?;
+    }
+    Ok(appended)
 }
 
 pub(crate) async fn prepare_pending_answer(

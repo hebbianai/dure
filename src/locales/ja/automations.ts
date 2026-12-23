@@ -14,6 +14,7 @@ export const automations: Record<string, string> = {
 	"automations.flow": "フロー",
 	"automations.trigger": "トリガー",
 	"automations.agent": "エージェント",
+	"automations.runTitle": "予約タスク · {id}",
 	"automations.result": "結果",
 	"automations.retainedReport": "保存されたレポート",
 	"automations.flowScope":

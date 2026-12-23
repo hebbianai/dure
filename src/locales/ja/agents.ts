@@ -1,4 +1,5 @@
 export const agents: Record<string, string> = {
+	"agents.clearName.backendOutdated": "このエージェントの名前を消すには、エージェントを実行しているコンピューターの Dure をアップデートしてください。",
 	"agents.progress.unconfirmed": "進捗未確認",
 	"agents.progress.unconfirmedDescription": "5分間、新しい活動シグナルを受信していません。エージェントは思考中、または長いツール呼び出しを生成中の可能性があり、停止したとは限りません。中断する前に出力を確認してください。",
 	"agents.programStatus.permission": "許可が必要",

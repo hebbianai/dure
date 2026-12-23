@@ -127,6 +127,7 @@ pub(crate) async fn managers(
                 .collect(),
             unread: Vec::new(),
             names: BTreeMap::new(),
+            scheduled: Vec::new(),
         },
     ))
 }

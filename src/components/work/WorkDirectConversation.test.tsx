@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -147,6 +148,7 @@ beforeEach(() => {
 		hmuxSessionMetadata: {},
 		sessionActivity: {},
 		sessionAgentRuntimeState: { "s-d": idleRuntime },
+		sessionAgentRuntimeObservers: {},
 		chatDrafts: {},
 	});
 	useAgentAttention.setState({
@@ -170,10 +172,9 @@ afterEach(() => {
 	useWorkSideStore.setState({ byRow: new Map() });
 });
 
-it("moves Open agent pane into the conversation title menu when the app knows the agent", () => {
-	const app = agent("solo");
-	const row: WorkRow = {
-		key: "local\nsolo",
+function directRow(app: Agent): WorkRow {
+	return {
+		key: `local\n${app.id}`,
 		waits: false,
 		agent: {
 			app,
@@ -196,6 +197,41 @@ it("moves Open agent pane into the conversation title menu when the app knows th
 			notSent: false,
 		},
 	};
+}
+
+it("only opens a terminal-only dialog in the selected direct conversation", () => {
+	const row = directRow(agent("solo"));
+	const dialog: HmuxAgentRuntimeState = {
+		...idleRuntime,
+		attention: "input_required",
+		attentionId: "folder",
+		inputReason: "terminal_dialog",
+	};
+	useStore.setState({
+		sessionAgentRuntimeState: { "s-solo": dialog },
+		sessionAgentRuntimeObservers: { "s-solo": { watch: dialog.terminalEpoch } },
+	});
+	useWorkConversationStore.setState({ selected: "local\nd" });
+	render(<WorkDirectConversation row={row} />);
+	expect(screen.queryByTestId("terminal")).toBeNull();
+	act(() => useWorkConversationStore.setState({ selected: row.key }));
+	expect(screen.getByTestId("terminal").textContent).toBe("s-solo");
+	const publish = (patch: Partial<HmuxAgentRuntimeState>) =>
+		act(() => useStore.setState({ sessionAgentRuntimeState: { "s-solo": { ...dialog, ...patch } } }));
+	publish({ questionRequest: {
+		questions: [{ question: "Where?", options: [{ label: "Here" }, { label: "There" }] }],
+		dialogName: "question: Where?",
+	} });
+	expect(screen.queryByTestId("terminal")).toBeNull();
+	publish({ inputReason: "held_prompts" });
+	expect(screen.queryByTestId("terminal")).toBeNull();
+	publish({ lifecycle: "exited" });
+	expect(screen.queryByTestId("terminal")).toBeNull();
+});
+
+it("moves Open agent pane into the conversation title menu when the app knows the agent", () => {
+	const app = agent("solo");
+	const row = directRow(app);
 	const { rerender } = render(<WorkDirectConversation row={row} />);
 	const open = { name: t("work.conversation.openPane") };
 	expect(screen.queryByRole("button", open)).toBeNull();
@@ -297,6 +333,66 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		expect(pinnedGroup()).toBeUndefined();
 	});
 
+	it("opens the live dialog beside the first draft once per question without taking focus", () => {
+		const key = "local\nagy";
+		const session = "s-agy";
+		const dialog: HmuxAgentRuntimeState = {
+			...idleRuntime,
+			attention: "input_required",
+			attentionId: "folder",
+			inputReason: "terminal_dialog",
+		};
+		const publish = (runtime: HmuxAgentRuntimeState) =>
+			act(() => useStore.setState({ sessionAgentRuntimeState: { [session]: runtime } }));
+		useStore.setState({
+			agents: [agent("agy", { provider: "antigravity" })],
+			sessionAgentRuntimeObservers: { [session]: { watch: dialog.terminalEpoch } },
+		});
+		useWorkConversationStore.setState({ selected: key, all: false });
+		render(<WorkMain />);
+		const input = screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent agy" }));
+		input.focus();
+		fireEvent.change(input, { target: { value: "Keep this draft" } });
+		publish(dialog);
+		expect(screen.getByTestId("terminal").textContent).toBe(session);
+		expect(document.activeElement).toBe(input);
+		expect(screen.getByDisplayValue("Keep this draft")).toBe(input);
+		expect(mocks.open).not.toHaveBeenCalled();
+		expect(mocks.revealAgent).not.toHaveBeenCalled();
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		fireEvent.click(within(aside).getByRole("button", { name: t("common.close") }));
+		publish({ ...dialog, revision: "2" });
+		expect(screen.queryByTestId("terminal")).toBeNull();
+		expect(document.querySelector('[data-slot="team-agent-now"] button')).toBeTruthy();
+		publish({ ...dialog, attentionId: "next", inputReason: "first_run_prompt" });
+		expect(screen.getByTestId("terminal").textContent).toBe(session);
+		publish(idleRuntime);
+		expect(screen.queryByTestId("terminal")).toBeNull();
+		expect(screen.getByDisplayValue("Keep this draft")).toBe(input);
+		fireEvent.change(input, { target: { value: "" } });
+	});
+
+	it("ignores an old observation and leaves the person's selected tab alone", () => {
+		const key = "local\nagy";
+		const session = "s-agy";
+		useStore.setState({
+			agents: [agent("agy", { provider: "antigravity" })],
+			sessionAgentRuntimeState: { [session]: {
+				...idleRuntime, attention: "input_required", inputReason: "terminal_dialog", attentionId: "folder",
+			} },
+			sessionAgentRuntimeObservers: { [session]: { watch: "newer" } },
+		});
+		useWorkConversationStore.setState({ selected: key, all: false });
+		render(<WorkMain />);
+		expect(screen.queryByTestId("terminal")).toBeNull();
+		act(() => useWorkSideStore.getState().openTab(key, "about"));
+		act(() => useStore.setState({
+			sessionAgentRuntimeObservers: { [session]: { watch: idleRuntime.terminalEpoch } },
+		}));
+		expect(screen.getByRole("complementary", { name: t("work.side.label") })).toBeTruthy();
+		expect(screen.queryByTestId("terminal")).toBeNull();
+	});
+
 	it("gives an agent whose provider shows no box here a box to write to it first (#3111)", () => {
 		useStore.setState({
 			agents: [
@@ -307,6 +403,7 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		useWorkConversationStore.setState({ selected: "local\nagy", all: false });
 		render(<WorkMain />);
 		expect(screen.getByText(t("work.conversation.nothingYet"))).toBeTruthy();
+		expect(screen.getByRole("button", { name: t("team.composer.attach") })).toBeTruthy();
 		expect(mocks.terminal).not.toHaveBeenCalled();
 		expect(
 			screen.getByPlaceholderText(

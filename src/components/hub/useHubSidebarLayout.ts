@@ -37,7 +37,7 @@
  */
 
 import { agentNameGiven } from "@/lib/agents/agentNameGiven";
-import { pinKeyOfPane } from "@/lib/agents/agentPin";
+import { agentPinOrder } from "@/lib/agents/agentPin";
 import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
@@ -84,7 +84,7 @@ import {
 } from "@/lib/spaces/unopenedAgentPresentation";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
-import { isPanePinned } from "@/lib/workspace/pane/panePin";
+import { isPanePinned, panePinKey } from "@/lib/workspace/pane/panePin";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -222,6 +222,14 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 		};
 	}, [projects, sshHosts]);
 
+	const pinOf = useMemo(() => {
+		const order = agentPinOrder(pinnedPanes);
+		return (agent: Agent) => {
+			const pinOrder = order(agent);
+			return { pinned: pinOrder !== undefined, pinOrder };
+		};
+	}, [pinnedPanes]);
+
 	const unopened = useMemo(() => {
 		// 숨긴 pane 도 `spaces` 에 있으므로(원래 자리를 남긴다) 여기서 "열려 있다"
 		// 로 세어진다. 사이드바가 같은 규칙을 쓴다 — 숨긴 에이전트는 데스크탑 그룹
@@ -257,6 +265,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					question: pendingQuestion(runtimeStates[agent.sessionId]),
 					notificationsMuted: agentNotificationsMuted(agent),
 					titleGiven: agentNameGiven(agent, agents, continued),
+					...pinOf(agent),
 					...recoveryOf(agent),
 					...readOf(agent),
 					hostWait: hostWaitOf(runtimeStates[agent.sessionId]),
@@ -265,7 +274,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 		});
 		// `titleRevision` is not read; it is what makes a newly published live
 		// title re-run this and reach the phone.
-	}, [agents, accounts, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder]);
+	}, [agents, accounts, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
 
 	// 브랜치는 space 자체의 값이 아니라 그 space 가 붙어 있는 에이전트의 값이라,
 	// 표를 만들기 직전에 얹는다.
@@ -281,7 +290,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 				branch: branchOf(space.agentId, space.cwd),
 				presentation: sessionPresentation({
 					...listed,
-					pinned: isPanePinned(pinnedPanes, pinKeyOfPane(space.desktopId, space.key, agent)),
+					...(agent ? pinOf(agent) : { pinned: isPanePinned(pinnedPanes, panePinKey(space.desktopId, space.key)) }),
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
 					question: agent && pendingQuestion(runtimeStates[agent.sessionId]),
 					titleGiven: agent && agentNameGiven(agent, agents, continued),
@@ -292,7 +301,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 				agent && agentRelation(relations, shells, agent.id)),
 			};
 		}),
-		[spaces, agents, accounts, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder],
+		[spaces, agents, accounts, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf],
 	);
 
 	useEffect(() => {
