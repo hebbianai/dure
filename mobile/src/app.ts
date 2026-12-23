@@ -61,13 +61,8 @@ import {
   retryKeepsPress,
 } from "./accountSwitch";
 import { type AccountSheetStage, renderAccountSheet } from "./accountSwitchView";
-import {
-  type AgentSettingAction,
-  agentSettingActions,
-  agentSettingMenuItem,
-  agentSettingRefusalText,
-  agentSettingShown,
-} from "./agentSettings";
+import { type AgentSettingAction, agentSettingActions, agentSettingMenuItem, executeAgentSetting } from "./agentSettings";
+import { type RemovableAgent, type RemoveConfirmState, createAgentRemover, removeAgentMenuItem, renderRemoveAgentConfirm } from "./agentRemove";
 import { describePairingError, pairedNotice } from "./pairingCopy";
 import { forgetEverything } from "./phoneForget";
 import {
@@ -135,10 +130,10 @@ import * as commandHistory from "./commandHistory";
 import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
-import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
+import { hubChatAnswers } from "./chatAnswers";
+import { answerHomeApproval, type HomeAnswer, type HomeApprovalAnswers } from "./homeApprovalAnswer";
 import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
-import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
@@ -543,6 +538,7 @@ interface State {
    * session, and its answer must still be readable afterwards.
    */
   accountSheet?: AccountSheet;
+  removeConfirm?: RemoveConfirmState;
   /**
    * The last refused attach per session, as this phone saw it.
    *
@@ -789,11 +785,12 @@ export function startApp(root: HTMLElement): () => void {
   let approvalGate: ApprovalGate | undefined;
   /** The same gate for home's Needs you cards, which name the approval they answer. */
   let homeApprovalGate: ApprovalGate | undefined;
+  const homeGate = () => (homeApprovalGate ??= newApprovalGate());
   const say = (banner: string) => setState({ banner });
   // A key's accept asks for the owner every time, whatever the setting (#1787).
   const keyAnswering = createHomeKeyAnswering({
     changed: () => !disposed && setState({}),
-    approvalGate: () => (homeApprovalGate ??= newApprovalGate()),
+    approvalGate: homeGate,
     acceptGate: () => ownerGate({ enabled: () => true, bridge: biometricBridge, say,
       reason: "home.keyAsk.ownerReason", unavailable: "home.keyAsk.noOwnerCheck",
       cancelled: "home.keyAsk.ownerCancelled", failed: "home.keyAsk.ownerFailed" }),
@@ -827,8 +824,10 @@ export function startApp(root: HTMLElement): () => void {
   let chatKey: string | undefined;
   /** The chat-only screen's chat: a chat-owned agent's, or an ended one's. */
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
-    agent: (id) => home.agentWay(id, actionsOpenSession), talking: (hubId) => home.showTalk(hubId),
-    asks: { listing: () => home.current(), answers: () => state.homeApprovals, open: actionsOpenSession, answer: answerHomeCard } });
+    agent: (id) => home.agentWay(id, actionsOpenSession), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
+    removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
+    asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
+      open: actionsOpenSession, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer) } });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   /**
@@ -872,10 +871,8 @@ export function startApp(root: HTMLElement): () => void {
 
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
-    publishHome({}, true, homeVisible());
-    chatOnly.told(hubId);
-    incoming.heard();
-  });
+    publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
+  }, { changed: () => !disposed && setState({}), approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
   const homeListing = home.current;
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
   const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
@@ -1060,7 +1057,7 @@ export function startApp(root: HTMLElement): () => void {
 
   const listBeside = () => Boolean(view.querySelector(".workspace__list")?.getClientRects().length);
   const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" || listBeside()) && !state.computersSheet &&
-    !state.rowMenu && !state.rowInfo && !state.accountSheet && !state.workSearch && !state.opening &&
+    !state.rowMenu && !state.rowInfo && !state.accountSheet && !state.removeConfirm && !state.workSearch && !state.opening &&
     document.visibilityState !== "hidden";
   /**
    * Put what home lists into the state and redraw the list where it shows. A
@@ -1505,6 +1502,11 @@ export function startApp(root: HTMLElement): () => void {
         const sheet = accountSheetView(state.accountSheet);
         if (sheet) view.append(sheet);
       }
+    }
+    if (state.removeConfirm) {
+      const target = state.removeConfirm;
+      const cancel = nativeBack.bind(() => { if (!state.removeConfirm?.busy) setState({ removeConfirm: undefined }); });
+      view.append(renderRemoveAgentConfirm(target, { cancel, confirm: () => removeAgent(target) }));
     }
     if (state.workSearch && (state.screen.kind === "home" || state.screen.kind === "sessions"))
       nativeBack.bind(() => setState({ workSearch: undefined }));
@@ -2106,6 +2108,9 @@ export function startApp(root: HTMLElement): () => void {
       // list bare in between.
       run: () => setState({ rowMenu: undefined, rowInfo: { sessionId: row.sessionId } }),
     });
+    const removeItem = removeAgentMenuItem(Object.values(state.hubSessions), row.sessionId, row.title,
+      (target) => setState({ rowMenu: undefined, removeConfirm: target }));
+    if (removeItem) items.push(removeItem);
     return renderSessionRowMenu(
       {
         anchor: open.anchor,
@@ -2271,33 +2276,24 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
-  /**
-   * Ask the computer to apply one setting, such as a mute. The row's state
-   * comes from the catalog, so it is read again whatever the answer: a
-   * refusal for a silent screen, or a lost answer, may still have applied it.
-   */
-  async function changeAgentSetting(action: AgentSettingAction): Promise<void> {
-    let applied = false;
-    let refusal: string | undefined;
-    try {
-      const answer = await ipc.hubSetAgentSetting(action.hubId, action.agentId, action.setting);
-      applied = answer.applied;
-      if (applied) report(action.done);
-      else refusal = agentSettingRefusalText(answer.code);
-    } catch (error) {
-      refusal = describeError(error);
-    }
-    try {
-      await readHubs({ fresh: true });
-      // The computer answers just before it republishes its catalog; when
-      // this read came first, the next one carries the change.
-      if (applied && !agentSettingShown(Object.values(state.hubSessions), action)) await readHubs({ fresh: true });
-    } finally {
-      // A read clears the banner, its own place for a failure, so the
-      // refusal is shown once the reads are done.
-      if (refusal !== undefined) setState({ banner: refusal });
-    }
-  }
+  const changeAgentSetting = (action: AgentSettingAction) => executeAgentSetting(action, {
+    apply: ipc.hubSetAgentSetting, describeError, report, refresh: () => readHubs({ fresh: true }),
+    hubs: () => Object.values(state.hubSessions), onRefusal: (banner) => setState({ banner }),
+  });
+
+  const remover = createAgentRemover({
+    gate: homeGate, newActionId, describeError, report, refresh: () => readHubs({ fresh: true }), onRefusal: (banner) => setState({ banner }),
+    finish: (removed) => {
+      const { removeConfirm: target, screen } = state;
+      const shown = (screen.kind === "agent-chat" || screen.kind === "terminal") && screen.session.session_id === target?.sessionId;
+      setState({ removeConfirm: undefined, ...(removed && shown ? { screen: { kind: "home" } } : {}) });
+    },
+  });
+  const removeAgent = (target: RemovableAgent) => {
+    if (state.removeConfirm?.busy) return;
+    setState({ removeConfirm: { ...target, busy: true } });
+    void remover.remove(target);
+  };
 
   /** Remember why this session's attach was refused, for its info sheet. */
   function noteAttachFailure(sessionId: string, detail: string | undefined): void {
@@ -2366,7 +2362,7 @@ export function startApp(root: HTMLElement): () => void {
         ...homeListing(),
         failures: reports ? failures(reports) : [],
         busy: state.censusBusy,
-        approvalAnswers: state.homeApprovals, keyAnswers: keyAnswering.answers(),
+        approvalAnswers: state.homeApprovals, chatAnswers: home.chatAnswers(), keyAnswers: keyAnswering.answers(),
         opening: state.opening,
         // The conversation beside the list in a wide window, or under it.
         current: conversationOf(selectedTerminal(state.screen) ?? state.screen) ??
@@ -2403,7 +2399,7 @@ export function startApp(root: HTMLElement): () => void {
         refresh: () => void census(),
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
-        answerApproval: (card, choice) => void answerHomeCard(card, choice), answerKey: keyAnswering.answer,
+        answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: keyAnswering.answer,
         openLink: (url) => void openLink(url),
         dismissPhoneUpdate: (notice) => { savePhoneUpdateDismissal(notice); setState({}); },
       },
@@ -3279,9 +3275,8 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /**
-   * Asks the device which sensor it has, the first time the settings screen is
-   * drawn. The answer is a fact about the phone and is kept for the run; the
-   * row reads as unavailable until it lands.
+   * Asks the device what it can check its owner with, once a run, when the
+   * settings screen is first drawn. The row reads as unavailable until it lands.
    */
   let probingBiometry = false;
   function probeBiometryOnce(): void {
@@ -3399,6 +3394,7 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
     if (check === "cancelled") return;
+    if (check === "no_passcode") return setState({ biometry: "unavailable" }); // Android says so only here
     setState({ banner: t("settings.security.biometricFailed") });
   }
 
@@ -3846,41 +3842,12 @@ export function startApp(root: HTMLElement): () => void {
 
   // ----------------------------------------------------------------- 터미널
 
-  /**
-   * Runs `send` past this attachment's approval sheet, as every input to an
-   * approval goes. `undefined`: the sheet did not pass, so nothing was sent.
-   */
-  function gatedApproval<T>(send: () => Promise<T>): Promise<T | undefined> {
-    return throughGate((run, dropped) => {
-      const gate = approvalGate;
-      if (gate) gate.admit(run, dropped);
-      else run();
-    }, send);
-  }
-
-  /** `send` once `admit` lets it run; `undefined` when the sheet dropped it. */
-  function throughGate<T>(
-    admit: (run: () => void, dropped: () => void) => void,
-    send: () => Promise<T>,
-  ): Promise<T | undefined> {
-    return new Promise((resolve, reject) => {
-      admit(() => void send().then(resolve, reject), () => resolve(undefined));
-    });
-  }
-
   /** Answers a Needs you card, past its own approval sheet. */
-  async function answerHomeCard(card: NeedsYouCard, choice: AgentApprovalChoice): Promise<void> {
-    const landed = await answerHomeApproval(card, choice, {
+  async function answerHomeCard(card: NeedsYouCard, picked: HomeAnswer): Promise<void> {
+    const landed = await answerHomeApproval(card, picked, {
       answers: () => state.homeApprovals,
-      update: (homeApprovals) => {
-        if (!disposed) setState({ homeApprovals });
-      },
-      admit: (key, send) => {
-        homeApprovalGate ??= newApprovalGate();
-        const gate = homeApprovalGate;
-        return throughGate((run, dropped) => gate.answer(key, run, dropped), send);
-      },
-      send: ipc.hubAgentApprovalAnswer,
+      update: (homeApprovals) => !disposed && setState({ homeApprovals }),
+      gate: homeGate,
     });
     if (landed && !disposed) void readHubs({ fresh: true });
   }
@@ -3900,7 +3867,7 @@ export function startApp(root: HTMLElement): () => void {
     key: string,
   ): Pick<
     ChatViewOptions,
-    "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" | "readImage" | "watch" | "follow"
+    "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" | "answerQuestion" | "readImage" | "watch" | "follow"
   > {
     const { source, session } = screenState;
     if (source.kind === "hub") {
@@ -3916,16 +3883,7 @@ export function startApp(root: HTMLElement): () => void {
         ...((session as Partial<HubProbeSession>).background_work === true
           ? { backgroundWork: () => ipc.hubAgentBackgroundWork(source.id, target) }
           : {}),
-        // Only a computer that answers approvals for this session is asked,
-        // and only past the same approval sheet as a key typed in the terminal.
-        ...((session as Partial<HubProbeSession>).approval_answer === true
-          ? {
-              answerApproval: (attentionId, choice, terminalEpoch, shown) =>
-                gatedApproval(() =>
-                  ipc.hubAgentApprovalAnswer(source.id, target, terminalEpoch, attentionId, choice, shown),
-                ),
-            }
-          : {}),
+        ...hubChatAnswers(session, source.id, target, () => approvalGate, homeGate),
         send: (text, prompt, pictures) =>
           ipc.hubAgentPrompt(source.id, target, text, prompt.terminalEpoch, prompt.conversationId, pictures),
         // A prompt during a turn, and pictures, only where the computer takes them.
@@ -4159,7 +4117,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** The approval sheet, as every surface that answers an approval asks it. */
   function newApprovalGate(): ApprovalGate {
-    return ownerGate({ enabled: () => state.settings.approvalBiometric, bridge: biometricBridge, say });
+    return ownerGate({ enabled: () => state.settings.approvalBiometric, bridge: biometricBridge, say, passWithoutPasscode: true });
   }
 
   /**

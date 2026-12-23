@@ -18,7 +18,10 @@ export type NeedsPersonReason =
 	| "input"
 	| "sign_in"
 	| "error"
-	| "unexpected_exit";
+	| "unexpected_exit"
+	/** It never started (#3532). The app lists no agent for it, so only Work
+	 * adds it (`workNeedsPerson`). */
+	| "start_failed";
 
 export interface NeedsPerson {
 	readonly reason: NeedsPersonReason;
@@ -53,7 +56,7 @@ export function waitsForPerson(displayState: string | undefined): boolean {
 /** Every display state that needs a person, named for the person. Covering
  * NEEDS_PERSON_DISPLAY_STATES exactly is a tested contract. */
 export const NEEDS_PERSON_REASON_BY_STATE: Readonly<
-	Partial<Record<AgentDisplayState, Exclude<NeedsPersonReason, "unexpected_exit">>>
+	Partial<Record<AgentDisplayState, Exclude<NeedsPersonReason, "unexpected_exit" | "start_failed">>>
 > = { blocked: "approval", input: "input", signedOut: "sign_in", error: "error" };
 
 /** The runtime's typed cause for a managed provider that exited at its

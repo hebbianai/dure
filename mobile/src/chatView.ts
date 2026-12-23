@@ -36,19 +36,19 @@
  */
 
 import "./chatView.css";
-import { type AgentApprovalChoice, type PendingApproval, pendingApproval } from "@/lib/agents/approvalRequest";
+import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
 import { PROVIDER_TASK_STATUS } from "@/lib/agents/providerTaskStatus";
 import type { AgentRuntimeState } from "./agentRuntimeState";
-import { type AllowShown, allowShown, approvalUnshownLine } from "./approvalUnshown";
+import { approvalUnshownLine } from "./approvalUnshown";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { type BackgroundWorkAnswer, backgroundWorkView } from "./backgroundWork";
+import { type ChatAnswerOptions, createChatAnswers } from "./chatAnswers";
+import { createQuestionCard } from "./chatQuestionCard";
 import { type Clock, computerClock } from "./computerClock";
 import {
-  type ApprovalAnswer,
   agentReadiness,
   attentionNotice,
-  approvalAnswerProblem,
   approvalButtons,
   CHAT_POLL_INTERVAL_MS,
   type ChatFallback,
@@ -99,7 +99,7 @@ import { holdSentPictures } from "./sentPictures";
 import type { ConversationCursor, ConversationTranscriptAnswer } from "./ipc";
 import type { AgentPromptAnswer } from "./agentPromptCommands";
 
-export interface ChatViewOptions extends ChatWatchSources {
+export interface ChatViewOptions extends ChatWatchSources, ChatAnswerOptions {
   /** `chatQueue.queueKey` of this session. */
   readonly queueKey: string;
   /** The provider process the catalog named, until a transcript names one. */
@@ -137,18 +137,6 @@ export interface ChatViewOptions extends ChatWatchSources {
    * the catalog entry carries `background_work`; without it there is no line.
    */
   readonly backgroundWork?: () => Promise<BackgroundWorkAnswer>;
-  /**
-   * Answer the agent's pending approval on the computer. Given only when the
-   * catalog entry carries `approval_answer`; without it the chat says the
-   * agent is asking in the terminal, as before. Resolves `undefined` when
-   * nothing was sent (the owner did not pass the approval sheet).
-   */
-  readonly answerApproval?: (
-    attentionId: string,
-    choice: AgentApprovalChoice,
-    terminalEpoch: string,
-    shown: AllowShown | undefined,
-  ) => Promise<AgentPromptAnswer | undefined>;
   /**
    * Read one image a message names. A computer or a server names images
    * only where it answers this, so one that predates it is never asked.
@@ -228,8 +216,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   // The approval the agent waits on, answered here: what it asks, and the
   // answers its provider offers. The terminal stays one tap away.
-  /** This chat's last answer, to the approval `key` names (`approvalKey`). */
-  let approvalAnswer: (ApprovalAnswer & { readonly key: string }) | undefined;
+  const answers = createChatAnswers(options, () => target().terminalEpoch, () => paint());
   const approval = element("section", "chat__approval");
   approval.setAttribute("aria-live", "polite");
   const approvalTitle = element("h3", "chat__approval-title");
@@ -246,7 +233,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   approvalTerminal.type = "button";
   approvalTerminal.addEventListener("click", () => options.openTerminal());
   const approvalPresses = createRequestPresses();
-  /** The approval the card shows (`approvalKey`). */
+  /** The approval the card shows (`answers.key`). */
   let approvalDrawn: string | undefined;
   approval.append(
     approvalTitle,
@@ -258,6 +245,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     approvalActions,
   );
   approval.hidden = true;
+  const question = createQuestionCard(() => options.openTerminal());
 
   // The agent's subagents, workflows, shells and monitors: one line,
   // collapsed, over what runs and what ended beside it. Its chevron says it
@@ -283,7 +271,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     : undefined;
   const frame = createChatFrame({
     top: older,
-    aboveComposer: [approval, attention, background],
+    aboveComposer: [approval, question.node, attention, background],
     ...(pictures ? { composerTray: pictures.tray } : {}),
     ...(pictures?.attach ? { composerLeading: [pictures.attach] } : {}),
     refresh: () => void refresh(true),
@@ -452,42 +440,15 @@ export function createChatView(options: ChatViewOptions): ChatController {
     status.hidden = parts.length === 0;
   };
 
-  /** A Host counts its attention ids from the start of each terminal. */
-  const approvalKey = (attentionId: string) => JSON.stringify([target().terminalEpoch, attentionId]);
-  const answerTo = (attentionId: string) =>
-    approvalAnswer?.key === approvalKey(attentionId) ? approvalAnswer : undefined;
   const shownApproval = () => {
     const pending = options.answerApproval ? pendingApproval(runtime) : undefined;
-    return pendingRequestShown(pending, pending && answerTo(pending.attentionId)) ? pending : undefined;
-  };
-
-  const answerApproval = async ({ attentionId, request }: PendingApproval, choice: AgentApprovalChoice) => {
-    const answer = options.answerApproval;
-    if (!answer || answerTo(attentionId)?.state === "sending") return;
-    const key = approvalKey(attentionId);
-    approvalAnswer = { key, attentionId, state: "sending" };
-    paint();
-    let next: ApprovalAnswer | undefined;
-    try {
-      const result = await answer(attentionId, choice, target().terminalEpoch, allowShown(request, choice));
-      const problem = result && approvalAnswerProblem(result);
-      next = result === undefined
-        ? undefined
-        : problem
-          ? { attentionId, state: "failed", problem }
-          : { attentionId, state: "sent" };
-    } catch {
-      next = { attentionId, state: "failed", problem: "chat.approval.failed" };
-    }
-    if (disposed) return;
-    approvalAnswer = next && { ...next, key };
-    paint();
+    return pendingRequestShown(pending, pending && answers.to(pending.attentionId)) ? pending : undefined;
   };
 
   const paintApproval = () => {
     const pending = shownApproval();
     approval.hidden = pending === undefined;
-    const key = pending && approvalKey(pending.attentionId);
+    const key = pending && answers.key(pending.attentionId);
     // An answer that appears, as "Always allow" once its rule settled, moves
     // the others, as does another reason above them: the card holds presses
     // again.
@@ -500,7 +461,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     approvalDrawn = key;
     approval.dataset.request = key ?? "";
     if (!pending) return;
-    const answer = answerTo(pending.attentionId);
+    const answer = answers.to(pending.attentionId);
     approvalTitle.textContent = t("chat.approval.title", { tool: pending.request.toolName });
     const requestSummary = pending.request.summary ?? "";
     withMessageLang(approvalSummary, requestSummary).textContent = requestSummary;
@@ -520,8 +481,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
         t(`chat.approval.${choice}`),
       );
       button.type = "button";
-      approvalPresses.wire(button, approvalKey(pending.attentionId), () => answer?.state === "sending", () =>
-        void answerApproval(pending, choice));
+      approvalPresses.wire(button, answers.key(pending.attentionId), () => answer?.state === "sending", () =>
+        void answers.approve(pending, choice));
       return button;
     });
     // The rule "Always allow" saves stands with the answers, which then stand
@@ -543,8 +504,10 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   const paintAttention = () => {
     paintApproval();
+    const { pending, answering, answered } = answers.question(runtime);
+    question.show(pending, answering);
     const notice = attentionNotice(runtime);
-    attention.hidden = notice === undefined || !approval.hidden;
+    attention.hidden = notice === undefined || !approval.hidden || !question.node.hidden || answered;
     attentionText.textContent = notice ? attentionNoticeText(notice) : "";
   };
 
@@ -845,6 +808,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   return {
     mount(container) {
       frame.mount(container);
+      question.moved();
     },
     observe(next) {
       runtime = next;
@@ -879,6 +843,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     },
     dispose() {
       disposed = true;
+      answers.dispose();
       stopPolling();
       holdWatch();
       log.dispose();

@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { DesktopBar } from "@/components/workspace/DesktopBar";
 import { LazyNativeSearchDialog } from "@/components/search/LazyNativeSearchDialog";
 import { LazyQuickDispatchOverlay } from "@/components/agents/quickDispatch/LazyQuickDispatchOverlay";
+import { QuickMessagePromptSender } from "@/components/quickMessage/QuickMessagePromptSender";
 import { LazyFeedbackDialog } from "@/components/feedback/LazyFeedbackDialog";
 import { AgentRemovalDialogHost } from "@/components/agents/AgentRemovalDialogHost";
 import { SshRegistrationDialog } from "@/components/ssh/SshRegistrationDialog";
@@ -100,6 +101,7 @@ import { useHubResume } from "@/components/hub/useHubResume";
 import { useHubLaunchOffer } from "@/components/hub/useHubLaunchOffer";
 import { useHubStartAgent } from "@/components/hub/useHubStartAgent";
 import { useHubSessionAccount } from "@/components/hub/useHubSessionAccount";
+import { useHubAgentRemove } from "@/components/hub/useHubAgentRemove";
 import { useHubAgentSetting } from "@/components/hub/useHubAgentSetting";
 import { hubPublishLaunchOffer } from "@/lib/ipc/system";
 
@@ -181,6 +183,7 @@ export default function App() {
   useHubStartAgent();
   useHubSessionAccount();
   useHubAgentSetting();
+  useHubAgentRemove();
   useFleetHmuxCurrency();
   useHubResume();
   useHmuxControlPlaneCensus();
@@ -513,6 +516,9 @@ export default function App() {
       <LazyNativeSearchDialog />
       <LazyFeedbackDialog />
       <Toaster brief={false} />
+      {/* Draws nothing: the composer of the agent the quick message box
+          writes to, while the box is open with one chosen (#3098). */}
+      <QuickMessagePromptSender />
       {/* dev 게이트를 두지 않는다 — 내 앱을 열어 짚는 경로(B단계)는 프로덕션
           기능이고 그 캡처도 이 카드로 돌아온다. 우리 UI를 짚는 ⌥⇧D만
           useDesignModeShortcut에서 dev로 막는다. */}

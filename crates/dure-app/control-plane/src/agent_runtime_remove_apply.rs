@@ -1,7 +1,7 @@
 use dure_app::{
     AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseIntentV1, AgentRuntimeCloseRecordV1,
-    AgentRuntimeRemovalPlanV1, SessionCheckoutIdentityV1, SessionCheckoutOwnerV1,
-    WorkflowSessionGenerationV1,
+    AgentRuntimeRemovalPlanV1, AgentRuntimeRemovalRequesterV1, AgentRuntimeTransitionStore as _,
+    SessionCheckoutIdentityV1, SessionCheckoutOwnerV1, WorkflowSessionGenerationV1,
 };
 use dure_session_runtime::CheckoutSessionRuntime;
 use serde_json::{Value, json};
@@ -10,10 +10,27 @@ use crate::agent_runtime_stop_boundary::source_retained;
 use crate::{BackendDispatchError, ServiceState, agent_runtime_close_apply, now_ms};
 use agent_runtime_close_apply::{AgentRuntimeStopBodyV1, CloseDriveOutcome, store_error};
 
+/// The Agent is there, but a removal already owns it.
+pub(super) const NOT_REMOVABLE: &str = "agent_runtime_not_removable";
+pub(super) const UNKNOWN_AGENT: &str = "agent_runtime_stop_not_found";
+
 pub(super) async fn apply(
     state: &ServiceState,
     attempt_id: &str,
     body: AgentRuntimeStopBodyV1,
+) -> Result<Value, BackendDispatchError> {
+    apply_from(state, attempt_id, body, None).await
+}
+
+/// [`apply`], where `requested_by` names the paired phone that asked. The
+/// record keeps its name. A phone's list can be old, so what it names is
+/// checked again here, unless this press asked before: a retry gets the answer
+/// of the removal it already started.
+pub(super) async fn apply_from(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: AgentRuntimeStopBodyV1,
+    requested_by: Option<&AgentRuntimeRemovalRequesterV1>,
 ) -> Result<Value, BackendDispatchError> {
     if body.schema_version != 1 {
         return Err(BackendDispatchError::terminal(
@@ -21,6 +38,9 @@ pub(super) async fn apply(
         ));
     }
     let _guard = state.agent_operations.acquire(&body.agent_id).await;
+    if let Some(requested_by) = requested_by {
+        admit_phone(state, &body.agent_id, requested_by).await?;
+    }
     let intent = agent_runtime_close_apply::prepare_close_intent(state, attempt_id, &body).await?;
     let plan = match state
         .store
@@ -33,7 +53,7 @@ pub(super) async fn apply(
     };
     let close = state
         .store
-        .admit_agent_runtime_removal(&intent, &plan)
+        .admit_agent_runtime_removal_from(&intent, &plan, requested_by)
         .await
         .map_err(store_error)?;
     state.agent_runtime_recovery_wake.notify_one();
@@ -46,6 +66,30 @@ pub(super) async fn apply(
         CloseDriveOutcome::Stopped => Ok(json!({ "schemaVersion": 1, "stopped": true })),
         CloseDriveOutcome::SourceRetained(reason) => Err(source_retained(reason)),
     }
+}
+
+async fn admit_phone(
+    state: &ServiceState,
+    agent_id: &dure_app::AgentIdV1,
+    requested_by: &AgentRuntimeRemovalRequesterV1,
+) -> Result<(), BackendDispatchError> {
+    let store = &state.store;
+    let asked = store.agent_removal_asked(agent_id, requested_by).await;
+    if asked.map_err(store_error)? {
+        return Ok(());
+    }
+    let removable = store.removable_agents(&[agent_id.as_str()]).await;
+    if !removable.map_err(store_error)?.is_empty() {
+        return Ok(());
+    }
+    let selection = store.agent_runtime_selection(agent_id).await;
+    Err(BackendDispatchError::terminal(
+        if selection.map_err(store_error)?.is_some() {
+            NOT_REMOVABLE
+        } else {
+            UNKNOWN_AGENT
+        },
+    ))
 }
 
 async fn prepare(
@@ -111,6 +155,12 @@ pub(super) async fn finish_locked(
     if removal.completed_at_ms.is_some() {
         return Ok(());
     }
+    // It reads as removed from here: what it asks the person goes now,
+    // before its folders do. The removal goes on whatever this comes to;
+    // what is left open is withdrawn as hosting begins, and a give to a
+    // card left open is refused.
+    let _ = crate::phone_hub::personal_ops::withdraw_removed(state, &close.intent.source.agent_id)
+        .await;
     CheckoutSessionRuntime::at_root(
         state.store.as_ref().clone(),
         state.hmux_identity.runtime_executable_path.clone(),

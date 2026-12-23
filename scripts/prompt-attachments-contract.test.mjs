@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   buildPromptWithAttachments,
+  openWorkMessage,
   splitPromptAttachments,
+  WORK_MESSAGE_FORMS,
+  writeWorkMessage,
 } from "../cli/lib/contracts/prompt-attachments.mjs";
 
 // The Rust copy (dure-provider-transcript's prompt_attachments) reads the same
@@ -43,5 +46,50 @@ describe("a prompt with attached files", () => {
       "shot 2.jpg",
       "my\\shot 3.png",
     ]);
+  });
+});
+
+// A message the person wrote in Work reaches a Chat agent with Dure's
+// instructions around it (#3559). The backend's own reader of it
+// (`dure_app::work_message_preview`) is held to the same table.
+const work = JSON.parse(
+  readFileSync(new URL("../crates/dure-app/testdata/work-message-v1.json", import.meta.url), "utf8"),
+);
+
+describe("a message the person wrote in Work", () => {
+  it("reads the shared table", () => {
+    expect(work.schemaVersion).toBe(1);
+    expect(work.messages.length).toBeGreaterThan(0);
+    expect(work.whole.length).toBeGreaterThan(0);
+  });
+
+  it("knows every form the backend knows", () => {
+    const forms = readFileSync(
+      new URL("../crates/dure-app/src/work_message_forms.txt", import.meta.url),
+      "utf8",
+    );
+    expect(WORK_MESSAGE_FORMS).toEqual(forms.trimEnd().split("\n"));
+  });
+
+  it.each(work.messages)("is the person's words and files: $case", ({ prompt, body, files }) => {
+    const split = splitPromptAttachments(prompt);
+    expect(split.body).toBe(body);
+    expect(split.attachments.map(({ path }) => path)).toEqual(files);
+    expect(split.attachments.every(({ received }) => received === true)).toBe(true);
+  });
+
+  // The backend ends its last line and writes none after it; the others are
+  // previews, cut short.
+  it.each(work.messages.filter(({ prompt }) => /[^\n]\n$/.test(prompt)))(
+    "opens and is written back word for word: $case",
+    ({ prompt }) => {
+      const message = openWorkMessage(prompt);
+      const paths = message.attachments.map(({ path }) => path);
+      expect(writeWorkMessage({ ...message, paths })).toBe(prompt);
+    },
+  );
+
+  it.each(work.whole)("stays whole: $case", ({ prompt }) => {
+    expect(splitPromptAttachments(prompt)).toEqual({ body: prompt, attachments: [] });
   });
 });

@@ -1,7 +1,39 @@
-use dure_app::{DomainStoreErrorV1, ScheduleRunSummaryV1};
-use sqlx::{Row, SqlitePool};
+use std::collections::BTreeMap;
 
+use dure_app::{DomainStoreErrorV1, OperationIdV1, ScheduleRunSummaryV1};
+use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+
+use crate::SqliteDomainStore;
 use crate::error::{corrupt_row, map_sqlx, storage};
+
+impl SqliteDomainStore {
+    /// Titles for one page of Runs. A later edit to a schedule must not
+    /// describe an older occurrence. Neither prompts nor results are read.
+    pub async fn schedule_run_names(
+        &self,
+        operations: &[OperationIdV1],
+    ) -> Result<BTreeMap<String, String>, DomainStoreErrorV1> {
+        if operations.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let mut query = QueryBuilder::<Sqlite>::new(
+            "SELECT o.operation_id, s.name FROM schedule_occurrences o
+             JOIN schedules s ON s.schedule_id = o.schedule_id AND s.revision = o.schedule_revision
+             WHERE s.deleted_at_ms IS NULL AND o.operation_id IN (",
+        );
+        let mut ids = query.separated(", ");
+        for operation in operations {
+            ids.push_bind(operation.as_str());
+        }
+        query.push(")");
+        let names = query
+            .build_query_as::<(String, String)>()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_schedule_run_names", error))?;
+        Ok(names.into_iter().collect())
+    }
+}
 
 /// Read the retained canonical Dispatch result; no live session or workspace is required.
 pub(crate) async fn inspect(

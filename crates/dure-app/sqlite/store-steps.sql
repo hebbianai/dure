@@ -2401,3 +2401,11 @@ WHERE body_type = 'lifecycle';
 CREATE INDEX IF NOT EXISTS agent_timeline_rows_lifecycle_sequence
 ON agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, lifecycle_state)
 WHERE body_type = 'lifecycle';
+
+-- step 90 -> 91 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS held_agent_starts (
+    operation_id TEXT PRIMARY KEY NOT NULL,
+    folder TEXT NOT NULL,
+    prompt TEXT,
+    held_at_ms INTEGER NOT NULL CHECK (held_at_ms >= 0)
+);

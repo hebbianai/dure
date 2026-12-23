@@ -1,0 +1,164 @@
+// Pure metadata model for the Work conversation list row hover card.
+// All facts come from data the frontend store already holds — hovering a row
+// never starts a backend request or opens a chat session.
+
+import { agentTargetBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
+import { humanizeModelId } from "@/lib/agents/providerModels";
+import { t } from "@/lib/i18n";
+import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { cloudProvider } from "@/lib/work/cloudPlace";
+import { type Agent, PROVIDERS, type Project, type Provider } from "@/types";
+
+export type WorkRowHoverEnvironmentKind = "local" | "server" | "cloud";
+
+export interface WorkRowHoverInfo {
+	readonly title: string;
+	readonly repository?: string;
+	readonly branch?: string;
+	readonly environment?: {
+		readonly kind: WorkRowHoverEnvironmentKind;
+		readonly label: string;
+	};
+	readonly provider?: {
+		readonly id: Provider;
+		readonly label: string;
+		readonly model?: string;
+	};
+}
+
+interface HoverLaunchPresentation {
+	readonly routeAuthority: { readonly profileId: string };
+	readonly launchSelection?: Pick<DureAgentRuntimeLaunchSelectionV1, "model">;
+}
+
+interface HoverSshHost {
+	readonly id: string;
+	readonly name: string;
+}
+
+interface HoverWorkRow {
+	readonly agent?: { readonly app: Agent };
+	readonly direct?: { readonly source: { readonly profile: string } };
+}
+
+/** Long direct-only titles can still clip in the sidebar even without a local
+ * agent record. */
+const LONG_TITLE_CHARS = 24;
+
+/** Whether hovering `row` has anything useful to show beyond a short label. */
+export function canShowWorkRowHoverCard(
+	row: HoverWorkRow,
+	title: string,
+): boolean {
+	if (row.agent) return true;
+	const profile = row.direct?.source.profile;
+	if (profile !== undefined && profile !== LOCAL_BACKEND_PROFILE) return true;
+	return title.trim().length > LONG_TITLE_CHARS;
+}
+
+/** Formats a project's repository identity for display: `github.com/owner/repo`
+ * becomes `owner/repo`, falling back to the project name when no origin key is
+ * recorded. */
+export function formatWorkRowRepository(
+	project: Pick<Project, "name" | "repositoryKey"> | undefined,
+): string | undefined {
+	if (!project) return undefined;
+	const key = project.repositoryKey?.trim();
+	if (key) {
+		const slash = key.indexOf("/");
+		const path = slash > 0 ? key.slice(slash + 1).trim() : "";
+		if (path) return path;
+		return key;
+	}
+	const name = project.name.trim();
+	return name || undefined;
+}
+
+/** Resolves the synchronous metadata displayed inside a Work list row's hover
+ * card. Any unknown fact is omitted rather than guessed. */
+export function resolveWorkRowHoverInfo({
+	row,
+	title,
+	projects,
+	sshHosts,
+	launchPresentations,
+	observedPlace,
+}: {
+	readonly row: HoverWorkRow;
+	readonly title: string;
+	readonly projects: readonly Project[];
+	readonly sshHosts: readonly HoverSshHost[];
+	readonly launchPresentations: Readonly<
+		Record<string, HoverLaunchPresentation | undefined>
+	>;
+	readonly observedPlace?: "cloud";
+}): WorkRowHoverInfo {
+	const agent = row.agent?.app;
+	if (!agent) {
+		const profile = row.direct?.source.profile;
+		if (profile && profile !== LOCAL_BACKEND_PROFILE) {
+			const hostName =
+				sshHosts.find((host) => host.id === profile)?.name ?? profile;
+			return {
+				title,
+				environment: { kind: "server", label: hostName },
+			};
+		}
+		return { title };
+	}
+
+	const project = projects.find((each) => each.id === agent.projectId);
+	const repository = formatWorkRowRepository(project);
+	const branch = agent.branch.trim() || undefined;
+
+	let environment: WorkRowHoverInfo["environment"];
+	if (observedPlace === "cloud") {
+		environment = {
+			kind: "cloud",
+			label: cloudProvider(agent.provider)?.name ?? "Cloud",
+		};
+	} else {
+		const backendProfileId = agentManagerBackendProfileId(agent);
+		const isRemote =
+			project?.sshHostId !== undefined ||
+			(backendProfileId !== undefined &&
+				backendProfileId !== LOCAL_BACKEND_PROFILE);
+		if (isRemote) {
+			const hostName =
+				sshHosts.find((host) => host.id === project?.sshHostId)?.name ??
+				(backendProfileId && backendProfileId !== LOCAL_BACKEND_PROFILE
+					? backendProfileId
+					: undefined) ??
+				t("common.remote");
+			environment = { kind: "server", label: hostName };
+		} else {
+			environment = {
+				kind: "local",
+				label: t("common.backend.thisComputer"),
+			};
+		}
+	}
+
+	const expectedProfileId = agentTargetBackendProfileId(agent, projects);
+	const presentation = launchPresentations[agent.id];
+	const rawModel =
+		expectedProfileId !== undefined &&
+		presentation?.routeAuthority.profileId === expectedProfileId
+			? presentation.launchSelection?.model?.trim()
+			: undefined;
+	const model = rawModel ? humanizeModelId(rawModel) : undefined;
+
+	return {
+		title,
+		...(repository ? { repository } : {}),
+		...(branch ? { branch } : {}),
+		environment,
+		provider: {
+			id: agent.provider,
+			label: PROVIDERS[agent.provider].label,
+			...(model ? { model } : {}),
+		},
+	};
+}

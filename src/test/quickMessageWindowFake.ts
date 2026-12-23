@@ -6,7 +6,12 @@
 // move it with `focusQuickWindow`.
 import { act } from "@testing-library/react";
 import { vi } from "vitest";
-import type { QuickMessageAsk, QuickMessageIntent, QuickMessageState } from "@/lib/quickMessage/quickMessageProtocol";
+import type {
+	QuickMessageAsk,
+	QuickMessageIntent,
+	QuickMessageState,
+	QuickOpening,
+} from "@/lib/quickMessage/quickMessageProtocol";
 
 export const quickWindow = {
 	/** What the box told the main window, in order. */
@@ -84,12 +89,20 @@ export function quickBoxRun(): string {
 	return quickWindow.told[0]?.from ?? "";
 }
 
-/** What the box asked, without its run, leaving out that it opened or
- * closed. */
+/** What the box asked, without its run and the state it asked on, leaving
+ * out that it opened or closed. */
 export function quickAsks(): QuickMessageAsk[] {
 	return quickWindow.told
 		.filter((intent) => intent.kind !== "opened" && intent.kind !== "closed")
-		.map(({ from: _from, ...ask }) => ask as QuickMessageAsk);
+		.map(({ from: _from, on: _on, ...ask }) => ask as QuickMessageAsk);
+}
+
+/** The state each thing the box asked was done on, in order: its number,
+ * or its run and number where the run is not `host-1`. */
+export function quickAskedOn(): (number | string)[] {
+	return quickWindow.told
+		.filter((intent) => intent.kind !== "opened" && intent.kind !== "closed")
+		.map(({ on }) => (on.host === "host-1" ? on.rev : `${on.host}:${on.rev}`));
 }
 
 /** The last thing the box told the main window. */
@@ -97,9 +110,23 @@ export function lastQuickKind(): QuickMessageIntent["kind"] | undefined {
 	return quickWindow.told[quickWindow.told.length - 1]?.kind;
 }
 
-/** The main window answers with `state`. */
+/** The showing the box last said it opened for, as the main window names it
+ * in its states; none before the box said so. */
+export function quickOpening(): QuickOpening | undefined {
+	for (let at = quickWindow.told.length - 1; at >= 0; at -= 1) {
+		const intent = quickWindow.told[at];
+		if (intent?.kind === "opened") return { from: intent.from, count: intent.opening };
+	}
+	return undefined;
+}
+
+/** The main window answers with `state`, once it heard what the box said so
+ * far: for the showing the box last said it opened for, unless `state`
+ * names one itself. */
 export async function answerQuickWindow(state: QuickMessageState): Promise<void> {
+	await settleQuickWindow();
 	await act(async () => {
-		quickWindow.heard?.(state);
+		const opening = quickOpening();
+		quickWindow.heard?.({ ...(opening ? { opening } : {}), ...state });
 	});
 }

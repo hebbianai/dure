@@ -432,6 +432,19 @@ fn a_phone_brought_to_the_team_link_is_cut_off_and_not_told_it_was_removed() {
     assert!(hosted.asked.try_recv().is_err());
 }
 
+/// The list of sessions, with what the owner's agents ask, is the owner's
+/// phones' alone (#2011): a member who asks for it on the members' link is cut
+/// off before the gate is asked.
+#[test]
+fn a_members_token_reads_no_list_on_the_team_link() {
+    let hosted = Hosted::start(|method, _| panic!("{method}"));
+    let mut tls = hosted.session();
+    let hello = hello::encode_hello_for(&token("mdev-1", &[7; 32]), HubRequest::Catalog).unwrap();
+    tls.write_all(&hello).and_then(|()| tls.flush()).unwrap();
+    assert_eq!(end_of(&mut tls), End::Cut);
+    assert!(hosted.asked.try_recv().is_err());
+}
+
 /// A phone's chat kinds are no team kind. A member's token, or a paired
 /// phone's, that asks one on the team link is cut off before the gate is
 /// asked. Nothing on this link reaches a conversation, so nothing here can

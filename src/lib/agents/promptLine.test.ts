@@ -3,6 +3,7 @@ import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { formatDureSendHeader } from "@/lib/agents/dureSendHeader";
 import { lastPrompt, promptLine } from "@/lib/agents/promptLine";
 import { t } from "@/lib/i18n";
+import workMessages from "../../../crates/dure-app/testdata/work-message-v1.json";
 
 describe("promptLine", () => {
 	it("shows a dure send message's own words, whoever sent it", () => {
@@ -20,6 +21,11 @@ describe("promptLine", () => {
 				"## Review the plan",
 			);
 		}
+	});
+
+	it("shows a message sent in Work by the person's words", () => {
+		const [direct] = workMessages.messages;
+		expect(promptLine(direct.prompt)).toBe("Which one?");
 	});
 
 	it("keeps a header the person wrote about", () => {

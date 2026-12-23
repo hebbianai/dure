@@ -84,7 +84,8 @@ export function WorkSide({
 	onClearFilePreview?: () => void;
 	onClose: () => void;
 }) {
-	const hasTeam = useAgentRelations().managedBy(agent.id).length > 0;
+	const teamCount = useAgentRelations().managedBy(agent.id).length;
+	const hasTeam = teamCount > 0;
 	const hasPersonalTerminal = useWorkHasPersonalTerminal(rowKey);
 	const hasTerminal = Boolean(
 		rowKey && (hasPersonalTerminal || remembered === "terminal"),
@@ -179,13 +180,22 @@ export function WorkSide({
 								onClick={() => selectTab(tab)}
 								onKeyDown={onTabKeyDown}
 								className={cn(
-									"h-7 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 @max-sm/chat:px-1.5",
+									"inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 @max-sm/chat:px-1.5",
 									selected
 										? "bg-glass-tint-selected text-foreground"
 										: "text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground",
 								)}
 							>
 								{t(TAB_LABEL_KEY[tab])}
+								{tab === "team" && teamCount > 0 && (
+									<span
+										data-slot="work-side-team-count"
+										aria-hidden="true"
+										className="text-meta font-normal text-muted-foreground tabular-nums"
+									>
+										{teamCount}
+									</span>
+								)}
 							</button>
 						);
 					})}

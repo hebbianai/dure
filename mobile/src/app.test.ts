@@ -35,6 +35,8 @@ let pairOfflineError: unknown;
 let rejectNextAccountSwitch = false;
 /** Why the computer refuses the next agent setting; undefined applies it. */
 let refuseNextAgentSetting: string | undefined;
+/** Why the computer refuses the next agent removal; undefined removes it. */
+let refuseNextAgentRemove: string | undefined;
 /** The computer answers an applied setting before its catalog carries it:
  * the change lands after the next catalog read. */
 let catalogLagsAgentSetting = false;
@@ -588,6 +590,18 @@ vi.mock("@tauri-apps/api/core", () => ({
         if (catalogLagsAgentSetting) lateCatalog = publish;
         else publish();
         return Promise.resolve({ applied: true, detail: null, code: null });
+      }
+      case "hub_remove_agent": {
+        if (refuseNextAgentRemove !== undefined) {
+          const code = refuseNextAgentRemove;
+          refuseNextAgentRemove = undefined;
+          return Promise.resolve({ removed: false, detail: null, code });
+        }
+        const { agentId } = args.input as { agentId: string; actionId: string };
+        hubCatalogSessions = hubCatalogSessions?.filter(
+          (session) => session.presentation?.agentId !== agentId,
+        );
+        return Promise.resolve({ removed: true, detail: null, code: null });
       }
       case "hub_switch_session_account":
         if (rejectNextAccountSwitch) {
@@ -3536,7 +3550,7 @@ describe("승인 시 Face ID", () => {
    * cancelled something they did not.
    */
   it("시트를 쓸 수 없거나 확인에 실패하면 배너가 그렇게 말한다", async () => {
-    biometricAuth = () => Promise.reject("passcodeNotSet: Biometry unavailable");
+    biometricAuth = () => Promise.reject("Biometry unavailable");
     let root = await openWaitingForApproval();
     pick(root, '.dpad__key[aria-label="←"]').click();
     await settle();
@@ -4456,7 +4470,7 @@ describe("홈 화면", () => {
     expect(row.disabled).toBe(false);
     expect(row.textContent).toContain(t("settings.security.approvalBiometric"));
     expect(row.textContent).not.toContain("Face ID");
-    expect(row.getAttribute("aria-checked")).toBe("false");
+    expect(row.getAttribute("aria-checked")).toBe("true");
     expect(row.querySelector(".settings__row-detail")).toBeNull();
   });
 
@@ -4509,6 +4523,13 @@ describe("홈 화면", () => {
     pick(root, ".work-foot__settings").click();
     await settle();
 
+    // On by default, so the first tap turns it off.
+    settingsRow(root, "face-id").click();
+    await settle();
+    expect(reasons.splice(0)).toEqual([t("settings.security.disableApprovalBiometricReason")]);
+    expect(loadSettingsPreferences().approvalBiometric).toBe(false);
+    expect(settingsRow(root, "face-id").getAttribute("aria-checked")).toBe("false");
+
     settingsRow(root, "face-id").click();
     await settle();
     expect(reasons).toEqual([t("settings.security.enableApprovalBiometricReason")]);
@@ -4533,6 +4554,24 @@ describe("홈 화면", () => {
     expect(pick(root, ".toast--destructive").textContent).toBe(
       t("settings.security.biometricFailed"),
     );
+  });
+
+  /** #3572: Android says a phone has no passcode only when the sheet is asked. */
+  it("a tap on a phone with no passcode turns the row into what it is, and changes nothing", async () => {
+    biometricStatus = () =>
+      Promise.resolve({ isAvailable: false, biometryType: 1, errorCode: "biometryNotEnrolled" });
+    biometricAuth = () => Promise.reject({ code: "passcodeNotSet", message: "No screen lock is set." });
+    const root = await launch();
+    pick(root, ".work-foot__settings").click();
+    await settle();
+    expect(settingsRow(root, "face-id").disabled).toBe(false);
+
+    settingsRow(root, "face-id").click();
+    await settle();
+    expect(settingsRow(root, "face-id").disabled).toBe(true);
+    expect(settingsRow(root, "face-id").textContent).toContain(t("이 기기에서 사용할 수 없음"));
+    expect(root.querySelector(".toast--destructive")).toBeNull();
+    expect(loadSettingsPreferences().approvalBiometric).toBe(true);
   });
 
   it("네 설정 선택 화면이 한 저장값을 즉시 갱신한다", async () => {
@@ -4565,7 +4604,7 @@ describe("홈 화면", () => {
       fontSize: 15,
       scrollSpeed: "fast",
       haptics: true,
-      approvalBiometric: false,
+      approvalBiometric: true,
       alertDetails: true,
     });
   });
@@ -4713,7 +4752,7 @@ describe("홈 화면", () => {
     settingsRow(root, "face-id").focus();
     settingsRow(root, "face-id").click();
     await settle();
-    expect(settingsRow(root, "face-id").getAttribute("aria-checked")).toBe("true");
+    expect(settingsRow(root, "face-id").getAttribute("aria-checked")).toBe("false");
     expect(document.activeElement).toBe(settingsRow(root, "face-id"));
   });
 
@@ -6966,6 +7005,84 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(catalogReads()).toBe(before + 2);
     expect(root.querySelector(".session-row__muted")).not.toBeNull();
     expect(await menuLabels()).toContain(t("agentSetting.notifications.unmute"));
+  });
+
+  const removableRow = () => {
+    pairedLaptop();
+    hubCatalogSessions = [{
+      ...remoteSession(),
+      session_id: "hub-removable",
+      session_name: "broken-worker",
+      workspace_id: "agent-ide",
+      provider_id: "claude-code",
+      launch_program: null,
+      box_id: "this-laptop",
+      box_label: "맥북",
+      presentation: { kind: "agent", agentId: "agent-dead-1", removable: true },
+    }];
+  };
+  /** The list with that row, and its Remove up to the confirmation. */
+  const openRemovable = async () => {
+    const root = await openAllSessions();
+    const row = () =>
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) =>
+        node.textContent?.includes("broken-worker"),
+      );
+    const pressRemove = async () => {
+      await holdRow(row());
+      await settle();
+      const item = [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")]
+        .find((entry) => entry.textContent === t("agentRemove.action"));
+      expect(item).toBeDefined();
+      item?.click();
+      await settle();
+      expect(root.querySelector('[role="alertdialog"]')).not.toBeNull();
+    };
+    const press = async (button: string) => {
+      pick(root, button).click();
+      await settle();
+      expect(root.querySelector('[role="alertdialog"]')).toBeNull();
+    };
+    const removals = () => invocations.filter((entry) => entry.command === "hub_remove_agent");
+    return { root, row, pressRemove, press, removals };
+  };
+  const CONFIRM = ".confirm-dialog__button--confirm";
+
+  it("removes an agent from the row menu after the confirmation", async () => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });
+    removableRow();
+    const { root, row, pressRemove, press, removals: all } = await openRemovable();
+    const before = all().length;
+    const removals = () => all().slice(before);
+
+    await pressRemove();
+    await press(`.confirm-dialog__button:not(${CONFIRM})`);
+    expect(removals()).toEqual([]);
+
+    // The computer's refusal is said, and the row stays.
+    refuseNextAgentRemove = "source_retained";
+    await pressRemove();
+    await press(CONFIRM);
+    expect(root.textContent).toContain(t("agentRemove.refused.sourceRetained"));
+    expect(row()).toBeDefined();
+
+    await pressRemove();
+    await press(CONFIRM);
+    expect(removals()).toHaveLength(2);
+    expect(removals()[1]?.args).toMatchObject({ id: HUB_ID, input: { agentId: "agent-dead-1" } });
+    expect(root.querySelector(".toast--neutral")?.textContent).toBe(t("agentRemove.done"));
+    expect(row()).toBeUndefined();
+  });
+
+  it("removes nothing when the owner check after the confirmation does not pass", async () => {
+    // This phone has no way to check its owner, and the check is on by default.
+    removableRow();
+    const { row, pressRemove, press, removals } = await openRemovable();
+    const before = removals().length;
+    await pressRemove();
+    await press(CONFIRM);
+    expect(removals()).toHaveLength(before);
+    expect(row()).toBeDefined();
   });
 
   it("shows why the last attach was refused until a controlling attach succeeds", async () => {

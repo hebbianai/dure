@@ -59,6 +59,9 @@ pub(crate) struct AgentSpawnExecution<'a> {
     pub(crate) project_root: PathBuf,
     pub(crate) project_display_name: String,
     pub(crate) workspace_acquirer: &'a dyn WorkspaceAcquirer,
+    /// Whether a start in a folder its provider doesn't trust waits for the
+    /// person's answer in Dure instead of stopping at the provider's dialog.
+    pub(crate) hold_untrusted_folder: bool,
     pub(crate) launch: AgentSpawnLaunchExecution<'a>,
 }
 
@@ -97,6 +100,18 @@ pub(crate) trait AgentSpawnProviderStatePreparer: Send + Sync {
         _workspace: &'a Path,
     ) -> WorkspaceTrustFuture<'a> {
         Box::pin(async { Err("workspace_trust_unavailable".to_string()) })
+    }
+
+    /// Carries the person's trust in `folder` from their other accounts to the
+    /// one this launch uses, where the provider would ask again. Says whether
+    /// it recorded anything.
+    fn carry_account_trust<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+        _folder: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        Box::pin(async { Ok(false) })
     }
 
     /// Carries the provider's recorded trust in a repository to `worktree`,
@@ -151,6 +166,20 @@ impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<Sqlit
             provider_id,
             execution_profile,
             worktree,
+        ))
+    }
+
+    fn carry_account_trust<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        execution_profile: &'a AgentExecutionProfileV1,
+        folder: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        Box::pin(ProviderCredentialProfileRegistry::carry_account_trust(
+            self,
+            provider_id,
+            execution_profile,
+            folder,
         ))
     }
 }
@@ -361,6 +390,11 @@ pub(crate) trait StructuredAgentSessionLauncher: Send + Sync {
     fn start_turn(&self, request: StructuredAgentPromptRequest) -> StructuredPromptFuture<'_>;
 }
 
+/// The key Hmux's launch ledger holds a Run's terminal launch under.
+pub(crate) fn launch_key(operation_id: &OperationIdV1) -> String {
+    format!("spawn-runtime:{}", operation_id.as_str())
+}
+
 pub(crate) async fn authorize(
     store: &SqliteDomainStore,
     backend_id: &str,
@@ -529,7 +563,7 @@ fn requires_client_action(recovery: &AgentSpawnRecoveryDirectiveV1) -> bool {
     )
 }
 
-async fn prepare_stage(
+pub(crate) async fn prepare_stage(
     store: &SqliteDomainStore,
     receipt: &AgentSpawnJournalReceiptV1,
     stage: AgentSpawnStageV1,
@@ -712,10 +746,7 @@ async fn execute_prepared_stage(
             let launch_prompt_carried = initial_prompt.is_some();
             let launch = WorkflowSessionLaunchRequestV1 {
                 runtime_kind_id: runtime.runtime_kind_id.clone(),
-                launch_idempotency_key: format!(
-                    "spawn-runtime:{}",
-                    receipt.plan.operation_id.as_str()
-                ),
+                launch_idempotency_key: launch_key(&receipt.plan.operation_id),
                 session_id: session_id.into(),
                 workspace_id: receipt.plan.workspace_id.as_str().into(),
                 provider_id: receipt.plan.request.provider_id.clone(),
@@ -746,6 +777,13 @@ async fn execute_prepared_stage(
                     &receipt.plan.request.execution_profile,
                 )
                 .await?;
+            let _ = provider_state_preparer
+                .carry_account_trust(
+                    &receipt.plan.request.provider_id,
+                    &receipt.plan.request.execution_profile,
+                    Path::new(workspace_root),
+                )
+                .await;
             // Only a worktree Dure made takes on its repository's trust. When
             // it cannot, the provider asks as before, which the gate names.
             if matches!(
@@ -771,6 +809,34 @@ async fn execute_prepared_stage(
                         kind,
                         launch_prompt_carried,
                     });
+            let untrusted = startup_gate
+                .as_ref()
+                .is_some_and(|gate| gate.kind == AgentSpawnStartupGateKindV1::WorkspaceTrust);
+            if untrusted && execution.hold_untrusted_folder {
+                if let Some(folder) = crate::folder_questions::whole_path(workspace_root) {
+                    store
+                        .hold_agent_start(&dure_app::HeldAgentStartV1 {
+                            operation_id: receipt.operation_id.clone(),
+                            folder: folder.clone(),
+                            prompt: body.prompt.clone(),
+                            held_at_ms: clock_ms()?,
+                        })
+                        .await
+                        .map_err(store_error)?;
+                    return append(
+                        store,
+                        &receipt,
+                        AgentSpawnJournalEventBodyV1::StageFailed {
+                            stage: AgentSpawnStageV1::RuntimeLaunch,
+                            attempt,
+                            error_code: crate::folder_questions::WAITING.into(),
+                            error_detail: crate::folder_questions::waiting_detail(&folder),
+                            may_have_written: None,
+                        },
+                    )
+                    .await;
+                }
+            }
             match launcher
                 .launch_with_provider_state(launch.clone(), provider_state_environment, None)
                 .await
@@ -1735,7 +1801,7 @@ fn delivery_evidence_id(evidence: &dure_app::WorkflowPromptDeliveryEvidenceV1) -
     format!("delivery-{}", &digest[..32])
 }
 
-async fn append(
+pub(crate) async fn append(
     store: &SqliteDomainStore,
     receipt: &AgentSpawnJournalReceiptV1,
     body: AgentSpawnJournalEventBodyV1,

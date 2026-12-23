@@ -11,7 +11,7 @@ import { setLang, t } from "@/lib/i18n";
 import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene") ?? "project";
-const provider = new URLSearchParams(location.search).get("provider") === "claude" ? "claude" : "codex";
+const provider = new URLSearchParams(location.search).get("provider") === "claude" || scene === "failed" ? "claude" : "codex";
 const accountId = provider + "-personal";
 const narrow = scene === "narrow";
 if (scene === "cloud") setLang("en");
@@ -24,6 +24,11 @@ bridge.invoke = async (command, args = {}) => {
   if (command === "local_repository_status") return { status: "repository" };
   if (command === "dure_backend_request") {
     if (args.operation === "agent_spawn.suggest_name") return answer({ schemaVersion: 1, name: "review-the-cache" });
+    if (args.operation === "agent_spawn.start" && scene === "failed") return answer({ schemaVersion: 1, receipt: {
+      schemaVersion: 1, operationId: "start-1", state: "retry_required", terminalCode: null,
+      recovery: { kind: "retry_required", stage: "structured_launch", error_code: "claude_conversation_host_attach_failed", error_detail: "host_exited_before_ready: capability_boundary_mismatch" },
+      plan: { agentId: "agent-1", request: { agentName: "review-the-cache" }, authority: { backendId: route.backend.id, backendGeneration: route.backend.generation } },
+    } });
     if (args.operation === "agent_spawn.start") throw new Error("Capture never starts an agent");
     if (args.operation === "provider_recovery.get") return answer({ schemaVersion: 1, providerId: provider, policy: null,
       profiles: [{ schemaVersion: 1, providerId: provider, referenceId: accountId, credentialGeneration: "credential-1" }],
@@ -49,7 +54,7 @@ useStore.setState((state) => ({ projects: scene === "empty" ? [] : [project], ag
   uiPrefs: { ...state.uiPrefs, defaultProvider: provider },
 }));
 useWorkNewStore.setState({ open: true, choices: { projectId: scene === "empty" ? null : project.id, hostId: null,
-  provider, accountId, model: null, effort: null, permission: "inherit", name: null, reportsTo: null,
+  provider, accountId: scene === "failed" ? null : accountId, model: null, effort: null, permission: "inherit", name: null, reportsTo: null,
 } });
 useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ body: scene === "empty" ? "" : "Review the cache and explain why the refresh is slow." }));
 createRoot(document.getElementById("root")!).render(
@@ -58,6 +63,18 @@ createRoot(document.getElementById("root")!).render(
     <main className="relative min-w-0 flex-1"><WorkMain /></main>
   </div>,
 );
+if (scene === "failed") {
+  // Sends the note once, then opens the details of the failure.
+  let sent = false;
+  const step = () => {
+    const form = document.querySelector("form");
+    const view = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("common.viewErrorDetails")}"]`);
+    if (view) return view.click();
+    if (form && !sent) { sent = true; form.requestSubmit(); }
+    setTimeout(step, 100);
+  };
+  setTimeout(step, 500);
+}
 if (scene === "menu") {
   const show = () => {
     const button = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("work.new.runSettings")}"]`);

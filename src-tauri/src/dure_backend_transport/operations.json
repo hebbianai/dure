@@ -42,6 +42,7 @@
 		"agent_runtime.transition": "agent_runtime.transition",
 		"agent_runtime.wake": "agent_runtime.wake",
 		"agent_spawn.apply": "agent_spawn.apply",
+		"agent_spawn.discard": "agent_spawn.discard.v1",
 		"agent_spawn.list": "agent_spawn.list",
 		"agent_spawn.parents": "agent_spawn.parents.v1",
 		"agent_spawn.preview": "agent_spawn.preview.v2",
@@ -81,6 +82,8 @@
 	"local": {
 		"agent_runtime.native_session.resolve.v1": "agent_runtime.native_session.resolve.v1",
 		"agent_spawn.cloud_environments": "agent_spawn.cloud.v1",
+		"agent_spawn.folder_question.settle": "agent_spawn.folder_questions.v1",
+		"agent_spawn.folder_questions": "agent_spawn.folder_questions.v1",
 		"client_link.consent.ask": "client_link.v1",
 		"client_link.consent.put": "client_link.v1",
 		"client_link.consent.remove": "client_link.v1",
@@ -90,6 +93,7 @@
 		"client_link.relay.put": "client_link.relay.v1",
 		"client_link.relay.remove": "client_link.relay.v1",
 		"provider_credential_profile.clear_name": "provider_credential_profile.clear_name.v1",
+		"provider_credential_profile.forget": "provider_credential_profile.forget.v1",
 		"provider_credential_profile.rename": "provider_credential_profile.rename.v1",
 		"provider_credential_profile.servers.copy": "provider_credential_profile.servers.v1",
 		"provider_credential_profile.servers.list": "provider_credential_profile.servers.v1"
@@ -133,6 +137,7 @@
 		"team.personal_file": "team.v1",
 		"team.personal_open": "team.v1",
 		"team.personal_query": "team.v1",
+		"team.personal_secret": "team.personal_secret.v1",
 		"team.personal_switch": "team.v1",
 		"team.personal_upload": "team.v1",
 		"team.personal_watch": "team.v1",

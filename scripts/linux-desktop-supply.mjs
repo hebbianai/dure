@@ -90,6 +90,23 @@ function verifyStaticBinary(root, target, binary) {
   run("sh", [path.join(root, "scripts/verify-static-linux-binary.sh"), target, binary], { cwd: root });
 }
 
+/**
+ * An SSH host files each Hmux runtime under its build id, so every binary of a
+ * tree must carry the id its install.json names, never the id of the sidecar
+ * build that shared its build directory.
+ */
+function requireOwnBuildId(tree) {
+  const { buildId } = JSON.parse(fs.readFileSync(path.join(tree, "install.json"), "utf8"));
+  if (typeof buildId !== "string" || !buildId) {
+    throw new Error(`Linux desktop supply's ${tree} names no build id`);
+  }
+  for (const name of SIDECARS) {
+    if (!fs.readFileSync(path.join(tree, "bin", name)).includes(buildId)) {
+      throw new Error(`Linux desktop supply's ${tree} ${name} was not built with its build id ${buildId}`);
+    }
+  }
+}
+
 function verifyProductRuntime(root, binary) {
   run("sh", [path.join(root, "scripts/verify-hmux-product-runtime.sh"), "execute", binary], { cwd: root });
 }
@@ -121,32 +138,44 @@ export function supplyLinuxDesktop({
       stdio: ["ignore", "ignore", "inherit"],
     });
   }
-  for (const linux of LINUX_ARCHITECTURES) {
-    const target = muslTarget(linux);
-    const directory = path.join(output, "sidecars", target);
-    fs.mkdirSync(directory, { recursive: true });
-    execute("sh", ["scripts/stage-hmux-runtime.sh", "release"], {
+  // The sidecars and the SSH trees build the same crates for each target, so
+  // they share one Cargo build directory and the trees reuse what the sidecars
+  // compiled. It is made for this supply and removed after it: no other run's
+  // or cache's output enters these builds. Only hmux-runtime and hmux-cli read
+  // a build id, and their build scripts rerun when it changes.
+  const buildBase = path.resolve(root, environment.CARGO_TARGET_DIR || "hmux/target");
+  fs.mkdirSync(buildBase, { recursive: true });
+  const buildDirectory = fs.mkdtempSync(path.join(buildBase, "linux-supply-build-"));
+  const buildEnvironment = { ...hostEnvironment, CARGO_BUILD_BUILD_DIR: buildDirectory };
+  try {
+    for (const linux of LINUX_ARCHITECTURES) {
+      const target = muslTarget(linux);
+      const directory = path.join(output, "sidecars", target);
+      fs.mkdirSync(directory, { recursive: true });
+      execute("sh", ["scripts/stage-hmux-runtime.sh", "release"], {
+        cwd: root,
+        env: {
+          ...buildEnvironment,
+          CARGO_BUILD_TARGET: target,
+          HMUX_SKIP_TAURI_STAGE: "1",
+          HMUX_STAGE_ARTIFACT_DIR: directory,
+        },
+      });
+    }
+    // An SSH host keeps each Hmux build id immutable. These trees take the id a
+    // clean release build gets, `<version>+<revision>.dure`, because the macOS
+    // app ships these same bytes rather than a build of its own.
+    execute("sh", ["scripts/stage-hmux-remote-resources.sh", "release"], {
       cwd: root,
-      env: {
-        ...hostEnvironment,
-        CARGO_BUILD_TARGET: target,
-        HMUX_SKIP_TAURI_STAGE: "1",
-        HMUX_STAGE_ARTIFACT_DIR: directory,
-      },
+      env: { ...buildEnvironment, HMUX_REMOTE_TRIPLES: targets.join(" ") },
     });
+  } finally {
+    fs.rmSync(buildDirectory, { recursive: true, force: true });
   }
-  // An SSH host keeps each Hmux build id immutable. These trees take the id a
-  // clean release build gets, `<version>+<revision>.dure`, because the macOS
-  // app ships these same bytes rather than a build of its own.
-  execute("sh", ["scripts/stage-hmux-remote-resources.sh", "release"], {
-    cwd: root,
-    env: { ...hostEnvironment, HMUX_REMOTE_TRIPLES: targets.join(" ") },
-  });
   for (const target of targets) {
-    copyTree(
-      path.join(root, "src-tauri/resources/hmux-remote", target),
-      path.join(output, "hmux-remote", target),
-    );
+    const tree = path.join(output, "hmux-remote", target);
+    copyTree(path.join(root, "src-tauri/resources/hmux-remote", target), tree);
+    requireOwnBuildId(tree);
   }
   const helper = supplyHelper(root);
   for (const entry of [...targets, "artifact"]) {

@@ -89,6 +89,23 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		});
 	});
 
+	it("updates the phone title when an unopened Run learns its schedule name", () => {
+		mocks.history = { entries: [], loadState: "ready" };
+		const run = {
+			...agent, name: "scheduled-aaaaaaaaaaaa", nameSupplied: false,
+			worktreePath: `/repo/.worktrees/automation-${"a".repeat(64)}`,
+		};
+		useStore.setState({ agents: [run] });
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const title = () => lastSent(send).placements["hmux-1"].title;
+		expect(title()).not.toContain("automation-");
+		act(() => useStore.setState({ agents: [{ ...run, scheduleName: "Morning triage" }] }));
+		expect(title()).toBe("Morning triage");
+		act(() => useStore.setState({ agents: [{ ...run, scheduleName: "Morning triage", displayName: "Mine" }] }));
+		expect(title()).toBe("Mine");
+	});
+
 	it("keeps both repository readers current without redrawing the window", () => {
 		const status = vi.spyOn(git, "useHubGitStatus").mockImplementation(() => {});
 		const patch = vi.spyOn(diff, "useHubFileDiff").mockImplementation(() => {});
@@ -278,6 +295,29 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			},
 		}));
 		expect(approval()).toBeUndefined();
+	});
+
+	/** #2011: the phone's alert says what the agent asks. */
+	it("publishes the Host's pending question and drops it once answered", () => {
+		const questionRequest = {
+			questions: [{ question: "Which database?", options: [{ label: "PostgreSQL" }, { label: "SQLite" }] }],
+		};
+		const waiting = {
+			terminalEpoch: "terminal-1", revision: "4", observedThroughOutputSeq: "9",
+			lifecycle: "running", activity: "waiting", attention: "input_required",
+			attentionId: "attention-8", source: "provider_event", questionRequest,
+		} as const;
+		useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: waiting } });
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const question = () => lastSent(send).placements["hmux-1"].presentation?.question;
+		expect(question()).toEqual({ attentionId: "attention-8", request: questionRequest });
+		act(() => useStore.setState({
+			sessionAgentRuntimeState: {
+				[agent.sessionId]: { ...waiting, revision: "5", activity: "working", attention: "none", attentionId: undefined, questionRequest: undefined },
+			},
+		}));
+		expect(question()).toBeUndefined();
 	});
 
 	/** #882: the phone says a dialog is open in the agent's terminal while

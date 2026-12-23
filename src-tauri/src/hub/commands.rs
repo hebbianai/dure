@@ -9,6 +9,7 @@ use super::host;
 use super::host_state::HostStateCell;
 use super::phones::{self, Cut, Hubs, PairingOffer};
 use super::removed_phones::{self, Asks, Removal, RemovedPhone, RemovedPhones, Tried};
+use dure_hub_protocol::agent_remove::{AgentRemoveRefusal, HubAgentRemoveResult};
 use dure_hub_protocol::agent_setting::{AgentSettingRefusal, HubAgentSettingResult};
 use dure_hub_protocol::git_status::BranchFacts;
 use dure_hub_protocol::session_account::{
@@ -20,6 +21,7 @@ use dure_hub_protocol::{
     GitBranch, GitCommit, GitFileChange, GitReview, GitReviewer, HubFileDiffResult,
     HubGitStatusResult,
 };
+use dure_phone_hub::agent_remove::PendingAgentRemove;
 use dure_phone_hub::agent_setting::PendingAgentSetting;
 use dure_phone_hub::app_host::task::HostTask;
 use dure_phone_hub::devices::PairedDevice;
@@ -55,6 +57,8 @@ pub struct HubState {
     pub pending_account: Arc<PendingSessionAccount>,
     /// Agent settings waiting for the screen to apply them.
     pub pending_agent_setting: Arc<PendingAgentSetting>,
+    /// Agent removals waiting for the screen to apply them.
+    pub pending_agent_remove: Arc<PendingAgentRemove>,
     /// The widths the windows read while the app is attached to no hub: none,
     /// in a generation of their own.
     terminal_widths: dure_phone_hub::terminal_width::TerminalWidths,
@@ -1247,6 +1251,41 @@ pub fn hub_agent_setting_result(
     state
         .pending_agent_setting
         .settle(&request_id, result.into_result())
+}
+
+/// The screen's answer to a phone's agent removal request.
+#[tauri::command]
+pub fn hub_agent_remove_result(
+    state: tauri::State<'_, HubState>,
+    request_id: String,
+    result: HubAgentRemoveReply,
+) -> bool {
+    state
+        .pending_agent_remove
+        .settle(&request_id, result.into_result())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubAgentRemoveReply {
+    removed: bool,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    code: Option<AgentRemoveRefusal>,
+}
+
+impl HubAgentRemoveReply {
+    fn into_result(self) -> HubAgentRemoveResult {
+        if self.removed {
+            return HubAgentRemoveResult::removed();
+        }
+        HubAgentRemoveResult::refused(
+            self.detail
+                .unwrap_or_else(|| "Could not remove the agent".to_string()),
+            self.code.unwrap_or(AgentRemoveRefusal::RemoveFailed),
+        )
+    }
 }
 
 /// What the screen sends back. Not the protocol type, for the reason

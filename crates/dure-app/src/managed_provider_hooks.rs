@@ -381,9 +381,9 @@ pub fn managed_hook_integration_v1(
             };
             let mut files = vec![
                 hook(launch.hook),
+                file(launch.extension),
                 file(HOOK_EXTENSION),
                 file(REPORT),
-                file(launch.extension),
             ];
             files.extend(launch.extension_files.iter().copied().map(file));
             if launch.beside.is_some() {
@@ -400,7 +400,11 @@ pub fn managed_hook_integration_v1(
                 "#!/bin/sh\nset -eu\nprovider=$1\nshift\nexec \"$provider\" --extension {} \"$@\"\n",
                 quote(&path(extension.name)),
             );
-            (vec![extension], "managed-pi-launch.sh", script)
+            (
+                vec![extension, file(REPORT)],
+                "managed-pi-launch.sh",
+                script,
+            )
         }
         ("openclaude", None) => {
             let settings = path(OPENCLAUDE_SETTINGS_FILE);
@@ -452,6 +456,10 @@ pub fn managed_hook_integration_v1(
         }
         _ => unreachable!("every provider in MANAGED_HOOK_PROVIDERS_V1 has an arm"),
     };
+    // Each arm lists a script before the siblings it imports. They are written
+    // the other way round: a script that starts while an update is written
+    // finds siblings at least as new as itself.
+    files.reverse();
     files.push(ManagedHookFileV1 {
         name: launcher,
         contents: script.into_bytes(),
@@ -869,12 +877,35 @@ mod tests {
                     path: format!("/home/a b/.dure/channel/{}", launcher.name),
                 }
             );
-            let hook = std::str::from_utf8(&integration.files[0].contents).unwrap();
-            assert!(hook.contains("\"/opt/dure/hmux-runtime\""), "{provider}");
+            let scripts: Vec<_> = integration
+                .files
+                .iter()
+                .map(|file| std::str::from_utf8(&file.contents).unwrap())
+                .collect();
+            let hook = scripts
+                .iter()
+                .find(|script| script.contains("\"/opt/dure/hmux-runtime\""));
+            assert!(hook.is_some(), "{provider}");
             assert!(
-                !hook.contains("__DURE_HMUX_RUNTIME_EXECUTABLE__"),
+                scripts
+                    .iter()
+                    .all(|script| !script.contains("__DURE_HMUX_RUNTIME_EXECUTABLE__")),
                 "{provider}"
             );
+            // A script does not load without its siblings, so each is written
+            // before the script that imports it.
+            for (index, script) in scripts.iter().enumerate() {
+                for import in script.split("from \"./").skip(1) {
+                    let sibling = import.split('"').next().unwrap();
+                    assert!(
+                        integration.files[..index]
+                            .iter()
+                            .any(|file| file.name == sibling),
+                        "{provider}: {} imports {sibling}",
+                        integration.files[index].name
+                    );
+                }
+            }
         }
     }
 

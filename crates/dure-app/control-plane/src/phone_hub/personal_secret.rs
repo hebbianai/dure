@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use hmux_client::ProcessDescriptor;
 use tokio::net::UnixStream;
 
-use dure_app::DomainStore as _;
+use dure_app::{AgentIdV1, DomainStore as _};
 use dure_team::ask::{AskResponse, AskState, Question};
 use dure_team::id::{AgentRef, ClientId, ResourceId};
 use serde::de::{Deserializer, Visitor};
@@ -47,7 +47,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::notices::{self, Sender};
-use super::personal_ops::{opened, personal_error};
+use super::personal_ops::{here, opened, personal_error, withdraw_removed};
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::team::{Decided, Said};
@@ -407,6 +407,14 @@ impl Secrets {
         }
     }
 
+    /// Ends every value held for `agent`.
+    fn end_all_of(&self, agent: &AgentRef, how: Ended) {
+        let (mut kept, now_ms) = self.0.kept();
+        for given in kept.iter_mut().filter(|it| &it.agent == agent) {
+            given.end(how, now_ms);
+        }
+    }
+
     fn cards_in(&self, conversation: &ResourceId) -> Vec<Value> {
         let (kept, _) = self.0.kept();
         kept.iter()
@@ -668,6 +676,11 @@ fn refused(reason: &str) -> BackendDispatchError {
     BackendDispatchError::terminal("team_refused").with_details(json!({ "reasonCode": reason }))
 }
 
+/// The answer to this operation anywhere but this computer's socket.
+pub(crate) fn elsewhere() -> BackendDispatchError {
+    refused("this_socket_only")
+}
+
 fn agent_ref(agent: &Sender) -> Result<AgentRef, BackendDispatchError> {
     AgentRef::new(agent.agent_id.as_str()).map_err(|_| refused("not_an_agent"))
 }
@@ -774,6 +787,13 @@ async fn give_value(state: &ServiceState, give: Give) -> Result<Value, BackendDi
     if !card.open {
         return Err(refused("settled"));
     }
+    // Its agent was removed while nothing withdrew the card yet.
+    if !here(state, &card.agent).await? {
+        if let Ok(agent) = AgentIdV1::new(card.agent.as_str()) {
+            withdraw_removed(state, &agent).await?;
+        }
+        return Err(refused("settled"));
+    }
     let given = Given {
         conversation: conversation.clone(),
         seq,
@@ -812,6 +832,12 @@ async fn give_value(state: &ServiceState, give: Give) -> Result<Value, BackendDi
             Err(personal_error(error))
         }
     }
+}
+
+/// Takes back each value held for `agent`, which this backend removed: no
+/// command of it fetches one any more.
+pub(super) fn take_back_all(state: &ServiceState, agent: &AgentRef) {
+    secrets(state).end_all_of(agent, Ended::TakenBack);
 }
 
 /// The client id of the person's answer to one card: the same each time,

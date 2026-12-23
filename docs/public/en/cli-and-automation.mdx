@@ -104,6 +104,43 @@ From an agent's pane the desktop notification is titled with that agent and its 
 
 The sender is self-declared: as with `dure send`, any program running as your user can send a message as one of your agents. On a server or SSH host, a message reaches your desktop while Dure on your computer runs an agent through that host's Dure backend, and an agent's message reaches your phone through your computer, which names the server ("via build box"); the command there reports `phone: not_sent (no_phone)`. Otherwise nothing shows it and the command exits 1.
 
+## Give an agent's command a password, key or code
+
+When a command needs a secret, the agent runs it with `dure secret run`, and you type the value into a card in Work. Only that command gets it, in one environment variable. The agent sees what the command prints:
+
+```sh
+dure secret run NPM_TOKEN="npm token" -- npm publish
+```
+
+The command runs as written, without a shell, so it is a program that reads the variable itself, such as `psql` reading `PGPASSWORD`, or a script that does. The first run asks and ends at once. Your conversation with the agent shows a card with the label, the exact command and its folder. When you press **Give once**, the agent is told, and it runs the same command in the same folder again. The command then gets the value, and what it prints comes back with `[NPM_TOKEN]` in its place. Until the value is used, **Take it back** drops it. You can decline instead.
+
+The value goes when the command succeeds, when you take it back, an hour after you gave it, when you remove the agent, or when Dure's backend stops. Removing the agent also withdraws its open cards and questions. A command that fails can run again with it within that hour. Another agent, name, command or folder asks you again. The value is one line of 4 to 4,096 bytes. A value of several lines, such as a key file, isn't taken yet.
+
+What Dure does:
+
+- It keeps the value in memory only, on this computer, and nothing writes it to a file, a log or a message.
+- It hands the value only to the agent's own terminal session, and to what that session starts, for the command the card showed.
+- It refuses a command that already holds what looks like a key, and one over 1 KiB, which belongs in a script.
+
+What it can't do:
+
+- **An agent that sets out to get the value can.** It wrote the command, so a command can send the value anywhere or print it encoded.
+- **Everything the agent's session starts is trusted**, the same as the agent itself.
+- **While the command runs, its own programs and other programs running as your user can read its environment.** Dure's own view of the programs you run shows environment variables by name, never their values.
+- **The output filter catches only the value as it is**, not encoded or split into pieces. A script's name doesn't tell you what the script does.
+- **Some commands keep it themselves.** A sign-in command may write it to a file the agent can read later.
+- **What the command leaves running keeps it.** Its output after the command ended isn't shown.
+- **Dure never puts the value on the clipboard**, but if you paste it, it's on the clipboard, where the agent's shell can read it.
+- **On Linux, Dure relies on its own folder of releases.** When Dure updates, the new backend takes over each agent's terminal from the one it replaces once it has checked that one. On macOS it checks Dure's signature. On Linux it checks that the backend runs from the folder Dure installs its releases in, which your user can write to.
+
+When Dure updates while an agent runs, the agent goes on using values in the same terminal. In some cases `dure secret run` says the agent's terminal must be restarted first:
+
+- the agent was started by a Dure from before this feature;
+- Dure's backend stopped without an update, or the update came from a build that isn't a Dure release, such as one built from source;
+- on Linux, a kernel older than 6.5.
+
+For now this works for an agent in a terminal pane on this computer, not on a server, and the card is in Work only. Your phone shows that the agent asked, not the card.
+
 ## Move between agents from a terminal
 
 `dure tui` lists your agents across Spaces with their state, account and project, including over SSH without the app. Select one and press Enter to attach. Press `Ctrl-\` then `d` to detach and return to the list; the agent keeps running. Without the app on that machine, the account reads `unknown` and the project is the name of the agent's working folder.

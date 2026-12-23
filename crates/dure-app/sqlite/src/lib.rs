@@ -64,6 +64,7 @@ mod client_outbox;
 mod client_views;
 mod conversation_account;
 mod error;
+mod held_agent_starts;
 mod operations;
 mod orchestration;
 mod personal_nudges;
@@ -87,11 +88,13 @@ pub use schema::{StoreBackupsSummary, migration_backups_summary};
 mod session_agents;
 mod session_checkout;
 pub mod slow_statements;
+mod tool_call_input;
 mod work_claims;
 mod workflow;
 mod workflow_effect_bindings;
 mod workflow_graph;
 mod workspace_catalog;
+mod write_receipts;
 
 pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
 pub use agent_runtime_close::RestingTurn;
@@ -99,6 +102,7 @@ pub use agent_runtime_transition::AgentRuntimeStateSnapshotV1;
 pub use agent_spawn::AgentSpawnListing;
 pub use agent_timeline::{AgentTimelineMark, AgentTimelineRowKey};
 pub use session_checkout::SessionCheckoutAdmission;
+pub use write_receipts::{KEPT_SOURCE_RECEIPTS, WriteReceiptTrim, WriteReceiptTrimStep};
 
 pub use orchestration::{
     ExistingSessionRunAuthority, MAX_ORCHESTRATION_CONTEXT_BATCH_ITEMS,
@@ -276,6 +280,15 @@ impl SqliteDomainStore {
 
     pub fn database_path(&self) -> &Path {
         &self.path
+    }
+
+    /// Takes `trim` one short batch further.
+    pub async fn trim_write_receipts(
+        &self,
+        trim: &mut WriteReceiptTrim,
+        now_ms: i64,
+    ) -> Result<WriteReceiptTrimStep, DomainStoreErrorV1> {
+        write_receipts::trim_batch(&self.pool, trim, now_ms).await
     }
 
     /// Removes the upgrade backups this store no longer needs.

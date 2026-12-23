@@ -101,9 +101,23 @@ pub(crate) async fn receipt_on(
     .map(|source| decode(&source)).transpose()
 }
 
-/// How many characters of queued input a page shows (`substr` counts
-/// characters).
+/// How many characters of queued input a page shows.
 const PREVIEW_CHARS: usize = 512;
+
+/// How many characters of queued input a page reads to preview it (`substr`
+/// counts characters): the instructions Dure writes ahead of a message sent
+/// in Work, and the preview after them.
+const PREVIEW_SOURCE_CHARS: usize = 4096;
+
+/// The beginning of what `text` says to a person.
+fn preview(text: &str) -> String {
+    let work = dure_app::work_message_preview(text);
+    work.as_deref()
+        .unwrap_or(text)
+        .chars()
+        .take(PREVIEW_CHARS)
+        .collect()
+}
 
 pub(crate) async fn pending_on(
     connection: &mut SqliteConnection,
@@ -118,11 +132,11 @@ pub(crate) async fn pending_on(
     }
     let eligible = not_unconfirmed_fallback_sql(4);
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT client_message_id, queued_sequence, substr(json_extract(record_json, '$.intent.input'), 1, ?3) AS preview \
+        "SELECT client_message_id, queued_sequence, substr(json_extract(record_json, '$.intent.input'), 1, ?3) AS source \
          FROM agent_queued_turns AS queued WHERE interaction_session_id = ?1 AND state = 'queued' AND queued_sequence > ?2 \
          AND {eligible} ORDER BY queued_sequence LIMIT 65",
     )))
-    .bind(session.as_str()).bind(after_sequence).bind(PREVIEW_CHARS as i64)
+    .bind(session.as_str()).bind(after_sequence).bind(PREVIEW_SOURCE_CHARS as i64)
     .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE).fetch_all(&mut *connection).await
     .map_err(|error| map_sqlx("read_queued_turns", error))?;
     let has_more = rows.len() > 64;
@@ -139,14 +153,13 @@ pub(crate) async fn pending_on(
                 .map_err(|error| corrupt_identifier("queued input", error))?;
             // Dure's notice says what waits in it now, from its outcomes.
             let (notice, preview) = match notices.get(&client_message_id) {
-                Some((notice, text)) => (
-                    Some(notice.clone()),
-                    text.chars().take(PREVIEW_CHARS).collect(),
-                ),
+                Some((notice, text)) => (Some(notice.clone()), preview(text)),
                 None => (
                     from_remote.get(&client_message_id).cloned(),
-                    row.try_get("preview")
-                        .map_err(|error| map_sqlx("read_queued_turns", error))?,
+                    preview(
+                        row.try_get("source")
+                            .map_err(|error| map_sqlx("read_queued_turns", error))?,
+                    ),
                 ),
             };
             Ok(AgentQueuedInputV1 {
@@ -167,7 +180,7 @@ pub(crate) async fn pending_on(
             && let Some((notice, text)) = read.notice
         {
             input.notice = Some(notice);
-            input.preview = text.chars().take(PREVIEW_CHARS).collect();
+            input.preview = preview(&text);
         }
     }
     let next_after = has_more.then(|| inputs.last().expect("full queue page").sequence);

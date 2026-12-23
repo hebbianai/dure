@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { answered, newOffer, newResult } from "../qa/newAgentFixture";
+import { answered, newFailed, newOffer, newResult } from "../qa/newAgentFixture";
 import { createNewAgentView, type NewAgentPorts } from "./newAgentView";
 import { keepNew, NEW_DRAFT_KEY, readNew } from "./newAgent";
 import { t } from "./i18n";
@@ -391,6 +391,57 @@ describe("phone New", () => {
 		});
 		expect(second.ports.start).not.toHaveBeenCalled();
 		expect(second.ports.opened).toHaveBeenCalledWith("computer", newResult);
+	});
+	it("gives the draft back once the agent was removed before it started", async () => {
+		const first = setup({
+			start: vi.fn(async () => {
+				throw new Error("lost");
+			}),
+		});
+		await settle();
+		first.write("Keep this note");
+		first.send().click();
+		await settle();
+		expect(readNew(localStorage)?.attempt).toBeDefined();
+		const second = setup({
+			status: vi.fn(async () =>
+				answered({
+					...newResult,
+					receipt: {
+						...newResult.receipt!,
+						state: "failed",
+						terminalCode: "agent_spawn_discarded",
+					},
+				}),
+			),
+		});
+		await settle();
+		expect(second.ports.start).not.toHaveBeenCalled();
+		expect(readNew(localStorage)?.attempt).toBeUndefined();
+		expect(second.input().readOnly).toBe(false);
+		expect(second.input().value).toBe("Keep this note");
+		expect(second.root.textContent).toContain(t("new.notStarted"));
+	});
+	it("says a failed step in words, with its code only in the details", async () => {
+		const { root, write, send } = setup({
+			start: vi.fn(async () =>
+				answered(newFailed("structured_launch", "some_code", "the evidence")),
+			),
+		});
+		await settle();
+		write("Look at the cache");
+		send().click();
+		await settle();
+		const said = t("agents.startFailure.chatThere", {
+			provider: "Claude Code",
+			host: "Laptop",
+		});
+		expect(
+			[...root.querySelectorAll(".new-agent__feedback p")].map((p) => p.textContent),
+		).toEqual([said, t("new.runBlocked")]);
+		expect(root.querySelector(".new-agent__details pre")?.textContent).toBe(
+			"structured_launch\nsome_code\nthe evidence",
+		);
 	});
 	it("sends nothing if the attempt cannot be saved", async () => {
 		const { write, send, ports, root } = setup({

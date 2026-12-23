@@ -33,7 +33,9 @@ export interface ChatTurnFailureRecovery {
 	};
 	readonly manageAccounts: () => void;
 	readonly chooseAccount?: () => void;
-	readonly signIn?: () => void;
+	/** Signs the Agent's login in again; the label names it, and its computer
+	 * when that is another one. */
+	readonly signIn?: { readonly label: string; readonly run: () => void };
 	/** The failure on screen was already answered by a move to another
 	 * account, which the conversation's own notice says: it offers nothing
 	 * more. */
@@ -59,6 +61,9 @@ interface ChatTurnFailureSurface {
 	readonly recovery: ChatTurnFailureRecovery | undefined;
 	/** None where the composer below has no model pill to open. */
 	readonly modelPicker: ChatModelPicker | undefined;
+	/** Sends the latest failed turn's message again; none while the session
+	 * cannot, or once it did. */
+	readonly resend: (() => void) | undefined;
 }
 
 const ChatTurnFailureSurfaceContext =
@@ -79,17 +84,19 @@ function useModelPickerRequests(): ChatModelPicker {
 export function ChatTurnFailureSurfaceProvider({
 	recovery,
 	offersModelPicker = false,
+	resend,
 	children,
 }: {
 	recovery?: ChatTurnFailureRecovery;
 	offersModelPicker?: boolean;
+	resend?: () => void;
 	children: ReactNode;
 }) {
 	const requests = useModelPickerRequests();
 	const modelPicker = offersModelPicker ? requests : undefined;
 	const value = useMemo(
-		() => ({ recovery, modelPicker }),
-		[recovery, modelPicker],
+		() => ({ recovery, modelPicker, resend }),
+		[recovery, modelPicker, resend],
 	);
 	return (
 		<ChatTurnFailureSurfaceContext.Provider value={value}>
@@ -155,12 +162,7 @@ function accountActions(
 	if (!recovery) return {};
 	return {
 		...(recovery.signIn
-			? {
-					sign_in: {
-						label: t("agents.chat.recovery.signIn"),
-						run: recovery.signIn,
-					},
-				}
+			? { sign_in: recovery.signIn }
 			: {}),
 		switch_account: recovery.switchAccount
 			? {
@@ -201,6 +203,9 @@ export function ChatTurnFailureActions({
 					},
 				}
 			: {}),
+		...(surface?.resend
+			? { retry: { label: t("common.retry"), run: surface.resend } }
+			: {}),
 		// The same check the model picker's footer runs: Settings > General
 		// reports its outcome.
 		check_updates: {
@@ -239,6 +244,7 @@ export function ChatTurnFailureActions({
 					type="button"
 					size="xs"
 					variant="outline"
+					wrap
 					className={CHAT_QUIET_ACTION}
 					onClick={action.run}
 				>

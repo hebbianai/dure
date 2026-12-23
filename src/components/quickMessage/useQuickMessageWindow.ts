@@ -9,12 +9,14 @@ import {
 } from "@/lib/ipc/quickMessage";
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { type QuickFocusEvent, quickFocus, quickFocusAfter } from "@/lib/quickMessage/quickMessageFocus";
-import type { QuickMessageAsk, QuickMessageIntent } from "@/lib/quickMessage/quickMessageProtocol";
+import { mirrorOn, mirrorUnanswered } from "@/lib/quickMessage/quickMessageMirror";
+import type { QuickMessageAsk, QuickMessageIntent, QuickStateRef } from "@/lib/quickMessage/quickMessageProtocol";
 import { readSavedSettings } from "@/lib/quickMessage/quickMessageSettings";
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { subscribeCurrentWindowFocus } from "@/lib/workspace/window/currentWindowFocus";
 
-/** How often a shown box that has not heard the main window asks again. */
+/** How often a shown box whose showing the main window has not answered
+ * asks again. */
 const ASK_AGAIN_MS = 1_000;
 /** How long a choice or a Send waits for an answer before the box asks the
  * main window again what to show: it may have started again, or another
@@ -26,9 +28,13 @@ const ANSWER_MS = 2_000;
 const OTHER_PROGRAMS_KEY_MS = 200;
 
 /** The quick message box's window (#3098) and the main window, joined: what
- * the box says goes in order, a shown box asks until it is answered, and a
- * hidden box says nothing more after it said it closed. It closes when its
- * window loses the focus, as on Esc (quickMessageFocus.ts). */
+ * the box says goes in order, with the state its words were taken from. One
+ * time it comes from hidden is one showing, numbered, though both the
+ * native side and the page's own visibility tell of it; a shown box asks
+ * until that showing is answered, and takes keys meanwhile
+ * (useQuickMessageMirror.ts). A hidden box says nothing more after it said
+ * it closed, which it says once a Send it hid with is over. It closes when
+ * its window loses the focus, as on Esc (quickMessageFocus.ts). */
 export function useQuickMessageWindow(me: string): {
 	session: QuickMessageSession;
 	/** Counts the times the box was shown: each takes the focus. */
@@ -36,7 +42,12 @@ export function useQuickMessageWindow(me: string): {
 	/** The main window has not answered this showing yet. */
 	opening: boolean;
 } {
-	const hidden = useRef(false);
+	/** Not shown: before its first showing, and from each time it hides. */
+	const hidden = useRef(true);
+	/** Its showings, counted: the main window answers each by its number. */
+	const showings = useRef(0);
+	/** Which of the two that tell of a showing have told of this one. */
+	const toldBy = useRef({ native: false, page: false });
 	const focus = useRef(quickFocus());
 	/** Whether the box hides now, for what happened to its focus. */
 	const step = useCallback((event: QuickFocusEvent) => {
@@ -45,13 +56,20 @@ export function useQuickMessageWindow(me: string): {
 		return next.hide;
 	}, []);
 	const told = useRef(Promise.resolve());
+	/** The state the box's words were taken from, as its mirror has it now. */
+	const wordsOn = useRef((): QuickStateRef => ({ host: "", rev: 0 }));
+	/** Whether a Send of the box is on its way, as its mirror has it now. */
+	const sendingNow = useRef((): boolean => false);
+	/** Hidden with a Send on its way: it has not said it closed yet, and
+	 * hears and asks the main window until that Send is over (`goHidden`). */
+	const leaving = useRef(false);
 	const say = useCallback(
 		(ask: QuickMessageAsk) => {
-			if (hidden.current && ask.kind !== "closed") return;
+			if (hidden.current && !leaving.current && ask.kind !== "closed") return;
 			// The main window brings Dure forward, which takes the focus, then
 			// hides the box: the box does not hide itself as well.
 			if (ask.kind === "openInDure" || ask.kind === "newAgent") step({ kind: "handOver" });
-			const intent = { ...ask, from: me } as QuickMessageIntent;
+			const intent = { ...ask, from: me, on: wordsOn.current() } as QuickMessageIntent;
 			told.current = told.current
 				.then(() => quickMessageTell(intent))
 				.catch((error) => console.warn("[quick-message] could not tell the main window", error));
@@ -64,6 +82,12 @@ export function useQuickMessageWindow(me: string): {
 		clearInterval(asking.current);
 		asking.current = undefined;
 	}, []);
+	/** Says it closed: it asks, says and hears nothing more until shown again. */
+	const sayClosed = useCallback(() => {
+		leaving.current = false;
+		stopAsking();
+		say({ kind: "closed" });
+	}, [say, stopAsking]);
 	/** Linux: a loss of the focus still waited on (`OTHER_PROGRAMS_KEY_MS`). */
 	const losing = useRef<ReturnType<typeof setTimeout>>(undefined);
 	const goHidden = useCallback(() => {
@@ -76,9 +100,17 @@ export function useQuickMessageWindow(me: string): {
 			step({ kind: "focus", focused: false, sending: false });
 		}
 		step({ kind: "hidden" });
-		stopAsking();
-		say({ kind: "closed" });
-	}, [say, step, stopAsking]);
+		// An Enter the person pressed is not taken back by hiding the box: one
+		// that waits for the main window's answer to this showing, or for the
+		// main window to take it in hand, still ends as it would have with
+		// the box shown, and only then does the box say it closed (`left`).
+		if (sendingNow.current()) leaving.current = true;
+		else sayClosed();
+	}, [sayClosed, step]);
+	/** The Send it hid with is over, sent or not: now it closed. */
+	const left = useCallback(() => {
+		if (leaving.current && !sendingNow.current()) sayClosed();
+	}, [sayClosed]);
 
 	const session = useQuickMessageMirror({
 		me,
@@ -90,55 +122,74 @@ export function useQuickMessageWindow(me: string): {
 	});
 	const now = useRef(session);
 	now.current = session;
+	wordsOn.current = () => mirrorOn(session.latest());
+	sendingNow.current = session.sending;
 
 	const [shown, setShown] = useState(0);
 	const [opening, setOpening] = useState(false);
-	const heard = useRef<number | undefined>(undefined);
+	const heard = useRef(0);
 	useEffect(() => {
 		/** The choice or Send waited on, and since when nothing answered it. */
 		let waited: { seq: number; since: number } | undefined;
 		const ask = () => {
 			const at = Date.now();
-			if (heard.current === undefined) {
+			const latest = now.current.latest();
+			if (mirrorUnanswered(latest)) {
 				setOpening(true);
-				say({ kind: "opened" });
+				say({ kind: "opened", opening: showings.current });
 				return;
 			}
-			const { awaits } = now.current.latest();
+			const { awaits } = latest;
 			if (!awaits) {
 				waited = undefined;
+				// Hidden, with a Send the main window has in hand: nothing is left
+				// to ask for, and the box only hears how it ends.
+				if (hidden.current) stopAsking();
 				return;
 			}
 			if (waited?.seq !== awaits.seq) waited = { seq: awaits.seq, since: at };
 			// Asked again, never sent again: the first may have arrived.
 			if (at - Math.max(waited.since, heard.current) >= ANSWER_MS) {
 				waited.since = at;
-				say({ kind: "opened" });
+				say({ kind: "opened", opening: showings.current });
 			}
 		};
-		const open = () => {
-			hidden.current = false;
+		// The native side says the box is shown, and the page sees itself
+		// become visible: two words for one showing, in either order. The
+		// second of them joins the showing the first began. A word from the
+		// one that already told of this showing is the box shown again, as is
+		// any word after the box hid.
+		const open = (by: "native" | "page") => {
 			step({ kind: "shown" });
-			heard.current = undefined;
-			setShown((count) => count + 1);
-			void readSavedSettings().catch(() => {});
-			say({ kind: "opened" });
-			stopAsking();
-			asking.current = setInterval(ask, ASK_AGAIN_MS);
+			if (hidden.current || toldBy.current[by]) {
+				hidden.current = false;
+				toldBy.current = { native: false, page: false };
+				showings.current += 1;
+				now.current.shown(showings.current);
+				setShown((count) => count + 1);
+				void readSavedSettings().catch(() => {});
+				stopAsking();
+				asking.current = setInterval(ask, ASK_AGAIN_MS);
+			}
+			toldBy.current[by] = true;
+			// Asked either way what to show: the same showing, by its number.
+			say({ kind: "opened", opening: showings.current });
 		};
 		const stopState = disposableListener(
 			onQuickMessageState((state) => {
-				// A hidden box hears nothing: shown again, it is told afresh.
-				if (hidden.current) return;
+				// A hidden box hears nothing: shown again, it is told afresh. But
+				// for the end of a Send it hid with.
+				if (hidden.current && !leaving.current) return;
 				heard.current = Date.now();
-				setOpening(false);
 				now.current.receive(state);
+				if (hidden.current) return left();
+				if (!mirrorUnanswered(now.current.latest())) setOpening(false);
 				// Its words landed after its window lost the focus: it closes now,
 				// the one way Esc closes it.
 				if (step({ kind: "state", sending: now.current.sending() })) now.current.hide();
 			}),
 		);
-		const stopShown = disposableListener(onQuickMessageShown(open));
+		const stopShown = disposableListener(onQuickMessageShown(() => open("native")));
 		const linux = detectDesktopPlatform() === "linux";
 		const focusIs = (focused: boolean) => {
 			if (step({ kind: "focus", focused, sending: now.current.sending() })) now.current.hide();
@@ -181,14 +232,14 @@ export function useQuickMessageWindow(me: string): {
 		// was typed goes, then that it closed, and nothing after.
 		const visibility = () => {
 			if (document.visibilityState === "visible") {
-				open();
+				open("page");
 			} else {
-				now.current.flush();
+				now.current.leave();
 				goHidden();
 			}
 		};
 		document.addEventListener("visibilitychange", visibility);
-		if (document.visibilityState === "visible") open();
+		if (document.visibilityState === "visible") open("page");
 		return () => {
 			stopState();
 			stopShown();
@@ -201,7 +252,7 @@ export function useQuickMessageWindow(me: string): {
 			document.removeEventListener("visibilitychange", visibility);
 			stopAsking();
 		};
-	}, [say, goHidden, step, stopAsking]);
+	}, [say, goHidden, left, step, stopAsking]);
 
 	return { session, shown, opening };
 }

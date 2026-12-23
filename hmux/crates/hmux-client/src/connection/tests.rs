@@ -194,12 +194,26 @@ fn attach_handshake_deadline_bounds_a_peer_that_sends_no_first_byte() {
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
+/// The HelloAck and the snapshot after it share one absolute handshake
+/// deadline.
+///
+/// The Host sends its HelloAck half a second before the deadline, sends
+/// nothing more, and closes the connection half a second after it. A
+/// handshake that keeps one deadline has given up on the snapshot by then and
+/// reports the timed-out read. One whose snapshot phase re-armed a wait of
+/// its own, for the first byte or for the whole frame, is still waiting when
+/// the Host closes, and reports the closed transport instead.
 #[cfg(all(unix, feature = "local-runtime"))]
 #[test]
 fn hello_ack_and_snapshot_share_one_absolute_handshake_deadline() {
     use hmux_local_platform::transport::fd::{FdFrameReader, UnixSocketFrameWriter};
     use std::io::Write;
     use std::os::unix::net::UnixStream;
+
+    const HANDSHAKE_BUDGET: Duration = Duration::from_secs(1);
+    /// How long before the deadline the Host sends its HelloAck, and how long
+    /// after it the Host closes the connection.
+    const MARGIN: Duration = Duration::from_millis(500);
 
     #[derive(Debug)]
     struct NoopInterrupt;
@@ -210,46 +224,63 @@ fn hello_ack_and_snapshot_share_one_absolute_handshake_deadline() {
     let (client, mut host) = UnixStream::pair().unwrap();
     let reader = FdFrameReader::new(client.try_clone().unwrap());
     let writer = UnixSocketFrameWriter::new(client);
+    let deadline = Instant::now() + HANDSHAKE_BUDGET;
     let host_thread = std::thread::spawn(move || {
-        FrameCodec::new(FrameLimits::default())
-            .read_from(&mut host)
-            .unwrap();
-        std::thread::sleep(Duration::from_millis(60));
-        let encoded = codec()
+        // A client held past its deadline before it wrote its hello leaves
+        // nothing to answer.
+        if codec().read_for_dispatch(&mut host).is_err() {
+            return;
+        }
+        let sleep_until = |instant: Instant| {
+            while Instant::now() < instant {
+                std::thread::sleep(instant.saturating_duration_since(Instant::now()));
+            }
+        };
+        let ack = codec()
             .encode(&WireFrame {
                 protocol_version: PROTOCOL_V1,
                 frame_id: 1,
                 body: FrameBody::HelloAck(hello_ack(&["screen_snapshot", "live_output"])),
             })
             .unwrap();
-        host.write_all(&encoded).unwrap();
-        host.flush().unwrap();
-        std::thread::sleep(Duration::from_millis(600));
+        sleep_until(deadline - MARGIN);
+        let _ = host.write_all(&ack);
+        let _ = host.flush();
+        sleep_until(deadline + MARGIN);
     });
 
-    let started = Instant::now();
-    let error = LocalConnection::attach_over_transport(
+    let outcome = LocalConnection::attach_over_transport(
         AttachedTransport::relayed(Box::new(reader), Box::new(writer), Arc::new(NoopInterrupt)),
         fence(),
         "attach-secret".to_string(),
-        ConnectionOptions::new(LocalAttachRole::Observer, None)
-            .with_handshake_completion_timeout(Duration::from_millis(500))
-            .with_handshake_deadline(Instant::now() + Duration::from_millis(500)),
+        ConnectionOptions::new(LocalAttachRole::Observer, None).with_handshake_deadline(deadline),
     )
-    .unwrap_err();
-    let elapsed = started.elapsed();
+    .map(drop);
+    let returned = Instant::now();
     host_thread.join().unwrap();
 
-    assert_eq!(error.code(), "hmux_io_failed");
-    assert!(matches!(
-        error,
-        ClientError::Io {
-            operation: "screen_snapshot",
+    // A client that gave up while the HelloAck was still on its way had not
+    // waited for its deadline.
+    assert!(
+        returned >= deadline - MARGIN,
+        "the handshake gave up {:?} before the HelloAck was due: {outcome:?}",
+        (deadline - MARGIN) - returned
+    );
+    match outcome {
+        Err(
+            error @ ClientError::Io {
+                operation: "screen_snapshot",
+                ..
+            },
+        ) => assert_eq!(error.code(), "hmux_io_failed"),
+        // On a runner that held the Host or the client for half a second
+        // before the HelloAck was read.
+        Err(ClientError::Io {
+            operation: "hello_ack",
             ..
-        }
-    ));
-    assert!(elapsed >= Duration::from_millis(60));
-    assert!(elapsed < Duration::from_millis(800));
+        }) => {}
+        other => panic!("the snapshot did not share the handshake's deadline: {other:?}"),
+    }
 }
 
 /// A flood of frames the reducer discards must not stretch an absolute read

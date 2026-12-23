@@ -103,6 +103,7 @@ impl<Q: Serialize + Clone, T: RoundTrip + Send> Deliver<Q, T> for ScreenRoundTri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
     use dure_hub_protocol::agent_setting::HubAgentSettingResult;
     use dure_hub_protocol::session_account::HubSessionAccountResult;
     use dure_hub_protocol::start_agent::HubStartAgentResult;
@@ -142,6 +143,7 @@ mod tests {
         answers_at_once_without_a_main_window::<HubStartAgentResult>();
         answers_at_once_without_a_main_window::<HubSessionAccountResult>();
         answers_at_once_without_a_main_window::<HubAgentSettingResult>();
+        answers_at_once_without_a_main_window::<HubAgentRemoveResult>();
     }
 
     /// The main window acts on what it hears, so nothing of a removed phone reaches it.

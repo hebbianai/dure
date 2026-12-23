@@ -4,12 +4,24 @@ use crate::usage_check::{
     ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
 };
 
-/// A Dure home in a test folder, kept owner-only as a host keeps its own.
-struct TestHome(PathBuf);
+/// A Dure home in a test folder, kept owner-only as a host keeps its own,
+/// and the person's home its owner gives: a folder of the test's, never the
+/// `HOME` of the person running it.
+struct TestHome {
+    root: PathBuf,
+    person: Option<PathBuf>,
+}
+
+/// The name of the person's home a test home gives, inside its own folder.
+const PERSON_HOME: &str = "person-home";
 
 impl UsageHome for TestHome {
     fn root(&self) -> Result<PathBuf, String> {
-        Ok(self.0.clone())
+        Ok(self.root.clone())
+    }
+
+    fn person_home(&self) -> Option<PathBuf> {
+        self.person.clone()
     }
 
     fn keep_private(&self, root: &Path) -> std::io::Result<()> {
@@ -20,7 +32,78 @@ impl UsageHome for TestHome {
 }
 
 fn in_home<R: AccountUsageReader>(root: &Path) -> ProviderAccounts<R> {
-    ProviderAccounts::new(Arc::new(TestHome(root.to_path_buf())))
+    ProviderAccounts::new(Arc::new(TestHome {
+        root: root.to_path_buf(),
+        person: Some(root.join(PERSON_HOME)),
+    }))
+}
+
+/// A reader whose reading names the homes it was prepared and read with.
+struct HomeUsage;
+
+impl AccountUsageReader for HomeUsage {
+    const PROVIDER: &'static str = "home";
+    const CACHE_FILE_NAME: &'static str = "home-usage-snapshots.json";
+    const HOME_UNAVAILABLE: &'static str = "home_usage_home_unavailable";
+    const CREDENTIAL_UNAVAILABLE: &'static str = "home_usage_credential_unavailable";
+    type Reading = GatedReading;
+    type Context = PathBuf;
+    type Login = ();
+    type Renewal = ();
+
+    fn default_directory(home: &Path) -> PathBuf {
+        home.join(".home")
+    }
+
+    async fn prepare(home: &Path) -> Result<PathBuf, &'static str> {
+        Ok(home.to_path_buf())
+    }
+
+    async fn login<'a>(_account: &'a UsageAccount, _directory: &'a Path) {}
+
+    async fn read<'a>(
+        prepared: &'a PathBuf,
+        home: &'a Path,
+        _account: &'a UsageAccount,
+        _directory: &'a Path,
+    ) -> Result<GatedReading, &'static str> {
+        Ok(GatedReading {
+            login: format!("{} {}", prepared.display(), home.display()),
+        })
+    }
+}
+
+/// A check is prepared and read with the person's home its owner gives,
+/// never the process's `HOME` (#3202). An owner that gives none has no
+/// account read: each says the home is unavailable.
+#[tokio::test]
+async fn a_check_reads_with_the_home_its_owner_gives_and_with_none_reads_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("home-a");
+    std::fs::create_dir(&directory).unwrap();
+    let account = UsageAccount {
+        credential_id: Some("acc-a".into()),
+        directory: Some(directory),
+    };
+    let catalog = BTreeMap::from([(credential_key(Some("acc-a")), account)]);
+
+    let given = in_home::<HomeUsage>(root.path());
+    given.sync(catalog.clone()).1.unwrap();
+    assert_eq!(given.refresh().await, Round::Read);
+    let person = root.path().join(PERSON_HOME).display().to_string();
+    let snapshot = given.snapshots().pop().unwrap();
+    assert_eq!(snapshot.error, None);
+    assert_eq!(snapshot.reading.login, format!("{person} {person}"));
+
+    let none = ProviderAccounts::<HomeUsage>::new(Arc::new(TestHome {
+        root: root.path().join("no-person"),
+        person: None,
+    }));
+    none.sync(catalog).1.unwrap();
+    assert_eq!(none.refresh().await, Round::Failed);
+    let snapshot = none.snapshots().pop().unwrap();
+    assert_eq!(snapshot.error.as_deref(), Some(HomeUsage::HOME_UNAVAILABLE));
+    assert_eq!(snapshot.reading, GatedReading::default());
 }
 
 /// A reader shaped like the desktop's Claude reader: its reading, its cache
@@ -1141,11 +1224,12 @@ async fn run_for(run: &mut std::pin::Pin<&mut impl Future<Output = ()>>, period:
     }
 }
 
-/// A schedule that defers runs no round and a refresh checks nothing; each
-/// time it checks here again it checks at once, without waiting out its
-/// interval, and saying it checks here once more checks nothing.
+/// A schedule that defers runs no round and a refresh checks nothing. Each
+/// time it checks here again it goes on from the file's readings: it checks
+/// at once only when they are a round old, and saying it checks here once
+/// more checks nothing.
 #[tokio::test]
-async fn a_schedule_that_defers_runs_no_round_and_checks_at_once_when_it_checks_here_again() {
+async fn a_schedule_that_defers_runs_no_round_and_checks_here_again_from_the_files_readings() {
     let root = tempfile::tempdir().unwrap();
     let (accounts, directories) = counting_accounts(root.path(), &["counting-a"]);
     accounts.check_here(false);
@@ -1171,9 +1255,116 @@ async fn a_schedule_that_defers_runs_no_round_and_checks_at_once_when_it_checks_
     accounts.check_here(false);
     run_for(&mut run, Duration::from_millis(200)).await;
     assert_eq!(reads(&directories), [1]);
-    // Its next round was a scheduled interval away.
+    // The reading is a moment old: the round it holds for is a round away.
+    accounts.check_here(true);
+    run_for(&mut run, Duration::from_millis(200)).await;
+    assert_eq!(reads(&directories), [1]);
+
+    // The other host checked last a round ago.
+    let account = UsageAccount {
+        credential_id: Some("counting-a".into()),
+        directory: Some(directories[0].clone()),
+    };
+    let round_ago = now_secs() - POLL_INTERVAL.as_secs();
+    accounts.record_result(&account, round_ago, Ok(GatedReading::default()));
+    accounts.check_here(false);
     accounts.check_here(true);
     run_until(&mut run, || reads(&directories) == [2]).await;
+}
+
+/// A schedule that goes on from the file's readings checks once the oldest
+/// is a round old, and at once when a changed catalog wakes it; one that
+/// stops and checks again unseen, between rounds or while it holds, goes on
+/// holding. While it holds, its provider is not failing.
+#[tokio::test]
+async fn a_hold_ends_when_its_reading_is_a_round_old_or_a_wake_comes() {
+    let root = tempfile::tempdir().unwrap();
+    let (accounts, directories) = counting_accounts(root.path(), &["counting-a"]);
+    let account = UsageAccount {
+        credential_id: Some("counting-a".into()),
+        directory: Some(directories[0].clone()),
+    };
+    // Two seconds short of a round old: it holds for a second or two.
+    let nearly_a_round_ago = now_secs() - (POLL_INTERVAL.as_secs() - 2);
+    accounts.record_result(&account, nearly_a_round_ago, Ok(GatedReading::default()));
+    accounts.signals.failing.store(true, Ordering::Relaxed);
+    let providers = [&accounts.signals];
+    let run = accounts.run(&providers);
+    tokio::pin!(run);
+    run_for(&mut run, Duration::from_millis(300)).await;
+    assert_eq!(reads(&directories), [0]);
+    assert!(!accounts.signals.failing());
+    run_until(&mut run, || reads(&directories) == [1]).await;
+
+    // Between rounds.
+    run_for(&mut run, Duration::from_millis(100)).await;
+    accounts.check_here(false);
+    accounts.check_here(true);
+    run_for(&mut run, Duration::from_millis(300)).await;
+    assert_eq!(reads(&directories), [1]);
+    // While it holds.
+    accounts.check_here(false);
+    accounts.check_here(true);
+    run_for(&mut run, Duration::from_millis(300)).await;
+    assert_eq!(reads(&directories), [1]);
+
+    accounts.wake();
+    run_until(&mut run, || reads(&directories) == [2]).await;
+}
+
+/// The file's readings hold until the oldest is a round old, while the
+/// last check of every account read it; an account never read, or whose
+/// last check failed, is checked now.
+#[test]
+fn the_files_readings_hold_until_the_oldest_is_a_round_old() {
+    let root = tempfile::tempdir().unwrap();
+    let (accounts, directories) = counting_accounts(root.path(), &["counting-a", "counting-b"]);
+    let account = |index: usize| UsageAccount {
+        credential_id: Some(["counting-a", "counting-b"][index].into()),
+        directory: Some(directories[index].clone()),
+    };
+    let now = 100_000;
+    let read_at = |index: usize, at: u64| {
+        accounts.record_result(&account(index), at, Ok(GatedReading::default()));
+    };
+    assert_eq!(accounts.readings_hold_for(now), None);
+    read_at(0, now - 60);
+    assert_eq!(accounts.readings_hold_for(now), None, "b was never read");
+    read_at(1, now - 300);
+    assert_eq!(
+        accounts.readings_hold_for(now),
+        Some(POLL_INTERVAL - Duration::from_secs(300))
+    );
+    accounts.record_result(&account(1), now - 30, Err("counting_usage_unavailable"));
+    assert_eq!(
+        accounts.readings_hold_for(now),
+        None,
+        "b's last check failed"
+    );
+    read_at(1, now - POLL_INTERVAL.as_secs());
+    assert_eq!(accounts.readings_hold_for(now), None, "b is a round old");
+    read_at(1, now - 300);
+    assert!(accounts.readings_hold_for(now).is_some());
+    // The same account in another folder: its reading is the old folder's.
+    let moved = root.path().join("counting-moved");
+    std::fs::create_dir(&moved).unwrap();
+    let mut catalog: BTreeMap<_, _> = (0..2)
+        .map(|index| {
+            (
+                credential_key(account(index).credential_id.as_deref()),
+                account(index),
+            )
+        })
+        .collect();
+    catalog
+        .get_mut(&credential_key(Some("counting-b")))
+        .unwrap()
+        .directory = Some(moved);
+    accounts.sync(catalog).1.unwrap();
+    assert_eq!(accounts.readings_hold_for(now), None, "b moved");
+    // A catalog without accounts has nothing to hold for.
+    accounts.sync(BTreeMap::new()).1.unwrap();
+    assert_eq!(accounts.readings_hold_for(now), None);
 }
 
 /// A round under way when its host begins to defer reads no further account.

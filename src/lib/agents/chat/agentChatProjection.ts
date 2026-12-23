@@ -359,6 +359,25 @@ function foldToolSnapshots(
 	return projected;
 }
 
+/** Whether a turn's loaded rows show all of it, and it holds only the one
+ * message that opened it. Sending that message again would otherwise repeat
+ * work the agent had begun, or leave out what else the turn was given. Any
+ * row this does not know counts as work. */
+function onlyItsMessage(
+	{ startedAtMs }: PendingTurn,
+	rows: readonly AgentChatProjectedRow[],
+): boolean {
+	const held = rows
+		.map(({ timeline }) => timeline.item.body)
+		.filter(({ type }) => type !== "lifecycle" && type !== "queued_input");
+	return (
+		startedAtMs !== null &&
+		held.length === 1 &&
+		held[0]?.type === "message" &&
+		held[0].role === "user"
+	);
+}
+
 /** `timeline` is the whole projected page: a failed turn's cause rows
  * include provider evidence, which never joins a turn's rows. */
 function finishTurn(
@@ -375,17 +394,23 @@ function finishTurn(
 	const failedMessageId = failureReason
 		? (terminalRow?.item.clientMessageId ?? null)
 		: null;
-	const failure = failureReason &&
-		terminalRow && {
-			itemId: terminalRow.item.itemId,
-			...presentTurnFailure(
-				failureReason,
-				turnFailureCause(timeline, failedMessageId),
-			),
-		};
 	const rows = foldToolSnapshots(
 		turn.rows.filter((row) => !isTurnFailureCauseRow(row, failedMessageId)),
 	);
+	const presented =
+		failureReason &&
+		presentTurnFailure(
+			failureReason,
+			turnFailureCause(timeline, failedMessageId),
+		);
+	const failure = presented &&
+		terminalRow && {
+			itemId: terminalRow.item.itemId,
+			...presented,
+			recoveries: onlyItsMessage(turn, rows)
+				? presented.recoveries
+				: presented.recoveries.filter((recovery) => recovery !== "retry"),
+		};
 	return {
 		kind: "turn",
 		key: turn.key,
@@ -658,6 +683,25 @@ function sameAsSent(left: unknown, right: unknown): boolean {
 	return left === right || JSON.stringify(left) === JSON.stringify(right);
 }
 
+/** `row` without its input when it is a running call's. */
+function withoutRunningInput(row: AgentTimelineRowV1): AgentTimelineRowV1 {
+	const { body } = row.item;
+	return body.type === "tool" && body.state === "running"
+		? { ...row, item: { ...row.item, body: { ...body, input: null } } }
+		: row;
+}
+
+/** The one row that two reads of the same sequence say, or undefined when they
+ * contradict each other. The backend clears a running call's input once the
+ * ended call has it, so a later read may lack it; the copy with it is kept. */
+function agreedRow(left: AgentTimelineRowV1, right: AgentTimelineRowV1): AgentTimelineRowV1 | undefined {
+	if (sameAsSent(left, right)) return left;
+	const cleared = withoutRunningInput(left);
+	if (!sameAsSent(cleared, withoutRunningInput(right))) return undefined;
+	if (sameAsSent(cleared, right)) return left;
+	return sameAsSent(cleared, left) ? right : undefined;
+}
+
 /** Prepends one authoritative `before` page without letting the historical
  * read replace a newer live head. `requested` is the snapshot whose oldest
  * cursor formed the request; retaining it closes the seam if an `after` read
@@ -701,10 +745,9 @@ export function convergeAgentChatHistory(
 	const bySequence = new Map<number, AgentTimelineRowV1>();
 	for (const row of [...older.rows, ...requested.rows, ...current.rows]) {
 		const existing = bySequence.get(row.cursor.sequence);
-		if (existing && !sameAsSent(existing, row)) {
-			throw new Error("agent_chat_history_row_conflict");
-		}
-		bySequence.set(row.cursor.sequence, existing ?? row);
+		const agreed = existing ? agreedRow(existing, row) : row;
+		if (!agreed) throw new Error("agent_chat_history_row_conflict");
+		bySequence.set(row.cursor.sequence, agreed);
 	}
 	const rows = [...bySequence.values()].sort(
 		(left, right) => left.cursor.sequence - right.cursor.sequence,

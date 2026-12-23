@@ -2123,6 +2123,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_queue::QUEUED_ORDER,
     crate::agent_read_marks::CREATE_READ_MARKS,
     crate::agent_mutes::CREATE_MUTES,
+    crate::held_agent_starts::CREATE_HELD_STARTS,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
     crate::agent_runtime_checkout::roots::CREATE_ROOTS,
@@ -3901,6 +3902,18 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            90 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    90,
+                    91,
+                    &[crate::held_agent_starts::CREATE_HELD_STARTS],
+                    "migrate_v90_to_v91",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",
@@ -4025,6 +4038,15 @@ fn migration_step_is_already_complete(metadata: &Metadata, to_version: u32) -> b
             .migration
             .as_ref()
             .is_none_or(|marker| marker.from_version >= to_version)
+}
+
+/// Whether the store is at this release's schema with no upgrade in progress.
+pub(crate) async fn is_settled_at_current_schema(
+    connection: &mut SqliteConnection,
+) -> Result<bool, DomainStoreErrorV1> {
+    let metadata = read_metadata(connection).await?;
+    Ok(metadata.migration.is_none()
+        && metadata.schema_info.schema_version == CURRENT_STORE_SCHEMA_VERSION)
 }
 
 async fn read_pool_metadata(pool: &SqlitePool) -> Result<Metadata, DomainStoreErrorV1> {

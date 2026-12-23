@@ -284,6 +284,8 @@ async fn answer_question(
                 &option,
                 keys,
                 ANSWER_TIMEOUT,
+                // The desktop's own card.
+                || true,
             )
             .map(drop)
         },

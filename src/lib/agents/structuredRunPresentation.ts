@@ -269,6 +269,9 @@ export async function presentStructuredRunInBackground(
 		parent?: AgentRunParentRefV1;
 		/** When the Run's spawn operation started; the Agent keeps it. */
 		startedAtMs?: number;
+		/** True when listing a stopped Run so it starts as exited without
+		 * incrementing started-agent stats. */
+		ended?: boolean;
 	},
 	dependencies: StructuredRunPresentationDependencies = structuredRunPresentationDependencies,
 ): Promise<Agent> {
@@ -295,7 +298,22 @@ export async function presentStructuredRunInBackground(
 		);
 	await dependencies.refreshRuntime?.(run, projectRun);
 	const projected = projectRun();
-	dependencies.setState(() => projected.patch);
+	if (target.ended) {
+		const { stats: _stats, ...patch } = projected.patch;
+		dependencies.setState(() =>
+			projected.outcome === "created"
+				? {
+						...patch,
+						agentActivity: {
+							...patch.agentActivity,
+							[projected.agent.id]: "exited",
+						},
+					}
+				: patch,
+		);
+	} else {
+		dependencies.setState(() => projected.patch);
+	}
 	return projected.agent;
 }
 

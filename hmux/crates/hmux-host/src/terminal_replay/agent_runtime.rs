@@ -959,10 +959,10 @@ impl TerminalReplay {
     /// runs no hook for an interrupt, so the turn's working lease would
     /// otherwise refuse every prompt until a later turn reports. (Work that
     /// went on from an answered prompt ends once the program is `idle`; see
-    /// `provider_prompt`.) The Host does not guess the provider's state from
-    /// the key:
-    /// the projection stays `working` and semantic quiescence stays blocked,
-    /// but agent prompt admission treats the prompt as able to take input
+    /// `provider_prompt`. So does any turn of a program whose adapter says
+    /// that its rest ends one; see `unreported_end`.) The Host does not guess
+    /// the provider's state from the key: the projection stays `working` and
+    /// semantic quiescence stays blocked, but agent prompt admission treats the prompt as able to take input
     /// until the next provider report or accepted submit. An Escape that
     /// closed a menu instead therefore only widens admission; it never makes
     /// the pane look idle. Outside a provider-reported working turn Escape
@@ -1134,9 +1134,11 @@ impl TerminalReplay {
     /// usage or rate limit, or it waits at its sign-in. Background work it
     /// started on that login meets the same stop, so its reports never move
     /// the foreground on. After any other failure that work can still run,
-    /// and it keeps the session busy.
+    /// and it keeps the session busy. Reads the observed projection, as the
+    /// fold it decides does: the confirmation of a sign-in may stand over the
+    /// limit in the published one.
     pub(super) fn stopped_on_its_login(&self) -> bool {
-        self.agent_runtime_state().is_some_and(|state| {
+        self.agent_runtime_state.as_ref().is_some_and(|state| {
             state.is_settled_at_provider_limit()
                 || (state.is_settled_startup_gate()
                     && state.startup_gate == Some(AgentStartupGate::Login))
@@ -1160,6 +1162,7 @@ impl TerminalReplay {
     pub(super) fn remember_turn_end(&mut self, report: &AgentStateReportObservation) {
         if let Some(left) = report.work_left_by_turn() {
             self.turn_left_work = left;
+            self.may_have_left_work = false;
         }
     }
 
@@ -1216,7 +1219,7 @@ impl TerminalReplay {
     }
 
     /// Folds a report that `signs_in_at_no_gate`: its confirmation opens,
-    /// raised as a terminal dialog unless a provider attention stands, and
+    /// raised as a terminal dialog unless an approval or a question stands, and
     /// the submit nothing acknowledged yet was taken up.
     pub(super) fn open_sign_in_confirmation(
         &mut self,
@@ -1240,8 +1243,10 @@ impl TerminalReplay {
         }))
     }
 
+    /// How long the agent has been idle, while it is known to be: a turn that
+    /// may have left work running starts no idle time (`unreported_end`).
     pub(crate) fn semantic_idle_ms_at(&self, now: Instant) -> Option<u64> {
-        if !self.is_semantically_quiescent() {
+        if !self.is_semantically_quiescent() || self.may_have_left_work {
             return None;
         }
         let elapsed = now.checked_duration_since(self.agent_runtime_changed_at?)?;

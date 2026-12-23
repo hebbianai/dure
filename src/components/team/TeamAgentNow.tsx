@@ -3,6 +3,7 @@
 // how long and what its program reports, where they are known; that its
 // Host has had no sign of it for long; the wait; that its session ended; or
 // that this window can't reach it.
+import { ChevronRight, TriangleAlert } from "lucide-react";
 import { createContext, useContext } from "react";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
@@ -16,6 +17,7 @@ import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import { dmPartner, type TeamListedConversation } from "@/lib/team/teamModel";
+import { cn } from "@/lib/utils";
 import { unansweredSinceMs } from "@/lib/work/agentNow";
 import { isWorkAttentionState } from "@/lib/work/workSideWorkView";
 
@@ -27,15 +29,22 @@ const OpenAgentWork = createContext<
  * answered, where the screen has an answerable surface. */
 export const OpenAgentWorkProvider = OpenAgentWork.Provider;
 
-function Quote({ message }: { message: string | undefined }) {
+function Quote({ message, emphasis = false }: { message: string | undefined; emphasis?: boolean }) {
 	return message ? (
-		<span className="min-w-0 truncate text-muted-foreground">
+		<span className={cn("min-w-0 truncate", emphasis ? "text-foreground/90" : "text-muted-foreground")}>
 			{t("agents.row.programQuote", { message })}
 		</span>
 	) : null;
 }
 
 const LINE = "flex min-w-0 items-baseline gap-2 text-[0.85em] text-muted-foreground";
+const WAIT_BAR = "flex w-full min-w-0 items-center gap-2.5 rounded-lg border px-3 py-2 text-xs text-foreground";
+const WAIT_TONE = {
+	attention: "border-status-warn/45 bg-status-warn/12",
+	danger: "border-status-error/45 bg-status-error/12",
+} as const;
+const WAIT_BUTTON =
+	"group/agent-wait cursor-pointer text-left transition-colors hover:border-status-warn/65 hover:bg-status-warn/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-warn/50";
 
 const Dot = () => (
 	<span aria-hidden="true" className="shrink-0">
@@ -56,6 +65,51 @@ export function TeamAgentNow({ listed }: { listed: TeamListedConversation }) {
 	const { resume, resuming } = useWorkResume(app);
 	const needs = useNeedsPerson();
 	if (now === undefined) return null;
+	if (now.kind === "waits") {
+		const isDanger = AGENT_STATUS_MARK[now.display].tone === "danger";
+		const tone = isDanger ? "danger" : "attention";
+		const accent = isDanger ? "text-status-error" : "text-status-warn";
+		const canOpenWork = Boolean(openWork && isWorkAttentionState(now.display));
+		const body = (
+			<>
+				<TriangleAlert aria-hidden="true" className={cn("size-4 shrink-0", accent)} />
+				<span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+					<span className={cn("shrink-0 font-semibold", accent)}>
+						{t(AGENT_STATUS_MARK[now.display].labelKey)}
+					</span>
+					<Quote message={now.reported} emphasis />
+				</span>
+				{canOpenWork && (
+					<span
+						aria-hidden="true"
+						className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-md border border-status-warn/40 bg-status-warn/15 px-2 py-0.5 text-[11px] font-medium text-status-warn transition-colors group-hover/agent-wait:bg-status-warn/25"
+					>
+						{t("work.conversation.showWork")}
+						<ChevronRight className="size-3.5" />
+					</span>
+				)}
+			</>
+		);
+		return (
+			<div data-slot="team-agent-now" className="shrink-0 px-2.5 pt-1 pb-1.5 @2xl/chat:px-4">
+				{canOpenWork && openWork ? (
+					<button
+						type="button"
+						data-tone={tone}
+						aria-label={t("work.conversation.showWork")}
+						className={cn(WAIT_BAR, WAIT_TONE.attention, WAIT_BUTTON)}
+						onClick={() => openWork(now.display)}
+					>
+						{body}
+					</button>
+				) : (
+					<div role="status" data-tone={tone} className={cn(WAIT_BAR, WAIT_TONE[tone])}>
+						{body}
+					</div>
+				)}
+			</div>
+		);
+	}
 	// An ended session reads as its Work row says it (#3407).
 	const away =
 		partner?.kind === "agent" && exitedOnItsOwn(needs.get(partner.agentId ?? ""))
@@ -67,7 +121,6 @@ export function TeamAgentNow({ listed }: { listed: TeamListedConversation }) {
 				<span className="shrink-0">
 					{t(now.display === "exited" ? away : AGENT_STATUS_MARK[now.display].labelKey)}
 				</span>
-				{now.kind === "waits" && <Quote message={now.reported} />}
 				{resume && (
 					<Button
 						type="button"
@@ -112,15 +165,6 @@ export function TeamAgentNow({ listed }: { listed: TeamListedConversation }) {
 								</>
 							)}
 						</div>
-					) : now.kind === "waits" && openWork && isWorkAttentionState(now.display) ? (
-						<button
-							type="button"
-							aria-label={t("work.conversation.showWork")}
-							className={`${LINE} max-w-full cursor-pointer rounded-sm text-left outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/50`}
-							onClick={() => openWork(now.display)}
-						>
-							{said}
-						</button>
 					) : (
 						<div className={LINE}>{said}</div>
 					)}

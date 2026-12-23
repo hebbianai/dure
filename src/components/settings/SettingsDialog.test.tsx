@@ -12,6 +12,20 @@ vi.mock("@/components/settings/AccountsPage", () => ({
   AccountsPage: () => <div>Accounts</div>,
 }));
 
+vi.mock("@/components/settings/AccountRecoverySettings", () => ({
+  AccountRecoverySettings: ({
+    initialBackendId,
+    initialProvider,
+  }: {
+    initialBackendId?: string;
+    initialProvider?: string;
+  }) => (
+    <div data-testid="account-recovery">
+      {initialBackendId ?? ""}:{initialProvider ?? ""}
+    </div>
+  ),
+}));
+
 vi.mock("@/components/settings/GeneralPage", async (load) => ({
   ...await load<typeof import("./GeneralPage")>(),
   AgentSettings: () => <div>Agent settings</div>,
@@ -230,5 +244,43 @@ describe("SettingsDialog", () => {
     fireEvent.click(screen.getByRole("tab", { name: t("settings.nav.phone") }));
     expect(layout?.getAttribute("data-narrow-nav")).toBe("closed");
     expect(screen.getByText("Mobile page body")).toBeTruthy();
+  });
+
+  it("opens Automatic account recovery inside Accounts in Basic mode and forwards server/provider deep links", () => {
+    const held = useStore.getState().uiPrefs;
+    try {
+      useStore.setState((state) => ({
+        uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" },
+      }));
+      render(
+        <SettingsDialog
+          onClose={vi.fn()}
+          initialPage="accounts"
+          initialServer="work-server"
+          initialProvider="codex"
+        />,
+      );
+      expect(screen.getByTestId("account-recovery").textContent).toBe(
+        "work-server:codex",
+      );
+      cleanup();
+
+      render(<SettingsDialog onClose={vi.fn()} />);
+      const input = screen.getByPlaceholderText(
+        t("settings.dialog.search.placeholder"),
+      );
+      fireEvent.change(input, {
+        target: { value: t("settings.recovery.title") },
+      });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(screen.getByTestId("account-recovery")).toBeTruthy();
+      expect(
+        screen.queryByText(
+          t("settings.nav.beta", { label: t("settings.recovery.title") }),
+        ),
+      ).toBeNull();
+    } finally {
+      useStore.setState({ uiPrefs: held });
+    }
   });
 });

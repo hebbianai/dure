@@ -1,4 +1,6 @@
 #![cfg(unix)]
+// The backend's error output is discarded: see `left_undone`.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
 
 //! Native credential-only provider profiles.
 //!
@@ -20,24 +22,41 @@ mod codex_sandbox;
 mod conversation_files;
 mod conversation_projects;
 pub mod conversation_sharing;
+pub mod left_undone;
 pub mod login_usage;
+mod trust_file;
+mod trust_grants;
+mod trust_ledger;
+#[cfg(test)]
+mod trust_project_tests;
 pub mod usage_check;
 
 pub use codex_sandbox::codex_sandboxed_by_settings;
+pub use trust_grants::{
+    FolderTrustGrant, TrustAnsweredOn, folder_trust_grants, grant_folder_trust,
+    take_back_folder_trust,
+};
 
 /// Where a provider records the folders a person trusted at its prompt,
 /// relative to its profile folder or home, and how to read that record.
 struct WorkspaceTrustRecord {
     provider: &'static str,
     path: &'static str,
+    file: fn(&Path) -> trust_file::TrustFile<'_>,
     read: fn(&Path, &Path) -> Result<bool, String>,
+    /// Adds a folder the person chose, given its canonical path.
+    trust: fn(&Path, &str) -> Result<bool, String>,
+    /// Whether exactly this folder is recorded, and how to take that out.
+    lists: fn(&Path, &str) -> Result<bool, String>,
+    untrust: fn(&Path, &str) -> Result<bool, String>,
     /// How to carry a trusted repository's trust to one of its linked
     /// worktrees, for a provider that asks again in each.
     carry: Option<CarryRepositoryTrust>,
 }
 
-/// Takes the record, the repository's main folder and the worktree.
-type CarryRepositoryTrust = fn(&Path, &Path, &Path) -> Result<bool, String>;
+/// Takes the record, the records in each of the person's homes, Dure's home, the
+/// repository's main folder and the worktree.
+type CarryRepositoryTrust = fn(&Path, &[PathBuf], &Path, &Path, &Path) -> Result<bool, String>;
 
 /// Claude's project trust, read with the same bounded, owned-file reader as
 /// managed profile preparation, and Antigravity's `trustedWorkspaces`.
@@ -45,17 +64,50 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
     WorkspaceTrustRecord {
         provider: "claude",
         path: ".claude.json",
+        file: claude_shared_state::settings_file,
         read: claude_shared_state::workspace_trusted,
+        trust: claude_shared_state::trust_folder,
+        lists: claude_shared_state::lists_folder,
+        untrust: claude_shared_state::untrust_folder,
         // Claude Code 2.1.354 looks up a worktree's repository itself.
         carry: None,
     },
     WorkspaceTrustRecord {
         provider: "antigravity",
         path: ".gemini/antigravity-cli/settings.json",
+        file: antigravity_trust::settings_file,
         read: antigravity_trust::workspace_trusted,
+        trust: antigravity_trust::trust_folder,
+        lists: antigravity_trust::lists,
+        untrust: antigravity_trust::untrust_folder,
         carry: Some(antigravity_trust::carry_repository_trust),
     },
 ];
+
+impl WorkspaceTrustRecord {
+    /// This provider's records in the person's own home and in its accounts.
+    fn files(&self, platform_home: &Path, accounts: &[PathBuf]) -> Vec<PathBuf> {
+        let prefix = format!("{}-", self.provider);
+        let own = accounts.iter().filter(|directory| {
+            directory
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+        });
+        std::iter::once(platform_home)
+            .chain(own.map(PathBuf::as_path))
+            .map(|home| home.join(self.path))
+            .collect()
+    }
+}
+
+fn account_folders(account_root: &Path) -> Result<Vec<PathBuf>, String> {
+    match std::fs::read_dir(account_root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        entries => entries
+            .and_then(|entries| entries.map(|entry| Ok(entry?.path())).collect())
+            .map_err(|error| format!("accounts: {error}")),
+    }
+}
 
 /// Whether `provider` keeps a folder-trust record Dure reads.
 pub fn keeps_workspace_trust(provider: &str) -> bool {
@@ -78,6 +130,62 @@ pub fn workspace_trusted(
         .map(|record| (record.read)(&root.join(record.path), workspace))
 }
 
+/// Whether an answer to trust a folder can be written for `provider` in `root`.
+/// A home where the provider has no record yet gets none, and one that links
+/// its settings from elsewhere keeps them as they are.
+pub fn takes_folder_trust(provider: &str, root: &Path) -> bool {
+    WORKSPACE_TRUST_RECORDS
+        .iter()
+        .filter(|record| record.provider == provider)
+        .any(|record| (record.file)(&root.join(record.path)).takes_edits())
+}
+
+/// Records `folder` as trusted by each provider above, in the person's own
+/// home and in every account's. `folder` is a canonical path the person chose.
+/// A home where the provider has no record yet gets none.
+///
+/// A record that can't be written is left as it is and named in the error; the
+/// others are still written.
+pub fn trust_project(dure_home: &Path, platform_home: &Path, folder: &Path) -> Result<(), String> {
+    let platform_home = platform_home
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", platform_home.display()))?;
+    let folder = folder
+        .to_str()
+        .ok_or("the folder's path is not valid Unicode")?;
+    let account_root = dure_home.join("accounts");
+    let accounts = account_folders(&account_root)?;
+    let mut refused = Vec::new();
+    // Theirs from here on, also where Dure had copied it.
+    if let Err(error) = antigravity_trust::release(dure_home, folder) {
+        refused.push(error);
+    }
+    for record in WORKSPACE_TRUST_RECORDS {
+        // Everyone who writes Claude's records takes this lock.
+        let _claude = if record.provider == "claude" && !accounts.is_empty() {
+            match claude_shared_state::lock(&account_root) {
+                Ok(lock) => Some(lock),
+                Err(error) => {
+                    refused.push(error);
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        for file in record.files(&platform_home, &accounts) {
+            if let Err(error) = (record.trust)(&file, folder) {
+                refused.push(format!("{}: {error}", file.display()));
+            }
+        }
+    }
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(refused.join("; "))
+    }
+}
+
 /// Whether `provider` asks about each worktree of a repository it trusts.
 pub fn asks_in_each_worktree(provider: &str) -> bool {
     WORKSPACE_TRUST_RECORDS
@@ -89,22 +197,79 @@ pub fn asks_in_each_worktree(provider: &str) -> bool {
 /// provider already trusts `repository` there, the main folder of the
 /// repository that `worktree` is linked to. Says whether it wrote; an error
 /// says why the record was left as it is. The trust is always the person's
-/// own answer: a repository the record does not name gives none.
+/// own answer: a repository the record does not name gives none. Dure's home
+/// keeps which entries are Dure's, for `prune_worktree_trust`.
 pub fn carry_repository_trust(
     provider: &str,
     root: &Path,
+    dure_home: &Path,
+    platform_home: &Path,
     repository: &Path,
     worktree: &Path,
 ) -> Result<bool, String> {
-    WORKSPACE_TRUST_RECORDS
+    let Some((record, carry)) = WORKSPACE_TRUST_RECORDS
         .iter()
         .find(|record| record.provider == provider)
         .and_then(|record| Some((record, record.carry?)))
-        .map_or(Ok(false), |(record, carry)| {
-            carry(&root.join(record.path), repository, worktree)
-                .map_err(|error| format!("{}: {error}", record.path))
-        })
+    else {
+        return Ok(false);
+    };
+    let homes = record.files(
+        platform_home,
+        &account_folders(&dure_home.join("accounts"))?,
+    );
+    carry(
+        &root.join(record.path),
+        &homes,
+        dure_home,
+        repository,
+        worktree,
+    )
+    .map_err(|error| format!("{}: {error}", record.path))
 }
+
+/// Records `folder` as trusted in `provider`'s record in `root` when the person
+/// trusted it in another of their homes: their own or another account's. Says
+/// whether it wrote. The copy goes when they take that trust back
+/// (`prune_worktree_trust`), and one they take out themselves stays out. Only for a provider whose accounts each keep a list of
+/// their own: Claude's records converge before a launch, and Codex's accounts
+/// take theirs from the person's home.
+pub fn carry_account_trust(
+    provider: &str,
+    root: &Path,
+    dure_home: &Path,
+    platform_home: &Path,
+    folder: &Path,
+) -> Result<bool, String> {
+    let Some(record) = WORKSPACE_TRUST_RECORDS
+        .iter()
+        .find(|record| record.provider == provider && record.carry.is_some())
+    else {
+        return Ok(false);
+    };
+    let homes = record.files(
+        platform_home,
+        &account_folders(&dure_home.join("accounts"))?,
+    );
+    antigravity_trust::carry_account_trust(&root.join(record.path), &homes, dure_home, folder)
+        .map_err(|error| format!("{}: {error}", record.path))
+}
+
+/// Takes back the trust Dure carried to worktrees that are gone or replaced, and
+/// the trust it carried from where the person has taken it back since. Never an
+/// entry the person made. An entry that can't be taken back is named in the
+/// error and tried again the next time.
+pub fn prune_worktree_trust(dure_home: &Path, platform_home: &Path) -> Result<(), String> {
+    let accounts = account_folders(&dure_home.join("accounts"))?;
+    let homes: Vec<PathBuf> = WORKSPACE_TRUST_RECORDS
+        .iter()
+        .filter(|record| record.carry.is_some())
+        .flat_map(|record| record.files(platform_home, &accounts))
+        .collect();
+    antigravity_trust::prune_worktree_trust(dure_home, &homes)?;
+    trust_grants::folder_trust_grants(dure_home, platform_home).map(|_| ())
+}
+
 mod codex_approvals;
 #[cfg(test)]
 mod codex_config_tests;
@@ -136,6 +301,7 @@ use dure_app::provider_credential_environment_policy_v1;
 use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
 use kept_settings::{SettingsFile, SettingsKeeper};
+use left_undone::{LeftUndone, report};
 pub use overlay_topology::check_provider_profile_links;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -2100,17 +2266,12 @@ fn converge_optional_claude_state(
     current_profile: Option<&Path>,
 ) {
     let Some(account_root) = account_root else {
-        report_skipped_claude_shared_state("credential_directory_untrusted");
+        report(LeftUndone::ClaudeSettings, "credential_directory_untrusted");
         return;
     };
     if let Err(error) = claude_shared_state::converge(home, account_root, current_profile, None) {
-        report_skipped_claude_shared_state(&error);
+        report(LeftUndone::ClaudeSettings, &error);
     }
-}
-
-fn report_skipped_claude_shared_state(error: &str) {
-    let code = error.split_once(':').map_or(error, |(code, _)| code);
-    eprintln!("claude shared state convergence skipped: {code}");
 }
 
 /// Converge optional provider-default shared state while retaining the

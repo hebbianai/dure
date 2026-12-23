@@ -9,6 +9,13 @@
   background: var(--warn-surface);
   color: var(--warn-ink);
   font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+  /* A tool's name or a refusal's words may be one long word: it wraps whole. */
+  overflow-wrap: anywhere;
+}
+
+.needs-you__card--openable {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .needs-you__ask {
@@ -64,11 +71,17 @@
 .needs-you__action {
   min-height: 36px;
   padding: 0 14px;
-  border: 0;
+  border: 1px solid var(--glass-edge);
   border-radius: 9999px;
   background: var(--glass-chip);
   color: var(--foreground);
   font: 500 calc(13 * var(--type))/1.385 var(--font-ui);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.needs-you__words {
+  flex: 1 1 120px;
+  margin: 0;
 }
 
 .needs-you__action--aside {
@@ -76,10 +89,74 @@
 }
 
 .needs-you__action--primary {
+  border-color: transparent;
   background: var(--primary);
   color: var(--primary-foreground);
 }
 
 .needs-you__action:disabled {
+  opacity: 0.5;
+}
+
+.needs-you__header {
+  margin: 0;
+  color: var(--muted-foreground);
+  font: 500 calc(11.5 * var(--type))/1.35 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.needs-you__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.needs-you__options--described {
+  flex-direction: column;
+}
+
+.needs-you__options--described > .needs-you__option {
+  width: 100%;
+  border-radius: 12px;
+}
+
+.needs-you__option {
+  min-height: 36px;
+  max-width: 100%;
+  padding: 6px 12px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 18px;
+  background: var(--glass-chip);
+  color: var(--foreground);
+  font: 500 calc(13 * var(--type))/1.385 var(--font-ui);
+  overflow-wrap: anywhere;
+  text-align: start;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.needs-you__option--described {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 12px;
+}
+
+.needs-you__option-label {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.needs-you__option-description {
+  /* The muted colour is too faint on the amber card. */
+  color: color-mix(in srgb, var(--foreground) 80%, transparent);
+  font: 400 calc(12 * var(--type))/1.38 var(--font-ui);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.needs-you__option:disabled {
   opacity: 0.5;
 }

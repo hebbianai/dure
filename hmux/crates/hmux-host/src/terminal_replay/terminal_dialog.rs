@@ -21,8 +21,9 @@
 //! A provider's own confirmation after it signed in is such a dialog too
 //! (Claude Code's "Login successful. Press Enter to continue"): the provider
 //! reported the sign-in and its program status shows nothing, so the Host
-//! raises it at once, with no grace, and follows it as a
-//! `SignInConfirmation` until the person's answer settles.
+//! raises it at once, with no grace, also over a turn that failed before the
+//! person ran the sign-in, and follows it as a `SignInConfirmation` until the
+//! person's answer settles.
 use super::TerminalReplay;
 use super::agent_runtime::InputAcknowledgement;
 use crate::local_protocol::{
@@ -97,7 +98,7 @@ impl TerminalReplay {
 
     /// Whether the confirmation of a sign-in holds the keys of the running
     /// agent. An agent that exited took it along.
-    fn sign_in_confirmation_holds_keys(&self) -> bool {
+    pub(super) fn sign_in_confirmation_holds_keys(&self) -> bool {
         self.sign_in_confirmation != SignInConfirmation::Closed
             && self
                 .agent_runtime_state

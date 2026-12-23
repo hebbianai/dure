@@ -82,6 +82,11 @@ impl LogField for SystemCode {
 /// path. None for a refusal of Dure's own.
 pub(crate) trait SystemRefusal {
     fn system_code(&self) -> Option<SystemCode>;
+
+    /// What kind of failure it is, for an error that has a code for it.
+    fn reason(&self) -> Option<Reason> {
+        None
+    }
 }
 
 impl SystemRefusal for std::io::Error {
@@ -234,12 +239,17 @@ enum Ending {
     Hex(usize),
     /// This many random characters, as the app draws them.
     Random(usize),
+    /// A count.
+    Number,
 }
 
 impl Ending {
     fn fits(&self, ending: &str) -> bool {
         match *self {
             Self::Hex(length) => lower_hex(ending, length),
+            Self::Number => {
+                (1..=20).contains(&ending.len()) && ending.bytes().all(|byte| byte.is_ascii_digit())
+            }
             Self::Random(length) => {
                 let is_drawn =
                     |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
@@ -253,15 +263,15 @@ impl Ending {
 /// gives that kind. An ID of another shape is left out, and so is any other
 /// text: a capability is a word and hexadecimal digits too, and is a key.
 macro_rules! own_ids {
-    ($($(#[$doc:meta])* $name:ident($id:ty) { $($beginning:literal => $ending:expr),* $(,)? })*) => {$(
+    ($($(#[$doc:meta])* $name:ident($id:ident: $kind:ty => $text:expr) { $($beginning:literal => $ending:expr),* $(,)? })*) => {$(
         $(#[$doc])*
         #[derive(Clone, Debug, Eq, PartialEq)]
         pub struct $name(String);
 
         impl $name {
             /// The only way to one.
-            pub(crate) fn of(id: &$id) -> Option<Self> {
-                let id = id.as_str();
+            pub(crate) fn of($id: &$kind) -> Option<Self> {
+                let id: &str = $text;
                 [$(($beginning, $ending)),*]
                     .iter()
                     .any(|(beginning, ending)| {
@@ -281,21 +291,42 @@ macro_rules! own_ids {
 }
 
 own_ids! {
-    AgentId(dure_app::AgentIdV1) {
+    AgentId(id: dure_app::AgentIdV1 => id.as_str()) {
         "agent-" => Ending::Hex(32),
         "agent-" => Ending::Random(8),
         "agent-workflow-" => Ending::Hex(64),
     }
 
-    ConversationId(dure_app::AgentInteractionSessionIdV1) {
+    ConversationId(id: dure_app::AgentInteractionSessionIdV1 => id.as_str()) {
         "claude-chat-" => Ending::Hex(24),
         "codex-chat-" => Ending::Hex(24),
         "opencode-chat-" => Ending::Hex(24),
         "pi-chat-" => Ending::Hex(24),
     }
 
+    /// A phone paired with this computer.
+    PhoneId(id: str => id) {
+        "device_" => Ending::Hex(16),
+    }
+
+    /// A terminal session.
+    SessionId(id: str => id) {
+        "session-" => Ending::Hex(32),
+        "session_" => Ending::Hex(32),
+        "runtime-native-" => Ending::Hex(32),
+        "managed_shell_" => Ending::Hex(32),
+        "managed_rehost_" => Ending::Hex(32),
+        "term-" => Ending::Random(8),
+        "agent-" => Ending::Random(8),
+    }
+
+    /// One thing an Agent asked for in one run of its terminal.
+    AskId(id: str => id) {
+        "attention-" => Ending::Number,
+    }
+
     /// A change of an Agent's runtime.
-    ChangeId(dure_app::OperationIdV1) {
+    ChangeId(id: dure_app::OperationIdV1 => id.as_str()) {
         "runtime-transition-" => Ending::Hex(64),
     }
 }
@@ -437,6 +468,19 @@ log_codes! {
         Claude => "claude",
     }
 
+    /// What an account shares with the person's others.
+    SharedByAccounts {
+        ClaudeSettings => "claude_settings",
+        /// The person's conversations, for a new account, which keeps its own.
+        NewAccountConversations => "new_account_conversations",
+        /// Its conversations, once sharing them was interrupted.
+        Conversations => "conversations",
+        /// The folder that holds them.
+        ConversationFolder => "conversation_folder",
+        /// Which projects they belong to.
+        ConversationProjects => "conversation_projects",
+    }
+
     /// The step of writing an account's settings files that the disk or the
     /// folder refused.
     SettingsStep {
@@ -574,6 +618,7 @@ log_codes! {
         AgentRuntimeRepair => "agent_runtime.repair",
         AgentSpawnStart => "agent_spawn.start",
         AgentSpawnApply => "agent_spawn.apply",
+        AgentSpawnDiscard => "agent_spawn.discard",
         AgentSpawnList => "agent_spawn.list",
         SessionsShow => "sessions.show",
         StorageInspect => "storage.inspect",
@@ -594,13 +639,121 @@ log_codes! {
         SlowStatementLog => "slow_statement_log",
         WorkspaceEnvironment => "workspace_environment",
         AccountUsage => "account_usage",
+        /// Whether a phone is paired here.
+        PhoneNote => "phone_note",
+        PairedPhones => "paired_phones",
+        /// The servers' keys the person accepted in Dure.
+        KeptHostKeys => "kept_host_keys",
+        /// The sidebar as phones are shown it.
+        Sidebar => "sidebar",
+        /// How phones reach the person's servers.
+        ServerRoutes => "server_routes",
+        /// Which alerts phones were sent.
+        PhoneAlerts => "phone_alerts",
+        /// The phone identities that were replaced here.
+        RetiredIdentity => "retired_identity",
+        /// How many notices agents sent today.
+        NoticeCount => "notice_count",
+        /// Whether team chat is on.
+        TeamSwitch => "team_switch",
+        /// The folder of all teams hosted here.
+        TeamFolder => "team_folder",
+        /// What a deleted team left.
+        RemovedTeam => "removed_team",
+        /// The key that seals where a watcher of a team or of Work is.
+        WatchKey => "watch_key",
+        /// What was done to the teams and the workspace kept here.
+        TeamAudit => "team_audit",
     }
 
     /// What was being done with it.
     FileStep {
         Create => "create",
+        Read => "read",
         Write => "write",
         Remove => "remove",
+        /// Moving one that can't be read out of the way.
+        SetAside => "set_aside",
+    }
+
+    /// What kept this backend from hosting the phones.
+    HostingStep {
+        /// Taking the lock that one backend holds.
+        Lock => "lock",
+        /// Reading which Agents are muted.
+        ReadMutes => "read_mutes",
+    }
+
+    /// Whom a link through the relay is for.
+    RelayLinkFor {
+        Phones => "phones",
+        Team => "team",
+    }
+
+    /// How far a phone's terminal had come when it failed.
+    PhoneTerminalStep {
+        /// Reaching the other Host it runs on.
+        OtherHost => "other_host",
+        /// Checking that the terminal program is the expected one.
+        Verify => "verify",
+        /// Asking the program what it can do.
+        Capabilities => "capabilities",
+        Start => "start",
+    }
+
+    /// Why an alert did not reach a phone.
+    AlertUnsent {
+        /// One phone or more did not get it.
+        NotEveryPhone => "not_every_phone",
+        NameTooLong => "name_too_long",
+    }
+
+    /// What a phone answered.
+    PhoneAnswerKind {
+        Approval => "approval",
+        Question => "question",
+    }
+
+    /// What became of a phone's answer.
+    PhoneAnswerOutcome {
+        /// It was typed into the Agent's terminal.
+        Written => "written",
+        /// Nothing was typed.
+        Refused => "refused",
+        /// It may have been typed.
+        Unknown => "unknown",
+    }
+
+    /// What a team's store was asked for.
+    TeamStep {
+        /// Letting a member in.
+        Admit => "admit",
+        /// Answering one.
+        Serve => "serve",
+        Open => "open",
+        Close => "close",
+    }
+
+    /// Which step of the messages between the person and their Agents (Work).
+    WorkStep {
+        /// Going through what waits for the Agents.
+        Route => "route",
+        /// Deciding what an Agent gets.
+        Decide => "decide",
+        /// Handing an Agent its message.
+        HandOn => "hand_on",
+        /// Putting a message's file where its Agent opens it.
+        PutFile => "put_file",
+        /// Removing files that no message came for.
+        SweepFiles => "sweep_files",
+        KeepNotice => "keep_notice",
+        /// Taking back what a removed Agent asks.
+        WithdrawQuestions => "withdraw_questions",
+        /// Passing a question whose time came.
+        PassQuestion => "pass_question",
+        /// Telling its Agent so.
+        TellPassed => "tell_passed",
+        Close => "close",
     }
 
     /// Which step of a Chat's own work.
@@ -720,6 +873,7 @@ impl BackendOperation {
             "agent_runtime.repair" => Self::AgentRuntimeRepair,
             "agent_spawn.start" => Self::AgentSpawnStart,
             "agent_spawn.apply" => Self::AgentSpawnApply,
+            "agent_spawn.discard" => Self::AgentSpawnDiscard,
             "agent_spawn.list" => Self::AgentSpawnList,
             "sessions.show" => Self::SessionsShow,
             "storage.inspect" => Self::StorageInspect,
@@ -982,8 +1136,16 @@ log_events! {
     /// to its settings could not be written.
     provider_left_out(provider: LeftOut, errno: Option<SystemCode>);
 
-    /// A new worktree could not inherit its repository's provider folder trust.
+    /// What an account shares with the others could not be brought up to date.
+    account_sharing_left(what: SharedByAccounts);
+
+    /// A folder could not take on the provider trust the person gave its
+    /// repository, or gave it on another account.
     worktree_trust_not_carried(provider: LeftOut);
+
+    /// Folder trust Dure added could not be removed after its worktree went or
+    /// the person took back the trust it came from.
+    worktree_trust_not_removed();
 
     /// What Dure adds to the providers' settings stays as it was.
     integrations_kept(requirement: Option<Reason>);
@@ -994,6 +1156,73 @@ log_events! {
     /// The backend runs in the systemd scope it was started from, and the
     /// system may end it together with what else runs there.
     shares_its_callers_scope(errno: Option<SystemCode>);
+
+    /// This backend can't host the phones yet. Tried again.
+    phones_not_hosted(step: HostingStep, errno: Option<SystemCode>);
+
+    /// Another backend is the current one, so this one let go of the phones.
+    phones_let_go();
+
+    /// The certificate of this computer's phone identity does not work, so
+    /// nobody reaches it over the relay.
+    relay_link_not_started(link: RelayLinkFor);
+
+    /// The app can't reach the part of the backend that hosts the phones.
+    screen_socket_failed(reason: Option<Reason>, errno: Option<SystemCode>);
+
+    /// An alert did not reach a phone.
+    phone_alert_not_sent(why: AlertUnsent);
+
+    /// A paired phone answered what an Agent asked in its terminal. `ask`
+    /// tells two answers to one session apart, so each has its own line.
+    phone_answered(
+        phone: Option<PhoneId>,
+        session: Option<SessionId>,
+        ask: Option<AskId>,
+        kind: PhoneAnswerKind,
+        outcome: PhoneAnswerOutcome,
+    );
+
+    /// A phone's terminal did not open.
+    phone_terminal_failed(
+        step: PhoneTerminalStep,
+        reason: Option<Reason>,
+        errno: Option<SystemCode>,
+    );
+
+    /// An answer to a phone or a team's member was too large to send. `what` is
+    /// the library's code for it.
+    phone_frame_not_sent(what: Option<Reason>);
+
+    /// This process may hold fewer files open than the phones can need, so
+    /// their connections may fail. No limit when the system did not tell it.
+    open_files_low(limit: Option<Count>, needed: Count, errno: Option<SystemCode>);
+
+    /// An Agent's notice took long, by its parts.
+    notice_slow(
+        resolve: Duration,
+        keep: Duration,
+        admit: Duration,
+        alert: Duration,
+        total: Duration,
+    );
+
+    /// A team hosted here could not be opened, read, written or closed.
+    team_store_failed(step: TeamStep, reason: Option<Reason>, errno: Option<SystemCode>);
+
+    /// A team's store that had failed answers its members again.
+    team_store_recovered();
+
+    /// A development build takes a device that keeps its keys in a plain file.
+    team_test_keys_on();
+
+    /// A step of the messages between the person and their Agents failed.
+    work_step_failed(
+        step: WorkStep,
+        agent: Option<AgentId>,
+        reason: Option<Reason>,
+        errno: Option<SystemCode>,
+    );
 
     /// This many events were not written: too many at once, or the disk
     /// refused them.
@@ -1116,6 +1345,41 @@ mod tests {
             assert_eq!(agent(&other), None, "{other}");
             assert_eq!(conversation(&other), None, "{other}");
             assert_eq!(change(&other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_phones_answer_is_logged_by_ids_alone_and_each_on_its_own() {
+        let hex = "0123456789abcdef".repeat(2);
+        let answered = |phone: &str, session: &str, ask: &str| {
+            phone_answered(
+                PhoneId::of(phone),
+                SessionId::of(session),
+                AskId::of(ask),
+                PhoneAnswerKind::Question,
+                PhoneAnswerOutcome::Written,
+            )
+        };
+        let phone = format!("device_{}", &hex[..16]);
+        for session in [
+            format!("session-{hex}"),
+            format!("session_{hex}"),
+            format!("runtime-native-{hex}"),
+            format!("managed_shell_{hex}"),
+            format!("managed_rehost_{hex}"),
+            "term-4Kvv4TPp".into(),
+            "agent-xiM8m561".into(),
+        ] {
+            let event = answered(&phone, &session, "attention-7");
+            let fields: Vec<_> = event.fields().map(|(_, value)| value.clone()).collect();
+            let said = ["question", "written"];
+            let expected = [phone.as_str(), &session, "attention-7", said[0], said[1]];
+            assert_eq!(fields, expected);
+            assert!(!event.repeats(&answered(&phone, &session, "attention-8")));
+        }
+        let event = answered("Jane's phone", "session-jane", "attention-which database?");
+        for name in ["phone", "session", "ask"] {
+            assert_eq!(event.field(name), Some(&Value::Null), "{name}");
         }
     }
 

@@ -271,7 +271,11 @@ async fn background_queued_input_waits_while_person_turn_runs_but_queued_person_
     store.enqueue_agent_turn(&background, None).await.unwrap();
     assert!(
         store
-            .prepare_queued_agent_steer(&background.interaction_session_id, &background.runtime, 200)
+            .prepare_queued_agent_steer(
+                &background.interaction_session_id,
+                &background.runtime,
+                200
+            )
             .await
             .unwrap()
             .is_none(),
@@ -293,13 +297,20 @@ async fn background_queued_input_waits_while_person_turn_runs_but_queued_person_
         .await
         .unwrap()
         .expect("queued person input should steer into active person turn");
-    assert_eq!(steered.intent.client_message_id, person_followup.client_message_id);
+    assert_eq!(
+        steered.intent.client_message_id,
+        person_followup.client_message_id
+    );
     assert_eq!(steered.intent.turn_id, start_turn().turn_id);
 
     // Still no background steer while the person turn runs.
     assert!(
         store
-            .prepare_queued_agent_steer(&background.interaction_session_id, &background.runtime, 202)
+            .prepare_queued_agent_steer(
+                &background.interaction_session_id,
+                &background.runtime,
+                202
+            )
             .await
             .unwrap()
             .is_none()
@@ -330,7 +341,10 @@ async fn background_queued_input_waits_while_person_turn_runs_but_queued_person_
         .await
         .unwrap()
         .expect("queued background input should start the next turn once person turn closes");
-    assert_eq!(next_turn.intent.client_message_id, background.client_message_id);
+    assert_eq!(
+        next_turn.intent.client_message_id,
+        background.client_message_id
+    );
 }
 
 #[tokio::test]
@@ -347,8 +361,10 @@ async fn person_turn_isolation_queries_use_existing_indexes() {
     .fetch_all(&store.pool)
     .await
     .unwrap();
-    let person_turn_details: Vec<String> =
-        person_turn_plan.iter().map(|row| row.get("detail")).collect();
+    let person_turn_details: Vec<String> = person_turn_plan
+        .iter()
+        .map(|row| row.get("detail"))
+        .collect();
     assert!(
         person_turn_details.iter().any(|line| {
             line.contains("USING INDEX sqlite_autoindex_agent_turn_effects_1")
@@ -372,8 +388,10 @@ async fn person_turn_isolation_queries_use_existing_indexes() {
     .fetch_all(&store.pool)
     .await
     .unwrap();
-    let next_person_details: Vec<String> =
-        next_person_plan.iter().map(|row| row.get("detail")).collect();
+    let next_person_details: Vec<String> = next_person_plan
+        .iter()
+        .map(|row| row.get("detail"))
+        .collect();
     assert!(
         next_person_details
             .iter()

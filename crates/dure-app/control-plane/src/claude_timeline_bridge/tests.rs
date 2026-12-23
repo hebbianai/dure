@@ -1501,6 +1501,25 @@ async fn tool_lifecycle_replay_appends_canonical_snapshots_once() {
             AgentTimelineToolStateV1::Failed,
         ]
     );
+    // Each input is kept once: on the started row when the result does not
+    // repeat it, and otherwise on the result's.
+    let inputs = page
+        .rows
+        .iter()
+        .map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Tool { input, .. } => input.clone(),
+            body => panic!("expected canonical tool snapshot, got {body:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        inputs,
+        [
+            Some(json!({ "file_path": "README.md" })),
+            None,
+            None,
+            Some(json!({ "command": "false" })),
+        ]
+    );
     assert!(matches!(
         &page.rows[1].item.body,
         AgentTimelineItemBodyV1::Tool {
@@ -2948,4 +2967,53 @@ async fn a_replay_gap_during_handover_is_backfilled_from_the_claude_transcript_o
         })
         .collect();
     assert_eq!(assistant_messages, vec![full_answer.to_owned()]);
+}
+
+/// A Host may push again what it never heard acknowledged. An event that has
+/// outlived its receipt is acknowledged without writing, and the next one
+/// lands.
+#[tokio::test]
+async fn an_event_pushed_again_after_its_receipt_is_gone_is_acknowledged_and_the_stream_goes_on() {
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("domain.sqlite");
+    let store = fixture_with_provider_ref(&path, None).await;
+    let transport = FakeTransport::new(Arc::clone(&store), [], []);
+    let session = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
+    let bridge = ClaudeTimelineBridge::new(
+        Arc::new(AgentConversationService::new(Arc::clone(&store))),
+        transport.clone(),
+        session.clone(),
+        identity(),
+    )
+    .unwrap();
+    let last = dure_app_sqlite::KEPT_SOURCE_RECEIPTS + 1;
+    for sequence in 1..=last {
+        bridge
+            .ingest_pushed(&claude_session_initialized(sequence))
+            .await
+            .unwrap();
+    }
+    crate::timeline_bridge_test_support::trim_receipts(&path).await;
+    let binding = store.agent_interaction(&session).await.unwrap();
+
+    bridge
+        .ingest_pushed(&claude_session_initialized(1))
+        .await
+        .unwrap();
+    assert_eq!(store.agent_interaction(&session).await.unwrap(), binding);
+    let (action, payload) = transport.calls().pop().unwrap();
+    assert_eq!(
+        (action.as_str(), &payload["sequence"]),
+        ("ack", &json!(last))
+    );
+
+    bridge
+        .ingest_pushed(&claude_session_initialized(last + 1))
+        .await
+        .unwrap();
+    let cursor = store
+        .agent_provider_cursor(&session, &runtime())
+        .await
+        .unwrap();
+    assert_eq!(cursor.committed_through_sequence, last + 1);
 }

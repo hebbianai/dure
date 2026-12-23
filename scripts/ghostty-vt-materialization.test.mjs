@@ -1,8 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, expect, test } from "vitest";
 
 import { ensureGhosttyVtProof, LINUX_PROOF_BYTES } from "./ensure-ghostty-vt-proof.mjs";
@@ -103,6 +105,50 @@ test("reuses a finished artifact only as its receipt describes it, and makes roo
   const receipt = path.join(artifact, "hmux-ghostty-vt-proof.receipt");
   write(receipt, fs.readFileSync(receipt, "utf8").replace("artifact-v3", "artifact-v2"));
   expect(prepare).toThrow("builds again");
+});
+
+test("builds that find the same damaged artifact at once all go on to build it again", async () => {
+  const target = "aarch64-apple-darwin";
+  const caches = Array.from({ length: 20 }, () => path.join(temporaryDirectory(), "cache"));
+  const recipe = (cache) => path.join(cache, "artifacts/recipe", target);
+  for (const cache of caches) {
+    const artifact = path.join(recipe(cache), "artifact");
+    fs.mkdirSync(path.join(artifact, "lib"), { recursive: true });
+    // Large enough that every build is still hashing it when the first one is done.
+    fs.writeFileSync(path.join(artifact, "lib/libghostty-vt.a"), Buffer.alloc(4 * 1024 * 1024));
+    fs.writeFileSync(path.join(artifact, "hmux-ghostty-vt-proof.receipt"), [
+      "schema=hmux-ghostty-vt-artifact-v3",
+      `target=${target}`,
+      "library=lib/libghostty-vt.a",
+      "library_sha256=not the hash of these bytes",
+      "",
+    ].join("\n"));
+  }
+  // Separate processes, as two builds are; all of them open each cache at once.
+  const build = `
+    const { ensureGhosttyVtProof } = await import(process.argv[1]);
+    const [startAt, target, ...caches] = process.argv.slice(2);
+    const messages = caches.map((cache, index) => {
+      while (Date.now() < Number(startAt) + index * 100);
+      try {
+        return ensureGhosttyVtProof({
+          arch: "arm64", platform: "darwin", target,
+          environment: { DURE_GHOSTTY_VT_CACHE_ROOT: cache },
+          runCommand() { throw new Error("builds again"); },
+        });
+      } catch (error) {
+        return error.message;
+      }
+    });
+    process.stdout.write(JSON.stringify(messages));
+  `;
+  const script = pathToFileURL(path.resolve("scripts/ensure-ghostty-vt-proof.mjs")).href;
+  const startAt = String(Date.now() + 1000);
+  const builds = await Promise.all(Array.from({ length: 4 }, () =>
+    promisify(execFile)(process.execPath, ["--input-type=module", "-e", build, script, startAt, target, ...caches])));
+
+  for (const { stdout } of builds) expect(JSON.parse(stdout)).toEqual(caches.map(() => "builds again"));
+  for (const cache of caches) expect(fs.readdirSync(recipe(cache))).toEqual([]);
 });
 
 test("a Linux x86_64 computer builds both Linux musl proofs, and no other", () => {

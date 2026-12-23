@@ -85,13 +85,23 @@ export function currentProviderExit(snapshot: {
 export interface AgentChatSessionPort {
 	readonly client: Pick<DureAgentConversationClient, "recover">;
 	snapshot(): AgentChatSessionSnapshot;
-	update(patch: Pick<AgentChatSessionSnapshot, "providerResume">): void;
+	update(
+		patch: Pick<
+			AgentChatSessionSnapshot,
+			"providerResume" | "resentFailureItemId" | "actionError"
+		>,
+	): void;
 	authority(): {
 		binding: AgentInteractionBindingV1;
 		routeAuthority: DureBackendRouteAuthorityV1;
 	};
 	/** Reads the conversation again after the backend answered. */
 	reobserve(): Promise<void>;
+	/** The composer's send (`AgentChatSubmissionController.send`). */
+	send(
+		input: string,
+		restore: (input: string, error: unknown) => void,
+	): Promise<void>;
 }
 
 function refusalOf(error: unknown): AgentChatRefusal {

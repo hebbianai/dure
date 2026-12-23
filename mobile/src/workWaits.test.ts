@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentApprovalChoice, PendingApproval } from "@/lib/agents/approvalRequest";
+import type { PendingQuestion } from "@/lib/agents/questionRequest";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubProbe, HubProbeSession } from "./ipc";
 
@@ -10,6 +11,9 @@ const native = vi.hoisted(() => ({
 	takeSessionCensus: vi.fn(),
 	hubOpen: vi.fn(),
 	hubAgentApprovalAnswer: vi.fn(),
+	hubAgentQuestionAnswer: vi.fn(),
+	hubAgentChatTimeline: vi.fn(),
+	hubAgentChatAction: vi.fn(),
 	attachHubSession: vi.fn(),
 	pushActivations: vi.fn(),
 	pushAlertActions: vi.fn(),
@@ -26,7 +30,9 @@ import { renderHomeScreen, type CensusModel } from "./censusView";
 import { recoveryText } from "./agentRowText";
 import { homeRows, needsYou, type NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
-import { needsYouKey } from "./workWaits";
+import { projectWork, workItems } from "./workList";
+import { renderWorkList } from "./workListView";
+import { needsYouKey, placeWaits, type WaitActions } from "./workWaits";
 import { preserveHomeScroll } from "./homeScroll";
 import type { PushActivation } from "./pushActivation";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
@@ -44,6 +50,20 @@ const approval: PendingApproval = {
 		choices: ["approve", "approve_always", "deny"],
 		dialogName: "approve Bash: cargo test -p dure",
 		whole: true,
+	},
+};
+const question: PendingQuestion = {
+	attentionId: "attention-8",
+	request: {
+		questions: [
+			{
+				header: "Database",
+				question: "Which database should it use?",
+				options: [{ label: "SQLite", description: "One file" }, { label: "Postgres" }],
+				otherAnswer: true,
+			},
+		],
+		dialogName: "Which database should it use?",
 	},
 };
 /** The same approval while its dialog is not on the terminal, or from a
@@ -317,6 +337,32 @@ describe("needsYou", () => {
 		// An approval rides only on the wait it names.
 		const [question] = cardsOf([session("c", "input", { presentation: { approval } })]);
 		expect(question.approval).toBeUndefined();
+	});
+
+	it("answers in place only a one-choice question the computer carried whole and answers from here (#2011)", () => {
+		const asks = (patch: Partial<HubProbeSession>) => cardsOf([session("q", "input", patch)])[0];
+		expect(asks({ question_answer: true, presentation: { question } }).question).toEqual(question);
+
+		const [asked] = question.request.questions;
+		const of = (request: unknown, attentionId = question.attentionId) =>
+			({ question_answer: true, presentation: { question: { attentionId, request } } }) as Partial<HubProbeSession>;
+		for (const patch of [
+			{ presentation: { question } },
+			{ question_answer: true },
+			of(question.request, ""),
+			of({ ...question.request, dialogName: undefined }),
+			of({ ...question.request, questions: [{ ...asked, multiSelect: true }] }),
+			of({ ...question.request, questions: [{ ...asked, options: [] }] }),
+			of({ ...question.request, questions: [asked, { ...asked, question: "And which port?" }] }),
+			of({ questions: "Which?" }),
+		]) {
+			const card = asks(patch);
+			expect(card.status).toEqual({ kind: "input" });
+			expect(card.question).toBeUndefined();
+		}
+		// It rides only on the wait it names.
+		const [blocked] = cardsOf([session("q", "blocked", { question_answer: true, presentation: { question } })]);
+		expect(blocked.question).toBeUndefined();
 	});
 });
 
@@ -921,6 +967,15 @@ describe("answering from home", () => {
 		expect(t("notifications.push.summaryMany")).toContain("{count}");
 	});
 
+	/** #3572: the first start after the update turns the setting on, and the alert's actions with it. */
+	it("registers the owner check for a phone whose saved settings predate the default", async () => {
+		const { approvalBiometric: _, ...rest } = DEFAULT_SETTINGS_PREFERENCES;
+		localStorage.setItem("hebbian.settings.v1", JSON.stringify({ ...rest, approvalBiometric: false }));
+		dispose = startApp(root);
+		await settle();
+		expect(native.pushAlertActions).toHaveBeenLastCalledWith(expect.objectContaining({ ownerCheck: true }));
+	});
+
 	/** #625: with Face ID on, an alert's action opens the app and answers past the sheet. */
 	it("answers an alert's Allow once through the card's path, past Face ID", async () => {
 		dispose = startApp(root);
@@ -1033,5 +1088,519 @@ describe("answering from home", () => {
 		expect(card()?.querySelector(".needs-you__problem")?.textContent).toBe(
 			t("chat.approval.changed"),
 		);
+	});
+
+	describe("a terminal agent's question (#2011)", () => {
+		const asking = (id: string) => session(id, "input", { question_answer: true, presentation: { question } });
+		beforeEach(() => {
+			native.hubOpen.mockResolvedValue(probe([asking("approve-me")]));
+			native.hubAgentQuestionAnswer.mockResolvedValue({ state: "written_to_pty", record_id: "r" });
+		});
+
+		it("shows the whole question, answers past Face ID with the option's label, then the card leaves", async () => {
+			dispose = startApp(root);
+			await settle();
+			expect(card()?.querySelector(".needs-you__header")?.textContent).toBe("Database");
+			expect(card()?.querySelector(".needs-you__ask")?.textContent).toBe("Which database should it use?");
+			expect([...card()!.querySelectorAll(".needs-you__option")].map((option) => option.textContent)).toEqual([
+				"SQLiteOne file",
+				"Postgres",
+			]);
+
+			press("Postgres");
+			await settle();
+			expect(biometric.authenticate).toHaveBeenCalledTimes(1);
+			expect(native.hubAgentQuestionAnswer.mock.calls).toEqual([
+				[
+					"qa-hub",
+					{ boxId: "this-laptop", workspaceId: "qa", sessionId: "approve-me" },
+					"epoch-approve-me",
+					"attention-8",
+					"Which database should it use?",
+					"Postgres",
+				],
+			]);
+			expect(native.hubAgentApprovalAnswer).not.toHaveBeenCalled();
+			expect(card()).toBeNull();
+		});
+
+		it("sends one answer while it is on its way, and none when the sheet is cancelled", async () => {
+			native.hubAgentQuestionAnswer.mockReturnValue(new Promise(() => {}));
+			biometric.authenticate.mockRejectedValueOnce("userCancel");
+			dispose = startApp(root);
+			await settle();
+			press("Postgres");
+			await settle();
+			expect(native.hubAgentQuestionAnswer).not.toHaveBeenCalled();
+
+			press("Postgres");
+			await settle();
+			const options = [...card()!.querySelectorAll<HTMLButtonElement>(".needs-you__option")];
+			expect(options.every((option) => option.disabled)).toBe(true);
+			for (const option of options) option.click();
+			await settle();
+			expect(native.hubAgentQuestionAnswer).toHaveBeenCalledTimes(1);
+		});
+
+		it("asks for Face ID for each of two agents whose questions count to the same id", async () => {
+			native.hubOpen.mockResolvedValue(probe([asking("approve-me"), asking("ask-too")]));
+			dispose = startApp(root);
+			await settle();
+			press("Postgres");
+			await settle();
+			const other = root.querySelector('[data-needs-you="ask-too"]')!;
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			buttonIn(other, "Postgres").click();
+			await settle();
+			expect(biometric.authenticate).toHaveBeenCalledTimes(2);
+			expect(native.hubAgentQuestionAnswer.mock.calls.map((call) => call[1].sessionId)).toEqual(["approve-me", "ask-too"]);
+		});
+
+		it("keeps the card with the reason when the computer refuses the answer", async () => {
+			native.hubAgentQuestionAnswer.mockResolvedValue({ state: "refused", code: "attention_changed" });
+			dispose = startApp(root);
+			await settle();
+			press("Postgres");
+			await settle();
+			expect(card()?.querySelector(".needs-you__problem")?.textContent).toBe(t("chat.approval.changed"));
+			expect(buttonIn(card()!, "Postgres").disabled).toBe(false);
+		});
+	});
+
+	describe("chat-owned agent requests on Home (#2471)", () => {
+		const chatSession = (id: string, displayState: "blocked" | "input", patch: Partial<HubProbeSession> = {}) =>
+			session(id, displayState, {
+				session_class: "chat_owned",
+				agent_chat: true,
+				approval_answer: false,
+				...patch,
+			});
+		const chatTimeline = (pending: unknown[]) => ({
+			outcome: "timeline",
+			timeline: {
+				provider_id: "claude",
+				items: [],
+				older: null,
+				history_complete: true,
+				latest: 1,
+				turn: null,
+				live_text: null,
+				pending,
+				queued: [],
+			},
+		});
+		const chatCard = (id: string) => root.querySelector(`[data-needs-you="${id}"]`);
+		const pressIn = (id: string, label: string) => {
+			const el = chatCard(id);
+			if (!el) throw new Error(`Missing card ${id}`);
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			buttonIn(el, label).click();
+		};
+
+		it("shows a whole permission request, answers past Face ID, and leaves once it lands", async () => {
+			native.hubOpen.mockResolvedValue(probe([chatSession("chat-approve", "blocked")]));
+			native.hubAgentChatTimeline.mockResolvedValue(
+				chatTimeline([
+					{
+						request_id: "req-1",
+						kind: "permission",
+						tool_name: "Bash",
+						summary: "pnpm test",
+						whole: true,
+					},
+				]),
+			);
+			native.hubAgentChatAction.mockResolvedValue({ state: "done" });
+
+			dispose = startApp(root);
+			await settle();
+
+			const el = chatCard("chat-approve")!;
+			expect(el.textContent).toContain(t("agentChat.permission.named", { tool: "Bash" }));
+			expect(el.querySelector(".needs-you__summary")?.textContent).toBe("pnpm test");
+			expect([...el.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
+				t("home.needsYou.open"),
+				t("agentChat.permission.deny"),
+				t("agentChat.permission.allow"),
+			]);
+
+			pressIn("chat-approve", t("agentChat.permission.allow"));
+			await settle();
+
+			expect(biometric.authenticate).toHaveBeenCalledTimes(1);
+			expect(native.hubAgentChatAction).toHaveBeenCalledWith(
+				"qa-hub",
+				{ boxId: "this-laptop", agentId: "chat-approve" },
+				expect.objectContaining({
+					kind: "answer",
+					requestId: "req-1",
+					answer: { kind: "permission", allow: true, shown: { scope: "once" } },
+				}),
+			);
+			expect(chatCard("chat-approve")).toBeNull();
+			native.hubOpen.mockResolvedValue(probe([chatSession("chat-approve", "blocked", { presentation: { displayState: "working" as never } })]));
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(root.querySelector(".work-approval")).toBeNull();
+		});
+
+		it("offers Allow for this turn where that is what the computer grants", async () => {
+			native.hubOpen.mockResolvedValue(probe([chatSession("chat-turn", "blocked")]));
+			native.hubAgentChatTimeline.mockResolvedValue(
+				chatTimeline([
+					{ request_id: "req-t", kind: "permission", tool_name: "Bash", summary: "pnpm test", whole: true, allow_scope: "turn" },
+				]),
+			);
+			native.hubAgentChatAction.mockResolvedValue({ state: "done" });
+			dispose = startApp(root);
+			await settle();
+			pressIn("chat-turn", t("agentChat.permission.allowForTurn"));
+			await settle();
+			expect(biometric.authenticate).toHaveBeenCalledTimes(1);
+			expect(native.hubAgentChatAction.mock.calls[0][2]).toMatchObject({
+				answer: { kind: "permission", allow: true, shown: { scope: "turn" } },
+			});
+		});
+
+		it("hides Allow on a non-whole permission request and sends nothing when Face ID is cancelled", async () => {
+			biometric.authenticate.mockRejectedValueOnce("userCancel");
+			native.hubOpen.mockResolvedValue(probe([chatSession("chat-partial", "blocked")]));
+			native.hubAgentChatTimeline.mockResolvedValue(
+				chatTimeline([
+					{
+						request_id: "req-2",
+						kind: "permission",
+						tool_name: "Bash",
+						summary: "rm -rf /tmp/build",
+						whole: false,
+					},
+				]),
+			);
+
+			dispose = startApp(root);
+			await settle();
+
+			const el = chatCard("chat-partial")!;
+			expect(el.textContent).toContain(t("agentChat.permission.hint"));
+			expect([...el.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
+				t("home.needsYou.open"),
+				t("agentChat.permission.deny"),
+			]);
+
+			pressIn("chat-partial", t("agentChat.permission.deny"));
+			await settle();
+			expect(native.hubAgentChatAction).not.toHaveBeenCalled();
+			expect(root.querySelector(".toast--destructive")?.textContent).toBe(t("approval.biometricCancelled"));
+			expect(chatCard("chat-partial")).not.toBeNull();
+		});
+
+		it("shows outside files and sends shown.files when whole_with_files holds", async () => {
+			native.hubOpen.mockResolvedValue(probe([chatSession("chat-files", "blocked")]));
+			native.hubAgentChatTimeline.mockResolvedValue(
+				chatTimeline([
+					{
+						request_id: "req-files",
+						kind: "permission",
+						summary: "[]",
+						whole_with_files: true,
+						files: [{ path: "/Users/you/notes/today.md", change: "add", outside_workspace: true }],
+					},
+				]),
+			);
+			native.hubAgentChatAction.mockResolvedValue({ state: "done" });
+
+			dispose = startApp(root);
+			await settle();
+
+			const el = chatCard("chat-files")!;
+			expect(el.textContent).toContain(t("agentChat.permission.files"));
+			expect(el.textContent).toContain("/Users/you/notes/today.md");
+			pressIn("chat-files", t("agentChat.permission.allow"));
+			await settle();
+
+			expect(native.hubAgentChatAction).toHaveBeenCalledWith(
+				"qa-hub",
+				{ boxId: "this-laptop", agentId: "chat-files" },
+				expect.objectContaining({
+					requestId: "req-files",
+					answer: { kind: "permission", allow: true, shown: { scope: "once", files: true } },
+				}),
+			);
+		});
+
+		it("answers a single-choice question in place without Face ID, and keeps other shapes as rows that open chat", async () => {
+			native.hubOpen.mockResolvedValue(
+				probe([chatSession("chat-q1", "input"), chatSession("chat-multi", "input")]),
+			);
+			native.hubAgentChatTimeline.mockImplementation(async (_hub: string, target: { agentId: string }) =>
+				chatTimeline(
+					target.agentId === "chat-q1"
+						? [
+								{
+									request_id: "q-1",
+									kind: "question",
+									questions: [
+										{
+											id: "db",
+											header: "Storage",
+											question: "Which database?",
+											options: [{ label: "SQLite" }, { label: "Postgres" }],
+											multi_select: false,
+											allow_other: true,
+											is_secret: false,
+										},
+									],
+								},
+							]
+						: [
+								{
+									request_id: "q-multi",
+									kind: "question",
+									questions: [
+										{
+											id: "checks",
+											question: "Which checks?",
+											options: [{ label: "Lint" }, { label: "Tests" }],
+											multi_select: true,
+											allow_other: false,
+											is_secret: false,
+										},
+									],
+								},
+							],
+				),
+			);
+			native.hubAgentChatAction.mockResolvedValue({ state: "done" });
+
+			dispose = startApp(root);
+			await settle();
+
+			const single = chatCard("chat-q1")!;
+			expect(single.querySelector(".work-approval__tag")?.textContent).toBe(t("agents.status.awaitingInput"));
+			expect(single.querySelector(".needs-you__header")?.textContent).toBe("Storage");
+			expect(single.querySelector(".needs-you__ask")?.textContent).toBe("Which database?");
+			expect([...single.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
+				"SQLite",
+				"Postgres",
+				t("home.needsYou.open"),
+			]);
+
+			// Multi-select question stays a normal waiting row that opens the chat.
+			expect(chatCard("chat-multi")).toBeNull();
+			expect(root.querySelector('[data-session-id="chat-multi"]')?.textContent).toContain(t("home.needsYou.input"));
+
+			pressIn("chat-q1", "Postgres");
+			await settle();
+
+			expect(biometric.authenticate).not.toHaveBeenCalled();
+			expect(native.hubAgentChatAction).toHaveBeenCalledWith(
+				"qa-hub",
+				{ boxId: "this-laptop", agentId: "chat-q1" },
+				expect.objectContaining({
+					kind: "answer",
+					requestId: "q-1",
+					answer: { kind: "question", answers: { db: "Postgres" } },
+				}),
+			);
+			expect(chatCard("chat-q1")).toBeNull();
+		});
+
+		it("keeps the card with the refusal reason in both en and ko when the computer refuses", async () => {
+			saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko", approvalBiometric: false });
+			native.hubOpen.mockResolvedValue(probe([chatSession("chat-refused", "blocked")]));
+			native.hubAgentChatTimeline.mockResolvedValue(
+				chatTimeline([
+					{
+						request_id: "req-r",
+						kind: "permission",
+						tool_name: "Bash",
+						summary: "npm publish",
+						whole: true,
+					},
+				]),
+			);
+			native.hubAgentChatAction.mockResolvedValue({
+				state: "refused",
+				code: "rejected",
+				reason: "answer_on_computer",
+			});
+
+			try {
+				dispose = startApp(root);
+				await settle();
+
+				pressIn("chat-refused", t("agentChat.permission.allow"));
+				await settle();
+
+				const card = chatCard("chat-refused")!;
+				const problem = card.querySelector(".needs-you__problem");
+				expect(problem?.getAttribute("role")).toBe("alert");
+				expect(problem?.textContent).toBe(t("agentChat.refused.answerOnComputer"));
+				// Allow is dropped after answer_on_computer; Open and Deny stay (#3560).
+				expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+					t("home.needsYou.open"),
+					t("agentChat.permission.deny"),
+				]);
+			} finally {
+				saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+			}
+		});
+
+		it("shows option descriptions whole on the Needs you question card without hover (#3560)", async () => {
+			native.hubOpen.mockResolvedValue(probe([chatSession("chat-qdesc", "input")]));
+			native.hubAgentChatTimeline.mockResolvedValue(
+				chatTimeline([
+					{
+						request_id: "q-desc",
+						kind: "question",
+						questions: [
+							{
+								id: "strategy",
+								question: "How should we migrate?",
+								options: [
+									{ label: "In place", description: "Update existing rows without downtime." },
+									{ label: "Backfill", description: "Write into a shadow table, then swap." },
+								],
+								multi_select: false,
+								allow_other: false,
+								is_secret: false,
+							},
+						],
+					},
+				]),
+			);
+			native.hubAgentChatAction.mockResolvedValue({ state: "done" });
+
+			dispose = startApp(root);
+			await settle();
+
+			const card = chatCard("chat-qdesc")!;
+			expect(card.querySelector(".needs-you__options")?.classList.contains("needs-you__options--described")).toBe(true);
+			const optionButtons = [...card.querySelectorAll<HTMLButtonElement>(".needs-you__option")];
+			expect(optionButtons).toHaveLength(2);
+			expect(optionButtons.map((button) => button.title)).toEqual(["", ""]);
+			expect(optionButtons.map((button) => button.querySelector(".needs-you__option-label")?.textContent)).toEqual([
+				"In place",
+				"Backfill",
+			]);
+			expect(
+				optionButtons.map((button) => button.querySelector(".needs-you__option-description")?.textContent),
+			).toEqual(["Update existing rows without downtime.", "Write into a shadow table, then swap."]);
+
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			optionButtons[1].click();
+			await settle();
+			expect(native.hubAgentChatAction).toHaveBeenCalledWith(
+				"qa-hub",
+				{ boxId: "this-laptop", agentId: "chat-qdesc" },
+				expect.objectContaining({
+					requestId: "q-desc",
+					answer: { kind: "question", answers: { strategy: "Backfill" } },
+				}),
+			);
+		});
+	});
+
+	describe("tapping a Needs you card and styling Open as a button (#3573)", () => {
+		it("opens the agent when tapping anywhere on an approval, chat permission, or chat question card without answering", () => {
+			vi.useFakeTimers();
+			const chatPerm = session("chat-p", "blocked", {
+				session_class: "chat_owned",
+				agent_chat: true,
+				approval_answer: false,
+			});
+			const chatQ = session("chat-q", "input", {
+				session_class: "chat_owned",
+				agent_chat: true,
+				approval_answer: false,
+			});
+			const termApproval = session("term-a", "blocked", { presentation: { approval } });
+			const termElsewhere = session("term-e", "blocked", {
+				presentation: { approval: answeredElsewhere[0] },
+			});
+			const open = vi.fn<WaitActions["open"]>();
+			const openTerminal = vi.fn<NonNullable<WaitActions["openTerminal"]>>();
+			const answerApproval = vi.fn<NonNullable<WaitActions["answerApproval"]>>();
+			const answerChat = vi.fn<NonNullable<WaitActions["answerChat"]>>();
+
+			const sessions = [termApproval, termElsewhere, chatPerm, chatQ];
+			const hub = { hubId: "qa-hub", hubLabel: "QA Mac", reachable: true, sessions };
+			const keyOf = (id: string) =>
+				homeRows({ census: [], hubs: [hub], layout: { desktop_order: [], placements: {} } }).rows.find(
+					(entry) => entry.row.sessionId === id,
+				)!.row.key;
+
+			const list = projectWork({
+				census: [],
+				hubs: [hub],
+				layout: { desktop_order: [], placements: {} },
+				chatPending: {
+					[keyOf("chat-p")]: [
+						{ request_id: "req-p", kind: "permission", tool_name: "Bash", summary: "pnpm test", whole: true },
+					],
+					[keyOf("chat-q")]: [
+						{
+							request_id: "req-q",
+							kind: "question",
+							questions: [
+								{
+									id: "db",
+									question: "Which database?",
+									options: [{ label: "SQLite" }, { label: "Postgres" }],
+									multi_select: false,
+									allow_other: false,
+									is_secret: false,
+								},
+							],
+						},
+					],
+				},
+			}).list;
+			placeWaits(
+				workItems(list).flatMap((item) => (item.card ? [item.card] : [])),
+				[],
+			);
+			document.body.replaceChildren(
+				...renderWorkList(
+					{ list, now, approvalAnswers: {} },
+					{ open, openTerminal, answerApproval, answerChat },
+				),
+			);
+
+			// Tapping card surface opens the agent (never answers).
+			document.querySelector<HTMLElement>('[data-needs-you="term-a"] .needs-you__ask')!.click();
+			document.querySelector<HTMLElement>('[data-needs-you="chat-p"] .needs-you__summary')!.click();
+			document.querySelector<HTMLElement>('[data-needs-you="chat-q"] .work-approval__head')!.click();
+			expect(open.mock.calls.map(([source]) => source.session.session_id)).toEqual(["term-a", "chat-p", "chat-q"]);
+			expect(answerApproval).not.toHaveBeenCalled();
+			expect(answerChat).not.toHaveBeenCalled();
+
+			// A terminal-only approval card opens the terminal when tapped.
+			document.querySelector<HTMLElement>('[data-needs-you="term-e"] .needs-you__elsewhere')!.click();
+			expect(openTerminal.mock.calls.map(([source]) => source.session.session_id)).toEqual(["term-e"]);
+
+			// Tapping a disabled answer button during NEW_CARD_HOLD_MS neither answers nor opens.
+			open.mockClear();
+			const disabledAllow = buttonIn(
+				document.querySelector('[data-needs-you="term-a"]')!,
+				t("home.needsYou.approve"),
+			);
+			expect(disabledAllow.disabled).toBe(true);
+			disabledAllow.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+			expect(open).not.toHaveBeenCalled();
+			expect(answerApproval).not.toHaveBeenCalled();
+
+			// Tapping Open fires open once (never double-fires through the card handler).
+			const openBtn = buttonIn(document.querySelector('[data-needs-you="chat-p"]')!, t("home.needsYou.open"));
+			expect(openBtn.classList.contains("needs-you__action")).toBe(true);
+			openBtn.click();
+			expect(open).toHaveBeenCalledTimes(1);
+
+			// Pressing an answer button after the hold fires only the answer, never open.
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			open.mockClear();
+			buttonIn(document.querySelector('[data-needs-you="chat-q"]')!, "Postgres").click();
+			expect(answerChat).toHaveBeenCalledTimes(1);
+			expect(open).not.toHaveBeenCalled();
+		});
 	});
 });

@@ -1,8 +1,10 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { listUnlistedAgent } from "@/lib/agents/unlistedAgentListing";
 import type { DirectConversation, DirectConversationsState } from "@/lib/team/direct/directConversations";
 import { agentKey } from "@/lib/work/conversationList";
 import { installWorkAgentListing } from "@/lib/work/workAgentListing";
+import type { FailedStart, readStart } from "@/lib/work/failedStart";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { readWorkConversationList } from "@/lib/work/workRows";
@@ -51,6 +53,8 @@ afterEach(() => {
 	useStore.setState(initial, true);
 	useWorkNewStore.setState(useWorkNewStore.getInitialState(), true);
 	useWorkConversationStore.setState(useWorkConversationStore.getInitialState(), true);
+	useFailedStarts.setState(useFailedStarts.getInitialState(), true);
+	vi.useRealTimers();
 });
 
 it.each([
@@ -164,4 +168,244 @@ it("uses the server from New when the feed already has the conversation and the 
 		["agent-a","server"],
 		["agent-a","server"],
 	]);
+});
+
+it("attaches a stopped terminal worker DM into its project as exited without adding spaces or projects", async () => {
+	const lead = agentFixture({ id: "agent-lead", name: "lead", projectId: project.id });
+	const projects = [project];
+	useStore.setState({ projects, agents: [lead], agentActivity: {}, stats: { ...initial.stats, agentsStarted: 0 } });
+	const direct = feed(row);
+	const key = agentKey("local", "agent-a");
+	const current = () => readWorkConversationList(direct.getState().rows).rows;
+	const backend = { id: "dure-local", generation: "local-v1" };
+	const worktreePath = "/repo/.worktrees/worker-a";
+	const generation = {
+		runnerPrincipal: "runner",
+		runnerInstance: "instance",
+		channelEpoch: "1",
+		hostInstanceId: "host",
+		terminalEpoch: "terminal",
+	};
+	const inspect = vi.fn().mockResolvedValue({
+		state: "closed",
+		agentId: "agent-a",
+		operationId: "close-a",
+		stage: "stopped",
+		closedBy: "runtime_stop",
+		providerConversationRef: "conversation-worker-a",
+		source: {
+			selectionRevision: 2,
+			interactionProfile: "native_cli",
+			launchSelection: { model: null, effort: null, permissionMode: "skip_permissions" },
+			executionProfile: { kind: "provider_default" },
+		},
+		backend,
+		backendProfileId: "local",
+		routeAuthority: { profileId: "local", target: { source: "local", hostId: "local" }, backend },
+		projectionContext: {
+			schemaVersion: 1,
+			identity: { kind: "registered" },
+			agent: { agentId: "agent-a", workspaceId: "workspace-a", providerId: "claude" },
+			project: { projectId: "project-1", rootPath: "/repo" },
+			workspace: { workspaceId: "workspace-a", projectId: "project-1", rootPath: worktreePath },
+		},
+	});
+	const readAgentRun = vi.fn().mockResolvedValue({ operationId: "spawn-a" });
+	const readRunLaunch = vi.fn().mockResolvedValue({
+		interactionProfile: "native_cli",
+		operationId: "spawn-a",
+		workspaceId: "workspace-a",
+		providerId: "claude",
+		agentId: "agent-a",
+		agentName: "worker-a",
+		projectId: "project-1",
+		parent: { agentId: "agent-lead" },
+		startedAtMs: 1_797_000_000_000,
+		worktree: { kind: "dedicated", branch: "agent/worker-a", directoryName: "worker-a", rootPath: worktreePath },
+		preparedSessionId: "session-a",
+		sessionId: "session-a",
+		launchIdempotencyKey: "spawn-runtime:spawn-a",
+		generation,
+	});
+	stop = installWorkAgentListing(direct, (id, scope) =>
+		listUnlistedAgent(id, scope, { inspect, readAgentRun, readRunLaunch }),
+	);
+	await vi.waitFor(() =>
+		expect(current().find((entry) => entry.key === key)?.agent).toMatchObject({
+			lead: agentKey("local", "agent-lead"),
+			app: {
+				id: "agent-a",
+				name: "worker-a",
+				provider: "claude",
+				projectId: project.id,
+				worktreePath,
+				branch: "agent/worker-a",
+				conversationId: "conversation-worker-a",
+				runParent: { agentId: "agent-lead" },
+			},
+		}),
+	);
+	expect(useStore.getState().agentActivity["agent-a"]).toBe("exited");
+	expect(useStore.getState().stats.agentsStarted).toBe(0);
+	expect(useStore.getState().spaces).toBe(initial.spaces);
+	expect(useStore.getState().projects).toBe(projects);
+});
+
+it("attaches a live-in-control-plane terminal worker DM as exited when its Hmux session is absent", async () => {
+	const projects = [project];
+	useStore.setState({ projects, agents: [], agentActivity: {}, stats: { ...initial.stats, agentsStarted: 0 } });
+	const direct = feed(row);
+	const key = agentKey("local", "agent-a");
+	const current = () => readWorkConversationList(direct.getState().rows).rows;
+	const backend = { id: "dure-local", generation: "local-v1" };
+	const worktreePath = "/repo/.worktrees/worker-a";
+	const generation = {
+		runnerPrincipal: "runner",
+		runnerInstance: "instance",
+		channelEpoch: "1",
+		hostInstanceId: "host",
+		terminalEpoch: "terminal",
+	};
+	const inspect = vi.fn().mockResolvedValue({
+		state: "stable",
+		agentId: "agent-a",
+		providerId: "claude",
+		interactionProfile: "native_cli",
+		executionProfile: { kind: "provider_default" },
+		providerConversationRef: null,
+		launchSelection: { model: null, effort: null, permissionMode: "default" },
+		sessionId: "session-a",
+		workspaceId: "workspace-a",
+		launchIdempotencyKey: "spawn-runtime:spawn-a",
+		stopFence: generation,
+		backend,
+		backendProfileId: "local",
+		routeAuthority: { profileId: "local", target: { source: "local", hostId: "local" }, backend },
+		projectionContext: {
+			schemaVersion: 1,
+			identity: { kind: "registered" },
+			agent: { agentId: "agent-a", workspaceId: "workspace-a", providerId: "claude" },
+			project: { projectId: "project-1", rootPath: "/repo" },
+			workspace: { workspaceId: "workspace-a", projectId: "project-1", rootPath: worktreePath },
+		},
+	});
+	const readAgentRun = vi.fn().mockResolvedValue({ operationId: "spawn-a" });
+	const readRunLaunch = vi.fn().mockResolvedValue({
+		interactionProfile: "native_cli",
+		operationId: "spawn-a",
+		workspaceId: "workspace-a",
+		providerId: "claude",
+		agentId: "agent-a",
+		agentName: "worker-a",
+		projectId: "project-1",
+		worktree: { kind: "dedicated", branch: "agent/worker-a", directoryName: "worker-a", rootPath: worktreePath },
+		preparedSessionId: "session-a",
+		sessionId: "session-a",
+		launchIdempotencyKey: "spawn-runtime:spawn-a",
+		generation,
+	});
+	const presentTerminal = vi.fn().mockRejectedValue(
+		Object.assign(new Error("managed Run session was not found"), { code: "managed_session_not_found" }),
+	);
+	stop = installWorkAgentListing(direct, (id, scope) =>
+		listUnlistedAgent(id, scope, { inspect, readAgentRun, readRunLaunch, presentTerminal }),
+	);
+	await vi.waitFor(() =>
+		expect(current().find((entry) => entry.key === key)?.agent?.app).toMatchObject({
+			id: "agent-a",
+			name: "worker-a",
+			provider: "claude",
+			projectId: project.id,
+			worktreePath,
+			branch: "agent/worker-a",
+		}),
+	);
+	expect(useStore.getState().agentActivity["agent-a"]).toBe("exited");
+	expect(useStore.getState().stats.agentsStarted).toBe(0);
+});
+
+describe("an agent with nothing to list (#3532)", () => {
+	const key = agentKey("local", "agent-a");
+	const failure = { agentId: "agent-a", name: "review", operationId: "start-a" } as FailedStart;
+	const shown = () => useFailedStarts.getState().starts.get(key);
+	const reads = (...answers: Awaited<ReturnType<typeof readStart>>[]) => {
+		const read = vi.fn<typeof readStart>();
+		for (const answer of answers) read.mockResolvedValueOnce(answer);
+		return read.mockResolvedValue({ is: "other" });
+	};
+
+	it("keeps its failed start until it is listed or its conversation goes", async () => {
+		const direct = feed(row);
+		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
+		const read = reads({ is: "failed", start: failure }, { is: "failed", start: failure });
+		stop = installWorkAgentListing(direct, list, read);
+		await vi.waitFor(() => expect(shown()).toBe(failure));
+		list.mockResolvedValue(true);
+		useWorkConversationStore.setState({ selected: key });
+		await vi.waitFor(() => expect(shown()).toBeUndefined());
+		expect(read).toHaveBeenCalledOnce();
+		list.mockResolvedValue(false);
+		direct.change({ rows: [{ ...row, newest: { ...row.newest, seq: 2 } }] });
+		await vi.waitFor(() => expect(shown()).toBe(failure));
+		direct.change({ rows: [] });
+		expect(shown()).toBeUndefined();
+	});
+
+	it("reads one that is still starting again until it settles", async () => {
+		vi.useFakeTimers();
+		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
+		const read = reads({ is: "starting" }, { is: "failed", start: failure });
+		stop = installWorkAgentListing(feed(row), list, read);
+		await vi.advanceTimersByTimeAsync(29_000);
+		expect(read).toHaveBeenCalledOnce();
+		expect(shown()).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(shown()).toBe(failure);
+		await vi.advanceTimersByTimeAsync(300_000);
+		expect(read).toHaveBeenCalledTimes(2);
+	});
+
+	it("reads it again once the person's try or removal answered, even with an error", async () => {
+		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
+		const ended: FailedStart = { ...failure, onlyRemove: true };
+		const read = reads({ is: "failed", start: failure }, { is: "failed", start: ended });
+		stop = installWorkAgentListing(feed(row), list, read);
+		await vi.waitFor(() => expect(shown()).toBe(failure));
+		// Its backend is not there, so the removal can't say how it went.
+		expect(await useFailedStarts.getState().remove(key)).toBe(false);
+		await vi.waitFor(() => expect(shown()).toBe(ended));
+		await useFailedStarts.getState().retry(key, "local");
+		await vi.waitFor(() => expect(shown()).toBeUndefined());
+		expect(read).toHaveBeenCalledTimes(3);
+	});
+
+	it("reads again after a read that failed, and stops after five in a row", async () => {
+		vi.useFakeTimers();
+		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
+		const read = reads({ is: "failed", start: failure }).mockRejectedValue(new Error("away"));
+		stop = installWorkAgentListing(feed(row), list, read);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(shown()).toBe(failure);
+		useFailedStarts.setState({ again: { key } });
+		await vi.advanceTimersByTimeAsync(31_000);
+		expect(read).toHaveBeenCalledTimes(3);
+		expect(shown()).toBe(failure);
+		await vi.advanceTimersByTimeAsync(600_000);
+		expect(read).toHaveBeenCalledTimes(6);
+		list.mockResolvedValue(true);
+		useWorkConversationStore.setState({ selected: key });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(shown()).toBeUndefined();
+	});
+
+	it("keeps it while its backend is away", async () => {
+		const direct = feed(row);
+		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
+		stop = installWorkAgentListing(direct, list, reads({ is: "failed", start: failure }));
+		await vi.waitFor(() => expect(shown()).toBe(failure));
+		direct.change({ sources: [] });
+		expect(shown()).toBe(failure);
+		direct.change({ rows: [] });
+		expect(shown()).toBeUndefined();
+	});
 });

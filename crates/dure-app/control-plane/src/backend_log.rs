@@ -31,7 +31,7 @@ use crate::{ControlPlaneError, control_plane_build_identity};
 
 pub mod event;
 
-use event::{Count, Event, Generation, LogField};
+use event::{Count, Event, FileStep, Generation, LogField, OwnFile, SystemRefusal};
 
 pub const LOG_FILE: &str = "backend.log";
 /// How long the same event again is only counted.
@@ -104,6 +104,12 @@ pub fn record(event: Event) {
     if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = writer.try_send(message) {
         NOT_TAKEN.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// Records that `step` failed for a file of Dure's own, with the system's
+/// number for why.
+pub(crate) fn record_file_failed(file: OwnFile, step: FileStep, error: &impl SystemRefusal) {
+    record(event::own_file_failed(file, step, error.system_code()));
 }
 
 /// Keeps `event` until this process has a log: for what happens on the way to

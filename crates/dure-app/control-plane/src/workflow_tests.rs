@@ -141,6 +141,7 @@ mod team_personal_route_tests;
 mod team_personal_tests;
 mod terminal_inbox_tests;
 mod work_claim_tests;
+mod worktree_trust;
 
 #[derive(Clone)]
 enum LaunchOutcome {
@@ -255,9 +256,14 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for FakeLauncher {
     }
 }
 
-/// The native preparer, counting each preparation.
+type AccountTrustCarry = (Option<PathBuf>, PathBuf);
+
+/// The native preparer, counting each preparation and keeping the account and
+/// folder of each carry of the person's trust.
 struct CountingProfilePreparer {
     attempts: Arc<AtomicUsize>,
+    carried: Arc<StdMutex<Vec<AccountTrustCarry>>>,
+    launcher: FakeLauncher,
     delegate: provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer,
 }
 
@@ -274,6 +280,19 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer
     > {
         self.attempts.fetch_add(1, Ordering::SeqCst);
         self.delegate.prepare(provider_id, directory)
+    }
+
+    fn carry_account_trust(
+        &self,
+        _provider_id: &ProviderIdV1,
+        directory: Option<&Path>,
+        folder: &Path,
+    ) -> Result<bool, &'static str> {
+        let carry = (directory.map(Path::to_path_buf), folder.to_path_buf());
+        self.carried.lock().unwrap().push(carry);
+        assert!(self.launcher.requests().is_empty(), "before the launch");
+        // The launch goes on without it.
+        Err("workspace_trust_unavailable")
     }
 }
 
@@ -1588,6 +1607,7 @@ async fn fixture_with_source_launch_authority(
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity,
         agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
+        folder_questions: Default::default(),
         store,
         credential_profiles,
         structured_runtimes: Arc::new(
@@ -1886,6 +1906,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity: state.hmux_identity.clone(),
         agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
+        folder_questions: Default::default(),
         store,
         credential_profiles,
         structured_runtimes: Arc::new(
@@ -3429,11 +3450,14 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
             .unwrap();
 
     let preparation_attempts = Arc::new(AtomicUsize::new(0));
+    let carried = Arc::<StdMutex<Vec<AccountTrustCarry>>>::default();
     state.credential_profiles = Arc::new(
         provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
             root.path().to_path_buf(),
             Arc::clone(&state.store),
             Arc::new(CountingProfilePreparer {
+                carried: Arc::clone(&carried),
+                launcher: launcher.clone(),
                 attempts: Arc::clone(&preparation_attempts),
                 delegate:
                     provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer::new(
@@ -3507,6 +3531,15 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         .await
         .unwrap();
     assert_eq!(preparation_attempts.load(Ordering::SeqCst), 2);
+    let launch_folder = PathBuf::from(&launcher.requests()[0].working_directory);
+    assert_eq!(
+        *carried.lock().unwrap(),
+        [(
+            Some(profile_directory.canonicalize().unwrap()),
+            launch_folder
+        )],
+        "the account switched to takes on the trust"
+    );
     let applied_value = serde_json::to_value(&applied).unwrap();
     assert_eq!(
         applied_value["launchIdempotencyKey"],

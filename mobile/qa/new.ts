@@ -8,7 +8,7 @@ import {
 } from "../src/settingsPreferences";
 import { createTalkView } from "../src/talkView";
 import { renderAgentChatScreen } from "../src/agentChatView";
-import { newOffer, newResult, answered } from "./newAgentFixture";
+import { newFailed, newOffer, newResult, answered } from "./newAgentFixture";
 
 const query = new URLSearchParams(location.search);
 const scene = query.get("scene") ?? "empty";
@@ -47,7 +47,7 @@ if (!fresh) keepNew(localStorage, {
 	draft: {
 		hubId: "demo-computer",
 		placeLabel: "Website",
-		note: ["lead", "after", "offline"].includes(scene) ? note : "",
+		note: ["lead", "after", "offline", "failed", "failed-branch", "removed"].includes(scene) ? note : "",
 		place: { kind: "project", projectId: "demo-project" },
 		providerId: "claude",
 		executionProfile: chosenProfile,
@@ -139,8 +139,27 @@ const view = createNewAgentView({
 	],
 	refresh: async () => {},
 	offer: async () => answered(sceneOffer),
-	start: async () => answered(newResult),
-	status: async () => answered(newResult),
+	start: async () =>
+		answered(
+			scene === "failed"
+				? newFailed("structured_launch", "claude_conversation_host_attach_failed", "host_exited_before_ready: capability_boundary_mismatch")
+				: ["failed-branch", "removed"].includes(scene)
+					? newFailed("worktree", "workspace_branch_already_checked_out")
+					: newResult,
+		),
+	status: async () =>
+		answered(
+			scene === "removed"
+				? {
+						...newResult,
+						receipt: {
+							...newResult.receipt!,
+							state: "failed",
+							terminalCode: "agent_spawn_discarded",
+						},
+					}
+				: newResult,
+		),
 	browse: async () => ({
 		ok: true,
 		path: "/Users/demo/Projects",
@@ -171,6 +190,11 @@ setTimeout(() => {
 		host.querySelector<HTMLButtonElement>(".new-agent__run")?.click();
 	if (scene === "place")
 		host.querySelector<HTMLButtonElement>(".new-agent__to")?.click();
-	if (scene === "after")
+	if (["after", "failed", "failed-branch", "removed"].includes(scene))
 		host.querySelector<HTMLButtonElement>(".chat__send")?.click();
+	// Its agent was removed on the computer before the phone asked again.
+	if (scene === "removed")
+		setTimeout(() => host.querySelector<HTMLButtonElement>(".new-agent__feedback .new-agent__choice")?.click(), 300);
+	if (scene === "failed")
+		setTimeout(() => host.querySelector<HTMLElement>(".new-agent__details summary")?.click(), 300);
 }, 100);

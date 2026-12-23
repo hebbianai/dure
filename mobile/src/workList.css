@@ -455,6 +455,11 @@
   font-weight: 500;
 }
 
+/* A question keeps its own lines, as on the chat's card. */
+.work-question .needs-you__ask {
+  white-space: pre-wrap;
+}
+
 .work-approval .needs-you__summary,
 .work-approval .needs-you__problem,
 .work-approval .needs-you__elsewhere {
@@ -469,12 +474,6 @@
   align-items: center;
   gap: 6px;
   margin-top: 2px;
-}
-
-.work-approval .needs-you__action--aside {
-  padding: 0 8px;
-  background: none;
-  color: var(--muted-foreground);
 }
 
 /* A server key that waits, above the rows. */

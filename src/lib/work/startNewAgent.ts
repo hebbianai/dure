@@ -4,6 +4,7 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace } from "./cloudPlace";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
+import { FOLDER_TRUST_DECLINED, waitsForFolderTrust } from "@/lib/ipc/dureFolderQuestions";
 import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
 import { resolveAgentRuntimeCredentialPreparation } from "@/lib/agents/agentRuntimeCredentialSwitch";
 import { resolveProjectBackend } from "@/lib/agents/projectBackend";
@@ -38,6 +39,7 @@ import {
 	isDureWireTokenV1,
 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
+import { failedStep } from "./failedStart";
 import { t } from "@/lib/i18n";
 import type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 export type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
@@ -184,6 +186,18 @@ function missingReceipt(call: DureBackendResponse): boolean {
 	return call.result.receipt === null;
 }
 
+/** Whoever removed the agent, or didn't trust its folder, ended its Run, so
+ * this key starts nothing more. */
+function removedRun(call: DureBackendResponse): boolean {
+	return asRecord(call.result.receipt)?.state === "failed";
+}
+
+function whyEnded(call: DureBackendResponse): string {
+	return asRecord(call.result.receipt)?.terminalCode === FOLDER_TRUST_DECLINED
+		? t("agents.startFailure.folderNotTrusted")
+		: t("work.new.notStarted");
+}
+
 async function unlock(
 	attempt: NewAgentAttempt,
 	cause: unknown,
@@ -226,6 +240,8 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			if (!attempt.uncertain)
 				return unlock(attempt, new Error(t("work.new.notStarted")));
 			if (request.checkOnly) throw new Error(t("work.new.startPending"));
+		} else if (removedRun(status)) {
+			return unlock(attempt, new Error(whyEnded(status)));
 		} else {
 			if (!attempt.uncertain) {
 				attempt.uncertain = true;
@@ -302,8 +318,41 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			}
 			throw agentRunTransportError(cause);
 		});
-	return completeStart(request, attempt.prepared, call);
+	const settled = await folderAnswered(attempt, call);
+	if (removedRun(settled)) return unlock(attempt, new Error(whyEnded(settled)));
+	return completeStart(request, attempt.prepared, settled);
 };
+
+/** How often New looks whether its start's folder question is answered. */
+const FOLDER_ANSWER_POLL_MS = 1_500;
+/** How long an answered start may take, as the backend's own limit for one. */
+const FOLDER_ANSWER_START_MS = 180_000;
+
+/** The start once the person has answered whether to trust its folder. This
+ * computer's main window asks; the backend then starts the agent or ends the
+ * start. Another computer's question is answered there, so New says so. */
+async function folderAnswered(
+	attempt: NewAgentAttempt,
+	call: DureBackendResponse,
+): Promise<DureBackendResponse> {
+	let latest = call;
+	if (attempt.request.hostId || !waitsForFolderTrust(asRecord(latest.result.receipt)))
+		return latest;
+	let started = 0;
+	for (;;) {
+		const receipt = asRecord(latest.result.receipt);
+		if (waitsForFolderTrust(receipt)) started = 0;
+		// Answered: the agent is starting, until the start says how it went.
+		else if (receipt?.state === "applying" || receipt?.state === "inspect_before_retry") {
+			started ||= Date.now();
+			if (Date.now() - started >= FOLDER_ANSWER_START_MS) return latest;
+		} else return latest;
+		await new Promise((resolve) => setTimeout(resolve, FOLDER_ANSWER_POLL_MS));
+		latest = await statusOf(attempt).catch((cause: unknown) => {
+			throw agentRunTransportError(cause);
+		});
+	}
+}
 
 async function completeStart(
 	request: StartNewAgentRequest,
@@ -351,16 +400,7 @@ async function completeStart(
 			recovery: lifecycle.recovery,
 		};
 		if (lifecycle.state === "retry_required") {
-			throw stageFailed(
-				lifecycle.recovery.stage,
-				lifecycle.recovery.errorCode,
-				(request.cloud &&
-					cloudProvider(request.provider)?.failure(
-						lifecycle.recovery.errorCode,
-					)) ??
-					lifecycle.recovery.detail,
-				details,
-			);
+			throw stageFailed(failedStep(lifecycle.recovery, planned), details);
 		}
 		throw new DureAgentRunError(
 			lifecycle.recovery.errorCode ??
@@ -368,7 +408,9 @@ async function completeStart(
 				"agent_run_start_pending",
 			lifecycle.state === "prompt_delivery_uncertain"
 				? t("work.new.promptUncertain")
-				: t("work.new.startPending"),
+				: lifecycle.terminalCode
+					? t("agents.startFailure.general")
+					: t("work.new.startPending"),
 			details,
 		);
 	}

@@ -121,29 +121,48 @@ function ListViewSectionMenu({ section }: { section: ListViewOptionSection }) {
 	);
 }
 
+export interface ListViewFooterAction {
+	readonly id: string;
+	readonly label: string;
+	readonly icon: LucideIcon;
+	readonly disabled?: boolean;
+	onSelect(): void;
+}
+
 export function ListViewOptionsMenu({
 	label,
+	triggerIcon: TriggerIcon = ListChevronsUpDown,
+	contentClassName,
 	sections,
 	filterGroup,
 	hasActiveFilters = false,
-	canExpandAll,
-	canCollapseAll,
+	canExpandAll = false,
+	canCollapseAll = false,
 	expandAllLabel,
 	collapseAllLabel,
 	onExpandAll,
 	onCollapseAll,
+	footerActions,
 }: {
 	label: string;
+	triggerIcon?: LucideIcon;
+	contentClassName?: string;
 	sections: readonly ListViewOptionSection[];
 	filterGroup?: ListViewFilterGroup;
 	hasActiveFilters?: boolean;
-	canExpandAll: boolean;
-	canCollapseAll: boolean;
-	expandAllLabel: string;
-	collapseAllLabel: string;
-	onExpandAll(): void;
-	onCollapseAll(): void;
+	canExpandAll?: boolean;
+	canCollapseAll?: boolean;
+	expandAllLabel?: string;
+	collapseAllLabel?: string;
+	onExpandAll?(): void;
+	onCollapseAll?(): void;
+	footerActions?: readonly ListViewFooterAction[];
 }) {
+	const hasFoldAction = Boolean(
+		(canCollapseAll && collapseAllLabel && onCollapseAll) ||
+			(canExpandAll && expandAllLabel && onExpandAll),
+	);
+	const hasFooterActions = Boolean(footerActions && footerActions.length > 0);
 	return (
 		<DropdownMenu>
 			<DropdownMenuTrigger asChild>
@@ -153,7 +172,7 @@ export function ListViewOptionsMenu({
 					className={cn("relative", hasActiveFilters && "text-foreground")}
 					data-active-filters={hasActiveFilters || undefined}
 				>
-					<ListChevronsUpDown />
+					<TriggerIcon />
 					{hasActiveFilters && (
 						<StatusDot
 							tone="warn"
@@ -167,7 +186,7 @@ export function ListViewOptionsMenu({
 				// (HoverMenuButton; owner decision 2026-09-10).
 				align="start"
 				collisionPadding={8}
-				className="w-48"
+				className={cn("w-48", contentClassName)}
 			>
 				{sections.map((section) => (
 					<ListViewSectionMenu key={section.id} section={section} />
@@ -192,18 +211,32 @@ export function ListViewOptionsMenu({
 						))}
 					</>
 				)}
-				{(canCollapseAll || canExpandAll) && <DropdownMenuSeparator />}
-				{canCollapseAll ? (
+				{hasFoldAction && <DropdownMenuSeparator />}
+				{canCollapseAll && collapseAllLabel && onCollapseAll ? (
 					<DropdownMenuItem onClick={onCollapseAll}>
 						<ChevronsDownUp />
 						<span className="text-xs">{collapseAllLabel}</span>
 					</DropdownMenuItem>
-				) : canExpandAll ? (
+				) : canExpandAll && expandAllLabel && onExpandAll ? (
 					<DropdownMenuItem onClick={onExpandAll}>
 						<ChevronsUpDown />
 						<span className="text-xs">{expandAllLabel}</span>
 					</DropdownMenuItem>
 				) : null}
+				{hasFooterActions && <DropdownMenuSeparator />}
+				{footerActions?.map((action) => {
+					const ActionIcon = action.icon;
+					return (
+						<DropdownMenuItem
+							key={action.id}
+							disabled={action.disabled}
+							onSelect={action.onSelect}
+						>
+							<ActionIcon />
+							<span className="text-xs">{action.label}</span>
+						</DropdownMenuItem>
+					);
+				})}
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);

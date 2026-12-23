@@ -1,0 +1,287 @@
+use super::*;
+use serde_json::{Value, json};
+
+const AGY: &str = ".gemini/antigravity-cli/settings.json";
+
+struct Homes {
+    _root: tempfile::TempDir,
+    home: PathBuf,
+    folder: PathBuf,
+}
+
+impl Homes {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap().join("home");
+        let folder = home.join("elsewhere/outside");
+        std::fs::create_dir_all(&folder).unwrap();
+        let homes = Self {
+            _root: root,
+            home,
+            folder,
+        };
+        for account in ["", "antigravity-work", "antigravity-spare"] {
+            homes.put(
+                account,
+                AGY,
+                &json!({"keepMe": 1, "trustedWorkspaces": ["/theirs"]}),
+            );
+        }
+        for account in ["", "claude-work"] {
+            let theirs = json!({"/theirs": {"hasTrustDialogAccepted": true}});
+            homes.put(
+                account,
+                ".claude.json",
+                &json!({"keepMe": 1, "projects": theirs}),
+            );
+        }
+        homes
+    }
+
+    fn dure(&self) -> PathBuf {
+        self.home.join(".dure")
+    }
+
+    fn file(&self, account: &str, path: &str) -> PathBuf {
+        match account {
+            "" => self.home.join(path),
+            account => self.dure().join("accounts").join(account).join(path),
+        }
+    }
+
+    fn put(&self, account: &str, path: &str, document: &Value) {
+        let file = self.file(account, path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, document.to_string()).unwrap();
+    }
+
+    fn read(&self, account: &str, path: &str) -> Value {
+        serde_json::from_slice(&std::fs::read(self.file(account, path)).unwrap()).unwrap()
+    }
+
+    fn answer(&self, provider: &str, account: Option<&str>) -> FolderTrustGrant {
+        FolderTrustGrant {
+            provider: provider.into(),
+            account: account.map(str::to_string),
+            folder: self.folder.to_str().unwrap().into(),
+            answered_on: TrustAnsweredOn::Window,
+            at_ms: 7,
+        }
+    }
+
+    fn grant(&self, grant: &FolderTrustGrant) -> Result<bool, String> {
+        grant_folder_trust(&self.dure(), &self.home, grant)
+    }
+
+    fn grants(&self) -> Vec<FolderTrustGrant> {
+        folder_trust_grants(&self.dure(), &self.home).unwrap()
+    }
+
+    fn take_back(&self, grant: &FolderTrustGrant) -> Result<(), String> {
+        take_back_folder_trust(&self.dure(), &self.home, grant)
+    }
+}
+
+#[test]
+fn an_answer_trusts_one_folder_for_one_provider_and_account_and_is_recorded() {
+    let homes = Homes::new();
+    let all = |homes: &Homes| {
+        [
+            homes.read("", AGY),
+            homes.read("antigravity-spare", AGY),
+            homes.read("", ".claude.json"),
+            homes.read("claude-work", ".claude.json"),
+        ]
+    };
+    let others = all(&homes);
+    let answer = homes.answer("antigravity", Some("antigravity-work"));
+    assert_eq!(homes.grant(&answer), Ok(true));
+    assert_eq!(
+        homes.read("antigravity-work", AGY),
+        json!({"keepMe": 1, "trustedWorkspaces": ["/theirs", homes.folder]})
+    );
+    assert_eq!(all(&homes), others);
+    assert_eq!(homes.grants(), std::slice::from_ref(&answer));
+    // Answered already: nothing more to record.
+    assert_eq!(homes.grant(&answer), Ok(false));
+    assert_eq!(homes.grants().len(), 1);
+}
+
+#[test]
+fn taking_an_answer_back_removes_only_what_it_wrote() {
+    for (provider, account, path) in [
+        ("antigravity", None, AGY),
+        ("antigravity", Some("antigravity-work"), AGY),
+        ("claude", None, ".claude.json"),
+        ("claude", Some("claude-work"), ".claude.json"),
+    ] {
+        let homes = Homes::new();
+        let answer = homes.answer(provider, account);
+        assert_eq!(homes.grant(&answer), Ok(true), "{provider} {account:?}");
+        let trusted = || {
+            let root = homes.file(account.unwrap_or(""), "");
+            crate::workspace_trusted(provider, &root, &homes.folder).unwrap()
+        };
+        assert_eq!(trusted(), Ok(true));
+        homes.take_back(&answer).unwrap();
+        assert_eq!(trusted(), Ok(false));
+        assert!(homes.grants().is_empty());
+        let left = homes.read(account.unwrap_or(""), path);
+        assert_eq!(left["keepMe"], 1);
+        assert!(left.to_string().contains("/theirs"), "{left}");
+        // Only what is recorded can be taken back.
+        assert!(homes.take_back(&answer).is_err());
+    }
+}
+
+#[test]
+fn trust_the_person_gave_elsewhere_cannot_be_taken_back_here() {
+    let homes = Homes::new();
+    let mut theirs = homes.answer("antigravity", None);
+    theirs.folder = "/theirs".into();
+    assert!(homes.take_back(&theirs).is_err());
+    // Nor after the provider's own dialog trusted the folder.
+    let trusted = json!({"trustedWorkspaces": [homes.folder]});
+    homes.put("", AGY, &trusted);
+    let answer = homes.answer("antigravity", None);
+    assert_eq!(homes.grant(&answer), Ok(false));
+    assert!(homes.grants().is_empty());
+    assert!(homes.take_back(&answer).is_err());
+    assert_eq!(homes.read("", AGY), trusted);
+}
+
+#[test]
+fn an_entry_the_person_makes_later_is_not_taken_for_dures() {
+    let answered = |homes: &Homes| {
+        let answer = homes.answer("antigravity", None);
+        assert_eq!(homes.grant(&answer), Ok(true));
+        answer
+    };
+    // They took Dure's entry out and later made one in the provider's dialog.
+    let homes = Homes::new();
+    let answer = answered(&homes);
+    homes.put("", AGY, &json!({"trustedWorkspaces": []}));
+    crate::prune_worktree_trust(&homes.dure(), &homes.home).unwrap();
+    let theirs = json!({"trustedWorkspaces": [homes.folder]});
+    homes.put("", AGY, &theirs);
+    assert!(homes.grants().is_empty());
+    assert!(homes.take_back(&answer).is_err());
+    assert_eq!(homes.read("", AGY), theirs);
+    // Or they made the folder a project.
+    let homes = Homes::new();
+    let answer = answered(&homes);
+    crate::trust_project(&homes.dure(), &homes.home, &homes.folder).unwrap();
+    assert!(homes.grants().is_empty());
+    assert!(homes.take_back(&answer).is_err());
+}
+
+#[test]
+fn an_answer_can_be_written_only_where_the_provider_has_a_record() {
+    let homes = Homes::new();
+    assert!(crate::takes_folder_trust("antigravity", &homes.home));
+    assert!(!crate::takes_folder_trust("codex", &homes.home));
+    let new_account = homes.dure().join("accounts/antigravity-new");
+    std::fs::create_dir_all(&new_account).unwrap();
+    assert!(!crate::takes_folder_trust("antigravity", &new_account));
+    // Nor where the write would be refused: another name for the file, or a
+    // settings folder linked from elsewhere.
+    let settings = homes.file("antigravity-work", AGY);
+    let work = homes.file("antigravity-work", "");
+    assert!(crate::takes_folder_trust("antigravity", &work));
+    let kept = homes.home.join("kept.json");
+    std::fs::hard_link(&settings, &kept).unwrap();
+    assert!(!crate::takes_folder_trust("antigravity", &work));
+    std::fs::remove_file(&kept).unwrap();
+    let folder = settings.parent().unwrap();
+    let moved = homes.home.join("dotfiles");
+    std::fs::rename(folder, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, folder).unwrap();
+    assert!(!crate::takes_folder_trust("antigravity", &work));
+    let mut answer = homes.answer("antigravity", Some("antigravity-work"));
+    assert!(homes.grant(&answer).is_err());
+    answer.account = None;
+    assert_eq!(homes.grant(&answer), Ok(true));
+}
+
+#[test]
+fn copies_of_an_answer_go_with_it() {
+    let homes = Homes::new();
+    let answer = homes.answer("antigravity", Some("antigravity-work"));
+    assert_eq!(homes.grant(&answer), Ok(true));
+    let spare = homes.file("antigravity-spare", "");
+    let carried = crate::carry_account_trust(
+        "antigravity",
+        &spare,
+        &homes.dure(),
+        &homes.home,
+        &homes.folder,
+    );
+    assert_eq!(carried, Ok(true), "an answer in Dure is the person's own");
+    homes.take_back(&answer).unwrap();
+    let listed = homes.read("antigravity-spare", AGY)["trustedWorkspaces"].clone();
+    assert_eq!(listed, json!(["/theirs"]));
+}
+
+#[test]
+fn claude_accounts_share_an_answer_and_its_taking_back() {
+    let homes = Homes::new();
+    let accounts = homes.dure().join("accounts");
+    let converge = || claude_shared_state::converge(&homes.home, &accounts, None, None).unwrap();
+    let trusted = |account| {
+        crate::workspace_trusted("claude", &homes.file(account, ""), &homes.folder).unwrap()
+    };
+    let answer = homes.answer("claude", Some("claude-work"));
+    assert_eq!(homes.grant(&answer), Ok(true));
+    converge();
+    assert_eq!(trusted(""), Ok(true));
+    homes.take_back(&answer).unwrap();
+    converge();
+    for account in ["", "claude-work"] {
+        assert_eq!(trusted(account), Ok(false), "{account}");
+    }
+}
+
+#[test]
+fn an_answer_given_meanwhile_in_another_claude_account_stays_the_persons() {
+    let homes = Homes::new();
+    let accounts = homes.dure().join("accounts");
+    let converge = || claude_shared_state::converge(&homes.home, &accounts, None, None).unwrap();
+    converge();
+    let mut own = homes.read("", ".claude.json");
+    own["projects"][homes.folder.to_str().unwrap()] = json!({"hasTrustDialogAccepted": true});
+    homes.put("", ".claude.json", &own);
+    let answer = homes.answer("claude", Some("claude-work"));
+    assert_eq!(homes.grant(&answer), Ok(false));
+    assert!(homes.grants().is_empty());
+}
+
+#[test]
+fn an_answer_for_anything_but_the_folder_itself_is_refused() {
+    let homes = Homes::new();
+    let link = homes.home.join("link");
+    std::os::unix::fs::symlink(&homes.folder, &link).unwrap();
+    let mut answer = homes.answer("antigravity", None);
+    for folder in [link, homes.home.join("gone")] {
+        answer.folder = folder.to_str().unwrap().into();
+        assert!(homes.grant(&answer).is_err());
+    }
+    for account in [
+        "../antigravity-work",
+        "claude-work",
+        "antigravity-work/x",
+        "",
+    ] {
+        assert!(
+            homes
+                .grant(&homes.answer("antigravity", Some(account)))
+                .is_err()
+        );
+    }
+    assert!(homes.grant(&homes.answer("codex", None)).is_err());
+    // A provider that never ran in the account has nowhere to keep it.
+    std::fs::remove_file(homes.file("antigravity-spare", AGY)).unwrap();
+    let nowhere = homes.answer("antigravity", Some("antigravity-spare"));
+    assert!(homes.grant(&nowhere).is_err());
+    assert!(!homes.file("antigravity-spare", AGY).exists());
+    assert!(homes.grants().is_empty());
+}

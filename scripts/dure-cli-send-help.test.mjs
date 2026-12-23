@@ -31,8 +31,16 @@ describe("dure send help", () => {
   it.each([
     ["send", "--help"],
     ["send", "-h"],
+    ["send", "worker", "--help"],
+    ["send", "worker", "-h"],
+    ["send", "worker", "--from", "lead", "--help"],
+    ["send", "worker", "--from", "--help"],
+    ["send", "worker", "--project", "app", "--help"],
+    ["send", "worker", "--project", "app", "--help", "--stdin"],
+    ["send", "--to-client", "worker", "--help"],
+    ["send", "--to-client", "--parent", "--help"],
     ["help", "send"],
-  ])("prints command help before reading the registry: %s %s", (...args) => {
+  ])("prints command help before reading the registry: %s %s %s %s %s %s", (...args) => {
     const { root, marker, hmux } = fixture();
     const registry = join(root, "agents.json");
     writeFileSync(registry, "invalid registry", { mode: 0o600 });
@@ -45,14 +53,14 @@ describe("dure send help", () => {
     expect(readFileSync(registry, "utf8")).toBe("invalid registry");
   });
 
-  it.each(["hello", "--help", "-h"])(
-    "reports an unknown exact recipient without writing input: %s",
-    (message) => {
+  it.each([["hello"], ["--", "--help"], ["--", "-h"]])(
+    "reports an unknown exact recipient without writing input: %s %s",
+    (...message) => {
       const { root, marker, hmux } = fixture();
       writeRegistry(root, []);
 
       const result = runSessionCli(root, hmux, [
-        "send", "missing-recipient", message,
+        "send", "missing-recipient", ...message,
       ]);
 
       expect(result.status).toBe(1);

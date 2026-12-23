@@ -6,6 +6,8 @@ import {
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import { computePromptIdentity } from "@/lib/agents/promptIdentity";
+import { START_STEP_FAILED } from "@/lib/agents/startStepFailure";
+import type { StartStepFailure } from "@/lib/agents/startStepWords";
 import { parseHmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { t } from "@/lib/i18n";
 import {
@@ -347,19 +349,16 @@ function normalizedExecutionProfile(
 	return value ?? { kind: "provider_default" };
 }
 
+/** A failed step, as facts. Its message is true of every start; the surface
+ *  that shows it knows the computer, and words it with `startStepSentence`. */
 export function stageFailed(
-	stage: string,
-	errorCode: string,
-	detail: string | null,
+	step: StartStepFailure,
 	details: Record<string, unknown>,
 ): DureAgentRunError {
-	const message = t("ipc.dureRun.stageFailed", { stage, code: errorCode });
 	return new DureAgentRunError(
-		"agent_run_stage_failed",
-		// The evidence goes in the message, not just the details: the OS
-		// dialogs that report a failed start show the message alone.
-		detail ? `${message} ${detail}` : message,
-		{ ...details, stage, errorCode, ...(detail ? { detail } : {}) },
+		START_STEP_FAILED,
+		step.sentence ?? t("agents.startFailure.general"),
+		{ ...details, ...step },
 	);
 }
 
@@ -1031,9 +1030,15 @@ function runReceiptError(
 	};
 	if (receipt.state === "retry_required") {
 		return stageFailed(
-			receipt.recovery.stage,
-			receipt.recovery.errorCode,
-			receipt.recovery.detail,
+			{
+				stage: receipt.recovery.stage,
+				errorCode: receipt.recovery.errorCode,
+				...(receipt.recovery.detail ? { detail: receipt.recovery.detail } : {}),
+				providerId: receipt.plan.providerId,
+				...(receipt.plan.worktree.kind === "dedicated"
+					? { branch: receipt.plan.worktree.branch }
+					: {}),
+			},
 			sameIntentRetryDetails(request, preview, state),
 		);
 	}
@@ -1043,7 +1048,7 @@ function runReceiptError(
 		// terminal (2026-09-01: this state used to be reported as success).
 		// Do not mark retry: "same_intent" because recovery is do_not_replay_prompt.
 		const code = receipt.recovery.errorCode ?? "agent_spawn_prompt_uncertain";
-		const message = t("ipc.dureRun.promptUncertain", { code });
+		const message = t("ipc.dureRun.promptUncertain");
 		const detail = receipt.recovery.detail;
 		let launchedRun: DureAgentRunResultV1 | undefined;
 		try {
@@ -1074,10 +1079,12 @@ function runReceiptError(
 		receipt.recovery.errorCode ??
 		receipt.terminalCode ??
 		`agent_spawn_${receipt.state}`;
+	const unresolved = canContinueRun(receipt);
 	return new DureAgentRunError(
 		code,
-		code,
-		canContinueRun(receipt)
+		// The backend has not said that it failed: it may still be starting.
+		t(unresolved ? "work.new.startPending" : "agents.startFailure.general"),
+		unresolved
 			? sameIntentRetryDetails(request, preview, state)
 			: { operationId: preview.operationId, ...state },
 	);
@@ -1089,8 +1096,10 @@ export function canonicalAddAgentRunIdempotencyKey(actionId: string): string {
 
 export { invalidReceipt as invalidRunReceipt, transportError as agentRunTransportError };
 
-export function createRunRequester(invokeCommand?: DureBackendInvoke) {
+/** `profileId` is the backend of a request that names no exact route. */
+export function createRunRequester(invokeCommand?: DureBackendInvoke, profileId?: string) {
 	return createDureBackendRequester({
+		...(profileId === undefined ? {} : { profileId }),
 		invokeCommand,
 		invalidResponseCode: "agent_run_response_invalid",
 		invalidResponseMessage: t("ipc.dureRun.invalidResponse"),

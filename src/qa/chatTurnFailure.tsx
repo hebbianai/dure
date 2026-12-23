@@ -4,6 +4,7 @@ import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
+import { chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
@@ -29,6 +30,7 @@ const identity = {
 	interactionSessionId: "qa-turn-failure-conversation",
 };
 const PROMPT = "qa-turn-failure-prompt";
+const ASK = "Summarize what changed in the release notes since last week.";
 // The pane's own surface: it owns the launch selection the failure's
 // "Choose another model…" opens.
 const launchSelection = qaLaunchSelection("qa-turn-failure");
@@ -87,7 +89,7 @@ const SCENARIOS: readonly Scenario[] = [
 		cause: { error: "authentication_failed", status: 401 },
 		words:
 			"Failed to authenticate. API Error: 401 OAuth token has expired. Please obtain a new token or refresh your existing token.",
-		recovery: { manageAccounts: () => {}, signIn: () => {} },
+		recovery: { manageAccounts: () => {}, signIn: { label: chatSignInLabel("claude", { name: "work" }, "build-box"), run: () => {} } },
 	},
 	// A backend from before the cause was recorded: Dure's sentence alone.
 	{ name: "no-cause", reason: "provider_error" },
@@ -140,7 +142,7 @@ function rows(scenario: Scenario): AgentTimelineRowV1[] {
 		row(4, "qa-ask", {
 			type: "message",
 			role: "user",
-			markdown: "Summarize what changed in the release notes since last week.",
+			markdown: ASK,
 		}),
 		...(scenario.cause
 			? [
@@ -177,7 +179,7 @@ function sessionView(scenario: Scenario): AgentChatSessionView {
 			itemId: FAILURE_ITEM,
 			createdAtMs: 7,
 			reason: scenario.reason,
-			userInput: null,
+			userInput: ASK,
 		},
 	});
 }
@@ -270,7 +272,8 @@ function failureFacts() {
 			authenticationFailed: t("agents.chat.turnFailure.authenticationFailed"),
 			providerError: t("agents.chat.turnFailure.providerError"),
 			chooseModel: t("agents.chat.recovery.chooseModel"),
-			signIn: t("agents.chat.recovery.signIn"),
+			signIn: chatSignInLabel("claude", { name: "work" }, "build-box"),
+			tryAgain: t("common.retry"),
 			manageAccounts: t("agents.chat.recovery.manageAccounts"),
 			words: current.words ?? null,
 		},

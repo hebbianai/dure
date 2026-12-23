@@ -96,7 +96,7 @@ pub fn process_cwd(_pid: u32) -> Option<PathBuf> {
 /// CPU time one live process has used, plus what its reaped descendants used.
 #[cfg(target_os = "macos")]
 #[must_use]
-pub(crate) fn process_cpu_time(pid: u32) -> Option<Duration> {
+pub fn process_cpu_time(pid: u32) -> Option<Duration> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v1>::zeroed();
     // SAFETY: proc_pid_rusage receives a V1-sized writable buffer and the
     // record is read only after the kernel reports success.
@@ -145,7 +145,7 @@ fn mach_timebase() -> Option<(u32, u32)> {
 /// CPU time one live process has used, plus what its reaped descendants used.
 #[cfg(target_os = "linux")]
 #[must_use]
-pub(crate) fn process_cpu_time(pid: u32) -> Option<Duration> {
+pub fn process_cpu_time(pid: u32) -> Option<Duration> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let ticks = linux_stat_cpu_ticks(&stat)?;
     // SAFETY: sysconf with _SC_CLK_TCK has no pointer arguments.
@@ -177,7 +177,7 @@ fn linux_stat_cpu_ticks(stat: &str) -> Option<u64> {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 #[must_use]
-pub(crate) fn process_cpu_time(_pid: u32) -> Option<Duration> {
+pub fn process_cpu_time(_pid: u32) -> Option<Duration> {
     None
 }
 

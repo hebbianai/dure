@@ -46,10 +46,20 @@ import {
   toolRunCall,
   turnFailures,
 } from "./agentChat";
-import { requestFiles, showsFilesOutside } from "./agentChatFiles";
-import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
+import { requestFiles } from "./agentChatFiles";
+import {
+  canAllowPermission,
+  hasOptionDescriptions,
+  permissionAnswer,
+  permissionRules,
+  permissionTitle,
+  questionOptionButton,
+  sendAgentChatAnswer,
+} from "./agentChatPending";
+import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import { parsePendingReconnect } from "@/lib/agents/chat/agentPendingPresentation";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
+import { attachedFiles } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
 import { messageRow, queuedLook } from "./chatMessageRow";
@@ -65,6 +75,7 @@ import { listBack } from "./listBack";
 import { chatItemNotice } from "./agentChatItemNotice";
 import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
+import type { AllowRefusals } from "./allowRefusals";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 import type { AgentChatAction, AgentChatActionAnswer, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
 import { newActionId } from "./actionId";
@@ -75,11 +86,16 @@ import { parseSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 export interface AgentChatViewOptions {
   /** Read the newest rows, or those before `before`. */
   readonly fetch: (before?: number) => Promise<AgentChatTimelineAnswer>;
-  readonly act: (action: AgentChatAction) => Promise<AgentChatActionAnswer>;
+  /** `undefined`: the approval sheet did not pass, so nothing was sent. */
+  readonly act: (action: AgentChatAction) => Promise<AgentChatActionAnswer | undefined>;
+  /** The Allows this agent's computer refused, shared with its Needs you card. */
+  readonly refusals: AllowRefusals;
   /** What a code block's copy button calls. */
   readonly copyText: CopyText;
   /** Opens a page in the system browser, and says so when it can't. */
   readonly openLink: (url: string) => void;
+  /** Optional destructive removal action offered beside recovery actions on failed turns. */
+  readonly onRemove?: () => void;
   /**
    * Be told when the conversation changes (`ipc.hubAgentChatWatch`): resolves
    * with the function that stops the watch. Absent where the computer cannot
@@ -123,19 +139,29 @@ const RECOVERY_LABELS: Record<AgentChatRecovery["kind"], string> = {
  * sentence first, the provider's own words quieter beneath it, and what the
  * phone can do about it.
  */
-function failureRow(failure: AgentChatTurnFailure, recover: (recovery: AgentChatRecovery) => void): HTMLElement {
+function failureRow(
+  failure: AgentChatTurnFailure,
+  recover: (recovery: AgentChatRecovery) => void,
+  onRemove?: () => void,
+): HTMLElement {
   const block = element("div", "agent-chat__failure");
   block.append(element("p", "agent-chat__failure-sentence", t(failure.copy)));
   if (failure.detail) {
     block.append(withMessageLang(element("p", "agent-chat__failure-detail", failure.detail), failure.detail));
   }
-  if (failure.recoveries.length > 0) {
+  if (failure.recoveries.length > 0 || onRemove) {
     const actions = element("div", "agent-chat__failure-actions");
     for (const recovery of failure.recoveries) {
       const button = element("button", "chat__meta-action", t(RECOVERY_LABELS[recovery.kind]));
       button.type = "button";
       button.addEventListener("click", () => recover(recovery));
       actions.append(button);
+    }
+    if (onRemove) {
+      const removeButton = element("button", "chat__meta-action chat__meta-action--destructive", t("agentRemove.action"));
+      removeButton.type = "button";
+      removeButton.addEventListener("click", () => onRemove());
+      actions.append(removeButton);
     }
     block.append(actions);
   }
@@ -148,10 +174,19 @@ interface ItemRowContext {
   readonly opened: Set<string>;
   readonly failure?: AgentChatTurnFailure;
   readonly recover: (recovery: AgentChatRecovery) => void;
+  readonly onRemove?: () => void;
+}
+
+/** A person's message, or one of theirs that waits: their words with the files
+ * they attached by name (`splitPromptAttachments`), as a terminal agent's chat
+ * draws them. */
+function personRow(text: string, truncated: boolean, copyText: CopyText): HTMLElement {
+  const { body, attachments } = splitPromptAttachments(text);
+  return messageRow("user", body, truncated, copyText, undefined, attachedFiles(attachments));
 }
 
 function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefined {
-  const { copyText, opened, failure, recover } = context;
+  const { copyText, opened, failure, recover, onRemove } = context;
   const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure]), draw });
   switch (item.kind) {
     case "message": {
@@ -168,14 +203,16 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
               opened,
               `notice:${item.sequence}`,
             )
-          : messageRow(item.role, item.text, item.truncated === true, copyText);
+          : item.role === "user"
+            ? personRow(item.text, item.truncated === true, copyText)
+            : messageRow(item.role, item.text, item.truncated === true, copyText);
         // The agent has it but has not taken it up: it keeps its place.
         return item.held ? queuedLook(message, t("agentChat.held")) : message;
       });
     }
     case "status":
       return row(() =>
-        failure ? failureRow(failure, recover) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
+        failure ? failureRow(failure, recover, onRemove) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
       );
     case "error":
       return row(() => element("p", "agent-chat__error-row", item.message));
@@ -193,12 +230,6 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
 function noticeText(notice: AgentChatNotice): string {
   return t(notice.key, notice.values);
 }
-
-/** What allowing a request is called, by how long it holds. */
-const ALLOW_LABELS: ReadonlyMap<string, string> = new Map([
-  ["once", "agentChat.permission.allow"],
-  ["turn", "agentChat.permission.allowForTurn"],
-]);
 
 export function createAgentChatView(options: AgentChatViewOptions): AgentChatController {
   const activeMs = options.activePollMs ?? AGENT_CHAT_ACTIVE_POLL_MS;
@@ -289,6 +320,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
             recover: (recovery) => {
               if (sequence !== undefined) recover(sequence, recovery);
             },
+            ...(options.onRemove && !quiet ? { onRemove: options.onRemove } : {}),
           });
           return row ? [row] : [];
         }),
@@ -307,7 +339,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
         queuedLook(
           queuedNotice
             ? queuedNoticeRow(queuedNotice, queued.preview, options.copyText, openedRows, `queued:${index}`)
-            : messageRow("user", queued.preview, false, options.copyText),
+            : personRow(queued.preview, false, options.copyText),
           t("agentChat.queued"),
         ),
       );
@@ -354,71 +386,65 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     status.hidden = parts.length === 0;
   };
 
-  const answer = async (pending: AgentChatPending, value: AgentChatAction & { kind: "answer" }) => {
+  const answer = async (
+    pending: AgentChatPending,
+    value: (AgentChatAction & { kind: "answer" })["answer"],
+  ) => {
     if (answering) return;
     answering = pending.request_id;
     paint();
+    let cancelled = false;
     try {
-      const result = await options.act(value);
+      const outcome = await sendAgentChatAnswer(pending.request_id, value, {
+        act: options.act,
+        actionId,
+      });
       if (disposed) return;
-      notice = actionNotice("answer", result);
-      if (result.state === "done") drafts.delete(pending.request_id);
-    } catch {
-      if (disposed) return;
-      notice = actionError("answer");
+      if (outcome.state === "done") {
+        notice = undefined;
+        drafts.delete(pending.request_id);
+      } else if (outcome.state === "failed") {
+        if (outcome.answerOnComputer) {
+          options.refusals.keep(pending.request_id, outcome.notice);
+          notice = undefined;
+        } else {
+          notice = outcome.notice;
+        }
+      } else {
+        cancelled = true;
+      }
     } finally {
       answering = undefined;
     }
     paint();
-    void refresh();
+    if (!cancelled) void refresh();
   };
 
   const permissionCard = (pending: AgentChatPending & { kind: "permission" }) => {
     const card = element("div", "agent-chat__card");
-    const name = pending.tool_name?.trim() || pending.display_name?.trim();
     const files = requestFiles(pending);
-    const scope = pending.allow_scope ?? "once";
-    const withFiles = showsFilesOutside(pending) && scope === "once";
-    // Read as a terminal agent's request is: what it can't show is not whole.
-    const request = parseAgentApprovalRequest({
-      toolName: name || t("agentChat.permission.unnamed"),
-      summary: pending.summary ?? undefined,
-      choices: [],
-      whole: pending.whole === true || withFiles,
-    });
-    const allowLabel = ALLOW_LABELS.get(scope);
-    const allowable = request?.whole === true && request.summary !== undefined && allowLabel !== undefined;
-    card.append(
-      element(
-        "p",
-        "agent-chat__card-title",
-        name
-          ? t("agentChat.permission.named", { tool: request?.toolName ?? name })
-          : t(files.length > 0 ? "agentChat.permission.files" : "agentChat.permission.unnamed"),
-      ),
-      ...files,
-    );
-    if (request?.summary) card.append(element("pre", "chat__approval-summary", request.summary));
-    if (!allowable) card.append(element("p", "agent-chat__card-hint", t("agentChat.permission.hint")));
+    const rules = permissionRules(pending);
+    const refusedNotice = options.refusals.of(pending.request_id);
+    const allowOffered = canAllowPermission(rules, refusedNotice !== undefined);
+    card.append(element("p", "agent-chat__card-title", permissionTitle(rules, files.length > 0)), ...files);
+    if (rules.summary) card.append(element("pre", "chat__approval-summary", rules.summary));
+    if (!rules.allowable) card.append(element("p", "agent-chat__card-hint", t("agentChat.permission.hint")));
+    if (refusedNotice) {
+      const problem = element("p", "agent-chat__card-problem", t(refusedNotice.key, refusedNotice.values));
+      problem.setAttribute("role", "alert");
+      card.append(problem);
+    }
     const actions = element("div", "agent-chat__card-actions");
     const choose = (allow: boolean, className: string, label: string) => {
       const button = element("button", `pair-button ${className}`, label);
       button.type = "button";
       presses.wire(button, pending.request_id, () => answering !== undefined, () => {
-        void answer(pending, {
-          kind: "answer",
-          actionId: actionId(),
-          requestId: pending.request_id,
-          // The computer takes Allow only with what the card showed.
-          answer: allow
-            ? { kind: "permission", allow, shown: withFiles ? { scope, files: true } : { scope } }
-            : { kind: "permission", allow },
-        });
+        void answer(pending, permissionAnswer(rules, allow));
       });
       actions.append(button);
     };
     choose(false, "pair-button--outline", t("agentChat.permission.deny"));
-    if (allowable) choose(true, "pair-button--solid", t(allowLabel));
+    if (allowOffered && rules.allowLabel) choose(true, "pair-button--solid", t(rules.allowLabel));
     card.append(actions);
     return card;
   };
@@ -440,12 +466,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       () => {
         const answers = ready();
         if (!answers) return;
-        void answer(pending, {
-          kind: "answer",
-          actionId: actionId(),
-          requestId: pending.request_id,
-          answer: { kind: "question", answers },
-        });
+        void answer(pending, { kind: "question", answers });
       },
     );
     pending.questions.forEach((question, index) => {
@@ -453,13 +474,15 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       card.append(
         withMessageLang(element("p", "agent-chat__card-title", question.question), question.question),
       );
-      const options = element("div", "agent-chat__options");
+      const described = hasOptionDescriptions(question.options);
+      const options = element(
+        "div",
+        described ? "agent-chat__options agent-chat__options--described" : "agent-chat__options",
+      );
       question.options.forEach((option, optionIndex) => {
-        const button = withMessageLang(element("button", "agent-chat__option", option.label), option.label);
-        button.type = "button";
+        const button = questionOptionButton(option, "agent-chat");
         const selected = draft.selections[index]?.has(optionIndex) === true;
         button.setAttribute("aria-pressed", String(selected));
-        if (option.description) button.title = option.description;
         presses.wire(button, pending.request_id, () => false, () => {
           draft.selections[index] = choose(draft.selections[index], optionIndex, question.multi_select);
           for (const [other, node] of [...options.children].entries()) {
@@ -510,13 +533,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       presses.wire(button, pending.request_id, () => answering !== undefined, pressed);
       actions.append(button);
     };
-    const say = (reconnected: boolean) => () =>
-      void answer(pending, {
-        kind: "answer",
-        actionId: actionId(),
-        requestId: pending.request_id,
-        answer: { kind: "reconnect", reconnected },
-      });
+    const say = (reconnected: boolean) => () => void answer(pending, { kind: "reconnect", reconnected });
     if (reconnect) {
       const { host, message, url } = reconnect;
       if (message) card.append(withMessageLang(element("p", "agent-chat__card-hint", message), message));
@@ -540,7 +557,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   let cardsDrawn = "";
   const paintCards = () => {
     const pending = fallback ? [] : (timeline?.pending ?? []);
-    const drawn = JSON.stringify([pending, answering, [...opened]]);
+    const drawn = JSON.stringify([pending, answering, [...opened], pending.map((request) => options.refusals.of(request.request_id))]);
     if (drawn === cardsDrawn) return;
     cardsDrawn = drawn;
     presses.place(pending.map((request) => request.request_id));
@@ -678,7 +695,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     try {
       const result = await options.act({ kind: "send", actionId: actionId(), text });
       if (disposed) return;
-      notice = actionNotice("send", result);
+      notice = result && actionNotice("send", result);
     } catch {
       if (disposed) return;
       notice = actionError("send");
@@ -717,7 +734,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       const result = await options.act({ kind: "interrupt", actionId: actionId(), turnId: turn.turn_id });
       if (disposed) return;
       // A turn that already ended is what the person wanted.
-      notice = result.state === "refused" && result.code === "not_running"
+      notice = !result || (result.state === "refused" && result.code === "not_running")
         ? undefined
         : actionNotice("interrupt", result);
     } catch {

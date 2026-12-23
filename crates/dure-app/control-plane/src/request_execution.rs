@@ -6,7 +6,10 @@ use tokio::net::UnixStream;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{sleep, timeout};
 
-use crate::{agent_conversation_api, client_link, client_outbox, storage_api};
+use crate::{
+    agent_conversation_api, agent_spawn_discard, client_link, client_outbox, folder_questions,
+    storage_api,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ResponseDeadlineAction {
@@ -91,6 +94,8 @@ pub(super) fn policy_for(
         | "dispatch.stop.apply"
         | "agent_spawn.start"
         | "agent_spawn.apply"
+        | agent_spawn_discard::OPERATION
+        | folder_questions::SETTLE
         | "agent_runtime.native_rehost.reconcile"
         | "agent_runtime.native_resume.publish"
         | "agent_runtime.project_move.apply.v1"
@@ -290,6 +295,8 @@ mod tests {
             "browser.resource",
             "dispatch.stop.apply",
             "agent_spawn.apply",
+            agent_spawn_discard::OPERATION,
+            folder_questions::SETTLE,
             "agent_runtime.native_rehost.reconcile",
             "agent_runtime.native_resume.publish",
             "agent_runtime.project_move.apply.v1",

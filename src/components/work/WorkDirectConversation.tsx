@@ -1,6 +1,8 @@
+import { undelivered } from "@/lib/work/failedStart";
+import { useFailedStart } from "@/lib/work/failedStartStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
-import { LayoutGrid, PanelRight, SquareTerminal, X } from "lucide-react";
+import { PanelRight, SquareTerminal, X } from "lucide-react";
 import {
 	createContext,
 	type ReactNode,
@@ -44,6 +46,7 @@ import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
+import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkSide";
@@ -67,7 +70,9 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
+import { secretCalls } from "@/lib/ipc/personalWorkspace";
 import { channelsSnapshot } from "@/lib/team/client/channelsSource";
+import { createSecretActions } from "@/lib/team/client/secretActions";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
@@ -267,6 +272,7 @@ function ConversationArea({
 						<TeamAttachmentPreviewProvider onPreview={previewInSide}>
 							{listed ? (
 								<DirectTimeline
+									row={row}
 									profile={row.direct.source.profile}
 									listed={listed}
 									name={name}
@@ -417,11 +423,12 @@ function WorkConversationHead({
 				row={row}
 				name={name}
 				onOpenAbout={onOpenAbout}
+				onOpenPane={agent ? () => revealAgent(agent.id) : undefined}
 				onOpenTerminal={onOpenTerminal}
 			/>
 			{project && <span className="max-w-1/4 shrink-0 truncate text-meta text-muted-foreground">{project}</span>}
 			{decided && <TeamDecidedCount project={decided} />}
-			{(working > 0 || agent || onOpenTerminal || onShowWork) && (
+			{(working > 0 || onOpenTerminal || onShowWork) && (
 				<div className="ml-auto flex shrink-0 items-center gap-2">
 					{working > 0 && onOpenTeam && (
 						<button
@@ -444,17 +451,6 @@ function WorkConversationHead({
 							{t("work.conversation.openTerminal")}
 						</ToolbarControl>
 					)}
-					{agent && (
-						<ToolbarControl
-							label={t("work.conversation.openPane")}
-							icon={<LayoutGrid aria-hidden="true" className="size-3.5" />}
-							reveal={0}
-							className="text-meta"
-							onClick={() => revealAgent(agent.id)}
-						>
-							{t("work.conversation.openPane")}
-						</ToolbarControl>
-					)}
 					{onShowWork && (
 						<ToolbarControl
 							data-slot="work-show-work"
@@ -470,7 +466,7 @@ function WorkConversationHead({
 			{close && (
 				<IconButton
 					title={t("common.close")}
-					className={agent || onShowWork ? "-ml-1.5 shrink-0" : "ml-auto shrink-0"}
+					className={working > 0 || onOpenTerminal || onShowWork ? "-ml-1.5 shrink-0" : "ml-auto shrink-0"}
 					onClick={close}
 				>
 					<X />
@@ -509,6 +505,7 @@ export function WorkConversationSource({ profile, children }: { profile?: string
 			answers={there.answers === true}
 			{...(server === undefined ? {} : { server })}
 			decisions={there.decisions}
+			secrets={there.secrets === true}
 		>
 			{children}
 		</ClientSource>
@@ -528,6 +525,7 @@ function ClientSource({
 	answers,
 	server,
 	decisions,
+	secrets,
 	children,
 }: {
 	client: TeamClient;
@@ -543,6 +541,9 @@ function ClientSource({
 	server?: string;
 	/** What the person decided there; absent while that backend keeps none. */
 	decisions?: ProjectDecisions;
+	/** That backend, this computer's, takes a value for an agent's command
+	 * (#2843). */
+	secrets: boolean;
 	children: ReactNode;
 }) {
 	const agents = useBackendAgents(profile);
@@ -565,7 +566,13 @@ function ClientSource({
 	const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
 	const getState = useCallback(() => store.getState(), [store]);
 	const state = useSyncExternalStore(subscribe, getState);
-	const actions = useMemo(() => directConversationActions(store, client, files), [store, client, files]);
+	const actions = useMemo(
+		() => ({
+			...directConversationActions(store, client, files),
+			...(secrets ? { secrets: createSecretActions(secretCalls) } : {}),
+		}),
+		[store, client, files, secrets],
+	);
 	const read = useMemo(() => channelsSnapshot(state, organization, files !== undefined), [state, organization, files]);
 	// The same snapshot while the people hold every party: the list changes
 	// more often than who is in.
@@ -597,6 +604,7 @@ function useListedConversation(conversation?: string) {
 }
 
 function DirectTimeline({
+	row,
 	profile,
 	listed,
 	name,
@@ -605,6 +613,7 @@ function DirectTimeline({
 	reviewAction,
 	fileContext,
 }: {
+	row: WorkRow;
 	profile: string;
 	listed: TeamListedConversation;
 	name: string;
@@ -626,7 +635,12 @@ function DirectTimeline({
 	const told = useTellChatView({ ...conversationOf(key), latest });
 	const readMark = useReadingMark(listed, told);
 	useEffect(() => actions.show(key), [actions, key]);
-	const messages = snapshot.messages.get(key);
+	const read = snapshot.messages.get(key);
+	const failedStart = useFailedStart(row);
+	const messages = useMemo(
+		() => (failedStart && read ? undelivered(read, snapshot.viewer, failedStart) : read),
+		[read, failedStart, snapshot.viewer],
+	);
 	const startedHere =
 		started?.profile === profile &&
 		started.conversation === conversationOf(key).conversation &&
@@ -678,7 +692,7 @@ function DirectTimeline({
 			<WorkAgentAsks
 				agent={asking}
 				title={name}
-				line={<TeamAgentNow listed={listed} />}
+				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} />} />}
 				onOpenTerminal={onOpenTerminal}
 			/>
 			{startedHere && <p className="m-0 px-4 pb-2 text-meta text-muted-foreground">{t("work.new.started", { name: started.name, place: started.place })}</p>}

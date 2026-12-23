@@ -10,7 +10,7 @@
 use super::hub::{HubLink, Unanswered};
 use super::screen::read_question;
 use super::wire::{self, RemoteAttachAnswer, RemoteAttachRequest, RemotePasteRequest};
-use crate::attach::copy_gateway;
+use crate::attach::{copy_gateway, other_host_not_opened};
 use crate::host::{ListedBox, RemoteBoxes, RemoteGateway};
 use crate::layout::RemoteHost;
 use crate::own_boxes::{KnownBoxes, OwnBoxes, OwnReach, PersonsSsh};
@@ -62,6 +62,39 @@ impl ScreenBoxes {
     pub fn on(mut self, computer: impl Into<String>) -> Self {
         self.computer = computer.into();
         self
+    }
+
+    /// Have the screen open `host`'s gateway.
+    fn open(
+        &self,
+        host: &RemoteHost,
+        writable: bool,
+        permission: &PhonePermission,
+    ) -> Result<RemoteGateway, String> {
+        let (answer, stream) = self
+            .link
+            .ask(
+                wire::REMOTE_ATTACH,
+                Instant::now() + ROUND_TRIP_DEADLINE,
+                Asks::Writes(permission),
+                |within_ms| {
+                    let request = RemoteAttachRequest {
+                        host_id: host.id.clone(),
+                        writable,
+                        within_ms,
+                    };
+                    frame::encode(&request, wire::MAX_REQUEST_BYTES)
+                },
+                wire::MAX_REQUEST_BYTES,
+            )
+            .map_err(unanswered)?;
+        match answer {
+            RemoteAttachAnswer::Refused { detail } => Err(detail),
+            RemoteAttachAnswer::Opened => stream
+                .stay_open()
+                .and_then(|(socket, open)| RemoteGateway::over(socket, open))
+                .map_err(|error| error.to_string()),
+        }
     }
 }
 
@@ -136,30 +169,8 @@ impl RemoteBoxes for ScreenBoxes {
         writable: bool,
         permission: &PhonePermission,
     ) -> Result<RemoteGateway, String> {
-        let (answer, stream) = self
-            .link
-            .ask(
-                wire::REMOTE_ATTACH,
-                Instant::now() + ROUND_TRIP_DEADLINE,
-                Asks::Writes(permission),
-                |within_ms| {
-                    let request = RemoteAttachRequest {
-                        host_id: host.id.clone(),
-                        writable,
-                        within_ms,
-                    };
-                    frame::encode(&request, wire::MAX_REQUEST_BYTES)
-                },
-                wire::MAX_REQUEST_BYTES,
-            )
-            .map_err(unanswered)?;
-        match answer {
-            RemoteAttachAnswer::Refused { detail } => Err(detail),
-            RemoteAttachAnswer::Opened => stream
-                .stay_open()
-                .and_then(|(socket, open)| RemoteGateway::over(socket, open))
-                .map_err(|error| error.to_string()),
-        }
+        self.open(host, writable, permission)
+            .inspect_err(|why| other_host_not_opened(permission, None, why))
     }
 }
 

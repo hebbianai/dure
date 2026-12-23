@@ -12,6 +12,9 @@ import { type RecentListRow, recentAgent, recentKey } from "@/lib/team/recentCon
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
 import { recoveryText } from "./agentRowText";
+import { allowRefusals } from "./allowRefusals";
+import { sendChatAction } from "./approvalAnswers";
+import type { ApprovalGate } from "./approvalGate";
 import { CHAT_TRANSCRIPT_LIMIT } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createEndedChatView } from "./endedChatView";
@@ -109,11 +112,25 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
   const offers = session as Partial<HubProbeSession>;
   if (offers.agent_chat === true) {
     const target = { boxId: source.boxId, agentId: session.session_id };
+    const terminalEpoch = session.terminal_epoch;
+    const removable = offers.presentation?.removable === true;
+    const onRemove =
+      removable && deps.removeAgent
+        ? () => deps.removeAgent?.({
+            hubId: source.id,
+            agentId: offers.presentation?.agentId ?? session.session_id,
+            sessionId: session.session_id,
+            title: sessionTitle(session),
+          })
+        : undefined;
     return createAgentChatView({
+      refusals: allowRefusals({ hubId: source.id, agentId: target.agentId, terminalEpoch }),
       fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),
-      act: (action) => ipc.hubAgentChatAction(source.id, target, action),
+      act: (action) =>
+        sendChatAction(deps.approvalGate, { hubId: source.id, target, terminalEpoch }, action),
       copyText: deps.copyText,
       openLink: deps.openLink,
+      ...(onRemove ? { onRemove } : {}),
       watch: offers.chat_watch === true ? (onNotice) => ipc.hubAgentChatWatch(source.id, target, onNotice) : undefined,
     });
   }
@@ -142,6 +159,15 @@ interface ChatOnlyDeps {
   /** What the card above a conversation's box reads and acts through: what
    * its agent asks the person now (`talkAsk.ts`). */
   readonly asks?: TalkAskApp;
+  /** The approval sheet a chat-owned agent's permission answer passes. */
+  readonly approvalGate: () => ApprovalGate;
+  /** Prompt to stop and remove a removable agent from its chat failure surface. */
+  readonly removeAgent?: (target: {
+    readonly hubId: string;
+    readonly agentId: string;
+    readonly sessionId: string;
+    readonly title: string;
+  }) => void;
 }
 
 /**

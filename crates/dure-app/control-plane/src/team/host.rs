@@ -22,8 +22,11 @@ use super::attested::SignedCommand;
 use super::cursor::{CursorKey, SealedCursors};
 use super::home::{self, NotKept, TeamHome};
 use super::ports::{Clock, HostKeys, stand_in};
+use super::trouble::record_team_failed;
 use super::watch::{Closer, Wake};
 use crate::ControlPlaneError;
+use crate::backend_log::event::{FileStep, OwnFile, TeamStep};
+use crate::backend_log::record_file_failed;
 use crate::phone_hub::HostLock;
 
 /// The organizations kept in a home, open while this backend holds the
@@ -134,6 +137,8 @@ pub(crate) enum TeamHostError {
     Unknown,
     /// It is kept here and could not be opened, for this reason.
     Unavailable(String),
+    /// It is kept here, and its store refused to open.
+    Unopened(StoreError),
     /// Its directory holds no organization: its making stopped half way.
     Unfounded,
     /// What was sent to seal an organization, or to open one again, is some
@@ -157,6 +162,7 @@ impl TeamHostError {
         match self {
             Self::Unknown | Self::Unfounded | Self::Closed | Self::NoRoute => false,
             Self::Unavailable(_)
+            | Self::Unopened(_)
             | Self::NotThe(_)
             | Self::TooMany
             | Self::Store(_)
@@ -170,6 +176,9 @@ impl fmt::Display for TeamHostError {
         match self {
             Self::Unknown => formatter.write_str("no such organization is hosted here"),
             Self::Unavailable(why) => write!(formatter, "the organization cannot be opened: {why}"),
+            Self::Unopened(error) => {
+                write!(formatter, "the organization cannot be opened: {error}")
+            }
             Self::Unfounded => formatter.write_str("no organization is stored here"),
             Self::NotThe(what) => write!(formatter, "the command is no {what}"),
             Self::Closed => formatter.write_str("this backend no longer hosts organizations"),
@@ -198,7 +207,7 @@ impl TeamHost {
         // this host does.
         let cursors = home.cursor_key().map_or_else(
             |error| {
-                eprintln!("[team-host] Could not keep the watch cursor key: {error}");
+                record_file_failed(OwnFile::WatchKey, FileStep::Write, &error);
                 CursorKey::new()
             },
             |key| CursorKey::of(&key),
@@ -332,13 +341,11 @@ impl TeamHost {
             Ok(kept) => {
                 for organization in kept {
                     if let Err(error) = self.open_kept(&organization).await {
-                        eprintln!(
-                            "[team-host] Could not open organization {organization}: {error}"
-                        );
+                        record_team_failed(TeamStep::Open, &error);
                     }
                 }
             }
-            Err(error) => eprintln!("[team-host] Could not read the team home: {error}"),
+            Err(error) => record_file_failed(OwnFile::TeamFolder, FileStep::Read, &error),
         }
     }
 
@@ -529,7 +536,7 @@ impl TeamHost {
             .await
             .map_err(|error| match error {
                 StoreError::Missing => TeamHostError::Unfounded,
-                error => TeamHostError::Unavailable(error.to_string()),
+                error => TeamHostError::Unopened(error),
             })?;
         let frozen = freeze_in(&store).await;
         let closed = store.close().await.map_err(TeamHostError::Store);
@@ -797,7 +804,7 @@ impl TeamHost {
             by,
         };
         if let Err(error) = self.home.audit(&row) {
-            eprintln!("[team-host] Could not add to the home audit: {error}");
+            record_file_failed(OwnFile::TeamAudit, FileStep::Write, &error);
         }
     }
 
@@ -933,7 +940,7 @@ impl TeamHost {
             .await
             .map_err(|error| match error {
                 StoreError::Missing => TeamHostError::Unfounded,
-                error => TeamHostError::Unavailable(error.to_string()),
+                error => TeamHostError::Unopened(error),
             })?;
         self.hold(organization, store.clone());
         Ok(store)
@@ -964,9 +971,9 @@ impl TeamHost {
 
 /// Lets go of each store, once it finished what it was asked before.
 async fn close_each(stores: BTreeMap<OrgId, TeamStore>) {
-    for (organization, store) in stores {
+    for store in stores.into_values() {
         if let Err(error) = store.close().await {
-            eprintln!("[team-host] Could not close organization {organization}: {error}");
+            record_team_failed(TeamStep::Close, &error);
         }
     }
 }

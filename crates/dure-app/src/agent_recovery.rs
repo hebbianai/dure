@@ -141,7 +141,7 @@ pub struct AgentNativeTurnFailureV1 {
     pub reason: AgentTurnFailureReasonV1,
     pub observed_at_ms: i64,
     /// How many turns the Host saw complete in this terminal before the
-    /// failure. Equal counts mean no turn completed between two failures.
+    /// failure. A turn that left prompts scheduled is not counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_completed_count: Option<u64>,
     /// When the failed login's limit resets, as its provider last reported
@@ -155,6 +155,25 @@ pub struct AgentNativeTurnFailureV1 {
     /// it. Kept here because the process is gone once a target failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_credential_generation: Option<String>,
+}
+
+/// A native terminal's failure with what decides whether it starts a new wait.
+#[derive(Clone, Copy, Debug)]
+pub struct AgentNativeFailureObservationV1<'a> {
+    pub failure: &'a AgentNativeTurnFailureV1,
+    /// When the conversation last finished a turn, as the provider's own
+    /// records say. The Host counts no turn that left prompts scheduled
+    /// (#3611). Attempts don't keep it: it can be read again.
+    pub last_turn_finished_at_ms: Option<i64>,
+}
+
+impl<'a> From<&'a AgentNativeTurnFailureV1> for AgentNativeFailureObservationV1<'a> {
+    fn from(failure: &'a AgentNativeTurnFailureV1) -> Self {
+        Self {
+            failure,
+            last_turn_finished_at_ms: None,
+        }
+    }
 }
 
 /// Where the one continuation prompt of a native recovery stands. It is
@@ -600,7 +619,7 @@ pub trait AgentRecoveryStore: Send + Sync {
         &'a self,
         agent_id: &'a AgentIdV1,
         observed_at_ms: i64,
-        native: Option<&'a AgentNativeTurnFailureV1>,
+        native: Option<AgentNativeFailureObservationV1<'a>>,
     ) -> DomainStoreFuture<'a, Option<AgentRecoveryAttemptV1>>;
 
     fn agent_recovery<'a>(
@@ -617,8 +636,19 @@ pub trait AgentRecoveryStore: Send + Sync {
 
     fn agents_with_recovery(&self) -> DomainStoreFuture<'_, Vec<AgentIdV1>>;
 
+    /// Whether all that followed the failure of an unfinished conversation
+    /// attempt that waits for a reset is turns the provider began by itself,
+    /// ended or still running: nobody wrote to the conversation, and none of
+    /// them failed or was stopped. What began them, the timeline doesn't say.
+    fn agent_recovery_wait_unwritten<'a>(
+        &'a self,
+        attempt_id: &'a str,
+    ) -> DomainStoreFuture<'a, bool>;
+
     /// Atomically retains the exact continuation and admits its existing
-    /// turn effect. Replays never receive a fresh execution claim.
+    /// turn effect. Replays never receive a fresh execution claim. A wait for
+    /// a reset also outlives what `agent_recovery_wait_unwritten` names: the
+    /// caller has checked that the conversation scheduled those turns.
     fn prepare_agent_recovery_turn<'a>(
         &'a self,
         attempt_id: &'a str,
@@ -639,6 +669,7 @@ pub trait AgentRecoveryStore: Send + Sync {
         set_aside: &'a AgentRecoverySetAsideV1,
         failure_code: Option<&'a str>,
         observed_at_ms: i64,
+        last_turn_finished_at_ms: Option<i64>,
     ) -> DomainStoreFuture<'a, AgentRecoveryAttemptV1>;
 
     /// Stops an attempt whose continuation is not yet owned elsewhere: a

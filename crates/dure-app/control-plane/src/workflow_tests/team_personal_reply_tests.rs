@@ -239,6 +239,22 @@ async fn an_agents_own_word_after_received_message_suppresses_its_automatic_repl
     );
 }
 
+/// The person took the message back from the queue, edited it and sent it
+/// again: its answer still returns to the conversation it was written in.
+#[tokio::test]
+async fn an_edited_queued_message_is_answered_in_its_conversation() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(&mentioned, &conversation, None, "edited", "A question").await;
+    let mut turn = completed(&mentioned, &conversation, vec![seq], "turn-edited").await;
+    let original = turn.inputs[0].client_message_id.clone().unwrap();
+
+    turn.inputs[0].client_message_id = Some(format!("{original}-other"));
+    assert!(!reply(&mentioned, &turn).await);
+    turn.inputs[0].client_message_id = Some(format!("{original}-edited-1"));
+    assert!(reply(&mentioned, &turn).await);
+}
+
 #[tokio::test]
 async fn a_later_message_after_an_earlier_agent_post_still_gets_its_automatic_reply() {
     let mentioned = Mentioned::start().await;
@@ -525,7 +541,10 @@ async fn chat_receipt_becomes_read_once_provider_commits_progress_after_input() 
     };
 
     // Acceptance alone without subsequent provider model progress stays Sent.
-    assert_eq!(receipts().await, json!([{ "seq": first, "status": "sent" }]));
+    assert_eq!(
+        receipts().await,
+        json!([{ "seq": first, "status": "sent" }])
+    );
 
     // A completion event for an already-running tool does not prove the model
     // stepped on the newly admitted input.
@@ -549,7 +568,10 @@ async fn chat_receipt_becomes_read_once_provider_commits_progress_after_input() 
         }],
     )
     .await;
-    assert_eq!(receipts().await, json!([{ "seq": first, "status": "sent" }]));
+    assert_eq!(
+        receipts().await,
+        json!([{ "seq": first, "status": "sent" }])
+    );
 
     // Once the provider commits an assistant message in the same turn after
     // the input's timeline sequence, Work projects Read before TurnCompleted.
@@ -570,7 +592,10 @@ async fn chat_receipt_becomes_read_once_provider_commits_progress_after_input() 
         }],
     )
     .await;
-    assert_eq!(receipts().await, json!([{ "seq": first, "status": "read" }]));
+    assert_eq!(
+        receipts().await,
+        json!([{ "seq": first, "status": "read" }])
+    );
 
     // A second steered message remains Sent until new provider progress lands
     // after its own timeline sequence.
@@ -1533,6 +1558,11 @@ async fn unsupported_native_provider_gets_explicit_notify_guidance_and_nudges_on
     assert!(
         !body.contains("returns to this conversation automatically"),
         "{body}"
+    );
+    // A view shows the person's words alone (#3559).
+    assert_eq!(
+        dure_app::work_message_preview(body).as_deref(),
+        Some("Status?")
     );
 
     let agent_id = AgentIdV1::new(AGENT).unwrap();

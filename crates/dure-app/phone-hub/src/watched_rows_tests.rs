@@ -73,6 +73,7 @@ impl Rows {
             revision,
             reading,
             approval,
+            question: None,
             now_ms,
         });
     }
@@ -569,6 +570,7 @@ fn nothing_is_invented_for_a_row_the_reader_cannot_vouch_for() {
         revision: 1,
         reading: working(0),
         approval: None,
+        question: None,
         now_ms: T0,
     });
     assert_eq!(rows.served("elsewhere", T0), None);
@@ -582,6 +584,7 @@ fn nothing_is_invented_for_a_row_the_reader_cannot_vouch_for() {
         revision: 1,
         reading: reading("terminal-0", "working", "none", 0),
         approval: None,
+        question: None,
         now_ms: T0,
     });
     assert_eq!(rows.served("misnamed", T0), None);
@@ -944,6 +947,7 @@ fn an_approval_follows_the_generation_its_binding_names() {
         revision: 1,
         reading: reading("e1", "waiting", "approval_required", 0),
         approval: Some(asks("attention-1")),
+        question: None,
         now_ms: T0,
     });
     assert_eq!(
@@ -953,6 +957,42 @@ fn an_approval_follows_the_generation_its_binding_names() {
             ..SessionPresentation::default()
         })
     );
+}
+
+/// A question is served as an approval is, with or without states, until the
+/// next reading holds none (#2011).
+#[test]
+fn a_row_gets_the_question_its_reading_holds() {
+    let rows = Rows::new();
+    let asked: SessionQuestion = serde_json::from_value(json!({
+        "attentionId": "attention-1",
+        "request": { "questions": [{ "question": "Which?", "options": [{ "label": "A" }] }] },
+    }))
+    .unwrap();
+    let read = |revision, reading, question| {
+        rows.rows.read(Read {
+            key: "a",
+            agent_id: "a-agent",
+            workspace_id: WORKSPACE,
+            terminal_epoch: EPOCH,
+            revision,
+            reading,
+            approval: None,
+            question,
+            now_ms: T0,
+        });
+    };
+    read(
+        1,
+        reading(EPOCH, "waiting", "input_required", 0),
+        Some(asked.clone()),
+    );
+    for states in [false, true] {
+        let served = rows.served_by("a", T0, states).unwrap();
+        assert_eq!(served.question.as_ref(), Some(&asked), "{states}");
+    }
+    read(2, working(0), None);
+    assert_eq!(rows.served("a", T0).unwrap().question, None);
 }
 
 /// A reading after the request was answered takes it away.
@@ -1142,6 +1182,46 @@ fn listed(rows: Option<&Rows>, sessions: Vec<SessionDescriptor>) -> HubCatalog {
     )
 }
 
+/// The list keeps its questions within the budget, whoever read them (#2011).
+#[test]
+fn the_list_carries_no_more_question_text_than_its_budget() {
+    let rows = Rows::new();
+    let now = rows.rows.now_ms();
+    let names: Vec<_> = (0..12).map(|n| format!("agent-{n}")).collect();
+    for name in &names {
+        let options: Vec<_> = (0..7)
+            .map(|n| json!({ "label": n.to_string(), "description": "d".repeat(1_000) }))
+            .collect();
+        rows.rows.read(Read {
+            key: name,
+            agent_id: name,
+            workspace_id: WORKSPACE,
+            terminal_epoch: EPOCH,
+            revision: 1,
+            reading: reading(EPOCH, "waiting", "input_required", 0),
+            approval: None,
+            question: serde_json::from_value(json!({
+                "attentionId": "attention-1",
+                "request": { "questions": [{ "question": "Which?", "options": options }] },
+            }))
+            .ok(),
+            now_ms: now,
+        });
+    }
+    let catalog = listed(
+        Some(&rows),
+        names.iter().map(|name| session(name)).collect(),
+    );
+    let carried: Vec<_> = catalog
+        .sessions
+        .iter()
+        .filter_map(|row| row.presentation.as_ref()?.question.as_ref())
+        .map(SessionQuestion::text_bytes)
+        .collect();
+    assert_eq!(carried.len(), 9);
+    assert!(carried.iter().sum::<usize>() <= crate::questions::MAX_CATALOG_TEXT_BYTES);
+}
+
 /// As [`listed`], from a build that lists `live_states.v1` or not, where
 /// `recovery` says what recovery does.
 fn listed_by(
@@ -1171,6 +1251,7 @@ fn listed_by(
         live_states,
         recovery,
         reads: None,
+        questions: Default::default(),
     }
     .catalog()
 }
@@ -1213,6 +1294,7 @@ fn the_catalog_serves_an_approval_on_its_sessions_row_alone() {
         revision: 1,
         reading: blocked(),
         approval: Some(asks("attention-3")),
+        question: None,
         now_ms: now,
     });
     let sessions = ["seated", "unseated", "other", "neighbour"].map(session);

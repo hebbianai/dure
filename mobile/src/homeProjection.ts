@@ -9,6 +9,7 @@ import {
 	type PendingApproval,
 	parseAgentApprovalRequest,
 } from "@/lib/agents/approvalRequest";
+import { answerableQuestion, type PendingQuestion, parseAgentQuestionRequest } from "@/lib/agents/questionRequest";
 import {
 	currentEpochFailure,
 	type NeedsPerson,
@@ -25,6 +26,8 @@ import {
 	hubSessionKey,
 	type UnifiedRow,
 } from "./allSessions";
+import { type HomeChatRequest, homeChatRequestFor } from "./agentChatPending";
+import type { AgentChatPending } from "./agentChatPendingWire";
 import type { NeedsPersonStatus } from "./agentRowText";
 import type { CensusModel } from "./censusView";
 import { homeRelations } from "./homeRelations";
@@ -109,6 +112,16 @@ export interface NeedsYouCard {
 	 * card opens the agent, where the person answers.
 	 */
 	readonly approval?: PendingApproval;
+	/** The terminal agent's one-choice question the card answers in place
+	 * (#2011): the computer carried it whole and takes its answer from the
+	 * phone (`question_answer`). Any other opens the agent. */
+	readonly question?: PendingQuestion;
+	/**
+	 * The request a chat-owned agent waits on, read from its timeline
+	 * (`homeChatRequests.ts`), when this card answers it in place (#2471):
+	 * a permission request, or a single-choice question.
+	 */
+	readonly chatRequest?: HomeChatRequest;
 	/**
 	 * The server the agent runs on, as the shared row facets name its machine:
 	 * where the person acts on it. Absent for an agent on the computer and for
@@ -195,6 +208,19 @@ function answerableApproval(view: HomeRow): PendingApproval | undefined {
 		: undefined;
 }
 
+/** The question a row's computer carried, by the same rule. */
+function questionToAnswer(view: HomeRow): PendingQuestion | undefined {
+	const source = view.row.source;
+	if (source.kind !== "hub" || source.session.question_answer !== true) return undefined;
+	const carried: unknown = source.session.presentation?.question;
+	if (typeof carried !== "object" || carried === null) return undefined;
+	const { attentionId, request } = carried as Record<string, unknown>;
+	const parsed = parseAgentQuestionRequest(request);
+	return typeof attentionId === "string" && attentionId && parsed && answerableQuestion(parsed)
+		? { attentionId, request: parsed }
+		: undefined;
+}
+
 /**
  * Every agent only a person can move forward — an approval, an answer, an
  * error or an unexpected exit — newest wait first.
@@ -206,7 +232,10 @@ function answerableApproval(view: HomeRow): PendingApproval | undefined {
  * too, except an unexpected exit: the exit is why it cannot be opened, and its
  * card leads to the session's details instead.
  */
-export function needsYou(rows: readonly HomeRow[]): NeedsYouCard[] {
+export function needsYou(
+	rows: readonly HomeRow[],
+	chatPending?: Readonly<Record<string, readonly AgentChatPending[]>>,
+): NeedsYouCard[] {
 	const cards: NeedsYouCard[] = [];
 	for (const view of rows) {
 		const need = view.need;
@@ -221,9 +250,21 @@ export function needsYou(rows: readonly HomeRow[]): NeedsYouCard[] {
 		if (need.reason !== "unexpected_exit" && !view.row.source.session.ready)
 			continue;
 		const approval = need.reason === "approval" ? answerableApproval(view) : undefined;
+		const question = status.kind === "input" ? questionToAnswer(view) : undefined;
+		const chatRequest =
+			view.row.source.kind === "hub" && view.row.source.session.agent_chat === true
+				? homeChatRequestFor(status.kind, chatPending?.[view.row.key])
+				: undefined;
 		const { environment, machine } = spacesRowFacets(view);
 		const server = environment === "ssh" ? machine.label : undefined;
-		cards.push({ view, status, ...(approval ? { approval } : {}), ...(server ? { server } : {}) });
+		cards.push({
+			view,
+			status,
+			...(approval ? { approval } : {}),
+			...(question ? { question } : {}),
+			...(chatRequest ? { chatRequest } : {}),
+			...(server ? { server } : {}),
+		});
 	}
 	return cards.sort(newestFirst((card) => card.view.need?.sinceMs));
 }

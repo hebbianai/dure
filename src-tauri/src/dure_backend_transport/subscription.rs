@@ -109,12 +109,24 @@ const NOTICES_FEED: BackendFeed = BackendFeed {
     every_backend: false,
 };
 
-const BACKEND_FEEDS: [BackendFeed; 6] = [
+/// Which Agents' starts wait for the person to trust a folder, on this
+/// computer's backend (#3460). Listening says that this app asks them.
+const FOLDER_QUESTIONS_FEED: BackendFeed = BackendFeed {
+    operation: "agent_spawn.folder_questions.changes.subscribe",
+    capability: "agent_spawn.folder_questions.v1",
+    topic: "agent_spawn.folder_questions.changes",
+    reconnect: FeedReconnect::Resync,
+    // Only the backend on this computer is asked.
+    every_backend: false,
+};
+
+const BACKEND_FEEDS: [BackendFeed; 7] = [
     ACTIVITY_FEED,
     RUNTIME_CHANGES_FEED,
     MANAGER_CHANGES_FEED,
     READ_CHANGES_FEED,
     MUTE_CHANGES_FEED,
+    FOLDER_QUESTIONS_FEED,
     NOTICES_FEED,
 ];
 

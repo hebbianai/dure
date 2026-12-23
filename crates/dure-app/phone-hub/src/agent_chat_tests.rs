@@ -195,7 +195,7 @@ fn page(active: bool) -> Value {
             "rows": [
                 row(4, json!({"type": "message", "role": "user", "markdown": "Fix the build"})),
                 row(5, json!({"type": "reasoning", "text": "private thoughts"})),
-                row(6, json!({"type": "tool", "tool_call_id": "call-1", "name": "Bash", "state": "running", "input": {"command": SECRET}, "output": null})),
+                row(6, json!({"type": "tool", "tool_call_id": "call-1", "name": "Bash", "state": "running", "input": null, "output": null})),
                 row(7, json!({"type": "tool_input", "json_text": SECRET})),
                 row(8, json!({"type": "tool", "tool_call_id": "call-1", "name": "Bash", "state": "completed", "input": {"command": SECRET}, "output": "secret output"})),
                 row(9, json!({"type": "message", "role": "assistant", "markdown": "Done."})),
@@ -928,11 +928,21 @@ fn tool_inputs_and_reasoning_never_cross() {
 /// A backend whose newest page holds `rows` and names `latest_failure` (an
 /// item id) as the conversation's latest failure, with no turn running.
 fn backend_with_rows(rows: Vec<Value>, latest_failure: Option<&'static str>) -> Arc<Scripted> {
+    backend_with_page(rows, json!([]), latest_failure)
+}
+
+/// The same, with `live_text` a failure left behind.
+fn backend_with_page(
+    rows: Vec<Value>,
+    live_text: Value,
+    latest_failure: Option<&'static str>,
+) -> Arc<Scripted> {
     Scripted::new(move |operation, _| match operation {
         "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
         "agent_conversation.read" => {
             let mut read = page(false);
             read["page"]["rows"] = Value::Array(rows.clone());
+            read["page"]["liveText"] = live_text.clone();
             read["page"]["latestFailure"] = latest_failure.map_or(Value::Null, |item_id| {
                 json!({
                     "itemId": item_id, "createdAtMs": 1, "reason": "provider_error",
@@ -957,6 +967,11 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
         "value": {"error": "unknown", "status": 400, "requiredRuntimeVersion": "2.1.290"},
     });
     let rows = vec![
+        of_prompt(
+            3,
+            "message-a",
+            json!({"type": "lifecycle", "state": "turn_started", "detail": null}),
+        ),
         of_prompt(4, "message-a", said("user", "Fix the build")),
         of_prompt(5, "message-a", cause),
         of_prompt(
@@ -1030,6 +1045,33 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
             user_input: Some("Fix the build".to_string()),
         })
     );
+
+    // Once the agent had begun, also when the failure cut its first answer
+    // off, or while the turn's start is above the page, the failure is named
+    // without the message, so no phone offers to send it again: that would
+    // repeat what the agent did (#1230).
+    let mut begun = rows.clone();
+    begun[2]["item"]["body"] = said("assistant", "I'll look at the build first.");
+    let cut_off = page(false)["page"]["liveText"].clone();
+    for (rows, live_text) in [
+        (begun, json!([])),
+        (rows.clone(), cut_off),
+        (rows[1..].to_vec(), json!([])),
+    ] {
+        let timeline = shown(read(
+            &chats(&backend_with_page(rows, live_text, Some("item-7"))),
+            "agent-1",
+            None,
+            None,
+        ));
+        assert_eq!(
+            timeline.latest_failure,
+            Some(AgentChatLatestFailure {
+                sequence: 7,
+                user_input: None,
+            })
+        );
+    }
 
     // A latest failure whose row is not on the page is not named.
     let timeline = shown(read(

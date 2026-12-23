@@ -56,6 +56,8 @@ use super::live_states::RowsWriter;
 use crate::ServiceState;
 use crate::agent_conversation_activity::AgentActivityV1;
 use crate::agent_conversation_api::{AgentConversationApi, AgentConversationRuntimeRegistry};
+use crate::backend_log;
+use crate::backend_log::event::{AlertUnsent, phone_alert_not_sent};
 use crate::host_pass::{Between, HostReader, HostReading, Nudges};
 
 pub(super) type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -559,7 +561,7 @@ impl Watch {
         let event_id = shown.event_id(&episode);
         let unsendable = event_id.len() > MAX_EVENT_ID_BYTES;
         if unsendable {
-            eprintln!("[phone-hub] An agent's alert has too long a name to be sent");
+            backend_log::record(phone_alert_not_sent(AlertUnsent::NameTooLong));
         }
         // The screen told it first.
         if unsendable || owner.was_sent(&event_id) {

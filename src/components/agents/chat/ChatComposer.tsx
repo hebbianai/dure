@@ -21,8 +21,8 @@ import {
 } from "@/components/agents/AgentLaunchSelectionControls";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
 import { QueuedNotice } from "@/components/agents/chat/ChatNotice";
+import { useChatComposerSend } from "@/components/agents/chat/useChatComposerSend";
 import { useComposerPalette } from "@/components/agents/chat/useComposerPalette";
-import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { useChatInputLatency } from "@/components/agents/chat/useChatInputLatency";
 import { useAgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
 import { Button } from "@/components/ui/button";
@@ -31,36 +31,18 @@ import { TextShimmer } from "@/components/ui/text-shimmer";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { usePaneInputFocus } from "@/components/workspace/usePaneInputFocus";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
-import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
-import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
-import {
-	type ActionErrorPresentation,
-	presentActionError,
-} from "@/lib/agents/chat/actionErrorPresentation";
-import {
-	CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
-	type ChatAttachmentTarget,
-	presentChatAttachmentFailure,
-	sameChatAttachmentTarget,
-} from "@/lib/agents/chat/chatAttachmentTarget";
-import { saveChatSessionAttachments } from "@/lib/files/sessionFileTransfer";
+import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
+import type { ChatAttachmentTarget } from "@/lib/agents/chat/chatAttachmentTarget";
 import type { AgentQueuedInputV1 } from "@/lib/agents/chat/agentConversationTypes";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
-import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
-import { observedProviderCommands } from "@/lib/agents/chat/observedRuntimeFacts";
-import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import {
 	type ChatSlashCommand,
-	chatSlashCommands,
-	type DureChatCommandId,
 	matchSlashCommands,
-	resolveSlashCommand,
 	slashCommandQuery,
 } from "@/lib/agents/chat/slashCommands";
 import { t } from "@/lib/i18n";
-import { track } from "@/lib/ipc/telemetry";
 
 /** How long queued messages wait with no turn running before they say they
  * wait for the session (#3099). The backend ends one turn and starts the next
@@ -80,24 +62,6 @@ function useHeldFor(held: boolean, ms: number): boolean {
 	return held && elapsed;
 }
 
-function submissionAuthority(session: AgentChatSessionView): string | null {
-	const binding = session.page?.binding;
-	const identity = session.draftIdentity;
-	return binding &&
-		binding.agentId === identity.agentId &&
-		binding.interactionSessionId === identity.interactionSessionId
-		? JSON.stringify([
-				identity.agentId,
-				identity.backendProfileId,
-				binding.interactionSessionId,
-				binding.timelineEpoch,
-				binding.bindingRevision,
-				binding.runtime.runtimeGeneration,
-				binding.runtime.providerEpoch,
-			])
-		: null;
-}
-
 /** The floating glass composer: session-level error banners, a single-line
  * auto-growing textarea, and a control row below it — launch-selection
  * pickers on the left, send/interrupt on the right. Edits the shared IDE draft.
@@ -107,7 +71,9 @@ function submissionAuthority(session: AgentChatSessionView): string | null {
  * `onOpenLaunchPane`, the way to the pane that has them. Attached files are
  * saved at `attachmentTarget`, where the Agent runs, before the message that
  * references them is sent. `runtimeRepair` comes from the surface that owns
- * the Agent's runtime actions, as the pills do. */
+ * the Agent's runtime actions, as the pills do. The send itself, with its
+ * draft, its rules and what it says of a send that did not go, is
+ * `useChatComposerSend`; this component draws it. */
 export function ChatComposer({
 	session,
 	paneApi,
@@ -117,7 +83,7 @@ export function ChatComposer({
 	onSubmittingChange,
 	onOpenLaunchPane,
 	shimmer = false,
-	attachmentTarget = CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
+	attachmentTarget,
 	onNewConversation,
 	runtimeRepair,
 	placeholder,
@@ -137,6 +103,7 @@ export function ChatComposer({
 	/** Shows the pane that has the pills, offered where none are followed. */
 	onOpenLaunchPane?: () => void;
 	shimmer?: boolean;
+	/** Where the Agent runs; this computer where none is given. */
 	attachmentTarget?: ChatAttachmentTarget;
 	/** The pane's existing "new conversation" control; `/clear` runs it. */
 	onNewConversation?: () => void;
@@ -150,25 +117,8 @@ export function ChatComposer({
 	 * this box from an adjacent conversation box even after text is typed. */
 	ariaLabel?: string;
 }) {
-	const identity = session.draftIdentity;
-	const chatDraft = useAgentChatDraft(identity);
-	const {
-		draft: composed,
-		moving: draftMoving,
-		epoch: draftEpoch,
-		mayEdit: mayEditDraft,
-		setText: setDraft,
-		setAttachments,
-	} = chatDraft;
-	const draft = composed.text;
-	const [attachmentError, setAttachmentError] =
-		useState<ActionErrorPresentation | null>(null);
 	const rows = session.page?.rows;
 	const canInterrupt = session.page?.place?.kind !== "cloud" || session.page.binding.providerId !== "claude";
-	const historyFacts = useMemo(() => {
-		const page = rows ? { rows } : undefined;
-		return { commands: observedProviderCommands(page) };
-	}, [rows]);
 	const latestFailure = session.page?.latestFailure;
 	const pageFailure = useMemo(
 		() => latestTurnFailure(latestFailure, rows),
@@ -182,69 +132,54 @@ export function ChatComposer({
 		presentTurnFailure(pageFailure.reason, pageFailure.cause).recoveries.includes(
 			"choose_model",
 		);
-	const [submittingAuthority, setSubmittingAuthority] = useState<string | null>(
-		null,
-	);
-	const beginInputLatencySample = useChatInputLatency(draft);
-	const binding = session.page?.binding;
-	const authority = submissionAuthority(session);
-	const sessionRef = useRef<AgentChatSessionView | null>(session);
-	const authorityRef = useRef<string | null>(authority);
-	const attachmentTargetRef = useRef(attachmentTarget);
-	const blockedRef = useRef(false);
-	const submissionRef = useRef<{ authority: string } | null>(null);
-	sessionRef.current = session;
-	authorityRef.current = authority;
-	attachmentTargetRef.current = attachmentTarget;
 	const launchControlsPresentation = useAgentLaunchControlsPresentation(
 		launchSelection?.presentation,
 		{ modelAttention: failureAsksForModel },
 	);
 	const modelPicker = useChatModelPicker();
-	const [commandNotice, setCommandNotice] = useState<string | null>(null);
-	// The switch replaces the provider runtime; until the chat session has
-	// reconnected to the replacement, the whole composer treats it as one
-	// in-flight operation. One the runtime takes from its next turn replaces
-	// nothing (#2718).
-	// A pick its runtime takes in place keeps the pills and the draft; until
-	// the backend answers, which may be by a restart after all, nothing sends.
-	const switchInFlight = launchSelection?.presentation.switching === true;
 	const replacementInFlight = replacing;
-	const submissionInFlight =
-		authority !== null && submittingAuthority === authority;
-	const reportSubmitting = useRef(onSubmittingChange);
-	reportSubmitting.current = onSubmittingChange;
-	useEffect(() => {
-		const report = reportSubmitting.current;
-		if (!submissionInFlight || !report) return;
-		report(true);
-		return () => report(false);
-	}, [submissionInFlight]);
-	// The Host the in-flight send's files are uploading to, by name.
-	const [uploadingTo, setUploadingTo] = useState<{
-		authority: string;
-		host: string;
-	} | null>(null);
-	const savedAttachmentsRef = useRef<ReturnType<typeof createPromptAttachmentSave> | null>(null);
-	if (!savedAttachmentsRef.current) {
-		savedAttachmentsRef.current = createPromptAttachmentSave();
-	}
-	useEffect(() => {
-		savedAttachmentsRef.current?.clear();
-		return () => savedAttachmentsRef.current?.clear();
-	}, [authority]);
-	// The conversation shows its provider exited and no Resume relaunched it:
-	// nothing is running to receive input, so the composer says so, keeps
-	// what is written and offers Resume.
-	const runtime = binding?.runtime;
-	const providerExit = useMemo(
-		() =>
-			currentProviderExit({
-				page: rows && runtime && { rows, binding: { runtime } },
-				providerResume: session.providerResume,
-			}),
-		[rows, runtime, session.providerResume],
-	);
+	// `/model` opens the composer's model pill, so it exists only while that
+	// pill is on screen.
+	const modelCommandAvailable =
+		launchSelection !== undefined &&
+		!replacementInFlight &&
+		!launchControlsPresentation.hidden.has("launch-model");
+	const {
+		draft,
+		setDraft,
+		mayEditDraft,
+		draftMoving,
+		attachments,
+		removeAttachment,
+		attachmentInput,
+		attachmentError,
+		commandNotice,
+		dismissCommandNotice,
+		slashCommands,
+		providerExit,
+		exitedSendReturning,
+		switchInFlight,
+		submissionInFlight,
+		uploadingHost,
+		gate,
+		submit,
+		editsWorkMessage,
+		discardWorkMessage,
+		workFiles,
+		removeWorkFile,
+		editQueuedMessage,
+		restoreRetryableTurn,
+	} = useChatComposerSend({
+		session,
+		disabled,
+		attachmentTarget,
+		launchSelection,
+		replacing,
+		onSubmittingChange,
+		onOpenModelPicker: modelCommandAvailable ? modelPicker.open : undefined,
+		onNewConversation,
+	});
+	const beginInputLatencySample = useChatInputLatency(draft);
 	// A queued message follows the turn that runs. With none, as while the
 	// session ended, a runtime change did not start it, or, for a while now,
 	// the backend keeps a provider it can't attach to yet, it sends once the
@@ -258,19 +193,6 @@ export function ChatComposer({
 			? "agents.chat.queuedUntilRunning"
 			: "agents.chat.queuedHint",
 	);
-	const [returnedExitedSendFor, setReturnedExitedSendFor] = useState<
-		string | null
-	>(null);
-	const exitedSendPending =
-		providerExit !== undefined &&
-		session.retryTurnAvailable &&
-		returnedExitedSendFor !== providerExit.itemId;
-	// The unconfirmed-delivery banner stays away while that send is due to
-	// return or returning; only a failed return shows it, with its error.
-	const exitedSendReturning =
-		providerExit !== undefined &&
-		session.retryTurnAvailable &&
-		(exitedSendPending || session.sending);
 	const pendingQueueEdits = session.pendingQueueEdits ?? [];
 	const queueRows: readonly Pick<
 		AgentQueuedInputV1,
@@ -284,236 +206,13 @@ export function ChatComposer({
 				),
 		),
 	];
-	blockedRef.current = disabled || replacementInFlight || draftMoving;
-	const { deferSubmit, attachments, clear: clearAttachments, remove: removeAttachment, inputProps: attachmentInput } = usePromptAttachments({
-		attachments: composed.attachments,
-		setAttachments,
-		scope: disabled || replacementInFlight || draftMoving || !authority ? null : `${authority}:${draftEpoch}`,
-		unavailable: attachmentTarget.kind === "unavailable" ? t("agents.chat.attachmentUnavailable") : undefined,
-		onError: (message) => setAttachmentError({ message }),
-		onAttach: () => setAttachmentError(null),
-		onReadyToSubmit: () => { void submit(); },
-	});
-	useEffect(
-		() => () => {
-			sessionRef.current = null;
-			authorityRef.current = null;
-			submissionRef.current = null;
-		},
-		[],
-	);
-
-	// `/model` opens the composer's model pill, so it exists only while that
-	// pill is on screen; `/clear` only where the pane offers a new conversation.
-	const modelCommandAvailable =
-		launchSelection !== undefined &&
-		!replacementInFlight &&
-		!launchControlsPresentation.hidden.has("launch-model");
-	const newConversationAvailable = onNewConversation !== undefined;
-	const slashCommands = useMemo(
-		() =>
-			chatSlashCommands(historyFacts.commands, {
-				clear: newConversationAvailable,
-				model: modelCommandAvailable,
-			}),
-		[historyFacts.commands, newConversationAvailable, modelCommandAvailable],
-	);
-
-	const runDureCommand = (id: DureChatCommandId) => {
-		if (!mayEditDraft()) return;
-		setDraft("");
-		setCommandNotice(null);
-		if (id === "model") modelPicker.open();
-		else onNewConversation?.();
-	};
-
-	const submit = async (override?: string) => {
-		if (override === undefined && deferSubmit()) return;
-		const text = override ?? draft;
-		if (
-			disabled ||
-			!mayEditDraft() ||
-			switchInFlight ||
-			submissionInFlight ||
-			session.retryTurnAvailable ||
-			(!text.trim() && attachments.length === 0)
-		) {
-			return;
-		}
-		// A slash command runs only when this session can run it: Dure's own
-		// map to pane controls, the provider's travel as its own input, and an
-		// unknown one stays in the draft with a reason instead of being sent.
-		const resolution = resolveSlashCommand(text, slashCommands);
-		if (resolution.kind === "unknown") {
-			setCommandNotice(
-				t("agents.chat.commandUnknown", { name: resolution.name }),
-			);
-			return;
-		}
-		if (resolution.kind === "command") {
-			// The model picker is locked while a turn runs, and a provider
-			// command must not be steered into one as plain text.
-			const { command } = resolution;
-			const waitsForTurn = command.kind === "provider" || command.id === "model";
-			if (waitsForTurn && (session.sending || session.activeTurn)) {
-				setCommandNotice(t("agents.chat.commandBusy", { name: command.name }));
-				return;
-			}
-			if (command.kind === "dure") {
-				runDureCommand(command.id);
-				return;
-			}
-		}
-		// Dure's own commands run on the pane; anything for the provider stays
-		// in the draft while the provider has exited.
-		if (providerExit) return;
-		setCommandNotice(null);
-		const target = attachmentTarget;
-		if (target.kind === "unavailable" && attachments.length > 0) {
-			setAttachmentError({ message: t("agents.chat.attachmentUnavailable") });
-			return;
-		}
-		if (!authority || submissionRef.current?.authority === authority) return;
-		const submission = { authority };
-		submissionRef.current = submission;
-		setSubmittingAuthority(authority);
-		// Attachments are saved where the Agent runs first — the delivered text
-		// references them by absolute path, the same contract quick dispatch
-		// uses. Files saved for a place the Agent no longer runs are never sent.
-		let input = resolution.kind === "command" ? text.trim() : text;
-		try {
-			if (attachments.length > 0 && target.kind !== "unavailable") {
-				if (!binding) return;
-				let paths: string[];
-				if (target.kind === "host")
-					setUploadingTo({ authority, host: target.hostName });
-				const saveScope = JSON.stringify([
-					binding.interactionSessionId,
-					target.kind,
-					target.kind === "host" ? target.hostId : "",
-				]);
-				try {
-					paths = await savedAttachmentsRef.current!.save(
-						saveScope,
-						attachments,
-						(files) =>
-							saveChatSessionAttachments(
-								target,
-								binding.interactionSessionId,
-								files,
-							),
-					);
-				} catch (cause) {
-					// The person sees the sentence and the system's words; the
-					// log keeps the command's code too.
-					console.warn("[chat] attachments not saved", cause);
-					if (authorityRef.current === authority) {
-						setAttachmentError(presentChatAttachmentFailure(target, cause));
-					}
-					return;
-				}
-				const current = attachmentTargetRef.current;
-				if (!sameChatAttachmentTarget(current, target)) {
-					if (
-						authorityRef.current === authority &&
-						current.kind === "unavailable"
-					) {
-						setAttachmentError({
-							message: t("agents.chat.attachmentUnavailable"),
-						});
-					}
-					return;
-				}
-				input = buildPromptWithAttachments(input, paths);
-			}
-			const activeSession = sessionRef.current;
-			if (
-				authorityRef.current !== authority ||
-				!chatDraft.isCurrent() ||
-				blockedRef.current ||
-				!mayEditDraft() ||
-				!activeSession ||
-				activeSession.phase !== "ready" ||
-				activeSession.retryTurnAvailable ||
-				currentProviderExit(activeSession)
-			) {
-				return;
-			}
-			setAttachmentError(null);
-			savedAttachmentsRef.current?.clear();
-			// The session steers the running turn, starts a new one, or queues the
-			// message when a turn starts or ends meanwhile.
-			setDraft("");
-			clearAttachments();
-			try {
-				await activeSession.send(input, (returned, cause) => {
-					if (authorityRef.current !== authority) return;
-					setAttachmentError({
-						message: cause instanceof Error ? cause.message : String(cause),
-					});
-					setDraft((current) => (current ? current : returned));
-				});
-				if (binding) track("message_sent", { provider: binding.providerId });
-			} catch {
-				// A send the session retains is offered as Retry or Edit; restoring
-				// the draft could invite a second, differently identified send.
-			}
-		} catch (cause) {
-			if (authorityRef.current === authority) {
-				setAttachmentError({
-					message: cause instanceof Error ? cause.message : String(cause),
-				});
-			}
-		} finally {
-			setUploadingTo((current) =>
-				current?.authority === authority ? null : current,
-			);
-			if (submissionRef.current === submission) {
-				submissionRef.current = null;
-				setSubmittingAuthority((current) =>
-					current === authority ? null : current,
-				);
-			}
-		}
-	};
-
-	const restoreRetryableTurn = () => {
-		if (!mayEditDraft()) return;
-		void session
-			.editRetryableTurn((restored) => {
-				setDraft((current) => (current ? `${restored}\n${current}` : restored));
-			})
-			.catch(() => {});
-	};
-	// A send still unconfirmed when the provider is known to have exited goes
-	// back to the draft, once per exit, by the same path as "Edit original
-	// message": nothing is running that could take it, so it is never left
-	// as an unconfirmed retry.
-	useEffect(() => {
-		if (
-			!providerExit ||
-			!exitedSendPending ||
-			session.sending ||
-			disabled ||
-			draftMoving ||
-			!mayEditDraft()
-		)
-			return;
-		setReturnedExitedSendFor(providerExit.itemId);
-		restoreRetryableTurn();
-	}, [providerExit, exitedSendPending, session.sending, disabled, draftMoving]);
 
 	const inputRef = useRef<HTMLTextAreaElement>(null);
-	const inputDisabled =
-		disabled ||
-		draftMoving ||
-		replacementInFlight ||
-		submissionInFlight ||
-		session.phase !== "ready" ||
-		session.sending;
+	const inputDisabled = gate.input.kind === "closed";
 	usePaneInputFocus({ paneApi, inputRef, inputReady: !inputDisabled });
 
-	const commandQuery = inputDisabled ? null : slashCommandQuery(draft);
+	const commandQuery =
+		inputDisabled || editsWorkMessage ? null : slashCommandQuery(draft);
 	const paletteCommands =
 		commandQuery === null ? [] : matchSlashCommands(slashCommands, commandQuery);
 	const palette = useComposerPalette({
@@ -563,7 +262,7 @@ export function ChatComposer({
 								title={t("common.close")}
 								showTooltip={false}
 								className="-m-1 shrink-0"
-								onClick={() => setCommandNotice(null)}
+								onClick={dismissCommandNotice}
 							>
 								<X aria-hidden="true" />
 							</IconButton>
@@ -662,18 +361,7 @@ export function ChatComposer({
 										<IconButton
 											title={t("agents.chat.queuedEdit")}
 											className="size-5 opacity-0 group-hover/queued:opacity-100 focus-visible:opacity-100"
-											onClick={() => {
-												if (!mayEditDraft()) return;
-												void session
-													.dequeueMessage(input.clientMessageId, (removed) => {
-														if (!mayEditDraft()) return false;
-														setDraft((current) =>
-															current ? `${current}\n${removed}` : removed,
-														);
-														return true;
-													})
-													.catch(() => {});
-											}}
+											onClick={() => editQueuedMessage(input.clientMessageId)}
 										>
 											<CornerUpLeft aria-hidden="true" />
 										</IconButton>
@@ -728,18 +416,42 @@ export function ChatComposer({
 							)}
 						</div>
 					)}
+					{editsWorkMessage && (
+						<div className="flex items-center gap-1 px-1 pt-0.5 text-[0.85em] text-muted-foreground">
+							<span className="min-w-0 flex-1">
+								{t("agents.chat.editingWorkMessage")}
+							</span>
+							{!submissionInFlight && (
+								<IconButton
+									title={t("agents.chat.queuedRemove")}
+									className="size-5"
+									onClick={discardWorkMessage}
+								>
+									<X aria-hidden="true" />
+								</IconButton>
+							)}
+						</div>
+					)}
 					<ChatComposerAttachments
-						attachments={attachments}
+						attachments={[...workFiles, ...attachments]}
 						// A send keeps its files in the draft until they are saved
 						// where the Agent runs; then the message takes them.
 						status={
-							submissionInFlight && uploadingTo?.authority === authority
+							uploadingHost !== undefined
 								? t("agents.chat.attachmentUploading", {
-										host: uploadingTo.host,
+										host: uploadingHost,
 									})
 								: undefined
 						}
-						onRemove={submissionInFlight ? undefined : removeAttachment}
+						onRemove={
+							submissionInFlight
+								? undefined
+								: (index) => {
+										const received = workFiles[index];
+										if (received) removeWorkFile(received.path);
+										else removeAttachment(index - workFiles.length);
+									}
+						}
 					/>
 				</>
 			}
@@ -779,7 +491,7 @@ export function ChatComposer({
 					beginInputLatencySample();
 					setDraft(value);
 					palette.restart();
-					if (commandNotice) setCommandNotice(null);
+					if (commandNotice) dismissCommandNotice();
 				},
 				onKeyDown: palette.onKeyDown,
 				...palette.inputAria,
@@ -834,19 +546,7 @@ export function ChatComposer({
 						<Square aria-hidden="true" className="fill-current" />
 					</Button>
 				) : (
-					<ChatComposerSendButton
-						disabled={
-							disabled ||
-							draftMoving ||
-							switchInFlight ||
-							submissionInFlight ||
-							(!draft.trim() && attachments.length === 0) ||
-							session.sending ||
-							session.retryTurnAvailable ||
-							session.phase !== "ready" ||
-							providerExit !== undefined
-						}
-					/>
+					<ChatComposerSendButton disabled={gate.send.kind === "closed"} />
 				)
 			}
 		/>

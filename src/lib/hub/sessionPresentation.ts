@@ -1,6 +1,7 @@
 import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { AgentResultRead } from "@/lib/agents/agentReadMarks";
+import type { PendingQuestion } from "@/lib/agents/questionRequest";
 import type { AgentHostWait } from "@/lib/agents/inputReason";
 import {
 	HUB_AGENT_SETTING_KINDS,
@@ -42,6 +43,11 @@ export interface SessionPresentation
 	 * provider asks (`pendingApproval`): the wait `displayState: "blocked"`
 	 * names, with the attention id an answer quotes. */
 	readonly approval?: PendingApproval;
+	/** The question the agent waits on, while the Host carries what its
+	 * provider asks (`pendingQuestion`). A phone's alert about it says its
+	 * first line. Absent from older desktops, and where the list would carry
+	 * too much question text. */
+	readonly question?: PendingQuestion;
 	/** The person muted this agent's notifications, here or from the phone
 	 * (`agentNotificationMute.ts`). The phone sends no local alert for it;
 	 * the desktop already sends it no push. Absent means not muted. */
@@ -113,6 +119,9 @@ export interface SessionPresentation
 	 * know the mark, where the backend keeps none, and from older desktops:
 	 * the phone then goes by its own record. */
 	readonly read?: AgentResultRead;
+	/** Whether this computer accepts `RemoveAgentV1` for this row's agent.
+	 * Absent from older computers; an older phone ignores it. */
+	readonly removable?: boolean;
 }
 
 /** The Agent a row shows and who manages it, as the relation owner says. */
@@ -127,6 +136,7 @@ type PresentationRow = SpacesFacetSource & {
 	readonly detailSource?: SpaceRowDetail["source"];
 	readonly pinned?: boolean;
 	readonly approval?: PendingApproval;
+	readonly question?: PendingQuestion;
 	readonly notificationsMuted?: boolean;
 	readonly titleGiven?: boolean;
 	readonly continuesAtMs?: number;
@@ -138,6 +148,9 @@ type PresentationRow = SpacesFacetSource & {
 	readonly switchingAccount?: boolean;
 	readonly hostWait?: AgentHostWait;
 	readonly read?: AgentResultRead;
+	/** Whether this computer accepts `RemoveAgentV1` for this row's agent.
+	 * Absent from older computers; an older phone ignores it. */
+	readonly removable?: boolean;
 };
 
 /** Whether the phone may change each kind on the row's Agent: only where
@@ -169,6 +182,7 @@ export function sessionPresentation(
 		...(row.detail && row.detailSource ? { detailSource: row.detailSource } : {}),
 		...(account ? { account } : {}),
 		...(row.approval ? { approval: row.approval } : {}),
+		...(row.question ? { question: row.question } : {}),
 		...(row.notificationsMuted ? { notificationsMuted: true } : {}),
 		...(row.titleGiven ? { titleGiven: true as const } : {}),
 		...(relation

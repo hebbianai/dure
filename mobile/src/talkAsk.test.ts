@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
+import type { PendingQuestion } from "@/lib/agents/questionRequest";
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { HubSessions } from "./allSessions";
 import type { CensusModel } from "./censusView";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { askingTalk, renderTalkAsk, talkAsk } from "./talkAsk";
 import { projectWork, type WorkList, workItems } from "./workList";
 import { needsYouKey, renderApprovalRow, type WaitActions } from "./workWaits";
@@ -66,7 +68,11 @@ function talk(id: string): TeamRecentConversation {
 	} as TeamRecentConversation;
 }
 
-function listOf(sessions: HubProbeSession[], talks: string[]): WorkList {
+function listOf(
+	sessions: HubProbeSession[],
+	talks: string[],
+	chatPending?: CensusModel["chatPending"],
+): WorkList {
 	const hub: HubSessions = { hubId: "qa-hub", hubLabel: "QA Mac", reachable: true, sessions };
 	const said: RecentSource = { id: "qa-hub", label: "QA Mac", reachable: true, readAtMs: now, rows: talks.map(talk) };
 	const model: CensusModel = {
@@ -77,6 +83,7 @@ function listOf(sessions: HubProbeSession[], talks: string[]): WorkList {
 		emptyMessage: "",
 		layout: { desktop_order: [], placements: {} },
 		said: [said],
+		...(chatPending ? { chatPending } : {}),
 	};
 	return projectWork(model).list;
 }
@@ -201,5 +208,106 @@ describe("the card above the box (#3113)", () => {
 		node?.querySelector("button")?.click();
 		expect(act.openTerminal).toHaveBeenCalledWith(card.view.row.source);
 		expect(act.answerApproval).not.toHaveBeenCalled();
+
+		// Tapping the card outside its button also opens the terminal (#3573).
+		act.openTerminal.mockClear();
+		node?.querySelector<HTMLElement>(".needs-you__ask")?.click();
+		expect(act.openTerminal).toHaveBeenCalledTimes(1);
+		expect(act.openTerminal).toHaveBeenCalledWith(card.view.row.source);
+	});
+
+	it("answers a terminal agent's one-choice question above the box, and leads to its terminal (#2011)", async () => {
+		const question: PendingQuestion = {
+			attentionId: "attention-8",
+			request: {
+				questions: [
+					{
+						question: "Which environment?",
+						options: [{ label: "Staging" }, { label: "Production" }],
+						otherAnswer: true,
+					},
+				],
+				dialogName: "Which environment?",
+			},
+		};
+		const list = listOf([agent("asks", "input", { question_answer: true, presentation: { question } })], ["asks"]);
+		const card = talkAsk(list, talkKey("asks"))!;
+		const act = { ...actions(), answerQuestion: vi.fn<NonNullable<WaitActions["answerQuestion"]>>() };
+		const node = renderTalkAsk(card, {}, act)!;
+		expect(buttons(node)).toEqual(["Staging", "Production", t("chat.openTerminal")]);
+		// The terminal stands apart, under what it is for, and is no answer.
+		expect(node.querySelector(".needs-you__actions")?.textContent).toBe(
+			t("chat.question.wordsInTerminal") + t("chat.openTerminal"),
+		);
+		const production = node.querySelectorAll("button")[1];
+		await vi.waitFor(() => expect(production.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+		production.click();
+		expect(act.answerQuestion).toHaveBeenCalledWith(card, "Production");
+		const sent = { [needsYouKey(card)]: { attentionId: question.attentionId, state: "sent" as const } };
+		expect(renderTalkAsk(card, sent, act)).toBeUndefined();
+	});
+
+	it("renders a chat-owned agent's approval and single-choice question inline above the box (#2471)", async () => {
+		const chatApproval = agent("chat-a", "blocked", { agent_chat: true, approval_answer: false });
+		const chatQuestion = agent("chat-q", "input", { agent_chat: true, approval_answer: false });
+		const keyOf = (id: string) => rowKey(listOf([agent(id, "blocked", { agent_chat: true })], [id]), id);
+		const list = listOf(
+			[chatApproval, chatQuestion],
+			["chat-a", "chat-q"],
+			{
+				[keyOf("chat-a")]: [
+					{ request_id: "req-a", kind: "permission", tool_name: "Bash", summary: "pnpm build", whole: true },
+				],
+				[keyOf("chat-q")]: [
+					{
+						request_id: "req-q",
+						kind: "question",
+						questions: [
+							{
+								id: "env",
+								question: "Which environment?",
+								options: [{ label: "Staging" }, { label: "Production" }],
+								multi_select: false,
+								allow_other: false,
+								is_secret: false,
+							},
+						],
+					},
+				],
+			},
+		);
+		const act = { ...actions(), answerChat: vi.fn<NonNullable<WaitActions["answerChat"]>>() };
+
+		const approvalCard = talkAsk(list, talkKey("chat-a"))!;
+		const approvalNode = renderTalkAsk(approvalCard, {}, act);
+		expect(approvalNode?.textContent).toContain("pnpm build");
+		expect(buttons(approvalNode)).toEqual([
+			t("home.needsYou.open"),
+			t("agentChat.permission.deny"),
+			t("agentChat.permission.allow"),
+		]);
+		expect(
+			renderTalkAsk(approvalCard, {}, act, {
+				[needsYouKey(approvalCard)]: { requestId: "req-a", state: "sent" },
+			}),
+		).toBeUndefined();
+
+		// Its answer goes the way the Work list's does, past the same owner check.
+		const pressed = document.createElement("div");
+		pressed.append(renderTalkAsk(approvalCard, {}, act)!);
+		const deny = [...pressed.querySelectorAll("button")].find((node) => node.textContent === t("agentChat.permission.deny"))!;
+		await vi.waitFor(() => expect(deny.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+		deny.click();
+		expect(act.answerChat).toHaveBeenCalledWith(approvalCard, "req-a", { kind: "permission", allow: false });
+
+		const questionCard = talkAsk(list, talkKey("chat-q"))!;
+		const questionNode = renderTalkAsk(questionCard, {}, act);
+		expect(questionNode?.textContent).toContain("Which environment?");
+		expect(buttons(questionNode)).toEqual(["Staging", "Production", t("home.needsYou.open")]);
+		expect(
+			renderTalkAsk(questionCard, {}, act, {
+				[needsYouKey(questionCard)]: { requestId: "req-q", state: "sent" },
+			}),
+		).toBeUndefined();
 	});
 });

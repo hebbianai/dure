@@ -57,6 +57,7 @@ let prompt = "";
 // log back to message i once it is drawn, as a person reading back,
 // `&end=failed` ends the turn on an API error after its second message,
 // `&held=<n>` ends a done turn with unsent text holding n messages,
+// `&asks=one|pick|several` has the agent ask in its terminal after its first message,
 // `&work=few|many` lists the agent's own work beside the turn (`&work-open`
 // opens its line, `&work-open=end` scrolls its rows to the last),
 // `&takes=never` is a computer that takes no message during a turn, so one
@@ -94,6 +95,7 @@ const chatFixture = createChatFixture({
 	history: Number(query.get("history") ?? 0),
 	end: query.get("end") === "failed" ? "failed" : "done",
 	held: Number(query.get("held") ?? 0),
+	asks: (["one", "pick", "several"] as const).find((kind) => kind === query.get("asks")),
 	work: query.get("work") === "many" ? "many" : query.get("work") === "few" ? "few" : "none",
 	tools: query.get("tools") === "many" ? "many" : query.get("tools") === "few" ? "few" : "none",
 	whileWorking: query.get("takes") !== "never",

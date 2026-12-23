@@ -7,12 +7,14 @@
 
 import { type RecentSource, recentAgent, recentKey, recentList } from "@/lib/team/recentConversations";
 import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type UnifiedSource } from "./allSessions";
+import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
-import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId } from "./homeProjection";
+import { createHomeChatRequests } from "./homeChatRequests";
+import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId, needsYou } from "./homeProjection";
 import { heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import { hubTitle } from "./hubs";
-import type { HubLayout, HubRow, ServerRow } from "./ipc";
+import { type HubLayout, type HubRow, type ServerRow, ipc } from "./ipc";
 import { type LastConversation, sameConversation } from "./lastConversation";
 import { personalCommands } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
@@ -101,9 +103,25 @@ interface ListingState {
 
 /** @param said is told that a computer's agents said something, or that what
  * they said was read. */
-export function createHomeListing(state: () => ListingState, said: (hubId: string) => void) {
+export function createHomeListing(
+	state: () => ListingState,
+	said: (hubId: string) => void,
+	chat?: {
+		readonly changed: () => void;
+		readonly approvalGate: () => ApprovalGate;
+		readonly readAgain: () => void;
+	},
+) {
 	let first: StartedTalk | undefined;
 	const arrangements = createHostArrangements();
+	const chatRequests = chat
+		? createHomeChatRequests({
+				read: ipc.hubAgentChatTimeline,
+				approvalGate: chat.approvalGate,
+				changed: chat.changed,
+				readAgain: chat.readAgain,
+			})
+		: undefined;
 	const inbox = createPersonalInbox({
 		query: personalCommands.hubPersonalQuery,
 		watch: watchCommands.hubPersonalWatch,
@@ -126,6 +144,7 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 			arranged: arrangements.current(),
 			firstTalk: first?.key,
 			said,
+			...(chatRequests ? { chatPending: chatRequests.pending() } : {}),
 		};
 	};
 	return {
@@ -137,6 +156,14 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 		},
 		/** Every row home lists, as it is now. */
 		rows: () => homeRows(current()).rows,
+		/** This phone's answers to waiting chat-owned agent requests (`homeChatRequests.ts`). */
+		chatAnswers: () => chatRequests?.answers() ?? {},
+		/** Answers a waiting chat-owned agent's request in place (#2471). */
+		answerChat: (
+			card: Parameters<NonNullable<typeof chatRequests>["answer"]>[0],
+			requestId: string,
+			value: Parameters<NonNullable<typeof chatRequests>["answer"]>[2],
+		) => chatRequests?.answer(card, requestId, value) ?? Promise.resolve(false),
 		/** Whether each place answers (`PersonalInbox.reach`). */
 		reach: () => inbox.reach(),
 		/** The way from a conversation to its agent (`agentWay`). */
@@ -148,10 +175,12 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 		/** What home lists changed, whichever screen shows: remember it, so home
 		 * only reads it. */
 		landed(): void {
-			arrangements.keep(arrangementsOf(current()), state().hubs);
+			const now = current();
+			arrangements.keep(arrangementsOf(now), state().hubs);
 			const { hubs, hubSessions, hubErrors } = state();
 			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
-			inbox.observe(personalPlaces(paired, hubSessions, current().held.boxes), hubSessions, hubErrors);
+			inbox.observe(personalPlaces(paired, hubSessions, now.held.boxes), hubSessions, hubErrors);
+			chatRequests?.observe(needsYou(homeRows(now).rows, now.chatPending));
 		},
 		/** A conversation as this computer lists it. One that isn't listed yet, such
 		 * as one whose alert just came, is looked for in a fresh read. */
@@ -164,6 +193,9 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 		},
 		/** A conversation of this computer is open, or none. */
 		showTalk: inbox.show,
-		dispose: () => inbox.dispose(),
+		dispose: () => {
+			inbox.dispose();
+			chatRequests?.dispose();
+		},
 	};
 }

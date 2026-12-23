@@ -285,6 +285,10 @@ describe("agent spawn query contract", () => {
     expect(refused("credential_overlay_home_unreadable")).toContain("settings file has a mistake in it");
     expect(refused("credential_overlay_io")).toContain("read and enter");
     expect(refused("credential_overlay_source_untrusted")).toContain("backend user owns them");
+    // Codex was asked before the Run was recorded (#3532).
+    expect(refused("codex_app_server_credential_unavailable")).toContain("nothing was started. Sign in to it");
+    expect(refused("codex_app_server_credential_unavailable")).toContain("--account ACCOUNT");
+    expect(refused("codex_app_server_credential_stale")).toContain("using a different sign-in than the account's");
     expect(refused("provider_credential_profile_unavailable")).toBe("Dure agent spawn unavailable: " +
       "provider_credential_profile_unavailable\nthe backend rejected the request");
   });
@@ -508,6 +512,33 @@ describe("agent spawn query contract", () => {
           "folder in the session and retry", inputs: value.recovery.inputs };
       expect(guidance(await stopped(value), headless)[1]).toBe("Nothing was typed into it: once they're past it, run " +
         `the same command again with --idempotency-key ${value.plan.request.idempotencyKey}, which sends the task.`);
+    });
+
+    it("says only the person can trust the folder a Run waits for, and that it goes on by itself", () => {
+      const value = trustGatedNativeReceipt();
+      value.completed.pop();
+      value.state = "retry_required";
+      value.recovery = { kind: "retry_required", stage: "runtime_launch", failed_attempt: 1,
+        error_code: "agent_spawn_waiting_for_folder_trust",
+        error_detail: "waiting for the person to answer in Dure whether to trust /work/cedar" };
+      const { message, detail } = runReceiptSummary(applied(value), headless).error;
+      expect(detail).toContain("/work/cedar");
+      expect(message).toMatch(/only they can answer\. Once they trust it, the agent starts by itself: do not run the command again\./u);
+      expect(message).toContain(`runs show ${value.plan.agentId}`);
+      expect(formatAgentRun(applied(value), { presentation: headless })).toContain(message);
+    });
+
+    it("names the folder the person chose not to trust", () => {
+      const value = trustGatedNativeReceipt();
+      value.state = "failed";
+      value.recovery = { kind: "none" };
+      value.terminalCode = "agent_spawn_folder_not_trusted";
+      value.checkoutRegistration = { instance: { canonicalPath: "/work/cedar" } };
+      expect(runReceiptSummary(applied(value), headless).error.message)
+        .toBe("The agent did not start, because the person chose not to trust /work/cedar. " +
+          "Starting an agent there again asks them again.");
+      delete value.checkoutRegistration;
+      expect(runReceiptSummary(applied(value), headless).error.message).toContain("not to trust its folder.");
     });
 
     it("leaves what becomes of the task to the detail for a question only the delivery names", async () => {

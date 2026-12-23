@@ -1,0 +1,81 @@
+import type { ReactNode } from "react";
+import { useSyncExternalStore } from "react";
+import { QuickDispatchFailureText } from "@/components/agents/quickDispatch/QuickDispatchFailureText";
+import { FailureLine } from "@/components/common/FailureLine";
+import { Button } from "@/components/ui/button";
+import { InlineConfirmRow } from "@/components/ui/inline-confirm";
+import type { WorkRow } from "@/components/work/useWorkConversations";
+import { WorkStartSignIn } from "@/components/work/WorkStartSignIn";
+import { startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
+import { t } from "@/lib/i18n";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { showErrorToast } from "@/lib/toast";
+import { useFailedStart, useFailedStarts } from "@/lib/work/failedStartStore";
+import { changeWorkRow } from "@/lib/work/workListActions";
+
+/** Over the box of a conversation whose agent never started (#3532): why, and
+ * its recovery actions. `line`, what the agent does now, stands there otherwise. */
+export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: string; line: ReactNode }) {
+	const start = useFailedStart(row);
+	const busy = useFailedStarts((state) => state.busy.has(row.key));
+	const confirming = useFailedStarts((state) => state.confirming === row.key);
+	const { ask, retry, remove } = useFailedStarts.getState();
+	const list = directConversations();
+	const { sources } = useSyncExternalStore(list.subscribe, list.getState);
+	const profile = row.direct?.source.profile;
+	if (!start || profile === undefined) return line;
+	const server = sources.find((each) => each.profile === profile)?.server ?? null;
+	const { step } = start;
+	return (
+		<div data-slot="work-failed-start" role="status" className="shrink-0 px-2.5 pt-1 pb-1.5 text-xs @2xl/chat:px-4">
+			{confirming ? (
+				<InlineConfirmRow
+					question={t("work.failedStart.removeQuestion", { name })}
+					wholeQuestion
+					confirmLabel={t("common.remove")}
+					busy={busy}
+					onCancel={() => ask(null)}
+					onConfirm={() =>
+						void remove(row.key).then(async (removed) => {
+							// Nothing is left to do in it, so it waits no longer. Its words
+							// stay under the hidden ones.
+							if (!removed) return;
+							try {
+								await changeWorkRow({ ...row, startWaits: false }, { operation: "hide" });
+							} catch {
+								showErrorToast(t("work.row.saveFailed"));
+							}
+						})
+					}
+				/>
+			) : (
+				<div className="flex flex-wrap items-start gap-2">
+					<span className="min-w-48 flex-1 py-0.5">
+						{step ? (
+							<FailureLine
+								text={<QuickDispatchFailureText text={startStepSentence(step, server, t)} />}
+								details={startStepDetails(step)}
+							/>
+						) : (
+							<span className="text-status-warn">{t(start.onlyRemove ? "work.failedStart.onlyRemove" : "work.failedStart.cutOff")}</span>
+						)}
+					</span>
+					<span className="flex min-w-0 flex-wrap items-center gap-2">
+						{start.login && (
+							<WorkStartSignIn key={JSON.stringify([row.key, start.operationId, start.authority.revision])}
+								start={start} profile={profile} busy={busy} />
+						)}
+						{!start.onlyRemove && (
+							<Button size="xs" variant="outline" disabled={busy} aria-busy={busy || undefined} onClick={() => void retry(row.key, profile)}>
+								{t("common.retry")}
+							</Button>
+						)}
+						<Button size="xs" variant="ghost" disabled={busy} onClick={() => ask(row.key)}>
+							{t("common.remove")}
+						</Button>
+					</span>
+				</div>
+			)}
+		</div>
+	);
+}

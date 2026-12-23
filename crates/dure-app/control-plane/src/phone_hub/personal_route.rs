@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use agent_orchestration::domain::{ChannelOrigin, InteractionSender, SenderOrigin};
 use dure_app::{AgentIdV1, DomainStore as _};
-use dure_team::id::{AgentRef, DeliveryId, HomeId, OrgId, TurnId};
+use dure_team::id::{AgentRef, DeliveryId, HomeId, OrgId, ResourceId, TurnId};
 use futures_util::future::BoxFuture;
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::error::RecvError;
@@ -41,11 +41,13 @@ use crate::agent_conversation_outcome::{
 use crate::agent_final_response::inspect_terminal;
 use crate::agent_inbox::{AgentInbox, Away, Hearing, InboxMessage, InboxMessageIds};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+use crate::backend_log::event::WorkStep;
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
 use crate::run_links::{ChildRuntime, child_runtime, terminal_exited};
 use crate::team::{
     AnsweredBy, Mention, Opened, PersonalError, PersonalWorkspace, Planned, Reading,
+    record_work_failed,
 };
 use crate::{BackendDispatchError, ServiceState};
 
@@ -202,6 +204,13 @@ fn terminal_turns(epoch: &str, inspection: &HmuxSessionInspection) -> AgentTurns
 pub(crate) struct Route {
     counted: BTreeMap<AgentRef, (String, u64)>,
     reply_scanned: bool,
+    /// Whether this route withdrew what removed agents left open
+    /// ([`super::personal_ops::withdraw_left_open`]).
+    removed_swept: bool,
+    /// When the next question that waits has its time (#2843).
+    next_due_ms: Option<i64>,
+    /// The questions whose time came that the rules would not pass.
+    passes_refused: BTreeSet<(ResourceId, u64)>,
     replying: BTreeSet<AgentRef>,
     /// The last of the busy agents the last pass took up, while more follow.
     busy_after: Option<AgentRef>,
@@ -322,7 +331,7 @@ fn turn_id(epoch: &str, finished: u64) -> TurnId {
     TurnId::new(format!("turn-{digest}")).expect("a hex digest is a valid id")
 }
 
-fn digest(parts: &[&str]) -> String {
+pub(super) fn digest(parts: &[&str]) -> String {
     let mut hash = Sha256::new();
     for part in parts {
         hash.update((part.len() as u64).to_be_bytes());
@@ -357,7 +366,6 @@ pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalW
     let mut conversations_open = true;
     let mut route = Route::default();
     let mut rest = FIRST_REST;
-    let mut failed: Option<String> = None;
     loop {
         let Some(state) = backend.upgrade() else {
             return;
@@ -370,26 +378,24 @@ pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalW
             Err(error) => Err(error),
         };
         drop(state);
-        if passed.is_ok() {
-            failed = None;
-        }
         // How long to wait, and how long after that if nothing moves.
         let (wait, next) = match passed {
             Ok(Passed { moved: true, .. }) => (Some(FIRST_REST), FIRST_REST),
             Ok(Passed { waiting: true, .. }) => (Some(rest), rest * 2),
             Ok(Passed { waiting: false, .. }) => (None, FIRST_REST),
             Err(error) => {
-                // Said once, not at every pass while it lasts.
-                let error = error.to_string();
-                if failed.as_ref() != Some(&error) {
-                    eprintln!("[team-personal] The route could not pass: {error}");
+                if !error.is_let_go() {
+                    record_work_failed(WorkStep::Route, None, &error);
                 }
-                failed = Some(error);
                 (Some(rest), rest * 2)
             }
         };
         rest = next.min(LONGEST_REST);
-        let deadline = wait.map(|wait| tokio::time::Instant::now() + wait);
+        let mut deadline = wait.map(|wait| tokio::time::Instant::now() + wait);
+        // A question's time comes, also when nothing else moves.
+        if let Some(due) = route.next_due_ms.map(when_due) {
+            deadline = Some(deadline.map_or(due, |it| it.min(due)));
+        }
         let woken = loop {
             let changed = tokio::select! {
                 () = rest_until(deadline) => break false,
@@ -454,6 +460,18 @@ pub(crate) async fn conversation_change(
     }
 }
 
+/// When the route passes for a question whose time is `due_ms`: just after
+/// it, by the wall clock the workspace keeps time by, and in a minute at
+/// most, to read that clock again after the computer slept.
+fn when_due(due_ms: i64) -> tokio::time::Instant {
+    let now_ms = crate::team::system_clock()();
+    let wait = due_ms
+        .saturating_sub(now_ms)
+        .clamp(0, super::personal_passed::LOOK_AGAIN_MS);
+    let wait = u64::try_from(wait).unwrap_or(0);
+    tokio::time::Instant::now() + Duration::from_millis(wait.saturating_add(50))
+}
+
 /// Sleeps until `deadline`, or for ever without one.
 async fn rest_until(deadline: Option<tokio::time::Instant>) {
     match deadline {
@@ -476,14 +494,16 @@ pub(crate) async fn sweep_files(workspace: Weak<PersonalWorkspace>) {
         };
         match workspace.opened_if_kept().await {
             Ok(Some(opened)) => {
-                if let Err(error) = opened.sweep_files().await {
-                    eprintln!("[team-personal] Could not drop the files nobody sent: {error}");
+                if let Err(error) = opened.sweep_files().await
+                    && !error.is_let_go()
+                {
+                    record_work_failed(WorkStep::SweepFiles, None, &error);
                 }
             }
             Ok(None) => {}
             Err(PersonalError::Closed) => return,
             Err(error) => {
-                eprintln!("[team-personal] Could not drop the files nobody sent: {error}");
+                record_work_failed(WorkStep::SweepFiles, None, &error);
             }
         }
     }
@@ -518,6 +538,12 @@ pub(crate) async fn pass(
     let home = HomeId::new(state.scope_id.as_str())
         .map_err(|_| PersonalError::Unavailable("this backend has no home id".to_string()))?;
     route.discover_replies(opened, &home).await?;
+    // Once as hosting begins; a failure is tried again when it next begins.
+    if !std::mem::replace(&mut route.removed_swept, true)
+        && let Err(error) = super::personal_ops::withdraw_left_open(state, opened, &home).await
+    {
+        record_work_failed(WorkStep::WithdrawQuestions, None, &error);
+    }
     // After a wake, an agent that runs again without a word of it gets what
     // waits for it in this pass, ahead of the page it would fill.
     if std::mem::take(&mut route.recheck) {
@@ -678,6 +704,12 @@ pub(crate) async fn pass(
         || !route.replying.is_empty()
         || route.busy_after.is_some()
         || route.pending_after.is_some();
+    // The questions whose time came pass; the route wakes for the next.
+    let refused = &mut route.passes_refused;
+    let passing =
+        super::personal_passed::pass_due(state, opened, &home, PASS_LIMIT, refused).await?;
+    passed.moved |= passing.moved;
+    route.next_due_ms = passing.next_ms;
     Ok(passed)
 }
 
@@ -723,8 +755,8 @@ async fn handed(
         } else {
             Handed::Not
         }),
-        Err(PersonalError::Unavailable(why)) => {
-            eprintln!("[team-personal] The route passed over what it could not decide: {why}");
+        Err(error @ PersonalError::Unavailable(_)) => {
+            record_work_failed(WorkStep::Decide, None, &error);
             Ok(Handed::Not)
         }
         Err(error) => Err(error),
@@ -746,11 +778,8 @@ async fn hand_on(
     for mention in &planned.inbox {
         if let Err(error) = give(state, opened, mention).await {
             if Away::of(&error).is_none() {
-                eprintln!(
-                    "[team-personal] Could not give agent {} a message: {}",
-                    mention.item.agent.as_str(),
-                    error.code
-                );
+                let agent = AgentIdV1::new(mention.item.agent.as_str()).ok();
+                record_work_failed(WorkStep::HandOn, agent.as_ref(), &error);
             }
             return Ok(false);
         }
@@ -832,7 +861,8 @@ async fn received(opened: &Opened, mention: &Mention) -> Result<Vec<Given>, Pers
         given.push(match opened.receive(file).await {
             Ok(path) => Given::At(path),
             Err(error) => {
-                eprintln!("[team-personal] Could not put a file where its agent opens it: {error}");
+                let agent = AgentIdV1::new(item.agent.as_str()).ok();
+                record_work_failed(WorkStep::PutFile, agent.as_ref(), &error);
                 Given::NotPut(file.name.clone())
             }
         });
@@ -880,7 +910,9 @@ pub(crate) fn mention_ids(organization: &OrgId, delivery: &DeliveryId) -> InboxM
 
 /// The Message a mention is: where it was written, how to answer there, and
 /// its text, quoted, under the beginning of the message it answers when it
-/// says which. Its IDs are its delivery's.
+/// says which. Its IDs are its delivery's. Views take what is written around
+/// the person's text away again, so a change of its form goes to both
+/// readers (`dure_app::work_message_preview` names the other).
 fn message(
     opened: &Opened,
     mention: &Mention,
@@ -1008,5 +1040,26 @@ fn message(
             Hearing::OwnTurn
         },
         chat_notice: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The route rests until just after a question's time, and a minute at
+    /// most, so that a computer that slept reads the wall clock again (#2843).
+    #[test]
+    fn the_route_rests_until_a_question_s_time_and_a_minute_at_most() {
+        let now = crate::team::system_clock()();
+        let rest =
+            |due_ms: i64| when_due(due_ms).saturating_duration_since(tokio::time::Instant::now());
+        assert!(rest(now - 5_000) <= Duration::from_millis(50));
+        let soon = rest(now + 2_000);
+        let (least, most) = (Duration::from_millis(1_800), Duration::from_millis(2_050));
+        assert!(soon > least && soon <= most, "{soon:?}");
+        let later = rest(now + 3_600_000);
+        let (least, most) = (Duration::from_millis(59_000), Duration::from_millis(60_050));
+        assert!(later > least && later <= most, "{later:?}");
     }
 }

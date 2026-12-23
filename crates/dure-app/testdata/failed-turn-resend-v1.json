@@ -1,0 +1,170 @@
+{
+  "schemaVersion": 1,
+  "about": "Whether a failed turn holds only the message that opened it, so sending that message again repeats no work. Read by dure-app's failed_turn_holds_only_its_message, by which the phone hub offers it, and by the desktop chat's projectAgentChatTranscript. Each case lists the rows of a page that ends at the turn's failure.",
+  "cases": [
+    {
+      "case": "the provider refused before the agent began",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"error","code":"provider_assistant_error","message":"API Error: 529 Overloaded"},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
+      ],
+      "onlyItsMessage": true
+    },
+    {
+      "case": "a start the runtime repeated after the message",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
+      ],
+      "onlyItsMessage": true
+    },
+    {
+      "case": "the session came up inside the turn",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"session_ready","detail":null},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
+      ],
+      "onlyItsMessage": true
+    },
+    {
+      "case": "a message that waited in the queue",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"queued_input","state":"dispatched"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
+      ],
+      "onlyItsMessage": true
+    },
+    {
+      "case": "evidence the chat does not show",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"prompt_state","value":{"state":"waiting"}},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
+      ],
+      "onlyItsMessage": true
+    },
+    {
+      "case": "the agent had answered in part",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"assistant","markdown":"I'll look at the build first."},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
+      ],
+      "onlyItsMessage": false
+    },
+    {
+      "case": "the agent had only thought",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"reasoning","text":"The build uses pnpm."},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
+      ],
+      "onlyItsMessage": false
+    },
+    {
+      "case": "the agent had run a tool",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"tool","tool_call_id":"call-1","name":"Bash","state":"completed","input":{"command":"pnpm build"},"output":null},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
+      ],
+      "onlyItsMessage": false
+    },
+    {
+      "case": "an error of the turn's own, not the failure's cause",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"error","code":"tool_error","message":"The hook failed"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
+      ],
+      "onlyItsMessage": false
+    },
+    {
+      "case": "provider words of another prompt",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-0","providerMessageId":null,"body":{"type":"error","code":"provider_assistant_error","message":"API Error: 529 Overloaded"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
+      ],
+      "onlyItsMessage": false
+    },
+    {
+      "case": "a second message steered into the turn",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"steer-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Also run lint"},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
+      ],
+      "onlyItsMessage": false
+    },
+    {
+      "case": "the conversation was compacted inside the turn",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"conversation_summary","value":{"markdown":"Summary","trigger":"auto"}},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":5}}
+      ],
+      "onlyItsMessage": false
+    },
+    {
+      "case": "the turn's start is above the page",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":3}}
+      ],
+      "onlyItsMessage": false
+    },
+    {
+      "case": "a turn without a message",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":3}}
+      ],
+      "onlyItsMessage": false
+    },
+    {
+      "case": "work of the turn before does not count",
+      "rows": [
+        {"cursor":{"epoch":"timeline-1","sequence":1},"item":{"itemId":"item-1","turnId":"turn-0","clientMessageId":"prompt-0","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":1}},
+        {"cursor":{"epoch":"timeline-1","sequence":2},"item":{"itemId":"item-2","turnId":"turn-0","clientMessageId":"prompt-0","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Read the notes"},"createdAtMs":2}},
+        {"cursor":{"epoch":"timeline-1","sequence":3},"item":{"itemId":"item-3","turnId":"turn-0","clientMessageId":"prompt-0","providerMessageId":null,"body":{"type":"message","role":"assistant","markdown":"Done."},"createdAtMs":3}},
+        {"cursor":{"epoch":"timeline-1","sequence":4},"item":{"itemId":"item-4","turnId":"turn-0","clientMessageId":"prompt-0","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_completed","detail":null},"createdAtMs":4}},
+        {"cursor":{"epoch":"timeline-1","sequence":5},"item":{"itemId":"item-5","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_started","detail":null},"createdAtMs":5}},
+        {"cursor":{"epoch":"timeline-1","sequence":6},"item":{"itemId":"item-6","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"message","role":"user","markdown":"Fix the build"},"createdAtMs":6}},
+        {"cursor":{"epoch":"timeline-1","sequence":7},"item":{"itemId":"item-7","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"provider_evidence","namespace":"provider.claude","kind":"turn_failure_cause","value":{"error":"server_error","status":529}},"createdAtMs":7}},
+        {"cursor":{"epoch":"timeline-1","sequence":8},"item":{"itemId":"item-8","turnId":"turn-1","clientMessageId":"prompt-1","providerMessageId":null,"body":{"type":"lifecycle","state":"turn_failed","detail":"provider_error"},"createdAtMs":8}}
+      ],
+      "onlyItsMessage": true
+    }
+  ]
+}

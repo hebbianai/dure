@@ -29,13 +29,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
-    scenes: ["empty", "project", "menu", "narrow", "limit"],
-    about: "Work New with the shared composer, its run menu, a narrow pane, and a limited account",
+    scenes: ["empty", "project", "menu", "narrow", "limit", "failed"],
+    about: "Work New with the shared composer, its run menu, a narrow pane, a limited account, and a start that failed",
   },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
     viewport: { width: 900, height: 360 },
-    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "late"],
+    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "chat", "branch", "late"],
     about: "The line about an agent that New agent is starting, and the agent list beside it",
   },
   "backend-host-setup": {
@@ -120,6 +120,18 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 640 },
     scenes: ["offer", "kept", "left", "few", "many", "removed"],
     about: "What the person decided for a project: the line under an answered question, and the list from the count in the conversation's head",
+  },
+  "work-failed-start": {
+    page: "scripts/qa/work-failed-start.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["failed", "cut", "retrying", "remove", "menu", "ended", "narrow"],
+    about: "An agent whose start failed: its row in the Work list, and why over its conversation's box with Try again and Remove",
+  },
+  "work-secret": {
+    page: "scripts/qa/work-secret.fixture.html",
+    viewport: { width: 900, height: 640 },
+    scenes: ["give", "short", "held", "used", "elsewhere", "unnamed", "declined"],
+    about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, and where it can't be given",
   },
   "work-side": {
     page: "scripts/qa/work-side.fixture.html",

@@ -2,7 +2,7 @@
   "name": "dure",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.3.13",
+  "version": "0.3.26",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": ">=24.15.0 <25"
@@ -107,7 +107,7 @@
     "hmux:test:workspace": "cargo build --locked --manifest-path hmux/Cargo.toml -p hmux-cli --bin hmux && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml --workspace --exclude hmux-runtime --exclude hmux-host --exclude hmux-cli --exclude terminal-core-ghostty",
     "hmux:test:ghostty": "pnpm hmux:test:ghostty:managed && pnpm hmux:test:ghostty:rest",
     "hmux:test:ghostty:managed": "node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --test 'm*'",
-    "hmux:test:ghostty:rest": "node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --lib --bins --test '[!m]*' -- --skip terminal_replay::ghostty_core::worst_legal_capture_does_not_stall_concurrent_pty_ingest && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --doc && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --lib --bin hmux-runtime -- --exact terminal_replay::ghostty_core::worst_legal_capture_does_not_stall_concurrent_pty_ingest",
+    "hmux:test:ghostty:rest": "node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --lib --bins --test '[!m]*' -- --skip terminal_replay::ghostty_core::worst_legal_capture_does_not_stall_concurrent_pty_ingest && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --doc && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --lib --bin hmux-runtime -- --exact terminal_replay::ghostty_core::worst_legal_capture_does_not_stall_concurrent_pty_ingest && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p terminal-core-ghostty --features supply-stage --lib",
     "hmux:test:macos": "node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --bin hmux-runtime --bin hmux --test runtime_broker_fd --test build_info -- process_session:: runtime_diagnostics::file_tests:: managed_abandonment:: runtime_status:: key_removal::connection:: concurrent_managed_hosts_do_not_retain_foreign_broker_pipes && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-local-platform --lib && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-client --lib -- legacy_terminate held_process host_socket_owner shell_bridge session_files && node scripts/qa/hmux-test-guardian-fault-matrix.mjs",
     "hmux:verify:ci": "pnpm hmux:test:macos && pnpm hmux:clippy",
     "hmux:clippy": "cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-host -- -D warnings && cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings && node scripts/run-hmux-tests.mjs -- cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --all-targets -- -D warnings",
@@ -172,6 +172,7 @@
     "test:hmux-resume-all": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs resume_all_restores_each_agent_after_its_host_ends",
     "test:hmux-run-rehost": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs native_run_rehost_uses_real_hmux",
     "test:hmux-provider-setup": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs missing_provider_setup_uses_real_hmux",
+    "test:hmux-failed-start": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs a_start_whose_host_failed_twice_is_discarded_with_real_hmux",
     "test:hmux-conversation-resume": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs conversation_resume_uses_real_hmux",
     "test:provider-setup-guide": "node scripts/qa/provider-setup-guidance.mjs",
     "test:agent-chat-virtualization": "node scripts/qa/agent-chat-virtualization.mjs",

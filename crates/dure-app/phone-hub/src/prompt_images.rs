@@ -260,7 +260,8 @@ fn skip(stream: &mut impl Read, headers: &[PromptImageHeader]) {
 mod tests {
     use super::*;
     use crate::conversation::{
-        ApprovalAnswerRequest, ImageRequest, Refusal, SessionRequest, TranscriptRequest,
+        ApprovalAnswerRequest, ImageRequest, QuestionAnswerRequest, Refusal, SessionRequest,
+        TranscriptRequest,
     };
     use crate::test_hub::{BOX_ID, TestHub};
     use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
@@ -327,6 +328,14 @@ mod tests {
         fn approval_answer(
             &self,
             _: ApprovalAnswerRequest,
+            _: &crate::permission::PhonePermission,
+        ) -> HubAgentPromptResult {
+            unreachable!("only prompts here")
+        }
+
+        fn question_answer(
+            &self,
+            _: QuestionAnswerRequest,
             _: &crate::permission::PhonePermission,
         ) -> HubAgentPromptResult {
             unreachable!("only prompts here")

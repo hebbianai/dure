@@ -172,4 +172,5 @@ export const workspaceEnglishTranslations = {
 	"workspace.rehost.action": "Rehost on current build",
 	"workspace.rehost.progress": "Rehosting…",
 	"workspace.rehost.progressDescription": "This pane will reconnect automatically.",
+	"workspace.rehost.accountRemoved": "This Agent's account was removed from Dure, so it can't restart on it. Nothing was restarted. Add the account again, or switch the Agent to another account.",
 } satisfies EnglishTranslationDictionary;

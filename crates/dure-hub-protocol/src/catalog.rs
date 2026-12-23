@@ -80,6 +80,12 @@ pub struct HubCatalogEntry {
     /// never sends the answer to a desktop that predates it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approval_answer: bool,
+    /// This desktop answers `AgentQuestionAnswerV1` for this session: the
+    /// chat may show the options of a question that takes one as buttons. Its
+    /// own flag, so a phone never sends the answer to a desktop that predates
+    /// it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub question_answer: bool,
     /// This desktop answers `ConversationWatchV1` for this session and reads
     /// what its transcript appended since a cursor's position: while the
     /// agent works, the chat may follow the transcript as it is written
@@ -204,6 +210,16 @@ pub struct SessionPresentation {
     /// Absent from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<SessionApproval>,
+    /// The question the agent waits on, while the Host carries what its
+    /// provider asks (#2011). An alert about it says its first line. Absent
+    /// from older desktops, for one that cannot be read, and past a catalog's
+    /// budget; an older phone ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::question::readable"
+    )]
+    pub question: Option<crate::question::SessionQuestion>,
     /// The person muted this agent's notifications, on the desktop or from
     /// the phone (`SetAgentSettingV1`). The desktop sends no push for it and
     /// the phone sends no local alert; attention and the row itself are
@@ -316,6 +332,10 @@ pub struct SessionPresentation {
     /// record. An older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read: Option<SessionRead>,
+    /// Whether this computer accepts `RemoveAgentV1` for this row's agent.
+    /// Absent or false from older computers; an older phone ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removable: bool,
 }
 
 /// How far the person has read an agent's turns, in the count its runtime
@@ -873,9 +893,10 @@ mod tests {
     #[test]
     fn the_request_flags_are_optional_both_ways() {
         type Flag = fn(&mut HubCatalogEntry) -> &mut bool;
-        let flags: [(&str, Flag); 7] = [
+        let flags: [(&str, Flag); 8] = [
             ("background_work", |entry| &mut entry.background_work),
             ("approval_answer", |entry| &mut entry.approval_answer),
+            ("question_answer", |entry| &mut entry.question_answer),
             ("conversation_watch", |entry| &mut entry.conversation_watch),
             ("prompt_while_working", |entry| {
                 &mut entry.prompt_while_working
@@ -972,6 +993,32 @@ mod tests {
         let older: SessionPresentation =
             serde_json::from_str(r#"{"displayState":"input"}"#).unwrap();
         assert_eq!(older.terminal_dialog, None);
+    }
+
+    #[test]
+    fn removable_is_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            agent_id: Some("agent-1".into()),
+            removable: true,
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "agentId": "agent-1", "removable": true })
+        );
+
+        let older: SessionPresentation = serde_json::from_str(r#"{"agentId":"agent-1"}"#).unwrap();
+        assert!(!older.removable);
+        assert!(
+            serde_json::to_value(older)
+                .unwrap()
+                .get("removable")
+                .is_none()
+        );
     }
 
     /// The messages unsent text holds travel under the name the phone
@@ -1222,6 +1269,7 @@ mod tests {
             conversation: false,
             background_work: false,
             approval_answer: false,
+            question_answer: false,
             conversation_watch: false,
             prompt_while_working: false,
             prompt_images: false,

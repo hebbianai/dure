@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { askNoteKey, FIELD_ANSWER_BYTES, fieldsAnswer, keptFor, settledAnswer, withinFieldBytes } from "@/lib/team/askCard";
-import type { TeamAnswerValue, TeamAsk } from "@/lib/team/teamModel";
+import {
+	askNoteKey,
+	askOtherwise,
+	askTakesAnswer,
+	FIELD_ANSWER_BYTES,
+	fieldsAnswer,
+	keptFor,
+	pastesLines,
+	secretCardView,
+	secretValueProblem,
+	settledAnswer,
+	withinFieldBytes,
+} from "@/lib/team/askCard";
+import type { TeamAnswerValue, TeamAsk, TeamHeldSecret } from "@/lib/team/teamModel";
 
 const choices: TeamAsk["response"] = {
 	kind: "select",
@@ -13,6 +25,20 @@ const choices: TeamAsk["response"] = {
 };
 
 describe("the card under a question", () => {
+	it("says by when and what the agent goes on with, and once it passed what it went on with (#2843)", () => {
+		const otherwise = "I'll keep the old tokens, and ask again on Monday if that fails";
+		const open: TeamAsk = { response: choices, state: "open", otherwise, byMs: 1_800_000_000_000 };
+		expect(askOtherwise(open)).toEqual({ key: "team.question.otherwise", byMs: 1_800_000_000_000, otherwise });
+		expect(askOtherwise({ ...open, state: "passed" })).toEqual({ key: "team.question.wentOnWith", otherwise });
+		for (const state of ["answered", "withdrawn"] as const) expect(askOtherwise({ ...open, state })).toBeUndefined();
+		expect(askOtherwise({ response: choices, state: "open" })).toBeUndefined();
+		expect(askOtherwise({ response: choices, state: "open", byMs: 1 })).toBeUndefined();
+		// One that passed still takes the person's choice; one settled does not.
+		expect(askTakesAnswer(open)).toBe(true);
+		expect(askTakesAnswer({ ...open, state: "passed" })).toBe(true);
+		for (const state of ["answered", "withdrawn", "unknown"] as const) expect(askTakesAnswer({ ...open, state })).toBe(false);
+	});
+
 	it("knows how the question was settled once the settling message is there", () => {
 		const answered: TeamAsk = { response: choices, state: "answered", settledBy: 4 };
 		const chose = { seq: 4, answers: { seq: 3, value: { kind: "select" as const, optionIds: ["o2"] } } };
@@ -89,5 +115,73 @@ describe("the card under a question", () => {
 		expect(keptFor({ ...answered, permission: true }, chosen)).toBeUndefined();
 		// A backend from before names no project.
 		expect(keptFor({ response: choices, state: "answered" }, chosen)).toBeUndefined();
+	});
+});
+
+describe("the card of a value an agent's command asks for (#2843)", () => {
+	const secret: TeamAsk["response"] = {
+		kind: "secret",
+		label: "npm token",
+		name: "NPM_TOKEN",
+		command: "npm publish",
+		folder: "/work/app",
+	};
+	const open: TeamAsk = { response: secret, state: "open", project: "app" };
+	const answered: TeamAsk = { response: secret, state: "answered", settledBy: 4, project: "app" };
+	const held = (state: TeamHeldSecret["state"]): TeamHeldSecret => ({
+		seq: 3,
+		givenAtMs: 1_000,
+		untilMs: 3_601_000,
+		state,
+	});
+
+	it("takes one line of 4 to 4,096 bytes without a control character, as the backend does", () => {
+		expect(secretValueProblem("tok-3141")).toBeUndefined();
+		expect(secretValueProblem("abc")).toBe("short");
+		// Bytes, not characters: these two are four bytes.
+		expect(secretValueProblem("éé")).toBeUndefined();
+		expect(secretValueProblem("a".repeat(4096))).toBeUndefined();
+		expect(secretValueProblem("a".repeat(4097))).toBe("long");
+		expect(secretValueProblem("line one\nline two")).toBe("lines");
+		expect(secretValueProblem("tok\r")).toBe("lines");
+		expect(secretValueProblem("tok\tab")).toBe("control");
+	});
+
+	it("tells a paste of several lines from one with a line break at its end", () => {
+		expect(pastesLines("tok-3141\n")).toBe(false);
+		expect(pastesLines("tok-3141\r\n")).toBe(false);
+		expect(pastesLines("tok-3141")).toBe(false);
+		expect(pastesLines("-----BEGIN KEY-----\nabc\n-----END KEY-----\n")).toBe(true);
+	});
+
+	it("asks for the value only where this computer's backend takes it", () => {
+		expect(secretCardView(open, undefined, undefined, true, 0)).toEqual({ view: "give" });
+		expect(secretCardView(open, undefined, "none", true, 0)).toEqual({ view: "give" });
+		expect(secretCardView(open, undefined, undefined, false, 0)).toEqual({ view: "elsewhere" });
+		expect(secretCardView({ ...open, state: "withdrawn" }, undefined, "none", true, 0)).toEqual({ view: "closed" });
+	});
+
+	it("shows where a value given stands, as the backend holds it", () => {
+		const given: TeamAnswerValue = { kind: "secret", given: true };
+		expect(secretCardView(answered, given, held("held"), true, 2_000)).toEqual({ view: "held", untilMs: 3_601_000 });
+		// Past its hour it is gone, though the backend has not said so yet.
+		expect(secretCardView(answered, given, held("held"), true, 3_601_000)).toEqual({ view: "timeUp" });
+		expect(secretCardView(answered, given, held("used"), true, 2_000)).toEqual({ view: "used" });
+		expect(secretCardView(answered, given, held("taken_back"), true, 2_000)).toEqual({ view: "takenBack" });
+		expect(secretCardView(answered, given, held("time_up"), true, 2_000)).toEqual({ view: "timeUp" });
+		expect(secretCardView(answered, given, held("unknown"), true, 2_000)).toEqual({ view: "given" });
+		// Held by no backend any more, as after it restarted; not read yet,
+		// or read where it isn't held, it was given all the same.
+		expect(secretCardView(answered, given, "none", true, 2_000)).toEqual({ view: "gone" });
+		expect(secretCardView(answered, given, undefined, true, 2_000)).toEqual({ view: "given" });
+		expect(secretCardView(answered, given, undefined, false, 2_000)).toEqual({ view: "given" });
+		expect(secretCardView(answered, { kind: "secret", given: false }, "none", true, 2_000)).toEqual({
+			view: "declined",
+		});
+	});
+
+	it("never offers to keep a value as decided for the project", () => {
+		expect(keptFor(answered, { kind: "secret", given: true })).toBeUndefined();
+		expect(keptFor(answered, { kind: "secret", given: false })).toBeUndefined();
 	});
 });

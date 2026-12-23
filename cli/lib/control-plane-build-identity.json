@@ -75,7 +75,9 @@
       "agent_spawn.cloud_environments.v1",
       "agent_spawn.cloud_reader.v1",
       "agent_spawn.conversation_observation.v1",
+      "agent_spawn.discard.v1",
       "agent_spawn.existing_checkout_path.v1",
+      "agent_spawn.folder_questions.v1",
       "agent_spawn.host_check.v1",
       "agent_spawn.list",
       "agent_spawn.parent_agent.v1",
@@ -143,6 +145,7 @@
       "orchestration.dispatch.deadline_v1",
       "phone_hub.v1",
       "team.v1",
+      "team.personal_secret.v1",
       "backend.scope.v1",
       "agent_goal.v1",
       "work_claim.v1",
@@ -163,6 +166,9 @@
       "provider_credential_profile.rename.v1",
       "provider_credential_profile.servers.v1",
       "provider_launch_defaults.features.v1"
-    ]
+    ],
+    "platformCapabilities": {
+      "linux": ["account_usage.collect.claude.v1"]
+    }
   }
 }

@@ -1,0 +1,175 @@
+// The starts that wait for the person to trust their folder (#3460). This
+// computer's backend holds each back and says for whom the folder would be
+// trusted; it can't trust one itself. The app's own command writes the
+// person's answer, and the backend then reads the provider's record again.
+import { invoke } from "@tauri-apps/api/core";
+import { FOLDER_WAITING } from "@/lib/agents/startStepWords";
+import { t } from "@/lib/i18n";
+import {
+	type DureAgentChangeEventV1,
+	subscribeDureAgentChanges,
+} from "@/lib/ipc/dureAgentChanges";
+import {
+	createDureBackendRequester,
+	DureBackendRequestError,
+} from "@/lib/ipc/dureBackend";
+import type { DureBackendFeedSubscriptionV1 } from "@/lib/ipc/dureBackendFeed";
+import { asRecord } from "@/lib/payloadGuards";
+
+/** Why a start ended when the person answered Don't trust. */
+export const FOLDER_TRUST_DECLINED = "agent_spawn_folder_not_trusted";
+
+/** Whom a folder is trusted for. */
+export interface FolderTrustScope {
+	/** The whole path. */
+	readonly folder: string;
+	readonly provider: string;
+	/** The account's folder in the Dure home; null is the person's own login. */
+	readonly account: string | null;
+}
+
+export interface FolderQuestion extends FolderTrustScope {
+	readonly operationId: string;
+	readonly agentName: string;
+	/** Who asked for the start: an Agent, or a Session with the Agent recorded
+	 * on it. Null where nobody but the person did. */
+	readonly askedBy: { agentId?: string; sessionId?: string } | null;
+	readonly askedAtMs: number;
+	/** The start's account was removed or signed in anew, so it can't go on. */
+	readonly accountGone: boolean;
+}
+
+/** One answer that trusted a folder, as the app keeps it. */
+export interface FolderTrustGrant extends FolderTrustScope {
+	readonly answeredOn: "window";
+	readonly atMs: number;
+}
+
+/** A new one for each request: an answer launches an Agent, and the questions
+ * are read again before it returns. With one shared, that later read would make
+ * the answer's reply count as outdated. */
+const requester = () =>
+	createDureBackendRequester({
+		profileId: "local",
+		invalidResponseCode: "agent_folder_questions_response_invalid",
+		invalidResponseMessage: "ipc.dureRun.invalidResponse",
+		backendChangedCode: "agent_folder_questions_backend_changed",
+		backendChangedMessage: "ipc.dureBackend.generationChanged",
+		requestFailedCode: "agent_folder_questions_transport_failed",
+		requestFailedMessage: "ipc.dureRun.requestFailed",
+	});
+
+function invalidResponse(): DureBackendRequestError {
+	return new DureBackendRequestError(
+		// Not a refusal: agent_folder_questions_response_invalid
+		"agent_folder_questions_response_invalid",
+		t("ipc.dureRun.invalidResponse"),
+		{ kind: "contract" },
+	);
+}
+
+const text = (value: unknown): value is string =>
+	typeof value === "string" && value !== "";
+
+/** Who asked, from the Run's recorded parent. */
+function askedBy(value: unknown): FolderQuestion["askedBy"] {
+	const parent = asRecord(value);
+	const agentId = parent?.agentId ?? parent?.leadAgentId;
+	if (text(agentId)) return { agentId };
+	return text(parent?.sessionId) ? { sessionId: parent.sessionId } : null;
+}
+
+function parseQuestion(value: unknown): FolderQuestion {
+	const entry = asRecord(value);
+	if (
+		!entry ||
+		!text(entry.operationId) ||
+		!text(entry.folder) ||
+		!text(entry.providerId) ||
+		!(entry.account === null || text(entry.account)) ||
+		!text(entry.agentName) ||
+		typeof entry.askedAtMs !== "number"
+	)
+		throw invalidResponse();
+	return {
+		operationId: entry.operationId,
+		folder: entry.folder,
+		provider: entry.providerId,
+		account: entry.account,
+		agentName: entry.agentName,
+		askedBy: askedBy(entry.parent),
+		askedAtMs: entry.askedAtMs,
+		accountGone: entry.accountGone === true,
+	};
+}
+
+/** Every question that waits, oldest first. */
+export async function readFolderQuestions(): Promise<readonly FolderQuestion[]> {
+	const { result } = await requester()(
+		"agent_spawn.folder_questions",
+		{ schemaVersion: 1 },
+		{ kind: "complete_selected_snapshot" },
+	);
+	if (result.schemaVersion !== 1 || !Array.isArray(result.questions))
+		throw invalidResponse();
+	return result.questions.map(parseQuestion);
+}
+
+/** Has the backend go on with a start, which it does only where the provider
+ * trusts the folder now, or end it. Resolves to the start's receipt. */
+export async function settleFolderQuestion(
+	operationId: string,
+	outcome: "go_on" | "end",
+): Promise<Record<string, unknown>> {
+	const { result } = await requester()("agent_spawn.folder_question.settle", {
+		schemaVersion: 1,
+		operationId,
+		outcome,
+	});
+	const receipt = asRecord(result.receipt);
+	if (result.schemaVersion !== 1 || !receipt) throw invalidResponse();
+	return receipt;
+}
+
+/** Whether a start's receipt says it waits for the person's answer. */
+export function waitsForFolderTrust(receipt: Record<string, unknown> | undefined): boolean {
+	return (
+		receipt?.state === "retry_required" &&
+		asRecord(receipt.recovery)?.error_code === FOLDER_WAITING
+	);
+}
+
+/** Listening tells the backend that this app asks the person, so a start in an
+ * untrusted folder waits from then on. */
+export function subscribeFolderQuestionChanges(
+	profileId: string,
+	onEvent: (event: DureAgentChangeEventV1) => void,
+): Promise<DureBackendFeedSubscriptionV1 | null> {
+	return subscribeDureAgentChanges(
+		{
+			operation: "agent_spawn.folder_questions.changes.subscribe",
+			capability: "agent_spawn.folder_questions.v1",
+			topic: "agent_spawn.folder_questions.changes",
+			subscriptionPrefix: "folder-question-changes",
+			invalidResponseCode: "agent_folder_questions_changes_response_invalid",
+			invalidResponseMessage: "ipc.dureRun.invalidResponse",
+			requestFailedCode: "agent_folder_questions_changes_transport_failed",
+			requestFailedMessage: "ipc.dureRun.requestFailed",
+		},
+		profileId,
+		onEvent,
+	);
+}
+
+/** Records the person's Trust in the provider's own record, for this account.
+ * Only the main window may. */
+export const giveFolderTrust = ({ folder, provider, account }: FolderTrustScope) =>
+	invoke<void>("folder_trust_give", { question: { folder, provider, account } });
+
+/** The answers whose trust still stands, oldest first. */
+export const folderTrustGiven = () =>
+	invoke<FolderTrustGrant[]>("folder_trust_given");
+
+/** Takes one of them back. Only the main window may. */
+export const takeBackFolderTrust = (grant: FolderTrustGrant) =>
+	invoke<void>("folder_trust_take_back", { grant });

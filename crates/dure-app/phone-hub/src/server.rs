@@ -122,6 +122,10 @@ pub(super) struct ServedHub<'a> {
     /// The side that holds this box's agents' mutes. Without it only the
     /// screen changes one.
     pub agent_mutes: Option<&'a dyn super::agent_mute::AgentMutes>,
+    /// The side that stops and removes this box's own agents on the backend.
+    pub agent_removals: Option<&'a dyn super::agent_remove::AgentRemovals>,
+    /// The screen that closes the row and panes of an agent it removed.
+    pub agent_remove_sink: Option<&'a super::agent_remove::AgentRemoveSink>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub conversations: Option<&'a dyn conversation::ConversationSink>,
     /// The side that reads and drives a chat-owned agent's conversation.
@@ -230,6 +234,8 @@ pub struct HubServices {
     /// The side that keeps this box's agents' read marks.
     pub(crate) agent_reads: Option<Arc<dyn super::agent_read::AgentReads>>,
     pub(crate) agent_mutes: Option<Arc<dyn super::agent_mute::AgentMutes>>,
+    pub(crate) agent_removals: Option<Arc<dyn super::agent_remove::AgentRemovals>>,
+    pub(crate) agent_remove_sink: Option<Arc<super::agent_remove::AgentRemoveSink>>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub(crate) conversations: Option<Arc<dyn conversation::ConversationSink>>,
     /// The side that reads and drives a chat-owned agent's conversation.
@@ -289,6 +295,8 @@ impl HubServices {
             agent_settings: None,
             agent_reads: None,
             agent_mutes: None,
+            agent_removals: None,
+            agent_remove_sink: None,
             conversations: None,
             agent_chats: None,
             personal: None,
@@ -337,6 +345,8 @@ impl HubServices {
             agent_settings: self.agent_settings.as_deref(),
             agent_reads: self.agent_reads.as_deref(),
             agent_mutes: self.agent_mutes.as_deref(),
+            agent_removals: self.agent_removals.as_deref(),
+            agent_remove_sink: self.agent_remove_sink.as_deref(),
             conversations: self.conversations.as_deref(),
             agent_chats: self.agent_chats.as_deref(),
             personal: self.personal.as_ref(),
@@ -478,6 +488,27 @@ impl HubServices {
         self
     }
 
+    /// Stop and remove this box's own agents on its backend (`RemoveAgentV1`).
+    #[must_use]
+    pub fn removing_agents(
+        mut self,
+        removals: Arc<dyn super::agent_remove::AgentRemovals>,
+    ) -> Self {
+        self.agent_removals = Some(removals);
+        self
+    }
+
+    /// Tell the desktop screen which agent the backend removed for a phone, so
+    /// its row and panes close (`RemoveAgentV1`).
+    #[must_use]
+    pub fn removing_agents_on_screen(
+        mut self,
+        sink: Arc<super::agent_remove::AgentRemoveSink>,
+    ) -> Self {
+        self.agent_remove_sink = Some(sink);
+        self
+    }
+
     /// Ask the screen behind `link` every kind only it answers (#1246):
     /// source control, patches, launches, accounts and settings. `offer` is
     /// the launch offer that screen published. A kind no
@@ -513,6 +544,9 @@ impl HubServices {
         >::new(link())))
         .changing_agent_settings(Arc::new(ScreenSink::<
             dure_hub_protocol::agent_setting::HubAgentSettingResult,
+        >::new(link())))
+        .removing_agents_on_screen(Arc::new(ScreenSink::<
+            dure_hub_protocol::agent_remove::HubAgentRemoveResult,
         >::new(link())))
     }
 
@@ -1196,7 +1230,7 @@ pub struct LocalSessions {
     /// Who names this box's agents that no seat names (`seats.rs`).
     pub unplaced: Arc<dyn UnplacedAgents>,
     /// What the hub's own readers read of this box's agents, for the rows
-    /// no screen holds: the approval each waits on. None where nothing reads
+    /// no screen holds: the approval or question each waits on. None where nothing reads
     /// them.
     pub rows: Option<Arc<super::watched_rows::WatchedRows>>,
     /// Whether `rows` gives each row its state too: in a build that lists
@@ -1208,6 +1242,8 @@ pub struct LocalSessions {
     /// their state too (#2056). None where the host keeps none: the rows
     /// then say nothing of how far they were read.
     pub reads: Option<Arc<dyn super::agent_read::AgentReads>>,
+    /// Which rows keep their question when a list would carry too much text.
+    pub questions: super::questions::QuestionWaits,
 }
 
 /// How long a list waits for the chat agents' records.
@@ -1434,6 +1470,7 @@ impl CatalogSource for LocalSessions {
                     catalog.name_box(box_id.clone(), account.clone());
                 }
             }
+            self.questions.budget(&mut catalog.sessions);
             catalog
         })
     }
@@ -1476,15 +1513,8 @@ fn takes_a_phones_place(
     if !connection.prove_phone(&device.device_id) {
         return false;
     }
-    match registry.snapshot() {
-        Ok(list) => identity::authenticate(&device.token, &list.devices).is_some(),
-        Err(error) => {
-            eprintln!(
-                "[hub] Rejecting the connection because the device list could not be read: {error}"
-            );
-            false
-        }
-    }
+    let list = registry.snapshot();
+    list.is_ok_and(|list| identity::authenticate(&device.token, &list.devices).is_some())
 }
 
 /// Serve one phone, on a connection the relay paired with this hub.
@@ -1541,16 +1571,9 @@ pub(super) fn serve_one(
 
     // 연결마다 목록을 다시 읽는다. 켤 때 찍은 스냅샷을 들고 있으면 취소가 앱을
     // 다시 켤 때까지 반영되지 않는다 — `devices` 모듈 주석 참조.
-    let devices = match registry.snapshot() {
-        Ok(devices) => devices,
-        Err(error) => {
-            // 목록을 읽지 못하면 아무도 통과하지 못한다. 조용히 실패하면
-            // "폰이 안 붙는다" 만 남고 이유가 어디에도 없다.
-            eprintln!(
-                "[hub] Rejecting the connection because the device list could not be read: {error}"
-            );
-            return;
-        }
+    // While it can't be read nobody gets in, and the registry reports why.
+    let Ok(devices) = registry.snapshot() else {
+        return;
     };
 
     // A phone drops this computer only when its session list is refused. Its other
@@ -1588,9 +1611,7 @@ pub(super) fn serve_one(
     {
         // Once per pairing. A failure keeps no phone out: its next connection
         // records it.
-        if let Err(error) = registry.record_connection(&hello.device.device_id) {
-            eprintln!("[hub] Could not record a phone's first connection: {error}");
-        }
+        let _ = registry.record_connection(&hello.device.device_id);
     }
     if listener::write_ack(&mut tls, hello.device).is_err() {
         return;
@@ -1676,6 +1697,7 @@ mod tests {
             live_states: false,
             recovery: Arc::new(crate::host::NoAgentRecovery),
             reads: None,
+            questions: Default::default(),
         }
         .catalog()
     }
@@ -1859,6 +1881,7 @@ mod tests {
             live_states: false,
             recovery: Arc::new(crate::host::NoAgentRecovery),
             reads: None,
+            questions: Default::default(),
         }
         .catalog();
         (census, catalog)

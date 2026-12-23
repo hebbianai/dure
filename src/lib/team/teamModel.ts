@@ -282,13 +282,17 @@ export interface TeamAskField {
 }
 
 /** What an agent's message asks for (#2651): choices, in the shape Dure's
- * Decisions use, or up to four fields. `secretElsewhere`: a password, key or
- * code, given in Work on the agent's own computer, which tells a phone no
- * more of it (#3487). `unknown`: a form this build can't draw, which a newer
- * Dure can answer. */
+ * Decisions use, or up to four fields. `secret`: from `dure secret run`
+ * (#2843), a password, key or code for one command, given once to this
+ * computer's backend, which hands it to that command in the variable
+ * `name`; it never enters the conversation. `secretElsewhere`: such a value,
+ * given in Work on the agent's own computer, of which a phone is told no
+ * more (#3487). `unknown`: a form this build can't draw, which a newer Dure
+ * can answer. */
 export type TeamAskResponse =
 	| Extract<DecisionResponseProjection, { kind: "select" }>
 	| { kind: "fields"; fields: readonly TeamAskField[] }
+	| { kind: "secret"; label: string; name: string; command: string; folder: string }
 	| { kind: "secretElsewhere" }
 	| { kind: "unknown" };
 
@@ -297,10 +301,39 @@ export type TeamAskResponse =
 export type TeamAnswerValue =
 	| Extract<DecisionAnswerProjection, { kind: "select" }>
 	| { kind: "fields"; values: readonly { id: string; value: string }[] }
+	| { kind: "secret"; given: boolean }
 	| { kind: "unknown" };
 
-/** What this build sends as an answer: a form it can read. */
-export type TeamAnswerGiven = Exclude<TeamAnswerValue, { kind: "unknown" }>;
+/** What this build sends as an answer: a form it can read. That a secret
+ * was given is said by the backend that holds it alone: a window only
+ * declines one. */
+export type TeamAnswerGiven =
+	| Exclude<TeamAnswerValue, { kind: "unknown" } | { kind: "secret" }>
+	| { kind: "secret"; given: false };
+
+/** Where a value the person gave stands, as this computer's backend holds
+ * it (#2843): in its memory alone, so after it restarts there is none.
+ * `unknown`: a state this build has no word for. */
+export interface TeamHeldSecret {
+	seq: number;
+	givenAtMs: number;
+	untilMs: number;
+	state: "held" | "used" | "taken_back" | "time_up" | "unknown";
+	endedAtMs?: number;
+}
+
+/** The person's part in a value an agent's command asks for (#2843), on
+ * this computer's backend, which holds it. */
+export interface TeamSecretActions {
+	/** Gives the value once: the backend holds it, and it says on the card
+	 * that it was given, never the value. */
+	give(conversation: ConversationKey, seq: number, value: string): Promise<TeamOutcome>;
+	/** Drops a value the command has not used. */
+	takeBack(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
+	/** What the backend holds of the conversation's cards; undefined when it
+	 * could not say. */
+	held(conversation: ConversationKey): Promise<readonly TeamHeldSecret[] | undefined>;
+}
 
 /** What an agent's message asks the person, and where that stands. The host
  * keeps the state, so every client shows the same one. */
@@ -348,7 +381,9 @@ export interface TeamMessage {
 	mentions: readonly PrincipalId[];
 	clientId: string;
 	/** A personal page's projection of the backend's existing receipts. */
-	receipt?: "sent" | "read" | "answered";
+	/** Work alone adds the last two for an agent that never started: the
+	 * message waits for another try, or nothing is left to say of it. */
+	receipt?: "sent" | "read" | "answered" | "waits" | "none";
 	createdAtMs: number;
 	editedAtMs?: number;
 	deletedAtMs?: number;
@@ -573,6 +608,10 @@ export interface TeamChannelsActions {
 	/** Answers the question of message `seq` with what was chosen or filled
 	 * in, as one of the person's messages. */
 	answer(conversation: ConversationKey, seq: number, value: TeamAnswerGiven): Promise<TeamOutcome>;
+	/** A value for an agent's command (#2843): only in the Work screen, for
+	 * this computer's backend while it says it holds such values. Without
+	 * it, a secret card shows its words and where to give it. */
+	secrets?: TeamSecretActions;
 	markRead(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
 	/** Takes someone else's message down, as an owner, once the person
 	 * confirmed it at the system's prompt. */

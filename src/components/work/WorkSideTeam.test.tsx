@@ -173,7 +173,7 @@ describe("WorkSideTeam", () => {
 		useWorkConversationStore.setState({ selected: null, all: false });
 	});
 
-	it("shows the Team tab only for agents that manage others", () => {
+	it("shows the Team tab with the managed agent count only for agents that manage others", () => {
 		mocks.readWorkClaims.mockResolvedValue({ claims: [], complete: true });
 
 		const { rerender } = render(
@@ -188,10 +188,16 @@ describe("WorkSideTeam", () => {
 		);
 		expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
 			t("work.side.tab.work"),
-			t("work.side.tab.team"),
+			`${t("work.side.tab.team")}3`,
 			t("work.side.tab.files"),
 			t("work.side.tab.about"),
 		]);
+		const teamTab = screen.getByRole("tab", {
+			name: t("work.side.tab.team"),
+		});
+		expect(
+			teamTab.querySelector('[data-slot="work-side-team-count"]')?.textContent,
+		).toBe("3");
 
 		rerender(
 			<TooltipProvider>

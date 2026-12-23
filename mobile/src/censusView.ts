@@ -20,6 +20,8 @@ import { renderSilentComputerNotice } from "./homeSessionRow";
 import { type PhoneUpdateActions, renderPhoneUpdateLine } from "./phoneUpdateView";
 import type { KeyAskCard } from "./homeKeyAsk";
 import type { HomeKeyAskAnswers } from "./homeKeyAskAnswer";
+import type { ChatRequestAnswer } from "./agentChatPending";
+import type { AgentChatAnswer, AgentChatPending } from "./agentChatPendingWire";
 import type { ApprovalAnswer } from "./chat";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RecentListRow, RecentSource } from "@/lib/team/recentConversations";
@@ -37,7 +39,7 @@ import {
   type WorkFootModel,
   type WorkRowsModel,
 } from "./workListView";
-import { placeWaits, renderKeyAsks, shownKeys } from "./workWaits";
+import { placeWaits, renderKeyAsks, shownKeys, waitShown } from "./workWaits";
 
 export interface CensusModel {
   /**
@@ -74,6 +76,10 @@ export interface CensusModel {
   readonly unread?: Pick<UnreadHubs, "awaiting" | "outdated" | "quiet">;
   /** This phone's answers to the rows' approvals, by `needsYouKey`. */
   readonly approvalAnswers?: Readonly<Record<string, ApprovalAnswer>>;
+  /** Pending requests read for waiting chat-owned agents, by `HomeRow.row.key`. */
+  readonly chatPending?: Readonly<Record<string, readonly AgentChatPending[]>>;
+  /** This phone's answers to chat-owned agent requests, by `needsYouKey`. */
+  readonly chatAnswers?: Readonly<Record<string, ChatRequestAnswer>>;
   /** Home's answers to server keys, each under its card (`keyAskKey`). */
   readonly keyAnswers?: HomeKeyAskAnswers;
   /** What each computer's agents said to the person (`personalInbox.ts`). */
@@ -125,6 +131,10 @@ export interface CensusActions extends PhoneUpdateActions {
   readonly info?: (row: UnifiedRow) => void;
   /** Answer a row's approval on its computer, past the approval sheet. */
   readonly answerApproval?: (card: NeedsYouCard, choice: AgentApprovalChoice) => void;
+  /** Pick an option of a row's question, by its label, the same way (#2011). */
+  readonly answerQuestion?: (card: NeedsYouCard, option: string) => void;
+  /** Answer a chat-owned agent's pending request in place (#2471). */
+  readonly answerChat?: (card: NeedsYouCard, requestId: string, answer: AgentChatAnswer) => void;
   /** Accept or decline a server key on its computer, past the owner check. */
   readonly answerKey?: (card: KeyAskCard, accept: boolean) => void;
   /** Search opened, closed, or took another scope. */
@@ -186,6 +196,7 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions, now
     list,
     now,
     approvalAnswers: model.approvalAnswers ?? {},
+    chatAnswers: model.chatAnswers ?? {},
     ...(model.opening ? { opening: model.opening } : {}),
     ...(model.current ? { current: model.current } : {}),
     shared: namesOnSeveralComputers(list),
@@ -213,7 +224,9 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions, now
   if (update) body.append(update);
   const keys = { cards: projected.keys, answers: model.keyAnswers ?? {} };
   placeWaits(
-    workItems(list).flatMap((item) => (item.card ? [item.card] : [])),
+    workItems(list).flatMap((item) =>
+      item.card && waitShown(item.card, rowsModel.approvalAnswers, rowsModel.chatAnswers) ? [item.card] : [],
+    ),
     shownKeys(keys),
   );
   const asks = renderKeyAsks(keys, actions.answerKey);

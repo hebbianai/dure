@@ -2,8 +2,8 @@
 //! registered account's current limits through its provider's own usage
 //! reader, and the snapshot files it keeps in a Dure home. The desktop app
 //! runs it, and so can a backend that holds logins of its own (#3202): each
-//! supplies its readers ([`AccountUsageReader`]) and its Dure home
-//! ([`UsageHome`]).
+//! supplies its readers ([`AccountUsageReader`]), its Dure home and the
+//! person's home ([`UsageHome`]).
 //!
 //! Session logs change only after an account is used. This owner reads every
 //! registered account's current limits on a schedule, without opening a pane
@@ -217,14 +217,20 @@ struct SnapshotCache<T> {
     snapshots: Vec<AccountUsageSnapshot<T>>,
 }
 
-/// The Dure home a usage check keeps its snapshot files in, as the app or
-/// backend that runs the check finds it.
+/// The Dure home a usage check keeps its snapshot files in, and the person's
+/// home it reads the accounts with, as the app or backend that runs the check
+/// finds them.
 pub trait UsageHome: Send + Sync + 'static {
     /// The Dure home, or why it cannot be found.
     fn root(&self) -> Result<PathBuf, String>;
 
     /// Keeps `root` private to this account before anything is put in it.
     fn keep_private(&self, root: &Path) -> std::io::Result<()>;
+
+    /// The person's home: where their own login is, and the `HOME` an
+    /// account is read and renewed with. `None` checks no account; each
+    /// reads as the home unavailable.
+    fn person_home(&self) -> Option<PathBuf>;
 }
 
 /// One account of the catalog with what this host recorded about its limits,
@@ -337,7 +343,8 @@ pub struct ProviderAccounts<R: AccountUsageReader> {
     /// result and writes nothing: it reads that host's readings from the
     /// file each time instead.
     checks_here: watch::Sender<bool>,
-    /// Where the readings are kept; `home` elsewhere is the person's home.
+    /// Where the readings are kept, and the person's home: `home` elsewhere
+    /// is that one.
     dure_home: Arc<dyn UsageHome>,
     /// Held while the provider's program renews a login: the one step of a
     /// round that is never cut (see [`Self::renewal_ended`]).
@@ -361,10 +368,11 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     /// Whether this host checks the accounts (`true`, as at the start), or
     /// defers to another host that checks the same Dure home. A round under
     /// way stops before its next account, and nothing more of it is kept; a
-    /// host that checks here again checks at once, going on from the
-    /// readings as the file holds them, so the accounts are never checked
-    /// twice over nor left unchecked across the change. Saying the same
-    /// again changes nothing.
+    /// host that checks here again goes on from the readings as the file
+    /// holds them, checking once they are a round old
+    /// ([`Self::readings_hold_for`]), so the accounts are never checked twice
+    /// over nor left unchecked across the change. Saying the same again
+    /// changes nothing.
     pub fn check_here(&self, here: bool) {
         // Under the lock, a record either lands before the change or sees it.
         let mut inner = self.inner.lock().unwrap();
@@ -553,6 +561,38 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             .is_none_or(|attempted_at| now.saturating_sub(attempted_at) > CHECKED_WITHIN.as_secs())
     }
 
+    /// How long the readings in the file still hold, when the last check of
+    /// every account here read it less than a round ago. A host that starts,
+    /// or checks here again after the other host checked, goes on from them
+    /// and checks once the oldest is a round old, instead of checking every
+    /// account again at once (#3202). `None`, to check every account now,
+    /// when one has no such reading: never read, read in another folder, a
+    /// round old, or its last check failed.
+    fn readings_hold_for(&self, now: u64) -> Option<Duration> {
+        let mut inner = self.inner.lock().unwrap();
+        self.load_if_needed(&mut inner);
+        let oldest = inner
+            .accounts
+            .iter()
+            .map(|(key, account)| {
+                inner
+                    .snapshots
+                    .get(key)
+                    .filter(|snapshot| {
+                        snapshot.error.is_none()
+                            && snapshot.profile_directory_name == account.profile_directory_name()
+                    })
+                    .and_then(|snapshot| snapshot.attempted_at)
+            })
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .min()?;
+        let left = POLL_INTERVAL
+            .as_secs()
+            .saturating_sub(now.saturating_sub(oldest));
+        (left > 0).then(|| Duration::from_secs(left))
+    }
+
     /// Check every account now. A refresh requested while one is running
     /// shares that collection's result instead of starting another. A host
     /// that defers checks nothing: its readings are the other host's.
@@ -581,20 +621,42 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     }
 
     /// Check every account now and then on the schedule, for as long as the
-    /// host runs. `providers` holds every provider's signals, this one's
-    /// included.
+    /// host runs, the first time once the readings in the file are a round
+    /// old ([`Self::readings_hold_for`]). `providers` holds every provider's
+    /// signals, this one's included.
     pub async fn run(&self, providers: &[&ScheduleSignals]) {
         let mut schedule = Schedule::default();
         let mut read = true;
         let mut checks_here = self.checks_here.subscribe();
+        // As it starts, and each time it checks here again, it goes on from
+        // the readings in the file.
+        let mut from_file = true;
         loop {
             // A host that defers waits, taking in the wakes meant for its
             // rounds: none is left to start a second round right after the
             // one it runs when it checks here again.
-            while !self.checks_here() {
+            // Marked seen, so a change it took in here starts nothing later.
+            while !*checks_here.borrow_and_update() {
+                from_file = true;
                 tokio::select! {
                     _ = checks_here.changed() => {}
                     _ = self.signals.wake.notified() => {}
+                }
+            }
+            if std::mem::take(&mut from_file)
+                && let Some(hold) = self.readings_hold_for(now_secs())
+            {
+                // Every account read last time: this provider is not failing,
+                // whatever it was before it deferred.
+                self.signals.failing.store(false, Ordering::Relaxed);
+                tokio::select! {
+                    _ = tokio::time::sleep(hold) => {}
+                    // A changed catalog checks now.
+                    _ = self.signals.wake.notified() => {}
+                    _ = checks_here.changed() => {
+                        from_file = true;
+                        continue;
+                    }
                 }
             }
             let round = self.refresh().await;
@@ -612,7 +674,9 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
                 _ = self.signals.wake.notified() => {}
-                _ = checks_here.changed() => {}
+                // It stopped checking, or stopped and checks again: it goes
+                // on from the file's readings either way.
+                _ = checks_here.changed() => from_file = true,
             }
         }
     }
@@ -629,9 +693,8 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         if accounts.is_empty() {
             return Round::Read;
         }
-        let home = match std::env::var("HOME") {
-            Ok(home) => PathBuf::from(home),
-            Err(_) => return self.record_all_failures(&accounts, R::HOME_UNAVAILABLE),
+        let Some(home) = self.dure_home.person_home() else {
+            return self.record_all_failures(&accounts, R::HOME_UNAVAILABLE);
         };
         let context = match R::prepare(&home).await {
             Ok(context) => context,

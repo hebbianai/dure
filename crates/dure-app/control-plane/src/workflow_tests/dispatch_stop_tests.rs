@@ -2140,6 +2140,78 @@ async fn preserve_stops_a_dure_owned_agent_without_observing_or_removing_git() {
     assert!(unavailable_git_metadata.is_dir());
 }
 
+/// The seeded Run's agent asks the person a question, and the Run is
+/// stopped, its provider failing so if `failure` says so: the stop's status
+/// and the question's state then.
+async fn stop_with_a_question(
+    failure: Option<structured_provider_runtime::StructuredProviderRuntimeErrorKindV1>,
+) -> (Value, Value) {
+    use crate::phone_hub::notices::{self, Notices};
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    let seed = seed_dispatch_stop(&state, &root, SpawnWorkspaceOwnership::DureOwned).await;
+    install_runtime(&mut state, seed.provider_id.clone(), failure);
+    state.phone_hub.notices = Notices::new(root.path(), true);
+    state.request_slots = Arc::new(tokio::sync::Semaphore::new(crate::MAX_ACTIVE_REQUESTS));
+    state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
+    let ask = json!({
+        "schemaVersion": 1, "text": "Which day?",
+        "sender": { "agentId": seed.agent_id.as_str() },
+        "ask": { "response": { "kind": "fields", "fields": [{ "id": "1", "label": "Day" }] } },
+    });
+    let answer = notices::dispatch(&state, notices::NOTIFY, &ask)
+        .await
+        .unwrap();
+    let question = answer["kept"].clone();
+    assert!(question["seq"].is_u64(), "{answer}");
+    let ask_state = || async {
+        let messages = super::kept_notice_tests::timeline(&state, &question["conversation"]).await;
+        let message = messages.iter().find(|it| it["seq"] == question["seq"]);
+        message.unwrap()["ask"]["state"].clone()
+    };
+    assert_eq!(ask_state().await, "open");
+
+    let preview = preview_stop_with_workspace_disposition(
+        &state,
+        "dispatch-withdraw",
+        &seed.spawn_operation_id,
+        "preserve",
+    )
+    .await
+    .unwrap();
+    let applied = call_dispatch_stop(
+        &state,
+        "dispatch-withdraw-apply",
+        "dispatch.stop.apply",
+        apply_body(&preview),
+    )
+    .await
+    .unwrap();
+    (
+        applied["receipt"]["state"]["status"].clone(),
+        ask_state().await,
+    )
+}
+
+/// A Run its dispatch stop removes has its open questions to the person
+/// withdrawn at once, as an agent removed from the app does (#2843): the
+/// stop owns its runtime close without a removal plan of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dispatch_stop_withdraws_the_runs_open_questions() {
+    let (status, question) = stop_with_a_question(None).await;
+    assert_eq!(status, "workspace_preserved");
+    assert_eq!(question, "withdrawn");
+}
+
+/// A stop whose provider kept its source leaves the agent running: what it
+/// asks the person stays open (#2843).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_that_keeps_its_source_keeps_the_runs_questions() {
+    use structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::SourceBusy;
+    let (status, question) = stop_with_a_question(Some(SourceBusy)).await;
+    assert_eq!(status, "source_retained");
+    assert_eq!(question, "open");
+}
+
 #[tokio::test]
 async fn preserve_stops_an_adopted_project_root_without_observing_or_removing_git() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;

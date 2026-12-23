@@ -19,7 +19,7 @@ import {
 } from "@/lib/team/milestoneKinds";
 import { clockTime } from "@/lib/ui/moment";
 import { principalName, type TeamMilestone } from "@/lib/team/teamModel";
-import { TeamExternalLink } from "@/components/team/TeamExternalLink";
+import { ExternalTextLink } from "@/components/common/ExternalTextLink";
 import { cn } from "@/lib/utils";
 
 const GLYPHS: Readonly<Record<MilestoneGlyph, ComponentType<{ className?: string }>>> = {
@@ -66,9 +66,9 @@ export function TeamMilestoneRow({ milestone }: { milestone: TeamMilestone }) {
 					{shown.failureKey && <> · {t(shown.failureKey)}</>}
 				</span>
 				{shown.url && (
-					<TeamExternalLink href={shown.url} className="min-w-0 shrink no-underline">
+					<ExternalTextLink href={shown.url} className="min-w-0 shrink no-underline">
 						<span className="truncate">{shown.url.replace(/^https:\/\/[^/]+\//, "")}</span>
-					</TeamExternalLink>
+					</ExternalTextLink>
 				)}
 				<time className="shrink-0 tabular-nums">{clockTime(milestone.atMs)}</time>
 			</span>

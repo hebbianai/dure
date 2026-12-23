@@ -27,3 +27,20 @@ export function normalizePersistedActiveAccounts(
   }
   return normalized;
 }
+
+/** The removed accounts whose ID the backend is still to forget (#3202), as
+ * a load reads them: one entry an ID, of a provider this app knows. */
+export function normalizePersistedAccountsToForget(
+  value: unknown,
+): Pick<AccountProfile, "id" | "provider">[] {
+  if (!Array.isArray(value)) return [];
+  const queued = new Map<string, Pick<AccountProfile, "id" | "provider">>();
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue;
+    const { id, provider: providerName } = entry as Record<string, unknown>;
+    if (typeof id !== "string" || !id || typeof providerName !== "string") continue;
+    if (!(providerName in PROVIDERS) || queued.has(id)) continue;
+    queued.set(id, { id, provider: providerName as Provider });
+  }
+  return [...queued.values()];
+}

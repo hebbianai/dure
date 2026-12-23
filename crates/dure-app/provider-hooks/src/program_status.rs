@@ -16,6 +16,14 @@
 //! for a note they may look at. agy's hook adapter reads which it was
 //! (`managed-antigravity-hook.mjs`): it reports an approval, or names the
 //! turn that asks for nothing. The Host frees the agent only on that name.
+//!
+//! A program at rest may also end a turn its hooks never do. agy (1.5.32,
+//! 1.6.2) runs no `Stop` for a turn the person cancels with Escape or Ctrl+C,
+//! and none that says all is over for one that waited for a background
+//! subagent. Its status tells both: it says `working` or `blocked` for as long
+//! as the turn runs or waits for what it started, however quiet, and then
+//! `done`, or `idle` once it was cancelled, though a command an earlier turn
+//! left may still run (#2393).
 use hmux_session_protocol::{
     ProgramStatusBlockedKind, ProgramStatusProjection, ProgramStatusState,
 };
@@ -44,6 +52,23 @@ pub fn is_open_review(status: &ProgramStatusProjection) -> bool {
                 && status.app.as_deref() == Some(review.app)
                 && status.message.as_deref() == Some(review.message)
         })
+}
+
+/// The programs that report themselves at rest only once their turn is over,
+/// also where their hooks report no end of it.
+const RESTS_ONCE_ITS_TURN_IS_OVER: &[&str] = &["antigravity"];
+
+/// Whether `status` says that the program's turn is over, though the
+/// provider may never report its end.
+#[must_use]
+pub fn ends_turn(status: &ProgramStatusProjection) -> bool {
+    matches!(
+        status.state,
+        ProgramStatusState::Idle | ProgramStatusState::Done
+    ) && status
+        .app
+        .as_deref()
+        .is_some_and(|app| RESTS_ONCE_ITS_TURN_IS_OVER.contains(&app))
 }
 
 #[cfg(test)]
@@ -81,6 +106,28 @@ mod tests {
         ] {
             let status = status(ProgramStatusState::Blocked, Some(kind), app, message);
             assert_eq!(is_open_review(&status), review, "{app}: {message}");
+        }
+    }
+
+    /// What agy says while it works or asks ends nothing, nor does its error,
+    /// which its hook reports, nor the rest of a program not known to mean it.
+    #[test]
+    fn only_agy_at_rest_ends_its_turn() {
+        use ProgramStatusState::{Blocked, Done, Error, Idle, Working};
+        for (app, state, ends) in [
+            ("antigravity", Idle, true),
+            ("antigravity", Done, true),
+            ("antigravity", Working, false),
+            ("antigravity", Blocked, false),
+            ("antigravity", Error, false),
+            ("claude-code", Idle, false),
+            ("codex", Done, false),
+        ] {
+            assert_eq!(
+                ends_turn(&status(state, None, app, "")),
+                ends,
+                "{app}: {state:?}"
+            );
         }
     }
 

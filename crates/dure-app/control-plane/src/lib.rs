@@ -8,6 +8,7 @@
 #[cfg(not(unix))]
 compile_error!("dure-control-plane builds only for Unix targets");
 
+mod account_sharing_log;
 mod account_usage;
 pub mod acp_connection_driver;
 mod acp_timeline_bridge;
@@ -43,6 +44,7 @@ mod agent_runtime_stop_boundary;
 mod agent_runtime_transition_apply;
 mod agent_spawn_api;
 mod agent_spawn_children;
+mod agent_spawn_discard;
 mod agent_spawn_host_check;
 mod agent_spawn_parent_claim;
 mod agent_spawn_parents;
@@ -51,6 +53,7 @@ mod agent_spawn_worktree;
 mod agent_start;
 mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
+use folder_questions::UntrustedFolder;
 mod agent_goal;
 mod agent_inbox;
 mod agent_recovery;
@@ -82,6 +85,7 @@ mod codex_timeline_bridge;
 mod dispatch_deadlines;
 #[cfg(test)]
 mod fixture_executable;
+mod folder_questions;
 mod generation_lock;
 mod hmux_build_info;
 mod hmux_session_inspection;
@@ -98,6 +102,7 @@ pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
 #[cfg(test)]
 mod managed_create_recovery_test_support;
+mod managed_launch_left;
 mod managed_provider_connection;
 mod managed_rehost_preflight;
 pub mod slow_statement_log;
@@ -117,7 +122,6 @@ mod orchestration_session_observation;
 mod orchestration_wake_inspection;
 mod owned_process_group;
 mod owner_write_access;
-#[allow(clippy::print_stderr)] // Until its lines are events too (#2570).
 mod phone_hub;
 pub mod pi_connection_driver;
 mod pi_session_client;
@@ -167,9 +171,9 @@ mod stdio_connection_driver;
 mod storage_api;
 mod storage_pressure;
 mod storage_warning;
+mod store_upkeep;
 mod structured_provider_composition;
 mod structured_provider_runtime;
-#[allow(clippy::print_stderr)] // Until its lines are events too (#2570).
 mod team;
 #[cfg(test)]
 mod timeline_bridge_test_support;
@@ -342,6 +346,12 @@ pub struct ServeOptions {
     pub expected_generation: Option<String>,
     pub activation_source_generation: Option<String>,
     pub staged: bool,
+    /// The person's home, whose own Claude login the backend's usage check
+    /// reads beside the registered accounts, and the `HOME` it reads and
+    /// renews every account with (#3202). `None`, as a test passes, checks no
+    /// account: each reads as the home unavailable, so no test reads or
+    /// renews a login of the person running it.
+    pub person_home: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -846,6 +856,8 @@ struct ServiceState {
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
     agent_read_changes: agent_change_feed::AgentChangeTopic,
     agent_mutes: Arc<agent_mute::AgentMutes>,
+    /// Starts that wait for the person to trust their folder.
+    folder_questions: folder_questions::FolderQuestions,
     /// The client outbox's wake signal, read slots and waiting reads.
     client_outbox: client_outbox::OutboxRuntime,
     agent_runtime_recovery_wake: Notify,
@@ -2460,7 +2472,7 @@ fn agent_spawn_preview_failure(
         return BackendDispatchError::terminal(&code);
     }
     let Some(reason) = agent_spawn_api::provider_preflight_reason(&code) else {
-        return code.into();
+        return agent_spawn_preview::account_refusal(code);
     };
     // A preflight refusal follows a validated request, so its provider parses.
     match body
@@ -2503,10 +2515,36 @@ async fn show_agent_spawn(
     Ok(shown)
 }
 
+/// Applies a schedule's or a workflow's start, whose own record has no place
+/// for a wait yet: in a folder its provider doesn't trust it launches, and the
+/// provider asks in its own dialog.
 async fn apply_agent_spawn(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
     body: agent_spawn_apply::AgentSpawnApplyBody,
+) -> Result<Value, BackendDispatchError> {
+    apply_agent_spawn_in(state, authority, body, UntrustedFolder::Launch).await
+}
+
+async fn apply_agent_spawn_in(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    body: agent_spawn_apply::AgentSpawnApplyBody,
+    untrusted_folder: UntrustedFolder,
+) -> Result<Value, BackendDispatchError> {
+    let operation_id = body.operation_id.clone();
+    let applied = apply_agent_spawn_once(state, authority, body, untrusted_folder).await;
+    if applied.is_err() {
+        folder_questions::broke_off(state, &operation_id).await;
+    }
+    applied
+}
+
+async fn apply_agent_spawn_once(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    body: agent_spawn_apply::AgentSpawnApplyBody,
+    untrusted_folder: UntrustedFolder,
 ) -> Result<Value, BackendDispatchError> {
     // The request authority already fences this dispatch to the active service
     // generation. The persisted plan generation identifies its creator; it
@@ -2630,6 +2668,8 @@ async fn apply_agent_spawn(
             project_root: project.root().to_path_buf(),
             project_display_name: project.projection().display_name.clone(),
             workspace_acquirer: state.workspace_acquirer.as_ref(),
+            hold_untrusted_folder: untrusted_folder == UntrustedFolder::Ask
+                && state.folder_questions.hold(state, &receipt).await?,
             launch,
         })
     } else {
@@ -2649,6 +2689,7 @@ async fn apply_agent_spawn(
         }
     }
     let applied = agent_spawn_apply::apply(&state.store, receipt, &body, execution).await?;
+    folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
         // Only New's deterministic identities have a first-note claim.
         if agent_start::is_start(&applied) {
@@ -2995,6 +3036,16 @@ async fn delegate_once(
             .await
             .map_err(workflow_store_error)?;
         drop(binding_guard);
+        // The worker runs on the person's own login, also when the coordinator
+        // doesn't. Where the trust can't be carried, the provider asks.
+        let _ = state
+            .credential_profiles
+            .carry_account_trust(
+                &launch.provider_id,
+                &AgentExecutionProfileV1::ProviderDefault,
+                Path::new(&launch.working_directory),
+            )
+            .await;
         let launched = match workflow_launch::launch_independent(
             state,
             launch.clone(),
@@ -4271,6 +4322,11 @@ async fn dispatch_authorized(
         })
         .await;
     }
+    // Served on this computer's socket alone (`handle_connection`), where the
+    // caller's process is known; every other way it is refused by name.
+    if request.operation == phone_hub::personal_secret::OPERATION {
+        return Err(phone_hub::personal_secret::elsewhere());
+    }
     if let Some(result) = boxed_operation(|| {
         child_result_notices::serve(
             state,
@@ -4493,7 +4549,11 @@ async fn dispatch_authorized(
             let body: agent_spawn_apply::AgentSpawnApplyBody =
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "agent_spawn_apply_request_invalid".to_string())?;
-            boxed_operation(|| apply_agent_spawn(state, &authority, body)).await
+            boxed_operation(|| apply_agent_spawn_in(state, &authority, body, UntrustedFolder::Ask))
+                .await
+        }
+        agent_spawn_discard::OPERATION => {
+            boxed_operation(|| agent_spawn_discard::discard(state, &authority, &request.body)).await
         }
         "agent_spawn.list" => {
             let body: agent_spawn_api::AgentSpawnListBody =
@@ -4504,6 +4564,12 @@ async fn dispatch_authorized(
             })
             .await
             .map_err(Into::into)
+        }
+        folder_questions::LIST => boxed_operation(|| folder_questions::list(state, &request.body))
+            .await
+            .map_err(Into::into),
+        folder_questions::SETTLE => {
+            boxed_operation(|| folder_questions::settle(state, &authority, &request.body)).await
         }
         agent_spawn_host_check::OPERATION => {
             boxed_operation(|| agent_spawn_host_check::read(state, &request.body)).await
@@ -5065,6 +5131,12 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         if request.operation == agent_mute::SUBSCRIBE_OPERATION {
             return agent_mute::handle_subscription(state, reader, request).await;
+        }
+        if request.operation == folder_questions::SUBSCRIBE {
+            return agent_change_feed::handle_subscription(state, reader, request, |state| {
+                state.folder_questions.changes()
+            })
+            .await;
         }
         if request.operation == agent_read::SUBSCRIBE_OPERATION {
             return agent_read::handle_subscription(state, reader, request).await;

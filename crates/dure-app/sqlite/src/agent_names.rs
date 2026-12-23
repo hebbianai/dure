@@ -32,6 +32,9 @@ impl SqliteDomainStore {
                 SELECT 1 FROM agent_runtime_closes AS closed
                 WHERE closed.agent_id = names.agent_id
                   AND json_extract(closed.removal_json, '$.completedAtMs') IS NOT NULL
+            ) AND agent_id NOT IN (
+                SELECT json_extract(receipt_json, '$.plan.agentId') FROM agent_spawn_receipts
+                WHERE json_extract(receipt_json, '$.state') = 'failed'
             )
         "#,
         )

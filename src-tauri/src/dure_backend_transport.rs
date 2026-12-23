@@ -7,6 +7,7 @@
 //! uses too. Domain merge and retry policy stays in each web client, while the
 //! daemonless CLI keeps its independent one-shot transport.
 
+mod alone;
 mod one_machine;
 mod operation_capability;
 mod profile_fit;
@@ -434,6 +435,11 @@ impl DureBackendTransportState {
         body: &Value,
         follows_selected_generation: bool,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
+        if served_alone(operation.name) {
+            return self
+                .request_alone(root, route, selected, operation, body)
+                .await;
+        }
         let input_origin = declared_input_origin(selected, operation.input_origin);
         let mut required_capabilities = required_capabilities(
             selected,

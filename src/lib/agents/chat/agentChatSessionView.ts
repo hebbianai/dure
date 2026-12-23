@@ -12,6 +12,12 @@ import type {
 } from "@/lib/agents/chat/agentConversationContract";
 import type { ProviderConversationActivity } from "@/lib/ipc/conversations";
 
+/** Puts retained input back into a draft. False leaves it retained. */
+export type RestoreRetainedInput = (
+	input: string,
+	clientMessageId: string,
+) => unknown;
+
 type AgentChatSessionPhase = "detached" | "connecting" | "ready" | "error";
 
 /** A refusal from the backend, as it said it: its code and its message. */
@@ -45,6 +51,10 @@ export interface AgentChatSessionSnapshot {
 	savingGoal: boolean;
 	goalError?: string;
 	retryTurnAvailable: boolean;
+	/** The failed turn (`latestFailure.itemId`) whose message was sent again.
+	 * A read from before that send still names the failure, and must not
+	 * invite a second one. */
+	resentFailureItemId?: string;
 	answeringRequestId?: string;
 	interrupting: boolean;
 	loadingOlder: boolean;
@@ -148,18 +158,29 @@ interface AgentChatSessionActions {
 	/** Into the running turn while one runs, a new turn otherwise, and the
 	 * conversation's queue at a turn boundary. A send the session cannot
 	 * confirm is retained, offered as Retry or Edit; input it neither
-	 * delivered nor retained goes back through `restore` with the error. */
+	 * delivered nor retained goes back through `restore` with the error.
+	 * `editOf` is the input ID of the Work message this one edits. */
 	send(
 		input: string,
 		restore?: (input: string, error: unknown) => void,
+		editOf?: string,
 	): Promise<void>;
+	/** Sends the latest failed turn's own message again, at most once for
+	 * that failure (`canResendFailedTurn`). */
+	resendFailedTurn(): Promise<void>;
 	dequeueMessage(
 		clientMessageId: string,
 		restore?: (input: string) => boolean,
 	): Promise<string>;
 	loadMoreQueued(): Promise<void>;
 	retryTurn(): Promise<void>;
-	editRetryableTurn(restore: (input: string) => void): Promise<void>;
+	/** Returns the send kept unconfirmed to its draft. `forExit` names the
+	 * provider's exit a composer returns it for with nobody asking: the
+	 * session does that once per exit, whichever of its composers asks. */
+	editRetryableTurn(
+		restore: RestoreRetainedInput,
+		forExit?: string,
+	): Promise<void>;
 	answerPending(requestId: string, answer: unknown): Promise<void>;
 	interrupt(): Promise<void>;
 	/** Restarts the exited provider on the same conversation. */

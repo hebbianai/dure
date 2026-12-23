@@ -7,6 +7,8 @@
 use super::alerts::AlertOwner;
 use super::kept_boxes::KeptBoxes;
 use super::kept_layout::KeptLayout;
+use crate::backend_log;
+use crate::backend_log::event::{Reason, SystemRefusal as _, screen_socket_failed};
 use crate::backend_runtime_root::BackendRuntimeRoot;
 use crate::private_driver_socket::{bind_endpoint, cleanup_socket};
 use crate::{ControlPlaneError, peer_uid};
@@ -143,13 +145,15 @@ impl ScreenHost {
         cleanup_socket(&self.path);
         let bound = self
             .address()
-            .map_err(|error| error.to_string())
-            .and_then(|address| bind_endpoint(&address).map_err(str::to_string));
+            .map_err(|error| screen_socket_failed(None, error.system_code()))
+            .and_then(|address| {
+                bind_endpoint(&address).map_err(|code| screen_socket_failed(Reason::of(code), None))
+            });
         match bound {
             Ok(listener) => {
                 self.listening = Some(tokio::spawn(accept(listener, Arc::clone(&self.link))));
             }
-            Err(error) => eprintln!("[phone-hub] Could not listen for the screen: {error}"),
+            Err(failed) => backend_log::record(failed),
         }
     }
 

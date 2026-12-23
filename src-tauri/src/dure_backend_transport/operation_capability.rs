@@ -406,6 +406,8 @@ mod tests {
             [
                 "agent_runtime.native_session.resolve.v1",
                 "agent_spawn.cloud_environments",
+                "agent_spawn.folder_question.settle",
+                "agent_spawn.folder_questions",
                 "client_link.consent.ask",
                 "client_link.consent.put",
                 "client_link.consent.remove",
@@ -415,6 +417,7 @@ mod tests {
                 "client_link.relay.put",
                 "client_link.relay.remove",
                 "provider_credential_profile.clear_name",
+                "provider_credential_profile.forget",
                 "provider_credential_profile.rename",
                 "provider_credential_profile.servers.copy",
                 "provider_credential_profile.servers.list",
@@ -437,6 +440,7 @@ mod tests {
             "client_link.v1",
             "client_link.relay.v1",
             "provider_credential_profile.clear_name.v1",
+            "provider_credential_profile.forget.v1",
             "provider_credential_profile.rename.v1",
             "provider_credential_profile.servers.v1",
         ] {

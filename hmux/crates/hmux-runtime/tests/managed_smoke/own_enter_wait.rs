@@ -108,7 +108,7 @@ fn report_working(fixture: &UnixAgentPromptFixture, sequence: u64) {
 
 /// Waits until the Host sees the program's status in `expected`.
 fn shows(fixture: &UnixAgentPromptFixture, expected: ProgramStatusState) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let connection = fixture
             .created

@@ -108,7 +108,9 @@ async function leaveRecovery(
  * can't make sure it did, the account stays (`recovery_failed`). An
  * account whose sign-in Dure keeps is then removed with it in a pane
  * (`unopened` when no pane could open); another keeps its folder and login,
- * and the name its backend keeps goes.
+ * and the name its backend keeps goes. Either way the backend forgets the
+ * account's own ID (#3202), so it stops checking the account's usage and a
+ * phone no longer offers it; agents running on it keep running.
  */
 export async function removeAccountFromApp(
 	account: AccountProfile,
@@ -126,7 +128,10 @@ export async function removeAccountFromApp(
 		!openProviderAccountRemoval(account)
 	)
 		return "unopened";
+	// The backend finds the name by the account's ID, so the name goes first;
+	// the removal queues the forget of the ID, which the account publication
+	// sends (#3202).
+	await forgetAccountName(account, snapshots).catch(() => {});
 	useStore.getState().removeAccount(account.id);
-	void forgetAccountName(account, snapshots);
 	return "removed";
 }

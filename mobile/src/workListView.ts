@@ -16,6 +16,7 @@ import iconPlus from "./assets/icon-plus-lg.svg";
 import iconSearch from "./assets/icon-search.svg";
 import iconSettings from "./assets/icon-settings.svg";
 import iconX from "./assets/icon-x.svg";
+import type { ChatRequestAnswer } from "./agentChatPending";
 import type { ApprovalAnswer } from "./chat";
 import { agentDot, element, glyph, groupHeading, loader, withMessageLang } from "./dom";
 import type { NeedsYouCard } from "./homeProjection";
@@ -47,10 +48,12 @@ import {
 } from "./workList";
 import {
 	renderApprovalRow,
+	renderQuestionRow,
 	type WaitActions,
 	waitExited,
 	waitParts,
 	waitShown,
+	waitsInline,
 	waitsOnApproval,
 } from "./workWaits";
 import "./workList.css";
@@ -60,6 +63,8 @@ export interface WorkRowsModel {
 	readonly now: number;
 	/** This phone's answers to the rows' approvals, by `needsYouKey`. */
 	readonly approvalAnswers: Readonly<Record<string, ApprovalAnswer>>;
+	/** This phone's answers to chat-owned agent requests, by `needsYouKey`. */
+	readonly chatAnswers?: Readonly<Record<string, ChatRequestAnswer>>;
 	/** The session this phone is attaching to, whose row shows the loader. */
 	readonly opening?: string;
 	/** The conversation the list stands over, which its row shows open. */
@@ -231,13 +236,23 @@ function press(item: WorkItem, actions: WorkRowsActions): (() => void) | undefin
 function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsActions, under = false): HTMLElement {
 	const view = item.view;
 	const card = item.card;
-	if (card && waitsOnApproval(card) && waitShown(card, model.approvalAnswers)) {
+	const chatAnswers = model.chatAnswers ?? {};
+	if (card && waitsInline(card) && waitShown(card, model.approvalAnswers, chatAnswers)) {
+		const approval = waitsOnApproval(card);
 		const head = element("div", "work-approval__head");
 		head.append(lead({ ...item, waits: true }, false), element("span", "work-approval__agent", name(item)));
-		head.append(element("span", "work-approval__tag", t("agents.status.approvalRequired")));
+		head.append(
+			element(
+				"span",
+				"work-approval__tag",
+				t(approval ? "agents.status.approvalRequired" : "agents.status.awaitingInput"),
+			),
+		);
 		const when = time(item, model.now);
 		if (when) head.append(when);
-		return renderApprovalRow(card, model.approvalAnswers, actions, head);
+		return approval
+			? renderApprovalRow(card, model.approvalAnswers, actions, head, chatAnswers)
+			: renderQuestionRow(card, model.approvalAnswers, actions, head, chatAnswers);
 	}
 	const waits = item.waits;
 	const item$ = element("li", waits ? "work-row work-row--waits" : "work-row");

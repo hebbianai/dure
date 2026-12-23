@@ -12,6 +12,7 @@
  */
 
 import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
+import type { AgentRemoveOutcome } from "../agentRemoveWire";
 import type { BackgroundWorkAnswer } from "../backgroundWork";
 import type { ServerReport } from "../census";
 import type {
@@ -602,6 +603,14 @@ const handlers: Record<string, Handler> = {
       detail: "The demo has no agent conversations.",
     };
   },
+  hub_agent_question_answer: (args): AgentPromptAnswer => {
+    hubState(str(args, "id"));
+    return {
+      state: "refused",
+      code: "unsupported_runtime",
+      detail: "The demo has no agent conversations.",
+    };
+  },
   // Demo server sessions are shells, so the phone never opens their Chat;
   // asked anyway, the server answers as one with nothing to serve.
   ssh_conversation_transcript: (): ConversationTranscriptAnswer => ({
@@ -657,6 +666,17 @@ const handlers: Record<string, Handler> = {
     const { [rule.field]: _previous, ...session } = state.sessions[index];
     state.sessions[index] = setting[rule.value] === true ? { ...session, [rule.field]: true } : session;
     return { applied: true, detail: null, code: null };
+  },
+  hub_remove_agent: (args): AgentRemoveOutcome => {
+    const state = hubState(str(args, "id"));
+    const input = record(args, "input");
+    const agentId = str(input, "agentId");
+    const index = state.sessions.findIndex(
+      (session) => session.id === agentId && session.kind === "agent",
+    );
+    if (index < 0) return { removed: false, detail: null, code: "agent_unknown" };
+    state.sessions.splice(index, 1);
+    return { removed: true, detail: null, code: null };
   },
   hub_list: (): HubRow[] => hubs.map((state) => ({ ...state.hub.row })),
   hub_open: (args) => {
@@ -781,6 +801,7 @@ const LATENCY_MS: Record<string, number> = {
   hub_session_accounts: 300,
   hub_switch_session_account: 1_000,
   hub_set_agent_setting: 300,
+  hub_remove_agent: 350,
   attach_session: 420,
   attach_hub_session: 380,
   add_ssh_host: 900,

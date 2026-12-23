@@ -40,6 +40,7 @@ export const app: Record<string, string> = {
 	"app.quickMessage.opening": "正在打开 Dure…",
 	"app.quickMessage.opensInDure": "在 Dure 中打开",
 	"app.quickMessage.title": "快速消息",
+	"app.quickMessage.commandInDure": "{command} 在 Dure 中运行",
 	"app.renderFailure.description": "渲染时发生错误。你的会话仍在运行，请重试。",
 	"app.renderFailure.reportError": "报告错误",
 	"app.renderFailure.reportLoadFailed": "无法加载错误报告视图：{error}",

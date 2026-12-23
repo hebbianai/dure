@@ -12,6 +12,7 @@ use super::listener::TlsConnection;
 use super::permission::PhonePermission;
 use super::server::{GatewayProcess, ServedHub};
 use super::terminal_width::{self, ConnectionObserver, Direction};
+use super::trouble::{HubTrouble, TerminalStep, report};
 use hebbian_bounded_process::{CommandSpec, person_launch};
 use hmux_client::gateway_invocation;
 use hmux_client::transport::DEFAULT_MAX_FRAME_BYTES;
@@ -32,20 +33,35 @@ pub(super) fn serve(tls: TlsConnection, hub: &ServedHub<'_>, writable: bool, box
             .map(|widths| widths.connect(terminal_width::Route::local()));
         serve_gateway(tls, gateway, writable, observer, hub);
     } else if let Some(host) = hub.source.remote_host(box_id) {
-        match hub.source.remote_gateway(&host, writable, &asked) {
-            Ok(gateway) => {
-                let observer = hub
-                    .terminal_widths
-                    .map(|widths| widths.connect(terminal_width::Route::remote(host.id.clone())));
-                if let Some(connection) = hub.connection {
-                    let ends = Arc::clone(&gateway.interrupt);
-                    connection.ends_with(move || ends.interrupt());
-                }
-                serve_remote_gateway(tls, gateway, observer, asked);
+        // Whoever could not open it reported why.
+        if let Ok(gateway) = hub.source.remote_gateway(&host, writable, &asked) {
+            let observer = hub
+                .terminal_widths
+                .map(|widths| widths.connect(terminal_width::Route::remote(host.id.clone())));
+            if let Some(connection) = hub.connection {
+                let ends = Arc::clone(&gateway.interrupt);
+                connection.ends_with(move || ends.interrupt());
             }
-            Err(error) => eprintln!("[hub] Could not open the remote Hmux gateway: {error}"),
+            serve_remote_gateway(tls, gateway, observer, asked);
         }
     }
+}
+
+/// Report that a phone that is still there gets no terminal of another Host,
+/// with the code for why, if there is one.
+pub(crate) fn other_host_not_opened(
+    asked: &PhonePermission,
+    why: Option<&'static str>,
+    words: &dyn std::fmt::Display,
+) {
+    if asked.holds() {
+        not_opened(TerminalStep::OtherHost(why), None, words);
+    }
+}
+
+/// The phone only sees that its terminal closed.
+fn not_opened(step: TerminalStep, errno: Option<i32>, words: &dyn std::fmt::Display) {
+    report(HubTrouble::Terminal(step), errno, words);
 }
 
 fn serve_remote_gateway(
@@ -146,13 +162,13 @@ fn serve_gateway(
     hub: &ServedHub<'_>,
 ) {
     if let Some(Err(detail)) = gateway.verify.as_ref().map(|check| check()) {
-        eprintln!("[hub] Did not start hmux mobile-gateway: {detail}");
+        not_opened(TerminalStep::Verify, None, &detail);
         return;
     }
     let mut command = match gateway_command(gateway, writable) {
         Ok(command) => command,
         Err(detail) => {
-            eprintln!("[hub] Did not start hmux mobile-gateway: {detail}");
+            not_opened(TerminalStep::Capabilities, None, &detail);
             return;
         }
     };
@@ -164,7 +180,7 @@ fn serve_gateway(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            eprintln!("[hub] Could not start hmux mobile-gateway: {error}");
+            not_opened(TerminalStep::Start, error.raw_os_error(), &error);
             return;
         }
     };

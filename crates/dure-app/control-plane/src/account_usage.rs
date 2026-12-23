@@ -1,7 +1,7 @@
 //! The backend's own check of its Claude accounts' usage (#3202). A build
 //! whose capability list says [`CAPABILITY`] checks the accounts registered
-//! in its Dure home while it is the authority, as the app checks its own,
-//! and the app beside it defers to it
+//! in its Dure home, and the person's own login, while it is the authority,
+//! as the app checks its own, and the app beside it defers to it
 //! (`src-tauri/src/account_usage_collector.rs`). The check runs
 //! in the shared engine (`dure_provider_profile::usage_check`); this module
 //! gives it the backend's home, catalog and authority.
@@ -55,12 +55,20 @@ pub(crate) fn checks() -> bool {
         .any(|capability| capability == CAPABILITY)
 }
 
-/// The backend's Dure home, where the app beside it reads the readings.
-struct BackendHome(PathBuf);
+/// The backend's Dure home, where the app beside it reads the readings, and
+/// the person's home it was started with (`ServeOptions::person_home`).
+struct BackendHome {
+    root: PathBuf,
+    person: Option<PathBuf>,
+}
 
 impl UsageHome for BackendHome {
     fn root(&self) -> Result<PathBuf, String> {
-        Ok(self.0.clone())
+        Ok(self.root.clone())
+    }
+
+    fn person_home(&self) -> Option<PathBuf> {
+        self.person.clone()
     }
 
     fn keep_private(&self, root: &Path) -> std::io::Result<()> {
@@ -70,7 +78,9 @@ impl UsageHome for BackendHome {
 }
 
 /// The accounts a round reads: those registered here, the one list of a
-/// backend's accounts, and the person's own login in `home`. A folder is
+/// backend's accounts, and the person's own login in `home`. Without a
+/// `home` that login is still listed, with no folder, as it always is: a
+/// check with no person's home reads none of them. A folder is
 /// read once, under the first ID registered for it, however many there
 /// are: whoever reads a reading finds it by the folder it names (#2859).
 /// An account whose folder is gone is kept under its own ID. At most
@@ -115,31 +125,39 @@ fn catalog_of<R: AccountUsageReader>(
     catalog
 }
 
-/// The registry's Claude accounts, or `None` when it can't be read: a
-/// catalog read as empty would drop every reading.
-async fn claude_catalog(state: Arc<ServiceState>) -> Option<Catalog> {
+/// The registry's Claude accounts and the login in `person_home`, or `None`
+/// when the registry can't be read: a catalog read as empty would drop every
+/// reading.
+async fn claude_catalog(state: Arc<ServiceState>, person_home: Option<&Path>) -> Option<Catalog> {
     let provider = ProviderIdV1::new("claude").ok()?;
     let registered = state
         .credential_profiles
         .registered_folders(&provider)
         .await
         .ok()?;
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    Some(catalog_of::<ClaudeUsage>(registered, home.as_deref()))
+    Some(catalog_of::<ClaudeUsage>(registered, person_home))
 }
 
-/// Checks the Claude accounts while this backend is the authority, until
-/// `closing` says to stop. Not among the tasks that are cut off: it is told to
-/// close and ends once a login renewal under way has, so a renewal it began
-/// is never cut.
-pub(crate) async fn check_when_active(state: Arc<ServiceState>, closing: watch::Receiver<bool>) {
+/// Checks the Claude accounts, the login in `person_home` among them, while
+/// this backend is the authority, until `closing` says to stop. With no
+/// `person_home` each account reads as the home unavailable. Not among the
+/// tasks that are cut off: it is told to close and ends once a login renewal
+/// under way has, so a renewal it began is never cut.
+pub(crate) async fn check_when_active(
+    state: Arc<ServiceState>,
+    person_home: Option<PathBuf>,
+    closing: watch::Receiver<bool>,
+) {
     if !checks() {
         return;
     }
-    let accounts = ProviderAccounts::<ClaudeUsage>::new(Arc::new(BackendHome(state.home.clone())));
+    let accounts = ProviderAccounts::<ClaudeUsage>::new(Arc::new(BackendHome {
+        root: state.home.clone(),
+        person: person_home.clone(),
+    }));
     follow(
         &accounts,
-        || claude_catalog(Arc::clone(&state)),
+        || claude_catalog(Arc::clone(&state), person_home.as_deref()),
         || state.is_mutation_authority(),
         closing,
         PACES,
@@ -183,8 +201,9 @@ async fn follow<R: AccountUsageReader, Read: Future<Output = Option<Catalog>>>(
                             None,
                         ));
                     }
-                    // A host that starts checking checks at once: a wake now
-                    // would run a second round right after that one.
+                    // A host about to start checking goes on from this catalog
+                    // and the file's readings: a wake would only cut short
+                    // what they hold for.
                     if changed && accounts.checks_here() {
                         accounts.wake();
                     }

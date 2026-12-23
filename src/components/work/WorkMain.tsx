@@ -1,5 +1,6 @@
 import { WorkConversationColumns } from "@/components/work/WorkConversationColumns";
 import { WorkNewComposer } from "@/components/work/WorkNewComposer";
+import { WorkRecoveryRiskBanner } from "@/components/work/WorkRecoveryRiskBanner";
 import { useWorkConversations } from "@/components/work/useWorkConversations";
 import { WindowContentPainted } from "@/components/workspace/WindowContentPainted";
 import { t } from "@/lib/i18n";
@@ -14,20 +15,23 @@ export function WorkMain() {
 	return (
 		<div
 			data-slot="work-main"
-			className="pane-card-surface absolute inset-0 flex overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane"
+			className="pane-card-surface absolute inset-0 flex flex-col overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane"
 		>
-			{newOpen || (!selected && !waiting) ? (
-				<section className="flex min-h-0 min-w-0 flex-1 flex-col">
-					<header className="flex h-10 shrink-0 items-center border-b border-glass-hairline px-4">
-						<h1 className="m-0 text-xs font-medium">{t("work.new.title")}</h1>
-					</header>
-					<WorkNewComposer
-						onCancel={() => useWorkNewStore.getState().close()}
-					/>
-				</section>
-			) : (
-				<WorkConversationColumns />
-			)}
+			<WorkRecoveryRiskBanner />
+			<div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+				{newOpen || (!selected && !waiting) ? (
+					<section className="flex min-h-0 min-w-0 flex-1 flex-col">
+						<header className="flex h-10 shrink-0 items-center border-b border-glass-hairline px-4">
+							<h1 className="m-0 text-xs font-medium">{t("work.new.title")}</h1>
+						</header>
+						<WorkNewComposer
+							onCancel={() => useWorkNewStore.getState().close()}
+						/>
+					</section>
+				) : (
+					<WorkConversationColumns />
+				)}
+			</div>
 			{/* While Work is in front, it is what this window exists to show. */}
 			<WindowContentPainted />
 		</div>

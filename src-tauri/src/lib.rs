@@ -45,6 +45,7 @@ mod existing_worktree;
 mod external_workspace;
 mod feedback_capture;
 mod files;
+mod folder_trust;
 #[cfg(not(target_os = "macos"))]
 mod freedesktop_notifications;
 mod full_window;
@@ -215,6 +216,7 @@ const APP_FEATURES: &[&str] = &[
     // A registered Host's unknown key waits for a person on a card, who
     // accepts or declines it (#1787).
     "ssh.host-key-asks-v1",
+    "folder-trust.answers-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
     // A Host's own listening ports, and loopback forwards to them (#1944).
@@ -2453,6 +2455,7 @@ pub fn run() {
             hub::commands::hub_start_agent_result,
             hub::commands::hub_session_account_result,
             hub::commands::hub_agent_setting_result,
+            hub::commands::hub_agent_remove_result,
             remote_hmux::remote_hmux_pane_depart_gracefully,
             remote_ports::remote_ports_list,
             remote_ports::remote_port_forwards,
@@ -2576,7 +2579,10 @@ pub fn run() {
             agent_naming::agent_name_suggestion,
             session_credentials::credential_session_bindings,
             claude_collector::claude_collector_status,
-            codex_trust::codex_trust_workspace,
+            codex_trust::trust_project_folder,
+            folder_trust::folder_trust_give,
+            folder_trust::folder_trust_given,
+            folder_trust::folder_trust_take_back,
             design_mode::design_mode_open_browser,
             design_mode::design_mode_screenshot,
             design_mode::design_mode_close_browser,

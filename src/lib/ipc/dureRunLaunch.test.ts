@@ -144,6 +144,40 @@ describe("readRunLaunch", () => {
 		});
 	});
 
+	it("preserves optional executionProfile and structured interactionSessionId when the receipt carries them", async () => {
+		const value = receipt("structured_protocol");
+		const executionProfile = {
+			kind: "credential_reference" as const,
+			reference_id: "account-work",
+			credential_generation: "generation-1",
+		};
+		(value.plan.request as Record<string, unknown>).executionProfile = executionProfile;
+		(value.completed[1] as { evidence: Record<string, unknown> }).evidence.binding = {
+			schemaVersion: 1,
+			agentId: "agent-area",
+			providerId: "claude",
+			executionProfile,
+			interactionSessionId: "interaction-area",
+			providerConversationRef: "conversation-1",
+			runtime: {
+				runtimeGeneration: "runtime-gen-1",
+				providerEpoch: "provider-epoch-1",
+			},
+			timelineEpoch: "timeline-epoch-1",
+			bindingRevision: 1,
+			historyComplete: true,
+			createdAtMs: 1_797_000_000_000,
+			updatedAtMs: 1_797_000_000_000,
+		};
+		answer.receipt = value;
+		await expect(readRunLaunch(authority, "agent-area", "spawn-area")).resolves.toEqual({
+			interactionProfile: "structured_protocol",
+			...common,
+			executionProfile,
+			interactionSessionId: "interaction-area",
+		});
+	});
+
 	it.each<[string, (value: ReturnType<typeof receipt>) => void]>([
 		[
 			"another Agent's",
@@ -161,6 +195,34 @@ describe("readRunLaunch", () => {
 			"without a name",
 			(value) => {
 				Reflect.deleteProperty(value.plan.request, "agentName");
+			},
+		],
+		[
+			"with an invalid executionProfile",
+			(value) => {
+				(value.plan.request as Record<string, unknown>).executionProfile = { kind: "unknown" };
+			},
+		],
+		[
+			"with a structured launch binding for another Agent",
+			(value) => {
+				(value.completed[1] as { evidence: Record<string, unknown> }).evidence.binding = {
+					schemaVersion: 1,
+					agentId: "agent-other",
+					providerId: "claude",
+					executionProfile: { kind: "provider_default" },
+					interactionSessionId: "interaction-area",
+					providerConversationRef: null,
+					runtime: {
+						runtimeGeneration: "runtime-gen-1",
+						providerEpoch: "provider-epoch-1",
+					},
+					timelineEpoch: "timeline-epoch-1",
+					bindingRevision: 1,
+					historyComplete: true,
+					createdAtMs: 1_797_000_000_000,
+					updatedAtMs: 1_797_000_000_000,
+				};
 			},
 		],
 		[

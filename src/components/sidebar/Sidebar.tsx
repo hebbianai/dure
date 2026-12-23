@@ -12,7 +12,11 @@ import { TeamChannelsSidebar } from "@/components/team/flows/TeamFlowsEntry";
 import { WorkPane } from "@/components/work/WorkPane";
 import { FirstStartGuidance } from "@/components/work/FirstStartGuidance";
 import type { PageId } from "@/components/settings/settingsNav";
-import { onCloseSettings, onOpenSettings } from "@/lib/settings/settingsBus";
+import {
+  onCloseSettings,
+  onOpenSettings,
+  type OpenSettingsTarget,
+} from "@/lib/settings/settingsBus";
 import {
   pluginSidebarContainerKey,
   selectPluginSidebarContainer,
@@ -88,6 +92,7 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
     return () => window.clearTimeout(timer);
   }, []);
   const [settingsPage, setSettingsPage] = useState<PageId | undefined>();
+  const [settingsTarget, setSettingsTarget] = useState<OpenSettingsTarget | undefined>();
   const {
     containers: pluginViewContainers,
     loadState: pluginCatalogLoadState,
@@ -112,8 +117,9 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
   // 다른 컴포넌트(사용량 배지 등)의 '설정 열기' 요청 — 지정 페이지로 연다.
   useEffect(
     () =>
-      onOpenSettings((page) => {
+      onOpenSettings((page, target) => {
         setSettingsPage(page as PageId | undefined);
+        setSettingsTarget(target);
         setSettingsOpen(true);
       }),
     [],
@@ -240,7 +246,12 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
         <Suspense fallback={null}>
           <LazySettingsDialog
             initialPage={settingsPage}
-            onClose={() => setSettingsOpen(false)}
+            initialServer={settingsTarget?.server}
+            initialProvider={settingsTarget?.provider}
+            onClose={() => {
+              setSettingsOpen(false);
+              setSettingsTarget(undefined);
+            }}
           />
         </Suspense>
       )}

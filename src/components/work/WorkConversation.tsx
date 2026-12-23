@@ -1,9 +1,6 @@
-import { CHAT_ATTACHMENTS_UNAVAILABLE } from "@/lib/agents/chat/chatAttachmentTarget";
-import { remoteCloudSession } from "../../../cli/lib/contracts/remote-cloud.mjs";
 import { claudeCloudSession } from "../../../cli/lib/contracts/claude-cloud.mjs";
 import { Button } from "@/components/ui/button";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
-import { cloudProvider } from "@/lib/work/cloudPlace";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
@@ -13,7 +10,6 @@ import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
 import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
-import { useChatAttachmentTarget } from "@/components/agents/chat/useChatAttachmentTarget";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
@@ -30,6 +26,7 @@ import { DismissContinuedNote } from "@/components/sessions/ContinuedConversatio
 import { useContinuedConversationNote } from "@/components/sessions/useContinuedConversationNote";
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
 import { TerminalView } from "@/components/terminal/TerminalView";
+import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useAgentPaneLaunchSelection } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -43,6 +40,7 @@ import {
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
+import { workPromptRecord, workPromptShown } from "@/lib/work/workRowBox";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
 
@@ -146,20 +144,20 @@ function WorkChatConversation({
 	// The window's shared lease on the session: the pane, its large window
 	// and this column read and send through the same controller.
 	const session = useAgentChatSession(agent.id, profile);
-	const cloud =
-		session.page?.place?.kind === "cloud" && cloudProvider(agent.provider);
+	// What the column's composer takes: its cloud, where its files go and
+	// the pills of the agent's pane, while that pane is in this window. Like
+	// a shared conversation, the column runs no other pane controls: it has
+	// no recovery or new conversation, and its team is the managed list
+	// above, so there is no team line.
+	const {
+		cloud,
+		remote,
+		disabled: lostThread,
+		attachmentTarget,
+		launchSelection,
+	} = useWorkChatComposerInputs(agent, session, launchPaneId);
 	const hosted = claudeCloudSession(session.page?.place, session.page);
-	const remote = remoteCloudSession(session.page?.place, session.page);
 	const resultLink = hosted?.result;
-	const lostThread = Boolean(
-		cloud &&
-			!remote &&
-			session.page &&
-			!session.page.activeTurn &&
-			!session.page.binding.providerConversationRef,
-	);
-	const localTarget = useChatAttachmentTarget(agent);
-	const attachmentTarget = cloud ? CHAT_ATTACHMENTS_UNAVAILABLE : localTarget;
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const identity = session.draftIdentity;
 	// A runtime change that did not start the Agent stops every surface's
@@ -175,20 +173,15 @@ function WorkChatConversation({
 			if (step === "resume") repair.resume();
 		},
 	};
-	// The model, effort and permissions of the agent's pane, while that pane
-	// is in this window: every pick runs there (#2718). Like a shared
-	// conversation, the column runs no other pane controls: it has no
-	// recovery or new conversation, and its team is the managed list above,
-	// so there is no team line.
-	const launchSelection = useAgentPaneLaunchSelection(
-		cloud ? undefined : launchPaneId,
-	);
 	return (
 		<AgentChatTranscript
 			session={session}
 			typography={{ fontSize, lineHeight }}
 			attachmentTarget={attachmentTarget}
 			offersModelPicker={launchSelection !== undefined}
+			composerClosed={
+				lostThread || launchSelection?.presentation.switching === true
+			}
 			renderPending={
 				hideRequestCards
 					? () => null
@@ -377,9 +370,11 @@ function WorkNativeTranscript({
 	});
 	const { fontSize, lineHeight } = useChatContentTypography();
 	// Keep following the provider while the terminal is showing. A readable
-	// first page replaces it without reopening the side view.
-	if (!page || (!page.rows.length && !page.liveText.length && !page.hasMore)) {
-		const pending = page === undefined && !readFailure;
+	// first page replaces it without reopening the side view. The quick
+	// message box offers the agent's composer by the same two rules.
+	const shown = workPromptShown(page, !!readFailure);
+	if (!page || shown !== true) {
+		const pending = shown === "reading";
 		if (live) {
 			return (
 				<>
@@ -404,24 +399,26 @@ function WorkNativeTranscript({
 			</>
 		);
 	}
+	const composer = workPromptRecord(record, state);
 	const prompt = live ? (
 		<>
 			<WorkContinuedNote agent={agent} />
-			{held ?? (
-				<NativeAgentChatComposer
-					agent={agent}
-					runtime={live.runtime}
-					state={state}
-					chat={chat}
-					paneId={paneId}
-					launchSelection={launchSelection}
-					onOpenLaunchPane={() => revealAgent(agent.id)}
-					onContinueInTerminal={onShowTerminal ?? onOpenLargeWindow}
-					placeholder={composerPlaceholder}
-					ariaLabel={composerLabel}
-					hideRequestCards={hideRequestCards}
-				/>
-			)}
+			{held ??
+				(composer && (
+					<NativeAgentChatComposer
+						agent={agent}
+						runtime={composer.runtime}
+						state={state}
+						chat={chat}
+						paneId={paneId}
+						launchSelection={launchSelection}
+						onOpenLaunchPane={() => revealAgent(agent.id)}
+						onContinueInTerminal={onShowTerminal ?? onOpenLargeWindow}
+						placeholder={composerPlaceholder}
+						ariaLabel={composerLabel}
+						hideRequestCards={hideRequestCards}
+					/>
+				))}
 		</>
 	) : (
 		<WorkEndedSession agent={agent} paneId={paneId} />

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { noChoices, organizeWorkRows } from "@/lib/work/workSections";
 import type { WorkRow } from "@/components/work/useWorkConversations";
@@ -13,6 +13,8 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { compactDuration } from "@/lib/ui/moment";
+import type { FailedStart } from "@/lib/work/failedStart";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
@@ -34,6 +36,7 @@ vi.mock("@/components/work/useWorkConversations", () => ({
 }));
 
 import { WorkConversationList } from "@/components/work/WorkConversationList";
+import { WORK_ROW_HOVER_DELAY_MS } from "@/components/work/WorkRowHoverCard";
 
 afterEach(() => {
 	cleanup();
@@ -99,6 +102,33 @@ describe("the Work list's rows (#2970)", () => {
 			expect(named(key).querySelector(".bg-status-warn")).toBeNull();
 			expect(named(key).textContent).not.toContain(t("work.conversations.unread", { count: 0 }));
 		}
+	});
+});
+
+describe("a Work row whose agent never started (#3532)", () => {
+	afterEach(() => useFailedStarts.setState(useFailedStarts.getInitialState(), true));
+
+	it("says so in place of the newest words, never as running, and tries again from the row", () => {
+		const retry = vi.fn(async () => {});
+		listed.rows = [{ ...row("lost", 0), waits: true, startWaits: true }, row("fine", 0)];
+		useFailedStarts.setState({ starts: new Map([["lost", {} as FailedStart]]), retry });
+		render(<WorkConversationList />);
+		const button = screen.getByText(t("work.conversations.notStartedMessageWaits")).closest("button") as HTMLButtonElement;
+		expect(button.textContent).toContain("lost");
+		expect(button.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe("attention");
+		expect(screen.queryByText("lost says")).toBeNull();
+		expect(dotTone("fine")).toBeUndefined();
+		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
+		expect(retry).toHaveBeenCalledExactlyOnceWith("lost", "local");
+	});
+
+	it("says no message waits once nothing can go on with it", () => {
+		listed.rows = [row("lost", 0)];
+		useFailedStarts.setState({ starts: new Map([["lost", { onlyRemove: true } as FailedStart]]) });
+		render(<WorkConversationList />);
+		const button = screen.getByText(t("work.conversations.notStarted")).closest("button") as HTMLButtonElement;
+		expect(button.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe("neutral");
+		expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
 	});
 });
 
@@ -354,5 +384,63 @@ describe("the mark on a Work row (#2651)", () => {
 		expect(sign.compareDocumentPosition(named("kept").querySelector("time") as Element)).toBe(
 			Node.DOCUMENT_POSITION_FOLLOWING,
 		);
+	});
+});
+
+describe("hovering a Work row", () => {
+	it("shows the row's full title, repository, branch, and environment after the hover delay and dismisses on leave", async () => {
+		vi.useFakeTimers();
+		try {
+			useStore.setState({
+				projects: [
+					{
+						id: "proj-dure",
+						name: "dure",
+						path: "/work/dure",
+						kind: "local",
+						isRepo: true,
+						repositoryKey: "github.com/hebbianai/dure",
+					},
+				],
+				sshHosts: [],
+				agentRuntimeLaunchPresentation: {},
+			});
+			const agent = agentFixture({
+				id: "hover-row",
+				provider: "claude",
+				projectId: "proj-dure",
+				branch: "feat/hover-summary",
+			});
+			listed.rows = [
+				{
+					...row("hover-row", 0),
+					agent: {
+						id: "hover-row",
+						profile: "local",
+						managed: false,
+						leads: false,
+						needsPerson: false,
+						session: "live",
+						app: agent,
+					},
+				},
+			];
+			render(<WorkConversationList />);
+			const button = named("hover-row");
+			const wrapper = button.parentElement as HTMLElement;
+			const move = new Event("pointermove", { bubbles: true, cancelable: true });
+			Object.assign(move, { pointerType: "mouse", buttons: 0 });
+			fireEvent(wrapper, move);
+			await act(() => vi.advanceTimersByTimeAsync(WORK_ROW_HOVER_DELAY_MS));
+			const card = document.querySelector("[data-slot='work-row-hover-card']");
+			expect(card?.textContent).toContain("hebbianai/dure");
+			expect(card?.textContent).toContain("feat/hover-summary");
+			expect(card?.textContent).toContain(t("common.backend.thisComputer"));
+			fireEvent.pointerLeave(wrapper);
+			expect(document.querySelector("[data-slot='work-row-hover-card']")).toBeNull();
+		} finally {
+			vi.useRealTimers();
+			useStore.setState({ projects: [], sshHosts: [], agentRuntimeLaunchPresentation: {} });
+		}
 	});
 });

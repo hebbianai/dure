@@ -4,6 +4,7 @@
 // (`mobile/src/chatInboxWakeRow.ts`) word the sender and the fallbacks
 // themselves.
 
+import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import { splitDureSendHeader } from "@/lib/agents/dureSendHeader";
 import {
 	opening,
@@ -98,6 +99,15 @@ function framedShown(message: InboxWakeMessageFacts): {
 	};
 }
 
+/** What a message says to a person: one its agent's person sent in Work is
+ * their words and the names of their files, without the instructions for
+ * answering that its agent was given. */
+function readableText(text: string): string {
+	const { body, attachments } = splitPromptAttachments(text);
+	const files = attachments.map(({ fileName }) => `- ${fileName}`).join("\n");
+	return [body, files].filter(Boolean).join("\n\n");
+}
+
 /** `dure send` titles a message with only its header, so such a message is
  * titled by its own first line. A body that opens with its title shows from
  * the next line, so the title never reads twice. A message from an agent on
@@ -114,7 +124,7 @@ export function showInboxMessage(
 		? framedShown(message)
 		: {
 				title: (header ? header.body : message.title).trim(),
-				text: message.text,
+				text: readableText(message.text),
 			};
 	const body = opening(shown.text);
 	const title = shown.title || body.line;

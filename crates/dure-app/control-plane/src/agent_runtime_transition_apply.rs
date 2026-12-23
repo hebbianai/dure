@@ -53,13 +53,13 @@ mod replacement;
 mod session_settings;
 pub(super) mod source_background_work;
 mod successor_prompt;
-pub(crate) use provider_handover::step_summary;
+pub(crate) use provider_handover::newest_step;
 #[cfg(test)]
 pub(crate) use successor_prompt::inbox_message_ids;
 mod workspace;
 use admission::validate_replay;
 use source_background_work::{
-    only_scheduled_prompts, refuse_busy_structured_source, refuse_pending_scheduled_prompts,
+    only_scheduled_prompts, refuse_busy_structured_source, refuse_recorded_work,
     source_busy_refusal, structured_source_busy_reason,
 };
 pub(crate) use workspace::{
@@ -722,6 +722,10 @@ async fn start_structured_target(
             state,
             &transition.intent.source.agent_id,
             &transition.intent.operation_id,
+            (
+                transition.intent.target_provider_id(),
+                &transition.intent.target_execution_profile,
+            ),
         )
         .await
         .map_err(TargetStartFailure::retryable)?;
@@ -1146,6 +1150,17 @@ fn source_busy(
         details: Some(details),
         disposition: super::BackendFailureDispositionV1::RetrySame,
     }
+}
+
+/// Why a change was refused, as an idle status shows it: the Host evidence a
+/// `source_busy` refusal names, or the error's own code.
+pub(crate) fn refusal_reason(error: &super::BackendDispatchError) -> &str {
+    error
+        .details
+        .as_ref()
+        .and_then(|details| details.get("reasonCode"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(&error.code)
 }
 
 #[cfg(test)]

@@ -153,23 +153,33 @@ fn the_phone_and_laptop_observe_timeout_after_a_partial_fleet_install() {
     );
 }
 
+/// The registry lease wait gives up at the exchange's deadline instead of
+/// starting a budget of its own. The lease is released a second after that
+/// deadline by the holder's clock, so a wait that honours the deadline gives
+/// up on any runner, however slow, and one that waited on takes the lease.
 #[test]
 fn the_registry_lease_wait_consumes_the_same_exchange_budget() {
+    /// How long after the waiter's deadline the holder releases the lease,
+    /// which leaves a waiter that looked at its deadline just before it
+    /// time to reach its try at the lock.
+    const RELEASE_AFTER_DEADLINE: Duration = Duration::from_secs(1);
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("devices.json");
     let lease = DeviceRegistry::acquire(path.clone(), None).unwrap();
+    let deadline = Instant::now() + Duration::from_millis(100);
     let release = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(1));
+        let release_at = deadline + RELEASE_AFTER_DEADLINE;
+        while Instant::now() < release_at {
+            std::thread::sleep(release_at.saturating_duration_since(Instant::now()));
+        }
         drop(lease);
     });
-    let started = Instant::now();
-    let result = DeviceRegistry::acquire(path.clone(), Some(started + Duration::from_millis(100)));
-    let elapsed = started.elapsed();
+    let result = DeviceRegistry::acquire(path.clone(), Some(deadline));
     release.join().unwrap();
-    assert_eq!(result.unwrap_err().0, PAIRING_DEADLINE_ELAPSED);
-    assert!(
-        elapsed < Duration::from_millis(800),
-        "the registry reset the exchange budget: {elapsed:?}"
+    assert_eq!(
+        result.map(drop).unwrap_err().0,
+        PAIRING_DEADLINE_ELAPSED,
+        "the registry lease wait outlived the exchange's deadline"
     );
     assert!(
         DeviceRegistry::acquire(path, None)

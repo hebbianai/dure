@@ -300,4 +300,75 @@ describe("removing a Run the app has not opened", () => {
     expect(await f.stop()).toMatchObject({ ok: false, error: { code: "agent_dispatch_stop_response_invalid" } });
     expect(f.operations()).not.toContain("dispatch.stop.apply");
   });
+
+  describe("a Run whose agent never started (#3532)", () => {
+    const failedRun = { ...run, launchState: "retry_required" };
+    const ended = { schemaVersion: 1, receipt: { operationId: run.operationId, state: "failed",
+      plan: { agentId: run.agentId } } };
+    const refusal = (code, details) => () => { throw new BackendTransportError(code, { details }); };
+
+    it("is ended without a stop, whichever state it was left in", async () => {
+      for (const launchState of ["applying", "inspect_before_retry", "retry_required", "failed"]) {
+        const f = stopWith({ "agent_spawn.discard": ended }, [{ ...run, launchState }]);
+        const report = await f.stop();
+        expect(report).toEqual({ ok: true, agent: { id: run.agentId, name: run.name },
+          discarded: { operationId: run.operationId, launchState: "failed" } });
+        expect(f.operations()).toEqual(["agent_spawn.list", "agent_spawn.discard"]);
+        expect(f.requestBackend.mock.calls[1][1]).toMatchObject({ requiredCapabilities: ["agent_spawn.discard.v1"],
+          body: { schemaVersion: 1, operationId: run.operationId } });
+        expect(formatAgentRemovalReport(report, run.name))
+          .toBe("nightly-review removed; it never started. Its worktree and branch are kept.");
+      }
+    });
+
+    it("is stopped the ordinary way once the backend finds a runtime", async () => {
+      const f = stopWith({
+        "agent_spawn.discard": refusal("backend_transport_remote_error", { code: "agent_spawn_discard_runtime_present" }),
+        "dispatch.stop.status": stopResult({ status: "workspace_preserved", runtime: {} }, 3),
+      }, [failedRun]);
+      expect(await f.stop()).toMatchObject({ ok: true, dispatchStop: { status: "workspace_preserved" } });
+      expect(f.operations()).toEqual(["agent_spawn.list", "agent_spawn.discard", "dispatch.stop.status"]);
+    });
+
+    it("says why it stays when its start left a session that no stop can name", async () => {
+      const message = "This agent has a session that its start didn't record.";
+      const f = stopWith({
+        "agent_spawn.discard": refusal("backend_transport_remote_error", { code: "agent_spawn_discard_runtime_present", message }),
+        "dispatch.stop.status": { schemaVersion: 1, receipt: null },
+        "dispatch.stop.preview": refusal("backend_transport_remote_error", { code: "agent_dispatch_stop_runtime_not_found" }),
+      }, [failedRun]);
+      const { error } = await f.stop();
+      expect(error.remoteCode).toBe("agent_spawn_discard_runtime_present");
+    });
+
+    it.each(["agent_dispatch_stop_runtime_not_found", "agent_dispatch_stop_ownership_unsupported"])(
+      "keeps an older backend's %s and says to update that backend", async (code) => {
+      const f = stopWith({
+        "agent_spawn.discard": refusal("backend_transport_capability_missing", { capability: "agent_spawn.discard.v1" }),
+        "dispatch.stop.status": { schemaVersion: 1, receipt: null },
+        "dispatch.stop.preview": refusal("backend_transport_remote_error", { code }),
+      }, [failedRun]);
+      const { error } = await f.stop();
+      expect(error.remoteCode).toBe(code);
+      expect(error.message).toMatch(/can't remove an agent that never started\. .*[Uu]pdate/u);
+    });
+
+    it("says nothing of an update when an older backend refuses to stop a runtime", async () => {
+      const f = stopWith({
+        "agent_spawn.discard": refusal("backend_transport_capability_missing", { capability: "agent_spawn.discard.v1" }),
+        "dispatch.stop.status": { schemaVersion: 1, receipt: null },
+        "dispatch.stop.preview": refusal("backend_transport_remote_error", { code: "agent_dispatch_stop_runtime_unavailable" }),
+      }, [failedRun]);
+      const { error } = await f.stop();
+      expect(error.remoteCode).toBe("agent_dispatch_stop_runtime_unavailable");
+      expect(error.message).not.toContain("never started");
+    });
+
+    it("reports any other refusal and stops nothing", async () => {
+      const f = stopWith({ "agent_spawn.discard": refusal("backend_transport_remote_error",
+        { code: "agent_spawn_revision_conflict" }) }, [failedRun]);
+      expect(await f.stop()).toMatchObject({ ok: false, error: { remoteCode: "agent_spawn_revision_conflict" } });
+      expect(f.operations()).toEqual(["agent_spawn.list", "agent_spawn.discard"]);
+    });
+  });
 });

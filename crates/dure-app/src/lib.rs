@@ -38,6 +38,7 @@ mod compatibility;
 mod contract;
 mod domain_store;
 mod generation_socket;
+mod held_agent_start;
 mod issue_tracker;
 mod issue_tracker_v2;
 mod managed_provider_hooks;
@@ -74,6 +75,7 @@ mod schedule;
 mod session_checkout;
 pub mod shell_words;
 mod work_claim;
+mod work_message;
 mod workflow;
 
 pub use agent_bootstrap::{
@@ -198,6 +200,7 @@ pub use dure_app_protocol::{
     MAX_GIT_CHECKOUT_USE_REVISION_V1,
 };
 pub use generation_socket::{generation_socket_name, is_generation_socket_name};
+pub use held_agent_start::HeldAgentStartV1;
 pub use issue_tracker::{
     ISSUE_TRACKER_QUERY_LIMIT_V1, ISSUE_TRACKER_SCHEMA_VERSION_V1,
     IssueTrackerAgentBindingSourceV1, IssueTrackerAgentBindingV1, IssueTrackerContractErrorV1,
@@ -391,11 +394,12 @@ pub use schedule::{
     ScheduleTriggerV1, ScheduleWorkspacePolicyV1,
 };
 pub use session_checkout::{
-    AgentRuntimeRemovalPlanV1, AgentRuntimeRemovalV1, SessionCheckoutAdmissionV1,
-    SessionCheckoutBindingV1, SessionCheckoutIdentityV1, SessionCheckoutOwnerV1,
-    SessionCheckoutRecordV1,
+    AgentRuntimeRemovalPlanV1, AgentRuntimeRemovalRequesterV1, AgentRuntimeRemovalV1,
+    SessionCheckoutAdmissionV1, SessionCheckoutBindingV1, SessionCheckoutIdentityV1,
+    SessionCheckoutOwnerV1, SessionCheckoutRecordV1,
 };
 pub use work_claim::*;
+pub use work_message::work_message_preview;
 pub use workflow::{
     DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1, DelegateOncePreparedV1,
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,

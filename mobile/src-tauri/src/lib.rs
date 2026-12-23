@@ -1921,6 +1921,67 @@ async fn hub_set_agent_setting(
     })
 }
 
+/// The computer's answer to an agent removal request. A refusal is a result,
+/// not an exception: `code` is what the phone branches on.
+#[derive(Debug, Serialize)]
+pub struct AgentRemoveOutcome {
+    pub removed: bool,
+    pub detail: Option<String>,
+    pub code: Option<dure_hub_protocol::agent_remove::AgentRemoveRefusal>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoveAgentInput {
+    agent_id: String,
+    action_id: String,
+}
+
+/// Stop and remove an agent on the paired computer while preserving its
+/// workspace and history, where its row's `presentation.removable` is true.
+#[tauri::command]
+async fn hub_remove_agent(
+    app: AppHandle,
+    id: String,
+    input: RemoveAgentInput,
+) -> Result<AgentRemoveOutcome, CommandError> {
+    let RemoveAgentInput {
+        agent_id,
+        action_id,
+    } = input;
+    let entry = hub_target(&app, &id)?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let relay = match (&entry.relay_endpoint, &entry.server_id) {
+            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
+            _ => None,
+        };
+        hub_client::send_agent_remove(
+            &entry.endpoint,
+            relay,
+            &entry.fingerprint,
+            &entry.token,
+            dure_hub_protocol::hello::HubRequest::RemoveAgentV1 {
+                agent_id,
+                action_id,
+            },
+        )
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "hub_join".to_string(),
+        message: error.to_string(),
+    })?
+    .map_err(|error| CommandError {
+        code: error.code().to_string(),
+        message: error.to_string(),
+    })?;
+    Ok(AgentRemoveOutcome {
+        removed: result.removed,
+        detail: result.detail,
+        code: result.code,
+    })
+}
+
 /// 세션 하나가 무엇을 바꿔 놓았는지 그 상자에 직접 묻는다.
 ///
 /// [`hub_git_status`] 와 같은 질문에 대한 두 번째 답이다. 짝지은 노트북이 그
@@ -2822,6 +2883,7 @@ fn describe(
                 agent_chat: false,
                 chat_watch: entry.conversation_watch,
                 approval_answer: entry.approval_answer,
+                question_answer: entry.question_answer,
                 prompt_while_working: entry.prompt_while_working,
                 prompt_images: entry.prompt_images,
                 paste_images: entry.paste_images,
@@ -2926,6 +2988,7 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
         agent_chat: true,
         chat_watch: entry.watch,
         approval_answer: false,
+        question_answer: false,
         prompt_while_working: false,
         prompt_images: false,
         paste_images: false,
@@ -3125,6 +3188,9 @@ pub struct HubProbeSession {
     /// The computer answers this session's approvals from the chat card
     /// (`HubCatalogEntry::approval_answer`). False from an older computer.
     pub approval_answer: bool,
+    /// The computer takes the answer to this session's question from the chat
+    /// card (`HubCatalogEntry::question_answer`). False from an older one.
+    pub question_answer: bool,
     /// The computer asks the session's Host to take a prompt during a turn
     /// too (`HubCatalogEntry::prompt_while_working`). False from an older
     /// computer, from a Host that predates it and for providers whose prompt
@@ -3497,6 +3563,7 @@ pub fn run() {
             hub_session_accounts,
             hub_switch_session_account,
             hub_set_agent_setting,
+            hub_remove_agent,
             hub_mark_agent_read,
             hub_create_pull_request,
             ssh_git_status,
@@ -3522,6 +3589,7 @@ pub fn run() {
             hub_personal::hub_personal_command,
             hub_watch::hub_unwatch,
             hub_conversation::hub_agent_approval_answer,
+            hub_conversation::hub_agent_question_answer,
             hub_key_asks::hub_ssh_key_answer,
             push::sync_push_notifications,
             push::push_activations,
@@ -3808,6 +3876,7 @@ mod tests {
                 conversation: false,
                 background_work: false,
                 approval_answer: false,
+                question_answer: false,
                 conversation_watch: false,
                 prompt_while_working: true,
                 prompt_images: true,

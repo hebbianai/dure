@@ -1,6 +1,6 @@
 /**
- * What waits on the person in the Work list (#3089): an agent's approval,
- * answered in its own row, what any other wait says in place of its row's
+ * What waits on the person in the Work list (#3089): an agent's approval or
+ * one-choice question, answered in its own row, what any other wait says in place of its row's
  * words, and the server keys that wait above the rows.
  *
  * Which agents wait is decided in `homeProjection.needsYou`. An approval is
@@ -12,7 +12,20 @@
  */
 
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import { answerableQuestion } from "@/lib/agents/questionRequest";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
+import { requestFiles } from "./agentChatFiles";
+import {
+	canAllowPermission,
+	type ChatRequestAnswer,
+	hasOptionDescriptions,
+	permissionAnswer,
+	permissionTitle,
+	questionOptionButton,
+	singleChoiceAnswer,
+} from "./agentChatPending";
+import type { AgentChatAnswer } from "./agentChatPendingWire";
+import { allowRefusals } from "./allowRefusals";
 import type { UnifiedRow, UnifiedSource } from "./allSessions";
 import { needsPersonParts } from "./agentRowText";
 import { approvalUnshownLine } from "./approvalUnshown";
@@ -24,6 +37,7 @@ import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import { createRequestPresses } from "./requestPress";
 import type { TextPart } from "./textParts";
+import "./agentChatView.css";
 import "./workWaits.css";
 
 /** The row's answers, least committal first: Deny, then Allow once. */
@@ -42,6 +56,10 @@ export interface WaitActions {
 	readonly openLabel?: string;
 	/** Without it an approval's row only opens the agent. */
 	readonly answerApproval?: (card: NeedsYouCard, choice: AgentApprovalChoice) => void;
+	/** Pick an option, by its label, of a terminal agent's question (#2011). */
+	readonly answerQuestion?: (card: NeedsYouCard, option: string) => void;
+	/** Answer a chat-owned agent's permission or single-choice question in place (#2471). */
+	readonly answerChat?: (card: NeedsYouCard, requestId: string, answer: AgentChatAnswer) => void;
 	/** Accept or decline a server key. Without it the card only shows it. */
 	readonly answerKey?: (card: KeyAskCard, accept: boolean) => void;
 }
@@ -58,31 +76,53 @@ const presses = createRequestPresses();
 
 /** The request or wait a row stands for. A Host counts its attention ids from
  * the start of each terminal, so one alone names no request. */
-export function needsYouKey({ view: { row }, approval }: NeedsYouCard): string {
+export function rowRequestKey(
+	row: Pick<UnifiedRow, "source" | "sessionId">,
+	requestId: string | undefined,
+): string {
 	const { source } = row;
 	return JSON.stringify([
 		source.kind === "hub" ? source.hubId : source.serverId,
 		row.sessionId,
 		source.session.terminal_epoch,
-		approval?.attentionId,
+		requestId,
 	]);
 }
 
+export function needsYouKey({ view: { row }, approval, question, chatRequest }: NeedsYouCard): string {
+	return rowRequestKey(row, (approval ?? question)?.attentionId ?? chatRequest?.pending.request_id);
+}
+
 /**
- * Whether the row still shows its wait: an approval whose answer reached the
- * computer leaves at once, as the chat's card does, and the next catalog read
- * takes the agent out once it moves on.
+ * Whether the row still shows its wait: an approval or chat request whose
+ * answer reached the computer leaves at once, as the chat's card does, and the
+ * next catalog read takes the agent out once it moves on.
  */
 export function waitShown(
 	card: NeedsYouCard,
 	answers: Readonly<Record<string, ApprovalAnswer>>,
+	chatAnswers: Readonly<Record<string, ChatRequestAnswer>> = {},
 ): boolean {
-	return !card.approval || pendingRequestShown(card.approval, answers[needsYouKey(card)]);
+	const key = needsYouKey(card);
+	const pending = card.approval ?? card.question;
+	if (pending) return pendingRequestShown(pending, answers[key]);
+	if (card.chatRequest) {
+		const answer = chatAnswers[key];
+		return !(answer?.requestId === card.chatRequest.pending.request_id && answer.state === "sent");
+	}
+	return true;
 }
 
 /** Whether the row opens on its approval: the agent waits on one. */
 export function waitsOnApproval(card: NeedsYouCard): boolean {
 	return card.status.kind === "approval";
+}
+
+/** Whether the row renders an inline request card on Home / Work: an approval
+ * wait, or a single-choice question of a terminal agent (#2011) or of a
+ * chat-owned one (#2471). */
+export function waitsInline(card: NeedsYouCard): boolean {
+	return waitsOnApproval(card) || card.question !== undefined || card.chatRequest?.kind === "question";
 }
 
 /** Tells the presses which answers stand this draw, keys first, so a new
@@ -133,6 +173,24 @@ export function waitExited(card: NeedsYouCard): boolean {
 }
 
 /**
+ * Tapping anywhere on a Needs you card outside its own interactive controls
+ * opens that agent's conversation, never triggering an answer button (#3573).
+ */
+export function wireCardOpen(item: HTMLElement, open: () => void): void {
+	item.classList.add("needs-you__card--openable");
+	item.addEventListener("click", (event) => {
+		const target = event.target;
+		if (target instanceof Element && target.closest("button, a, input, textarea, select, [role='button']")) {
+			return;
+		}
+		// The tap that ends selecting the card's own words opens nothing.
+		const selection = window.getSelection();
+		if (selection && !selection.isCollapsed && selection.containsNode(item, true)) return;
+		open();
+	});
+}
+
+/**
  * The approval as its row draws it, under the row's `head`: what it asks, all
  * of the request's text, and the answers. Allow and Deny where the computer
  * takes them; elsewhere why not, and Open the terminal.
@@ -142,7 +200,11 @@ export function renderApprovalRow(
 	answers: Readonly<Record<string, ApprovalAnswer>>,
 	actions: WaitActions,
 	head: HTMLElement,
+	chatAnswers: Readonly<Record<string, ChatRequestAnswer>> = {},
 ): HTMLElement {
+	if (card.chatRequest?.kind === "permission") {
+		return renderChatPermissionRow(card, card.chatRequest, chatAnswers, actions, head);
+	}
 	const { row } = card.view;
 	const answerApproval = actions.answerApproval;
 	const approval = answerApproval ? card.approval : undefined;
@@ -158,6 +220,9 @@ export function renderApprovalRow(
 	// answered.
 	const chat = opensChatOnly(row.source.session);
 	const inTerminal = !chat && choices.length === 0;
+	const terminal = actions.openTerminal ?? actions.open;
+	const openCard = () => (inTerminal ? terminal : actions.open)(row.source);
+	wireCardOpen(item, openCard);
 	// The head's badge already says it waits for an approval; only a request
 	// read in full adds its question.
 	if (approval)
@@ -178,7 +243,6 @@ export function renderApprovalRow(
 	if (inTerminal) item.append(element("p", "needs-you__elsewhere", t("chat.approval.inTerminal")));
 
 	const buttons = element("div", "needs-you__actions");
-	const terminal = actions.openTerminal ?? actions.open;
 	// What the row leaves to the terminal, read on the way to the answers.
 	const unshown = approval && approvalUnshownLine(approval.request, () => terminal(row.source));
 	if (unshown) buttons.append(unshown);
@@ -188,7 +252,7 @@ export function renderApprovalRow(
 		inTerminal ? t("chat.openTerminal") : (actions.openLabel ?? t("home.needsYou.open")),
 	);
 	open.type = "button";
-	open.addEventListener("click", () => (inTerminal ? terminal : actions.open)(row.source));
+	open.addEventListener("click", openCard);
 	buttons.append(open);
 	for (const choice of approval && answerApproval ? choices : []) {
 		const button = element(
@@ -205,6 +269,193 @@ export function renderApprovalRow(
 		);
 		buttons.append(button);
 	}
+	item.append(buttons);
+	return item;
+}
+
+function renderChatPermissionRow(
+	card: NeedsYouCard,
+	request: Extract<NonNullable<NeedsYouCard["chatRequest"]>, { kind: "permission" }>,
+	chatAnswers: Readonly<Record<string, ChatRequestAnswer>>,
+	actions: WaitActions,
+	head: HTMLElement,
+): HTMLElement {
+	const { row } = card.view;
+	const { pending, rules } = request;
+	const key = needsYouKey(card);
+	const answer = chatAnswers[key];
+	const answerChat = actions.answerChat;
+	const refusal =
+		row.source.kind === "hub"
+			? allowRefusals({
+					hubId: row.source.hubId,
+					agentId: row.source.session.session_id,
+					terminalEpoch: row.source.session.terminal_epoch,
+				}).of(pending.request_id)
+			: undefined;
+	const allowOffered = canAllowPermission(rules, refusal !== undefined);
+	const item = element("li", "needs-you__card work-approval");
+	item.dataset.needsYou = row.sessionId;
+	item.dataset.request = key;
+	const openCard = () => actions.open(row.source);
+	wireCardOpen(item, openCard);
+	item.append(head);
+
+	const files = requestFiles(pending);
+	item.append(element("p", "needs-you__ask", permissionTitle(rules, files.length > 0)), ...files);
+	if (rules.summary) {
+		item.append(withMessageLang(element("pre", "needs-you__summary", rules.summary), rules.summary));
+	}
+	if (!rules.allowable) {
+		item.append(element("p", "needs-you__elsewhere", t("agentChat.permission.hint")));
+	}
+	// Why Allow is gone stays, also when a later Deny fails for its own reason.
+	const later = answer?.problem?.key === refusal?.key ? undefined : answer?.problem;
+	for (const notice of [refusal, later]) {
+		if (!notice) continue;
+		const problem = element("p", "needs-you__problem", t(notice.key, notice.values));
+		problem.setAttribute("role", "alert");
+		item.append(problem);
+	}
+
+	const buttons = element("div", "needs-you__actions");
+	const open = element(
+		"button",
+		answerChat ? "needs-you__action needs-you__action--aside" : "needs-you__action needs-you__action--primary",
+		actions.openLabel ?? t("home.needsYou.open"),
+	);
+	open.type = "button";
+	open.addEventListener("click", openCard);
+	buttons.append(open);
+	if (answerChat) {
+		const choose = (allow: boolean, className: string, label: string) => {
+			const button = element("button", className, label);
+			button.type = "button";
+			presses.wire(
+				button,
+				key,
+				() => answer?.state === "sending",
+				() => answerChat(card, pending.request_id, permissionAnswer(rules, allow)),
+			);
+			buttons.append(button);
+		};
+		choose(false, "needs-you__action", t("agentChat.permission.deny"));
+		if (allowOffered && rules.allowLabel) {
+			choose(true, "needs-you__action needs-you__action--primary", t(rules.allowLabel));
+		}
+	}
+	item.append(buttons);
+	return item;
+}
+
+/** A single-choice question as its row draws it, whoever takes the answer. */
+interface AskedInRow {
+	readonly header?: string | null;
+	readonly question: string;
+	readonly options: Parameters<typeof hasOptionDescriptions>[0];
+	/** The terminal takes an answer in the person's own words too. */
+	readonly otherAnswer?: boolean;
+	readonly sending: boolean;
+	readonly problem?: string;
+	/** What picking option `index` does, where it can be picked. */
+	readonly pick: (index: number) => (() => void) | undefined;
+}
+
+function askedInRow(
+	card: NeedsYouCard,
+	answers: Readonly<Record<string, ApprovalAnswer>>,
+	chatAnswers: Readonly<Record<string, ChatRequestAnswer>>,
+	{ answerQuestion, answerChat }: WaitActions,
+): AskedInRow | undefined {
+	const key = needsYouKey(card);
+	const asked = card.question && answerableQuestion(card.question.request);
+	if (asked) {
+		const answer = answers[key];
+		return {
+			...asked,
+			sending: answer?.state === "sending",
+			...(answer?.problem ? { problem: t(answer.problem) } : {}),
+			pick: (index) => answerQuestion && (() => answerQuestion(card, asked.options[index].label)),
+		};
+	}
+	if (card.chatRequest?.kind !== "question") return undefined;
+	const { pending, question } = card.chatRequest;
+	const answer = chatAnswers[key];
+	return {
+		...question,
+		sending: answer?.state === "sending",
+		...(answer?.problem ? { problem: t(answer.problem.key, answer.problem.values) } : {}),
+		pick: (index) => {
+			const payload = singleChoiceAnswer(question, index);
+			return answerChat && payload && (() => answerChat(card, pending.request_id, payload));
+		},
+	};
+}
+
+/** An agent's single-choice question answered in its row: a terminal agent's
+ * (#2011), or a chat-owned one's (#2471). */
+export function renderQuestionRow(
+	card: NeedsYouCard,
+	answers: Readonly<Record<string, ApprovalAnswer>>,
+	actions: WaitActions,
+	head: HTMLElement,
+	chatAnswers: Readonly<Record<string, ChatRequestAnswer>> = {},
+): HTMLElement {
+	const asked = askedInRow(card, answers, chatAnswers, actions);
+	if (!asked) return renderApprovalRow(card, answers, actions, head, chatAnswers);
+	const { row } = card.view;
+	const key = needsYouKey(card);
+	const picks = asked.options.map((_, index) => asked.pick(index));
+	const item = element("li", "needs-you__card work-approval work-question");
+	item.dataset.needsYou = row.sessionId;
+	item.dataset.request = key;
+	const openCard = () => actions.open(row.source);
+	wireCardOpen(item, openCard);
+	item.append(head);
+
+	const header = asked.header?.trim();
+	if (header) item.append(withMessageLang(element("p", "needs-you__header", header), header));
+	item.append(withMessageLang(element("p", "needs-you__ask", asked.question), asked.question));
+	if (asked.problem) {
+		const problem = element("p", "needs-you__problem", asked.problem);
+		problem.setAttribute("role", "alert");
+		item.append(problem);
+	}
+
+	const described = hasOptionDescriptions(asked.options);
+	const options = element(
+		"div",
+		described ? "needs-you__options needs-you__options--described" : "needs-you__options",
+	);
+	options.setAttribute("role", "group");
+	options.setAttribute("aria-label", t("team.question.options"));
+	asked.options.forEach((option, index) => {
+		const button = questionOptionButton(option, "needs-you");
+		const pick = picks[index];
+		if (pick) presses.wire(button, key, () => asked.sending, pick);
+		else button.disabled = true;
+		options.append(button);
+	});
+	item.append(options);
+
+	const buttons = element("div", "needs-you__actions");
+	// In the agent's own conversation the terminal is no third answer: it
+	// stands apart at the end, under what it is for, as on the chat's card.
+	const inTalk = actions.openLabel !== undefined;
+	if (inTalk && asked.otherAnswer && !asked.problem)
+		buttons.append(element("p", "needs-you__words", t("chat.question.wordsInTerminal")));
+	const open = element(
+		"button",
+		!picks.some(Boolean)
+			? "needs-you__action needs-you__action--primary"
+			: inTalk
+				? "needs-you__action"
+				: "needs-you__action needs-you__action--aside",
+		actions.openLabel ?? t("home.needsYou.open"),
+	);
+	open.type = "button";
+	open.addEventListener("click", openCard);
+	buttons.append(open);
 	item.append(buttons);
 	return item;
 }

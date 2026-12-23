@@ -1,38 +1,57 @@
-/** Answering an approval from home's Needs you section. */
+/** Answering an approval or a one-choice question from home's Needs you section. */
 
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import { answerableQuestion } from "@/lib/agents/questionRequest";
+import { sendApprovalAnswer, sendQuestionAnswer } from "./approvalAnswers";
+import type { ApprovalGate } from "./approvalGate";
 import { allowShown } from "./approvalUnshown";
 import { type ApprovalAnswer, approvalAnswerProblem } from "./chat";
+import type { ConversationSession } from "./ipc";
 import { needsYouKey } from "./workWaits";
 import type { NeedsYouCard } from "./homeProjection";
-import type { ipc } from "./ipc";
 
 /** Home's latest answers, each under the card it answers (`needsYouKey`). */
 export type HomeApprovalAnswers = Readonly<Record<string, ApprovalAnswer>>;
 
+/** What the person pressed: an approval's choice, or a question's option by
+ * its label. */
+export type HomeAnswer = AgentApprovalChoice | { readonly option: string };
+
 export interface HomeApprovalPort {
 	answers(): HomeApprovalAnswers;
 	update(answers: HomeApprovalAnswers): void;
-	/** `send` past the approval sheet of the card `key`, or undefined when the
-	 * person turned the sheet down. */
-	admit<T>(key: string, send: () => Promise<T>): Promise<T | undefined>;
-	send: typeof ipc.hubAgentApprovalAnswer;
+	/** The approval sheet the answer passes. */
+	gate(): ApprovalGate;
+}
+
+type Send = (
+	...to: [ApprovalGate, string, string, ConversationSession, string, string]
+) => ReturnType<typeof sendApprovalAnswer>;
+
+/** The answer `picked` is to what `card` waits on, or nothing. */
+function answerOf({ approval, question }: NeedsYouCard, picked: HomeAnswer): Send | undefined {
+	if (typeof picked === "string")
+		return approval && ((...to) => sendApprovalAnswer(...to, picked, allowShown(approval.request, picked)));
+	const asked = question && answerableQuestion(question.request);
+	return asked && ((...to) => sendQuestionAnswer(...to, asked.question, picked.option));
 }
 
 /**
- * Answers a Needs you card's approval on its computer, past the same approval
+ * Answers a Needs you card's approval or question on its computer, past the same approval
  * sheet as the chat's card or a key in the terminal. The card leaves once the
  * answer landed, which is what this returns; the next catalog read takes the
  * agent out of the section when it moves on.
  */
 export async function answerHomeApproval(
 	card: NeedsYouCard,
-	choice: AgentApprovalChoice,
+	picked: HomeAnswer,
 	port: HomeApprovalPort,
 ): Promise<boolean> {
 	const { source } = card.view.row;
-	if (source.kind !== "hub" || !card.approval) return false;
-	const { attentionId, request } = card.approval;
+	if (source.kind !== "hub") return false;
+	const send = answerOf(card, picked);
+	const attentionId = (card.approval ?? card.question)?.attentionId;
+	if (!send || !attentionId) return false;
 	const key = needsYouKey(card);
 	if (port.answers()[key]?.state === "sending") return false;
 	const settle = (answer: ApprovalAnswer | undefined) => {
@@ -48,16 +67,7 @@ export async function answerHomeApproval(
 	};
 	let next: ApprovalAnswer | undefined;
 	try {
-		const result = await port.admit(key, () =>
-			port.send(
-				source.hubId,
-				target,
-				session.terminal_epoch,
-				attentionId,
-				choice,
-				allowShown(request, choice),
-			),
-		);
+		const result = await send(port.gate(), key, source.hubId, target, session.terminal_epoch, attentionId);
 		const problem = result && approvalAnswerProblem(result);
 		if (problem) next = { attentionId, state: "failed", problem };
 		else if (result) next = { attentionId, state: "sent" };
