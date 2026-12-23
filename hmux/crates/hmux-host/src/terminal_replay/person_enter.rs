@@ -15,7 +15,10 @@
 //!
 //! The prompt is the one the last typed turn showed (`KnownPrompt`), or else
 //! the one this Enter was pressed at, known by what stood around the line as
-//! it began. Where the Host could tell neither, only a report can end the
+//! it began. In a panel with a hidden cursor before the first typed turn,
+//! neither is available. Once the provider has taken the Enter and rests,
+//! the visible cursor at an empty prompt with a placeholder ends that wait.
+//! Where the Host could tell nothing, only a report can end the
 //! wait, so any report does that ends the wait of an agent prompt behind a
 //! submit (`InputAcknowledgement::ProviderReport`).
 //!
@@ -43,13 +46,20 @@ pub(super) struct PersonEnter {
     /// Where the line it submitted began, if the Host could tell. An Enter
     /// pressed while an earlier one still holds keeps that one's: it may have
     /// been pressed in what the earlier one opened.
-    pressed_at: Option<LineAnchor>,
+    pressed_at: Option<EnterSite>,
     /// How many times the program had reported itself busy when the agent
     /// rested, at the Enter or first since. Without it, the work that went on
     /// at the Enter still does.
     rested_after: Option<u64>,
     /// The looks that found the prompt on the screen again.
     prompt_back: SteadyLooks,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum EnterSite {
+    Line(LineAnchor),
+    /// A panel left the cursor at the end of its instructions (#3757).
+    HiddenCursor,
 }
 
 /// Whether an agent rests that its provider tells of so. Work a turn left in
@@ -102,12 +112,31 @@ impl TerminalReplay {
         self.person_enter = Some(PersonEnter {
             pressed_at: earlier
                 .and_then(|enter| enter.pressed_at)
-                .or_else(|| pressed_at.cloned()),
+                .or_else(|| pressed_at.map(|anchor| self.enter_site(anchor, write))),
             rested_after: self
                 .agent_rests()
                 .then(|| self.program_status.busy_reports()),
             prompt_back: SteadyLooks::default(),
         });
+    }
+
+    /// A bare Enter with the cursor hidden at the right margin cannot
+    /// identify a line: even an unchanged row fails `CursorRow::line_from`.
+    /// Keep the start of a typed line and any previously learned prompt.
+    fn enter_site(&self, anchor: &LineAnchor, write: Option<SubmitWrite>) -> EnterSite {
+        if write == Some(SubmitWrite::OrdinaryEnter)
+            && self
+                .pending_controller_input
+                .unacknowledged_submit()
+                .is_none()
+            && !self.line_view.knows_prompt()
+            && !self.terminal.cursor_visible()
+            && self.terminal.cursor_position().1 + 1 == self.terminal.size().1
+        {
+            EnterSite::HiddenCursor
+        } else {
+            EnterSite::Line(anchor.clone())
+        }
     }
 
     /// Whether the agent does nothing now. Its program knows first; where that
@@ -211,8 +240,30 @@ impl TerminalReplay {
         let enter = self.person_enter.as_ref()?;
         let typed_since = self.has_unsubmitted_controller_draft();
         let row = self.cursor_row().ok()?;
+        let start = match &enter.pressed_at {
+            Some(EnterSite::Line(anchor)) => Some(anchor),
+            Some(EnterSite::HiddenCursor) => {
+                // An arrow in the panel can look like history recall. Let
+                // settle_person_enter read it at the returned line, just as
+                // at a known prompt. A submit or counted text still waits.
+                if self
+                    .pending_controller_input
+                    .unacknowledged_submit()
+                    .is_some()
+                    || self.unsent_text_holds_prompts()
+                    || !self.agent_rests()
+                    || !self.keys_reach_line_editor()
+                    || !self.terminal.cursor_visible()
+                    || self.synchronized_update.is_open()
+                {
+                    return None;
+                }
+                return row.empty_prompt_with_placeholder();
+            }
+            None => None,
+        };
         self.line_view
-            .line_start_after_enter(&row, enter.pressed_at.as_ref())
+            .line_start_after_enter(&row, start)
             .filter(|start| {
                 row.line_from(start)
                     .is_some_and(|line| typed_since || line.chars() == 0)
