@@ -2,31 +2,35 @@
 //!
 //! No app runs at such a hub. The person answers on the card in the main window
 //! of the app on their computer, which signs the answer with a key of its own
-//! and sends it over SSH. This hub pins the first key that tells it anything,
-//! and goes by no other from then on. An answer holds for this hub alone, and
-//! only when it is newer than the last one, or is that one sent again because its
-//! reply was lost: that says nothing new.
+//! and sends it over SSH. This hub goes by the one key in [`KEY_FILE`], in the
+//! Dure home. The app puts it there itself, over SSH
+//! (`src-tauri/src/hub/host_key.rs`): no operation of this backend does, and
+//! without one no answer counts.
 //!
-//! Where the system can't keep a key to one app, the computer keeps it in a file
-//! that only its account reads.
-//!
-//! No operation changes the pinned key. A person who moves to another computer
-//! deletes [`FILE`] on the Host.
+//! An answer holds for this hub alone, and only when it is newer than the last
+//! one, or is that one sent again because its reply was lost: that says nothing
+//! new.
 
 use super::home::HostedIdentity;
 use super::storage_failure;
 use crate::{BackendDispatchError, private_record, team};
-use dure_phone_hub::signed_answers::signed_bytes;
+use dure_phone_hub::signed_answers::{KEY_FILE, KeyFile, signed_bytes};
 use dure_team::identity::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
-const FILE: &str = "hub-answers-key.json";
+/// The last answer, in the hub's home.
+const LAST_FILE: &str = "hub-answers-last.json";
 
-/// Refused: it isn't signed by the key it names, or is no newer than the last.
+/// Refused: it isn't signed by the key it names.
 const INVALID: &str = "phone_answers_not_signed";
+/// Refused: no app put its key here.
+const NO_KEY: &str = "phone_answers_no_key";
 /// Refused: this hub goes by another app: another computer's, or this one's
 /// from before it lost its key.
 const OTHER_APP: &str = "phone_answers_other_app";
+/// Refused: it is older than the last answer.
+const OLDER: &str = "phone_answers_clock_behind";
 /// Refused: no phone has connected as that device, or it was removed.
 const NO_PHONE: &str = "phone_answers_phone_unknown";
 
@@ -43,14 +47,14 @@ pub(super) struct SignedAnswer {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Pinned {
-    key: PublicKey,
-    /// When the last answer was signed, by that computer's clock.
-    last_at_ms: u64,
-    last_signature: Signature,
+struct Last {
+    /// When it was signed, by the clock of the computer that did.
+    at_ms: u64,
+    signature: Signature,
 }
 
 pub(super) fn follow(
+    dure_home: &Path,
     identity: &HostedIdentity,
     answer: &SignedAnswer,
 ) -> Result<(), BackendDispatchError> {
@@ -62,30 +66,43 @@ pub(super) fn follow(
         signature,
         ..
     } = answer;
+    let refused =
+        |code: &str, message: &str| BackendDispatchError::from(code).with_message(message);
+    let pinned = private_record::read(&dure_home.join(KEY_FILE)).map_err(storage_failure)?;
+    let Some(pinned) = pinned else {
+        return Err(refused(
+            NO_KEY,
+            "No Dure app put its key on this server yet.",
+        ));
+    };
+    // One that can't be read is not this app's either, which can replace it.
+    let goes_by = serde_json::from_slice::<KeyFile>(&pinned)
+        .ok()
+        .and_then(|file| PublicKey::parse(&file.key).ok());
+    if goes_by != Some(*key) {
+        return Err(refused(OTHER_APP, "This server goes by another Dure app."));
+    }
     let signed = signed_bytes(&identity.server_id, device_id, *allow, *at_ms);
     if !team::holds(key, &signed, signature) {
         return Err(INVALID.into());
     }
-    let path = identity.directory.join(FILE);
-    // One that can't be read pins no key, so nothing may take its place.
-    let pinned: Option<Pinned> = private_record::read(&path)
+    let path = identity.directory.join(LAST_FILE);
+    let last: Option<Last> = private_record::read(&path)
         .map_err(storage_failure)?
         .map(|bytes| serde_json::from_slice(&bytes))
         .transpose()
         .map_err(|error| BackendDispatchError::from(error.to_string()))?;
-    match pinned {
-        Some(pinned) if pinned.key != *key => return Err(OTHER_APP.into()),
-        Some(pinned) if pinned.last_signature == *signature => {}
-        Some(pinned) if pinned.last_at_ms >= *at_ms => return Err(INVALID.into()),
-        _ => {}
+    if last.is_some_and(|last| last.at_ms >= *at_ms && last.signature != *signature) {
+        return Err(refused(
+            OLDER,
+            "This computer's clock is behind the last answer this server took.",
+        ));
     }
     let registry = &identity.registry;
     let failed = |error: dure_phone_hub::identity::IdentityError| {
         BackendDispatchError::from(error.to_string())
     };
-    let no_phone = || {
-        BackendDispatchError::from(NO_PHONE).with_message("This phone is no longer paired there.")
-    };
+    let no_phone = || refused(NO_PHONE, "This phone is no longer paired there.");
     let phones = registry.load().map_err(failed)?;
     if !phones
         .iter()
@@ -94,12 +111,11 @@ pub(super) fn follow(
         return Err(no_phone());
     }
     // First, so that an answer that was followed never counts again.
-    let pinned = Pinned {
-        key: *key,
-        last_at_ms: *at_ms,
-        last_signature: *signature,
+    let last = Last {
+        at_ms: *at_ms,
+        signature: *signature,
     };
-    private_record::write(&path, &pinned).map_err(storage_failure)?;
+    private_record::write(&path, &last).map_err(storage_failure)?;
     if registry.decide_answers(device_id, *allow).map_err(failed)? {
         Ok(())
     } else {

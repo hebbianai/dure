@@ -50,9 +50,14 @@ export const hubHostCodeWithdraw = (profileId: string, deviceId: string) =>
 	});
 
 /** Whether a phone paired with the server may answer for the person there. Only
- * the main window may say it, and there only its card does. */
-export const hubHostPhoneAnswers = (profileId: string, deviceId: string, allow: boolean) =>
-	invoke<void>("hub_host_phone_answers", { profileId, deviceId, allow });
+ * the main window may say it, and there only its card does. A server that goes by
+ * the Dure app on another computer refuses, unless `replace`. */
+export const hubHostPhoneAnswers = (
+	profileId: string,
+	deviceId: string,
+	allow: boolean,
+	replace: boolean,
+) => invoke<void>("hub_host_phone_answers", { profileId, deviceId, allow, replace });
 
 /** Remove a phone from the server's hub. `false` when it was not paired. */
 export const hubHostPhoneRemove = (profileId: string, deviceId: string) =>

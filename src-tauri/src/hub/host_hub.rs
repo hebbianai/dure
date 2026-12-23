@@ -209,8 +209,8 @@ fn not_its_own() -> BackendHubError {
 /// The phone hub of the Host one backend profile reaches, if it has one.
 pub(super) struct HostHub<R = ProfileBackend>(R);
 
-impl<R: tauri::Runtime> HostHub<ProfileBackend<R>> {
-    pub(super) fn on(app: &tauri::AppHandle<R>, profile_id: &str) -> Self {
+impl HostHub {
+    pub(super) fn on(app: &tauri::AppHandle, profile_id: &str) -> Self {
         Self(ProfileBackend::new(app, profile_id))
     }
 }

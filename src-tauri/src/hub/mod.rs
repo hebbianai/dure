@@ -16,6 +16,7 @@ pub mod host;
 mod host_account;
 pub mod host_commands;
 mod host_hub;
+mod host_key;
 pub mod host_state;
 mod kept;
 mod linked;

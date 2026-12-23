@@ -235,7 +235,7 @@ fn only_the_main_windows_own_page_answers_for_the_person() {
         ("folder_trust_give", json!({ "question": question }), "this app has no backend"),
         ("folder_trust_take_back", json!({ "grant": grant }), "keeps no folder trust"),
         ("hub_phone_answers", json!({ "deviceId": "device_none", "allow": true }), "no longer paired"),
-        ("hub_host_phone_answers", json!({ "profileId": "none", "deviceId": "device_none", "allow": true }), "backend_request_worker_failed"),
+        ("hub_host_phone_answers", json!({ "profileId": "none", "deviceId": "device_none", "allow": true, "replace": false }), "this app has no backend"),
     ];
     for (command, body, reaches) in &calls {
         for page in &pages {

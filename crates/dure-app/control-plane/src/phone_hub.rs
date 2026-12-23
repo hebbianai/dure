@@ -1168,7 +1168,7 @@ impl PhoneHubService {
                 if !hosting.is_host() {
                     return Err(BackendDispatchError::from(CHOICES_FROM_SCREEN));
                 }
-                signed_answers::follow(hosted(hosting)?, &answer)?;
+                signed_answers::follow(self.home.dure_home(), hosted(hosting)?, &answer)?;
                 Ok(json!({ "schemaVersion": 1 }))
             }
             ALERT_RULES => {

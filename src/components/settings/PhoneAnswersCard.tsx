@@ -1,5 +1,5 @@
 import { Smartphone } from "lucide-react";
-import { useId, useState } from "react";
+import { Fragment, useId, useState } from "react";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { useHeldAnswers } from "@/components/common/useHeldAnswers";
 import { useClockValue } from "@/components/spaces/useNowTick";
@@ -8,15 +8,19 @@ import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import { hubHostPhoneAnswers } from "@/lib/ipc/hostPhones";
 import { hubPhoneAnswers } from "@/lib/ipc/system";
-import { answerRefusal } from "@/lib/settings/serverPhones";
+import { answerRefusal, goesByOtherApp } from "@/lib/settings/serverPhones";
 import type { PhoneToAllow } from "@/lib/settings/settingsBus";
 import { showErrorToast } from "@/lib/toast";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
+import { cn } from "@/lib/utils";
 
 /** The corner card that asks whether a paired phone may answer for the person.
  *  It never takes the focus, and Don't allow comes before Allow, so a key
  *  pressed for something else can't allow a phone; nor can a press that began
- *  while the card was new. Mount it anew for each phone. */
+ *  while the card was new. Mount it anew for each phone.
+ *
+ *  A server can go by the Dure app on another computer. The card then says so and
+ *  offers to replace it, as a question of its own under the same guards. */
 function PhoneAnswersCard({
 	phone,
 	more,
@@ -32,7 +36,8 @@ function PhoneAnswersCard({
 }) {
 	const { server } = phone;
 	const [busy, setBusy] = useState(false);
-	const { answers, pressHandlers } = useHeldAnswers();
+	const [taken, setTaken] = useState(false);
+	const { answers, pressHandlers } = useHeldAnswers(undefined, taken);
 	const titleId = useId();
 	const effectId = useId();
 	const originId = useId();
@@ -40,14 +45,15 @@ function PhoneAnswersCard({
 	const age = useClockValue((nowMs) =>
 		pairedAt === undefined ? "" : formatRelativeAge(pairedAt, nowMs),
 	);
-	const answer = async (allow: boolean) => {
+	const answer = async (allow: boolean, replace = false) => {
 		setBusy(true);
 		try {
 			await (server
-				? hubHostPhoneAnswers(server.profileId, phone.device_id, allow)
+				? hubHostPhoneAnswers(server.profileId, phone.device_id, allow, replace)
 				: hubPhoneAnswers(phone.device_id, allow));
 			await onAnswered(phone);
 		} catch (error) {
+			if (allow && server && goesByOtherApp(error)) return setTaken(true);
 			showErrorToast(answerRefusal(error, server?.name));
 			await onFailed(phone);
 		} finally {
@@ -86,8 +92,18 @@ function PhoneAnswersCard({
 					</p>
 				</div>
 			</div>
-			<p id={effectId} className="mt-3 text-sm text-muted-foreground">
-				{t("settings.mobile.answers.effect")}
+			<p
+				id={effectId}
+				className={cn("mt-3 text-sm", taken ? "text-status-warn" : "text-muted-foreground")}
+			>
+				{taken && server ? (
+					<KeepWhole
+						text={t("settings.mobile.answers.otherAppReplace", { server: server.name })}
+						name={server.name}
+					/>
+				) : (
+					t("settings.mobile.answers.effect")
+				)}
 			</p>
 			{!phone.drawn_here && (
 				<p id={originId} className="mt-2 text-sm text-status-warn">
@@ -100,29 +116,59 @@ function PhoneAnswersCard({
 						{t("settings.mobile.answers.more", { count: more })}
 					</p>
 				)}
-				<Button
-					type="button"
-					size="sm"
-					variant="outline"
-					disabled={busy}
-					onClick={(click) => {
-						if (answers(click)) void answer(false);
-					}}
-				>
-					{t("settings.mobile.answers.decline")}
-				</Button>
-				<Button
-					type="button"
-					size="sm"
-					disabled={busy}
-					onClick={(click) => {
-						if (answers(click)) void answer(true);
-					}}
-				>
-					{t("settings.mobile.answers.allow")}
-				</Button>
+				{/* New buttons for the new question: neither starts out with the focus. */}
+				{taken ? (
+					<Fragment key="replace">
+						<AnswerButton disabled={busy} onAnswer={() => onFailed(phone)} answers={answers}>
+							{t("common.cancel")}
+						</AnswerButton>
+						<AnswerButton disabled={busy} onAnswer={() => answer(true, true)} answers={answers}>
+							{t("settings.mobile.answers.replace")}
+						</AnswerButton>
+					</Fragment>
+				) : (
+					<Fragment key="answer">
+						<AnswerButton disabled={busy} onAnswer={() => answer(false)} answers={answers}>
+							{t("settings.mobile.answers.decline")}
+						</AnswerButton>
+						<AnswerButton
+							disabled={busy}
+							// Dure can't vouch for a phone it didn't pair.
+							variant={phone.drawn_here ? "default" : "outline"}
+							onAnswer={() => answer(true)}
+							answers={answers}
+						>
+							{t("settings.mobile.answers.allow")}
+						</AnswerButton>
+					</Fragment>
+				)}
 			</div>
 		</section>
+	);
+}
+
+function AnswerButton({
+	answers,
+	onAnswer,
+	variant = "outline",
+	...button
+}: {
+	answers: ReturnType<typeof useHeldAnswers>["answers"];
+	onAnswer: () => Promise<void>;
+	variant?: "default" | "outline";
+	disabled: boolean;
+	children: string;
+}) {
+	return (
+		<Button
+			type="button"
+			size="sm"
+			variant={variant}
+			onClick={(click) => {
+				if (answers(click)) void onAnswer();
+			}}
+			{...button}
+		/>
 	);
 }
 

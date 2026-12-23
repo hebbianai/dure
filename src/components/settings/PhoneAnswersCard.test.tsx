@@ -12,7 +12,9 @@ import { askAboutPhone, onCloseSettings, type PhoneToAllow } from "@/lib/setting
 const ipc = vi.hoisted(() => ({
 	devices: vi.fn(async (): Promise<unknown[]> => []),
 	answer: vi.fn(async (_deviceId: string, _allow: boolean) => undefined),
-	answerOnServer: vi.fn(async (_profileId: string, _deviceId: string, _allow: boolean) => undefined),
+	answerOnServer: vi.fn(
+		async (_profileId: string, _deviceId: string, _allow: boolean, _replace: boolean) => undefined,
+	),
 	toast: vi.fn(),
 }));
 vi.mock("@/lib/toast", async (original) => ({
@@ -152,23 +154,64 @@ describe("the card that asks whether a phone may answer", () => {
 			t("settings.mobile.answers.titleOnServer", { phone: "Dev's phone", server: "build-box" }),
 		);
 		await pastTheHold();
-		ipc.answerOnServer.mockRejectedValueOnce({ code: "phone_answers_other_app", message: "" });
 		await act(async () => press(button("settings.mobile.answers.allow")));
-		expect(ipc.toast.mock.calls).toEqual([
-			[
-				t("settings.mobile.answers.otherApp", {
-					server: "build-box",
-					file: "~/.dure/phone-hub/hub-answers-key.json",
-				}),
-			],
-		]);
-		expect(failed.mock.calls).toEqual([[onServer()]]);
-		await act(async () => press(button("settings.mobile.answers.allow")));
-		expect(ipc.answerOnServer.mock.calls).toEqual([
-			["profile-1", "device_1", true],
-			["profile-1", "device_1", true],
-		]);
+		expect(ipc.answerOnServer.mock.calls).toEqual([["profile-1", "device_1", true, false]]);
 		expect(ipc.answer).not.toHaveBeenCalled();
+		expect(answered.mock.calls).toEqual([[onServer()]]);
+	});
+
+	it("asks before it replaces another computer's app on the server", async () => {
+		const taken = { code: "phone_answers_other_app", message: "" };
+		ipc.answerOnServer.mockRejectedValueOnce(taken);
+		show([onServer()]);
+		await pastTheHold();
+		const allow = button("settings.mobile.answers.allow");
+		allow.focus();
+		await act(async () => press(allow));
+		expect(screen.getByRole("region").textContent).toContain(
+			t("settings.mobile.answers.otherAppReplace", { server: "build-box" }),
+		);
+		expect(document.activeElement).toBe(document.body);
+		expect(screen.getAllByRole("button").map((each) => each.textContent)).toEqual([
+			t("common.cancel"),
+			t("settings.mobile.answers.replace"),
+		]);
+		const replace = button("settings.mobile.answers.replace");
+		await act(async () => press(replace));
+		fireEvent.keyDown(replace, { key: "Enter" });
+		await act(async () => fireEvent.click(replace, { detail: 0 }));
+		expect(ipc.answerOnServer).toHaveBeenCalledOnce();
+		await pastTheHold();
+		await act(async () => press(replace));
+		expect(ipc.answerOnServer.mock.lastCall).toEqual(["profile-1", "device_1", true, true]);
+		expect(answered).toHaveBeenCalledOnce();
+	});
+
+	it("replaces nothing with Cancel, and for Don't allow only says where to answer", async () => {
+		const taken = { code: "phone_answers_other_app", message: "" };
+		ipc.answerOnServer.mockRejectedValue(taken);
+		show([onServer()]);
+		await pastTheHold();
+		await act(async () => press(button("settings.mobile.answers.decline")));
+		expect(ipc.toast.mock.calls).toEqual([
+			[t("settings.mobile.answers.otherApp", { server: "build-box" })],
+		]);
+		await act(async () => press(button("settings.mobile.answers.allow")));
+		await pastTheHold();
+		await act(async () => press(button("common.cancel")));
+		expect(failed.mock.calls).toEqual([[onServer()], [onServer()]]);
+		expect(ipc.answerOnServer.mock.calls.map((call) => call[3])).toEqual([false, false]);
+		ipc.answerOnServer.mockReset();
+	});
+
+	it("fills Allow only for a phone this app paired", () => {
+		const variant = () =>
+			button("settings.mobile.answers.allow").getAttribute("data-variant");
+		show([phone()]);
+		expect(variant()).toBe("default");
+		cleanup();
+		show([phone({ drawn_here: false })]);
+		expect(variant()).toBe("outline");
 	});
 
 	it("leaves the corner while it is hidden", () => {

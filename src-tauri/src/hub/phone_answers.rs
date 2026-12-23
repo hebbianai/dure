@@ -8,10 +8,14 @@
 //!
 //! A full Host's own hub has no app beside it. It takes the answer from its
 //! backend's `phone_hub.phone_answers`, signed by this app with a key it made for
-//! that ([`AppKey`]), and goes by the first app that told it one.
+//! that ([`AppKey`]). It goes by the key that this app put there over SSH
+//! (`host_key.rs`).
 
+use super::backend_hub::BackendHubError;
 use super::host_hub::{HostHub, HostHubFailure};
+use super::host_key;
 use super::kept::Kept;
+use crate::dure_backend_transport::{DureBackendTransportState, OneMachine};
 use crate::team::AppKey;
 use dure_phone_hub::devices::{DeviceRegistry, PairedDevice, HOME_DIRECTORY};
 use dure_phone_hub::signed_answers::signed_bytes;
@@ -92,7 +96,7 @@ pub(crate) async fn hub_phone_answers<R: tauri::Runtime>(
 }
 
 /// The key this app signs its answers for Hosts with.
-const KEY_FILE: &str = "hub-answers-key.json";
+const SIGNER_FILE: &str = "hub-answers-signer.json";
 
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -111,7 +115,68 @@ pub(super) struct SignedAnswer {
     pub(super) signature: String,
 }
 
-static SIGNING: Mutex<()> = Mutex::new(());
+/// What a Host's backend refuses with while no app's key is there.
+const NO_KEY: &str = "phone_answers_no_key";
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0))
+}
+
+static MAKING: Mutex<()> = Mutex::new(());
+
+fn signer(app_data: &Path) -> Kept<Signer> {
+    Kept::new(app_data, SIGNER_FILE, "the key for servers' phones")
+}
+
+/// This app's key, made and written down where it has none.
+fn app_key(app_data: &Path) -> Result<AppKey, String> {
+    // Of two that find none at once, both go by the one that is made.
+    let _one_at_a_time = MAKING.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept = signer(app_data);
+    let known = kept.read()?.keys;
+    let key = AppKey::open_or_make(app_data, |class| known.get(class).cloned())
+        .map_err(|error| error.to_string())?;
+    kept.change(|signer| {
+        signer.keys.insert(key.kept_as(), key.public());
+    })?;
+    Ok(key)
+}
+
+/// This app has just set up or updated the backend `profile_id` reaches: put its
+/// key there, unless another app's is there. Where that fails, the first answer
+/// about a phone there does it.
+pub(crate) async fn put_key_on_host(app: &tauri::AppHandle, profile_id: &str) {
+    let put = async {
+        let app_data = super::commands::hub_root(app).map_err(unprepared)?;
+        let key = app_key(&app_data).map_err(unprepared)?;
+        host_key::put(&machine(app, profile_id).await?, &key.public(), false).await
+    };
+    if let Err(failure) = put.await {
+        eprintln!(
+            "[hub] this app's key was not put on a server: {}",
+            failure.message
+        );
+    }
+}
+
+fn unprepared(why: String) -> HostHubFailure {
+    HostHubFailure::new("host_hub_computer_not_ready", why)
+}
+
+async fn machine<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    profile_id: &str,
+) -> Result<OneMachine, HostHubFailure> {
+    let backends = app
+        .try_state::<DureBackendTransportState>()
+        .ok_or_else(|| {
+            HostHubFailure::new("backend_transport_unavailable", "this app has no backend")
+        })?;
+    let machine = backends.one_machine(profile_id).await;
+    machine.map_err(|error| BackendHubError::from_transport(&error).into())
+}
 
 /// Sign, for the hub `server_id` alone, what the person answered at `now_ms`.
 fn sign(
@@ -121,17 +186,11 @@ fn sign(
     allow: bool,
     now_ms: u64,
 ) -> Result<SignedAnswer, String> {
-    // Of two first answers at once, both go by the one key.
-    let _one_at_a_time = SIGNING.lock().unwrap_or_else(PoisonError::into_inner);
-    let kept = Kept::<Signer>::new(app_data, KEY_FILE, "the key for servers' phones");
-    let known = kept.read()?.keys;
-    let key = AppKey::open_or_make(app_data, |class| known.get(class).cloned())
-        .map_err(|error| error.to_string())?;
+    let key = app_key(app_data)?;
     let mut at_ms = now_ms;
-    kept.change(|signer| {
+    signer(app_data).change(|signer| {
         at_ms = now_ms.max(signer.last_at_ms + 1);
         signer.last_at_ms = at_ms;
-        signer.keys.insert(key.kept_as(), key.public());
     })?;
     let signature = key
         .sign(&signed_bytes(server_id, device_id, allow, at_ms))
@@ -144,27 +203,43 @@ fn sign(
 }
 
 /// The person pressed Allow, or Don't allow, for a phone of the full Host that
-/// the backend profile `profile_id` reaches.
+/// the backend profile `profile_id` reaches. With `replace`, the card said that the
+/// Host goes by another app, and they chose this one instead.
 #[tauri::command]
 pub(crate) async fn hub_host_phone_answers<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     profile_id: String,
     device_id: String,
     allow: bool,
+    replace: bool,
 ) -> Result<(), HostHubFailure> {
     crate::folder_trust::main_window_only(&window, "hub_host_phone_answers")
         .map_err(|why| HostHubFailure::new("full_window_required", why))?;
     let app = window.app_handle();
-    let app_data = super::commands::hub_root(app)
-        .map_err(|why| HostHubFailure::new("host_hub_computer_not_ready", why))?;
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
-    HostHub::on(app, &profile_id)
-        .decide_answers(&device_id, allow, |server_id| {
-            sign(&app_data, server_id, &device_id, allow, now_ms)
+    let app_data = super::commands::hub_root(app).map_err(unprepared)?;
+    let machine = machine(app, &profile_id).await?;
+    let hub = HostHub::through(&machine);
+    let answer = || {
+        hub.decide_answers(&device_id, allow, |server_id| {
+            sign(&app_data, server_id, &device_id, allow, now_ms())
         })
-        .await
+    };
+    let put = async || {
+        let key = app_key(&app_data).map_err(unprepared)?;
+        host_key::put(&machine, &key.public(), replace).await
+    };
+    if replace {
+        put().await?;
+        return answer().await;
+    }
+    match answer().await {
+        // Its backend was set up before an app put its key there.
+        Err(failure) if failure.code == NO_KEY => {
+            put().await?;
+            answer().await
+        }
+        answered => answered,
+    }
 }
 
 fn decide(phones: &DeviceRegistry, device_id: &str, allow: bool) -> Result<(), String> {

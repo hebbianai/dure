@@ -183,15 +183,19 @@ export function serverRowCopy(read: ServerPhonesRead, gone = false): ServerRowCo
 	}
 }
 
-/** What a server goes by to know the app that answers for its phones
- *  (`phone_hub/signed_answers.rs`), in its default Dure home. */
-const PINNED_KEY = "~/.dure/phone-hub/hub-answers-key.json";
+/** The server takes answers about its phones from the Dure app on another
+ *  computer (`phone_hub/signed_answers.rs`). */
+export const goesByOtherApp = (cause: unknown): boolean =>
+	refusal(cause).code === "phone_answers_other_app";
 
 /** What the person reads when their answer about a phone didn't get through;
  *  `server` names the server the phone is paired with, if it is one's. */
 export function answerRefusal(cause: unknown, server?: string): string {
-	if (server !== undefined && refusal(cause).code === "phone_answers_other_app")
-		return t("settings.mobile.answers.otherApp", { server, file: PINNED_KEY });
+	if (server !== undefined) {
+		if (goesByOtherApp(cause)) return t("settings.mobile.answers.otherApp", { server });
+		if (refusal(cause).code === "phone_answers_clock_behind")
+			return t("settings.mobile.answers.clockBehind", { server });
+	}
 	return t("settings.mobile.answers.failed", { error: refusalDetails(cause) });
 }
 

@@ -2,6 +2,17 @@
 //! phone of a full Host's own hub may answer for them (#3460). The app signs
 //! these bytes and the Host's backend checks them, so both have them from here.
 
+use serde::{Deserialize, Serialize};
+
+/// Where the Host keeps the key of the app whose answers count, in its Dure home.
+pub const KEY_FILE: &str = "hub-answers-key.json";
+
+/// What [`KEY_FILE`] says: the public key, as lowercase hexadecimal.
+#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct KeyFile {
+    pub key: String,
+}
+
 /// `server_id` is the Host's hub, so no other Host takes the answer, and
 /// `at_ms` puts it after the one before.
 #[must_use]
