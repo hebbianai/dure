@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Linux takes no longer argument than 128 KiB, and the login shell gets the
@@ -85,8 +85,8 @@ pub(crate) fn config(
     } else {
         GatewayLogin::Person
     };
-    let mut config = SshExecConfig::new(endpoint, opts.user.clone(), authentication, host_key)
-        .opened_for(login);
+    let mut config =
+        SshExecConfig::new(endpoint, opts.user.clone(), authentication, host_key).opened_for(login);
     config.route = route;
     config.keepalive_interval = KEEPALIVE_INTERVAL;
     Ok(config)
@@ -135,7 +135,9 @@ fn authentication(opts: &SshOptions) -> Result<SshAuthentication, String> {
 
 /// The person's agent, the key `named`, then those of `usual` that are there.
 fn automatic_login(named: Option<String>, usual: &[PathBuf]) -> SshAuthentication {
-    let usual = usual.iter().filter_map(|path| fs::read_to_string(path).ok());
+    let usual = usual
+        .iter()
+        .filter_map(|path| fs::read_to_string(path).ok());
     SshAuthentication::Automatic {
         agent: true,
         keys: named.into_iter().chain(usual).collect(),
@@ -197,9 +199,10 @@ fn trusted_pins(opts: &SshOptions, local: &Local) -> Result<Vec<String>, String>
 /// The keys found for each Host, for as long as a poller would ask again:
 /// finding them can start `ssh -G`. A failure asks anew, since the person may
 /// have accepted another key meanwhile.
-static PINS: Mutex<Option<HashMap<PoolKey, (Instant, Vec<String>)>>> = Mutex::new(None);
+type FoundPins = HashMap<PoolKey, (Instant, Vec<String>)>;
+static PINS: LazyLock<Mutex<FoundPins>> = LazyLock::new(Mutex::default);
 
-fn pins() -> MutexGuard<'static, Option<HashMap<PoolKey, (Instant, Vec<String>)>>> {
+fn pins() -> MutexGuard<'static, FoundPins> {
     PINS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -209,7 +212,6 @@ pub(crate) fn config_for(opts: &SshOptions) -> Result<SshExecConfig, String> {
     let key = PoolKey::of(opts);
     let found = {
         let mut pins = pins();
-        let pins = pins.get_or_insert_with(HashMap::new);
         pins.retain(|_, (found, _)| found.elapsed() < POOL_IDLE_TTL);
         pins.get(&key).map(|(_, pins)| pins.clone())
     };
@@ -217,9 +219,7 @@ pub(crate) fn config_for(opts: &SshOptions) -> Result<SshExecConfig, String> {
         Some(found) => found,
         None => {
             let trusted = trusted_pins(opts, &local)?;
-            pins()
-                .get_or_insert_with(HashMap::new)
-                .insert(key, (Instant::now(), trusted.clone()));
+            pins().insert(key, (Instant::now(), trusted.clone()));
             trusted
         }
     };
@@ -234,9 +234,7 @@ fn run(
 ) -> Result<ExecResult, String> {
     let result = config_for(opts).and_then(|config| run_with(config, cmd, input, budget));
     if result.is_err() {
-        if let Some(pins) = pins().as_mut() {
-            pins.remove(&PoolKey::of(opts));
-        }
+        pins().remove(&PoolKey::of(opts));
     }
     result
 }
@@ -326,7 +324,9 @@ pub(crate) fn upload(
     data: &[u8],
     check: UploadCheck,
 ) -> Result<(), String> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
     let command = upload_command(path, &format!("{:x}", now.as_nanos()), data, check);
     // A slow link takes its time; one that is gone ends it by its keepalives.
     let budget = ExecBudget {
@@ -337,7 +337,11 @@ pub(crate) fn upload(
     if result.code == 0 {
         return Ok(());
     }
-    Err(format!("upload exited {}: {}", result.code, result.stderr.trim()))
+    Err(format!(
+        "upload exited {}: {}",
+        result.code,
+        result.stderr.trim()
+    ))
 }
 
 /// Under `sh` explicitly: the account's login shell may not be POSIX. The file
@@ -412,16 +416,30 @@ mod tests {
     fn a_command_that_was_sent_fails_with_a_code() {
         let after = Duration::from_secs(1);
         for (error, text) in [
-            (SshTransportError::Timeout { phase: REMOTE_COMMAND, after }, "ssh_exec_timeout"),
-            (SshTransportError::OutputLimit { maximum_bytes: 1 }, "ssh_exec_output_limit"),
             (
-                SshTransportError::CommandLost { detail: "cut".into() },
+                SshTransportError::Timeout {
+                    phase: REMOTE_COMMAND,
+                    after,
+                },
+                "ssh_exec_timeout",
+            ),
+            (
+                SshTransportError::OutputLimit { maximum_bytes: 1 },
+                "ssh_exec_output_limit",
+            ),
+            (
+                SshTransportError::CommandLost {
+                    detail: "cut".into(),
+                },
                 "ssh_exec_connection_lost: cut",
             ),
         ] {
             assert_eq!(worded(&error), text);
         }
-        let connecting = SshTransportError::Timeout { phase: hmux_ssh_transport::SSH_HANDSHAKE, after };
+        let connecting = SshTransportError::Timeout {
+            phase: hmux_ssh_transport::SSH_HANDSHAKE,
+            after,
+        };
         assert!(!worded(&connecting).contains("ssh_exec_"));
     }
 
@@ -473,11 +491,19 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn uploaded(path: &Path, sent: &[u8], meant: &[u8], check: UploadCheck) -> std::process::Output {
+    fn uploaded(
+        path: &Path,
+        sent: &[u8],
+        meant: &[u8],
+        check: UploadCheck,
+    ) -> std::process::Output {
         use std::io::Write;
         use std::process::{Command, Stdio};
         let mut shell = Command::new("sh")
-            .args(["-c", &upload_command(path.to_str().unwrap(), "1", meant, check)])
+            .args([
+                "-c",
+                &upload_command(path.to_str().unwrap(), "1", meant, check),
+            ])
             .stdin(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -506,6 +532,10 @@ mod tests {
         let changed = uploaded(&path, b"while", b"whole", UploadCheck::Sha256);
         assert_eq!(changed.status.code(), Some(74));
         assert_eq!(fs::read(&path).unwrap(), b"whole");
-        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1, "no part is left");
+        assert_eq!(
+            fs::read_dir(folder.path()).unwrap().count(),
+            1,
+            "no part is left"
+        );
     }
 }
