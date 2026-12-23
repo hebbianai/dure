@@ -89,6 +89,25 @@ describe("a message the person wrote in Work", () => {
     },
   );
 
+  it("extracts the quoted reply target while preserving instructions round-trip", () => {
+    const agentReply = work.messages.find(({ prompt }) =>
+      prompt.includes('In reply to your "The release can go out tomorrow":\n'),
+    );
+    expect(openWorkMessage(agentReply.prompt)?.replyTo).toEqual({
+      whose: "agent",
+      words: "The release can go out tomorrow",
+    });
+    const userReply = work.messages.find(({ prompt }) =>
+      prompt.includes('In reply to their own "Wait":\n'),
+    );
+    expect(openWorkMessage(userReply.prompt)?.replyTo).toEqual({
+      whose: "user",
+      words: "Wait",
+    });
+    const plain = work.messages.find(({ prompt }) => !prompt.includes("In reply to "));
+    expect(openWorkMessage(plain.prompt)?.replyTo).toBeUndefined();
+  });
+
   it.each(work.whole)("stays whole: $case", ({ prompt }) => {
     expect(splitPromptAttachments(prompt)).toEqual({ body: prompt, attachments: [] });
   });

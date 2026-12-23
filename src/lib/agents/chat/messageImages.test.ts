@@ -229,5 +229,17 @@ describe("presentUserMessage", () => {
 		);
 		expect(onHost.imagesOnHost).toBeUndefined();
 		expect(onHost.files).toEqual(message.files);
+		expect(message.replyTo).toBeUndefined();
+	});
+
+	it("preserves the quoted reply target for a Work reply message", () => {
+		const reply = presentUserMessage(
+			workMessage("a reply, whose quoted message is not the person's words now"),
+		);
+		expect(reply.text).toBe("Yes.");
+		expect(reply.replyTo).toEqual({
+			whose: "agent",
+			words: "The release can go out tomorrow",
+		});
 	});
 });

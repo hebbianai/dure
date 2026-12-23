@@ -1,5 +1,6 @@
 import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, LayoutGrid, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, RotateCw, SquareArrowOutUpRight, SquareTerminal, Trash2 } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
+import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { AgentContextMenu } from "@/components/agents/AgentContextMenu";
 import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
 import {
@@ -75,8 +76,9 @@ export function WorkConversationTitle({
 				>
 					<button
 						type="button"
-						className="flex h-7 max-w-full items-center gap-1 rounded-full px-2 hover:bg-glass-tint-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring data-[state=open]:bg-glass-tint-selected"
+						className="flex h-7 max-w-full items-center gap-1.5 rounded-full px-2 hover:bg-glass-tint-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring data-[state=open]:bg-glass-tint-selected"
 					>
+						<ProviderGlyph provider={row.agent.app.provider} className="size-3.5" />
 						<span className="truncate">{name}</span>
 						<ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
 					</button>

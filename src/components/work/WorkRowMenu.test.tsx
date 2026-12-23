@@ -347,8 +347,17 @@ describe("the Work conversation title", () => {
 	});
 
 	it("keeps a conversation without an app agent as a plain heading", () => {
-		render(<WorkConversationTitle row={row("elsewhere", false)} name="Remote" />);
+		const { container } = render(<WorkConversationTitle row={row("elsewhere", false)} name="Remote" />);
 		expect(screen.getByRole("heading", { name: "Remote" })).toBeTruthy();
 		expect(screen.queryByRole("button")).toBeNull();
+		expect(container.querySelector("[data-provider]")).toBeNull();
+	});
+
+	it("shows the agent's provider logo beside the title in the header", () => {
+		const app = agentFixture({ id: "mine", provider: "antigravity" });
+		const { container } = render(<WorkConversationTitle row={row("mine", true, app)} name="Dure lead" />);
+		const button = screen.getByRole("button", { name: "Dure lead" });
+		expect(button.querySelector('[data-provider="antigravity"]')).not.toBeNull();
+		expect(container.querySelector('[data-provider="antigravity"]')).not.toBeNull();
 	});
 });
