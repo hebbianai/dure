@@ -226,9 +226,7 @@ fn sign(
     let key = app_key(app_data)?;
     let mut at_ms = 0;
     signer(app_data).change(|signer| at_ms = at(signer))?;
-    let signature = key
-        .sign(&bytes(at_ms))
-        .map_err(|error| error.to_string())?;
+    let signature = key.sign(&bytes(at_ms)).map_err(|error| error.to_string())?;
     Ok(SignedAnswer {
         at_ms,
         key: key.public(),
@@ -411,7 +409,14 @@ mod tests {
     #[test]
     fn the_first_answers_at_once_are_signed_by_one_key() {
         let app_data = tempfile::tempdir().unwrap();
-        let first = || sign(app_data.path(), |signer| signer.phone_answer_at(1), |at_ms| at_ms.to_be_bytes().to_vec()).unwrap();
+        let first = || {
+            sign(
+                app_data.path(),
+                |signer| signer.phone_answer_at(1),
+                |at_ms| at_ms.to_be_bytes().to_vec(),
+            )
+            .unwrap()
+        };
         let (one, other) = std::thread::scope(|scope| {
             let one = scope.spawn(first);
             let other = scope.spawn(first);
