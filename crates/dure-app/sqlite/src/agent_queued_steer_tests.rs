@@ -256,3 +256,152 @@ async fn a_later_notice_kind_drains_its_words_without_writing_that_kind_back() {
         matches!(&row.item.body, AgentTimelineItemBodyV1::Message { markdown, .. } if markdown == &input.input)
     );
 }
+
+#[tokio::test]
+async fn background_queued_input_waits_while_person_turn_runs_but_queued_person_input_still_steers()
+{
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("person-turn-isolation.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), Some(AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+
+    let background = queued_input(1);
+    store.enqueue_agent_turn(&background, None).await.unwrap();
+    assert!(
+        store
+            .prepare_queued_agent_steer(
+                &background.interaction_session_id,
+                &background.runtime,
+                200
+            )
+            .await
+            .unwrap()
+            .is_none(),
+        "non-person queued input must wait while the active turn carries person input"
+    );
+
+    // A queued person follow-up may still steer into the person's turn.
+    let person_followup = queued_input(2);
+    store
+        .enqueue_agent_turn(&person_followup, Some(AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    let steered = store
+        .prepare_queued_agent_steer(
+            &person_followup.interaction_session_id,
+            &person_followup.runtime,
+            201,
+        )
+        .await
+        .unwrap()
+        .expect("queued person input should steer into active person turn");
+    assert_eq!(
+        steered.intent.client_message_id,
+        person_followup.client_message_id
+    );
+    assert_eq!(steered.intent.turn_id, start_turn().turn_id);
+
+    // Still no background steer while the person turn runs.
+    assert!(
+        store
+            .prepare_queued_agent_steer(
+                &background.interaction_session_id,
+                &background.runtime,
+                202
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Once the person turn completes, the queued background input starts the next turn.
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![AgentTimelineMutationV1::Append {
+                item: AgentTimelineItemDraftV1 {
+                    item_id: AgentTimelineItemIdV1::new("person-turn-done").unwrap(),
+                    turn_id: Some(start_turn().turn_id),
+                    client_message_id: Some(start_turn().client_message_id),
+                    provider_message_id: None,
+                    body: AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::TurnCompleted,
+                        detail: None,
+                    },
+                    created_at_ms: 210,
+                },
+            }],
+        ))
+        .await
+        .unwrap();
+    let next_turn = store
+        .prepare_queued_agent_turn(&background.interaction_session_id, &background.runtime, 220)
+        .await
+        .unwrap()
+        .expect("queued background input should start the next turn once person turn closes");
+    assert_eq!(
+        next_turn.intent.client_message_id,
+        background.client_message_id
+    );
+}
+
+#[tokio::test]
+async fn person_turn_isolation_queries_use_existing_indexes() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("person-turn-plan.sqlite")).await;
+
+    let person_turn_plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        crate::agent_person_inputs::TURN_HAS_PERSON_INPUT_SQL
+    )))
+    .bind(interaction_binding().interaction_session_id.as_str())
+    .bind(start_turn().turn_id.as_str())
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    let person_turn_details: Vec<String> = person_turn_plan
+        .iter()
+        .map(|row| row.get("detail"))
+        .collect();
+    assert!(
+        person_turn_details.iter().any(|line| {
+            line.contains("USING INDEX sqlite_autoindex_agent_turn_effects_1")
+                || line.contains("USING COVERING INDEX sqlite_autoindex_agent_person_inputs_1")
+        }),
+        "{person_turn_details:?}"
+    );
+    assert!(
+        !person_turn_details.iter().any(|line| {
+            (line.starts_with("SCAN ") && line != "SCAN CONSTANT ROW")
+                || line.contains("TEMP B-TREE")
+        }),
+        "{person_turn_details:?}"
+    );
+
+    let next_person_plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        crate::agent_queued_steer::NEXT_PERSON_INPUT
+    )))
+    .bind(interaction_binding().interaction_session_id.as_str())
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    let next_person_details: Vec<String> = next_person_plan
+        .iter()
+        .map(|row| row.get("detail"))
+        .collect();
+    assert!(
+        next_person_details
+            .iter()
+            .any(|line| line.contains("SEARCH queued USING INDEX agent_queued_turns_pending")),
+        "{next_person_details:?}"
+    );
+    assert!(
+        !next_person_details
+            .iter()
+            .any(|line| line.starts_with("SCAN ") || line.contains("TEMP B-TREE")),
+        "{next_person_details:?}"
+    );
+}
