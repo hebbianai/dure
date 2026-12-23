@@ -207,7 +207,7 @@ fn the_card_says_what_trust_covers() {
             "{words}"
         );
         assert!(
-            trusts(&account, folder) && words.contains("accounts here too"),
+            trusts(&account, folder) && words.contains("accounts {where} too"),
             "{words}"
         );
         assert_eq!(trusts(home, &inner), inner_too, "{provider}");
