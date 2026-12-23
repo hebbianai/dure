@@ -60,8 +60,9 @@ use dure_hub_protocol::background_work::{
     HubBackgroundWorkSteps,
 };
 use dure_hub_protocol::conversation::{
-    ConversationCursor, ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
-    HubConversationTranscriptResult, InboxMessage, MAX_TRANSCRIPT_BYTES, normalize_agent_prompt,
+    AgentPromptState, ConversationCursor, ConversationRefusal, HubAgentPromptResult,
+    HubConversationImageResult, HubConversationTranscriptResult, InboxMessage,
+    MAX_TRANSCRIPT_BYTES, normalize_agent_prompt,
 };
 use dure_hub_protocol::prompt_image::normalize_text_beside_images;
 use dure_hub_protocol::watch::Changes;
@@ -76,7 +77,7 @@ use hmux_client::{
     SessionClass, SessionDescriptor, SessionFence, SessionHealth, SessionInspection,
     SessionLifecycle, SessionSelector, TerminalAgentPromptError, TerminalSurfaceAttachment,
 };
-use hmux_session_protocol::AgentApprovalRequest;
+use hmux_session_protocol::{AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES, AgentApprovalRequest};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -402,9 +403,8 @@ pub fn answer_question(
         Ok(sink) => sink,
         Err((code, detail)) => return HubAgentPromptResult::refused(code, detail),
     };
-    let shown = |text: &str| {
-        !text.trim().is_empty() && text.len() <= hmux_client::AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES
-    };
+    let shown =
+        |text: &str| !text.trim().is_empty() && text.len() <= AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES;
     if !bounded_identifier(&request.expected_terminal_epoch)
         || !bounded_identifier(&request.attention_id)
         || !shown(&request.question)
@@ -1536,7 +1536,7 @@ mod tests {
     use dure_hub_protocol::background_work::{
         BackgroundWorkOutcome, HubBackgroundWorkItem, HubBackgroundWorkKind,
     };
-    use dure_hub_protocol::conversation::{AgentPromptState, ImageOutcome, MAX_AGENT_PROMPT_BYTES};
+    use dure_hub_protocol::conversation::{ImageOutcome, MAX_AGENT_PROMPT_BYTES};
     use dure_provider_profile::background_work::{
         BackgroundWorkCounts, BackgroundWorkEnd, BackgroundWorkItem, BackgroundWorkKind,
     };
@@ -1888,7 +1888,7 @@ mod tests {
             answer(BoxRoute::Remote, picked.clone()).code,
             Some(ConversationRefusal::RemoteUnsupported)
         );
-        let long = "x".repeat(hmux_client::AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES + 1);
+        let long = "x".repeat(AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES + 1);
         for unusable in [
             pick("", "SQLite"),
             pick("Which database?", " "),
