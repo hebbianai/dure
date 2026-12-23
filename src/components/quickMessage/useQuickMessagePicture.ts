@@ -18,7 +18,6 @@ export function useQuickMessagePicture({
 	shown,
 	offered,
 	to,
-	showing = () => true,
 	attach,
 	onTaking,
 }: {
@@ -30,8 +29,6 @@ export function useQuickMessagePicture({
 	offered: boolean;
 	/** Whom the box writes to now. */
 	to(): string | null;
-	/** Whether the box is on screen now. */
-	showing?(): boolean;
 	/** Puts the picture being taken in the draft the way a file being read
 	 * in goes: a Send waits for it. `null`: none was taken. Over once it is
 	 * in the draft, or was left out. */
@@ -48,8 +45,8 @@ export function useQuickMessagePicture({
 		setSeen(shown);
 		setNotice(undefined);
 	}
-	const now = useRef({ to, showing, attach, onTaking });
-	now.current = { to, showing, attach, onTaking };
+	const now = useRef({ to, attach, onTaking });
+	now.current = { to, attach, onTaking };
 	const busy = useRef(false);
 
 	const askOf = useCallback(() => {
@@ -60,8 +57,8 @@ export function useQuickMessagePicture({
 	}, [shown, offered, askOf]);
 
 	/** Takes the picture for the one written to now. It joins their draft,
-	 * unless the person chose another or closed the box meanwhile: a
-	 * picture is for the message they are looking at. */
+	 * unless the person chose another meanwhile; the box takes none it was
+	 * closed under. */
 	const take = useCallback(async () => {
 		const whom = now.current.to();
 		if (!port || busy.current || whom === null) return;
@@ -74,8 +71,7 @@ export function useQuickMessagePicture({
 			const attached = now.current.attach(
 				taking.then((taken) => {
 					if (typeof taken === "string") return null;
-					const theirs = now.current.to() === whom && now.current.showing();
-					return theirs ? [quickPictureFile(taken, new Date())] : [];
+					return now.current.to() === whom ? [quickPictureFile(taken, new Date())] : [];
 				}),
 			);
 			const taken = await taking;

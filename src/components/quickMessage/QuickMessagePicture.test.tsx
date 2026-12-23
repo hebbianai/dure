@@ -14,6 +14,7 @@ import {
 	quickWindow,
 	settleQuickWindow,
 } from "@/test/quickMessageWindowFake";
+import { pastedFile, webkitClipboard } from "@/test/webkitPaste";
 
 vi.mock("@/lib/ipc/quickMessage", async () => (await import("@/test/quickMessageWindowFake")).fakeQuickMessageIpc);
 vi.mock("@/lib/workspace/window/currentWindowFocus", async (importOriginal) => ({
@@ -284,6 +285,35 @@ describe("the quick message box's picture (#3098)", () => {
 		await answerQuickWindow(state({ applied: { from: quickBoxRun(), seq: 0 } }));
 		expect(screen.queryByRole("img")).toBeNull();
 		expect(screen.queryByText(/^screen-/)).toBeNull();
+	});
+
+	it("takes no file into the draft of a box the person closed while it was read", async () => {
+		await show();
+		let read: (bytes: ArrayBuffer) => void = () => {};
+		const slow = {
+			name: "notes.txt",
+			type: "text/plain",
+			size: 3,
+			arrayBuffer: () =>
+				new Promise<ArrayBuffer>((resolve) => {
+					read = resolve;
+				}),
+		};
+		fireEvent.paste(field(), { clipboardData: webkitClipboard({ files: [slow] }) });
+		await settleQuickWindow();
+		await becomes("hidden");
+		await act(async () => read(new Uint8Array([1, 2, 3]).buffer));
+		await settleQuickWindow();
+		expect(quickAsks().map((ask) => ask.kind)).not.toContain("attach");
+		await becomes("visible");
+		await answerQuickWindow(state({ applied: { from: quickBoxRun(), seq: 0 } }));
+		expect(screen.queryByText("notes.txt")).toBeNull();
+		// Read with the box on screen, the same file goes in.
+		fireEvent.paste(field(), { clipboardData: webkitClipboard({ files: [pastedFile("notes.txt", "text/plain", [1, 2, 3])] }) });
+		await act(async () => {});
+		await settleQuickWindow();
+		expect(quickAsks().map((ask) => ask.kind)).toContain("attach");
+		expect(screen.getByText("notes.txt")).toBeTruthy();
 	});
 
 	it("shows an image file it holds a small picture of as itself, by its name, and lets that go with the file", async () => {

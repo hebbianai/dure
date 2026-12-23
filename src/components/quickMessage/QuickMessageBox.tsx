@@ -74,7 +74,7 @@ export function QuickMessageBox({
 	picture?: QuickPicturePort;
 	/** A picture is being taken for the draft, or that ended. */
 	onTaking?(on: boolean): void;
-	/** Whether the box is on screen now. */
+	/** Whether the box is on screen now. Not said: it is. */
 	showing?(): boolean;
 }) {
 	const { mirror, state } = session;
@@ -139,8 +139,14 @@ export function QuickMessageBox({
 		attachments: chips,
 		setAttachments: (next) => {
 			const now = typeof next === "function" ? next(chips) : next;
+			// What was still being read or taken when the person closed the box
+			// is not for its draft: the main window hears nothing from a closed
+			// box, and the file would show at the next showing only to go.
+			const closed = showing?.() === false;
 			const added = now.flatMap(({ dataB64, fileName, mediaType, bytes }, at) =>
-				dataB64 === undefined || chips.includes(now[at] as QuickChip) ? [] : [{ fileName, mediaType, bytes, dataB64 }],
+				closed || dataB64 === undefined || chips.includes(now[at] as QuickChip)
+					? []
+					: [{ fileName, mediaType, bytes, dataB64 }],
 			);
 			// An image shows as itself, small, once the page has drawn it so.
 			session.attach(added).forEach((id, at) => {
@@ -174,7 +180,6 @@ export function QuickMessageBox({
 		shown,
 		offered: recipient?.files === true,
 		to: () => session.latest().to,
-		showing,
 		attach: attachments.takeRead,
 		onTaking,
 	});
