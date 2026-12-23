@@ -64,6 +64,7 @@ export function WorkSide({
 	tab: remembered,
 	previewFile = null,
 	attentionRequest,
+	showDialog,
 	onSelectTab: selectTab,
 	onOpenFilePreview,
 	onClearFilePreview,
@@ -79,6 +80,8 @@ export function WorkSide({
 	/** Explicit request from clicking an attention mark in the conversation to
 	 * show either the top interactive card or the focused in-place terminal. */
 	attentionRequest?: WorkSideAttentionRequest;
+	/** A live Host dialog temporarily shows the terminal without a focus or preference change. */
+	showDialog?: boolean;
 	onSelectTab: (tab: WorkSideTab) => void;
 	onOpenFilePreview?: (target: WorkSidePreviewTarget) => void;
 	onClearFilePreview?: () => void;
@@ -97,7 +100,7 @@ export function WorkSide({
 	const tabRefs = useRef<
 		Partial<Record<WorkSideHeaderTab, HTMLButtonElement | null>>
 	>({});
-	const [workNativeView, setWorkNativeView] = useState<
+	const [chosenView, setWorkNativeView] = useState<
 		NativeAgentViewV1 | undefined
 	>(() =>
 		attentionRequest?.kind === "terminal"
@@ -106,6 +109,7 @@ export function WorkSide({
 				? "conversation"
 				: undefined,
 	);
+	const workNativeView = showDialog ? "terminal" : chosenView;
 	const [workTransitioning, setWorkTransitioning] = useState(false);
 
 	// Reset transient Work-tab view override when switching to another agent,

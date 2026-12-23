@@ -770,6 +770,30 @@ where
             .await
     }
 
+    /// Steers background/non-person input into a running turn only while that
+    /// turn carries no person input. When the active turn carries a person
+    /// input, the store refuses before recording anything so the caller queues
+    /// the background input for the next turn.
+    pub(crate) async fn steer_background_turn_from<P>(
+        &self,
+        provider: &P,
+        intent: &AgentStartTurnIntentV1,
+        notice: Option<&dure_app::AgentNoticeV1>,
+    ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1>
+    where
+        P: AgentProviderCommands + ?Sized,
+    {
+        if !provider.steers() {
+            return Err(AgentConversationErrorV1::Provider(steer_unsupported()));
+        }
+        let prepared = self
+            .store
+            .record_agent_background_steer_intent_from(intent, notice)
+            .await?;
+        self.execute_prepared_steer(provider, intent, prepared)
+            .await
+    }
+
     async fn execute_prepared_steer<P>(
         &self,
         provider: &P,

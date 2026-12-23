@@ -40,6 +40,8 @@ import { lifecycleDisplayState } from "./sessionRows";
 export interface HomeRow extends SpacesFacetSource {
 	readonly row: UnifiedRow;
 	readonly pinned?: boolean;
+	readonly pinOrder?: number;
+	readonly account?: SessionPresentation["account"];
 	readonly detail?: string;
 	/** Where the detail came from, as its computer says. */
 	readonly detailSource?: string;

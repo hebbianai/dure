@@ -103,16 +103,15 @@ impl Opened {
         .await
     }
 
-    /// Keeps the answer only while the received message is unanswered and
-    /// the agent has not already written to its person during this turn.
-    /// Re-reading a completed turn, including after a restart, changes
-    /// nothing and raises no second alert.
+    /// Keeps the answer only while the received message is unanswered by any
+    /// agent post covering through `received_seq`. Re-reading a completed
+    /// turn, including after a restart, changes nothing and raises no second
+    /// alert.
     pub(crate) async fn answer_turn(
         &self,
         home: &HomeId,
         agent: AgentRef,
         received: (ResourceId, u64),
-        started_at_ms: i64,
         text: String,
         client_id: ClientId,
     ) -> Result<Decided<Option<u64>>, PersonalError> {
@@ -170,13 +169,11 @@ impl Opened {
                 for _ in 0..16 {
                     let page = host.facts.messages(&conversation, Among::All, range, 200);
                     for message in page.iter().rev() {
-                        if message.author == principal
-                            && (answered_through(message) >= received_seq
-                                || message.created_at_ms >= started_at_ms)
+                        if message.author == principal && answered_through(message) >= received_seq
                         {
                             return unchanged();
                         }
-                        if message.seq <= received_seq && message.created_at_ms < started_at_ms {
+                        if message.seq <= received_seq {
                             reached_start = true;
                             break;
                         }

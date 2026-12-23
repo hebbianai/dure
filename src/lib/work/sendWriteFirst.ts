@@ -19,7 +19,7 @@ export function writeFirstPlace(profile: string, agentId: string): DraftPlace {
 }
 
 /** Sends the draft at `place` as the first words to `to`, unless it is on
- * its way already or holds no words: then nothing is sent and nothing is
+ * its way already or holds no words or files: then nothing is sent and nothing is
  * returned. A refused first send keeps its words, with why; one taken or kept
  * clears them. */
 export async function sendWriteFirstDraft(
@@ -28,15 +28,15 @@ export async function sendWriteFirstDraft(
 	list: Pick<DirectConversations, "openWith" | "workspaceOf"> = directConversations(),
 ): Promise<ComposerSent | undefined> {
 	const { change } = useComposerDrafts.getState();
-	const { body, sending } = draftAt(useComposerDrafts.getState(), place);
-	if (sending || !body.trim()) return undefined;
+	const { body, files, sending } = draftAt(useComposerDrafts.getState(), place);
+	if (sending || (!body.trim() && files.length === 0)) return undefined;
 	change(place, () => ({ sending: true, notice: undefined }));
-	const outcome = await writeFirst(list, to, body);
+	const outcome = await writeFirst(list, to, body, crypto.randomUUID(), files);
 	const kept = !outcome.taken && outcome.notice.reason === NOT_SENT;
-	change(place, () => ({
+	change(place, (now) => ({
 		sending: false,
 		notice: outcome.taken ? undefined : outcome.notice,
-		...(outcome.taken || kept ? { body: "" } : {}),
+		...(outcome.taken || kept ? { body: "", files: now.files.filter((file) => !files.includes(file)) } : {}),
 	}));
 	return { taken: outcome.taken, kept };
 }

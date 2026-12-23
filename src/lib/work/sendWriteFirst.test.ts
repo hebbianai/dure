@@ -26,6 +26,39 @@ afterEach(() => {
 });
 
 describe("sendWriteFirstDraft", () => {
+	it("opens on the recipient's backend and posts the first image once, without text", async () => {
+		const file = { fileName: "diagram.png", mediaType: "image/png", bytes: 3, dataB64: "AQID" };
+		const uploaded = { id: "attachment-1" };
+		const send = vi.fn(async () => uploaded);
+		const command = vi.fn(async () => ({ answer: "posted", with: { seq: 1 } }));
+		const { list } = backend();
+		list.workspaceOf = vi.fn(() => ({ organization: "org-1", client: { command }, files: { send } }) as never);
+		const to = { profile: "server-a", agentId: "agent-1" };
+		const here = writeFirstPlace(to.profile, to.agentId);
+		useComposerDrafts.getState().change(here, () => ({ files: [file] }));
+		const sent = sendWriteFirstDraft(here, to, list);
+		expect(await sendWriteFirstDraft(here, to, list)).toBeUndefined();
+		expect((await sent)?.taken).toBe(true);
+		expect(list.workspaceOf).toHaveBeenCalledWith("server-a");
+		expect(send).toHaveBeenCalledExactlyOnceWith("cnv-1", expect.objectContaining({
+			name: "diagram.png", bytes: new Uint8Array([1, 2, 3]),
+		}));
+		expect(command).toHaveBeenCalledExactlyOnceWith("org-1", expect.objectContaining({
+			body: "", conversation: "cnv-1", attachments: [uploaded],
+		}));
+		expect(draftAt(useComposerDrafts.getState(), here).files).toEqual([]);
+	});
+
+	it("keeps the first draft whole when the selected computer cannot take files", async () => {
+		const file = { fileName: "diagram.png", mediaType: "image/png", bytes: 3, dataB64: "AQID" };
+		const { list, command } = backend();
+		useComposerDrafts.getState().change(place, () => ({ body: "Review", files: [file] }));
+		const result = await sendWriteFirstDraft(place, { profile: "local", agentId: "agent-1" }, list);
+		expect(result?.taken).toBe(false);
+		expect(command).not.toHaveBeenCalled();
+		expect(draft()).toMatchObject({ body: "Review", files: [file], sending: false, notice: { reason: "files" } });
+	});
+
 	it("keeps the first words where Work's box keeps them", () => {
 		expect(writeFirstPlace("server-1", "agent-agy")).toBe("first:server-1\nagent-agy");
 	});

@@ -39,7 +39,27 @@ describe("the box of an agent that has not written to the person (#3111)", () =>
 		mocks.writeFirst.mockResolvedValue({ taken: true });
 		expect(await write("Hello")).toHaveProperty("value", "");
 		expect(screen.getByText(t("work.conversation.nothingYet"))).toBeTruthy();
-		expect(mocks.writeFirst).toHaveBeenCalledWith({}, { profile: "server-1", agentId: "agent-agy" }, "Hello");
+		expect(mocks.writeFirst).toHaveBeenCalledExactlyOnceWith(
+			{}, { profile: "server-1", agentId: "agent-agy" }, "Hello", expect.any(String), [],
+		);
+	});
+
+	it("sends a pasted image as the first message with no words", async () => {
+		mocks.writeFirst.mockResolvedValue({ taken: true });
+		show();
+		const file = new File(["png"], "picture.png", { type: "image/png" });
+		fireEvent.paste(box(), {
+			clipboardData: { files: [file], items: [], types: ["Files"], getData: () => "" },
+		});
+		expect(await screen.findByText("picture.png")).toBeTruthy();
+		await act(async () => {
+			fireEvent.keyDown(box(), { key: "Enter" });
+		});
+		expect(mocks.writeFirst).toHaveBeenCalledExactlyOnceWith(
+			{}, { profile: "server-1", agentId: "agent-agy" }, "", expect.any(String),
+			[expect.objectContaining({ fileName: "picture.png", mediaType: "image/png", bytes: 3, dataB64: "cG5n" })],
+		);
+		expect(screen.queryByText("picture.png")).toBeNull();
 	});
 
 	it("keeps the words and says what to do when the backend opens nothing", async () => {

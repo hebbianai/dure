@@ -22,6 +22,7 @@ import type { JoinedWorkspace } from "@/lib/team/client/teamClient";
 import type {
 	ConversationId,
 	PrincipalId,
+	TeamConversationProgress,
 	TeamListedConversation,
 	TeamMessage,
 	TeamPrincipal,
@@ -32,6 +33,8 @@ import type {
 /** Messages read from one conversation's top level or one thread, by seq. */
 export interface MessageWindow {
 	messages: readonly TeamMessage[];
+	/** Quiet interim progress projected for an unanswered direct conversation. */
+	progress?: TeamConversationProgress;
 	/** Older messages lie before the first one held. */
 	older: boolean;
 	/** The window reaches the newest message, so a new one joins it. */
@@ -139,15 +142,27 @@ export function withPage(
 	const page = { ...answered, messages: heldRemovals(window, answered.messages) };
 	if (range === "latest" || !window) {
 		return withMissing(
-			{ messages: [...page.messages].sort(bySeq), older: range === "latest" ? page.more : true, atLatest: true },
+			{
+				messages: [...page.messages].sort(bySeq),
+				...(page.progress ? { progress: page.progress } : {}),
+				older: range === "latest" ? page.more : true,
+				atLatest: true,
+			},
 			page.missing,
 		);
 	}
 	const messages = mergeMessages(window.messages, page.messages);
+	const nextProgress = "before" in range ? window.progress : page.progress;
 	return withMissing(
 		"before" in range
 			? { ...window, messages, older: page.more }
-			: { ...window, messages, atLatest: !page.more },
+			: {
+					messages,
+					...(nextProgress ? { progress: nextProgress } : {}),
+					older: window.older,
+					atLatest: !page.more,
+					...(window.missing !== undefined ? { missing: window.missing } : {}),
+				},
 		page.missing,
 	);
 }
@@ -409,7 +424,14 @@ function posted(state: WorkspaceState, message: TeamMessage): WorkspaceState {
 	let next = state;
 	if (message.threadRoot === undefined) {
 		const timeline = intoWindow(state.timelines.get(conversation), message);
-		if (timeline) next = { ...next, timelines: withEntry(next.timelines, conversation, timeline) };
+		if (timeline) {
+			// An agent's answer supersedes any quiet interim progress on this conversation.
+			const cleared =
+				message.author !== state.workspace.principal && timeline.progress !== undefined
+					? (({ progress: _progress, ...rest }) => rest)(timeline)
+					: timeline;
+			next = { ...next, timelines: withEntry(next.timelines, conversation, cleared) };
+		}
 	} else {
 		const key = threadKey(conversation, message.threadRoot);
 		const thread = intoWindow(state.threads.get(key), message);

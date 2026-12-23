@@ -306,7 +306,7 @@ fn pictures_prompt_on_stream<S: Read + Write>(
 }
 
 /// The pinned TLS stream [`hub_client::dial_tls`] opens.
-pub(crate) type HubStream = rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>;
+pub(crate) use dure_hub_client::HubStream;
 
 /// Dial the computer behind `id` on a blocking thread and hand `run` the
 /// stream, with the device token to greet it with.
@@ -321,7 +321,7 @@ pub(crate) async fn with_stream<T: Send + 'static>(
             .relay_endpoint
             .as_deref()
             .zip(entry.server_id.as_deref());
-        let stream = hub_client::dial_tls(&entry.endpoint, relay, &entry.fingerprint)
+        let stream = hub_client::dial_tls(relay, &entry.fingerprint)
             .map_err(|error| client_error(&error))?;
         run(stream, &entry.token)
     })

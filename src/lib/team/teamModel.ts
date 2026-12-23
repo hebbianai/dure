@@ -450,6 +450,13 @@ export interface TeamMilestone {
 	fields: Readonly<Record<string, string>>;
 }
 
+/** Quiet interim progress for an unanswered direct conversation (#3568). */
+export interface TeamConversationProgress {
+	readonly summary?: string;
+	readonly updatedAtMs?: number;
+	readonly activityAtMs?: number;
+}
+
 /** Everything the Channels view shows to one person. Whatever is keyed by
  * an id the host chose is a Map, so no id reaches a built-in property the
  * way `constructor` would on a plain object. */
@@ -470,6 +477,8 @@ export interface TeamChannelsSnapshot {
 	moreMembers?: ReadonlySet<ConversationKey>;
 	/** Top-level messages and replies, in sequence order. */
 	messages: ReadonlyMap<ConversationKey, readonly TeamMessage[]>;
+	/** Quiet interim progress for unanswered direct conversations (#3568). */
+	progress?: ReadonlyMap<ConversationKey, TeamConversationProgress>;
 	/** Conversations with messages before the first one held: the host
 	 * gives them a page at a time (`showEarlier`). */
 	earlier?: ReadonlySet<ConversationKey>;

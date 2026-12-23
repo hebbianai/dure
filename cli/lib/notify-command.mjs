@@ -55,11 +55,12 @@ const UPLOADS_UNKNOWN = new Set(["backend_operation_unsupported", "team_operatio
 const NOTIFY_OPTIONS = {
   json: { type: "boolean" }, help: { type: "boolean", short: "h" }, file: { type: "string", multiple: true },
   option: { type: "string", multiple: true }, many: { type: "boolean" }, field: { type: "string", multiple: true },
-  withdraw: { type: "string" }, permission: { type: "boolean" }, "decisions-read": { type: "string" },
-  otherwise: { type: "string" }, by: { type: "string" }, in: { type: "string" },
+  withdraw: { type: "string" }, permission: { type: "boolean" }, progress: { type: "boolean" },
+  "decisions-read": { type: "string" }, otherwise: { type: "string" }, by: { type: "string" }, in: { type: "string" },
 };
 const NOTIFY_HELP = `dure notify [--file PATH]... [--option LABEL... [--many] | --field LABEL[=VALUE]...] [--permission]
             [--otherwise TEXT (--by TIME | --in DURATION)] [--decisions-read N] [--json] [--] <message...>
+dure notify --progress [--json] [--] <update...>
 dure notify --withdraw SEQ [--json]
 
 Send the person one short message through this host's Dure backend. The Dure
@@ -92,6 +93,12 @@ argument, for example "$(cat file.md)".
 --file PATH sends a file with an agent's message, up to 10 files of at most
 32 MiB each. This command reads each one and sends it to this host's Dure
 backend, which keeps it with the message; the person opens it there.
+
+--progress sends a quiet interim update while answering a pending person
+request: it updates the conversation's progress line in place with no desktop
+or phone alert and leaves your final answer returning automatically. Decisions
+and blockers must use plain dure notify (with --option, --field or
+--permission) so they surface immediately.
 
 ${ASK_HELP}
 
@@ -301,6 +308,7 @@ function surface({ status, reason }) {
 const NOT_KEPT = {
   store_unavailable: "Dure could not keep it just now",
   refused: "Dure refused to keep it",
+  no_pending_request: "no message from the person is awaiting an answer",
 };
 
 /** This computer's limits, which all its senders share, by the name the
@@ -342,6 +350,14 @@ function describeKeptReceipt(receipt) {
   const surfaces = `desktop ${surface(receipt.desktop)}, phone ${surface(receipt.phone)}`;
   // An app was told and has not said what it did: it may still show it.
   const unconfirmed = receipt.desktop.status === "unconfirmed";
+  if (receipt.progress) {
+    if (receipt.kept) {
+      return `Kept quiet progress for the person from ${sender} (no desktop or phone alert; your final answer will still return automatically).`;
+    }
+    return notKept
+      ? `Progress not kept from ${sender}: ${notKept}.`
+      : `Progress not kept from ${sender}.`;
+  }
   if (receipt.kept) {
     if (receipt.summary) {
       const { atMs, pending } = receipt.summary;
@@ -393,7 +409,7 @@ function beginning(text, most) {
  * process cannot reach (`unreachable`), or one that is busy (`busy`). The
  * backend names the sender from the agent this process runs as.
  */
-async function noticeFromBackend({ loadBackend, message, attachments, ask, decisionsRead, environment, requestBackend }) {
+async function noticeFromBackend({ loadBackend, message, attachments, ask, decisionsRead, progress, environment, requestBackend }) {
   // Reading the recorded profile neither starts nor fails: no backend is null.
   const backend = await loadBackend?.();
   if (!backend?.profile?.expected?.capabilities?.includes(PHONE_HUB_CAPABILITY)) return { aside: { why: "none" } };
@@ -405,6 +421,7 @@ async function noticeFromBackend({ loadBackend, message, attachments, ask, decis
         schemaVersion: 1, text: message, ...(sender ? { sender } : {}),
         ...(attachments.length > 0 ? { attachments } : {}), ...(ask ? { ask } : {}),
         ...(decisionsRead !== undefined ? { decisionsRead } : {}),
+        ...(progress ? { progress: true } : {}),
       },
       requiredCapabilities: [PHONE_HUB_CAPABILITY],
     }, { ...backend.transportOptions, deadlineMs: BACKEND_DEADLINE_MS });
@@ -420,7 +437,7 @@ async function noticeFromBackend({ loadBackend, message, attachments, ask, decis
     if (code === undefined) return { aside: { why: "unreachable", code: error?.code } };
     if (code === "backend_operation_unsupported") return { aside: { why: "unsupported", code } };
     if (BACKEND_STEPS_ASIDE.has(code)) return { aside: { why: "busy", code } };
-    throw Object.assign(new Error(refusedWords({ code, message, attachments, ask })), { code });
+    throw Object.assign(new Error(refusedWords({ code, message, attachments, ask, progress })), { code });
   }
 }
 
@@ -431,8 +448,12 @@ async function noticeFromBackend({ loadBackend, message, attachments, ask, decis
  * A question this backend takes from no agent it runs is refused the same
  * way, and the reason it names does not reach this command.
  */
-function refusedWords({ code, message, attachments, ask }) {
+function refusedWords({ code, message, attachments, ask, progress }) {
   if (code !== "phone_hub_notice_invalid") return `This host's backend could not take the message (${code}). Nothing was shown.`;
+  if (progress) {
+    return "This host's Dure backend refused the progress update: it requires an agent pane, a non-empty summary, "
+      + "and a backend that supports quiet progress. Nothing was shown.";
+  }
   if (ask) {
     return "This host's Dure backend refused the question: it takes one only from an agent it runs, "
       + "and one from before Dure took questions takes none. Ask from an agent's pane, update Dure on this host, "
@@ -502,7 +523,7 @@ function withAppDesktop(backend, app) {
 async function withdraw(values, positionals, { loadBackend, environment, requestBackend, stdout, refuse }) {
   const seq = Number(values.withdraw);
   if (positionals.length > 0 || values.option || values.field || values.many || values.file
-    || values.permission || values["decisions-read"] !== undefined || values.otherwise !== undefined
+    || values.permission || values.progress || values["decisions-read"] !== undefined || values.otherwise !== undefined
     || values.by !== undefined || values.in !== undefined) {
     refuse("notify_usage", "--withdraw SEQ takes nothing else: it sends no message.");
     return 2;
@@ -609,6 +630,16 @@ export async function runNotifyCommand(args, {
     return 2;
   }
   const paths = (values.file ?? []).map((file) => resolve(file));
+  const progress = Boolean(values.progress);
+  if (progress && !agent) {
+    refuse("notify_usage", "Only an agent sends quiet progress: run dure notify --progress in an agent's pane.");
+    return 2;
+  }
+  if (progress && (ask || paths.length > 0 || values["decisions-read"] !== undefined
+    || values.otherwise !== undefined || values.by !== undefined || values.in !== undefined)) {
+    refuse("notify_usage", "--progress cannot be combined with --option, --field, --permission, --file or --otherwise: decisions and blockers surface via plain dure notify.");
+    return 2;
+  }
   if (paths.length > 0 && !agent) {
     refuse("notify_usage", "Only an agent's message carries files: run dure notify --file in an agent's pane.");
     return 2;
@@ -661,7 +692,7 @@ export async function runNotifyCommand(args, {
   let aside = { why: "none" };
   try {
     const answer = await noticeFromBackend({
-      loadBackend: loadNoticeBackend, message, attachments, ask, decisionsRead, environment, requestBackend,
+      loadBackend: loadNoticeBackend, message, attachments, ask, decisionsRead, progress, environment, requestBackend,
     });
     if (answer?.aside) aside = answer.aside;
     else fromBackend = answer;
@@ -676,7 +707,12 @@ export async function runNotifyCommand(args, {
       : `${heldWords(fromBackend, command)}\n`);
     return 3;
   }
-  // Only this host's backend keeps files and questions; the app shows words.
+  // Only this host's backend keeps files, questions and quiet progress; the app shows words.
+  if (!fromBackend && progress) {
+    refuse("notify_progress_unsent", `Quiet progress goes only through this host's Dure backend, and ${backendAside(aside)}. `
+      + "Nothing was shown.");
+    return 1;
+  }
   if (!fromBackend && attachments.length > 0) {
     refuse("notify_files_unsent", `Files go only through this host's Dure backend, and ${backendAside(aside)}. `
       + "Nothing was shown.");
@@ -691,9 +727,9 @@ export async function runNotifyCommand(args, {
     stdout(`${values.json ? JSON.stringify(receipt) : describeNotifyReceipt(receipt, { ask })}\n`);
     return reached(receipt) ? 0 : 1;
   };
-  // Shown, queued for a phone, rate limited, or told to an app that did not
+  // Shown, queued for a phone, rate limited, quiet progress, or told to an app that did not
   // answer in time: the backend's receipt is the answer.
-  if (fromBackend && fromBackend.desktop?.reason !== "no_app") return print(fromBackend);
+  if (fromBackend && (progress || fromBackend.desktop?.reason !== "no_app")) return print(fromBackend);
   const descriptor = loadDescriptor();
   const appTakesNotices = Array.isArray(descriptor?.capabilities) && descriptor.capabilities.includes(NOTIFY_CAPABILITY);
   // The backend told no app. What it kept, or a phone it queued the message

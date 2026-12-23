@@ -80,6 +80,7 @@ pub(crate) mod personal_nudges;
 pub(crate) mod personal_ops;
 pub(crate) mod personal_passed;
 mod personal_phones;
+pub(crate) mod personal_progress;
 mod personal_receipts;
 pub(crate) mod personal_replies;
 pub(crate) mod personal_route;
@@ -353,6 +354,8 @@ pub(crate) struct PhoneHubService {
     pub(crate) notices: notices::Notices,
     /// The values the person gave its agents' commands (#2843).
     pub(crate) secrets: personal_secret::Secrets,
+    /// Quiet interim progress updates for unanswered direct conversations (#3568).
+    pub(crate) personal_progress: personal_progress::PersonalProgressStore,
     /// The clock of the rows the hub's readers keep: the wall clock, but in
     /// a test.
     rows_clock: watched_rows::Clock,
@@ -746,6 +749,7 @@ impl PhoneHubService {
             closing: tokio::sync::watch::Sender::new(false),
             notices: notices::Notices::new(dure_home, notices::offered()),
             secrets: personal_secret::Secrets::default(),
+            personal_progress: personal_progress::PersonalProgressStore::new(dure_home),
             rows_clock: Arc::new(alerts::now_ms),
         }
     }

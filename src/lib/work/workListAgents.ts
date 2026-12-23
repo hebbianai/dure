@@ -1,5 +1,5 @@
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import { pinnedAgents } from "@/lib/agents/agentPin";
+import { agentPinOrder } from "@/lib/agents/agentPin";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPersonMap } from "@/lib/agents/needsPerson";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
@@ -32,7 +32,7 @@ export function workListAgents(
 	};
 	// A pinned agent's place among the pinned ones: the order they were
 	// pinned in.
-	const pinnedAt = new Map(pinnedAgents(pins).map(({ profile, agentId }, at) => [agentKey(profile, agentId), at]));
+	const pinnedAt = agentPinOrder(pins);
 	return agents.map((app): ListAgent & { app: Agent } => {
 		const { id } = app;
 		const state = displayStates[id];
@@ -40,7 +40,7 @@ export function workListAgents(
 		const profile = agentBackendProfileId(app);
 		const manager = relations.managerOf(id);
 		const lead = leadOf(profile, manager);
-		const pinned = pinnedAt.get(agentKey(profile, id));
+		const pinned = pinnedAt(app);
 		return {
 			id, app, profile,
 			...(pinned === undefined ? {} : { pinned }),

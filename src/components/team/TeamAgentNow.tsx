@@ -10,15 +10,22 @@ import { TextShimmer } from "@/components/ui/text-shimmer";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { useIndexedAgent } from "@/components/agents/useAgentIndex";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
-import { useAgentNow, useWorkedFor } from "@/components/team/useAgentNow";
+import {
+	useAgentNow,
+	useQuietProgressNowMs,
+	useVerifiedAgentActivityAt,
+	useWorkedFor,
+} from "@/components/team/useAgentNow";
 import { useWorkResume } from "@/components/work/useWorkResume";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import { dmPartner, type TeamListedConversation } from "@/lib/team/teamModel";
+import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { cn } from "@/lib/utils";
 import { unansweredSinceMs } from "@/lib/work/agentNow";
+import { quietProgressDetail, unansweredStretchSinceMs } from "@/lib/work/quietProgress";
 import { isWorkAttentionState } from "@/lib/work/workSideWorkView";
 
 const OpenAgentWork = createContext<
@@ -52,12 +59,82 @@ const Dot = () => (
 	</span>
 );
 
-export function TeamAgentNow({ listed }: { listed: TeamListedConversation }) {
-	const { snapshot } = useTeamChannels();
+/** Also shown when a program asks its first question before the first message. */
+export function AgentWaitBar({ display, reported }: { display: AgentDisplayState; reported?: string }) {
 	const openWork = useContext(OpenAgentWork);
+	const isDanger = AGENT_STATUS_MARK[display].tone === "danger";
+	const tone = isDanger ? "danger" : "attention";
+	const accent = isDanger ? "text-status-error" : "text-status-warn";
+	const canOpenWork = Boolean(openWork && isWorkAttentionState(display));
+	const body = (
+		<>
+			<TriangleAlert aria-hidden="true" className={cn("size-4 shrink-0", accent)} />
+			<span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+				<span className={cn("shrink-0 font-semibold", accent)}>
+					{t(AGENT_STATUS_MARK[display].labelKey)}
+				</span>
+				<Quote message={reported} emphasis />
+			</span>
+			{canOpenWork && (
+				<span
+					aria-hidden="true"
+					className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-md border border-status-warn/40 bg-status-warn/15 px-2 py-0.5 text-[11px] font-medium text-status-warn transition-colors group-hover/agent-wait:bg-status-warn/25"
+				>
+					{t("work.conversation.showWork")}
+					<ChevronRight className="size-3.5" />
+				</span>
+			)}
+		</>
+	);
+	return (
+		<div data-slot="team-agent-now" className="shrink-0 px-2.5 pt-1 pb-1.5 @2xl/chat:px-4">
+			{canOpenWork && openWork ? (
+				<button
+					type="button"
+					data-tone={tone}
+					aria-label={t("work.conversation.showWork")}
+					className={cn(WAIT_BAR, WAIT_TONE.attention, WAIT_BUTTON)}
+					onClick={() => openWork(display)}
+				>
+					{body}
+				</button>
+			) : (
+				<div role="status" data-tone={tone} className={cn(WAIT_BAR, WAIT_TONE[tone])}>
+					{body}
+				</div>
+			)}
+		</div>
+	);
+}
+
+export function TeamAgentNow({
+	listed,
+	sideOpen = false,
+}: {
+	listed: TeamListedConversation;
+	/** When true, the side pane already shows live work so the conversation
+	 * keeps its compact status line instead of duplicating interim findings. */
+	sideOpen?: boolean;
+}) {
+	const { snapshot } = useTeamChannels();
 	const partner = dmPartner(snapshot, listed.conversation);
-	const now = useAgentNow(partner, unansweredSinceMs(snapshot.messages.get(listed.key), snapshot.viewer));
+	const messages = snapshot.messages.get(listed.key);
+	const stretchSinceMs = unansweredStretchSinceMs(messages, snapshot.viewer);
+	const now = useAgentNow(partner, stretchSinceMs ?? unansweredSinceMs(messages, snapshot.viewer));
 	const worked = useWorkedFor(now?.kind === "responding" ? now.sinceMs : undefined);
+	const progress = snapshot.progress?.get(listed.key);
+	const liveActivityAtMs = useVerifiedAgentActivityAt(partner);
+	const nowMs = useQuietProgressNowMs(
+		!sideOpen && now?.kind === "responding" && stretchSinceMs !== undefined,
+	);
+	const quiet = quietProgressDetail({
+		now,
+		sideOpen,
+		progress,
+		stretchSinceMs,
+		liveActivityAtMs,
+		nowMs,
+	});
 	// One of this app's agents whose session ended: Resume, right above the
 	// box (#3407).
 	const ended = now?.kind === "away" && now.display === "exited" && partner?.kind === "agent" ? partner.agentId : undefined;
@@ -65,51 +142,7 @@ export function TeamAgentNow({ listed }: { listed: TeamListedConversation }) {
 	const { resume, resuming } = useWorkResume(app);
 	const needs = useNeedsPerson();
 	if (now === undefined) return null;
-	if (now.kind === "waits") {
-		const isDanger = AGENT_STATUS_MARK[now.display].tone === "danger";
-		const tone = isDanger ? "danger" : "attention";
-		const accent = isDanger ? "text-status-error" : "text-status-warn";
-		const canOpenWork = Boolean(openWork && isWorkAttentionState(now.display));
-		const body = (
-			<>
-				<TriangleAlert aria-hidden="true" className={cn("size-4 shrink-0", accent)} />
-				<span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-					<span className={cn("shrink-0 font-semibold", accent)}>
-						{t(AGENT_STATUS_MARK[now.display].labelKey)}
-					</span>
-					<Quote message={now.reported} emphasis />
-				</span>
-				{canOpenWork && (
-					<span
-						aria-hidden="true"
-						className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-md border border-status-warn/40 bg-status-warn/15 px-2 py-0.5 text-[11px] font-medium text-status-warn transition-colors group-hover/agent-wait:bg-status-warn/25"
-					>
-						{t("work.conversation.showWork")}
-						<ChevronRight className="size-3.5" />
-					</span>
-				)}
-			</>
-		);
-		return (
-			<div data-slot="team-agent-now" className="shrink-0 px-2.5 pt-1 pb-1.5 @2xl/chat:px-4">
-				{canOpenWork && openWork ? (
-					<button
-						type="button"
-						data-tone={tone}
-						aria-label={t("work.conversation.showWork")}
-						className={cn(WAIT_BAR, WAIT_TONE.attention, WAIT_BUTTON)}
-						onClick={() => openWork(now.display)}
-					>
-						{body}
-					</button>
-				) : (
-					<div role="status" data-tone={tone} className={cn(WAIT_BAR, WAIT_TONE[tone])}>
-						{body}
-					</div>
-				)}
-			</div>
-		);
-	}
+	if (now.kind === "waits") return <AgentWaitBar display={now.display} reported={now.reported} />;
 	// An ended session reads as its Work row says it (#3407).
 	const away =
 		partner?.kind === "agent" && exitedOnItsOwn(needs.get(partner.agentId ?? ""))
@@ -158,11 +191,41 @@ export function TeamAgentNow({ listed }: { listed: TeamListedConversation }) {
 									<span className="shrink-0 tabular-nums">{worked}</span>
 								</>
 							)}
-							{now.reported && (
+							{quiet?.kind === "finding" ? (
 								<>
 									<Dot />
-									<Quote message={now.reported} />
+									<span
+										data-slot="work-quiet-progress"
+										title={quiet.text}
+										className="min-w-0 truncate text-muted-foreground"
+									>
+										{quiet.text}
+									</span>
 								</>
+							) : quiet?.kind === "step" ? (
+								<>
+									<Dot />
+									<Quote message={quiet.text} />
+								</>
+							) : quiet?.kind === "activity" ? (
+								<>
+									<Dot />
+									<span
+										data-slot="work-quiet-progress"
+										className="min-w-0 truncate text-muted-foreground"
+									>
+										{t("work.backgroundWork.activeAgo", {
+											age: formatRelativeAge(quiet.atMs, quiet.nowMs),
+										})}
+									</span>
+								</>
+							) : (
+								now.reported && (
+									<>
+										<Dot />
+										<Quote message={now.reported} />
+									</>
+								)
 							)}
 						</div>
 					) : (

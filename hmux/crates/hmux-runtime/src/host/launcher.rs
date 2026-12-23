@@ -35,7 +35,7 @@ type Result<T> = std::result::Result<T, DynError>;
 
 pub(crate) const INTERNAL_HOST_SUBCOMMAND: &str = "internal-hmux-host";
 pub(crate) const HOST_PACKET_SCHEMA: &str = "hmux-runtime-host-v1";
-pub(crate) const READY_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const READY_TIMEOUT: Duration = hmux_client::HOST_START_TIMEOUT;
 pub(crate) const READY_POLL: Duration = Duration::from_millis(25);
 const READY_HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(500);
 #[cfg(debug_assertions)]

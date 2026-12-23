@@ -44,3 +44,15 @@ export function usePlaceNotice(conversation: ConversationKey): TeamPlaceNotice |
 	const { listed } = useChannelsSelection();
 	return listed.find((each) => each.key === conversation)?.placeNotice;
 }
+
+/** The conversation-specific actions that become available after the first send. */
+export function useComposerConversation(conversation: ConversationKey, threadRoot?: number) {
+	const { snapshot, actions } = useTeamChannels();
+	const { organization, listed } = useChannelsSelection();
+	const row = listed.find((each) => each.key === conversation);
+	return {
+		snapshot, actions, organization, conversation, threadRoot,
+		place: row?.placeNotice,
+		replies: threadRoot === undefined && organization?.answers === true && row?.conversation.kind === "dm",
+	};
+}
