@@ -197,9 +197,9 @@ export const onFolderTrustedOnPhone = (
 	listen<unknown>("folder-trust://from-phone", ({ payload }) => {
 		const told = asRecord(payload);
 		if (
-			typeof told?.agentName === "string" &&
-			typeof told.folder === "string" &&
-			typeof told.provider === "string" &&
+			text(told?.agentName) &&
+			text(told.folder) &&
+			text(told.provider) &&
 			Array.isArray(told.receipts)
 		)
 			callback({
