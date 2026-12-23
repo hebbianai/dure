@@ -21,6 +21,7 @@ export interface WorkSidePreviewTarget {
 interface WorkSideSelection {
 	open: boolean;
 	tab: WorkSideTab;
+	dismissedDialog?: string;
 }
 
 interface WorkSideState {
@@ -29,7 +30,7 @@ interface WorkSideState {
 	openTab(key: string, tab: WorkSideTab): void;
 	openFilePreview(key: string, target: WorkSidePreviewTarget): void;
 	clearFilePreview(key: string): void;
-	close(key: string): void;
+	close(key: string, dialog?: string): void;
 }
 
 function restoredPanels(storage?: Storage) {
@@ -68,13 +69,17 @@ export function createWorkSideStore(storage?: Storage) {
 				next.delete(key);
 				return { previewByRow: next };
 			}),
-		close: (key) =>
+		close: (key, dialog) =>
 			set((state) => {
 				const panel = state.byRow.get(key);
 				const hasPreview = state.previewByRow.has(key);
-				if (!panel?.open && !hasPreview) return state;
-				const byRow = panel?.open
-					? new Map(state.byRow).set(key, { ...panel, open: false })
+				if (!panel?.open && !hasPreview && !dialog) return state;
+				const byRow = panel?.open || dialog
+					? new Map(state.byRow).set(key, {
+							open: false,
+							tab: panel?.tab ?? "work",
+							...(dialog ? { dismissedDialog: dialog } : {}),
+						})
 					: state.byRow;
 				let previewByRow = state.previewByRow;
 				if (hasPreview) {

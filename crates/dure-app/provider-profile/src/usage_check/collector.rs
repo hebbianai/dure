@@ -329,10 +329,26 @@ impl ScheduleSignals {
     }
 }
 
+/// The latest round's result, and when it ended (`now_millis`). By the wall
+/// clock, since a monotonic one stops while the computer sleeps: a round
+/// from before a night's sleep is never a moment ago.
+struct LastRound {
+    round: Round,
+    ended: Option<i64>,
+}
+
+/// Whether a round that ended at `ended` ended less than `within` before
+/// `now`. A clock that went back says no.
+fn ended_within(ended: i64, now: i64, within: Duration) -> bool {
+    now.checked_sub(ended)
+        .and_then(|age| u128::try_from(age).ok())
+        .is_some_and(|age| age < within.as_millis())
+}
+
 /// One provider's accounts and readings inside the shared owner.
 pub struct ProviderAccounts<R: AccountUsageReader> {
     inner: Mutex<AccountsInner<R::Reading>>,
-    refresh: AsyncMutex<Round>,
+    refresh: AsyncMutex<LastRound>,
     signals: ScheduleSignals,
     /// The service could not be reached at the latest check that found out:
     /// a reading clears it, a check that could not reach the service sets
@@ -356,7 +372,10 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     pub fn new(dure_home: Arc<dyn UsageHome>) -> Self {
         Self {
             inner: Mutex::new(AccountsInner::default()),
-            refresh: AsyncMutex::new(Round::Failed),
+            refresh: AsyncMutex::new(LastRound {
+                round: Round::Failed,
+                ended: None,
+            }),
             signals: ScheduleSignals::default(),
             unreachable: AtomicBool::new(false),
             checks_here: watch::Sender::new(true),
@@ -597,18 +616,48 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     /// shares that collection's result instead of starting another. A host
     /// that defers checks nothing: its readings are the other host's.
     pub async fn refresh(&self) -> Round {
+        self.refresh_unless_within(Duration::ZERO)
+            .await
+            .unwrap_or(Round::Read)
+    }
+
+    /// [`Self::refresh`], unless a round ended less than `within` ago: that
+    /// round's result answers instead. However many refreshes are asked for,
+    /// as by a button pressed again and again, at most one round runs per
+    /// `within` (#3202). `None` when this host does not check here, or
+    /// stopped during the round: the other host reads the rest, and the
+    /// round stands for no check.
+    pub async fn refresh_unless_within(&self, within: Duration) -> Option<Round> {
         if !self.checks_here() {
-            return Round::Read;
+            return None;
         }
-        let mut result = match self.refresh.try_lock() {
+        let mut last = match self.refresh.try_lock() {
             Ok(guard) => guard,
-            Err(_) => return *self.refresh.lock().await,
+            Err(_) => {
+                let round = self.refresh.lock().await.round;
+                return self.checks_here().then_some(round);
+            }
         };
-        *result = self.collect().await;
+        if last
+            .ended
+            .is_some_and(|ended| ended_within(ended, now_millis(), within))
+        {
+            return Some(last.round);
+        }
+        let round = self.collect().await;
+        if !self.checks_here() {
+            // Not failing here either: the other host checks it.
+            self.signals.failing.store(false, Ordering::Relaxed);
+            return None;
+        }
+        *last = LastRound {
+            round,
+            ended: Some(now_millis()),
+        };
         self.signals
             .failing
-            .store(*result != Round::Read, Ordering::Relaxed);
-        *result
+            .store(round != Round::Read, Ordering::Relaxed);
+        Some(round)
     }
 
     /// Returns once a login renewal under way, if any, has ended. A host that

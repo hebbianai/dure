@@ -1,10 +1,17 @@
 //! Per-message progress from the existing inbox, input effects and replies.
 //! Nothing here records another delivery or read state.
+use dure_app::{
+    AgentIdV1, AgentTimelineItemBodyV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
+    AgentTimelineToolStateV1, AgentTurnEffectStateV1,
+};
 use dure_team::host::{MessagePage, MessageReceipt, MessageStatus};
 
+use crate::agent_conversation_outcome::{OUTCOME_TAIL_ROWS, read_tail};
+use crate::run_links::{ChildRuntime, child_runtime};
 use crate::team::Opened;
 use crate::{BackendDispatchError, ServiceState};
 
+use super::personal_delivery::read_chat_input;
 use super::personal_ops::personal_error;
 use super::personal_route::mention_ids;
 
@@ -34,6 +41,7 @@ pub(super) async fn annotate(
         .message_deliveries(conversation, seqs.clone())
         .await
         .map_err(personal_error)?;
+    let mut chat_tail: Option<Option<AgentTimelinePageV1>> = None;
     for seq in seqs {
         let mut status = if seq <= reply.answered {
             MessageStatus::Answered
@@ -58,15 +66,79 @@ pub(super) async fn annotate(
                     entry.observed_at_ms.is_some() || entry.acknowledged_at_ms.is_some()
                 }) {
                     status = MessageStatus::Read;
+                    break;
                 }
-                // Chat acceptance may still mean queued inside the provider.
-                // Completed inputs advance the agent's existing read mark;
-                // this projection never promotes acceptance alone to Read.
+                // Chat RPC acceptance alone may still mean queued inside the
+                // provider, so acceptance without subsequent provider progress
+                // stays Sent. Once the provider commits model progress in the
+                // same turn after this input's sequence, the turn has read it.
+                let chat = match &chat_tail {
+                    Some(loaded) => loaded.as_ref(),
+                    None => {
+                        let loaded = load_chat_tail(state, reply.agent.as_str()).await;
+                        chat_tail = Some(loaded);
+                        chat_tail.as_ref().and_then(Option::as_ref)
+                    }
+                };
+                if let Some(chat) = chat
+                    && chat_input_progressed(state, chat, &ids.input_id).await?
+                {
+                    status = MessageStatus::Read;
+                    break;
+                }
             }
         }
         page.receipts.push(MessageReceipt { seq, status });
     }
     Ok(())
+}
+
+async fn load_chat_tail(state: &ServiceState, agent: &str) -> Option<AgentTimelinePageV1> {
+    let agent_id = AgentIdV1::new(agent).ok()?;
+    let ChildRuntime::Chat(binding) = child_runtime(state, &agent_id).await.ok()? else {
+        return None;
+    };
+    read_tail(&state.store, &binding, OUTCOME_TAIL_ROWS)
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn chat_input_progressed(
+    state: &ServiceState,
+    chat: &AgentTimelinePageV1,
+    input_id: &str,
+) -> Result<bool, BackendDispatchError> {
+    let progress = read_chat_input(state, &chat.binding, input_id).await?;
+    let Some(effect) = progress.effect else {
+        return Ok(false);
+    };
+    if effect.state != AgentTurnEffectStateV1::Accepted
+        || effect.intent.runtime != chat.binding.runtime
+    {
+        return Ok(false);
+    }
+    Ok(chat.rows.iter().any(|row| {
+        row.cursor.epoch == effect.timeline_cursor.epoch
+            && row.cursor.sequence > effect.timeline_cursor.sequence
+            && row.item.turn_id.as_ref() == Some(&effect.intent.turn_id)
+            && is_provider_turn_progress(&row.item.body)
+    }))
+}
+
+fn is_provider_turn_progress(body: &AgentTimelineItemBodyV1) -> bool {
+    matches!(
+        body,
+        AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::Assistant,
+            ..
+        } | AgentTimelineItemBodyV1::Reasoning { .. }
+            | AgentTimelineItemBodyV1::Plan { .. }
+            | AgentTimelineItemBodyV1::Tool {
+                state: AgentTimelineToolStateV1::Running,
+                ..
+            }
+    )
 }
 
 fn unreadable(error: impl std::fmt::Display) -> BackendDispatchError {

@@ -840,7 +840,6 @@ async fn resolve_hub_session_successor(
             _ => None,
         };
         hub_client::resolve_session_successor(
-            &entry.endpoint,
             relay,
             &entry.fingerprint,
             &entry.token,
@@ -1428,13 +1427,7 @@ async fn hub_git_status(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        hub_client::send_git_status(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
+        hub_client::send_git_status(relay, &entry.fingerprint, &entry.token, request)
     })
     .await
     .map_err(|error| CommandError {
@@ -1584,13 +1577,7 @@ async fn hub_create_pull_request(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        hub_client::send_git_status(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
+        hub_client::send_git_status(relay, &entry.fingerprint, &entry.token, request)
     })
     .await
     .map_err(|error| CommandError {
@@ -1630,13 +1617,7 @@ async fn folder_browser_request(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        hub_client::send_folder_browser(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
+        hub_client::send_folder_browser(relay, &entry.fingerprint, &entry.token, request)
     })
     .await
     .map_err(|error| CommandError {
@@ -1726,13 +1707,7 @@ async fn session_account_request(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        hub_client::send_session_account(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
+        hub_client::send_session_account(relay, &entry.fingerprint, &entry.token, request)
     })
     .await
     .map_err(|error| CommandError {
@@ -1839,7 +1814,6 @@ async fn hub_mark_agent_read(
             _ => None,
         };
         hub_client::send_agent_read(
-            &entry.endpoint,
             relay,
             &entry.fingerprint,
             &entry.token,
@@ -1899,7 +1873,6 @@ async fn hub_set_agent_setting(
             _ => None,
         };
         hub_client::send_agent_setting(
-            &entry.endpoint,
             relay,
             &entry.fingerprint,
             &entry.token,
@@ -1957,7 +1930,6 @@ async fn hub_remove_agent(
             _ => None,
         };
         hub_client::send_agent_remove(
-            &entry.endpoint,
             relay,
             &entry.fingerprint,
             &entry.token,
@@ -2285,13 +2257,7 @@ async fn hub_set_reviewers(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        hub_client::send_git_status(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
+        hub_client::send_git_status(relay, &entry.fingerprint, &entry.token, request)
     })
     .await
     .map_err(|error| CommandError {
@@ -2323,13 +2289,7 @@ async fn hub_commit_detail(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        hub_client::send_git_status(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
+        hub_client::send_git_status(relay, &entry.fingerprint, &entry.token, request)
     })
     .await
     .map_err(|error| CommandError {
@@ -2373,13 +2333,7 @@ async fn hub_scm_write(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        hub_client::send_git_status(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
+        hub_client::send_git_status(relay, &entry.fingerprint, &entry.token, request)
     })
     .await
     .map_err(|error| CommandError {
@@ -2417,13 +2371,7 @@ async fn hub_file_diff(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        hub_client::send_file_diff(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
+        hub_client::send_file_diff(relay, &entry.fingerprint, &entry.token, request)
     })
     .await
     .map_err(|error| CommandError {
@@ -2812,7 +2760,7 @@ fn connect_to(entry: &hub_store::HubEntry) -> Result<HubProbe, CommandError> {
         (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
         _ => None,
     };
-    hub_client::fetch_catalog(&entry.endpoint, relay, &entry.fingerprint, &entry.token)
+    hub_client::fetch_catalog(relay, &entry.fingerprint, &entry.token)
         .map(|(ack, catalog)| HubProbe {
             account: entry.account.clone(),
             ..describe(
@@ -2884,6 +2832,7 @@ fn describe(
                 agent_chat: false,
                 chat_watch: entry.conversation_watch,
                 approval_answer: entry.approval_answer,
+                question_answer: entry.question_answer,
                 prompt_while_working: entry.prompt_while_working,
                 prompt_images: entry.prompt_images,
                 paste_images: entry.paste_images,
@@ -2990,6 +2939,7 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
         agent_chat: true,
         chat_watch: entry.watch,
         approval_answer: false,
+        question_answer: false,
         prompt_while_working: false,
         prompt_images: false,
         paste_images: false,
@@ -3196,6 +3146,9 @@ pub struct HubProbeSession {
     /// The computer answers this session's approvals from the chat card
     /// (`HubCatalogEntry::approval_answer`). False from an older computer.
     pub approval_answer: bool,
+    /// The computer takes the answer to this session's question from the chat
+    /// card (`HubCatalogEntry::question_answer`). False from an older one.
+    pub question_answer: bool,
     /// The computer asks the session's Host to take a prompt during a turn
     /// too (`HubCatalogEntry::prompt_while_working`). False from an older
     /// computer, from a Host that predates it and for providers whose prompt
@@ -3425,18 +3378,12 @@ async fn attach_hub_session(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        let (transport, interrupt) = hub_client::open_transport(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            writable,
-            &box_id,
-        )
-        .map_err(|error| CommandError {
-            code: error.code().to_string(),
-            message: error.to_string(),
-        })?;
+        let (transport, interrupt) =
+            hub_client::open_transport(relay, &entry.fingerprint, &entry.token, writable, &box_id)
+                .map_err(|error| CommandError {
+                    code: error.code().to_string(),
+                    message: error.to_string(),
+                })?;
         relay::open_relayed_terminal_surface(transport, interrupt, &attaching, access)
             .map_err(CommandError::from)
     })
@@ -3594,6 +3541,7 @@ pub fn run() {
             hub_personal::hub_personal_command,
             hub_watch::hub_unwatch,
             hub_conversation::hub_agent_approval_answer,
+            hub_conversation::hub_agent_question_answer,
             hub_key_asks::hub_ssh_key_answer,
             hub_folder_questions::hub_folder_answer,
             push::sync_push_notifications,
@@ -3908,6 +3856,7 @@ mod tests {
                 conversation: false,
                 background_work: false,
                 approval_answer: false,
+                question_answer: false,
                 conversation_watch: false,
                 prompt_while_working: true,
                 prompt_images: true,

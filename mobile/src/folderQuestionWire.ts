@@ -35,7 +35,7 @@ export interface FolderQuestionWire {
 
 export interface HubFolderAnswerResult {
 	hub_folder_answer_version: number;
-	outcome: "trusted" | "ended" | "stale" | "refused" | "unknown";
+	outcome: "trusted" | "ended" | "stale" | "phone_not_allowed" | "refused" | "unknown";
 }
 
 export const folderQuestionCommands = {

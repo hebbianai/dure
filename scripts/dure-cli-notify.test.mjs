@@ -867,6 +867,55 @@ describe("dure notify asks the person (#2843)", () => {
     expect(await older.run(["--withdraw", "9"], agent)).toBe(1);
     expect(older.output.stderr).toContain("Questions are kept only by this host's Dure backend");
   });
+
+  it("sends quiet interim progress through the backend without falling back to desktop popups and refuses decisions", async () => {
+    const quiet = withBackend({
+      answer: () => ({
+        result: {
+          schemaVersion: 1,
+          status: "kept",
+          alerted: false,
+          progress: true,
+          agent: { id: "agent-1", name: "Codex", project: "Workspace" },
+          shown: "Checked retry logs; patching now.",
+          kept: { organizationId: "org-1", conversation: "cnv-1", throughSeq: 4 },
+          desktop: { status: "not_sent", reason: "quiet_progress" },
+          phone: { status: "not_sent", reason: "quiet_progress" },
+        },
+      }),
+      app: APP,
+    });
+    expect(await quiet.run(["--progress", "Checked retry logs; patching now."], agent)).toBe(0);
+    expect(quiet.backendRequests).toEqual([
+      {
+        operation: "phone_hub.notify",
+        requiredCapabilities: ["phone_hub.v1"],
+        body: {
+          schemaVersion: 1,
+          text: "Checked retry logs; patching now.",
+          sender: { agentId: "agent-1" },
+          progress: true,
+        },
+      },
+    ]);
+    expect(quiet.appRequests).toEqual([]);
+    expect(quiet.output.stdout).toContain("Kept quiet progress");
+
+    // Decisions and blockers must surface immediately via plain dure notify, never --progress.
+    const askProgress = withBackend({ app: APP });
+    expect(await askProgress.run(["--progress", "--option", "A", "--option", "B", "Pick one"], agent)).toBe(2);
+    expect(askProgress.output.stderr).toContain("--progress cannot be combined");
+    expect(askProgress.backendRequests).toEqual([]);
+    expect(askProgress.appRequests).toEqual([]);
+
+    // Outside an agent pane or without a backend, --progress never falls back to a popup.
+    const command = withBackend({ app: APP });
+    expect(await command.run(["--progress", "Checking"])).toBe(2);
+    expect(command.backendRequests).toEqual([]);
+    const noBackend = withBackend({ capabilities: [], app: APP });
+    expect(await noBackend.run(["--progress", "Checking"], agent)).toBe(1);
+    expect(noBackend.appRequests).toEqual([]);
+  });
 });
 
 describe("notify message option placement", () => {

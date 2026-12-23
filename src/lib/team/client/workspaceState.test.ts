@@ -441,6 +441,49 @@ describe("messages that could not be checked", () => {
 	});
 });
 
+describe("conversation quiet progress", () => {
+	it("updates in place on latest reads, survives earlier paging, and clears when the agent answers", () => {
+		const latest = withAnswer(
+			workspace(),
+			{
+				answer: "messages",
+				messages: [message(2)],
+				progress: { summary: "Checked logs.", updatedAtMs: 2_000, activityAtMs: 2_000 },
+				more: true,
+			},
+			{ read: "timeline", conversation: "c", range: "latest" },
+		);
+		expect(latest.timelines.get("c")?.progress).toEqual({
+			summary: "Checked logs.",
+			updatedAtMs: 2_000,
+			activityAtMs: 2_000,
+		});
+		const pagedEarlier = withAnswer(
+			latest,
+			{ answer: "messages", messages: [message(1)], more: false },
+			{ read: "timeline", conversation: "c", range: { before: 2 } },
+		);
+		expect(pagedEarlier.timelines.get("c")?.progress?.summary).toBe("Checked logs.");
+		const updated = withAnswer(
+			pagedEarlier,
+			{
+				answer: "messages",
+				messages: [message(2)],
+				progress: { summary: "Patching retry loop.", updatedAtMs: 3_000, activityAtMs: 3_000 },
+				more: false,
+			},
+			{ read: "timeline", conversation: "c", range: "latest" },
+		);
+		expect(updated.timelines.get("c")?.progress?.summary).toBe("Patching retry loop.");
+		// Once the agent posts its answer, interim progress clears immediately.
+		const answered = applyWatched(
+			updated,
+			watched([{ event: "posted", message: { ...message(3), author: "prn-agent" } }]),
+		);
+		expect(answered.timelines.get("c")?.progress).toBeUndefined();
+	});
+});
+
 describe("withReadMark", () => {
 	it("clears what was read, and never moves a mark back", () => {
 		const behind = applyWatched(workspace(), watched([{ event: "posted", message: message(3, { mentions: ["mina"] }) }, { event: "posted", message: message(4) }]));

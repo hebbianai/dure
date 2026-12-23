@@ -40,7 +40,7 @@ Choose the app language in **General**: English, Korean, Chinese, Japanese, Span
 
 ## Use Dure from your phone
 
-Pair a phone under **Settings → Mobile**. The Dure backend keeps the phone's connection, so quitting Dure does not disconnect it.
+Pair a phone under **Settings → Phone**. The Dure backend keeps the phone's connection, so quitting Dure does not disconnect it. The phone can then read and write to your agents. Before it can approve requests and answer questions for you, choose **Allow** on the card that Dure's main window shows for it. A phone you paired earlier gets the same card once. **Allow…** under **Settings → Phone** brings the card back.
 
 While Dure is closed, the phone still lists the agents on this computer, also ones you start meanwhile with `dure run --account default`. You can open their terminals and conversations, reply, and answer approvals. When an agent asks for approval, asks a question, or finishes or fails a turn, the phone still gets an alert. With Dure closed, the alert of an agent in a terminal session can come up to about 15 seconds later. These need Dure open:
 
@@ -54,7 +54,7 @@ The phone can list agents that your sidebar does not show, such as one started f
 
 Pairing also gives the phone its own SSH connection to SSH hosts. It adds a key for the phone to each SSH host in the app's list at that moment where the app has installed Hmux and this computer signs in without a password. This step needs the phone to reach this computer directly, for example on the same network, and a host added later gets no key from it. With that key, the phone connects to the host itself, also while Dure is closed or this computer is off: it lists the host's sessions, opens terminals and chats, sends a prompt to an idle agent (to a Claude Code agent also while it works), pastes a picture into a terminal, shows changes and starts a shell. Answer an agent's approvals in its terminal; the host itself sends the phone no alerts. You can also add an SSH host on the phone. [Ways to run Dure](/en/ways-to-run#where-the-phone-fits) shows how this fits with remote backends and VM environments.
 
-To end a phone's access, remove it under **Settings → Mobile**; that also takes its key off the SSH hosts. The phone connection is on only while a phone is paired or a pairing code can still be used: pairing a phone turns it on, and removing the last one turns it off within a minute.
+To end a phone's access, remove it under **Settings → Phone**; that also takes its key off the SSH hosts. The phone connection is on only while a phone is paired or a pairing code can still be used: pairing a phone turns it on, and removing the last one turns it off within a minute.
 
 ## Updates and provider choices
 

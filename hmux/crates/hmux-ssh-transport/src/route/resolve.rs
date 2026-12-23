@@ -551,7 +551,11 @@ impl JumpHost {
 
     pub(super) fn parse(hop: &str) -> Result<Self, String> {
         let invalid = || format!("the ProxyJump hop {hop:?} is not [user@]host[:port]");
-        if hop.starts_with("ssh://") {
+        if let Some(authority) = hop.strip_prefix("ssh://") {
+            let host = authority.rsplit('@').next().unwrap_or(authority);
+            if authority.starts_with('-') || host.starts_with('-') {
+                return Err(invalid());
+            }
             return Ok(Self {
                 written: hop.chars().filter(|c| !c.is_control()).collect(),
                 user: None,

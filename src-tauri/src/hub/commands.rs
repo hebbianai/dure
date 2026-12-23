@@ -7,6 +7,7 @@
 
 use super::host;
 use super::host_state::HostStateCell;
+use super::phone_answers::{DrawnPhones, ListedPhone};
 use super::phones::{self, Cut, Hubs, PairingOffer};
 use super::removed_phones::{self, Asks, Removal, RemovedPhone, RemovedPhones, Tried};
 use dure_hub_protocol::agent_remove::{AgentRemoveRefusal, HubAgentRemoveResult};
@@ -24,7 +25,6 @@ use dure_hub_protocol::{
 use dure_phone_hub::agent_remove::PendingAgentRemove;
 use dure_phone_hub::agent_setting::PendingAgentSetting;
 use dure_phone_hub::app_host::task::HostTask;
-use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::file_diff::PendingFileDiff;
 use dure_phone_hub::git_status::PendingGitStatus;
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
@@ -173,10 +173,12 @@ async fn team_space_of<F: std::future::Future<Output = usize>>(
 }
 
 #[tauri::command]
-pub async fn hub_devices(app: tauri::AppHandle) -> Result<Vec<PairedDevice>, String> {
-    host::task(&app)?
+pub async fn hub_devices(app: tauri::AppHandle) -> Result<Vec<ListedPhone>, String> {
+    let drawn = DrawnPhones::new(&hub_root(&app)?);
+    let devices = host::task(&app)?
         .inside(move |route| async move { phones::devices(&phones::AppHubs(&app), route).await })
-        .await
+        .await?;
+    Ok(drawn.listed(devices))
 }
 
 /// Remove a phone, or a code nobody paired with, which has no `label`. It gets in
@@ -333,6 +335,10 @@ pub async fn hub_pairing_offer(
             phones::pairing_offer(&phones::AppHubs(&asked), route, request).await
         })
         .await?;
+    // Not written down, the phone is only warned about.
+    if let Err(error) = DrawnPhones::new(&hub_root(&app)?).add(&offer.device_id) {
+        eprintln!("[hub] {error}");
+    }
     if let Some(left) = offer.redeemable_for_ms {
         let left = std::time::Duration::from_millis(left);
         take_back_later(app, offer.device_id.clone(), left);

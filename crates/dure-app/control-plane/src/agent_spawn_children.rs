@@ -85,5 +85,6 @@ pub(crate) async fn list(
     .await;
     pull_requests::attach_to_runs(&state.store, &receipts, &mut runs).await;
     crate::agent_name::attach_to_runs(&state.store, &mut runs).await;
+    crate::agent_lifecycle::attach_to_runs(&state.store, &mut runs).await;
     Ok(json!({ "schemaVersion": 1, "runs": runs, "nextCursor": next_cursor }))
 }

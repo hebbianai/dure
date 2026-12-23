@@ -28,6 +28,8 @@ type PersonalFailure =
 	| "unavailable"
 	/** The upload named is none that is coming in: it waited too long. */
 	| "upload_lost"
+	/** The person has not allowed this phone to answer for them yet. */
+	| "phone_not_allowed"
 	| "unknown";
 
 /** The reasons (`readPersonal`) that leave open whether a command was done. */

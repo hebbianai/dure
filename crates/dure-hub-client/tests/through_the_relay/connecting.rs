@@ -9,7 +9,7 @@ use dure_hub_protocol::hello::{self, HubRequest};
 use dure_hub_protocol::relay::RelayUnavailable;
 use rustls::ProtocolVersion;
 use rustls::version::{TLS12, TLS13};
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -18,17 +18,11 @@ const HUB_VERSIONS: &[&rustls::SupportedProtocolVersion] = &[&TLS13, &TLS12];
 
 const CREDENTIAL: &str = "credential-1";
 
-/// A label and a context of this test's own. The label of a real credential
-/// belongs to the contract that defines the credential.
-const LABEL: &[u8] = b"EXPORTER-dure-hub-client-test";
-const CONTEXT: Option<&[u8]> = Some(b"context");
-
 /// What a hub that acknowledges saw of one connection.
 struct Seen {
     token: String,
     request: HubRequest,
     version: Option<ProtocolVersion>,
-    keying_material: [u8; 32],
 }
 
 /// A hub that acknowledges every hello and reports what it saw.
@@ -40,10 +34,6 @@ fn acknowledging(relay: &str, identity: &Identity) -> (Hub, Receiver<Seen>) {
         identity.serving(HUB_VERSIONS),
         move |mut tls: Served| {
             let hello = hello::read_hello(&mut tls).expect("a hello");
-            let keying_material = tls
-                .conn
-                .export_keying_material([0; 32], LABEL, CONTEXT)
-                .expect("the hub's end exports");
             tls.write_all(&hello::encode_ack("device-1", "My laptop").expect("encodes"))
                 .expect("acknowledged");
             tls.flush().expect("flushed");
@@ -51,7 +41,6 @@ fn acknowledging(relay: &str, identity: &Identity) -> (Hub, Receiver<Seen>) {
                 token: hello.token,
                 request: hello.request,
                 version: tls.conn.protocol_version(),
-                keying_material,
             });
         },
     );
@@ -63,13 +52,6 @@ fn greet(address: &HubAddress) -> (HubStream, String) {
     let (ack, stream) =
         handshake(stream, CREDENTIAL, HubRequest::LaunchOffer).expect("acknowledged");
     (stream, ack.device_id)
-}
-
-fn exported(stream: &HubStream) -> [u8; 32] {
-    stream
-        .conn
-        .export_keying_material([0; 32], LABEL, CONTEXT)
-        .expect("the client's end exports")
 }
 
 fn next(seen: &Receiver<Seen>) -> Seen {
@@ -88,29 +70,39 @@ fn the_pinned_hub_reads_the_hello_and_acknowledges_it() {
     let seen = next(&seen);
     assert_eq!(seen.token, CREDENTIAL);
     assert_eq!(seen.request, HubRequest::LaunchOffer);
+    // Of the two this hub speaks. A session's value needs it (`team_calls`).
+    assert_eq!(seen.version, Some(ProtocolVersion::TLSv1_3));
 }
 
-/// What a credential bound to the TLS session rests on: both ends of one
-/// session derive the same value from it, and no other session has that value.
-/// A hello captured from one connection is then worth nothing on another.
+/// The read that waits ends at once, not at the end of its own 20 seconds, and
+/// so does the hub's: it serves nobody who has gone.
 #[test]
-fn both_ends_export_the_same_keying_material_and_no_other_session_shares_it() {
+fn a_waiting_read_can_be_ended_from_another_thread() {
     let identity = Identity::generate();
-    let (hub, seen) = acknowledging(&start_relay(), &identity);
+    let tls = identity.serving(HUB_VERSIONS);
+    let (ended, end) = channel();
+    let hub = Hub::start(&start_relay(), &identity, tls, move |mut tls| {
+        hello::read_hello(&mut tls).expect("a hello");
+        tls.write_all(&hello::encode_ack("device-1", "").expect("encodes"))
+            .and_then(|()| tls.flush())
+            .expect("acknowledged");
+        let _ = tls.read(&mut [0; 1]);
+        let _ = ended.send(());
+    });
+    let (mut stream, _) = greet(&hub.address);
+    let closer = stream.closer().expect("a second handle");
+    let started = Instant::now();
+    let waiting = std::thread::spawn(move || read_answer(&mut stream, 1024));
+    std::thread::sleep(Duration::from_millis(200));
 
-    let (first, _) = greet(&hub.address);
-    let first_seen = next(&seen);
-    let (second, _) = greet(&hub.address);
-    let second_seen = next(&seen);
+    assert!(closer.close());
 
-    assert_eq!(
-        first.conn.protocol_version(),
-        Some(ProtocolVersion::TLSv1_3)
-    );
-    assert_eq!(first_seen.version, Some(ProtocolVersion::TLSv1_3));
-    assert_eq!(exported(&first), first_seen.keying_material);
-    assert_eq!(exported(&second), second_seen.keying_material);
-    assert_ne!(exported(&first), exported(&second));
+    let outcome = waiting.join().expect("no panic");
+    assert_eq!(outcome, Err(HubClientError::ConnectionLost));
+    end.recv_timeout(Duration::from_secs(10))
+        .expect("the hub's read ended while the closer is kept");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    drop(closer);
 }
 
 /// Whoever answers in the hub's place gets no hello to read.
@@ -311,8 +303,7 @@ fn a_silent_relay_is_given_up_at_the_deadline() {
     assert_given_up_at_the_deadline(started, outcome);
 }
 
-/// The deadline is for opening. An open connection outlives it, with the
-/// protocol's wait for each read.
+/// The deadline is for opening. An open connection outlives it.
 #[test]
 fn an_open_connection_outlives_the_deadline() {
     const ANSWER: &[u8] = br#"{"frame":"answer"}"#;
@@ -337,9 +328,6 @@ fn an_open_connection_outlives_the_deadline() {
         handshake(stream, CREDENTIAL, HubRequest::LaunchOffer).expect("acknowledged");
 
     assert_eq!(read_answer(&mut stream, 1024), Ok(ANSWER.to_vec()));
-    let wait = Some(hello::CLIENT_READ_TIMEOUT);
-    assert_eq!(stream.sock.read_timeout().expect("set"), wait);
-    assert_eq!(stream.sock.write_timeout().expect("set"), wait);
 }
 
 /// A hub that acknowledges, and an address that reaches it through a relay the

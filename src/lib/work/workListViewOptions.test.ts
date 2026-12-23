@@ -308,4 +308,29 @@ describe("workListViewOptions", () => {
 			"w1",
 		]);
 	});
+
+	it("moves cleanly finished ended agents into the finished bucket out of active groups", () => {
+		const live = makeAgentRow("live-1", { project: "web" });
+		const ended = makeAgentRow("ended-1", { project: "web" });
+		ended.agent!.session = "ended";
+		const endedPinned = makeAgentRow("ended-pinned", {
+			project: "web",
+			pinned: 0,
+		});
+		endedPinned.agent!.session = "ended";
+		const projected = projectWorkListView({
+			list: { rows: [live, ended, endedPinned], every: [live, ended, endedPinned] },
+			choices: noChoices,
+			view: DEFAULT_WORK_LIST_VIEW_OPTIONS,
+			projectOf,
+		});
+
+		expect(projected.groupedBand?.groups[0]?.rows.map((r) => r.agent?.id)).toEqual([
+			"live-1",
+		]);
+		expect(projected.pinnedGroup?.rows.map((r) => r.agent?.id)).toEqual([
+			"ended-pinned",
+		]);
+		expect(projected.finished.map((r) => r.agent?.id)).toEqual(["ended-1"]);
+	});
 });

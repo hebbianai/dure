@@ -368,9 +368,6 @@ pub struct PreparedControlPlane {
     descriptor_target: DescriptorTarget,
     /// Until it is published, so that no older backend is ended meanwhile.
     starting: File,
-    /// Whose own Claude login the usage check reads, and the `HOME` it reads
-    /// and renews every account with (`ServeOptions`).
-    person_home: Option<PathBuf>,
 }
 
 impl PreparedControlPlane {
@@ -398,7 +395,6 @@ impl PreparedControlPlane {
             mut runtime,
             descriptor_target,
             starting,
-            person_home,
         } = self;
         let mut staged_publication = descriptor_target.publish(&runtime.state.descriptor)?;
         drop(starting);
@@ -411,6 +407,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(crate::child_result_delivery::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::storage_warning::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::pull_requests::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::agent_lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::workflow_graph::runtime::run_loop(Arc::clone(&state)));
@@ -442,7 +439,6 @@ impl PreparedControlPlane {
         let mut account_usage = JoinSet::new();
         account_usage.spawn(crate::account_usage::check_when_active(
             Arc::clone(&state),
-            person_home,
             account_usage_closing,
         ));
         let mut connections = JoinSet::new();
@@ -520,19 +516,15 @@ impl PreparedControlPlane {
     }
 }
 
-/// The one thing the backend's log can't say. It is heard where somebody
-/// started the backend by hand.
-#[allow(clippy::print_stderr)]
-fn say_that_the_log_is_off(error: &ControlPlaneError) {
-    eprintln!("Dure backend log is off: {error}");
-}
-
 /// Serves this process as the hub and keeps its durable run record.
 pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), ControlPlaneError> {
     let backend_root = options.home.join("backend");
     // Before anything else, so that a crash while preparing leaves its line.
     // The very first start has no folder for it yet.
-    let logging = crate::backend_log::install(&backend_root);
+    let has_folder = backend_root.is_dir();
+    if has_folder {
+        let _ = crate::backend_log::install(&backend_root);
+    }
     let _flush_at_end = crate::backend_log::FlushAtEnd;
     crate::phone_hub::record_library_troubles();
     crate::account_sharing_log::record_left_undone();
@@ -553,8 +545,8 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
             error.system_code(),
         ));
     }
-    if let Err(error) = logging.or_else(|_| crate::backend_log::install(&backend_root)) {
-        say_that_the_log_is_off(&error);
+    if !has_folder {
+        let _ = crate::backend_log::install(&backend_root);
     }
     crate::backend_log::runs_as(&prepared.runtime.state.descriptor.generation);
     // What a Dure process that ended left of its backend connections.
@@ -826,12 +818,14 @@ pub async fn prepare_with_agent_conversation_runtimes(
     // On a host without a Dure app, the backend publishes the providers'
     // terminal integrations itself. Chat Runs and every route work without
     // them; `dure doctor` names the check a failed publication leaves unmet
-    // for Claude and Codex, and the backend's log names a provider it left
-    // out.
+    // for Claude and Codex, the backend's log names a provider it left out,
+    // and that provider's refused start names the file.
+    let mut left_out = provider_extension::LeftOutProviders::new();
     match provider_extension::publish_backend_integrations(
         &options.home,
         &control_plane_executable,
         &hmux_identity.runtime_executable_path,
+        &mut left_out,
     ) {
         Ok(provider_extension::BackendIntegration::Unavailable(requirement)) => {
             crate::backend_log::record_once_open(crate::backend_log::event::integrations_kept(
@@ -854,6 +848,12 @@ pub async fn prepare_with_agent_conversation_runtimes(
     let profile_dialing = crate::client_link::profile_dialing(&hmux_identity.executable_path);
     let state = Arc::new(ServiceState {
         scope_id: crate::backend_scope::load_or_create(backend_root.durable())?,
+        // Whose own Claude login the usage check reads, and the `HOME` it
+        // reads and renews every account with.
+        account_usage: crate::account_usage::AccountUsage::new(
+            &options.home,
+            options.person_home.clone(),
+        ),
         browser: crate::browser_service::BrowserService::new(
             backend_root.clone(),
             &descriptor.generation,
@@ -872,6 +872,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         agent_providers: Arc::clone(&agent_providers),
         provider_runtime_integrations: provider_extension::local_provider_runtime_integrations(
             &options.home,
+            left_out,
         ),
         runtime_adapters: Arc::new(runtime_extension::local_hmux_runtime_registry(
             hmux_identity.clone(),
@@ -965,7 +966,6 @@ pub async fn prepare_with_agent_conversation_runtimes(
         },
         descriptor_target,
         starting,
-        person_home: options.person_home,
     })
 }
 

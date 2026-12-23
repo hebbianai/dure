@@ -208,6 +208,7 @@ describe("answering from home", () => {
 
 	it.each([
 		["refused", "home.folderAsk.notTrusted"],
+		["phone_not_allowed", "answer.phoneNotAllowed"],
 		["stale", undefined],
 		["unknown", undefined],
 	])("keeps the card while the computer still lists it after %s", async (what, problem) => {

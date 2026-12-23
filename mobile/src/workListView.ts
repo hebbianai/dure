@@ -48,7 +48,7 @@ import {
 } from "./workList";
 import {
 	renderApprovalRow,
-	renderChatQuestionRow,
+	renderQuestionRow,
 	type WaitActions,
 	waitExited,
 	waitParts,
@@ -236,6 +236,8 @@ function press(item: WorkItem, actions: WorkRowsActions): (() => void) | undefin
 function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsActions, under = false): HTMLElement {
 	const view = item.view;
 	const card = item.card;
+	const account = view?.account;
+	const label = account && element("bdi", "work-row__account", account.label ?? t("account.default"));
 	const chatAnswers = model.chatAnswers ?? {};
 	if (card && waitsInline(card) && waitShown(card, model.approvalAnswers, chatAnswers)) {
 		const approval = waitsOnApproval(card);
@@ -250,9 +252,11 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 		);
 		const when = time(item, model.now);
 		if (when) head.append(when);
-		return approval
+		const request = approval
 			? renderApprovalRow(card, model.approvalAnswers, actions, head, chatAnswers)
-			: renderChatQuestionRow(card, chatAnswers, actions, head);
+			: renderQuestionRow(card, model.approvalAnswers, actions, head, chatAnswers);
+		if (label) head.after(label);
+		return request;
 	}
 	const waits = item.waits;
 	const item$ = element("li", waits ? "work-row work-row--waits" : "work-row");
@@ -281,10 +285,29 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	// already names the server.
 	const where = model.shared?.has(name(item)) && !server(item) ? workItemComputer(item) : undefined;
 	const what = said(item, away, model.now);
-	const line = words(what, [
+	const fields = [
 		...(where ? [element("span", "session-row__field", t("agents.row.runsOn", { location: where }))] : []),
 		...state.fields,
-	]);
+	];
+	// Keep the login outside the clamped preview. A long name may need
+	// another line, even on a row that has a message or an unread mark.
+	const status = label && view && !away && !item.card && !fields.length && !view.computerSilent
+		? t(AGENT_STATUS_MARK[workRowState(view)].labelKey)
+		: undefined;
+	if (status) fields.push(element("span", "session-row__field", status));
+	if (label) {
+		const facts = element("span", "work-row__facts");
+		if (fields.length) {
+			const first = element("span", "work-row__state work-row__state--leads");
+			first.append(...fields);
+			facts.append(first);
+		}
+		facts.append(label);
+		body.append(facts);
+	}
+	const line = status && what && "text" in what && !what.message && what.text === status
+		? undefined
+		: words(what, label ? [] : fields);
 	if (line || waits) {
 		const sub = element("span", "work-row__sub");
 		if (line) sub.append(line);
@@ -292,7 +315,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 		body.append(sub);
 	}
 	const namesState =
-		state.namesState || away !== undefined || (what !== undefined && "namesState" in what && what.namesState === true);
+		!!status || state.namesState || away !== undefined || (what !== undefined && "namesState" in what && what.namesState === true);
 	button.append(lead(item, opening, namesState), body);
 	const go = press(item, actions);
 	if (go) button.addEventListener("click", go);

@@ -157,9 +157,8 @@ function workList(
 		return {
 			id,
 			profile: "",
-			// The phone isn't told the order of the pins: with one place for
-			// all, they keep the list's order.
-			...(view.pinned === true ? { pinned: 0 } : {}),
+			// A stable tie keeps older computers' pins in activity order.
+			...(view.pinned === true ? { pinned: view.pinOrder ?? Number.MAX_SAFE_INTEGER } : {}),
 			managed: (view.agent?.path?.length ?? 0) > 0,
 			...(lead === undefined || lead === id ? {} : { lead: agentKey("", lead) }),
 			leads: view.agent?.managed !== undefined,

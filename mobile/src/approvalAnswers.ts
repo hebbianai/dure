@@ -1,11 +1,11 @@
 /**
  * The one way an answer to what an agent, a server key or a folder asks leaves
- * this phone: Allow, Deny, a key's accept or decline, and whether a folder is
- * trusted. Removing an agent, which
- * can't be taken back, leaves the same way. Each goes through an
+ * this phone: Allow, Deny, an option picked in a terminal agent's question, a
+ * key's accept or decline, and whether a folder is trusted. Removing an agent,
+ * which can't be taken back, leaves the same way. Each goes through an
  * `ApprovalGate`, which asks for the owner by the person's setting, or for a
- * key's accept and a folder's Trust every time. `undefined`: the sheet did not pass, so nothing was
- * sent.
+ * key's accept and a folder's Trust every time. `undefined`: the sheet did not
+ * pass, so nothing was sent.
  *
  * Only this module calls the commands that answer; `approvalAnswers.test.ts`
  * lists every way out and holds the rest of the app to it. Keys typed in a
@@ -26,6 +26,7 @@ function past<T>(gate: ApprovalGate, approvalId: string, send: () => Promise<T>)
 }
 
 type ApprovalAnswerArgs = Parameters<typeof ipc.hubAgentApprovalAnswer>;
+type QuestionAnswerArgs = Parameters<typeof ipc.hubAgentQuestionAnswer>;
 
 /** Answers a terminal agent's approval. */
 export function sendApprovalAnswer(
@@ -48,10 +49,37 @@ export function sendAttachedApprovalAnswer(
 	home: () => ApprovalGate,
 	...answer: ApprovalAnswerArgs
 ): ReturnType<typeof sendApprovalAnswer> {
-	const [hubId, { sessionId }, terminalEpoch, attentionId] = answer;
+	return pastAttached(attached, home, answer, () => ipc.hubAgentApprovalAnswer(...answer));
+}
+
+/** Picks an option of a terminal agent's question. */
+export function sendQuestionAnswer(
+	gate: ApprovalGate,
+	questionId: string,
+	...answer: QuestionAnswerArgs
+): Promise<Awaited<ReturnType<typeof ipc.hubAgentQuestionAnswer>> | undefined> {
+	return past(gate, questionId, () => ipc.hubAgentQuestionAnswer(...answer));
+}
+
+/** Picks an option of the attached agent's question, by the rule of its
+ * approval's answer. */
+export function sendAttachedQuestionAnswer(
+	attached: ApprovalGate | undefined,
+	home: () => ApprovalGate,
+	...answer: QuestionAnswerArgs
+): ReturnType<typeof sendQuestionAnswer> {
+	return pastAttached(attached, home, answer, () => ipc.hubAgentQuestionAnswer(...answer));
+}
+
+function pastAttached<T>(
+	attached: ApprovalGate | undefined,
+	home: () => ApprovalGate,
+	[hubId, { sessionId }, terminalEpoch, attentionId]: ApprovalAnswerArgs | QuestionAnswerArgs,
+	send: () => Promise<T>,
+): Promise<T | undefined> {
 	return attached
-		? sendApprovalAnswer(attached, attentionId, ...answer)
-		: sendApprovalAnswer(home(), JSON.stringify([hubId, sessionId, terminalEpoch, attentionId]), ...answer);
+		? past(attached, attentionId, send)
+		: past(home(), JSON.stringify([hubId, sessionId, terminalEpoch, attentionId]), send);
 }
 
 /** Acts on a chat-owned agent. A message, a stop, and an answer to a question

@@ -9,8 +9,8 @@ use crate::agent_mute::AgentMutes;
 use crate::agent_read::{AgentReads, Marks};
 use crate::agent_remove::{AgentRemoval, AgentRemovals};
 use crate::conversation::{
-    ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
-    TranscriptRequest,
+    ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, QuestionAnswerRequest,
+    Refusal, SessionRequest, TranscriptRequest,
 };
 use crate::folder_questions::{
     AnsweringPhone, FolderAnswers, FolderQuestionState, FolderQuestions,
@@ -37,7 +37,7 @@ use dure_hub_protocol::folder_question::{
     FolderAnswer, FolderAnswerOutcome, HubFolderAnswerResult, HubFolderQuestion,
 };
 use dure_hub_protocol::hello::{HubRequest, SourceControlAction};
-use dure_hub_protocol::personal::{PersonalCommand, encode_command};
+use dure_hub_protocol::personal::{PersonalAnswers, PersonalCommand, encode_command};
 use dure_hub_protocol::prompt_image::test_pictures::png;
 use dure_hub_protocol::prompt_image::{PromptImageHeader, PromptImageType, write_image};
 use dure_hub_protocol::session_account::HubSessionAccountResult;
@@ -48,7 +48,7 @@ use dure_hub_protocol::ssh_key_ask::{
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use dure_hub_protocol::watch::Changes;
 use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{Read as _, Write as _};
 use std::sync::Mutex;
@@ -59,6 +59,9 @@ enum Does {
     Read,
     /// It needs a [`PhonePermission`], and has an example below.
     Write,
+    /// The same, and it answers for the person: only a phone they allowed may
+    /// (`may_answer.rs`).
+    Answer,
     /// A terminal, whose every frame asks: `remote_box_tests` and `attach.rs`.
     WriteFrames,
     /// It changes only the phone's own entry of the phone list, and finds it there
@@ -112,14 +115,15 @@ kinds! {
     AgentChatTimelineV1 => Read,
     AgentChatSendV1 => Write,
     AgentChatInterruptV1 => Write,
-    AgentChatAnswerV1 => Write,
+    AgentChatAnswerV1 => Answer,
     AgentChatWatchV1 => Read,
     PersonalQueryV1 => Read,
     PersonalCommandV1 => Write,
     PersonalWatchV1 => Read,
-    AgentApprovalAnswerV1 => Write,
-    SshKeyAnswerV1 => Write,
-    FolderAnswerV1 => Write,
+    AgentApprovalAnswerV1 => Answer,
+    AgentQuestionAnswerV1 => Answer,
+    SshKeyAnswerV1 => Answer,
+    FolderAnswerV1 => Answer,
     SetAgentSettingV1 => Write,
     RemoveAgentV1 => Write,
     MarkAgentReadV1 => Write,
@@ -135,7 +139,7 @@ kinds! {
 /// Every side that writes for a phone. It writes as the real ones do, only with the
 /// permission, and keeps what it wrote.
 #[derive(Default)]
-struct Sides(Mutex<Vec<String>>);
+struct Sides(Mutex<Vec<String>>, Mutex<Vec<String>>);
 
 impl Sides {
     fn write(&self, what: impl Into<String>, permission: &PhonePermission) {
@@ -190,6 +194,19 @@ impl ConversationSink for Sides {
     ) -> HubAgentPromptResult {
         self.write(request.choice, permission);
         HubAgentPromptResult::refused(ConversationRefusal::Unavailable, "no")
+    }
+
+    fn question_answer(
+        &self,
+        request: QuestionAnswerRequest,
+        permission: &PhonePermission,
+    ) -> HubAgentPromptResult {
+        self.write(request.option, permission);
+        HubAgentPromptResult::refused(ConversationRefusal::Unavailable, "no")
+    }
+
+    fn answered(&self, answer: crate::conversation::PhoneAnswered<'_>) {
+        self.1.lock().unwrap().push(format!("{answer:?}"));
     }
 
     fn image(&self, _: ImageRequest) -> HubConversationImageResult {
@@ -537,6 +554,18 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             &[],
         ),
         with(
+            HubRequest::AgentQuestionAnswerV1 {
+                box_id: BOX_ID.into(),
+                workspace_id: id("workspace"),
+                session_id: id("session"),
+                expected_terminal_epoch: id("terminal"),
+                attention_id: id("attention"),
+                question: id("which"),
+                option: id("this one"),
+            },
+            &[],
+        ),
+        with(
             HubRequest::PersonalCommandV1 {
                 box_id: BOX_ID.into(),
             },
@@ -598,7 +627,9 @@ fn every_kind_that_writes_has_an_example() {
         .iter()
         .map(|(it, _)| kind(it))
         .collect();
-    let writes = KINDS.iter().filter(|(_, does)| *does == Does::Write);
+    let writes = KINDS
+        .iter()
+        .filter(|(_, does)| matches!(does, Does::Write | Does::Answer));
     let mut writes: Vec<_> = writes.map(|(kind, _)| *kind).collect();
     shown.sort_unstable();
     shown.dedup();
@@ -662,8 +693,8 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             .saving_pastes_with(sides.clone(), Arc::default())
     });
     let made = home.path().join("made");
-    let ask = |(request, body): (HubRequest, Vec<u8>)| {
-        let mut phone = hub.ask(request);
+    let ask_as = |token: &str, (request, body): (HubRequest, Vec<u8>)| {
+        let mut phone = hub.ask_as(token, request);
         // One that ended may be gone before it has sent all.
         let _ = phone.write_all(&body).and_then(|()| phone.flush());
         let _ = phone.read_to_end(&mut Vec::new());
@@ -672,10 +703,73 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         written.extend(folder.then(|| "made".to_string()));
         written
     };
+    let ask = |example| ask_as(hub.token(), example);
+    let question = || {
+        let answers = PersonalCommand::Post {
+            conversation: "conversation".into(),
+            body: "Yes".into(),
+            client_id: "answer-1".into(),
+            read_through: None,
+            attachments: Vec::new(),
+            answers: Some(PersonalAnswers {
+                seq: 1,
+                value: serde_json::from_value(json!({ "kind": "select", "optionIds": ["yes"] }))
+                    .unwrap(),
+            }),
+        };
+        let asked = HubRequest::PersonalCommandV1 {
+            box_id: BOX_ID.into(),
+        };
+        (asked, encode_command(&answers).unwrap())
+    };
+    let other = hub.registry().register("not allowed yet".into()).unwrap();
     for example in examples(home.path()) {
         let kind = kind(&example.0);
+        let answers = KINDS.contains(&(kind, Does::Answer));
+        assert_eq!(
+            ask_as(&other.token, example.clone()).len(),
+            usize::from(!answers),
+            "{kind} of a phone the person has not allowed to answer"
+        );
         assert_eq!(ask(example).len(), 1, "{kind} of a paired phone");
     }
+    // Both answers are on record, by the phone that gave them.
+    let answered = std::mem::take(&mut *sides.1.lock().unwrap());
+    assert_eq!(answered.len(), 2, "{answered:?}");
+    for (answer, kind) in answered.iter().zip(["Approval", "Question"]) {
+        assert!(answer.contains(hub.phone_id()), "{answer}");
+        assert!(answer.contains(kind), "{answer}");
+        assert!(!answer.contains("this one"), "{answer}");
+    }
+    assert!(ask_as(&other.token, question()).is_empty());
+    // Each refusal says why, so the phone sends the person to the app.
+    let (request, body) = question();
+    let mut phone = hub.ask_as(&other.token, request);
+    phone.write_all(&body).and_then(|()| phone.flush()).unwrap();
+    let mut told = vec![Vec::new()];
+    let _ = phone.read_to_end(&mut told[0]);
+    let refused = examples(home.path()).into_iter();
+    let refused = refused.filter_map(|(request, _)| crate::may_answer::refusal(&request));
+    told.extend(refused.map(|(frame, _)| frame.unwrap()));
+    assert_eq!(told.len(), 6);
+    for frame in told {
+        let told = String::from_utf8_lossy(&frame);
+        assert!(told.contains("phone_not_allowed"), "{told}");
+    }
+    assert_eq!(ask(question()).len(), 1);
+    // Don't allow keeps the phone paired, for everything but answers.
+    hub.registry()
+        .decide_answers(&other.device_id, false)
+        .unwrap();
+    assert!(ask_as(&other.token, question()).is_empty());
+    for example in examples(home.path()) {
+        let answers = KINDS.contains(&(kind(&example.0), Does::Answer));
+        assert_eq!(ask_as(&other.token, example).len(), usize::from(!answers));
+    }
+    hub.registry()
+        .decide_answers(&other.device_id, true)
+        .unwrap();
+    assert_eq!(ask_as(&other.token, question()).len(), 1, "from then on");
     hub.connections().permit_nothing(true);
     for example in examples(home.path()) {
         let kind = kind(&example.0);

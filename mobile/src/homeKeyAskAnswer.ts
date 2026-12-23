@@ -3,10 +3,10 @@
 import { sendKeyAnswer } from "./approvalAnswers";
 import type { HomeAsk, HomeAskAnswer } from "./homeAsk";
 import { type KeyAskCard, keyAskKey } from "./homeKeyAsk";
-import type { HubKeyAnswerOutcome } from "./keyAskWire";
+import type { HubKeyAnswerResult } from "./keyAskWire";
 
-function keyAnswerAfter(outcome: HubKeyAnswerOutcome, accept: boolean): HomeAskAnswer | undefined {
-	switch (outcome) {
+function keyAnswerAfter(result: HubKeyAnswerResult, accept: boolean): HomeAskAnswer | undefined {
+	switch (result.outcome) {
 		case "accepted":
 		case "already_trusted":
 		case "declined":
@@ -17,7 +17,10 @@ function keyAnswerAfter(outcome: HubKeyAnswerOutcome, accept: boolean): HomeAskA
 		case "unknown":
 			return undefined;
 		case "check_on_computer":
-			return { state: "failed", problem: "home.keyAsk.onComputer" };
+			return {
+				state: "failed",
+				problem: result.phone_not_allowed ? "answer.phoneNotAllowed" : "home.keyAsk.onComputer",
+			};
 		case "not_unknown":
 		case "refused":
 			return {
@@ -33,7 +36,7 @@ export const homeKeyAsk: HomeAsk<KeyAskCard> = {
 	send: async (gate, card, accept) => {
 		const result = await sendKeyAnswer(gate, keyAskKey(card), card.hubId, card.ask, accept);
 		if (!result) return undefined;
-		const after = keyAnswerAfter(result.outcome, accept);
+		const after = keyAnswerAfter(result, accept);
 		return {
 			after,
 			readAgain: after?.state !== "failed" || result.outcome === "check_on_computer",

@@ -1,5 +1,6 @@
 import { Paperclip, Pin, Play, RotateCw, TriangleAlert } from "lucide-react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
+import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAppAgentNow, useWorkedFor } from "@/components/team/useAgentNow";
 import { Button } from "@/components/ui/button";
@@ -140,6 +141,8 @@ export function WorkConversationRow({
 	onSelect(): void;
 }) {
 	const name = useRowName(row);
+	const account = useAgentAccountName(row.agent?.app) ??
+		(row.agent?.app.executionProfile?.kind === "provider_default" ? t("common.default") : undefined);
 	const opens = useOpenBesideRow(row, onSelect);
 	const session = useAgentAttention((state) =>
 		row.agent ? state.displayStates[row.agent.id] : undefined,
@@ -211,6 +214,11 @@ export function WorkConversationRow({
 								>
 									{name}
 								</span>
+								{account && (
+									<span className="max-w-[35%] truncate text-meta text-muted-foreground" title={account}>
+										{account}
+									</span>
+								)}
 								{said.state && <span className="sr-only">, {said.state}</span>}
 								{pinMark && row.agent?.pinned !== undefined && (
 									<Pin

@@ -6,7 +6,7 @@
 // build cannot read becomes a refusal, a variant it does not know becomes
 // the contract's own unknown, and nothing here throws.
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
-import { withReceipts } from "@/lib/team/client/receiptReads";
+import { readPersonalMessagePage } from "@/lib/team/client/receiptReads";
 import { readRecentPage, type TeamRecentPage, type TeamRecentPlace } from "@/lib/team/client/recentContract";
 import { readAnswers, readAsk } from "@/lib/team/client/askContract";
 import { count, type Document, each, LATEST_MS, moment, record, text, texts } from "@/lib/team/client/wireReaders";
@@ -17,6 +17,7 @@ import type {
 	TeamAnswers,
 	TeamAttachment,
 	TeamConversation,
+	TeamConversationProgress,
 	TeamListedConversation,
 	TeamLostChange,
 	TeamMessage,
@@ -177,6 +178,8 @@ export interface TeamMissing {
 export interface TeamMessagePage {
 	/** Oldest first. */
 	messages: readonly TeamMessage[];
+	/** Quiet interim progress projected for an unanswered direct conversation. */
+	progress?: TeamConversationProgress;
 	/** More lie beyond this page, in the direction asked. */
 	more: boolean;
 	/** The number of the newest message of the page that could not be
@@ -542,17 +545,9 @@ function readAnswer(
 			return body ? { answer: "recent", ...readRecentPage(body) } : UNREADABLE;
 		case "messages": {
 			if (!body) return UNREADABLE;
-			// A page is of one conversation, the place it was checked in.
 			const place = record(body.place)?.id;
 			const checked = readChecked(body, body.placeConflict === true && text(place) ? [{ id: place }] : []);
-			return {
-				answer: "messages",
-				// A message that did not come checked is not shown.
-				messages: withReceipts(each(body.messages, readOne), body.receipts),
-				more: body.more === true,
-				...(count(body.missing) ? { missing: body.missing } : {}),
-				...(checked ? { checked } : {}),
-			};
+			return readPersonalMessagePage(body, readOne, checked);
 		}
 		case "granted":
 			return { answer: "granted", actions: texts(doc?.with) ?? [] };

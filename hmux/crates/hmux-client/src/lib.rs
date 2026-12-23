@@ -100,7 +100,7 @@ pub use catalog::{
     SessionCatalogTruncation,
 };
 #[cfg(feature = "local-runtime")]
-pub use catalog::{StaleSessionRetirement, default_discovery_root};
+pub use catalog::{HOST_START_TIMEOUT, StaleSessionRetirement, default_discovery_root};
 #[cfg(feature = "local-runtime")]
 pub use catalog_census::{
     CATALOG_CENSUS_WORKER_SUBCOMMAND, CatalogCensusError, CatalogCensusOperation,

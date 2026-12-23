@@ -1,8 +1,8 @@
 use hmux_client::{
     AgentStateReport as ClientReport, AgentStateReportObservationFence,
-    AgentStateReportOutcome as ClientOutcome, ClientError, LocalProcessGenerationStatus,
-    LocalSession, LocalSessionCatalog, ManagedAttachRequest, ProcessDescriptor,
-    ProviderConversationIdentity, SessionDescriptor, inspect_local_session,
+    AgentStateReportOutcome as ClientOutcome, ClientError, HOST_START_TIMEOUT,
+    LocalProcessGenerationStatus, LocalSession, LocalSessionCatalog, ManagedAttachRequest,
+    ProcessDescriptor, ProviderConversationIdentity, SessionDescriptor, inspect_local_session,
     prepare_managed_attach_receipt, probe_local_process_generation,
 };
 use hmux_host::local_protocol::{
@@ -17,9 +17,10 @@ use hmux_runtime_contract::{
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use super::{READY_POLL, READY_TIMEOUT};
+/// Between two attempts at a Host that did not answer.
+const RESEND_PAUSE: Duration = Duration::from_millis(200);
 
 /// Private runtime ingress for provider lifecycle adapters. It resolves one
 /// exact managed generation, mints the one-use Host authorization grant, and
@@ -48,7 +49,7 @@ fn deliver(
     request: ManagedAgentStateReportRequest,
 ) -> Result<(AgentStateReportOutcome, Option<String>), ManagedAgentStateReportFailure> {
     let (expected_fence, observation, announced_by_process) = request.into_parts();
-    let (mut report, announced_by_process, transcript) = match observation {
+    let (report, announced_by_process, transcript) = match observation {
         ManagedAgentStateObservation::Report(report) => (*report, announced_by_process, None),
         ManagedAgentStateObservation::ClaudeHook(hook) => {
             match decide_claude_hook(hook, announced_by_process)? {
@@ -68,50 +69,66 @@ fn deliver(
         &expected_fence.workspace_id,
     )
         .map_err(|error| request_failure(error.to_string()))?;
-    wait_for_host_start(&catalog, &expected_fence)?;
-    let receipt = prepare_managed_attach_receipt(&catalog, &attach).map_err(client_failure)?;
+    let deadline = Instant::now() + HOST_START_TIMEOUT;
+    catalog
+        .wait_for_host_start(&expected_fence)
+        .map_err(client_failure)?;
+    // The Host drops an ordered report it already has, so one it did not
+    // answer in time is sent again: Claude does not repeat its session start,
+    // and a resumed conversation takes no prompt before it (#3458).
+    let ordered = report.causality.is_some();
+    loop {
+        match deliver_once(
+            &catalog,
+            &attach,
+            &expected_fence,
+            announced_by_process,
+            transcript.as_deref(),
+            report.clone(),
+        ) {
+            Err(error) if ordered && error.host_did_not_answer() && Instant::now() < deadline => {
+                thread::sleep(RESEND_PAUSE);
+            }
+            delivered => {
+                return delivered
+                    .map(|outcome| (outcome, reported_conversation_id))
+                    .map_err(client_failure);
+            }
+        }
+    }
+}
+
+/// One attempt, with its own one-use grant and its own look at the generation
+/// and the conversation it runs.
+fn deliver_once(
+    catalog: &LocalSessionCatalog,
+    attach: &ManagedAttachRequest,
+    expected_fence: &hmux_host::local_protocol::SessionFence,
+    announced_by_process: Option<u32>,
+    transcript: Option<&Path>,
+    mut report: AgentStateReport,
+) -> Result<AgentStateReportOutcome, ClientError> {
+    let receipt = prepare_managed_attach_receipt(catalog, attach)?;
     let authorization_proof_reference = receipt.authorization_proof_reference().to_string();
-    let session = LocalSession::from_manifest(receipt.manifest().clone()).map_err(client_failure)?;
-    if !session.descriptor().matches_fence(&expected_fence) {
-        return Err(ManagedAgentStateReportFailure {
-            code: "hmux_agent_state_report_source_mismatch".to_string(),
+    let session = LocalSession::from_manifest(receipt.manifest().clone())?;
+    if !session.descriptor().matches_fence(expected_fence) {
+        return Err(ClientError::Transport {
+            code: "hmux_agent_state_report_source_mismatch",
             message: "managed agent state report source generation changed".to_string(),
         });
     }
     continue_conversation(
-        &catalog,
+        catalog,
         session.descriptor(),
         announced_by_process,
-        transcript.as_deref(),
+        transcript,
         &mut report,
     );
 
-    let report = into_client_report(report, &expected_fence);
+    let report = into_client_report(report, expected_fence);
     session
         .report_agent_state(report, Some(authorization_proof_reference))
-        .map(|outcome| (map_outcome(outcome), reported_conversation_id))
-        .map_err(client_failure)
-}
-
-/// Waits while the source generation is still starting. The Host lets its
-/// provider run before it publishes the session as Ready, and that publication
-/// is written to disk, so on a busy disk a provider's first report comes before
-/// it. Claude reports its session start only once, and a fresh brief is typed
-/// only after it (#3483). A Host gets no longer to start than its launcher
-/// gives it, and a hook that reports ends its own wait sooner.
-fn wait_for_host_start(
-    catalog: &LocalSessionCatalog,
-    expected_fence: &hmux_host::local_protocol::SessionFence,
-) -> Result<(), ManagedAgentStateReportFailure> {
-    let deadline = Instant::now() + READY_TIMEOUT;
-    while catalog
-        .generation_is_starting(expected_fence)
-        .map_err(client_failure)?
-        && Instant::now() < deadline
-    {
-        thread::sleep(READY_POLL);
-    }
-    Ok(())
+        .map(map_outcome)
 }
 
 /// Decides a Claude hook event with the provider-owned rules, or `None` when

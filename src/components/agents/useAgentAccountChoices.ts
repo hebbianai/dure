@@ -17,7 +17,7 @@ import {
 	registeredLoginChoice,
 	registeredLoginDirectory,
 } from "@/lib/agents/registeredLoginAccounts";
-import type { AccountProfile, Agent } from "@/types";
+import type { AccountProfile, Agent, Provider } from "@/types";
 
 /** The logins one Agent's account control offers besides its provider's
  * default, and how to find each. */
@@ -80,14 +80,18 @@ export function useAgentAccountChoices(
 	{
 		accounts,
 		project,
+		provider = agent.provider,
 	}: {
 		accounts: readonly AccountProfile[];
 		project: AgentRuntimeProjectionProjectV1 | undefined;
+		/** Another provider's logins where the Agent runs, which it can go
+		 * on with as the same agent (#2857); its own by default. */
+		provider?: Provider;
 	},
 	open: boolean,
 ): AgentAccountChoices {
 	const backendProfileId = agentLoginBackendProfileId(agent, project);
-	const remote = useBackendLogins(backendProfileId, agent.provider, {
+	const remote = useBackendLogins(backendProfileId, provider, {
 		open,
 		observe: true,
 	});
@@ -96,19 +100,19 @@ export function useAgentAccountChoices(
 	// computer's collector's. An Agent on an SSH Host reads nothing here, since
 	// the Host's copy of a login may differ.
 	const here = !backendProfileId && project?.kind !== "ssh";
-	const own = useBackendLogins(here ? "local" : undefined, agent.provider, {
+	const own = useBackendLogins(here ? "local" : undefined, provider, {
 		open,
 		observe: true,
 	});
 	return useMemo(() => {
 		const pool = !backendProfileId
 			? appAccountChoices(
-					agent.provider,
+					provider,
 					accounts,
 					here ? signedInOnly(own.registry) : undefined,
 				)
 			: remote.registry
-				? registryLoginChoices(agent.provider, remote.registry)
+				? registryLoginChoices(provider, remote.registry)
 				: NONE;
 		const choiceOf = (id: string | null | undefined) =>
 			id
@@ -122,7 +126,7 @@ export function useAgentAccountChoices(
 				localAccount: (id) =>
 					accounts.find(
 						(account) =>
-							account.id === id && account.provider === agent.provider,
+							account.id === id && account.provider === provider,
 					),
 			};
 		}
@@ -131,7 +135,7 @@ export function useAgentAccountChoices(
 			choiceOf,
 			current: (id) =>
 				choiceOf(id) ??
-				(id ? registeredLoginChoice(agent.provider, id) : undefined),
+				(id ? registeredLoginChoice(provider, id) : undefined),
 			localAccount: () => undefined,
 			backend: {
 				profileId: backendProfileId,
@@ -139,21 +143,21 @@ export function useAgentAccountChoices(
 				failed: remote.failed,
 				observing: remote.observing,
 				addLoginCommand: backendAddLoginCommand(
-					agent.provider,
+					provider,
 					backendProfileId,
 				),
 				loginDirectory: (id) =>
 					id
 						? loginReferenceIds(
-								{ id, provider: agent.provider },
+								{ id, provider },
 								remote.registry && [
 									{
-										providerId: agent.provider,
+										providerId: provider,
 										profiles: remote.registry.profiles,
 									},
 								],
 							)
-								.map((ref) => registeredLoginDirectory(agent.provider, ref))
+								.map((ref) => registeredLoginDirectory(provider, ref))
 								.find((directory) => directory !== undefined)
 						: undefined,
 				retry: remote.retry,
@@ -161,7 +165,7 @@ export function useAgentAccountChoices(
 		};
 	}, [
 		accounts,
-		agent.provider,
+		provider,
 		backendProfileId,
 		here,
 		own.registry,

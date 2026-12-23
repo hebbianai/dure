@@ -86,6 +86,9 @@ pub enum FolderAnswerOutcome {
     Ended,
     /// No start waits for this answer any more: read the catalog again.
     Stale,
+    /// The person has not allowed this phone to answer for them. The start still
+    /// waits, and once they allow it the phone may answer it.
+    PhoneNotAllowed,
     /// The app couldn't do it, so nothing was trusted and the start still
     /// waits.
     Refused,

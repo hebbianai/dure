@@ -3,9 +3,14 @@ use dure_provider_profile::folder_trust_grants;
 use super::super::tests::Person;
 use super::*;
 
-fn phone() -> AnsweringPhone {
+/// A paired phone the person allowed to answer for them.
+fn phone(person: &Person) -> AnsweringPhone {
+    let phones = DeviceRegistry::new(&person.dure_home.join(HOME_DIRECTORY));
+    let device_id = phones.register("Phone".into()).unwrap().device_id;
+    phones.record_connection(&device_id).unwrap();
+    assert!(phones.decide_answers(&device_id, true).unwrap());
     AnsweringPhone {
-        device_id: "device-1".into(),
+        device_id,
         label: "Phone".into(),
     }
 }
@@ -38,6 +43,7 @@ fn answer(person: &Person, trust: bool) -> FolderAnswer {
 #[test]
 fn a_phone_trusts_only_the_start_that_waits_now() {
     let person = Person::new();
+    let phone = phone(&person);
     let homes = (person.dure_home.as_path(), person.home.as_path());
     let before = person.records();
     let folder = person.folder.to_str().unwrap();
@@ -73,20 +79,20 @@ fn a_phone_trusts_only_the_start_that_waits_now() {
         },
     ] {
         assert_eq!(
-            answered(homes, &held, &other, &phone(), &always),
+            answered(homes, &held, &other, &phone, &always),
             Ok(Answered::Stale),
             "{other:?}"
         );
     }
     for nothing in [holding(&[]), Value::Null] {
         assert_eq!(
-            answered(homes, &nothing, &trust, &phone(), &always),
+            answered(homes, &nothing, &trust, &phone, &always),
             Ok(Answered::Stale)
         );
     }
     assert_eq!(person.records(), before);
 
-    let given = answered(homes, &held, &trust, &phone(), &always);
+    let given = answered(homes, &held, &trust, &phone, &always);
     assert_eq!(
         given,
         Ok(Answered::Trusted(vec!["start-1".into(), "start-0".into()]))
@@ -98,7 +104,7 @@ fn a_phone_trusts_only_the_start_that_waits_now() {
         grants[0].answered_on,
         TrustAnsweredOn::Phone {
             name: "Phone".into(),
-            device_id: "device-1".into()
+            device_id: phone.device_id
         }
     );
 }
@@ -107,6 +113,7 @@ fn a_phone_trusts_only_the_start_that_waits_now() {
 #[test]
 fn a_start_whose_account_is_gone_can_only_be_ended() {
     let person = Person::new();
+    let phone = phone(&person);
     let homes = (person.dure_home.as_path(), person.home.as_path());
     let before = person.records();
     let mut gone = start("start-1", person.folder.to_str().unwrap(), "claude", None);
@@ -114,11 +121,11 @@ fn a_start_whose_account_is_gone_can_only_be_ended() {
     let held = holding(&[gone]);
     let always = PhonePermission::always();
     assert_eq!(
-        answered(homes, &held, &answer(&person, true), &phone(), &always),
+        answered(homes, &held, &answer(&person, true), &phone, &always),
         Ok(Answered::Stale)
     );
     assert_eq!(
-        answered(homes, &held, &answer(&person, false), &phone(), &always),
+        answered(homes, &held, &answer(&person, false), &phone, &always),
         Ok(Answered::End("start-1".into()))
     );
     assert_eq!(person.records(), before);
@@ -128,6 +135,7 @@ fn a_start_whose_account_is_gone_can_only_be_ended() {
 #[test]
 fn a_removed_phone_neither_trusts_nor_ends() {
     let person = Person::new();
+    let phone = phone(&person);
     let homes = (person.dure_home.as_path(), person.home.as_path());
     let before = person.records();
     let held = holding(&[start(
@@ -139,8 +147,31 @@ fn a_removed_phone_neither_trusts_nor_ends() {
     let removed = PhonePermission::told_by(|| false);
     for trust in [true, false] {
         assert_eq!(
-            answered(homes, &held, &answer(&person, trust), &phone(), &removed),
+            answered(homes, &held, &answer(&person, trust), &phone, &removed),
             Err(ENDED.into()),
+            "trust: {trust}"
+        );
+    }
+    assert_eq!(person.records(), before);
+    assert!(folder_trust_grants(homes.0, homes.1).unwrap().is_empty());
+}
+
+/// The person said no to the phone, or hasn't said yes yet.
+#[test]
+fn a_phone_the_person_has_not_allowed_neither_trusts_nor_ends() {
+    let person = Person::new();
+    let phone = phone(&person);
+    let homes = (person.dure_home.as_path(), person.home.as_path());
+    let before = person.records();
+    let folder = person.folder.to_str().unwrap();
+    let held = holding(&[start("start-1", folder, "claude", None)]);
+    let always = PhonePermission::always();
+    let phones = DeviceRegistry::new(&person.dure_home.join(HOME_DIRECTORY));
+    assert!(phones.decide_answers(&phone.device_id, false).unwrap());
+    for trust in [true, false] {
+        assert_eq!(
+            answered(homes, &held, &answer(&person, trust), &phone, &always),
+            Err(NOT_ALLOWED.into()),
             "trust: {trust}"
         );
     }

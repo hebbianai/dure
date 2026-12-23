@@ -78,13 +78,17 @@ test("an incomplete Host fence cannot report", async () => {
   assert.equal(managedFence({ ...environment, HMUX_TERMINAL_EPOCH: "" }), undefined);
 });
 
-test("only a working report holds a lease", async () => {
+test("working and background-work reports hold a lease", async () => {
   const { managedFence, managedStateReport } = await import(reporter);
   const fence = managedFence(environment);
   assert.deepEqual(managedStateReport(fence, { request_id: "1", activity: "working" }), {
     schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
     report: { request_id: "1", identity_only: false, activity: "working", working_ttl_ms: "86400000" },
   });
+  assert.deepEqual(
+    managedStateReport(fence, { request_id: "1b", activity: "waiting", background_work: true }).report,
+    { request_id: "1b", identity_only: false, activity: "waiting", background_work: true, working_ttl_ms: "86400000" },
+  );
   assert.deepEqual(managedStateReport(fence, { request_id: "2", activity: "waiting" }).report,
     { request_id: "2", identity_only: false, activity: "waiting" });
   assert.deepEqual(managedStateReport(fence, { request_id: "3", identity_only: true }).report,

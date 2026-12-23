@@ -62,6 +62,11 @@ export function homeFolderQuestion(ended: (card: FolderCard) => void): HomeAsk<F
 				case "stale":
 				case "unknown":
 					return { after: undefined, readAgain: true };
+				case "phone_not_allowed":
+					return {
+						after: { state: "failed", problem: "answer.phoneNotAllowed" },
+						readAgain: true,
+					};
 				case "refused":
 					return {
 						after: {

@@ -208,4 +208,13 @@ export const work: Record<string, string> = {
 	"work.list.view.reset": "重置视图",
 	"work.list.view.clearFilter": "清除筛选",
 	"work.list.view.noFilterMatches": "没有符合当前筛选条件的对话。",
+	"work.list.finished.label": "已完成",
+	"work.list.finished.cleanUp": "清理",
+	"work.list.finished.cleanUpLabel": "清理已完成的代理",
+	"work.list.finished.confirmTitle": "清理已完成的代理",
+	"work.list.finished.confirmDescriptionOne": "从 Dure 移除 1 个已完成的代理？工作区、工作树和对话历史将保留。",
+	"work.list.finished.confirmDescription": "从 Dure 移除 {count} 个已完成的代理？工作区、工作树和对话历史将保留。",
+	"work.list.finished.confirmAction": "清理",
+	"work.list.finished.cleaning": "正在清理 {done}/{total}…",
+	"work.list.finished.cleanUpPartialFailed": "无法移除 {total} 个已完成代理中的 {failed} 个。请重试。",
 };

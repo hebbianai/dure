@@ -31,6 +31,10 @@ export interface UsageRefreshAction {
 	busy: boolean;
 	disabled: boolean;
 	failed: boolean;
+	/** The refresh showed the last check of this computer's backend, which
+	 * checks these accounts and could not be asked to now; `checked` says
+	 * whether it has checked them yet. The readings say when. */
+	showedLast: { checked: boolean } | null;
 	onRefresh: () => void;
 	/** The popover opened and shows the readings: check them again when
 	 * they are behind the account usage check's schedule. */
@@ -108,6 +112,15 @@ export function ProviderUsagePopoverContent({
 				{refresh?.failed && (
 					<p role="alert" className="px-2 py-1 text-xs text-destructive">
 						{t("usage.source.refreshFailedKeepLast")}
+					</p>
+				)}
+				{refresh?.showedLast && (
+					<p role="status" className="px-2 py-1 text-xs text-muted-foreground">
+						{t(
+							refresh.showedLast.checked
+								? "usage.source.backendShowsLastCheck"
+								: "usage.source.backendNotCheckedYet",
+						)}
 					</p>
 				)}
 				<UsageDivider />

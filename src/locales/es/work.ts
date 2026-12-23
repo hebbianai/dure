@@ -208,4 +208,13 @@ export const work: Record<string, string> = {
 	"work.list.view.reset": "Restablecer vista",
 	"work.list.view.clearFilter": "Limpiar filtro",
 	"work.list.view.noFilterMatches": "Ninguna conversación coincide con este filtro.",
+	"work.list.finished.label": "Finalizados",
+	"work.list.finished.cleanUp": "Limpiar",
+	"work.list.finished.cleanUpLabel": "Limpiar agentes finalizados",
+	"work.list.finished.confirmTitle": "Limpiar agentes finalizados",
+	"work.list.finished.confirmDescriptionOne": "¿Quitar 1 agente finalizado de Dure? Su espacio de trabajo, worktree y el historial de conversaciones se conservan.",
+	"work.list.finished.confirmDescription": "¿Quitar {count} agentes finalizados de Dure? Sus espacios de trabajo, worktrees y el historial de conversaciones se conservan.",
+	"work.list.finished.confirmAction": "Limpiar",
+	"work.list.finished.cleaning": "Limpiando {done} de {total}…",
+	"work.list.finished.cleanUpPartialFailed": "No se pudieron quitar {failed} de {total} agentes finalizados. Inténtalo de nuevo.",
 };

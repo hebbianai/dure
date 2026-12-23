@@ -5,6 +5,10 @@ import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import type { WorkConversationRow } from "@/lib/work/conversationList";
 import {
+	collectActiveLeadKeys,
+	isFinishedWorkRow,
+} from "@/lib/work/finishedAgents";
+import {
 	leadsFirst,
 	rowChoices,
 	sectionName,
@@ -244,6 +248,7 @@ export interface WorkProjectedView<R> {
 	readonly sectionGroups: readonly WorkProjectedGroup<R>[];
 	readonly groupedBand?: WorkProjectedBand<R>;
 	readonly recentsGroup?: WorkProjectedGroup<R>;
+	readonly finished: readonly R[];
 	readonly hidden: readonly R[];
 	readonly sectionNames: readonly string[];
 	readonly headed: boolean;
@@ -315,6 +320,7 @@ export function projectWorkListView<R extends WorkConversationRow>({
 
 	const urgent: R[] = [];
 	const pins: R[] = [];
+	const finished: R[] = [];
 	const hidden: R[] = [];
 	const sections = new Map<string, R[]>();
 	const projects = new Map<
@@ -328,6 +334,11 @@ export function projectWorkListView<R extends WorkConversationRow>({
 	const ungroupedRecents: R[] = [];
 	const allNonUrgentMatched: R[] = [];
 	const knownSectionNames = new Set<string>(view.customSections);
+	const activeLeadKeys = collectActiveLeadKeys(
+		list.every,
+		choices,
+		displayStates,
+	);
 
 	let totalBeforeFilter = 0;
 
@@ -348,7 +359,18 @@ export function projectWorkListView<R extends WorkConversationRow>({
 		}
 		const isUrgent = row.waits || markedUnread;
 		const isPinned = row.agent?.pinned !== undefined;
-		const included = isUrgent || isPinned || Boolean(section) || listed.has(row.key);
+		const isFinished = isFinishedWorkRow(
+			row,
+			choices,
+			displayStates,
+			activeLeadKeys,
+		);
+		const included =
+			isUrgent ||
+			isPinned ||
+			Boolean(section) ||
+			listed.has(row.key) ||
+			isFinished;
 		if (!included) continue;
 
 		totalBeforeFilter += 1;
@@ -358,6 +380,11 @@ export function projectWorkListView<R extends WorkConversationRow>({
 
 		if (isUrgent) {
 			urgent.push(row);
+			continue;
+		}
+
+		if (isFinished) {
+			finished.push(row);
 			continue;
 		}
 
@@ -563,6 +590,7 @@ export function projectWorkListView<R extends WorkConversationRow>({
 	const visibleCount =
 		urgent.length +
 		allNonUrgentMatched.length +
+		finished.length +
 		sectionGroups.filter((group) => group.rows.length === 0).length;
 
 	return {
@@ -571,6 +599,7 @@ export function projectWorkListView<R extends WorkConversationRow>({
 		sectionGroups,
 		...(groupedBand ? { groupedBand } : {}),
 		...(recentsGroup ? { recentsGroup } : {}),
+		finished: sortRows(finished),
 		hidden,
 		sectionNames,
 		headed,

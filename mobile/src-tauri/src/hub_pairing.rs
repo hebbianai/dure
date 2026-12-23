@@ -125,7 +125,6 @@ fn redeem(
     known_as: Option<KnownAs>,
 ) -> Result<String, HubClientError> {
     hub_client::redeem_offer(
-        &offer.endpoint,
         offer
             .relay_endpoint
             .as_deref()

@@ -16,6 +16,7 @@ use super::folder_questions::AnsweringPhone;
 use super::git_status::{GitStatusIntent, GitStatusRequest};
 use super::identity::DeviceToken;
 use super::listener::TlsConnection;
+use super::may_answer;
 use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
 use super::trouble::{HubTrouble, report};
@@ -28,7 +29,9 @@ use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::held_hosts::{self, HubHeldHostsResult};
 use dure_hub_protocol::hello::{GitStatusWant, HubRequest};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
-use dure_hub_protocol::personal::{self as personal_wire, HubPersonal};
+use dure_hub_protocol::personal::{
+    self as personal_wire, HubPersonal, HubPersonalAnswer, PersonalFailure,
+};
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use std::io::Write;
@@ -41,6 +44,11 @@ pub(super) fn serve(
     request: HubRequest,
     hub: &ServedHub<'_>,
 ) {
+    let may_answer = hub.takes_every_answer || device.answers_allowed_at_ms.is_some();
+    if !may_answer && let Some((framed, name)) = may_answer::refusal(&request) {
+        write_frame(&mut tls, framed, name);
+        return;
+    }
     match request {
         // 이 빌드가 모르는 질문. 답할 말은 하나뿐이고, 그 하나를 **말하는** 것이
         // 요점이다: 아래로 흘려보내면 폰은 자기가 물은 것과 다른 문서(목록)를
@@ -521,23 +529,60 @@ pub(super) fn serve(
             attention_id,
             choice,
             shown,
-        } => write_frame(
-            &mut tls,
-            dure_hub_protocol::conversation::encode_prompt(&conversation::answer_approval(
+        } => {
+            let result = conversation::answer_approval(
                 hub.conversations,
                 hub.box_route(&box_id),
                 conversation::ApprovalAnswerRequest {
                     workspace_id,
-                    session_id,
+                    session_id: session_id.clone(),
                     expected_terminal_epoch,
-                    attention_id,
+                    attention_id: attention_id.clone(),
                     choice,
                     shown,
                 },
                 &hub.permission,
-            )),
-            "answer_result",
-        ),
+            );
+            let answered = conversation::PhoneAnswered {
+                device_id: &device.device_id,
+                session_id: &session_id,
+                attention_id: &attention_id,
+                kind: conversation::AnsweredKind::Approval,
+                state: result.state,
+            };
+            write_answer(&mut tls, hub, answered, &result);
+        }
+        HubRequest::AgentQuestionAnswerV1 {
+            box_id,
+            workspace_id,
+            session_id,
+            expected_terminal_epoch,
+            attention_id,
+            question,
+            option,
+        } => {
+            let result = conversation::answer_question(
+                hub.conversations,
+                hub.box_route(&box_id),
+                conversation::QuestionAnswerRequest {
+                    workspace_id,
+                    session_id: session_id.clone(),
+                    expected_terminal_epoch,
+                    attention_id: attention_id.clone(),
+                    question,
+                    option,
+                },
+                &hub.permission,
+            );
+            let answered = conversation::PhoneAnswered {
+                device_id: &device.device_id,
+                session_id: &session_id,
+                attention_id: &attention_id,
+                kind: conversation::AnsweredKind::Question,
+                state: result.state,
+            };
+            write_answer(&mut tls, hub, answered, &result);
+        }
         // A watch keeps the connection while the phone shows the chat, and
         // ends when what it watches does or a write finds the phone gone.
         HubRequest::ConversationWatchV1 {
@@ -594,12 +639,16 @@ pub(super) fn serve(
         HubRequest::PersonalCommandV1 { box_id } => {
             if let Some(own) = hub.personal {
                 let command = personal_wire::read_command(&mut tls);
-                let keeper = hub.messages_of(own, &box_id);
-                let answer = personal::answer_command(
-                    keeper.as_deref().map_err(|why| *why),
-                    command,
-                    &hub.permission,
-                );
+                let answer = if !may_answer && command.as_ref().is_ok_and(may_answer::answers) {
+                    HubPersonalAnswer::failed(PersonalFailure::PhoneNotAllowed)
+                } else {
+                    let keeper = hub.messages_of(own, &box_id);
+                    personal::answer_command(
+                        keeper.as_deref().map_err(|why| *why),
+                        command,
+                        &hub.permission,
+                    )
+                };
                 write_frame(&mut tls, personal_wire::encode_answer(&answer), "message");
             }
         }
@@ -720,6 +769,24 @@ fn write_frame(out: &mut impl Write, framed: Result<Vec<u8>, FrameError>, what: 
         }
         Err(error) => report(HubTrouble::FrameNotSent(what), None, &error),
     }
+}
+
+/// Answers a phone what became of its answer to an approval or a question,
+/// once this computer has it on record.
+fn write_answer(
+    out: &mut impl Write,
+    hub: &ServedHub<'_>,
+    answered: conversation::PhoneAnswered<'_>,
+    result: &dure_hub_protocol::conversation::HubAgentPromptResult,
+) {
+    if let Some(conversations) = hub.conversations {
+        conversations.answered(answered);
+    }
+    write_frame(
+        out,
+        dure_hub_protocol::conversation::encode_prompt(result),
+        "answer_result",
+    );
 }
 
 fn write_staged(out: &mut impl Write, result: &SessionFileResult) {

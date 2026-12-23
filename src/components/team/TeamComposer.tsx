@@ -3,7 +3,7 @@ import { useAreaFileDrops } from "@/components/files/FileDropArea";
 import { useWorkFileMentions } from "@/components/work/useWorkFileMentions";
 import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNotice";
 import { TeamUnsettledPosts } from "@/components/team/TeamUnsent";
-import { useChannelsSelection, usePlaceNotice } from "@/components/team/useChannelsSelection";
+import { useComposerConversation } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
@@ -16,7 +16,6 @@ import {
 } from "@/components/agents/chat/ChatComposerShell";
 import { useComposerPalette } from "@/components/agents/chat/useComposerPalette";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
-import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { TeamMessageQuote } from "@/components/team/TeamMessageQuote";
 import { TeamNoticeText } from "@/components/team/TeamNotice";
@@ -24,7 +23,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
 import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
-import { type ComposerDraft, draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
+import { type ComposerDraft, type DraftPlace, draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { sendComposerDraft } from "@/lib/team/composerSend";
 import { composerControls } from "@/lib/team/grantedControls";
 import {
@@ -59,19 +58,22 @@ const NOT_SENT = "not_sent";
  * after, why the host refused or limited it. It offers only what the host
  * grants here. A message picked to be replied to is quoted above the words,
  * until it is sent or dropped. */
-export function TeamComposer({
-	conversation,
-	granted,
-	threadRoot,
-	placeholder,
-	to,
-	focusRequested,
-	onFocusRequestHandled,
-	fileContext,
-}: {
+export function TeamComposer({ conversation, threadRoot, granted, ...props }: ComposerProps & {
 	conversation: ConversationKey;
 	granted: readonly string[];
 	threadRoot?: number;
+}) {
+	const channel = useComposerConversation(conversation, threadRoot);
+	const here = draftPlace(conversation, threadRoot);
+	return <MessageComposer {...props} here={here} channel={channel}
+		controls={composerControls(granted, threadRoot !== undefined)}
+		send={() => sendComposerDraft(here, {
+			conversation, threadRoot, messages: () => channel.snapshot.messages.get(conversation),
+			post: channel.actions.post,
+		})} />;
+}
+
+interface ComposerProps {
 	placeholder: string;
 	to?: ReactNode;
 	/** An explicit action asked for this box; ordinary navigation never does. */
@@ -80,12 +82,18 @@ export function TeamComposer({
 	/** Explicit checkout context for `@` project-file search in a Work direct
 	 * conversation (#3326). Absent in group channels, where `@` lists people. */
 	fileContext?: NativeSearchFileContext;
+}
+
+/** The same box holds the first draft before it has a conversation to post to. */
+export function MessageComposer({
+	here, channel, controls, send, placeholder, to, focusRequested, onFocusRequestHandled, fileContext,
+}: ComposerProps & {
+	here: DraftPlace;
+	channel?: ReturnType<typeof useComposerConversation>;
+	controls: ReturnType<typeof composerControls>;
+	send: () => Promise<unknown>;
 }) {
-	const { snapshot, actions } = useTeamChannels();
-	const controls = composerControls(granted, threadRoot !== undefined);
-	// What is written stays when this field goes, as with another
-	// conversation on screen; and so does that it is on its way.
-	const here = draftPlace(conversation, threadRoot);
+	const { snapshot, actions, conversation, threadRoot, organization, place, replies } = channel ?? {};
 	const { body: draft, chosen, files, answers, notice, sending } = useComposerDrafts((state) => draftAt(state, here));
 	const { change, leave } = useComposerDrafts.getState();
 	const changeDraft = (changed: Partial<ComposerDraft>) => change(here, () => changed);
@@ -105,14 +113,6 @@ export function TeamComposer({
 		input.setSelectionRange(end, end);
 		setCaret(end);
 	};
-	const { organization, listed } = useChannelsSelection();
-	const place = usePlaceNotice(conversation);
-	// One message can be replied to: a direct conversation whose host keeps
-	// which one.
-	const replies =
-		threadRoot === undefined &&
-		organization?.answers === true &&
-		listed.find((each) => each.key === conversation)?.conversation.kind === "dm";
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
 	const pendingCaret = useRef<number | null>(null);
@@ -140,7 +140,7 @@ export function TeamComposer({
 
 	const candidates = useMemo(
 		() =>
-			(snapshot.members.get(conversation) ?? []).flatMap((id) => {
+			!snapshot || !conversation ? [] : (snapshot.members.get(conversation) ?? []).flatMap((id) => {
 				const principal = snapshot.directory.get(id);
 				if (!principal || id === snapshot.viewer) return [];
 				const allowed =
@@ -187,9 +187,9 @@ export function TeamComposer({
 	});
 	const activePalette = filePickerEnabled ? filePalette : mentionPalette;
 	const mentions = draftMentions(draft, chosen);
-	const warnings = draftWarnings(snapshot, mentions);
+	const warnings = snapshot ? draftWarnings(snapshot, mentions) : [];
 	// The message replied to, while it is still there to be quoted.
-	const quoted = answers && messageQuote(snapshot.messages.get(conversation), answers.seq);
+	const quoted = answers && snapshot && conversation && messageQuote(snapshot.messages.get(conversation), answers.seq);
 	const replyTo = quoted?.is === "words" ? quoted : undefined;
 	// One picked while this conversation's field is on screen: the person
 	// goes on in it. Another conversation coming on screen takes no focus.
@@ -204,12 +204,7 @@ export function TeamComposer({
 		if (sending) return;
 		// A file still being read goes with it: this comes back once it is in.
 		if (attachments.deferSubmit()) return;
-		await sendComposerDraft(here, {
-			conversation,
-			threadRoot,
-			messages: () => snapshot.messages.get(conversation),
-			post: actions.post,
-		});
+		await send();
 	};
 	// Why a file was not taken, where it was brought.
 	const [attachError, setAttachError] = useState<{ at: string; text: string }>();
@@ -234,6 +229,7 @@ export function TeamComposer({
 			: undefined,
 	);
 	const takeBack = (refused: TeamRefusedChange) => {
+		if (!snapshot || !actions || !conversation) return;
 		const words = refused.body ?? "";
 		const mentioned = (refused.mentions ?? []).flatMap((id) => snapshot.directory.get(id) ?? []);
 		// Its files were sent already: they go again as they are.
@@ -255,7 +251,7 @@ export function TeamComposer({
 		actions.closeRefused(conversation, refused.id);
 		inputRef.current?.focus();
 	};
-	const unsettled = (editable: boolean) => (
+	const unsettled = (editable: boolean) => conversation && (
 		<TeamUnsettledPosts
 			conversation={conversation}
 			threadRoot={threadRoot}
@@ -277,7 +273,7 @@ export function TeamComposer({
 	}
 
 	// The same component as the composer, so a draft stays behind it.
-	if (place === "closed") {
+	if (place === "closed" && actions && conversation) {
 		return (
 			<div className={CHAT_COMPOSER_INSET}>
 				{unsettled(false)}
@@ -318,7 +314,7 @@ export function TeamComposer({
 							dismiss={{ label: t("common.close"), onClick: () => setNotice(undefined) }}
 							// Too many not sent yet: says how many, and sends them all again.
 							action={
-								notice.reason === "too_many_unsent" && organization ? (
+								notice.reason === "too_many_unsent" && organization && actions ? (
 									<Button
 										type="button"
 										size="xs"
@@ -342,7 +338,7 @@ export function TeamComposer({
 							<TeamNoticeText notice={notice} />
 						</ChatAlert>
 					)}
-					{warnings.length > 0 && (
+					{snapshot && warnings.length > 0 && (
 						<ul
 							role="status"
 							className="m-0 mb-1.5 flex list-none flex-col gap-0.5 px-2 text-meta text-muted-foreground"
@@ -375,7 +371,7 @@ export function TeamComposer({
 								)}
 							/>
 						)
-					: mentionPalette.open && (
+					: snapshot && mentionPalette.open && (
 							<ChatComposerPalette
 								{...mentionPalette.list}
 								label={t("team.composer.mentionsLabel")}
@@ -399,7 +395,7 @@ export function TeamComposer({
 			}
 			header={
 				<>
-					{replyTo && (
+					{conversation && replyTo && (
 						<div data-slot="team-reply-to" className="mb-1 flex min-w-0 items-center gap-1.5 pl-1">
 							{/* The mark says what the line is for; it stands for the rule. */}
 							<Reply
@@ -454,7 +450,7 @@ export function TeamComposer({
 				},
 				onKeyDown: (event) => {
 					activePalette.onKeyDown(event);
-					if (event.defaultPrevented || event.nativeEvent.isComposing || !replies) return;
+					if (event.defaultPrevented || event.nativeEvent.isComposing || !replies || !snapshot || !conversation) return;
 					// As chat apps do: Up in an empty box picks the newest message,
 					// and Esc lets the quote go.
 					if (event.key === "ArrowUp" && !draft && !answers) {

@@ -34,6 +34,7 @@ use sqlx::SqlitePool;
 mod agent_bootstrap;
 mod agent_dispatch_stop;
 mod agent_goals;
+mod agent_lifecycle;
 mod agent_manager_choices;
 mod agent_mutes;
 mod agent_names;
@@ -847,6 +848,16 @@ impl AgentTimelineStore for SqliteDomainStore {
     ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
         Box::pin(agent_timeline::record_steer_intent(
             &self.pool, intent, origin, notice,
+        ))
+    }
+
+    fn record_agent_background_steer_intent_from<'a>(
+        &'a self,
+        intent: &'a dure_app::AgentStartTurnIntentV1,
+        notice: Option<&'a dure_app::AgentNoticeV1>,
+    ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
+        Box::pin(agent_timeline::record_background_steer_intent(
+            &self.pool, intent, notice,
         ))
     }
 

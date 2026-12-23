@@ -4,8 +4,8 @@
 use super::*;
 use crate::phone_hub::test_support::{Phone, operation, relay, turn_on};
 use dure_hub_protocol::conversation::{
-    AgentPromptState, HubAgentPromptResult, HubConversationTranscriptResult, TranscriptOutcome,
-    read_prompt,
+    AgentPromptState, ConversationRefusal, HubAgentPromptResult, HubConversationTranscriptResult,
+    TranscriptOutcome, read_prompt,
 };
 use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::HubRequest;
@@ -195,6 +195,14 @@ exec cat > "$typed"
         choice: "approve".into(),
         shown,
     };
+    // An answer from a phone the person has not allowed is refused.
+    let early: HubAgentPromptResult = phone.ask(allow(None)).await;
+    assert_eq!(
+        early.code,
+        Some(ConversationRefusal::PhoneNotAllowed),
+        "{early:?}"
+    );
+    hosted.allow_the_phone();
     // An Allow under another scope than the request's is not typed.
     let refused: HubAgentPromptResult = phone
         .ask(allow(Some(dure_hub_protocol::allow::AllowShown {
@@ -206,7 +214,7 @@ exec cat > "$typed"
         .await;
     assert_eq!(
         refused.code,
-        Some(dure_hub_protocol::conversation::ConversationRefusal::UnsupportedRuntime),
+        Some(ConversationRefusal::UnsupportedRuntime),
         "{refused:?}"
     );
     let answered: HubAgentPromptResult = phone.ask(allow(None)).await;
@@ -218,6 +226,161 @@ exec cat > "$typed"
     wait_typed(&typed, |bytes| {
         bytes.len() > after_prompt.len() && bytes[after_prompt.len()..] == *b"1"
     });
+
+    hosted.end().await;
+}
+
+/// With no app running, a phone answers the question of a real Hmux Host's
+/// agent by the label its card shows (#2011): the Host finds that option in
+/// the question it holds and types its key. A label or a question it does not
+/// hold is refused with nothing typed, and of two answers sent at once one is
+/// typed and the other hears that the question was answered.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires isolated real Hmux; run pnpm test:hmux-phone-hub-native"]
+async fn phone_hub_answers_a_question_once_from_real_hmux_with_no_app() {
+    use dure_phone_hub::conversation::{
+        ConversationSink, LocalConversations, QuestionAnswerRequest,
+    };
+    use dure_phone_hub::permission::PhonePermission;
+    let hosted = hosted(|root| {
+        format!(
+            r#"#!/bin/sh
+stty raw -echo
+rule() {{ printf "$1%.0s" $(seq "$(stty size | cut -d' ' -f2)"); }}
+typed='{}'
+exec 3<&0
+(
+  while [ ! -e "$typed.ask" ]; do sleep 0.05; done
+  printf '\033[2J\033[H'; rule ─ <&3
+  printf '\r\n  Ask · Database\r\n\r\n  Which database?\r\n  ❯ 1. PostgreSQL\r\n       Relational\r\n'
+  printf '    2. SQLite\r\n    3. Type something else\r\n\r\n  ↑/↓ to navigate · enter to select · esc to cancel'
+  printf '\033[5;3H\033]7501;state=blocked:kind=question:msg=%s\007' \
+    YW5zd2VyOiBXaGljaCBkYXRhYmFzZT8gKFBvc3RncmVTUUwgwrcgU1FMaXRlKQ==
+) &
+exec cat > "$typed"
+"#,
+            root.join("typed-into-claude").display()
+        )
+    })
+    .await;
+    let Hosted {
+        hmux,
+        source,
+        phone,
+        ..
+    } = &hosted;
+    let typed = hmux.root.join("typed-into-claude");
+    let entry = hosted.entry().await;
+    assert!(entry.question_answer);
+
+    let asked = json!({
+        "hook_event_name": "PermissionRequest", "session_id": CONVERSATION,
+        "tool_name": "AskUserQuestion", "tool_input": { "questions": [{
+            "question": "Which database?", "header": "Database", "multiSelect": false,
+            "options": [
+                { "label": "PostgreSQL", "description": "Relational" },
+                { "label": "SQLite" },
+            ],
+        }] },
+    });
+    let request = dure_provider_hooks::claude::claude_hook_report(&asked, None)
+        .unwrap()
+        .and_then(|claude| claude.report.question_request)
+        .expect("Claude asks a question");
+    let runtime = || {
+        hmux_client::inspect_local_session(
+            &hmux_client::LocalSessionCatalog::new(&hmux.discovery),
+            hmux.session(source),
+        )
+        .agent_runtime_state
+        .expect("the agent runs")
+    };
+    state_reporter::report_question(hmux, source, CONVERSATION, request, || {
+        fs::write(typed.with_extension("ask"), "").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while runtime().program_status.is_none() {
+            assert!(Instant::now() < deadline, "the Host never read the dialog");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let attention_id = runtime().attention_id.expect("the Host names the question");
+    let pick = |question: &str, option: &str| {
+        phone.ask::<HubAgentPromptResult>(HubRequest::AgentQuestionAnswerV1 {
+            box_id: entry.box_id.clone(),
+            workspace_id: entry.workspace_id.clone(),
+            session_id: entry.session_id.clone(),
+            expected_terminal_epoch: entry.terminal_epoch.clone(),
+            attention_id: attention_id.clone(),
+            question: question.into(),
+            option: option.into(),
+        })
+    };
+    // Not from a phone the person has not allowed to answer.
+    let early = pick("Which database?", "SQLite").await;
+    assert_eq!(
+        early.code,
+        Some(ConversationRefusal::PhoneNotAllowed),
+        "{early:?}"
+    );
+    hosted.allow_the_phone();
+    for (question, option) in [("Which database?", "MySQL"), ("Which cache?", "SQLite")] {
+        let refused = pick(question, option).await;
+        assert_eq!(
+            refused.code,
+            Some(ConversationRefusal::AttentionChanged),
+            "{refused:?}"
+        );
+    }
+    let catalog = OnlyCatalog(hmux.discovery.clone());
+    let removed = tokio::task::spawn_blocking({
+        let request = QuestionAnswerRequest {
+            workspace_id: entry.workspace_id.clone(),
+            session_id: entry.session_id.clone(),
+            expected_terminal_epoch: entry.terminal_epoch.clone(),
+            attention_id: attention_id.clone(),
+            question: "Which database?".into(),
+            option: "SQLite".into(),
+        };
+        move || {
+            LocalConversations::new(
+                Arc::new(catalog),
+                dure_agent_transcripts::TranscriptLocations::from_environment(),
+            )
+            .question_answer(request, &PhonePermission::told_by(|| false))
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        removed.code,
+        Some(ConversationRefusal::UnsupportedRuntime),
+        "a phone removed after its answer was taken in: {removed:?}"
+    );
+    assert_eq!(fs::read(&typed).unwrap_or_default(), b"");
+
+    let (one, other) = tokio::join!(
+        pick("Which database?", "SQLite"),
+        pick("Which database?", "PostgreSQL")
+    );
+    let (written, refused, key) = if one.state == AgentPromptState::WrittenToPty {
+        (one, other, b"2")
+    } else {
+        (other, one, b"1")
+    };
+    assert_eq!(written.state, AgentPromptState::WrittenToPty, "{written:?}");
+    assert_eq!(
+        refused.code,
+        Some(ConversationRefusal::AttentionChanged),
+        "{refused:?}"
+    );
+    wait_typed(&typed, |bytes| !bytes.is_empty());
+    let again = pick("Which database?", "SQLite").await;
+    assert_eq!(
+        again.code,
+        Some(ConversationRefusal::AttentionChanged),
+        "{again:?}"
+    );
+    assert_eq!(fs::read(&typed).unwrap(), key);
 
     hosted.end().await;
 }
@@ -454,6 +617,23 @@ async fn an_ended_sessions_record_is_the_binding_of_its_exact_generation() {
 /// that runs the fixture `script` writes (given the test's root) as a Claude
 /// agent on [`CONVERSATION`], and a phone paired with that hub through a
 /// real relay.
+/// This box's sessions, for a question put to its conversations directly.
+struct OnlyCatalog(PathBuf);
+
+impl dure_phone_hub::host::LocalBox for OnlyCatalog {
+    fn catalog(&self) -> Result<hmux_client::LocalSessionCatalog, hmux_client::ClientError> {
+        Ok(hmux_client::LocalSessionCatalog::new(&self.0))
+    }
+
+    fn census(&self, _: Duration) -> Result<Vec<hmux_client::SessionDescriptor>, String> {
+        Ok(Vec::new())
+    }
+
+    fn process_started_unix_ms(&self, _: u32) -> Option<u64> {
+        None
+    }
+}
+
 struct Hosted {
     _state: Arc<ServiceState>,
     hmux: RealHmux,
@@ -533,6 +713,18 @@ async fn hosted_with(script: impl FnOnce(&Path) -> String, agent: Option<&AgentI
 }
 
 impl Hosted {
+    /// The person allows the phone in the app's main window, which writes it to
+    /// the phone's entry of the device list.
+    fn allow_the_phone(&self) {
+        let phones = dure_phone_hub::devices::DeviceRegistry::new(
+            &self.dure_home.join(dure_phone_hub::devices::HOME_DIRECTORY),
+        );
+        let paired = phones.list(None).unwrap();
+        assert_eq!(paired.len(), 1);
+        assert_eq!(paired[0].answers_allowed, Some(false));
+        assert!(phones.decide_answers(&paired[0].device_id, true).unwrap());
+    }
+
     /// The agent as the phone lists it: this box's, on the process the Host
     /// launched.
     async fn entry(&self) -> dure_hub_protocol::catalog::HubCatalogEntry {

@@ -123,6 +123,8 @@ async fn a_hosts_own_hub_pairs_phones_by_code_alone() {
         devices["devices"][0]["known_as"],
         serde_json::to_value(at_the_laptop()).unwrap()
     );
+    // No app could ask the person about this phone, and none is told to.
+    assert_eq!(devices["devices"][0].get("answers_allowed"), None);
     assert_eq!(phone.catalog().await.layout, None);
 
     for channel in ["stable", "dev"] {

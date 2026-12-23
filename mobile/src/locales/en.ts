@@ -378,7 +378,7 @@ export const en: Record<string, string> = {
   "settings.security.disableApprovalBiometricReason":
     "Confirm to stop requiring biometric authentication for approvals",
   "approval.biometricRequired":
-    "Biometric authentication is required before answering this approval",
+    "Biometric authentication is required before answering",
   "approval.biometricCancelled":
     "Biometric authentication was cancelled, so the input was not sent",
   "approval.biometricUnavailable":
@@ -678,6 +678,7 @@ export const en: Record<string, string> = {
   "chat.attention.heldPrompts.other": "Unsent text in the terminal is holding {n} messages.",
   "chat.question.title": "The agent asks a question",
   "chat.question.inTerminal": "Answer this question in the terminal.",
+  "chat.question.wordsInTerminal": "To type something else, open the terminal.",
   "chat.question.ownWords": "Type something else",
   "chat.question.more.one": "1 more question",
   "chat.question.more.other": "{n} more questions",
@@ -693,7 +694,7 @@ export const en: Record<string, string> = {
   "chat.approval.changed": "Not sent: this request was already answered, or the terminal shows something else. Check the terminal.",
   "chat.approval.unavailable": "This request can't be answered from here. Answer it in the terminal.",
   "chat.approval.unconfirmed": "The answer could not be confirmed. Check the terminal before answering again.",
-  "chat.approval.failed": "The answer could not be delivered. Answer it in the terminal.",
+  "chat.approval.failed": "The answer could not be delivered. Try again, or answer it in the terminal.",
   "home.silentComputer": "{computer} isn't sending its agents' state. Open Dure on that computer.",
   "home.phoneUpdate.one": "{computer} has features this version of Dure can't show.",
   "home.phoneUpdate.two": "{first} and {second} have features this version of Dure can't show.",
@@ -813,6 +814,7 @@ export const en: Record<string, string> = {
   "home.keyAsk.ownerReason": "Confirm it's you to trust this server's key",
   "home.keyAsk.noOwnerCheck": "Set a passcode on this phone to accept keys here, or accept it on the computer.",
   "home.keyAsk.onComputer": "Answer this key on the computer.",
+  "answer.phoneNotAllowed": "This phone can't answer for you yet. In Dure on the computer, allow it under Settings → Phone, then answer again.",
   "home.keyAsk.notKept": "Dure couldn't keep the answer. Check it on the computer.",
   "home.keyAsk.ownerCancelled": "The check was cancelled, so the key wasn't accepted.",
   "home.keyAsk.ownerFailed": "The phone couldn't confirm it's you, so the key wasn't accepted.",

@@ -4,7 +4,8 @@
  * went. This module is the one place that finds an account's served login
  * and its check and says how fresh it is. */
 
-import type { AccountLoginUsage } from "@/lib/ipc";
+import type { AccountLoginUsage, UsageRecentReport } from "@/lib/ipc";
+import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
 import {
 	parseLoginUsage,
 	type RegisteredLoginUsage,
@@ -35,6 +36,30 @@ export interface AccountUsageCheck {
 	capturedAt: number | null;
 	attemptedAt: number | null;
 	error: string | null;
+}
+
+/** Where a usage report keeps each provider's accounts as it serves them. */
+const SERVED_LOGINS: Record<
+	UsageRefreshProvider,
+	(report: UsageRecentReport) => readonly AccountLoginUsage[] | undefined
+> = {
+	claude: (report) => report.claudeLogins,
+	codex: (report) => report.codexLogins,
+	antigravity: (report) => report.antigravityLogins,
+};
+
+/** When the account usage check last tried any of a provider's accounts in
+ * a report, in epoch seconds; null when it never did. */
+export function providerLastCheckAt(
+	report: UsageRecentReport,
+	provider: UsageRefreshProvider,
+): number | null {
+	let newest: number | null = null;
+	for (const login of SERVED_LOGINS[provider](report) ?? []) {
+		const at = accountUsageCheck(parseLoginUsage(login.usage))?.attemptedAt;
+		if (at != null && (newest === null || at > newest)) newest = at;
+	}
+	return newest;
 }
 
 export function accountUsageCheck(

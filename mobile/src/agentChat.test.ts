@@ -406,6 +406,7 @@ describe("agent chat actions", () => {
       key: "agentChat.refused.answerOnComputer",
       giveBack: false,
     });
+    expect(actionNotice("answer", { ...refused, reason: "phone_not_allowed" })?.key).toBe("answer.phoneNotAllowed");
     expect(actionNotice("answer", { ...refused, reason: "constructor" })?.key).toBe("agentChat.refused.rejected");
     expect(actionNotice("answer", { ...refused, reason: "later" })).toEqual({
       key: "agentChat.refused.rejected",

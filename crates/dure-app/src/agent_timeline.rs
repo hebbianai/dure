@@ -1785,6 +1785,17 @@ pub trait AgentTimelineStore: Send + Sync {
         notice: Option<&'a crate::AgentNoticeV1>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
 
+    /// Journals a mid-turn steer for background/non-person traffic (other
+    /// agents' messages, remote relays, schedules, or child notices): refuses
+    /// with `IdentityConflict` without recording anything when the active turn
+    /// already carries a person input so the caller queues it for the next
+    /// turn instead of extending the person's turn.
+    fn record_agent_background_steer_intent_from<'a>(
+        &'a self,
+        intent: &'a AgentStartTurnIntentV1,
+        notice: Option<&'a crate::AgentNoticeV1>,
+    ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
+
     fn complete_agent_turn_effect<'a>(
         &'a self,
         completion: &'a AgentCompleteTurnEffectV1,

@@ -30,9 +30,9 @@ import { appendedCalls, callsAfterDropping, placeCalls, type ToolRun, transcript
 import { isCommandError } from "./commandError";
 import type { ConversationEntry, ConversationImage, InboxWake } from "./conversationEntryWire";
 import { t } from "./i18n";
+import type { ConversationRefusal } from "./conversationRefusalWire";
 import type {
   ConversationCursor,
-  ConversationRefusal,
   ConversationTranscriptAnswer,
   HubProbeSession,
 } from "./ipc";
@@ -163,6 +163,8 @@ export function approvalAnswerProblem(answer: AgentPromptAnswer): string | undef
     case "attention_changed":
     case "identity_changed":
       return "chat.approval.changed";
+    case "phone_not_allowed":
+      return "answer.phoneNotAllowed";
     case "unsupported_runtime":
     case "remote_unsupported":
       return "chat.approval.unavailable";

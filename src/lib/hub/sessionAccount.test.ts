@@ -61,6 +61,10 @@ const work = servedLogin("acct-work", {
 const report = { claudeLogins: [work] } as unknown as UsageRecentReport;
 
 describe("sessionAccountSummary", () => {
+	it("keeps a server-only login distinct from the default", () => {
+		expect(sessionAccountSummary(agent(), [])).toEqual({ label: "acct-work" });
+	});
+
 	it("names the account the selector shows, and nothing for the default", () => {
 		expect(sessionAccountSummary(agent(), accounts)).toEqual({ label: "Work" });
 		expect(

@@ -869,6 +869,9 @@ pub enum AgentChatRefusalReason {
     /// The computer does not take this Allow: the phone did not show the whole
     /// request (`crate::allow`).
     AnswerOnComputer,
+    /// The person has not allowed this phone to answer for them yet, which they
+    /// do in the app on the computer.
+    PhoneNotAllowed,
     #[serde(other)]
     Unknown,
 }

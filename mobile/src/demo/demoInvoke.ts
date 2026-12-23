@@ -608,6 +608,14 @@ const handlers: Record<string, Handler> = {
       detail: "The demo has no agent conversations.",
     };
   },
+  hub_agent_question_answer: (args): AgentPromptAnswer => {
+    hubState(str(args, "id"));
+    return {
+      state: "refused",
+      code: "unsupported_runtime",
+      detail: "The demo has no agent conversations.",
+    };
+  },
   // Demo server sessions are shells, so the phone never opens their Chat;
   // asked anyway, the server answers as one with nothing to serve.
   ssh_conversation_transcript: (): ConversationTranscriptAnswer => ({

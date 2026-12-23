@@ -21,6 +21,30 @@ it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }
 		expect(result).toMatchObject({ answer: "messages", messages: [{ body: "My question", ...(receipts ? { receipt: "sent" } : {}) }] });
 	});
 
+it("reads optional quiet interim progress on a personal message page and ignores malformed fields", () => {
+	const result = readHostAnswer({
+		answer: "messages",
+		with: {
+			messages: [{ id: "m", conversation: "c", seq: 1, author: "p", body: "Investigate", mentions: [], clientId: "q", createdAtMs: 1, replies: 0 }],
+			progress: { summary: "Found the root cause.", updatedAtMs: 5_000, activityAtMs: 6_000 },
+			more: false,
+		},
+	}, () => "local");
+	expect(result).toMatchObject({
+		answer: "messages",
+		progress: { summary: "Found the root cause.", updatedAtMs: 5_000, activityAtMs: 6_000 },
+	});
+	const malformed = readHostAnswer({
+		answer: "messages",
+		with: {
+			messages: [],
+			progress: { summary: "   ", activityAtMs: -1 },
+			more: false,
+		},
+	}, () => "local");
+	expect(malformed).not.toHaveProperty("progress");
+});
+
 // Documents as the core writes them (`crates/dure-app/team/testdata/wire-v1.json`),
 // inside the forms the device client hands them over in
 // (`src-tauri/src/team/commands.rs`): a read with how it was checked, each

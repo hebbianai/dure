@@ -37,6 +37,12 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 	const [refreshError, setRefreshError] = useState<UsageRefreshProvider | null>(
 		null,
 	);
+	// A refresh that showed the last check of this computer's backend, which
+	// checks that provider's accounts and could not be asked to now. Whether
+	// it has checked them yet is the readings', which go on as it checks.
+	const [showedLast, setShowedLast] = useState<UsageRefreshProvider | null>(
+		null,
+	);
 	const refresh = useRef<(provider: UsageRefreshProvider) => Promise<void>>(
 		async () => {},
 	);
@@ -50,6 +56,7 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 		let running: Promise<void> | null = null;
 		setRefreshing(null);
 		setRefreshError(null);
+		setShowedLast(null);
 		const load = () => {
 			if (stop) return;
 			usageRecent(5)
@@ -66,6 +73,7 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 		const run = async (provider: UsageRefreshProvider) => {
 			setRefreshing(provider);
 			setRefreshError(null);
+			setShowedLast(null);
 			try {
 				const preparation = prepareUsageRefresh(provider, accounts);
 				if (preparation) await preparation;
@@ -74,6 +82,10 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 				if (!stop) {
 					setU5(next.fiveHours);
 					setU24(next.twentyFourHours);
+					// The backend that checks them could not reach the provider,
+					// or had not finished: the same words as a refresh that failed.
+					if (next.refresh?.outcome === "unreachable") setRefreshError(provider);
+					if (next.refresh?.outcome === "showedLast") setShowedLast(provider);
 				}
 			} catch {
 				if (!stop) setRefreshError(provider);
@@ -132,6 +144,7 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 		setCollector,
 		refreshing,
 		refreshError,
+		showedLast,
 		refresh: (provider: UsageRefreshProvider) => refresh.current(provider),
 		checkWhenBehind: (providers: readonly UsageRefreshProvider[]) =>
 			checkWhenBehind.current(providers),

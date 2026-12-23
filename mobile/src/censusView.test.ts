@@ -538,6 +538,22 @@ describe("the Work list", () => {
     expect(rowOf(screen, "spoke")?.classList.contains("work-row--waits")).toBe(false);
   });
 
+  it("names the current account, never a pending switch or a guess for a missing observation", () => {
+    const screen = renderHomeScreen(model(onLaptop([
+      agent("a", "waiting", 1, { presentation: { pinned: true, account: { label: "Team", pending: { label: "Next" } } } }),
+      agent("b", "waiting", 2, { presentation: { account: {} } }),
+      agent("c", "waiting", 3),
+    ])), noActions);
+    const label = (name: string) => rowOf(screen, name)?.querySelector(".work-row__account")?.textContent;
+    expect(label("a")).toBe("Team");
+    expect(rowOf(screen, "a")?.querySelector(".work-row__head .work-row__account")).toBeNull();
+    expect(rowOf(screen, "a")?.querySelector(".work-row__facts")?.textContent).toBe(
+      t(AGENT_STATUS_MARK.waiting.labelKey) + "Team",
+    );
+    expect(label("b")).toBe(t("account.default"));
+    expect(label("c")).toBeUndefined();
+  });
+
   it("names the row's agent, when its newest words came, and the words on one line", () => {
     const screen = renderHomeScreen(
       model({

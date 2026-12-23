@@ -782,8 +782,38 @@ test("a turn works from its first model call and ends at a fully idle stop", () 
     "Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: not a name (number)",
     "Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: none",
   ]);
-  // Background work it started still runs: the turn has not ended.
-  assert.equal(normalizeAntigravityReport(event("Stop", { terminationReason: "NO_TOOL_CALL", fullyIdle: false }), fence), undefined);
+  // Background work it started (such as a scheduled timer, background command,
+  // or subagent) still runs: the foreground turn has ended and the prompt
+  // accepts input, so report background_work with a lease instead of leaving
+  // the session stuck as working.
+  const background = normalizeAntigravityReport(
+    event("Stop", { terminationReason: "NO_TOOL_CALL", fullyIdle: false }), fence, note);
+  assert.equal(background.report.activity, "waiting");
+  assert.equal(background.report.attention, "none");
+  assert.equal(background.report.turn_completed, false);
+  assert.equal(background.report.background_work, true);
+  assert.equal(background.report.working_ttl_ms, "86400000");
+  assert.equal(background.report.turn_completion_id, undefined);
+  assert.deepEqual(background.report.conversation_identity, { provider_id: "antigravity", conversation_id: conversationId });
+
+  // An error stop still surfaces as an error even when background work remains
+  // (protocol forbids background_work alongside non-none attention).
+  const backgroundError = normalizeAntigravityReport(
+    event("Stop", { terminationReason: "ERROR", fullyIdle: false }), fence, note);
+  assert.equal(backgroundError.report.activity, "waiting");
+  assert.equal(backgroundError.report.attention, "error");
+  assert.equal(backgroundError.report.turn_completed, false);
+  assert.equal(backgroundError.report.background_work, undefined);
+  assert.equal(backgroundError.report.working_ttl_ms, undefined);
+
+  // An unknown terminationReason beside background work is still noted by name.
+  const bgNotes = [];
+  const bgUnknown = normalizeAntigravityReport(
+    event("Stop", { terminationReason: "FUTURE_BG_STOP", fullyIdle: false }), fence, (line) => bgNotes.push(line));
+  assert.equal(bgUnknown.report.background_work, true);
+  assert.deepEqual(bgNotes, [
+    "Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: FUTURE_BG_STOP",
+  ]);
 });
 
 /** The steps of agy 1.6.1's transcript that tell a plan from a note, as
@@ -854,6 +884,22 @@ test("a turn that asks for an artifact's approval ends waiting for it, and only 
   for (const [terminationReason, attention] of [["USER_CANCELED", "approval_required"], ["ERROR", "error"]]) {
     assert.equal(ended(transcript("cut short", ...plan), assert.fail, { terminationReason }).attention, attention);
   }
+  // When background work remains (`fullyIdle: false`), a plan still raises
+  // approval_required (without background_work, which protocol forbids beside
+  // non-none attention), while a non-plan note reports background_work without
+  // turn_completion_id.
+  const backgroundPlan = ended(transcript("bg plan", ...plan), assert.fail, { fullyIdle: false });
+  assert.equal(backgroundPlan.activity, "waiting");
+  assert.equal(backgroundPlan.attention, "approval_required");
+  assert.equal(backgroundPlan.turn_completed, false);
+  assert.equal(backgroundPlan.background_work, undefined);
+  const backgroundNote = ended(file, assert.fail, { fullyIdle: false });
+  assert.equal(backgroundNote.activity, "waiting");
+  assert.equal(backgroundNote.attention, "none");
+  assert.equal(backgroundNote.turn_completed, false);
+  assert.equal(backgroundNote.background_work, true);
+  assert.equal(backgroundNote.working_ttl_ms, "86400000");
+  assert.equal(backgroundNote.turn_completion_id, undefined);
 });
 
 test("a long transcript is read from its end", () => {

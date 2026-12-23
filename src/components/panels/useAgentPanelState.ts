@@ -35,7 +35,7 @@ import {
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { getManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
+import type { Agent, Provider } from "@/types";
 
 type PanelRuntimeTransitionRequest = Omit<
 	AgentRuntimeTransitionRequest,
@@ -152,7 +152,7 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 			requestedAgentId: string,
 			targetCredentialId: string | null,
 			sourcePanelId: string,
-			options?: { shareConversations?: true },
+			options?: { shareConversations?: true; targetProviderId?: Provider },
 		) => {
 			if (requestedAgentId !== agentId) {
 				throw new Error("client_agent_runtime_transition_conflict");

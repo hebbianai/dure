@@ -18,6 +18,8 @@ import {
   LowDiskSpaceNotice,
   useLowDiskOffer,
 } from "@/components/scm/LowDiskSpaceNotice";
+import { PhoneAnswersCorner } from "@/components/settings/PhoneAnswersCard";
+import { usePhonesToAllow } from "@/components/settings/usePhonesToAllow";
 import { useOnboardingPending } from "@/components/panels/useOnboardingPanelState";
 import {
   SshKeyAskCorner,
@@ -158,7 +160,10 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   const keyAsk = mainWindow && keyAsks.length > 0;
   const folderQuestions = useFolderQuestions(mainWindow);
   const agentWaits = keyAsk || folderQuestions.length > 0;
-  const visibleNotice = modalOpen || agentWaits ? undefined : updateNotice;
+  // Then a phone that may not answer for the person yet.
+  const phonesToAllow = usePhonesToAllow(mainWindow);
+  const personAsked = agentWaits || phonesToAllow.phones.length > 0;
+  const visibleNotice = modalOpen || personAsked ? undefined : updateNotice;
   // The first-run guide has the corner before the telemetry question does.
   const onboarding = useOnboardingPending();
   // Agents to restore outrank the telemetry question; an update outranks both.
@@ -186,7 +191,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
       ) : null}
       {mainWindow ? (
         <RestoreAllAgentsNotice
-          hidden={modalOpen || agentWaits || visibleNotice !== undefined}
+          hidden={modalOpen || personAsked || visibleNotice !== undefined}
         />
       ) : null}
       {mainWindow ? (
@@ -195,7 +200,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
             modalOpen ||
             visibleNotice !== undefined ||
             restoreAll ||
-            agentWaits ||
+            personAsked ||
             lowDisk
           }
         />
@@ -217,12 +222,20 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
         />
       ) : null}
       {mainWindow ? (
+        <PhoneAnswersCorner
+          waiting={phonesToAllow.phones}
+          hidden={modalOpen || agentWaits}
+          onAnswered={phonesToAllow.answered}
+          onFailed={phonesToAllow.read}
+        />
+      ) : null}
+      {mainWindow ? (
         <LowDiskSpaceNotice
           hidden={
             modalOpen ||
             visibleNotice !== undefined ||
             restoreAll ||
-            agentWaits
+            personAsked
           }
         />
       ) : null}
@@ -237,7 +250,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
             onboarding ||
             restoreAll ||
             agentUpdate ||
-            agentWaits ||
+            personAsked ||
             lowDisk
           }
         />

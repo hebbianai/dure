@@ -56,6 +56,7 @@ use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference
 use folder_questions::UntrustedFolder;
 mod agent_goal;
 mod agent_inbox;
+mod agent_lifecycle;
 mod agent_recovery;
 mod agent_spawn_apply;
 mod agent_spawn_records;
@@ -807,6 +808,7 @@ struct ServiceDescriptor {
 
 struct ServiceState {
     scope_id: String,
+    account_usage: account_usage::AccountUsage,
     browser: browser_service::BrowserService,
     phone_hub: phone_hub::PhoneHubService,
     descriptor: ServiceDescriptor,
@@ -905,6 +907,9 @@ impl ServiceState {
             ) {
                 details.insert("requirement".into(), refusal.requirement.as_str().into());
                 details.insert("integrationFile".into(), refusal.document.into());
+                if let Some(fault) = refusal.fault {
+                    details.insert("integrationFault".into(), json!(fault));
+                }
             }
         }
         error
@@ -4437,11 +4442,20 @@ async fn dispatch_authorized(
         agent_name::SET_OPERATION => {
             boxed_operation(|| agent_name::set(state, &request.body)).await
         }
+        agent_lifecycle::GET_OPERATION => {
+            boxed_operation(|| agent_lifecycle::get(state, &request.body)).await
+        }
+        agent_lifecycle::PUT_OPERATION => {
+            boxed_operation(|| agent_lifecycle::put(state, &request.body)).await
+        }
         agent_read::MARKS_OPERATION => {
             boxed_operation(|| agent_read::marks(state, &request.body)).await
         }
         agent_read::MARK_OPERATION => {
             boxed_operation(|| agent_read::mark(state, &request.body)).await
+        }
+        account_usage::REFRESH_OPERATION => {
+            boxed_operation(|| account_usage::refresh(state, &request.body)).await
         }
         "backend.scope" => {
             if request.body != json!({ "schemaVersion": 1 }) {
@@ -4500,10 +4514,13 @@ async fn dispatch_authorized(
             if request.body == json!({ "schemaVersion": 1 }) {
                 Ok(json!({ "schemaVersion": 1, "version": version }))
             } else if request.body == json!({ "schemaVersion": 1, "waitsForPrevious": true }) {
+                let log_is_on = tokio::task::spawn_blocking(backend_log::is_on).await;
                 Ok(json!({
                     "schemaVersion": 1,
                     "version": version,
                     "waitsForPrevious": state.wait_for_previous(),
+                    "openFilesLow": dure_phone_hub::open_files::too_low(),
+                    "logOff": !log_is_on.unwrap_or(false),
                 }))
             } else {
                 Err("backend_release_invalid".into())

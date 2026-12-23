@@ -252,6 +252,13 @@ describe("talkQuestion", () => {
 		expect(note()).toBe(t("talk.question.update", { computer: "Laptop" }));
 	});
 
+	it("sends the person to the computer while this phone may not answer", async () => {
+		command.mockResolvedValue({ failed: "phone_not_allowed" });
+		await open();
+		await pick("Keep the old login");
+		expect(note()).toBe(t("answer.phoneNotAllowed"));
+	});
+
 	it("keeps what was typed when the computer refuses the whole answer", async () => {
 		query.mockResolvedValue(page(asking(form)));
 		command.mockResolvedValue({ failed: "invalid_request" });

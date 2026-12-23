@@ -8,6 +8,7 @@ mod agent_bootstrap;
 mod agent_dispatch_stop;
 mod agent_goal;
 mod agent_integration;
+mod agent_lifecycle;
 mod agent_manager_choice;
 mod agent_mute;
 mod agent_name;
@@ -91,6 +92,7 @@ pub use agent_integration::{
     AgentIntegrationUninstallActionV2, AgentIntegrationUninstallPlanV2,
     plan_agent_integration_install, plan_agent_integration_uninstall,
 };
+pub use agent_lifecycle::*;
 pub use agent_manager_choice::*;
 pub use agent_mute::*;
 pub use agent_name::*;
@@ -112,7 +114,7 @@ pub use agent_provider_registry::{
     AgentProviderPreflightPlanV1, AgentProviderPromptTargetV1, AgentProviderRegistrationErrorV1,
     AgentProviderRegistry, AgentProviderSessionLaunchPlanV1, AgentProviderSessionLaunchRequestV1,
     AgentProviderStructuredSessionPlanV1, AgentProviderStructuredSessionRequestV1,
-    agent_provider_launch_prompt_is_valid,
+    agent_provider_launch_prompt_is_valid, provider_display_name,
 };
 pub use agent_queue::*;
 pub use agent_read_mark::*;
@@ -162,7 +164,9 @@ pub use client_view_state::{
     TenantIdV1, UserIdV1,
 };
 pub use codegen::typescript_contracts;
-pub use codex_notify::{codex_notify_chain_v1, effective_codex_config_root_v1};
+pub use codex_notify::{
+    CodexNotifyConfigErrorV1, codex_notify_chain_v1, effective_codex_config_root_v1,
+};
 pub use compatibility::{
     CompatibilityOutcomeV1, ExtensionAvailabilityV1, HostCompatibilityV1,
     MissingRequiredCapabilitiesV1, UnavailableReasonV1, evaluate_compatibility,
@@ -372,6 +376,7 @@ pub use provider_launch_defaults::{
 pub use provider_quota_group::{quota_family_word, quota_group_for_model};
 pub use provider_recovery::*;
 pub use provider_runtime_integration::{
+    CLAUDE_HOOK_TIMEOUT_SECONDS_V1, CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1,
     CODEX_NOTIFY_SCRIPT_FILE_V1, CODEX_USER_NOTIFY_WRAPPER_TEMPLATE_V1,
     PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
     ProviderRuntimeIntegrationContractErrorV1, ProviderRuntimeIntegrationV1,

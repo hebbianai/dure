@@ -15,7 +15,9 @@ use dure_hub_protocol::folder_question::{
     FolderAnswer, FolderAnswerOutcome, HubFolderAnswerResult, HubFolderQuestion,
 };
 use dure_phone_hub::agent_chat::BackendFailure;
+use dure_phone_hub::devices::{DeviceRegistry, HOME_DIRECTORY};
 use dure_phone_hub::folder_questions::{AnsweringPhone, FolderAnswers};
+use dure_phone_hub::identity::DeviceToken;
 use dure_phone_hub::permission::{PhonePermission, ENDED};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_provider_profile::TrustAnsweredOn;
@@ -166,6 +168,21 @@ enum Answered {
     End(String),
 }
 
+/// Why a phone's answer changes nothing where the person hasn't allowed it to
+/// answer for them.
+const NOT_ALLOWED: &str = "This phone may not answer for the person yet";
+
+/// Whether the person has allowed `phone` to answer for them. The hub refuses it
+/// first; this app looks at its own list again right before it writes.
+fn may_answer(dure_home: &Path, phone: &AnsweringPhone) -> Result<(), String> {
+    let phones = DeviceRegistry::new(&dure_home.join(HOME_DIRECTORY)).load();
+    let phones = phones.map_err(|error| error.to_string())?;
+    let allowed =
+        |one: &DeviceToken| one.device_id == phone.device_id && one.answers_allowed_at_ms.is_some();
+    let allowed = phones.iter().any(allowed);
+    allowed.then_some(()).ok_or_else(|| NOT_ALLOWED.to_owned())
+}
+
 /// Trusts the folder where the answer says so and the start still waits for
 /// exactly what the phone showed.
 fn answered(
@@ -185,7 +202,10 @@ fn answered(
     let Some(asked) = asked.filter(|asked| !(answer.trust && asked.account_gone)) else {
         return Ok(Answered::Stale);
     };
-    let may_write = || permission.to_write().map_err(|_| ENDED.to_owned());
+    let may_write = || {
+        permission.to_write().map_err(|_| ENDED.to_owned())?;
+        may_answer(dure_home, phone)
+    };
     if !answer.trust {
         return may_write().map(|()| Answered::End(asked.operation_id.clone()));
     }
@@ -339,7 +359,11 @@ impl<R: Runtime> FolderAnswers for AppFolderAnswers<R> {
             .unwrap_or_else(|error| {
                 // The phone has its own words for an answer that failed.
                 eprintln!("[folder trust] a phone's answer failed: {error}");
-                HubFolderAnswerResult::new(FolderAnswerOutcome::Refused)
+                HubFolderAnswerResult::new(if error == NOT_ALLOWED {
+                    FolderAnswerOutcome::PhoneNotAllowed
+                } else {
+                    FolderAnswerOutcome::Refused
+                })
             })
     }
 }
