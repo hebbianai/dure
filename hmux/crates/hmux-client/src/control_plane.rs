@@ -1,9 +1,8 @@
 use crate::{
     AgentIdentityDescriptor, AgentRuntimeStateDescriptor, ClientError, ExecutionLocationDescriptor,
-    HostErrorCode, LocalSessionCatalog, LocalSessionObserver, ObserverAttachOptions,
-    ProcessLoadDescriptor, ProviderConversationIdentityDescriptor, RecoveredPresentationDescriptor,
-    ScreenSnapshotProfile, SessionDescriptor, SessionLifecycle, SessionSelector,
-    WorkingDirectoryDescriptor,
+    LocalSessionCatalog, LocalSessionObserver, ObserverAttachOptions, ProcessLoadDescriptor,
+    ProviderConversationIdentityDescriptor, RecoveredPresentationDescriptor, ScreenSnapshotProfile,
+    SessionDescriptor, SessionLifecycle, SessionSelector, WorkingDirectoryDescriptor,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -947,7 +946,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        EndpointDescriptor, EndpointKind, ProcessDescriptor,
+        EndpointDescriptor, EndpointKind, HostErrorCode, ProcessDescriptor,
         ProtocolVersion as ClientProtocolVersion, SessionClass as ClientSessionClass,
         VersionRange as ClientVersionRange,
     };
