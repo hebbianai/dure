@@ -789,9 +789,14 @@ async fn a_scheduled_run_waits_for_the_answer_and_starts_with_it() {
     let schedule = json!({"scheduleId": "every-minute", "name": "Every minute"});
     assert_eq!(asked[0]["schedule"], schedule);
     // A run that comes due or is asked for meanwhile would only ask the same.
-    let store = &state.store;
-    let by_hand = store.run_schedule_once(&run.schedule_id, 1, "by-hand", 130_000);
-    by_hand.await.unwrap();
+    let body = json!({"schemaVersion": 1, "scheduleId": "every-minute", "expectedRevision": 1,
+        "idempotencyKey": "by-hand"});
+    let by_hand = schedule_runtime::invoke(state, "schedule.run_once", &body).await;
+    let by_hand = by_hand.unwrap();
+    assert_eq!(
+        by_hand["occurrence"]["errorCode"],
+        schedule_runtime::SKIPPED
+    );
     let later = ran(state, 180_000).await;
     assert_eq!(later.len(), 3);
     assert_eq!(later[2].launch_state, pending);
@@ -825,17 +830,18 @@ async fn a_scheduled_run_ends_when_the_person_does_not_trust_its_folder() {
     settle(state, &questions(state).await[0], "end")
         .await
         .unwrap();
-    let ended = ran(state, 180_000).await;
-    assert_eq!(ended.len(), 1, "a paused schedule starts nothing");
-    assert_eq!(ended[0].error_code.as_deref(), Some(DECLINED), "{ended:?}");
-    assert!(questions(state).await.is_empty());
-
-    // Its own pause: only that it is enabled changed, and enabling it asks
-    // again.
+    // Both are recorded with the answer: no tick is needed for them.
     let store = &state.store;
     let paused = store.schedule(&run.schedule_id).await.unwrap().unwrap();
     assert!(!paused.enabled);
     assert_eq!((paused.revision, &*paused.name), (2, "Every minute"));
+    let ended = store.schedule_occurrences(None, 10).await.unwrap();
+    assert_eq!(ended[0].error_code.as_deref(), Some(DECLINED), "{ended:?}");
+    let ended = ran(state, 180_000).await;
+    assert_eq!(ended.len(), 1, "a paused schedule starts nothing");
+    assert!(questions(state).await.is_empty());
+
+    // Enabling it asks again.
     let resumed = serde_json::from_value(json!({
         "schemaVersion": 1, "scheduleId": "every-minute", "expectedRevision": 2,
         "idempotencyKey": "schedule-resume", "name": paused.name, "enabled": true,
@@ -882,6 +888,39 @@ async fn ending_a_run_whose_account_is_gone_leaves_its_schedule_on() {
     settle(state, &asked[0], "end").await.unwrap();
     let schedule = state.store.schedule(&run.schedule_id).await;
     assert!(schedule.unwrap().unwrap().enabled);
+    let ended = state.store.schedule_occurrences(None, 10).await.unwrap();
+    let why = ended[0].error_code.as_deref();
+    assert_eq!(why, Some(agent_spawn_discard::DISCARDED), "{ended:?}");
+}
+
+/// A schedule moved elsewhere has nothing to do with an older question.
+#[tokio::test]
+async fn an_older_question_neither_skips_nor_pauses_an_edited_schedule() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let run = scheduled(&on).await;
+    let store = &state.store;
+    let schedule = store.schedule(&run.schedule_id).await.unwrap().unwrap();
+    let mut template = json!(schedule.run_template);
+    template["worktree"] = json!({"kind": "project_root"});
+    let moved = serde_json::from_value(json!({
+        "schemaVersion": 1, "scheduleId": "every-minute", "expectedRevision": 1,
+        "idempotencyKey": "schedule-move", "name": schedule.name, "enabled": true,
+        "expression": schedule.expression, "timezone": schedule.timezone,
+        "runTemplate": template,
+    }));
+    store.put_schedule(&moved.unwrap(), 130_000).await.unwrap();
+    let asked = questions(state).await;
+    assert_eq!(asked[0]["schedule"], Value::Null);
+    let runs = ran(state, 180_000).await;
+    assert_ne!(
+        runs[0].error_code.as_deref(),
+        Some(schedule_runtime::SKIPPED)
+    );
+    settle(state, &asked[0], "end").await.unwrap();
+    let schedule = store.schedule(&run.schedule_id).await.unwrap().unwrap();
+    assert!(schedule.enabled);
 }
 
 /// The record of a start says how it stands, also where a new one couldn't be

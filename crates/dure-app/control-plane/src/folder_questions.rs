@@ -310,8 +310,7 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
             let directory = profile.as_ref()?.directory();
             directory.file_name()?.to_str()
         });
-        let schedule = state.store.schedule_of_start(&start.operation_id).await;
-        let schedule = schedule.map_err(store_error)?;
+        let schedule = crate::schedule_runtime::asking_schedule(state, &start.operation_id).await?;
         questions.push(json!({
             "operationId": start.operation_id,
             "folder": start.folder,
@@ -398,10 +397,16 @@ pub(crate) async fn settle(
         let account = state
             .credential_profiles
             .resolve(&request.provider_id, &request.execution_profile);
-        if account.await.is_ok() {
-            crate::schedule_runtime::pause_schedule_of(state, &body.operation_id).await?;
-        }
-        return discard_as(state, authority, &body.operation_id, DECLINED).await;
+        let reason = match account.await {
+            Ok(_) => DECLINED,
+            Err(_) => crate::agent_spawn_discard::DISCARDED,
+        };
+        let ended = discard_as(state, authority, &body.operation_id, reason).await?;
+        crate::schedule_runtime::record_ended(state, &body.operation_id).await;
+        // The apps read the schedule again, which may be paused now.
+        let agent = &receipt.plan.agent_id;
+        state.folder_questions.changes.announce(agent);
+        return Ok(ended);
     }
     let apply = agent_spawn_apply::AgentSpawnApplyBody {
         schema_version: 1,

@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -309,6 +308,7 @@ pub(crate) async fn run_once(
         )
         .await
         .map_err(schedule_store_error)?;
+    let occurrence = skip_if_asked(state, occurrence, observed_at_ms).await?;
     Ok(json!({ "schemaVersion": 1, "occurrence": occurrence }))
 }
 
@@ -361,17 +361,17 @@ pub(crate) async fn tick(
         .pending_schedule_occurrences(MAX_OCCURRENCE_ITEMS)
         .await
         .map_err(schedule_store_error)?;
-    let mut waiting = BTreeSet::new();
+    let mut waiting = Vec::new();
     for (occurrence, template) in pending {
-        let schedule_id = occurrence.schedule_id.clone();
-        if waiting.contains(&schedule_id) && occurrence.operation_id.is_none() {
-            skip(state, &occurrence, observed_at_ms).await;
+        if occurrence.operation_id.is_none() && asked_already(&waiting, &occurrence, &template) {
+            let _ = skip(state, &occurrence, observed_at_ms).await;
             continue;
         }
+        let run = (occurrence.schedule_id.clone(), template.clone());
         if execute_occurrence(state, occurrence, template, observed_at_ms).await
             == Execution::WaitsForPerson
         {
-            waiting.insert(schedule_id);
+            waiting.push(run);
         }
     }
 
@@ -400,8 +400,8 @@ pub(crate) async fn tick(
         else {
             continue;
         };
-        if waiting.contains(&schedule.schedule_id) {
-            skip(state, &occurrence, observed_at_ms).await;
+        if asked_already(&waiting, &occurrence, &template) {
+            let _ = skip(state, &occurrence, observed_at_ms).await;
         } else {
             execute_occurrence(state, occurrence, template, observed_at_ms).await;
         }
@@ -413,25 +413,119 @@ pub(crate) async fn tick(
 /// person's answer about its folder, and this one would only ask the same.
 pub(crate) const SKIPPED: &str = "schedule_skipped_folder_question";
 
-/// Records a run as skipped, so that none is left to start later. One that
-/// can't be recorded now is skipped by the next tick.
-async fn skip(state: &ServiceState, occurrence: &ScheduleOccurrenceRecordV2, observed_at_ms: i64) {
-    let key = &occurrence.idempotency_key;
-    let at_ms = now_ms().unwrap_or(observed_at_ms);
-    let _ = state
-        .store
-        .finish_schedule_launch(key, None, Some(SKIPPED), at_ms)
-        .await;
+/// Whether two runs ask about the same folder: a schedule edited meanwhile may
+/// start elsewhere.
+fn asks_the_same(one: &ScheduleRunTemplateV1, other: &ScheduleRunTemplateV1) -> bool {
+    one.project_id == other.project_id
+        && one.provider_id == other.provider_id
+        && one.execution_profile == other.execution_profile
+        && one.worktree == other.worktree
 }
 
-/// Pauses the schedule whose run made this start, as the person can: it would
-/// ask about the same folder each time it is due.
-pub(crate) async fn pause_schedule_of(
+fn asked_already(
+    waiting: &[(ScheduleIdV1, ScheduleRunTemplateV1)],
+    run: &ScheduleOccurrenceRecordV2,
+    template: &ScheduleRunTemplateV1,
+) -> bool {
+    waiting
+        .iter()
+        .any(|(schedule, asked)| *schedule == run.schedule_id && asks_the_same(asked, template))
+}
+
+/// Records a run as skipped, so that none is left to start later. One that
+/// can't be recorded now is skipped by the next tick.
+async fn skip(
+    state: &ServiceState,
+    occurrence: &ScheduleOccurrenceRecordV2,
+    observed_at_ms: i64,
+) -> Result<ScheduleOccurrenceRecordV2, dure_app::DomainStoreErrorV1> {
+    let key = &occurrence.idempotency_key;
+    let at_ms = now_ms().unwrap_or(observed_at_ms);
+    let store = &state.store;
+    let skipped = store.finish_schedule_launch(key, None, Some(SKIPPED), at_ms);
+    skipped.await
+}
+
+/// A run asked for by hand, skipped at once where an earlier one waits: the
+/// answer may come before the next tick.
+async fn skip_if_asked(
+    state: &ServiceState,
+    asked_for: ScheduleOccurrenceRecordV2,
+    observed_at_ms: i64,
+) -> Result<ScheduleOccurrenceRecordV2, BackendDispatchError> {
+    let pending = state
+        .store
+        .pending_schedule_occurrences(MAX_OCCURRENCE_ITEMS)
+        .await
+        .map_err(schedule_store_error)?;
+    let key = &asked_for.idempotency_key;
+    let unbound = pending
+        .iter()
+        .find(|(run, _)| run.idempotency_key == *key && run.operation_id.is_none());
+    let Some((_, template)) = unbound else {
+        return Ok(asked_for);
+    };
+    for (run, asked) in &pending {
+        let operation = run.operation_id.clone().map(OperationIdV1::new);
+        let Some(Ok(operation)) = operation else {
+            continue;
+        };
+        if run.schedule_id == asked_for.schedule_id
+            && asks_the_same(asked, template)
+            && folder_questions::standing(state, &operation)
+                .await
+                .is_ok_and(|(standing, _)| standing != Standing::Settled)
+        {
+            let skipped = skip(state, &asked_for, observed_at_ms).await;
+            return skipped.map_err(schedule_store_error);
+        }
+    }
+    Ok(asked_for)
+}
+
+/// The run that made this start, while it isn't recorded as started or ended.
+async fn pending_run(
     state: &ServiceState,
     operation_id: &OperationIdV1,
-) -> Result<(), BackendDispatchError> {
-    let read = state.store.schedule_of_start(operation_id).await;
-    let Some(schedule) = read.map_err(schedule_store_error)? else {
+) -> Result<Option<(ScheduleOccurrenceRecordV2, ScheduleRunTemplateV1)>, String> {
+    let pending = state
+        .store
+        .pending_schedule_occurrences(MAX_OCCURRENCE_ITEMS)
+        .await
+        .map_err(|_| "schedule_store_unavailable".to_string())?;
+    Ok(pending
+        .into_iter()
+        .find(|(run, _)| run.operation_id.as_deref() == Some(operation_id.as_str())))
+}
+
+/// The schedule this start's question would come from again, which Don't trust
+/// therefore pauses.
+pub(crate) async fn asking_schedule(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+) -> Result<Option<ScheduleRecordV1>, String> {
+    let Some((run, template)) = pending_run(state, operation_id).await? else {
+        return Ok(None);
+    };
+    let schedule = state.store.schedule(&run.schedule_id).await;
+    let schedule = schedule.map_err(|_| "schedule_store_unavailable".to_string())?;
+    Ok(schedule.filter(|schedule| asks_the_same(&schedule.run_template, &template)))
+}
+
+/// Records the end of a run at once whose start the person ended. The next tick
+/// does where this can't.
+pub(crate) async fn record_ended(state: &ServiceState, operation_id: &OperationIdV1) {
+    if let (Ok(Some((run, template))), Ok(at_ms)) =
+        (pending_run(state, operation_id).await, now_ms())
+    {
+        execute_occurrence(state, run, template, at_ms).await;
+    }
+}
+
+/// Pauses the schedule of a start that ended as the person didn't trust its
+/// folder, as they can themselves: it would ask the same each time it is due.
+async fn pause(state: &ServiceState, operation_id: &OperationIdV1) -> Result<(), String> {
+    let Some(schedule) = asking_schedule(state, operation_id).await? else {
         return Ok(());
     };
     if !schedule.enabled {
@@ -452,8 +546,11 @@ pub(crate) async fn pause_schedule_of(
         timezone: schedule.timezone,
         run_template: schedule.run_template,
     };
-    let paused = state.store.put_schedule(&request, now_ms()?).await;
-    paused.map(drop).map_err(schedule_store_error)
+    let at_ms = now_ms().map_err(|_| "schedule_clock_unavailable".to_string())?;
+    let paused = state.store.put_schedule(&request, at_ms).await;
+    paused
+        .map(drop)
+        .map_err(|_| "schedule_store_unavailable".to_string())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -539,6 +636,15 @@ pub(super) async fn execute_occurrence(
         }
         Err((operation_id, code)) => {
             let code = bounded_error_code(&code);
+            // Before the run is over, so that it stays pending where the
+            // schedule can't be paused now, and none starts in between.
+            if let Some(operation_id) = operation_id
+                .as_ref()
+                .filter(|_| code == folder_questions::DECLINED)
+                && pause(state, operation_id).await.is_err()
+            {
+                return Execution::WaitsForPerson;
+            }
             state
                 .store
                 .finish_schedule_launch(
