@@ -65,6 +65,7 @@ impl Homes {
             account: account.map(str::to_string),
             folder: self.folder.to_str().unwrap().into(),
             answered_on: TrustAnsweredOn::Window,
+            phone: None,
             at_ms: 7,
         }
     }
@@ -261,10 +262,10 @@ fn an_answer_given_meanwhile_in_another_claude_account_stays_the_persons() {
 fn a_phones_answer_is_asked_for_last_and_kept_with_its_phone() {
     let homes = Homes::new();
     let answer = FolderTrustGrant {
-        answered_on: TrustAnsweredOn::Phone {
+        phone: Some(AnsweredPhone {
             name: "Phone".into(),
             device_id: "device-1".into(),
-        },
+        }),
         ..homes.answer("claude", None)
     };
     let before = homes.read("", ".claude.json");
@@ -277,9 +278,15 @@ fn a_phones_answer_is_asked_for_last_and_kept_with_its_phone() {
     assert_eq!(homes.grants(), std::slice::from_ref(&answer));
     let kept = serde_json::to_value(&answer).unwrap();
     assert_eq!(
-        kept["answeredOn"],
-        json!({"phone": {"name": "Phone", "deviceId": "device-1"}})
+        kept["phone"],
+        json!({"name": "Phone", "deviceId": "device-1"})
     );
+    // All that a released version reads there.
+    assert_eq!(kept["answeredOn"], "window");
+    // Also where the provider trusts the folder already, a removed phone's
+    // answer is none.
+    let removed = grant_folder_trust(&homes.dure(), &homes.home, &answer, || Err("gone".into()));
+    assert_eq!(removed, Err("gone".into()));
     homes.take_back(&answer).unwrap();
     assert!(homes.grants().is_empty());
 }

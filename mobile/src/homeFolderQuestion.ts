@@ -73,7 +73,7 @@ export function homeFolderQuestion(ended: (card: FolderCard) => void): HomeAsk<F
 							state: "failed",
 							problem: trust ? "home.folderAsk.notTrusted" : "home.folderAsk.notEnded",
 						},
-						readAgain: false,
+						readAgain: true,
 					};
 			}
 		},

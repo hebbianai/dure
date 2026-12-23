@@ -20,7 +20,7 @@ use dure_phone_hub::folder_questions::{AnsweringPhone, FolderAnswers};
 use dure_phone_hub::identity::DeviceToken;
 use dure_phone_hub::permission::{PhonePermission, ENDED};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
-use dure_provider_profile::TrustAnsweredOn;
+use dure_provider_profile::{workspace_trusted, AnsweredPhone};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter as _, Manager as _, Runtime};
@@ -202,30 +202,38 @@ fn answered(
     let Some(asked) = asked.filter(|asked| !(answer.trust && asked.account_gone)) else {
         return Ok(Answered::Stale);
     };
-    let may_write = || {
+    let still_may = || {
         permission.to_write().map_err(|_| ENDED.to_owned())?;
         may_answer(dure_home, phone)
     };
     if !answer.trust {
-        return may_write().map(|()| Answered::End(asked.operation_id.clone()));
+        return still_may().map(|()| Answered::End(asked.operation_id.clone()));
     }
     let question = FolderQuestion {
         folder: asked.folder.clone(),
         provider: asked.provider_id.clone(),
         account: asked.account.clone(),
     };
-    let on = TrustAnsweredOn::Phone {
+    let phone = AnsweredPhone {
         name: phone.label.clone(),
         device_id: phone.device_id.clone(),
     };
-    give(dure_home, home, held, question, on, may_write)?;
-    // The backend reads the provider's record for each of them, and goes on
-    // only where that trusts its folder now.
+    give(dure_home, home, held, question, Some(phone), still_may)?;
+    // Those whose folder this trusts too. The phones go on asking about the
+    // rest, and the backend reads the provider's record again for each.
+    let profile = match &asked.account {
+        None => home.to_path_buf(),
+        Some(account) => dure_home.join("accounts").join(account),
+    };
+    let trusted_now = |folder: &str| {
+        workspace_trusted(&asked.provider_id, &profile, Path::new(folder)) == Some(Ok(true))
+    };
     let others = waiting.iter().filter(|other| {
         other.operation_id != asked.operation_id
             && !other.account_gone
             && other.provider_id == asked.provider_id
             && other.account == asked.account
+            && trusted_now(&other.folder)
     });
     Ok(Answered::Trusted(
         std::iter::once(asked)
@@ -268,8 +276,8 @@ async fn go_on<R: Runtime>(app: AppHandle<R>, starts: Vec<String>, mut told: Val
                 Value::Null
             }
         });
+        publish(&app).await;
     }
-    publish(&app).await;
     told["receipts"] = Value::Array(receipts);
     if let Err(error) = app.emit_to("main", TRUSTED_EVENT, told) {
         eprintln!("[folder trust] the window was not told of a phone's answer: {error}");

@@ -80,8 +80,7 @@ impl Person {
     }
 
     fn give(&self, held: &Value, question: FolderQuestion) -> Result<(), String> {
-        let on = TrustAnsweredOn::Window;
-        give(&self.dure_home, &self.home, held, question, on, || Ok(()))
+        give(&self.dure_home, &self.home, held, question, None, || Ok(()))
     }
 }
 

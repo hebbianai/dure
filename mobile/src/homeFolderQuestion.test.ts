@@ -203,6 +203,8 @@ describe("answering from home", () => {
 			expect(root.textContent).toContain(
 				t("home.folderAsk.notStarted", { agent: asked.agent_name, folder: asked.folder }),
 			);
+			await vi.advanceTimersByTimeAsync(3_000);
+			expect(root.querySelector(".toast")).toBeNull();
 		},
 	);
 
@@ -221,10 +223,9 @@ describe("answering from home", () => {
 
 	it("asks again when an answered start comes back to wait", async () => {
 		outcome("trusted");
-		const read = async (questions: HubFolderQuestion[]) => {
+		const read = async (questions: HubFolderQuestion[], forMs = 3_000) => {
 			native.hubOpen.mockResolvedValue(probe(questions));
-			document.dispatchEvent(new Event("visibilitychange"));
-			await vi.advanceTimersByTimeAsync(60_000);
+			await vi.advanceTimersByTimeAsync(forMs);
 			await settle();
 		};
 		await open();
@@ -233,6 +234,12 @@ describe("answering from home", () => {
 		expect(root.querySelector(".folder-ask")).toBeNull();
 		await read([]);
 		await read([asked]);
+		expect(root.querySelector(".folder-ask")).not.toBeNull();
+		// It can come back before the phone ever read a list without it.
+		await press("home.folderAsk.trust");
+		await read([asked]);
+		expect(root.querySelector(".folder-ask")).toBeNull();
+		await read([asked], 10_000);
 		expect(root.querySelector(".folder-ask")).not.toBeNull();
 	});
 

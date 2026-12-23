@@ -42,8 +42,9 @@ export interface FolderQuestion extends FolderTrustScope {
 
 /** One answer that trusted a folder, as the app keeps it. */
 export interface FolderTrustGrant extends FolderTrustScope {
-	/** The main window, or the person's own paired phone. */
-	readonly answeredOn: "window" | { readonly phone: { readonly name: string; readonly deviceId: string } };
+	readonly answeredOn: "window";
+	/** The person's own paired phone, where it was answered there instead. */
+	readonly phone?: { readonly name: string; readonly deviceId: string };
 	readonly atMs: number;
 }
 

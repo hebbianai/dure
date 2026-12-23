@@ -793,7 +793,7 @@ export function startApp(root: HTMLElement): () => void {
     changed: () => !disposed && setState({}),
     approvalGate: homeGate,
     owner: (words) => ownerGate({ enabled: () => true, bridge: biometricBridge, say, ...words }),
-    report: (report) => setState({ report }),
+    report,
     readAgain: () => void (!disposed && readHubs({ fresh: true })),
   });
   /**

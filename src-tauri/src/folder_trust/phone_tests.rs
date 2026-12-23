@@ -38,8 +38,9 @@ fn answer(person: &Person, trust: bool) -> FolderAnswer {
     }
 }
 
-/// Trust goes to the start the phone showed and to no other; the starts that
-/// waited for the same provider and account may go on with it.
+/// Trust goes to the start the phone showed and to no other. The starts of that
+/// provider and account go on with it where it trusts their folder too; the
+/// others are still asked about.
 #[test]
 fn a_phone_trusts_only_the_start_that_waits_now() {
     let person = Person::new();
@@ -47,8 +48,11 @@ fn a_phone_trusts_only_the_start_that_waits_now() {
     let homes = (person.dure_home.as_path(), person.home.as_path());
     let before = person.records();
     let folder = person.folder.to_str().unwrap();
+    let inside = person.folder.join("inside");
+    std::fs::create_dir(&inside).unwrap();
     let held = holding(&[
         start("start-0", "/elsewhere", "claude", None),
+        start("start-4", inside.to_str().unwrap(), "claude", None),
         start("start-1", folder, "claude", None),
         start("start-2", folder, "claude", Some("claude-work")),
         start("start-3", folder, "antigravity", None),
@@ -95,17 +99,17 @@ fn a_phone_trusts_only_the_start_that_waits_now() {
     let given = answered(homes, &held, &trust, &phone, &always);
     assert_eq!(
         given,
-        Ok(Answered::Trusted(vec!["start-1".into(), "start-0".into()]))
+        Ok(Answered::Trusted(vec!["start-1".into(), "start-4".into()]))
     );
     assert_ne!(person.records(), before);
     let grants = folder_trust_grants(homes.0, homes.1).unwrap();
     assert_eq!(grants.len(), 1);
     assert_eq!(
-        grants[0].answered_on,
-        TrustAnsweredOn::Phone {
+        grants[0].phone,
+        Some(AnsweredPhone {
             name: "Phone".into(),
             device_id: phone.device_id
-        }
+        })
     );
 }
 

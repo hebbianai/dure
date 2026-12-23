@@ -90,6 +90,10 @@
     },
     {
       "hub_folder_answer_version": 1,
+      "outcome": "phone_not_allowed"
+    },
+    {
+      "hub_folder_answer_version": 1,
       "outcome": "refused"
     }
   ]

@@ -80,19 +80,27 @@ export interface HomeAnsweringPort {
 	readAgain(): void;
 }
 
+/** How long after an answer landed a list may still be from before it. */
+const LIST_CATCHES_UP_MS = 10_000;
+
 /** Home's answers to one kind of ask and the way to give one. The answers last
  * while the app runs, like the approvals'. */
 export function createHomeAnswering<Card>(ask: HomeAsk<Card>, port: HomeAnsweringPort) {
 	let answers: HomeAskAnswers = {};
+	const landed = new Map<string, number>();
 	return {
 		answers: (): HomeAskAnswers => answers,
 		/** The same, for the cards the computers list now. An answer that landed
-		 * is over once its card left the list: a card that comes back asks
-		 * again. */
+		 * is over once its card left the list, or is listed long after: what
+		 * was asked waits again. */
 		answersFor: (cards: readonly Card[]): HomeAskAnswers => {
 			const listed = new Set(cards.map(ask.key));
+			const catchingUp = (key: string) =>
+				Date.now() - (landed.get(key) ?? 0) < LIST_CATCHES_UP_MS;
 			answers = Object.fromEntries(
-				Object.entries(answers).filter(([key, { state }]) => state !== "sent" || listed.has(key)),
+				Object.entries(answers).filter(
+					([key, { state }]) => state !== "sent" || (listed.has(key) && catchingUp(key)),
+				),
 			);
 			return answers;
 		},
@@ -101,6 +109,12 @@ export function createHomeAnswering<Card>(ask: HomeAsk<Card>, port: HomeAnswerin
 				answers: () => answers,
 				update: (next) => {
 					answers = next;
+					const key = ask.key(card);
+					if (next[key]?.state === "sent") {
+						landed.set(key, Date.now());
+						// The same list again draws nothing by itself.
+						setTimeout(port.changed, LIST_CATCHES_UP_MS);
+					} else landed.delete(key);
 					port.changed();
 				},
 				gate: (yes) => (yes ? port.ownerGate() : port.approvalGate()),

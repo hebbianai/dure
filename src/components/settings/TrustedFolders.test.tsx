@@ -61,7 +61,7 @@ describe("the folders the person trusted", () => {
 
 	it("says which phone an answer came from", async () => {
 		const phone = { name: "Dev's phone", deviceId: "device-1" };
-		ipc.given.mockResolvedValueOnce([{ ...grant, answeredOn: { phone } }]);
+		ipc.given.mockResolvedValueOnce([{ ...grant, phone }]);
 		const view = render(<TrustedFolders />);
 		await waitFor(() => expect(view.container.textContent).toContain(phone.name));
 	});
