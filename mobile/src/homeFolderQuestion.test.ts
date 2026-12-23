@@ -96,6 +96,7 @@ describe("the folder card", () => {
 		const card = draw([scheduled]);
 		expect(card.textContent).toContain(t("home.folderAsk.forSchedule", { schedule: "Nightly review" }));
 		expect(card.textContent).toContain(t("home.folderAsk.pausesSchedule"));
+		expect(card.querySelector(".work-approval__agent")?.textContent).toBe("Nightly review");
 		expect(draw([asked]).textContent).not.toContain(t("home.folderAsk.pausesSchedule"));
 		expect(draw([{ ...scheduled, account_gone: true }]).textContent).not.toContain(t("home.folderAsk.pausesSchedule"));
 	});

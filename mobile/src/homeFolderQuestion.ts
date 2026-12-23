@@ -155,7 +155,7 @@ export function renderFolderCard(
 
 	const head = element("div", "work-approval__head");
 	head.append(
-		element("span", "work-approval__agent", agent),
+		element("span", "work-approval__agent", question.schedule ?? agent),
 		element("span", "work-approval__where", card.hubLabel),
 	);
 	item.append(
