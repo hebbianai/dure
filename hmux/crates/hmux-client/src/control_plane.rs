@@ -1,9 +1,8 @@
 use crate::{
     AgentIdentityDescriptor, AgentRuntimeStateDescriptor, ClientError, ExecutionLocationDescriptor,
-    HostErrorCode, LocalSessionCatalog, LocalSessionObserver, ObserverAttachOptions,
-    ProcessLoadDescriptor, ProviderConversationIdentityDescriptor, RecoveredPresentationDescriptor,
-    ScreenSnapshotProfile, SessionDescriptor, SessionLifecycle, SessionSelector,
-    WorkingDirectoryDescriptor,
+    LocalSessionCatalog, LocalSessionObserver, ObserverAttachOptions, ProcessLoadDescriptor,
+    ProviderConversationIdentityDescriptor, RecoveredPresentationDescriptor, ScreenSnapshotProfile,
+    SessionDescriptor, SessionLifecycle, SessionSelector, WorkingDirectoryDescriptor,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -325,26 +324,8 @@ fn bounded_probe_observation(
 ) -> Option<SessionProbeObservation> {
     match result {
         Ok(observation) => Some(observation),
-        Err(error) if probe_left_unobserved(&error) => None,
+        Err(error) if error.host_did_not_answer() => None,
         Err(error) => Some(classify_probe_error(&error).into()),
-    }
-}
-
-/// Errors that stop a bounded probe without proving the Host is gone:
-/// - any connect, write, first-byte, or mid-frame completion deadline;
-/// - a Host refusing the connection at its pending or active capacity cap.
-fn probe_left_unobserved(error: &ClientError) -> bool {
-    match error {
-        ClientError::Io { source, .. } => source.kind() == std::io::ErrorKind::TimedOut,
-        ClientError::Transport { code, .. } => *code == "hmux_attach_deadline_exceeded",
-        ClientError::WriteNotStarted { .. } => true,
-        error if error.is_completion_timeout() => true,
-        ClientError::HostRefused {
-            code: HostErrorCode::ResourceLimit,
-            ..
-        } => true,
-        ClientError::RelayedFailure { code, .. } => code == "hmux_resource_limit",
-        _ => false,
     }
 }
 
@@ -965,7 +946,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        EndpointDescriptor, EndpointKind, ProcessDescriptor,
+        EndpointDescriptor, EndpointKind, HostErrorCode, ProcessDescriptor,
         ProtocolVersion as ClientProtocolVersion, SessionClass as ClientSessionClass,
         VersionRange as ClientVersionRange,
     };
@@ -1385,6 +1366,14 @@ mod tests {
             "Hmux attach deadline elapsed during connect",
         );
         assert_eq!(status(Err(connect_deadline)), None);
+
+        for receipt_deadline in [
+            "hmux_managed_authorization_grant_timeout",
+            "hmux_agent_state_report_receipt_timeout",
+        ] {
+            let error = ClientError::transport(receipt_deadline, "no receipt in time");
+            assert_eq!(status(Err(error)), None, "{receipt_deadline}");
+        }
 
         let handshake_deadline = ClientError::Io {
             operation: "wait for Hmux frame",

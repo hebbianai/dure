@@ -15,8 +15,8 @@ use std::{
 
 use fixture_executable::write_fixture_executable;
 
-/// Claude's own limit for the managed hook (`"timeout": 3`).
-const CLAUDE_HOOK_TIMEOUT: Duration = Duration::from_secs(3);
+/// Claude's own limit for the managed hook, for every event but SessionStart.
+const CLAUDE_HOOK_TIMEOUT: Duration = Duration::from_secs(dure_app::CLAUDE_HOOK_TIMEOUT_SECONDS_V1);
 const FENCE: [(&str, &str); 7] = [
     ("HMUX_SESSION_ID", "fixture-session"),
     ("HMUX_WORKSPACE_ID", "fixture-workspace"),
@@ -81,6 +81,10 @@ struct Run {
 /// Runs the hook once for a Stop; with `hold_input` stdin is never closed, as
 /// if the caller never finished writing the event.
 fn run_hook(runtime: Runtime, hold_input: bool) -> Run {
+    run_hook_for("Stop", "", runtime, hold_input)
+}
+
+fn run_hook_for(event: &str, source: &str, runtime: Runtime, hold_input: bool) -> Run {
     let scope = tempfile::tempdir().unwrap();
     let (home, dure) = (scope.path().join("home"), scope.path().join("dure"));
     for directory in [&home, &dure] {
@@ -124,7 +128,7 @@ fn run_hook(runtime: Runtime, hold_input: bool) -> Run {
         Some(input)
     } else {
         let report = serde_json::json!({
-            "hook_event_name": "Stop", "session_id": "fixture-conversation",
+            "hook_event_name": event, "source": source, "session_id": "fixture-conversation",
             "prompt_id": "fixture-prompt-0001", "background_tasks": [], "session_crons": [],
         });
         input.write_all(report.to_string().as_bytes()).unwrap();
@@ -194,6 +198,39 @@ fn a_stop_the_broker_confirms_too_late_is_not_a_failed_hook_and_the_broker_holds
     );
     assert_degraded(&run, "managed_hook_report_timeout");
     assert_eq!(run.reported, ["Stop"]);
+}
+
+#[test]
+fn a_session_start_waits_for_a_broker_that_a_stop_would_not_wait_for() {
+    // #3458: Claude reports its start once. A resumed Claude whose report was
+    // given up on never got the messages that waited for it.
+    let delay = Duration::from_secs(5);
+    let run = run_hook_for(
+        "SessionStart",
+        "resume",
+        Runtime::Broker {
+            delay,
+            answer: APPLIED,
+        },
+        false,
+    );
+    assert!(run.output.status.success(), "{}", stderr(&run.output));
+    assert!(run.output.stderr.is_empty(), "{}", stderr(&run.output));
+    assert!(run.elapsed >= delay, "{:?}", run.elapsed);
+    assert_eq!(run.reported, ["SessionStart"]);
+
+    // A compaction reports a start too, but can come inside a turn.
+    let compacted = run_hook_for(
+        "SessionStart",
+        "compact",
+        Runtime::Broker {
+            delay,
+            answer: APPLIED,
+        },
+        false,
+    );
+    assert!(compacted.elapsed < delay, "{:?}", compacted.elapsed);
+    assert_degraded(&compacted, "managed_hook_report_timeout");
 }
 
 #[test]
