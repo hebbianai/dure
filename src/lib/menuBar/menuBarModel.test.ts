@@ -103,6 +103,7 @@ describe("menuBarModel", () => {
 	it("gives that row no picture on Windows, which would draw it as a grey square", () => {
 		const pictures = (platform: "macos" | "windows" | "linux") => {
 			const model = menuBarModel(facts({ look: { platform, dark: false, pixelRatio: 1 } }));
+			expect(items(model.native.items)[0], platform).toMatchObject({ id: "empty", enabled: false });
 			return items(model.native.items).map((each) =>
 				each.picture === undefined ? "none" : model.pictures[each.picture]?.kind,
 			);
