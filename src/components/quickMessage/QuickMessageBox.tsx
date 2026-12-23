@@ -177,6 +177,16 @@ export function QuickMessageBox({
 		sendHeld.current = false;
 		onSendHeld?.(false);
 	});
+	// Drawn again, as for a language that loads, it reads no file any more
+	// and holds no Send for one: its window outlives it, and is told.
+	const tellHeld = useRef(onSendHeld);
+	tellHeld.current = onSendHeld;
+	useEffect(
+		() => () => {
+			if (sendHeld.current) tellHeld.current?.(false);
+		},
+		[],
+	);
 	useAreaFileDrops(
 		recipient?.files && !fixed
 			? (dropped) => {

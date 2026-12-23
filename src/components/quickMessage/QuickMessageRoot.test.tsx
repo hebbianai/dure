@@ -15,6 +15,8 @@ import {
 	settleQuickWindow,
 } from "@/test/quickMessageWindowFake";
 
+import { webkitClipboard } from "@/test/webkitPaste";
+
 const language = vi.hoisted(() => ({ value: "en", changed: new Set<() => void>() }));
 
 vi.mock("@/lib/ipc/quickMessage", async () => (await import("@/test/quickMessageWindowFake")).fakeQuickMessageIpc);
@@ -128,6 +130,24 @@ describe("the quick message box's window (#3098)", () => {
 		// A state that answers none of what was typed since leaves it.
 		await answerQuickWindow(state());
 		expect(field()).toHaveProperty("value", "Typed before");
+	});
+
+	it("holds no Send for a file any more once a language draws the box again: hidden after, it says it closed", async () => {
+		await show(state());
+		fireEvent.change(field(), { target: { value: "See this" } });
+		// A file whose reading does not end.
+		const arrayBuffer = () => new Promise<ArrayBuffer>(() => {});
+		const slow = { name: "notes.txt", type: "text/plain", size: 3, arrayBuffer };
+		fireEvent.paste(field(), { clipboardData: webkitClipboard({ files: [slow] }) });
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await settleQuickWindow();
+		act(() => {
+			language.value = "ko";
+			for (const changed of language.changed) changed();
+		});
+		await becomes("hidden");
+		expect(lastQuickKind()).toBe("closed");
+		expect(quickAsks().map((ask) => ask.kind)).not.toContain("send");
 	});
 
 	it("asks for the box's whole height, again only when the box changes, and scrolls in a window cut shorter", async () => {
