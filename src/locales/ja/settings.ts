@@ -378,7 +378,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.devices.paired": "ペアリング: {age}",
 	"settings.mobile.devices.neverConnected": "コード使用: {age}（未接続）",
 	"settings.mobile.answers.title": "{phone} があなたの代わりに答えようとしています",
-	"settings.mobile.answers.effect": "許可すると、エージェントの承認依頼や質問に答え、サーバーの鍵を受け入れられます。許可するまではできません。",
+	"settings.mobile.answers.effect": "許可すると、エージェントの承認依頼や質問に答え、サーバーの鍵を受け入れられます。",
 	"settings.mobile.answers.pairedBefore": "Dure が時刻を記録する前にペアリング",
 	"settings.mobile.answers.allow": "許可",
 	"settings.mobile.answers.remove": "削除",

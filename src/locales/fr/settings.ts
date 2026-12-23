@@ -378,7 +378,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.devices.paired": "Appairé {age}",
 	"settings.mobile.devices.neverConnected": "A utilisé un code {age}, pas encore connecté",
 	"settings.mobile.answers.title": "{phone} veut répondre à ta place",
-	"settings.mobile.answers.effect": "Il pourra alors approuver les demandes des agents, répondre à leurs questions et accepter des clés de serveur. Tant que tu ne l’autorises pas, il ne le peut pas.",
+	"settings.mobile.answers.effect": "Si tu l’autorises, il pourra approuver les demandes des agents, répondre à leurs questions et accepter des clés de serveur.",
 	"settings.mobile.answers.pairedBefore": "Appairé avant que Dure n’enregistre l’heure",
 	"settings.mobile.answers.allow": "Autoriser",
 	"settings.mobile.answers.remove": "Retirer",

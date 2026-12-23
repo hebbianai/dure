@@ -378,7 +378,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.devices.paired": "Pareado {age}",
 	"settings.mobile.devices.neverConnected": "Usou um código {age}, ainda não conectou",
 	"settings.mobile.answers.title": "{phone} quer responder por você",
-	"settings.mobile.answers.effect": "Assim ele poderá aprovar o que os agentes pedem, responder às perguntas deles e aceitar chaves de servidores. Até você permitir, ele não pode.",
+	"settings.mobile.answers.effect": "Se você permitir, ele poderá aprovar o que os agentes pedem, responder às perguntas deles e aceitar chaves de servidores.",
 	"settings.mobile.answers.pairedBefore": "Pareado antes de o Dure guardar a hora",
 	"settings.mobile.answers.allow": "Permitir",
 	"settings.mobile.answers.remove": "Remover",

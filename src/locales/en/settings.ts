@@ -381,7 +381,7 @@ export const settingsEnglishTranslations = {
 	"settings.mobile.devices.paired": "Paired {age}",
 	"settings.mobile.devices.neverConnected": "Used a code {age}, not connected yet",
 	"settings.mobile.answers.title": "{phone} wants to answer for you",
-	"settings.mobile.answers.effect": "It can then approve what agents ask, answer their questions and accept server keys. Until you allow it, it can't.",
+	"settings.mobile.answers.effect": "If you allow it, it can approve what agents ask, answer their questions and accept server keys.",
 	"settings.mobile.answers.pairedBefore": "Paired before Dure kept the time",
 	"settings.mobile.answers.allow": "Allow",
 	"settings.mobile.answers.remove": "Remove",

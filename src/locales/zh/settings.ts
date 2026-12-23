@@ -378,7 +378,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.devices.paired": "{age}配对",
 	"settings.mobile.devices.neverConnected": "{age}使用了二维码，尚未连接",
 	"settings.mobile.answers.title": "{phone} 想代你回答",
-	"settings.mobile.answers.effect": "允许后，它可以批准智能体的请求、回答它们的问题并接受服务器密钥。在你允许之前，它不能这样做。",
+	"settings.mobile.answers.effect": "允许后，它可以批准智能体的请求、回答它们的问题并接受服务器密钥。",
 	"settings.mobile.answers.pairedBefore": "在 Dure 记录时间之前配对",
 	"settings.mobile.answers.allow": "允许",
 	"settings.mobile.answers.remove": "移除",

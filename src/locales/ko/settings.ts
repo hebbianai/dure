@@ -378,7 +378,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.devices.paired": "{age} 페어링됨",
 	"settings.mobile.devices.neverConnected": "{age} 코드 사용, 아직 연결 안 됨",
 	"settings.mobile.answers.title": "{phone}에서 대신 답하려고 합니다",
-	"settings.mobile.answers.effect": "허용하면 에이전트가 요청한 승인과 질문에 답하고 서버 키를 수락할 수 있습니다. 허용하기 전에는 할 수 없습니다.",
+	"settings.mobile.answers.effect": "허용하면 에이전트가 요청한 승인과 질문에 답하고 서버 키를 수락할 수 있습니다.",
 	"settings.mobile.answers.pairedBefore": "Dure가 시각을 기록하기 전에 페어링됨",
 	"settings.mobile.answers.allow": "허용",
 	"settings.mobile.answers.remove": "제거",
