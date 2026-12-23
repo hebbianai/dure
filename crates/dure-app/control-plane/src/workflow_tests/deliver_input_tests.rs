@@ -400,6 +400,55 @@ async fn an_input_goes_to_the_runtime_that_replaced_the_one_it_was_sent_on() {
     assert!(chat.queue().await.is_empty());
 }
 
+#[tokio::test]
+async fn later_sends_wait_for_queued_input_after_runtime_replacement() {
+    let chat = Chat::working().await;
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    assert_eq!(
+        chat.asked("first", "one").await["result"]["delivery"],
+        "queued"
+    );
+    replace_runtime(
+        &chat.state,
+        &chat.conversation.binding,
+        chat.provider.clone(),
+    )
+    .await;
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let binding = chat.page().await.binding;
+    let conversations = &chat.state.agent_conversations;
+
+    // A new send arrives before the restarted runtime drains the queue.
+    assert_eq!(
+        chat.delivered_twice("second").await,
+        went("queued", "second")
+    );
+    assert_eq!(chat.queue().await, ["first", "second"]);
+    assert!(chat.provider.heard().is_empty());
+    conversations
+        .start_queued_turn(&binding)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(chat.provider.heard(), ["one"]);
+
+    // Once the first starts, a steer must still wait for the second.
+    assert_eq!(
+        chat.asked("third", "three").await["result"]["delivery"],
+        "queued"
+    );
+    assert_eq!(chat.queue().await, ["second", "third"]);
+    for _ in 0..2 {
+        conversations
+            .start_queued_turn(&binding)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(chat.provider.heard(), ["one", TEXT, "three"]);
+    assert!(chat.queue().await.is_empty());
+}
+
 /// A turn the provider refused to start is over: it is not queued behind the
 /// person's back, and the answer carries the provider's reason.
 #[tokio::test]

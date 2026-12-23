@@ -2951,6 +2951,7 @@ pub(crate) async fn record_turn_intent(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("record_agent_turn_intent", error))?;
+    crate::agent_queue::ensure_direct_input_order_on(&mut connection, intent, origin).await?;
     let result = record_turn_intent_on(&mut connection, intent).await?;
     if result.newly_prepared {
         crate::agent_person_inputs::record_on(&mut connection, intent, origin).await?;
@@ -3052,6 +3053,7 @@ pub(crate) async fn record_steer_intent(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("record_agent_steer_intent", error))?;
+    crate::agent_queue::ensure_direct_input_order_on(&mut connection, intent, origin).await?;
     let result = record_steer_intent_with_policy_on(&mut connection, intent, notice, false).await?;
     if result.newly_prepared {
         crate::agent_person_inputs::record_on(&mut connection, intent, origin).await?;
@@ -3077,6 +3079,7 @@ pub(crate) async fn record_background_steer_intent(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("record_agent_background_steer_intent", error))?;
+    crate::agent_queue::ensure_direct_input_order_on(&mut connection, intent, None).await?;
     let result = record_steer_intent_with_policy_on(&mut connection, intent, notice, true).await?;
     connection
         .commit()

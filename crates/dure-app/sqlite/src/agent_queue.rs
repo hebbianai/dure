@@ -329,6 +329,30 @@ pub(crate) async fn settle_for_selection_on(
     }
 }
 
+/// Check direct starts and steers in the transaction that journals them.
+/// New agent messages yield to the queue, including on a freshly registered
+/// runtime. A person's follow-up keeps its priority, and a replay must still
+/// return its original effect. Queue claims already select in sequence.
+pub(crate) async fn ensure_direct_input_order_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+    origin: Option<AgentInputOriginV1>,
+) -> Result<(), DomainStoreErrorV1> {
+    let session = &intent.interaction_session_id;
+    if origin != Some(AgentInputOriginV1::Person)
+        && has_pending_on(connection, session).await?
+        && turn_effect_on(connection, session, &intent.client_message_id)
+            .await?
+            .is_none()
+    {
+        return Err(conflict(
+            &intent.client_message_id,
+            "earlier input is waiting in the conversation queue",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn ensure_not_queued_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
