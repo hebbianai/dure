@@ -71,6 +71,7 @@ pub(crate) async fn list(
     let mut runs: Vec<_> = receipts.iter().map(run_entry).collect();
     pull_requests::attach_to_runs(store, &receipts, &mut runs).await;
     crate::agent_name::attach_to_runs(store, &mut runs).await;
+    crate::agent_lifecycle::attach_to_runs(store, &mut runs).await;
     let mut page =
         serde_json::json!({ "schemaVersion": 1, "runs": runs, "nextCursor": next_cursor });
     if let Some(notices) = pull_requests::observation_json(observations) {

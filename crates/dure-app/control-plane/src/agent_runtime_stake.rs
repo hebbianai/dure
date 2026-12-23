@@ -66,7 +66,10 @@ pub(super) async fn inspect(
 /// it counts until it is removed. One it started counts from its start: a
 /// worker whose brief waits behind a first-run question runs, though its
 /// launch is not finished, and one whose launch failed first never did.
-async fn manages(state: &ServiceState, manager: &AgentIdV1) -> Result<usize, BackendDispatchError> {
+pub(crate) async fn manages(
+    state: &ServiceState,
+    manager: &AgentIdV1,
+) -> Result<usize, BackendDispatchError> {
     let put_under: BTreeSet<AgentIdV1> = state
         .store
         .agents_put_under(manager)
