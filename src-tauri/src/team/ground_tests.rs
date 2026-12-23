@@ -27,7 +27,6 @@ fn messages_on(messages: Vec<Message>, more: bool) -> Value {
         progress: None,
         more,
         following: None,
-        progress: None,
     }))
 }
 

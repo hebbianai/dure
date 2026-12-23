@@ -872,7 +872,6 @@ fn a_page_with_more_than_was_asked_keeps_the_end_its_range_reads_from() {
                 progress: None,
                 more: false,
                 following: None,
-                progress: None,
             })),
         ));
         let read = client

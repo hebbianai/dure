@@ -2083,7 +2083,6 @@ fn a_timeline_page_after_a_number_with_no_more_covers_up_to_what_was_verified() 
             progress: None,
             more: false,
             following: None,
-            progress: None,
         },
     ));
     host.then(opens(4, last_page));
@@ -2359,7 +2358,6 @@ fn a_memory_that_does_not_hold_reads_nothing_back_and_one_begun_again_does() {
             progress: None,
             more: false,
             following: None,
-            progress: None,
         };
         opens(uses, answered(Answer::Messages(page)))
     };

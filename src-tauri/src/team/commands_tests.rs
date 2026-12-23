@@ -1705,7 +1705,6 @@ fn a_window_is_told_a_watched_reply_with_its_root_and_place() {
                 progress: None,
                 more: false,
                 following: None,
-                progress: None,
             })
         ).unwrap() }),
     ));

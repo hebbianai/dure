@@ -780,7 +780,6 @@ pub(super) fn messages_page(messages: Vec<Message>) -> Value {
         progress: None,
         more: true,
         following: None,
-        progress: None,
     }))
 }
 
