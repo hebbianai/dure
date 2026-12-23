@@ -43,7 +43,7 @@ pub(super) fn serve(
     request: HubRequest,
     hub: &ServedHub<'_>,
 ) {
-    let may_answer = hub.takes_every_answer || device.answers_allowed_at_ms.is_some();
+    let may_answer = device.answers_allowed_at_ms.is_some();
     if !may_answer && let Some((framed, name)) = may_answer::refusal(&request) {
         write_frame(&mut tls, framed, name);
         return;

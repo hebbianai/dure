@@ -25,7 +25,7 @@ vi.mock("@/lib/agents/folderQuestions", async (original) => ({
 vi.mock("@/components/settings/usePhonesToAllow", () => ({
 	usePhonesToAllow: (asking: boolean) => ({
 		phones: mocks.phones(asking),
-		read: async () => {},
+		failed: async () => {},
 		answered: async () => {},
 	}),
 }));

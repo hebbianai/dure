@@ -123,14 +123,138 @@ async fn a_hosts_own_hub_pairs_phones_by_code_alone() {
         devices["devices"][0]["known_as"],
         serde_json::to_value(at_the_laptop()).unwrap()
     );
-    // No app could ask the person about this phone, and none is told to.
-    assert_eq!(devices["devices"][0].get("answers_allowed"), None);
     assert_eq!(phone.catalog().await.layout, None);
+    // The person's own computer asks about it once it has connected, and tells
+    // this hub.
+    let devices = operation(&service, DEVICES, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(devices["devices"][0]["answers_allowed"], false);
 
     for channel in ["stable", "dev"] {
         let refused = attach(&service, channel).await.expect_err("no app's");
         assert!(matches!(refused, AttachError::Refused(Refusal::NotOwner)));
     }
+    service.shutdown().await;
+}
+
+/// What the app with the key of `seed` sends when the person answers.
+fn signed(seed: u8, server_id: &Value, device_id: &Value, allow: bool, at_ms: u64) -> Value {
+    use ring::signature::{Ed25519KeyPair, KeyPair as _};
+    let (server_id, device_id) = (server_id.as_str().unwrap(), device_id.as_str().unwrap());
+    let key = Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap();
+    let bytes = dure_phone_hub::signed_answers::signed_bytes(server_id, device_id, allow, at_ms);
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+    json!({
+        "schemaVersion": 1,
+        "deviceId": device_id,
+        "allow": allow,
+        "atMs": at_ms,
+        "key": hex(key.public_key().as_ref()),
+        "signature": hex(key.sign(&bytes).as_ref()),
+    })
+}
+
+/// The app with the key of `seed` puts its key there, as it does over SSH.
+fn put_key(dure_home: &Path, seed: u8) {
+    let key = signed(seed, &json!(""), &json!(""), true, 0)["key"].clone();
+    let file = dure_home.join(dure_phone_hub::signed_answers::KEY_FILE);
+    crate::private_record::write(&file, &json!({ "key": key })).unwrap();
+}
+
+/// A Host's phone may answer for the person once the app whose key is there says
+/// so, signed for this hub. No request puts a key there, and each answer counts
+/// once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosts_phone_answers_once_the_persons_app_signed_for_it() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    let server = turn_on_host(&service, &relay()).await["serverId"].clone();
+    let code = draw(&service).await;
+    let device = &code["deviceId"];
+    let allowed = async || {
+        let devices = operation(&service, DEVICES, json!({ "schemaVersion": 1 })).await;
+        devices["devices"][0]["answers_allowed"].clone()
+    };
+    let refused = async |body: Value| refused(&service, PHONE_ANSWERS, body).await;
+    put_key(dure_home.path(), 1);
+    // Whoever reads the code is not known yet, so nobody can be allowed.
+    let unread = refused(signed(1, &server, device, true, 5)).await;
+    assert_eq!(unread, "phone_answers_phone_unknown");
+    let phone = Phone::redeeming_as(&code, "Pixel", None).await.unwrap();
+    phone.catalog().await;
+
+    let key_file = dure_home
+        .path()
+        .join(dure_phone_hub::signed_answers::KEY_FILE);
+    std::fs::remove_file(&key_file).unwrap();
+    let no_key = refused(signed(1, &server, device, true, 5)).await;
+    assert_eq!(no_key, "phone_answers_no_key");
+    assert!(!key_file.exists());
+    assert_eq!(allowed().await, false);
+
+    put_key(dure_home.path(), 1);
+    let mut changed = signed(1, &server, device, false, 5);
+    changed["allow"] = json!(true);
+    let elsewhere = signed(1, &json!("another-server"), device, true, 5);
+    for body in [changed, elsewhere] {
+        assert_eq!(refused(body).await, "phone_answers_not_signed");
+    }
+    let other = refused(signed(2, &server, device, true, 5)).await;
+    assert_eq!(other, "phone_answers_other_app");
+    assert_eq!(allowed().await, false);
+
+    let allow = signed(1, &server, device, true, 5);
+    // The second is the first sent again, as when its reply was lost.
+    for _ in 0..2 {
+        operation(&service, PHONE_ANSWERS, allow.clone()).await;
+        assert_eq!(allowed().await, true);
+    }
+    operation(
+        &service,
+        PHONE_ANSWERS,
+        signed(1, &server, device, false, 6),
+    )
+    .await;
+    // The answer before, sent again.
+    assert_eq!(refused(allow).await, "phone_answers_clock_behind");
+    assert_eq!(allowed().await, false);
+
+    // The person replaced the key with another app's.
+    put_key(dure_home.path(), 2);
+    let before = refused(signed(1, &server, device, true, 7)).await;
+    assert_eq!(before, "phone_answers_other_app");
+    // Its clock is behind the first one's.
+    operation(&service, PHONE_ANSWERS, signed(2, &server, device, true, 3)).await;
+    assert_eq!(allowed().await, true);
+    // With the first one's back, its old answers still don't count.
+    put_key(dure_home.path(), 1);
+    let repeated = refused(signed(1, &server, device, true, 5)).await;
+    assert_eq!(repeated, "phone_answers_clock_behind");
+
+    // A key file that others may write, or a link, is one the app can replace.
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let loose = refused(signed(1, &server, device, true, 9)).await;
+    assert_eq!(loose, "phone_answers_other_app");
+    let linked = dure_home.path().join("linked");
+    std::fs::rename(&key_file, &linked).unwrap();
+    std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&linked, &key_file).unwrap();
+    let link = refused(signed(1, &server, device, true, 9)).await;
+    assert_eq!(link, "phone_answers_other_app");
+    service.shutdown().await;
+}
+
+/// An app's hub takes no such answer: its app writes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_apps_hub_takes_no_signed_answer() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    let server = turn_on(&service, &relay()).await["serverId"].clone();
+    let body = signed(1, &server, &json!("device_1"), true, 5);
+    assert_eq!(
+        refused(&service, PHONE_ANSWERS, body).await,
+        CHOICES_FROM_SCREEN
+    );
     service.shutdown().await;
 }
 

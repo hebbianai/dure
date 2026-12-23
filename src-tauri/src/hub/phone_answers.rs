@@ -1,15 +1,30 @@
 //! Whether a paired phone may answer for the person, as they choose on the main
 //! window's card.
 //!
-//! The backend that hosts the phones takes no such request, and neither do the
-//! CLI's control server and the phones themselves: only this command writes it, to
-//! the phone's own entry of the device list, where the hub reads it for each
-//! connection (`dure_phone_hub::devices`).
+//! For a phone of this computer only this app writes it, to the phone's own entry
+//! of the device list, where the hub reads it for each connection
+//! (`dure_phone_hub::devices`). The backend takes no such request, and neither do
+//! the CLI's control server and the phones themselves.
+//!
+//! A full Host's own hub has no app beside it. It takes the answer from its
+//! backend's `phone_hub.phone_answers`, signed by this app with a key it made for
+//! that ([`AppKey`]). It goes by the key that this app put there over SSH
+//! (`host_key.rs`).
 
+use super::backend_hub::BackendHubError;
+use super::host_hub::{HostHub, HostHubFailure};
+use super::host_key;
 use super::kept::Kept;
+use crate::dure_backend_transport::{DureBackendTransportState, OneMachine};
+use crate::team::AppKey;
 use dure_phone_hub::devices::{DeviceRegistry, PairedDevice, HOME_DIRECTORY};
+use dure_phone_hub::signed_answers::signed_bytes;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+use tauri::Manager as _;
 
 /// The phones whose codes this app drew, so the card can say where a phone came
 /// from. The list of the backend can't say so: others may have asked it for one.
@@ -27,7 +42,7 @@ struct Drawn {
 }
 
 /// A paired phone as the windows list it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct ListedPhone {
     #[serde(flatten)]
     phone: PairedDevice,
@@ -81,6 +96,175 @@ pub(crate) async fn hub_phone_answers<R: tauri::Runtime>(
     .map_err(|error| format!("hub_phone_answers_failed: {error}"))?
 }
 
+/// The key this app signs its answers for Hosts with.
+const SIGNER_FILE: &str = "hub-answers-signer.json";
+
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Signer {
+    /// Its public half, by the class of the store that keeps the other: a
+    /// development build never asks for a release's key.
+    keys: BTreeMap<String, String>,
+    /// When the last answer was signed. A Host takes only a newer one, also where
+    /// this computer's clock was set back.
+    last_at_ms: u64,
+}
+
+pub(super) struct SignedAnswer {
+    pub(super) at_ms: u64,
+    pub(super) key: String,
+    pub(super) signature: String,
+}
+
+/// What a Host's backend refuses with while no app's key is there.
+const NO_KEY: &str = "phone_answers_no_key";
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0))
+}
+
+static MAKING: Mutex<()> = Mutex::new(());
+
+fn signer(app_data: &Path) -> Kept<Signer> {
+    Kept::new(app_data, SIGNER_FILE, "the key for servers' phones")
+}
+
+/// This app's key, made and written down where it has none.
+fn app_key(app_data: &Path) -> Result<AppKey, String> {
+    // Of two that find none at once, both go by the one that is made.
+    let _one_at_a_time = MAKING.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept = signer(app_data);
+    let known = kept.read()?.keys;
+    let key = AppKey::open_or_make(app_data, |class| known.get(class).cloned())
+        .map_err(|error| error.to_string())?;
+    kept.change(|signer| {
+        signer.keys.insert(key.kept_as(), key.public());
+    })?;
+    Ok(key)
+}
+
+/// This app has just set up or updated the backend `profile_id` reaches: put its
+/// key there, unless another app's is there. Where that fails, the first answer
+/// about a phone there does it.
+pub(crate) async fn put_key_on_host(app: &tauri::AppHandle, profile_id: &str) {
+    let put = async {
+        let app_data = super::commands::hub_root(app).map_err(unprepared)?;
+        let key = in_the_keystore(move || app_key(&app_data).map(|key| key.public())).await;
+        let key = key.map_err(unprepared)?;
+        host_key::put(&machine(app, profile_id).await?, &key, false).await
+    };
+    if let Err(failure) = put.await {
+        eprintln!(
+            "[hub] this app's key was not put on a server: {}",
+            failure.message
+        );
+    }
+}
+
+/// Run `work`, which the system's keychain may hold up, off the async runtime.
+async fn in_the_keystore<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn unprepared(why: String) -> HostHubFailure {
+    HostHubFailure::new("host_hub_computer_not_ready", why)
+}
+
+async fn machine<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    profile_id: &str,
+) -> Result<OneMachine, HostHubFailure> {
+    let backends = app
+        .try_state::<DureBackendTransportState>()
+        .ok_or_else(|| {
+            HostHubFailure::new("backend_transport_unavailable", "this app has no backend")
+        })?;
+    let machine = backends.one_machine(profile_id).await;
+    machine.map_err(|error| BackendHubError::from_transport(&error).into())
+}
+
+/// Sign, for the hub `server_id` alone, what the person answered at `now_ms`.
+fn sign(
+    app_data: &Path,
+    server_id: &str,
+    device_id: &str,
+    allow: bool,
+    now_ms: u64,
+) -> Result<SignedAnswer, String> {
+    let key = app_key(app_data)?;
+    let mut at_ms = now_ms;
+    signer(app_data).change(|signer| {
+        at_ms = now_ms.max(signer.last_at_ms + 1);
+        signer.last_at_ms = at_ms;
+    })?;
+    let signature = key
+        .sign(&signed_bytes(server_id, device_id, allow, at_ms))
+        .map_err(|error| error.to_string())?;
+    Ok(SignedAnswer {
+        at_ms,
+        key: key.public(),
+        signature,
+    })
+}
+
+/// The person pressed Allow, or Don't allow, for a phone of the full Host that
+/// the backend profile `profile_id` reaches. With `replace`, the card said that the
+/// Host goes by another app, and they chose this one instead.
+#[tauri::command]
+pub(crate) async fn hub_host_phone_answers<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    profile_id: String,
+    device_id: String,
+    allow: bool,
+    replace: bool,
+) -> Result<(), HostHubFailure> {
+    crate::folder_trust::main_window_only(&window, "hub_host_phone_answers")
+        .map_err(|why| HostHubFailure::new("full_window_required", why))?;
+    let app = window.app_handle();
+    let app_data = super::commands::hub_root(app).map_err(unprepared)?;
+    let machine = machine(app, &profile_id).await?;
+    let hub = HostHub::through(&machine);
+    let answer = || {
+        hub.decide_answers(&device_id, allow, |server_id| {
+            let (app_data, device_id) = (app_data.clone(), device_id.clone());
+            in_the_keystore(move || sign(&app_data, &server_id, &device_id, allow, now_ms()))
+        })
+    };
+    let put = || async {
+        let app_data = app_data.clone();
+        let key = in_the_keystore(move || app_key(&app_data).map(|key| key.public())).await;
+        host_key::put(&machine, &key.map_err(unprepared)?, replace).await
+    };
+    answer_with_key(replace, answer, put).await
+}
+
+/// Give `answer`, after `put` put this app's key there where the person replaces
+/// another's, or where the Host has none: its backend was set up before an app did.
+async fn answer_with_key<A, P>(
+    replace: bool,
+    answer: impl Fn() -> A,
+    put: impl FnOnce() -> P,
+) -> Result<(), HostHubFailure>
+where
+    A: Future<Output = Result<(), HostHubFailure>>,
+    P: Future<Output = Result<(), HostHubFailure>>,
+{
+    if !replace {
+        match answer().await {
+            Err(failure) if failure.code == NO_KEY => {}
+            answered => return answered,
+        }
+    }
+    put().await?;
+    answer().await
+}
+
 fn decide(phones: &DeviceRegistry, device_id: &str, allow: bool) -> Result<(), String> {
     let failed = |error| format!("hub_phone_answers_failed: {error}");
     // Looked at first: a home without phones gets no lock file from here.
@@ -120,6 +304,82 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(listed()[0]["drawn_here"], false, "the oldest went");
+    }
+
+    /// What was done, in order, where the Host answers with `codes` ("" for yes).
+    async fn done(replace: bool, codes: &[&'static str], put: &'static str) -> (String, String) {
+        let done = std::sync::Mutex::new((String::new(), codes.iter()));
+        let said = |code: &str| match code {
+            "" => Ok(()),
+            code => Err(HostHubFailure::new(code, "")),
+        };
+        let answer = || async {
+            let mut done = done.lock().unwrap();
+            done.0.push_str("answer ");
+            said(done.1.next().unwrap())
+        };
+        let place = || async {
+            done.lock().unwrap().0.push_str("put ");
+            said(put)
+        };
+        let ended = answer_with_key(replace, answer, place).await;
+        let did = done.lock().unwrap().0.trim().to_owned();
+        (
+            did,
+            ended.err().map_or(String::new(), |failure| failure.code),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_key_goes_to_a_host_only_where_it_has_none_or_the_person_replaces_it() {
+        let other = "phone_answers_other_app";
+        for (replace, codes, put, did, ended) in [
+            (false, &[""][..], "", "answer", ""),
+            (false, &[other], "", "answer", other),
+            (false, &[NO_KEY, ""], "", "answer put answer", ""),
+            (false, &[NO_KEY, other], "", "answer put answer", other),
+            (false, &[NO_KEY], "unreachable", "answer put", "unreachable"),
+            (true, &[""], "", "put answer", ""),
+            (true, &[], "unreachable", "put", "unreachable"),
+        ] {
+            let was = done(replace, codes, put).await;
+            assert_eq!(was, (did.to_owned(), ended.to_owned()));
+        }
+    }
+
+    #[test]
+    fn the_first_answers_at_once_are_signed_by_one_key() {
+        let app_data = tempfile::tempdir().unwrap();
+        let first = || sign(app_data.path(), "server-1", "device_1", true, 1).unwrap();
+        let (one, other) = std::thread::scope(|scope| {
+            let one = scope.spawn(first);
+            let other = scope.spawn(first);
+            (one.join().unwrap(), other.join().unwrap())
+        });
+        assert_eq!(one.key, other.key);
+        assert_ne!(one.at_ms, other.at_ms);
+    }
+
+    #[test]
+    fn an_answer_for_a_host_is_signed_by_one_key_and_newer_than_the_last() {
+        use dure_team::identity::{PublicKey, Signature};
+        let app_data = tempfile::tempdir().unwrap();
+        let signed = |now_ms| {
+            let answer = sign(app_data.path(), "server-1", "device_1", true, now_ms).unwrap();
+            assert!(crate::team::verify(
+                &PublicKey::parse(&answer.key).unwrap(),
+                &signed_bytes("server-1", "device_1", true, answer.at_ms),
+                &Signature::parse(&answer.signature).unwrap(),
+            ));
+            (answer.key, answer.at_ms)
+        };
+        let (key, first) = signed(100);
+        assert_eq!(first, 100);
+        // The clock was set back.
+        assert_eq!(signed(40), (key.clone(), 101));
+        // The key is gone, and Hosts that went by it don't go by the next.
+        std::fs::remove_dir_all(app_data.path().join("app-keys")).unwrap();
+        assert_ne!(signed(200).0, key);
     }
 
     #[test]

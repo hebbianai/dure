@@ -72,6 +72,7 @@ pub mod session_account;
 pub mod session_file;
 mod session_route;
 mod shown_text;
+pub mod signed_answers;
 pub mod ssh_key_asks;
 pub mod start_agent;
 pub mod team_gate;

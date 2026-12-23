@@ -2,11 +2,18 @@
 // settingsOpen 상태는 Sidebar 로컬이라 다른 컴포넌트(예: DesktopBar 사용량
 // 배지)에서 직접 열 수 없다 — 가벼운 CustomEvent로 요청만 보낸다.
 
+import type { PairedDevice } from "@/lib/ipc/system";
 import type { Provider } from "@/types";
 
 const OPEN_SETTINGS_EVENT = "dure:open-settings";
 const CLOSE_SETTINGS_EVENT = "dure:close-settings";
 const ASK_ABOUT_PHONE_EVENT = "dure:ask-about-phone";
+
+/** A phone the person is asked about: this computer's, or the server's it is
+ *  paired with. */
+export interface PhoneToAllow extends PairedDevice {
+  readonly server?: { readonly profileId: string; readonly name: string };
+}
 
 export interface OpenSettingsTarget {
   readonly server?: string;
@@ -40,14 +47,14 @@ export function closeSettings(): void {
 
 /** Closes Settings and has the main window's card ask whether this phone may
  * answer for the person. The card alone writes the answer. */
-export function askAboutPhone(deviceId: string): void {
+export function askAboutPhone(phone: PhoneToAllow): void {
   closeSettings();
-  window.dispatchEvent(new CustomEvent(ASK_ABOUT_PHONE_EVENT, { detail: deviceId }));
+  window.dispatchEvent(new CustomEvent(ASK_ABOUT_PHONE_EVENT, { detail: phone }));
 }
 
 /** Subscribes the card to what {@link askAboutPhone} asks; returns the unsubscribe. */
-export function onAskAboutPhone(cb: (deviceId: string) => void): () => void {
-  const handler = (e: Event) => cb((e as CustomEvent<string>).detail);
+export function onAskAboutPhone(cb: (phone: PhoneToAllow) => void): () => void {
+  const handler = (e: Event) => cb((e as CustomEvent<PhoneToAllow>).detail);
   window.addEventListener(ASK_ABOUT_PHONE_EVENT, handler);
   return () => window.removeEventListener(ASK_ABOUT_PHONE_EVENT, handler);
 }
