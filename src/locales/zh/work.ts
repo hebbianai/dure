@@ -64,6 +64,7 @@ export const work: Record<string, string> = {
 	"work.new.chooseFolder": "选择文件夹…",
 	"work.new.name": "智能体名称",
 	"work.new.named": "名称：{name}",
+	"work.new.namedAfterTask": "名称：取自任务",
 	"work.new.placeholder": "需要做什么？",
 	"work.new.hasLead": "{project}已有负责人。",
 	"work.new.writeToLead": "写给{name}",

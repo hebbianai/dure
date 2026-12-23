@@ -60,7 +60,7 @@ bridge.invoke = async (command, args = {}) => {
  if (command === "dure_backend_route_assert") return route;
  if (command === "dure_backend_request") {
   if (args.operation === "agent_spawn.start") throw new Error("Capture never starts an agent");
-  if (args.operation === "agent_spawn.suggest_name") return answer({ schemaVersion: 1, name: "find-slow-tests" });
+  if (args.operation === "agent_spawn.suggest_name") return answer({ schemaVersion: 1, name: "Find slow tests" });
   if (args.operation === "provider_recovery.get") return answer({ schemaVersion: 1, providerId: "codex", policy: null, profiles: [{ schemaVersion: 1, providerId: "codex", referenceId: "codex-personal", credentialGeneration: "credential-1" }], logins: [{ credentialGeneration: "credential-1", signedIn: true }] });
   if (args.operation === "provider_catalog.read") return answer({ schemaVersion: 1, models: [] });
  }

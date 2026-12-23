@@ -64,6 +64,7 @@ export const work: Record<string, string> = {
 	"work.new.chooseFolder": "폴더 선택…",
 	"work.new.name": "에이전트 이름",
 	"work.new.named": "이름: {name}",
+	"work.new.namedAfterTask": "이름: 작업 내용에서 따옴",
 	"work.new.placeholder": "어떤 작업이 필요한가요?",
 	"work.new.hasLead": "{project}에 리드가 있습니다.",
 	"work.new.writeToLead": "{name}에게 쓰기",

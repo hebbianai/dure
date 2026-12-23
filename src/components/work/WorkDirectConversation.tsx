@@ -92,9 +92,9 @@ import type { Agent } from "@/types";
 
 /** The new Work screen's main area (#2651): the person's conversation with
  * the agent of the row the list shows, and its work beside it when asked.
- * Until the agent wrote to the person, a local Claude, Codex or Pi terminal
- * shows its work, with its timeline and its own box; any other agent shows
- * a box whose first send opens their conversation (#3111). */
+ * Until the agent writes to the person, Work shows the agent's own work
+ * where Conversation is offered. Otherwise the first send opens their
+ * conversation (#3111). */
 export function WorkDirectConversation({
 	row,
 	reading = false,
@@ -698,7 +698,7 @@ function DirectTimeline({
 				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} />} />}
 				onOpenTerminal={onOpenTerminal}
 			/>
-			{startedHere && <p className="m-0 px-4 pb-2 text-meta text-muted-foreground">{t("work.new.started", { name: started.name, place: started.place })}</p>}
+			{startedHere && <p className="m-0 px-4 pb-2 text-meta text-muted-foreground">{t("work.new.started", { name: name || started.name, place: started.place })}</p>}
 			{/* The box comes with the conversation: one that is not read has none,
 			    as one its workspace has yet to list. What was read stays while
 			    its backend is away, and says so over the box. */}

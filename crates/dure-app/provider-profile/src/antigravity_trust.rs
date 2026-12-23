@@ -330,7 +330,7 @@ pub(crate) fn release(dure_home: &Path, folder: &str) -> Result<(), String> {
 /// Whether nobody but the user (and root) can put another folder at `worktree`'s
 /// path: its parent is the user's own, closed to others and not a shared folder
 /// like /tmp, and no folder above lets others swap what lies below it.
-fn require_only_the_user_can_replace(worktree: &Path) -> Result<(), String> {
+pub(crate) fn require_only_the_user_can_replace(worktree: &Path) -> Result<(), String> {
     let user = unsafe { libc::geteuid() };
     for (above, folder) in worktree.ancestors().skip(1).enumerate() {
         let metadata = std::fs::symlink_metadata(folder).map_err(|error| error.to_string())?;
@@ -343,7 +343,7 @@ fn require_only_the_user_can_replace(worktree: &Path) -> Result<(), String> {
         };
         if !safe {
             return Err(format!(
-                "the worktree is outside the repository, and others can change {}",
+                "others can change {}, which it is in",
                 folder.display()
             ));
         }

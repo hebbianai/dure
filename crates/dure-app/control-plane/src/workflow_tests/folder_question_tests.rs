@@ -556,18 +556,233 @@ async fn a_retry_waits_unless_its_try_had_the_same_folder_and_account() {
     assert_eq!(held, Ok(FolderHold::Anywhere));
 }
 
-/// Nobody is asked about the empty folder Dure made for one Chat.
+/// The same backend with Claude's own record in the person's home, which trusts
+/// nothing yet.
+fn with_claudes_record(on: &mut Untrusting) {
+    let home = on._root.path().canonicalize().unwrap();
+    fs::write(home.join(".claude.json"), r#"{"projects":{}}"#).unwrap();
+    on.state.credential_profiles =
+        Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+            home.clone(),
+            Arc::clone(&on.state.store),
+            Arc::new(NativeProviderCredentialProfileLaunchPreparer::new(
+                home.clone(),
+                Some(home),
+            )),
+        ));
+}
+
+/// The folders Claude's record trusts.
+fn trusted(on: &Untrusting) -> Vec<String> {
+    let record = fs::read(on._root.path().join(".claude.json")).unwrap();
+    let record: Value = serde_json::from_slice(&record).unwrap();
+    let projects = record["projects"].as_object().unwrap();
+    projects
+        .iter()
+        .filter(|(_, project)| project["hasTrustDialogAccepted"] == true)
+        .map(|(folder, _)| folder.clone())
+        .collect()
+}
+
+fn terminal(key: &str) -> Value {
+    let mut request = note(key, json!({"kind":"no_project"}));
+    request["providerId"] = json!("claude");
+    request
+}
+
+/// Where a start without a project will run, before anything is made there.
+async fn planned_folder(state: &ServiceState, request: &Value) -> PathBuf {
+    let mut prepare = request.clone();
+    prepare["prepareOnly"] = json!(true);
+    let planned = start(state, prepare).await.unwrap();
+    planned["place"]["path"].as_str().unwrap().into()
+}
+
+/// Nobody is asked about a folder Dure just made: only that one is trusted, and
+/// before its agent launches.
+#[cfg(unix)]
 #[tokio::test]
-async fn a_chat_in_the_folder_dure_made_for_it_does_not_wait() {
-    let on = untrusting_chat(None).await;
+async fn an_agents_own_new_folder_is_trusted_before_it_launches() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut on = untrusting_chat(None).await;
+    with_claudes_record(&mut on);
     let state = &on.state;
     let _app = state.folder_questions.changes().feed();
-    let started = start(state, chat("own", json!({"kind":"no_project"})))
+    let started = start(state, chat("chat", json!({"kind":"no_project"})))
         .await
         .unwrap();
     let error = &started["receipt"]["recovery"]["error_code"];
     assert_eq!(error, "chat_fixture_ended", "{started}");
+    let folder = started["place"]["path"].as_str().unwrap().to_string();
+    assert_eq!(trusted(&on), [folder.as_str()]);
+    let mode = fs::metadata(&folder).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+
+    let started = start(state, terminal("terminal")).await.unwrap();
+    assert_eq!(started["receipt"]["state"], "succeeded", "{started}");
+    assert_eq!(on.launcher.requests().len(), 1);
+    let mut both = vec![folder, started["place"]["path"].as_str().unwrap().into()];
+    both.sort();
+    assert_eq!(trusted(&on), both);
     assert!(questions(state).await.is_empty());
+}
+
+/// A folder that was there already, also an empty one, is asked about.
+#[tokio::test]
+async fn an_agents_own_folder_that_was_there_already_waits() {
+    let mut on = untrusting().await;
+    with_claudes_record(&mut on);
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let request = terminal("there");
+    let folder = planned_folder(state, &request).await;
+    fs::create_dir_all(&folder).unwrap();
+    let waiting = start(state, request).await.unwrap();
+    let error = &waiting["receipt"]["recovery"]["error_code"];
+    assert_eq!(error, WAITING, "{waiting}");
+    assert_eq!(questions(state).await[0]["folder"], json!(folder));
+    assert!(trusted(&on).is_empty());
+}
+
+/// So is one Dure makes where a link leads somewhere else.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_folder_below_a_linked_agents_folder_waits() {
+    let mut on = untrusting().await;
+    with_claudes_record(&mut on);
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    fs::create_dir_all(state.agent_directory_root.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&on.folder, &state.agent_directory_root).unwrap();
+    let waiting = start(state, terminal("linked")).await.unwrap();
+    let error = &waiting["receipt"]["recovery"]["error_code"];
+    assert_eq!(error, WAITING, "{waiting}");
+    assert!(trusted(&on).is_empty());
+}
+
+/// An earlier version left its folders open to the user's group, by their umask.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_folder_is_trusted_once_only_the_user_can_replace_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut on = untrusting().await;
+    with_claudes_record(&mut on);
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let agents = &state.agent_directory_root;
+    fs::create_dir_all(agents).unwrap();
+    let both = [agents.as_path(), agents.parent().unwrap()];
+    for folder in both {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o775)).unwrap();
+    }
+    start(state, terminal("closed")).await.unwrap();
+    assert_eq!(on.launcher.requests().len(), 1);
+    assert_eq!(trusted(&on).len(), 1);
+    for folder in both {
+        let mode = fs::metadata(folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+
+    // With something of the person's beside it, the one above stays as it is.
+    let above = both[1];
+    fs::write(above.join("theirs"), "").unwrap();
+    fs::set_permissions(above, fs::Permissions::from_mode(0o775)).unwrap();
+    let waiting = start(state, terminal("shared")).await.unwrap();
+    let error = &waiting["receipt"]["recovery"]["error_code"];
+    assert_eq!(error, WAITING, "{waiting}");
+    let mode = fs::metadata(above).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o775);
+}
+
+/// Another folder in its place is not trusted, also when the entry for the
+/// first can't be taken out now.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_in_place_of_a_made_one_is_not_trusted() {
+    let mut on = untrusting().await;
+    with_claudes_record(&mut on);
+    let home = on._root.path().canonicalize().unwrap();
+    let state = &on.state;
+    let started = start(state, terminal("replaced")).await.unwrap();
+    let folder = PathBuf::from(started["place"]["path"].as_str().unwrap());
+    let claude = ProviderIdV1::new("claude").unwrap();
+    let profile = AgentExecutionProfileV1::ProviderDefault;
+    let reads = || {
+        let profiles = &state.credential_profiles;
+        profiles.workspace_trusted(&claude, &profile, &folder)
+    };
+    assert_eq!(reads().await, Ok(true));
+    fs::rename(&folder, home.join("moved")).unwrap();
+    fs::create_dir(&folder).unwrap();
+    let record = home.join(".claude.json");
+    let written = fs::read(&record).unwrap();
+    fs::write(&record, "{").unwrap();
+    assert_eq!(reads().await, Ok(false));
+    fs::write(&record, written).unwrap();
+    assert_eq!(reads().await, Ok(false));
+    assert!(trusted(&on).is_empty());
+}
+
+/// Trust for that folder goes with its agent, and a later start there asks.
+#[tokio::test]
+async fn discarding_a_start_takes_back_the_trust_for_its_folder() {
+    let mut on = untrusting().await;
+    with_claudes_record(&mut on);
+    *on.launcher.outcomes.lock().unwrap() = [LaunchOutcome::Fail("launch_failed")].into();
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let failed = start(state, terminal("ends")).await.unwrap();
+    assert_eq!(trusted(&on).len(), 1, "{failed}");
+    let run = recorded(state, "ends").await;
+    discard(state, &json!(run.operation_id)).await.unwrap();
+    assert!(trusted(&on).is_empty());
+    let folder = failed["place"]["path"].as_str().unwrap();
+    assert!(Path::new(folder).is_dir());
+    let hold = start(state, claude("later", folder)).await.unwrap();
+    assert_eq!(hold["receipt"]["recovery"]["error_code"], WAITING, "{hold}");
+    assert!(trusted(&on).is_empty());
+}
+
+#[tokio::test]
+async fn removing_an_agent_takes_back_the_trust_for_its_folder() {
+    let mut on = untrusting().await;
+    with_claudes_record(&mut on);
+    let state = &on.state;
+    let (agent, _provider) = super::super::child_result_delivery_tests::chat_agent(
+        state,
+        "removed-agent",
+        "Removed agent",
+        "removed-conversation",
+        "removed-interaction",
+    )
+    .await;
+    let folder = on._root.path().canonicalize().unwrap().join("made");
+    let mut private = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private.create(&folder).unwrap();
+    state
+        .credential_profiles
+        .trust_made_folder(
+            &agent.binding.agent_id,
+            &ProviderIdV1::new("claude").unwrap(),
+            &AgentExecutionProfileV1::ProviderDefault,
+            &folder,
+        )
+        .await;
+    assert_eq!(trusted(&on), [folder.to_str().unwrap()]);
+    agent.stop(state).await;
+    assert_eq!(trusted(&on).len(), 1, "a stopped agent can go on there");
+    let body = crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+        schema_version: 1,
+        agent_id: agent.binding.agent_id.clone(),
+    };
+    crate::agent_runtime_remove_apply::apply(state, "remove", body)
+        .await
+        .unwrap();
+    assert!(trusted(&on).is_empty());
 }
 
 /// A link in that folder's place starts the Chat in a folder Dure didn't make.
@@ -578,10 +793,7 @@ async fn a_chat_with_no_project_waits_in_any_other_folder() {
     let state = &on.state;
     let _app = state.folder_questions.changes().feed();
     let request = chat("linked", json!({"kind":"no_project"}));
-    let mut prepare = request.clone();
-    prepare["prepareOnly"] = json!(true);
-    let planned = start(state, prepare).await.unwrap();
-    let own = PathBuf::from(planned["place"]["path"].as_str().unwrap());
+    let own = planned_folder(state, &request).await;
     fs::create_dir_all(own.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&on.folder, &own).unwrap();
     let started = start(state, request).await.unwrap();
@@ -594,7 +806,8 @@ async fn a_chat_with_no_project_waits_in_any_other_folder() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_retry_waits_where_a_link_took_the_place_of_its_folder() {
-    let on = untrusting_chat(None).await;
+    let mut on = untrusting_chat(None).await;
+    with_claudes_record(&mut on);
     let state = &on.state;
     let _app = state.folder_questions.changes().feed();
     let request = chat("swapped", json!({"kind":"no_project"}));

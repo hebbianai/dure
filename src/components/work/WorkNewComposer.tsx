@@ -54,6 +54,7 @@ import {
 import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import { startFailureDetails } from "@/lib/agents/startStepFailure";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { MAX_AGENT_DISPLAY_NAME_LENGTH } from "@/lib/agents/agentDisplayName";
 import { useNewAgentName } from "./useNewAgentName";
 import { useWorkNew } from "./useWorkNew";
 import { cloudProblem, cloudProvider } from "@/lib/work/cloudPlace";
@@ -407,7 +408,8 @@ function NewComposer({
 						{editingName ? (
 							<Input
 								autoFocus
-								className="h-6 w-44 text-xs"
+								className="h-6 w-96 max-w-full text-xs"
+								maxLength={MAX_AGENT_DISPLAY_NAME_LENGTH}
 								aria-label={t("work.new.name")}
 								value={state.choices.name ?? name}
 								onChange={(event) => state.change({ name: event.target.value })}
@@ -428,7 +430,9 @@ function NewComposer({
 								disabled={draft.sending || Boolean(state.attempt)}
 								onClick={() => setEditingName(true)}
 							>
-								{name ? t("work.new.named", { name }) : t("work.new.name")}
+								{state.choices.name?.trim()
+									? t("work.new.named", { name: state.choices.name })
+									: t(shown.body.trim() ? "work.new.namedAfterTask" : "work.new.name")}
 							</button>
 						)}
 					</div>

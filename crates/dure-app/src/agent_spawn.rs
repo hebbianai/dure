@@ -2092,7 +2092,9 @@ fn valid_token(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
 }
 
-fn valid_agent_name(value: &str) -> bool {
+/// Whether `value` can be an Agent's handle, which names folders and branches.
+#[must_use]
+pub fn valid_agent_name(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_AGENT_NAME_BYTES
         && value

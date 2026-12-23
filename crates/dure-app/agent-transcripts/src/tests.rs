@@ -341,6 +341,10 @@ fn an_antigravity_conversation_under_an_account_profile_is_found() {
             .collect::<Vec<_>>(),
         ["Run the tests", "All green"]
     );
+    let activity = locations
+        .activity("antigravity", conversation_id, ActivityPage::Newest)
+        .unwrap();
+    assert_eq!(activity.transcript, transcript);
 }
 
 /// A profile whose `projects` is the shared overlay link resolves to the

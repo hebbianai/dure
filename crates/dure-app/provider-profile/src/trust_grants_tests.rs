@@ -1,16 +1,16 @@
 use super::*;
 use serde_json::{Value, json};
 
-const AGY: &str = ".gemini/antigravity-cli/settings.json";
+pub(crate) const AGY: &str = ".gemini/antigravity-cli/settings.json";
 
-struct Homes {
+pub(crate) struct Homes {
     _root: tempfile::TempDir,
-    home: PathBuf,
+    pub(crate) home: PathBuf,
     folder: PathBuf,
 }
 
 impl Homes {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().canonicalize().unwrap().join("home");
         let folder = home.join("elsewhere/outside");
@@ -38,24 +38,24 @@ impl Homes {
         homes
     }
 
-    fn dure(&self) -> PathBuf {
+    pub(crate) fn dure(&self) -> PathBuf {
         self.home.join(".dure")
     }
 
-    fn file(&self, account: &str, path: &str) -> PathBuf {
+    pub(crate) fn file(&self, account: &str, path: &str) -> PathBuf {
         match account {
             "" => self.home.join(path),
             account => self.dure().join("accounts").join(account).join(path),
         }
     }
 
-    fn put(&self, account: &str, path: &str, document: &Value) {
+    pub(crate) fn put(&self, account: &str, path: &str, document: &Value) {
         let file = self.file(account, path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, document.to_string()).unwrap();
     }
 
-    fn read(&self, account: &str, path: &str) -> Value {
+    pub(crate) fn read(&self, account: &str, path: &str) -> Value {
         serde_json::from_slice(&std::fs::read(self.file(account, path)).unwrap()).unwrap()
     }
 
