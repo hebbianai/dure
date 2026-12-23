@@ -212,6 +212,7 @@ describe("the card that asks whether to trust a folder", () => {
 
 		it("asks before it replaces the app the server goes by, and holds again", async () => {
 			answer.mockResolvedValueOnce({ kind: "other_app" });
+			answer.mockResolvedValueOnce({ kind: "other_app" });
 			render(show([there]));
 			await act(() => vi.advanceTimersByTimeAsync(600));
 			await act(async () => press(button("agents.folderTrust.trust")));

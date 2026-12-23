@@ -64,14 +64,14 @@ describe("an answer about a folder on a server", () => {
 		await giveFolderTrust(asked, true);
 		await giveFolderTrust({ ...asked, server: "build-box" }, true);
 		const grant = { ...scope, answeredOn: "window", atMs: 5 } as const;
-		await takeBackFolderTrust(grant, "build-box");
+		await takeBackFolderTrust(grant, "build-box", true);
 		expect(invoke.mock.calls).toEqual([
 			["folder_trust_give", { question: scope }],
 			[
 				"server_folder_trust_give",
 				{ profileId: "build-box", operationId: "run-1", question: scope, replace: true },
 			],
-			["server_folder_trust_take_back", { profileId: "build-box", grant }],
+			["server_folder_trust_take_back", { profileId: "build-box", grant, replace: true }],
 		]);
 	});
 });
