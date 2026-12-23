@@ -243,7 +243,7 @@ impl<E: AppEffects> Work<E> {
     }
 
     async fn act(&mut self, action: Action) -> Result<(), String> {
-        if self.state.notice.as_ref().map(Notice::action) != Some(action) {
+        if self.offered() != Some(action) {
             return Ok(());
         }
         let acted = if action == Action::TryAgain {
@@ -255,11 +255,16 @@ impl<E: AppEffects> Work<E> {
         // Also after a failure: the home may have been put right meanwhile, and
         // then nothing is left to act on.
         self.decide().await;
-        if self.state.notice.as_ref().map(Notice::action) == Some(action) {
+        if self.offered() == Some(action) {
             acted
         } else {
             Ok(())
         }
+    }
+
+    /// What the notice in Settings offers now.
+    fn offered(&self) -> Option<Action> {
+        self.state.notice.as_ref().and_then(Notice::action)
     }
 
     fn facts(&self) -> AppFacts {
@@ -284,9 +289,21 @@ impl<E: AppEffects> Work<E> {
 
     /// Do what was decided, short of a move.
     async fn follow(&mut self, decision: Decision, backend: BackendHub) {
-        if decision == Decision::AskAgain {
-            self.later();
-            return;
+        match &decision {
+            Decision::AskAgain => {
+                // Nothing says any more that the backend can't host.
+                if self.state.notice.is_some() && self.offered().is_none() {
+                    self.publish(self.state.route, None);
+                }
+                self.later();
+                return;
+            }
+            Decision::Blocked(notice) => {
+                self.publish(self.state.route, Some(notice.clone()));
+                self.later();
+                return;
+            }
+            _ => {}
         }
         self.ask_again = None;
         match (decision, backend) {
@@ -307,7 +324,13 @@ impl<E: AppEffects> Work<E> {
                 self.publish(Route::Waiting, notice);
             }
             (Decision::Off(notice), _) => self.without_a_hub(notice),
-            (Decision::WaitForPairing | Decision::Attach | Decision::AskAgain, _) => {
+            (
+                Decision::WaitForPairing
+                | Decision::Attach
+                | Decision::AskAgain
+                | Decision::Blocked(_),
+                _,
+            ) => {
                 self.attached = None;
                 self.publish(Route::Backend, None);
             }

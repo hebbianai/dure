@@ -224,8 +224,8 @@ export interface HubNoticeCopy {
 	/** The one sentence, in words. A notice's reason, the backend's own,
 	 *  goes behind the failure detail affordance instead. */
 	sentence: string;
-	/** The action's label. */
-	action: string;
+	/** The action's label, where the cause has one (`HUB_NOTICE_ACTION`). */
+	action?: string;
 	/** Asked before an action that costs something. `destructive` when the
 	 *  cost is every phone's pairing. */
 	confirm?: { title: string; description: string; destructive?: boolean };
@@ -262,6 +262,8 @@ export const HUB_NOTICES: Record<HubHostNotice["cause"], HubNoticeCopy> = {
 		sentence: "settings.mobile.connection.handoverFailed",
 		action: "common.retry",
 	},
+	lock_failed: { sentence: "settings.mobile.connection.lockFailed" },
+	mutes_unreadable: { sentence: "settings.mobile.connection.mutesUnreadable" },
 };
 
 /** What Settings → Mobile says about where phone alerts go: a translation ID

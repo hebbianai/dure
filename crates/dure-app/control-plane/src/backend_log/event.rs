@@ -684,12 +684,6 @@ log_codes! {
         ReadMutes => "read_mutes",
     }
 
-    /// Whom a link through the relay is for.
-    RelayLinkFor {
-        Phones => "phones",
-        Team => "team",
-    }
-
     /// How far a phone's terminal had come when it failed.
     PhoneTerminalStep {
         /// Reaching the other Host it runs on.
@@ -1163,9 +1157,9 @@ log_events! {
     /// Another backend is the current one, so this one let go of the phones.
     phones_let_go();
 
-    /// The certificate of this computer's phone identity does not work, so
+    /// What is saved of this computer's phone identity can't be used, so
     /// nobody reaches it over the relay.
-    relay_link_not_started(link: RelayLinkFor);
+    phone_home_broken();
 
     /// The app can't reach the part of the backend that hosts the phones.
     screen_socket_failed(reason: Option<Reason>, errno: Option<SystemCode>);

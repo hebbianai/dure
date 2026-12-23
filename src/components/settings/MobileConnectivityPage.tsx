@@ -183,10 +183,11 @@ export function MobileConnectivityPage({
 
 	const reload = useCallback(() => void load(), [load]);
 	// The list is read again once the backend's hub serves, after a move or
-	// a wait.
+	// a wait, or once what kept phones out is gone.
+	const connectable = host.notice === null;
 	useEffect(() => {
 		void load();
-	}, [load, host.route]);
+	}, [load, host.route, connectable]);
 
 	const { removals, read: readRemovals } = useRemovals(reload);
 

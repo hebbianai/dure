@@ -668,6 +668,44 @@ async fn a_replaced_app_attaches_again_only_when_the_place_is_free() {
     assert_eq!(world.did(), ["attach"]);
 }
 
+/// What keeps the backend from hosting is told while it does, over the route
+/// that is, and goes by itself: once the backend hosts, or no longer says so.
+#[tokio::test(start_paused = true)]
+async fn what_keeps_the_backend_from_hosting_is_told_until_it_ends() {
+    let blocked = || {
+        BackendHub::CannotHost(crate::app_host::CannotHost::ReadMutes {
+            reason: "busy".into(),
+        })
+    };
+    let told = HostState {
+        route: Route::Backend,
+        notice: Some(Notice::MutesUnreadable {
+            reason: "busy".into(),
+        }),
+    };
+    let world = World::handed_over(blocked());
+    let _task = world.start();
+    settle().await;
+    assert_eq!(world.now(), told);
+
+    world.state().backend = BackendHub::NotYet;
+    tokio::time::sleep(FIRST_REST).await;
+    settle().await;
+    assert_eq!(world.now(), IN_BACKEND);
+
+    world.state().backend = blocked();
+    tokio::time::sleep(LONGEST_REST).await;
+    settle().await;
+    assert_eq!(world.now(), told);
+    assert_eq!(world.did(), [""; 0]);
+
+    world.state().backend = supported(Home::Hosted, "g-1");
+    tokio::time::sleep(LONGEST_REST).await;
+    settle().await;
+    assert_eq!(world.did(), ["attach"]);
+    assert_eq!(world.now(), IN_BACKEND);
+}
+
 /// A backend that does not host yet is asked at 1, 2, 4, 8, 16 and then every
 /// 30 seconds, and from 1 again the next time.
 #[tokio::test(start_paused = true)]
@@ -778,7 +816,7 @@ async fn a_notice_is_left_by_its_own_action_only() {
         let task = world.start();
         settle().await;
         let shown = world.now();
-        assert_eq!(shown.notice.as_ref().map(Notice::action), Some(action));
+        assert_eq!(shown.notice.as_ref().and_then(Notice::action), Some(action));
         for other in [
             Action::TurnOnHere,
             Action::StartOver,
@@ -812,7 +850,7 @@ async fn an_action_that_came_too_late_is_no_failure() {
     let task = world.start();
     settle().await;
     assert_eq!(
-        world.now().notice.map(|notice| notice.action()),
+        world.now().notice.and_then(|notice| notice.action()),
         Some(Action::StartOver)
     );
     world.state().backend = supported(Home::Hosted, "g-1");

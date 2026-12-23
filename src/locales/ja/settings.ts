@@ -450,6 +450,8 @@ export const settings: Record<string, string> = {
 	"settings.mobile.connection.broken": "このコンピューターへのスマホ接続はオフです: 保存された設定を読み込めません。",
 	"settings.mobile.connection.backendUnsupported": "実行中の Dure バックエンドが対応していないため、このコンピューターへのスマホ接続はオフです。",
 	"settings.mobile.connection.handoverFailed": "このコンピューターへのスマホ接続はオフです: 接続の Dure バックエンドへの移行が完了しませんでした。",
+	"settings.mobile.connection.lockFailed": "このコンピューターへのスマホ接続はオフです: Dure バックエンドが {file} を使えません。このアカウントでファイルに書き込めるか、ディスクがいっぱいでないかを確認してください。Dure は自動で再試行を続けます。",
+	"settings.mobile.connection.mutesUnreadable": "このコンピューターへのスマホ接続はオフです: Dure バックエンドが、どのエージェントをミュートしたかを読み込めません。Dure は自動で再試行を続けます。",
 	"settings.mobile.connection.waiting": "スマホ接続を準備しています…",
 	"settings.mobile.connection.actionFailed": "実行できませんでした。",
 	"settings.mobile.connectionOff": "このコンピューターへのスマホ接続はオフです。このコンピューターとスマホをペアリングするとオンになり、最後の 1 台を登録解除するとまたオフになります。",

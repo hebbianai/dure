@@ -2,15 +2,15 @@
  * Settings → Mobile when phones cannot connect, or their list cannot be
  * read (#1246, design v2 4.6).
  *
- * One sentence and one action, in the page's warn Alert layout (the same card
- * as a failed device removal). Codes and raw reasons stay behind the failure
+ * What is wrong and one action, or none while Dure goes on trying by itself, in
+ * the page's warn Alert layout (the same card as a failed device removal). Codes and raw reasons stay behind the failure
  * detail affordance, never in the sentence. The causes and their copy are
  * data in `HUB_NOTICES`; these components only draw a notice and run its
  * action. What follows an action arrives as a new host state.
  */
 
 import { TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import {
 	CopyFailureDetailsButton,
@@ -28,21 +28,38 @@ import {
 } from "@/components/ui/dialog";
 import { HUB_NOTICE_ACTION, type HubHostNotice } from "@/lib/hub/hostState";
 import { t } from "@/lib/i18n";
-import { hubHostAct } from "@/lib/ipc";
+import { homeDir, hubHostAct } from "@/lib/ipc";
 import { HUB_NOTICES } from "@/lib/settings/mobilePairing";
+import { pathFromHome } from "@/lib/ui/homePath";
 import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
 
 /** The notice for why phones cannot connect, as the host task published it. */
 export function PhoneConnectionNotice({ notice }: { notice: HubHostNotice }) {
 	const copy = HUB_NOTICES[notice.cause];
+	const act = HUB_NOTICE_ACTION[notice.cause];
 	const hosted = useOptionalTeamFlows()?.snapshot.hosted ?? [];
+	// The home only shortens a file's path; without it the path is whole.
+	const [home, setHome] = useState<string | null>(null);
+	useEffect(() => {
+		let alive = true;
+		homeDir().then(
+			(dir) => alive && setHome(dir),
+			() => {},
+		);
+		return () => {
+			alive = false;
+		};
+	}, []);
 	return (
 		<MobileNotice
-			sentence={t(copy.sentence)}
+			sentence={t(
+				copy.sentence,
+				"file" in notice ? { file: pathFromHome(notice.file, home) } : undefined,
+			)}
 			details={"reason" in notice ? notice.reason : undefined}
-			action={{
+			action={act !== null && copy.action !== undefined ? {
 				label: t(copy.action),
-				run: () => hubHostAct(HUB_NOTICE_ACTION[notice.cause]),
+				run: () => hubHostAct(act),
 				confirm: copy.confirm && {
 					title: t(copy.confirm.title),
 					description: t(copy.confirm.description),
@@ -54,12 +71,13 @@ export function PhoneConnectionNotice({ notice }: { notice: HubHostNotice }) {
 								})
 							: undefined,
 				},
-			}}
+			} : undefined}
 		/>
 	);
 }
 
-/** One sentence, one action, and the technical details on demand. */
+/** What is wrong, one action if there is one, and the technical details on
+ *  demand. */
 export function MobileNotice({
 	sentence,
 	details,
@@ -68,7 +86,7 @@ export function MobileNotice({
 	sentence: string;
 	/** What the failure detail affordance copies and shows. */
 	details?: string;
-	action: {
+	action?: {
 		label: string;
 		run: () => Promise<void>;
 		/** Asked before the action runs. `warning` is what else it costs. */
@@ -82,6 +100,7 @@ export function MobileNotice({
 	const shownDetails = [details, failure].filter(Boolean).join("\n");
 
 	const act = async () => {
+		if (!action) return;
 		setBusy(true);
 		setFailure(undefined);
 		try {
@@ -103,7 +122,7 @@ export function MobileNotice({
 				className="grid gap-2 text-sm"
 			>
 				<div className="grid gap-1">
-					<p className="font-medium">{sentence}</p>
+					<p className="font-medium break-words">{sentence}</p>
 					{failure !== undefined && (
 						<p className="text-muted-foreground">
 							{t("settings.mobile.connection.actionFailed")}
@@ -111,15 +130,17 @@ export function MobileNotice({
 					)}
 				</div>
 				<div className="flex flex-wrap items-center gap-2">
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						disabled={busy}
-						onClick={() => (action.confirm ? setConfirming(true) : void act())}
-					>
-						{action.label}
-					</Button>
+					{action && (
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={busy}
+							onClick={() => (action.confirm ? setConfirming(true) : void act())}
+						>
+							{action.label}
+						</Button>
+					)}
 					{shownDetails && (
 						<>
 							<CopyFailureDetailsButton details={shownDetails} />
@@ -134,7 +155,7 @@ export function MobileNotice({
 					<FailureDetailsPanel details={shownDetails} />
 				)}
 			</Alert>
-			{action.confirm && (
+			{action?.confirm && (
 				<Dialog
 					open={confirming}
 					onOpenChange={(open) => {

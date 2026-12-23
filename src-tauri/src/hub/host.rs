@@ -181,6 +181,7 @@ fn heard(status: Result<BackendHubStatus, BackendHubError>) -> app_host::Backend
         Ok(status) => app_host::BackendHub::Status(status.hub),
         Err(BackendHubError::Unsupported) => app_host::BackendHub::Undeclared,
         Err(BackendHubError::NotHosted) => app_host::BackendHub::NotYet,
+        Err(BackendHubError::CannotHost(why)) => app_host::BackendHub::CannotHost(why),
         // The hub's own code: a backend that has it answered.
         Err(BackendHubError::Failed { code, .. }) if code.starts_with("phone_hub_") => {
             app_host::BackendHub::NotYet
@@ -194,7 +195,9 @@ fn heard(status: Result<BackendHubStatus, BackendHubError>) -> app_host::Backend
 /// either.
 fn answer_lost(error: &BackendHubError) -> bool {
     match error {
-        BackendHubError::Unsupported | BackendHubError::NotHosted => true,
+        BackendHubError::Unsupported
+        | BackendHubError::NotHosted
+        | BackendHubError::CannotHost(_) => true,
         BackendHubError::Failed { code, .. } => {
             code == super::backend_hub::ANSWER_INVALID || !code.starts_with("phone_hub_")
         }

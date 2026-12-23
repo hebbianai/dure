@@ -450,6 +450,8 @@ export const settings: Record<string, string> = {
 	"settings.mobile.connection.broken": "手机与这台电脑的连接已关闭：无法读取已保存的设置。",
 	"settings.mobile.connection.backendUnsupported": "正在运行的 Dure 后端不支持手机连接，手机与这台电脑的连接已关闭。",
 	"settings.mobile.connection.handoverFailed": "手机与这台电脑的连接已关闭：将连接移至 Dure 后端的操作未完成。",
+	"settings.mobile.connection.lockFailed": "手机与这台电脑的连接已关闭：Dure 后端无法使用 {file}。请确认你的账户可以写入该文件，并且磁盘未满。Dure 会自动继续重试。",
+	"settings.mobile.connection.mutesUnreadable": "手机与这台电脑的连接已关闭：Dure 后端无法读取你将哪些智能体设为了静音。Dure 会自动继续重试。",
 	"settings.mobile.connection.waiting": "正在准备手机连接…",
 	"settings.mobile.connection.actionFailed": "操作未成功。",
 	"settings.mobile.connectionOff": "手机与这台电脑的连接已关闭。将手机与这台电脑配对后会开启，解除登记最后一部手机后会再次关闭。",

@@ -255,7 +255,21 @@ async fn a_backend_that_cannot_host_yet_tries_again() {
     std::fs::create_dir(&in_the_way).unwrap();
     let service = Arc::new(unhosted(dure_home.path(), PushService::new(None)));
     let follows = following(&service, &current());
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Meanwhile whoever asks the hub is told what keeps it.
+    let refusal = async || {
+        let asked = service
+            .dispatch(STATUS, &json!({ "schemaVersion": 1 }))
+            .await;
+        let refused = asked.unwrap_err();
+        assert_eq!(refused.code, "phone_hub_not_hosted");
+        CannotHost::from_details(&refused.details.unwrap_or_default())
+    };
+    until_followed("it says why", async || refusal().await.is_some()).await;
+    assert!(matches!(
+        refusal().await,
+        Some(CannotHost::Lock { file, reason })
+            if file == in_the_way.to_string_lossy() && !reason.is_empty()
+    ));
     assert!(!hosts_now(&service).await);
     std::fs::remove_dir(&in_the_way).unwrap();
     until_followed("it hosts", async || hosts_now(&service).await).await;

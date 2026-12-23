@@ -83,6 +83,43 @@ fn a_backend_that_cannot_do_both_turns_the_phones_off_with_its_notice() {
     }
 }
 
+/// A backend that tries to host and can't is asked again, and the person is
+/// told what keeps it: nothing they press here would help.
+#[test]
+fn a_backend_that_cannot_host_says_why_and_is_asked_again() {
+    let lock = json!({ "step": "lock", "file": "/home/phone-hub.lock", "reason": "denied" });
+    let mutes = json!({ "step": "read_mutes", "reason": "no such table" });
+    let heard = |why: serde_json::Value| CannotHost::from_details(&json!({ "cannotHost": why }));
+    let locked = Notice::LockFailed {
+        file: "/home/phone-hub.lock".into(),
+        reason: "denied".into(),
+    };
+    let unread = Notice::MutesUnreadable {
+        reason: "no such table".into(),
+    };
+    for (said, notice) in [(lock, locked), (mutes, unread)] {
+        let why = heard(said.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&why).unwrap(), said);
+        assert_eq!(notice.action(), None);
+        for app in [app(), never_on(), handed_over(), dev()] {
+            assert_eq!(
+                decide(&app, &BackendHub::CannotHost(why.clone())),
+                Decision::Blocked(notice.clone())
+            );
+        }
+    }
+    assert_eq!(
+        serde_json::to_value(Notice::MutesUnreadable { reason: "r".into() }).unwrap(),
+        json!({ "cause": "mutes_unreadable", "reason": "r" })
+    );
+    // A later backend's step, and an earlier backend's refusal.
+    assert_eq!(heard(json!({ "step": "later", "reason": "r" })), None);
+    assert_eq!(
+        CannotHost::from_details(&json!({ "disposition": "x" })),
+        None
+    );
+}
+
 /// Row 3. A backend that is starting or handing over decides nothing. A state
 /// this app does not know decides nothing either for the app whose home it is.
 #[test]
@@ -281,7 +318,7 @@ fn the_page_reads_the_state_as_its_typescript_does() {
         ),
     ] {
         let pressed: Action = serde_json::from_value(json!(action)).unwrap();
-        assert_eq!(pressed, notice.action());
+        assert_eq!(Some(pressed), notice.action());
         let state = HostState {
             route: Route::Backend,
             notice: Some(notice),
