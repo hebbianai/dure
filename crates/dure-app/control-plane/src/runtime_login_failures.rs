@@ -83,15 +83,17 @@ const PREPARATION_CHECKS: [&str; 9] = [
 
 /// The check a launch preparation's refusal names in its `detail`, as
 /// `ProviderCredentialLaunchFailureV1` keeps it ("code: sentence", the
-/// account in front of it or not), when it is one of
-/// [`PREPARATION_CHECKS`].
+/// account in front of it or not), when it is one a person can do something
+/// about, as a start names it, and one of [`PREPARATION_CHECKS`]. A folder
+/// that couldn't be inspected is one; any other operation that failed on it
+/// is not, as its words would say the wrong cause.
 pub(crate) fn preparation_check(detail: Option<&str>) -> Option<&'static str> {
-    detail?.split(": ").find_map(|part| {
-        PREPARATION_CHECKS
-            .iter()
-            .copied()
-            .find(|check| *check == part.trim())
-    })
+    let check = crate::provider_credential_profile::public_check_in(detail?)?;
+    let code = check.split(':').next()?;
+    PREPARATION_CHECKS
+        .iter()
+        .copied()
+        .find(|known| *known == code)
 }
 
 /// Why an account can't be used when preparing its folder failed `check`,
@@ -467,9 +469,22 @@ mod tests {
             ),
             (
                 Some(
-                    "claude account acc-2 could not be prepared for launch: credential_overlay_unwritable",
+                    "claude account acc-2 could not be prepared for launch: credential_overlay_unwritable: write the new file: No space left on device",
                 ),
                 Some("credential_overlay_unwritable"),
+            ),
+            // Only a folder that couldn't be inspected names that check.
+            (
+                Some(
+                    "codex account acc-1 could not be prepared for launch: credential_overlay_io: create shared link: No space left on device",
+                ),
+                None,
+            ),
+            (
+                Some(
+                    "codex account acc-1 could not be prepared for launch: provider_account_login_v9: later",
+                ),
+                None,
             ),
             (
                 Some(

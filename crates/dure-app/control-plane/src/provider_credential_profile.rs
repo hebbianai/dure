@@ -903,21 +903,7 @@ impl ProviderCredentialLaunchFailureV1 {
     /// a switch and a move name it alike (#1319, #2733); the account the
     /// detail may name first is left out.
     pub(crate) fn public_check(&self) -> Option<&str> {
-        const CHECKS: &[&str] = &[
-            "credential_overlay_wrong_type: ",
-            "credential_overlay_wrong_target: ",
-            "credential_overlay_source_untrusted: ",
-            "credential_overlay_io: inspect ",
-            "provider_account_login_",
-            "credential_overlay_unwritable: ",
-            "credential_overlay_home_unreadable: ",
-            // An Agent on a forgotten account whose folder isn't known.
-            forget::FORGOTTEN,
-        ];
-        let detail = self.detail.as_deref()?;
-        CHECKS
-            .iter()
-            .find_map(|check| detail.find(check).map(|at| &detail[at..]))
+        public_check_in(self.detail.as_deref()?)
     }
 
     fn for_account(mut self, provider_id: &ProviderIdV1, reference_id: &str) -> Self {
@@ -946,6 +932,26 @@ const MAX_PREPARATION_CHECK_BYTES: usize = 240;
 /// the checked item ("profile directory must be owned by the current user").
 /// Keep that message only while it is one short line without a path, so a
 /// future message cannot carry a private locator into a client receipt.
+/// The failed check a launch preparation's `detail` names, from its code on,
+/// when it is one a person can do something about, as
+/// [`ProviderCredentialLaunchFailureV1::public_check`] says.
+pub(crate) fn public_check_in(detail: &str) -> Option<&str> {
+    const CHECKS: &[&str] = &[
+        "credential_overlay_wrong_type: ",
+        "credential_overlay_wrong_target: ",
+        "credential_overlay_source_untrusted: ",
+        "credential_overlay_io: inspect ",
+        "provider_account_login_",
+        "credential_overlay_unwritable: ",
+        "credential_overlay_home_unreadable: ",
+        // An Agent on a forgotten account whose folder isn't known.
+        forget::FORGOTTEN,
+    ];
+    CHECKS
+        .iter()
+        .find_map(|check| detail.find(check).map(|at| &detail[at..]))
+}
+
 fn public_preparation_check(error: &str) -> String {
     let (code, message) = error.split_once(':').unwrap_or((error, ""));
     let code = code.trim();
