@@ -203,7 +203,7 @@ describe("the phones that wait", () => {
 /** `app_pane_act` runs the actions a pane declares. */
 it("only the card's source gives the answer, and it declares no pane action", () => {
 	const files = readdirSync("src", { recursive: true, encoding: "utf8" })
-		.map((file) => `src/${file.replaceAll("\\", "/")}`)
+		.map((file) => `src/${file.replace(/\\/g, "/")}`)
 		.filter((file) => /\.tsx?$/.test(file) && !/\.test\./.test(file));
 	const naming = (what: string) =>
 		files.filter((file) => readFileSync(file, "utf8").includes(what));
