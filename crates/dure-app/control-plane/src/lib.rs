@@ -8,6 +8,7 @@
 #[cfg(not(unix))]
 compile_error!("dure-control-plane builds only for Unix targets");
 
+mod account_sharing_log;
 mod account_usage;
 pub mod acp_connection_driver;
 mod acp_timeline_bridge;

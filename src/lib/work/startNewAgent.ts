@@ -39,6 +39,7 @@ import {
 	isDureWireTokenV1,
 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
+import { failedStep } from "./failedStart";
 import { t } from "@/lib/i18n";
 import type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 export type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
@@ -399,27 +400,7 @@ async function completeStart(
 			recovery: lifecycle.recovery,
 		};
 		if (lifecycle.state === "retry_required") {
-			const { stage, errorCode, detail } = lifecycle.recovery;
-			const worktree = asRecord(planned.worktree);
-			const sentence =
-				request.cloud && cloudProvider(request.provider)?.failure(errorCode);
-			throw stageFailed(
-				{
-					stage,
-					errorCode,
-					...(detail ? { detail } : {}),
-					providerId: request.provider,
-					...(worktree?.kind === "dedicated" &&
-					typeof worktree.branch === "string"
-						? { branch: worktree.branch }
-						: {}),
-					...(request.cloud ? { cloud: true } : {}),
-					// New holds the request, and its account with it.
-					sameAccount: true,
-					...(sentence ? { sentence } : {}),
-				},
-				details,
-			);
+			throw stageFailed(failedStep(lifecycle.recovery, planned), details);
 		}
 		throw new DureAgentRunError(
 			lifecycle.recovery.errorCode ??

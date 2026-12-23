@@ -535,6 +535,7 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     let logging = crate::backend_log::install(&backend_root);
     let _flush_at_end = crate::backend_log::FlushAtEnd;
     crate::phone_hub::record_library_troubles();
+    crate::account_sharing_log::record_left_undone();
     // Room for the phone hub's links, which this process may host.
     dure_phone_hub::open_files::raise_at_startup();
     let prepared = prepare_with_agent_conversation_runtimes(

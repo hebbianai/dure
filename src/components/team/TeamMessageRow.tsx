@@ -326,7 +326,7 @@ export function TeamMessageRow({
 				)}
 				{thread && <ThreadLine thread={thread} onOpen={(opener) => onOpenThread(seq, opener)} />}
 				<NotDeliveredLines message={message} />
-				{!deleted && message.author === viewer && organization?.personal && place?.kind === "dm" && (
+				{!deleted && message.author === viewer && organization?.personal && place?.kind === "dm" && message.receipt !== "none" && (
 					<p className="mt-1 text-[11px] text-muted-foreground" role="status">
 						{t(`team.message.receipt.${message.receipt ?? "sent"}`)}
 					</p>

@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
 	navigateToPanel: vi.fn(),
 	openAgentPanelOnDesktop: vi.fn(),
 	openAgentInWork: vi.fn(async () => {}),
+	openWorkRow: vi.fn(async () => {}),
 	hidden: {} as Record<string, { paneId: string; desktopId: string; at: number }>,
 	storeState: {
 		activeSpaceId: "space-a",
@@ -32,12 +33,15 @@ vi.mock("@/lib/workspace/pane/hiddenPanesStore", () => ({
 vi.mock("@/lib/work/openWorkConversation", () => ({
 	openAgentInWork: mocks.openAgentInWork,
 }));
+vi.mock("@/lib/work/openWorkRow", () => ({ openWorkRow: mocks.openWorkRow }));
 vi.mock("@/store", () => ({
 	useStore: { getState: () => mocks.storeState },
 }));
 
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { goToNextUp, openWaitingAgent, revealAgent } from "@/lib/agents/nextUpNavigation";
+import type { FailedStart } from "@/lib/work/failedStart";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { managedAgentFixture } from "@/test/agentFixtures";
 
 function agentPanel(panelId: string, agentId: string) {
@@ -94,6 +98,14 @@ describe("openWaitingAgent (#3113)", () => {
 		expect(openWaitingAgent("a")).toBe(true);
 		expect(mocks.openAgentInWork).not.toHaveBeenCalled();
 		expect(mocks.openAgentPanelOnDesktop).toHaveBeenCalledTimes(1);
+	});
+
+	it("opens the Work row of one that never started (#3532)", () => {
+		expect(openWaitingAgent("lost")).toBe(false);
+		useFailedStarts.setState({ starts: new Map([["server\nlost", { agentId: "lost" } as FailedStart]]) });
+		expect(openWaitingAgent("lost")).toBe(true);
+		expect(mocks.openWorkRow).toHaveBeenCalledExactlyOnceWith({ key: "server\nlost" });
+		useFailedStarts.setState(useFailedStarts.getInitialState(), true);
 	});
 });
 

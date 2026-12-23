@@ -441,4 +441,5 @@ export const team: Record<string, string> = {
 	"team.message.receipt.sent": "전송됨",
 	"team.message.receipt.read": "읽음",
 	"team.message.receipt.answered": "답변됨",
+	"team.message.receipt.waits": "메시지가 기다리는 중",
 };

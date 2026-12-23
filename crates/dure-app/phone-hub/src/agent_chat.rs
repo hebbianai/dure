@@ -36,7 +36,8 @@ use dure_app::{
     AgentPendingRequestKindV1, AgentPendingRequestV1, AgentSkippedHooksV1, AgentTimelineItemBodyV1,
     AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
     AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, waiting_prompts,
+    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, failed_turn_holds_only_its_message,
+    waiting_prompts,
 };
 use dure_hub_protocol::agent_chat::{
     AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatItemNotice, AgentChatLatestFailure,
@@ -907,14 +908,22 @@ fn project(
         .has_more
         .then(|| page.rows.first().map(|row| sequence(row.cursor.sequence)))
         .flatten();
-    // The store's latest failure, by the row the phone shows it as.
+    // The store's latest failure, by the row the phone shows it as. A phone
+    // offers to send the message again whenever it is given one, so it gets
+    // the message only while that would repeat nothing the agent did.
     let latest_failure = page.latest_failure.as_ref().and_then(|failure| {
         page.rows
             .iter()
             .find(|row| row.item.item_id == failure.item_id)
             .map(|row| AgentChatLatestFailure {
                 sequence: sequence(row.cursor.sequence),
-                user_input: failure.user_input.clone(),
+                user_input: failure.user_input.clone().filter(|_| {
+                    failed_turn_holds_only_its_message(
+                        &page.rows,
+                        &page.live_text,
+                        &failure.item_id,
+                    )
+                }),
             })
     });
     // A refused notice stays in the journal. Its queued fallback is

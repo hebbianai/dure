@@ -869,6 +869,61 @@ async fn a_start_that_never_ran_is_discarded_once_and_keeps_its_note_and_worktre
     assert_eq!(kept[0]["body"], "Write release notes");
 }
 
+/// Work's list tries a failed start again with only what the backend keeps:
+/// the Run's record and the first message as its conversation holds it
+/// (#3532).
+#[tokio::test]
+async fn a_failed_start_goes_on_with_the_message_its_conversation_kept() {
+    let (_root, state, launcher, _) = backend_launching(vec![
+        LaunchOutcome::Fail("launch_failed"),
+        LaunchOutcome::Succeed,
+    ])
+    .await;
+    let mut request = note("again-from-work", json!({"kind":"no_project"}));
+    request["note"] = json!("  Write release notes\n\n\tfor 한국어 readers  \n");
+    let failed = start(&state, request).await.unwrap();
+    assert_eq!(failed["receipt"]["state"], "retry_required", "{failed}");
+    let status = show_agent_spawn(
+        &state,
+        serde_json::from_value(json!({
+            "schemaVersion":1,"operationId":failed["receipt"]["operationId"],"includeStart":true
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let kept = &status["conversation"];
+    let read = crate::phone_hub::personal_ops::dispatch(
+        &state,
+        "team.personal_query",
+        &json!({"schemaVersion":1, "query":{
+            "read":"timeline", "conversation":kept["conversation"],
+            "range":{"after":kept["seq"].as_u64().unwrap() - 1}, "limit":1
+        }}),
+    )
+    .await
+    .unwrap();
+    let message = &read["answer"]["with"]["messages"][0];
+    assert_eq!(message["seq"], kept["seq"], "{read}");
+    let mut wire = orchestration_backend_request(&state, "again", "", Value::Null);
+    wire.operation = "agent_spawn.apply".into();
+    wire.expected.required_capabilities = vec!["agent_spawn.apply".into()];
+    wire.body = json!({
+        "schemaVersion":1,
+        "operationId":status["receipt"]["operationId"],
+        "planToken":status["receipt"]["plan"]["planToken"],
+        "expectedLastSequence":status["receipt"]["lastSequence"],
+        "prompt":message["body"],
+    });
+    let again = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(again["receipt"]["state"], "succeeded", "{again}");
+    assert_eq!(launcher.requests().len(), 2);
+    assert_eq!(
+        messages(&state, kept["conversation"].clone()).await.len(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn a_run_left_at_its_plan_is_discarded() {
     let (_root, state, launcher, _) = backend().await;

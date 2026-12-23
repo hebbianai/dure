@@ -7,6 +7,7 @@ import { readNextUp } from "@/lib/agents/nextUpNavigation";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { needYouOnly } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useStore } from "@/store";
 
 /** The number as the stores hold it now. Results stay off it, as they stay
@@ -46,10 +47,15 @@ export function followWaitingCount(changed: () => void): () => void {
 	// An exit counts while the person's message waits for its agent
 	// (`workNeedsPerson`): the conversations say when it does.
 	const stopDirect = directConversations().subscribe(changed);
+	// So does a start that failed with their message in it (#3532).
+	const stopStarts = useFailedStarts.subscribe((state, previous) => {
+		if (state.starts !== previous.starts) changed();
+	});
 	return () => {
 		stopApp();
 		stopAttention();
 		stopTeam();
 		stopDirect();
+		stopStarts();
 	};
 }
