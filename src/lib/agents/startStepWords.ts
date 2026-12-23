@@ -30,7 +30,7 @@ export interface StartStepFailure {
 	sentence?: string;
 }
 
-const LOGIN_CODES: ReadonlySet<string> = new Set([
+export const START_LOGIN_CODES: ReadonlySet<string> = new Set([
 	...AGENT_LOGIN_FAILURES,
 	...Object.keys(RESUME_LOGIN_REFUSALS),
 ]);
@@ -84,7 +84,7 @@ export const startAgainCanHelp = (code: string): boolean =>
 		code === BRANCH_OPEN ||
 		code === FOLDER_GONE ||
 		NOT_A_REPOSITORY.has(code) ||
-		LOGIN_CODES.has(code)
+		START_LOGIN_CODES.has(code)
 	);
 
 function runtimeSentence(
@@ -116,7 +116,7 @@ export function startStepSentence(step: StartStepFailure, hostName: string | nul
 	const said = step.sentence ?? runtimeSentence(step, hostName, t);
 	if (said) return said;
 	const { stage, errorCode, providerId, cloud } = step;
-	if (LOGIN_CODES.has(errorCode)) {
+	if (START_LOGIN_CODES.has(errorCode)) {
 		return t(step.sameAccount ? "agents.startFailure.signInSameAccount" : "agents.startFailure.signIn");
 	}
 	if (errorCode === FOLDER_GONE) return t("agents.startFailure.folderGone");
