@@ -5,7 +5,7 @@ import { FilePath } from "@/components/common/FilePath";
 import { useHeldAnswers } from "@/components/common/useHeldAnswers";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { answerFolderQuestion } from "@/lib/agents/folderQuestions";
+import { answerFolderQuestion, type FolderAnswerOutcome } from "@/lib/agents/folderQuestions";
 import { listUnlistedAgent } from "@/lib/agents/unlistedAgentListing";
 import { t } from "@/lib/i18n";
 import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
@@ -48,11 +48,7 @@ function FolderQuestionCard({
 			const outcome = await answerFolderQuestion(question, trust, waiting);
 			if (outcome.kind === "ended") {
 				if (!question.accountGone) showToast(t("agents.folderTrust.notStarted", { agent, folder }), NOT_STARTED_MS);
-			} else if (outcome.kind === "still_untrusted")
-				showErrorToast(t("agents.folderTrust.stillUntrusted", { provider: names.provider, folder }));
-			else if (outcome.kind === "failed")
-				showErrorToast(t("agents.folderTrust.startFailed", { agent }));
-			else for (const agentId of outcome.agentIds) listStarted(agentId);
+			} else followTrust(outcome, { provider: names.provider, folder, agent });
 		} catch (error) {
 			showErrorToast(t("agents.folderTrust.failed", { error: errorMessage(error) }));
 		} finally {
@@ -131,6 +127,19 @@ function FolderQuestionCard({
 			</div>
 		</section>
 	);
+}
+
+/** After Trust, here or on a phone: says why the start didn't go on, or lists
+ *  the Agents that started. */
+export function followTrust(
+	outcome: Exclude<FolderAnswerOutcome, { kind: "ended" }>,
+	{ provider, folder, agent }: { provider: string; folder: string; agent: string },
+): void {
+	if (outcome.kind === "still_untrusted")
+		showErrorToast(t("agents.folderTrust.stillUntrusted", { provider, folder }));
+	else if (outcome.kind === "failed")
+		showErrorToast(t("agents.folderTrust.startFailed", { agent }));
+	else for (const agentId of outcome.agentIds) listStarted(agentId);
 }
 
 /** Gives an Agent that started late its row: whoever asked for it, such as

@@ -86,6 +86,16 @@ export function createHomeAnswering<Card>(ask: HomeAsk<Card>, port: HomeAnswerin
 	let answers: HomeAskAnswers = {};
 	return {
 		answers: (): HomeAskAnswers => answers,
+		/** The same, for the cards the computers list now. An answer that landed
+		 * is over once its card left the list: a card that comes back asks
+		 * again. */
+		answersFor: (cards: readonly Card[]): HomeAskAnswers => {
+			const listed = new Set(cards.map(ask.key));
+			answers = Object.fromEntries(
+				Object.entries(answers).filter(([key, { state }]) => state !== "sent" || listed.has(key)),
+			);
+			return answers;
+		},
 		answer: (card: Card, yes: boolean): void => {
 			void answerHomeAsk(ask, card, yes, {
 				answers: () => answers,

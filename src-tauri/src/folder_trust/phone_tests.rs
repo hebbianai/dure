@@ -180,3 +180,22 @@ fn a_phone_is_shown_what_the_backend_holds() {
     // The asker is there also where the window doesn't list it.
     assert_eq!(shown[2].asked_by.as_deref(), Some("agent-7"));
 }
+
+/// A start that goes on is asked about no more, whatever an older read says.
+#[test]
+fn an_answered_start_leaves_the_phones_while_it_goes_on() {
+    let held = holding(&[
+        start("start-1", "/work", "claude", None),
+        start("start-2", "/other", "claude", None),
+    ]);
+    let asked = |going_on: &[&str]| {
+        let going_on = going_on.iter().map(|start| (*start).to_owned()).collect();
+        still_asked(described(&held, &BTreeMap::new()), &going_on)
+            .into_iter()
+            .map(|asked| asked.operation_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(asked(&["start-1"]), ["start-2"]);
+    assert_eq!(asked(&[]), ["start-1", "start-2"]);
+    assert_eq!(agent_name(&held, "start-1"), "outside");
+}

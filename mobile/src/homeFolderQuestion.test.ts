@@ -218,6 +218,23 @@ describe("answering from home", () => {
 		expect(root.querySelector(".folder-ask [role=alert]")?.textContent).toBe(problem && t(problem));
 	});
 
+	it("asks again when an answered start comes back to wait", async () => {
+		outcome("trusted");
+		const read = async (questions: HubFolderQuestion[]) => {
+			native.hubOpen.mockResolvedValue(probe(questions));
+			document.dispatchEvent(new Event("visibilitychange"));
+			await vi.advanceTimersByTimeAsync(60_000);
+			await settle();
+		};
+		await open();
+		await press("home.folderAsk.trust");
+		await read([asked]);
+		expect(root.querySelector(".folder-ask")).toBeNull();
+		await read([]);
+		await read([asked]);
+		expect(root.querySelector(".folder-ask")).not.toBeNull();
+	});
+
 	it("shows nothing from a computer that takes no answer", async () => {
 		native.hubOpen.mockResolvedValue({ ...probe([asked]), folder_answer: false });
 		await open();

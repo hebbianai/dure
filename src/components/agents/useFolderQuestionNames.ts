@@ -35,8 +35,8 @@ export function useFolderQuestionNames(question: FolderQuestion) {
 	return { ...useFolderTrustNames(question), askedBy };
 }
 
-/** Names the questions for the person's own paired phones each time they
- *  change. Only the main window calls it. */
+/** Names the questions for the person's own paired phones each time they are
+ *  read or a name changes: the app reads them again with it. Only the main window calls it. */
 export function useNameFolderQuestions(questions: readonly FolderQuestion[]): void {
 	const accounts = useStore((state) => state.accounts);
 	const agents = useStore((state) => state.agents);
@@ -54,5 +54,5 @@ export function useNameFolderQuestions(questions: readonly FolderQuestion[]): vo
 	useEffect(() => {
 		// An app that serves no phones has no such command.
 		nameFolderQuestions(JSON.parse(named)).catch(() => {});
-	}, [named]);
+	}, [questions, named]);
 }

@@ -3809,6 +3809,27 @@ mod tests {
         }
     }
 
+    /// So do the folders an agent waits to start in.
+    #[test]
+    fn the_folders_that_wait_on_the_person_reach_the_screen() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../crates/dure-hub-protocol/testdata/folder-question-v1.json"
+        ))
+        .unwrap();
+        let catalog: dure_hub_protocol::catalog::HubCatalog =
+            serde_json::from_value(vector["catalog"].clone()).unwrap();
+        let ack = dure_hub_protocol::hello::HubHelloAck {
+            hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
+            device_id: "device-1".into(),
+            device_label: "phone".into(),
+            newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
+        };
+        let value =
+            serde_json::to_value(describe("hub-1", "Laptop", false, ack, &catalog)).unwrap();
+        assert_eq!(value["folder_answer"], true);
+        assert_eq!(value["folder_questions"], vector["catalog"]["folder_questions"]);
+    }
+
     /// The server keys that wait on the person reach the screen as the
     /// catalog carries them, and say nothing from an older computer.
     #[test]

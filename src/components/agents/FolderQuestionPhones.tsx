@@ -1,10 +1,27 @@
+import { useEffect } from "react";
+import { followTrust } from "@/components/agents/FolderQuestionCard";
 import { useNameFolderQuestions } from "@/components/agents/useFolderQuestionNames";
-import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
+import { folderTrustNames, trustedOutcome } from "@/lib/agents/folderQuestions";
+import { type FolderQuestion, onFolderTrustedOnPhone } from "@/lib/ipc/dureFolderQuestions";
+import { visiblePath } from "@/lib/ui/visibleText";
 
-/** Tells the app what the person calls each question's account and Agents, for
- *  their own paired phones. It draws nothing; the main window mounts it beside
+/** The person's own paired phones and the questions: tells the app what the
+ *  person calls each one's account and Agents, and follows a phone's Trust as
+ *  the card follows its own. It draws nothing; the main window mounts it beside
  *  the corner card, so what changes here renders nothing else. */
 export function FolderQuestionPhones({ waiting }: { waiting: readonly FolderQuestion[] }) {
 	useNameFolderQuestions(waiting);
+	useEffect(() => {
+		const listening = onFolderTrustedOnPhone(({ agentName, folder, provider, receipts }) =>
+			followTrust(trustedOutcome(receipts), {
+				provider: folderTrustNames({ provider, account: null }, []).provider,
+				folder: visiblePath(folder),
+				agent: agentName,
+			}),
+		);
+		return () => {
+			listening.then((stop) => stop()).catch(() => {});
+		};
+	}, []);
 	return null;
 }

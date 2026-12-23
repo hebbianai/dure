@@ -7,9 +7,9 @@
 //! It counts only for the start that waits now, and trust is written as for
 //! the card's own answer, once the phone is still allowed to.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use dure_hub_protocol::folder_question::{
     FolderAnswer, FolderAnswerOutcome, HubFolderAnswerResult, HubFolderQuestion,
@@ -21,7 +21,7 @@ use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_provider_profile::TrustAnsweredOn;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager as _, Runtime};
+use tauri::{AppHandle, Emitter as _, Manager as _, Runtime};
 
 use super::{give, held_questions, main_window_only, FolderQuestion};
 use crate::dure_backend_transport::DureBackendTransportState;
@@ -49,6 +49,13 @@ pub(crate) struct QuestionNames {
 /// anything, and then no phone is asked.
 static NAMED: Mutex<BTreeMap<String, QuestionNames>> = Mutex::new(BTreeMap::new());
 
+/// The starts that go on since a phone's answer: their questions are answered,
+/// whatever an older read says, until each has gone on or failed to.
+static GOING_ON: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Tells the main window what the starts a phone let go on came to.
+const TRUSTED_EVENT: &str = "folder-trust://from-phone";
+
 /// Held while the questions are read and handed to the hub, so an older read
 /// never lands after a newer one.
 static PUBLISHING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -68,34 +75,52 @@ pub(crate) async fn folder_question_names<R: Runtime>(
     let names = names
         .into_iter()
         .map(|named| (named.operation_id.clone(), named));
-    *NAMED.lock().unwrap_or_else(PoisonError::into_inner) = names.collect();
+    *lock(&NAMED) = names.collect();
     publish(window.app_handle()).await;
     Ok(())
 }
 
-/// Hands the hub every question that waits now.
+/// Hands the hub every question that waits now. Where they can't be read, the
+/// phones keep the last ones: an answer to one that is over changes nothing,
+/// and the main window names them again once its own reading is back.
 async fn publish<R: Runtime>(app: &AppHandle<R>) {
-    let Some(state) = app.try_state::<HubState>() else {
-        return;
-    };
     let _publishing = PUBLISHING.lock().await;
-    let named = NAMED.lock().unwrap_or_else(PoisonError::into_inner).clone();
     // The main window reads the same list: where it has none to name, the
     // backend isn't asked.
-    let questions = if named.is_empty() {
-        Vec::new()
+    let unnamed = lock(&NAMED).is_empty();
+    let held = if unnamed {
+        Value::Null
     } else {
         match held_questions(app).await {
-            Ok(held) => described(&held, &named),
+            Ok(held) => held,
             Err(error) => {
                 eprintln!("[folder trust] the questions for a phone were not read: {error}");
-                Vec::new()
+                return;
             }
         }
     };
-    state
-        .screen
-        .publish_folder_questions(&state.folder_questions, questions);
+    hand_over(app, &held, &lock(&GOING_ON));
+}
+
+fn hand_over<R: Runtime>(app: &AppHandle<R>, held: &Value, going_on: &BTreeSet<String>) {
+    if let Some(state) = app.try_state::<HubState>() {
+        let questions = still_asked(described(held, &lock(&NAMED)), going_on);
+        state
+            .screen
+            .publish_folder_questions(&state.folder_questions, questions);
+    }
+}
+
+fn still_asked(
+    mut questions: Vec<HubFolderQuestion>,
+    going_on: &BTreeSet<String>,
+) -> Vec<HubFolderQuestion> {
+    questions.retain(|asked| !going_on.contains(&asked.operation_id));
+    questions
+}
+
+fn lock<T>(kept: &Mutex<T>) -> MutexGuard<'_, T> {
+    kept.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn described(held: &Value, named: &BTreeMap<String, QuestionNames>) -> Vec<HubFolderQuestion> {
@@ -209,6 +234,37 @@ async fn settle<R: Runtime>(
         .map_err(|error| error.code().to_owned())
 }
 
+/// Lets the starts go on, and tells the main window what each came to: it lists
+/// the Agents and says what failed, as after its own card's answer.
+async fn go_on<R: Runtime>(app: AppHandle<R>, starts: Vec<String>, mut told: Value) {
+    let mut receipts = Vec::with_capacity(starts.len());
+    for start in starts {
+        let settled = settle(&app, &start, "go_on").await;
+        lock(&GOING_ON).remove(&start);
+        receipts.push(match settled {
+            Ok(mut settled) => settled["receipt"].take(),
+            Err(error) => {
+                eprintln!("[folder trust] {start} did not go on: {error}");
+                Value::Null
+            }
+        });
+    }
+    publish(&app).await;
+    told["receipts"] = Value::Array(receipts);
+    if let Err(error) = app.emit_to("main", TRUSTED_EVENT, told) {
+        eprintln!("[folder trust] the window was not told of a phone's answer: {error}");
+    }
+}
+
+fn agent_name<'a>(held: &'a Value, operation: &str) -> &'a Value {
+    held["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|asked| asked["operationId"] == json!(operation))
+        .map_or(&Value::Null, |asked| &asked["agentName"])
+}
+
 fn failure(code: String) -> BackendFailure {
     BackendFailure {
         message: code.clone(),
@@ -242,16 +298,21 @@ impl<R: Runtime> AppFolderAnswers<R> {
                 Ok(HubFolderAnswerResult::new(FolderAnswerOutcome::Stale))
             }
             Answered::Trusted(starts) => {
+                {
+                    // Gone from the phones before this one hears of it, so a
+                    // question that comes back is one that waits again.
+                    let mut going_on = lock(&GOING_ON);
+                    going_on.extend(starts.iter().cloned());
+                    hand_over(&app, &held, &going_on);
+                }
                 // A launch may take longer than a phone waits: it follows the
                 // agent in its list.
-                tauri::async_runtime::spawn(async move {
-                    for start in starts {
-                        if let Err(error) = settle(&app, &start, "go_on").await {
-                            eprintln!("[folder trust] {start} did not go on: {error}");
-                        }
-                    }
-                    publish(&app).await;
+                let question = json!({
+                    "agentName": agent_name(&held, &answer.operation_id),
+                    "folder": answer.folder,
+                    "provider": answer.provider_id,
                 });
+                tauri::async_runtime::spawn(go_on(app, starts, question));
                 Ok(HubFolderAnswerResult::new(FolderAnswerOutcome::Trusted))
             }
             Answered::End(start) => {
