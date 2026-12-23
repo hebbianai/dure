@@ -3,9 +3,11 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import {
   INSPECT_INPUT, READ, READ_CAPABILITY, conversationRequest, providerFailure, sendChatInput,
 } from "./chat-input.mjs";
+import { OWN_LOGIN_WORDS, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
+import { collectSessionQuery } from "./session-query.mjs";
 import { CHAT_INPUT_TRACKING, MESSAGE_NOT_STORED, writeMessageTracking } from "./tracked-message.mjs";
 
 // `dure send --track` to a Chat agent and `dure wait --message` on its
@@ -22,6 +24,11 @@ import { CHAT_INPUT_TRACKING, MESSAGE_NOT_STORED, writeMessageTracking } from ".
  * prompt for a second (PROMPT_WAITING_AFTER_MS), and a prompt it takes up at
  * once gets no evidence at all. */
 export const PROMPT_HOLD_SETTLE_MS = 3_000;
+
+/** How often a read of a queued input looks again at whether its agent waits
+ * on its own login: the backend's listing of its Sessions, a larger read than
+ * the input's. */
+export const LOGIN_CHECK_MS = 10_000;
 
 const PAGE_ROWS = 128;
 const TURN_ENDS = new Set(["turn_completed", "turn_failed", "turn_canceled"]);
@@ -84,11 +91,29 @@ async function trackedInput(call, tracking) {
  * reads the timeline to its end, and remembers where, so each call reads
  * only newer rows.
  */
-export function chatInputObserver(tracking, { requestBackend = performBackendProfileRequest, now = Date.now } = {}) {
+export function chatInputObserver(tracking, {
+  requestBackend = performBackendProfileRequest, now = Date.now, listSessions = collectSessionQuery,
+} = {}) {
   let cursor = tracking.cursor;
   let promptState;
   let turnEnd;
   let reachedAtMs;
+  let loginReadAtMs;
+  // A queued input whose agent waits on its own login runs only once someone
+  // signs in again (#2662). Its conversation can't say so: a provider that
+  // ended and is being relaunched for the input reads the same. The backend's
+  // listing names that login beside the Chat's row, which `dure ls` reads.
+  const loginWait = async ({ backend, deadlineMs, signal }) => {
+    if (loginReadAtMs !== undefined && now() - loginReadAtMs < LOGIN_CHECK_MS) return {};
+    loginReadAtMs = now();
+    const listed = await listSessions({ action: "list", backend, requestBackend, deadlineMs, signal, prioritized: [] })
+      .catch(() => null);
+    const chat = listed?.kind === "dure.sessions.list" ? listed.sessions.map(({ chatRuntime }) => chatRuntime)
+      .find((row) => row?.agentId === tracking.agentId && row.interactionSessionId === tracking.interactionSessionId)
+      : undefined;
+    const login = resumeLoginFailure(chat?.reasonCode);
+    return login ? { login, name: chat.name } : {};
+  };
   return async ({ backend, deadlineMs, signal }) => {
     if (backend.profile.id !== tracking.backendId) throw new Error("Message receipt belongs to a different backend.");
     const call = conversationRequest({ backend, requestBackend, deadlineMs, signal });
@@ -102,7 +127,9 @@ export function chatInputObserver(tracking, { requestBackend = performBackendPro
     const report = (state, details = {}) => ({ receipt: { kind: "chat_input", agentId: tracking.agentId,
       interactionSessionId: tracking.interactionSessionId, inputId, turnId: receipt?.intent?.turnId ?? null, state,
       ...details } });
-    if (found.kind === "queued" && receipt?.state === "queued") return report("queued");
+    if (found.kind === "queued" && receipt?.state === "queued") {
+      return report("queued", await loginWait({ backend, deadlineMs, signal }));
+    }
     if (found.kind === "queued" && receipt?.state === "canceled") return report("dropped", { reason: "queue_canceled" });
     if (found.kind === "turn" && receipt?.state === "failed") {
       return report("dropped", { reason: "provider_refused", detail: providerFailure(receipt.providerReceipt) });
@@ -165,6 +192,11 @@ const DROPPED = {
  * [code, message] }` when no turn will, and otherwise `{ diagnostic }`.
  */
 export function chatInputOutcome(observation, { agentId }) {
+  if (observation.state === "queued" && Object.hasOwn(OWN_LOGIN_WORDS, observation.login ?? "")) {
+    return { unknown: ["wait_response_attention_required", `${observation.name ?? agentId} is waiting for its ` +
+      `account to be signed in again, so the message stays queued until it is. ${OWN_LOGIN_WORDS[observation.login]} ` +
+      "Do not resend it: it runs once the agent can."] };
+  }
   switch (observation.state) {
     case "taken_up":
       return { completed: true };
