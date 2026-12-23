@@ -3,7 +3,7 @@
 pub use dure_provider_profile::create_account_profile_directory_at_app_root;
 pub(crate) use dure_provider_profile::{
     codex_overlay_wiring, provider_default_state_environment, resolve_account_profile_directory,
-    resolve_codex_canonical_state_directory, reviewed_overlay_policy, CodexOverlayWiring,
+    reviewed_overlay_policy, CodexOverlayWiring,
 };
 
 pub fn prepare_managed_provider_profile(

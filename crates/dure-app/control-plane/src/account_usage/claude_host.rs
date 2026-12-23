@@ -1,7 +1,8 @@
 //! The backend's host for Claude's account usage reader
 //! (`dure_provider_profile::usage_check::claude_reader`): its HTTPS client,
 //! the login it reads from each account's credential file, the programs it
-//! sees running, and `claude` as the backend's own launches find it.
+//! sees running, and `claude` as the backend's own launches find it
+//! ([`BackendLaunch`]).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -12,8 +13,7 @@ use dure_provider_profile::usage_check::claude::{
     Unreachable, UsageHttp, UsageHttpAnswer, UsageHttpBody,
 };
 use dure_provider_profile::usage_check::claude_reader::{
-    self, ClaudeUsageHost, LoginShellCommand, LoginShellError, LoginStoreError, REQUEST_TIMEOUT,
-    RunningProgram,
+    self, ClaudeUsageHost, LoginStoreError, REQUEST_TIMEOUT, RunningProgram,
 };
 use dure_provider_profile::usage_check::{
     StoredLoginStamp, StoredLoginUnreadable, credential_file_stamp, read_credential_file,
@@ -22,9 +22,7 @@ use ureq::config::AutoHeaderValue;
 use ureq::http::HeaderValue;
 use ureq::tls::RootCerts;
 
-use crate::provider_executable::{
-    provider_environment, provider_executable_missing, resolve_provider_executable,
-};
+use super::launch::BackendLaunch;
 
 /// Claude's usage reader as the backend runs it.
 pub(crate) type ClaudeUsage = claude_reader::ClaudeUsage<BackendClaude>;
@@ -64,24 +62,9 @@ impl ClaudeUsageHost for BackendClaude {
             .flatten()
     }
 
-    /// `claude` as the backend's launches find it, on its own PATH, with the
-    /// environment they get. The renewal sets `HOME` itself.
-    async fn login_shell_command(_home: &Path) -> Result<LoginShellCommand, LoginShellError> {
-        let executable = tokio::task::spawn_blocking(|| resolve_provider_executable("claude"))
-            .await
-            .map_err(|_| LoginShellError::Failed)?
-            .map_err(|error| {
-                if provider_executable_missing(&error) {
-                    LoginShellError::Unavailable
-                } else {
-                    LoginShellError::Failed
-                }
-            })?;
-        Ok(LoginShellCommand {
-            executable,
-            environment: provider_environment(),
-        })
-    }
+    /// `claude` as the backend's launches find it. The renewal sets `HOME`
+    /// itself.
+    type Launch = BackendLaunch;
 }
 
 /// The backend's HTTPS client for the usage request, with the phone hub's

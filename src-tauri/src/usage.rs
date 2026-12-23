@@ -9,6 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 pub use dure_provider_profile::usage_check::collector::AccountLoginUsage;
+pub use dure_provider_profile::usage_check::CodexRateLimitUsage;
 
 use crate::session_credentials::{AttributionConfidence, ConversationCredential};
 use crate::usage_cache::{self, ClaudeRecord, FileStamp, ResumePlan, UsageScanCache};
@@ -18,38 +19,6 @@ const PRIMARY_CODEX_LIMIT_ID: &str = "codex";
 
 type TokenCounts = (u64, u64, u64, u64);
 type DatedTokenCounts = (TokenCounts, String);
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexCredits {
-    pub has_credits: bool,
-    pub unlimited: bool,
-    pub balance: Option<String>,
-}
-
-/// Codex가 별도 예산으로 보고하는 rate-limit bucket 한 개. 일반 Codex는
-/// limit_id="codex", 모델별 예산은 서로 다른 id/name을 가진다.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexRateLimitUsage {
-    pub limit_id: String,
-    pub limit_name: Option<String>,
-    pub used_percent: Option<f64>,
-    pub used_percent_weekly: Option<f64>,
-    pub resets_at: Option<u64>,
-    pub weekly_resets_at: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credits: Option<CodexCredits>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexUsageReading {
-    pub rate_limits: Vec<CodexRateLimitUsage>,
-    /// Earned usage-limit resets, separate from per-bucket workspace credits.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rate_limit_resets_available: Option<u64>,
-}
 
 /// One quota an Antigravity account reported (#1925): a window over a group
 /// of models, such as the Gemini models' five hours.
