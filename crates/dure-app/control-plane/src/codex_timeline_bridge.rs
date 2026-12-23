@@ -773,7 +773,10 @@ async fn next_event(
 mod tests {
     use std::path::Path;
 
-    use dure_app::{AgentTimelineCursorV1, AgentTimelineEpochV1, ProviderPermissionModeV1};
+    use dure_app::{
+        AgentTimelineCursorV1, AgentTimelineEpochV1, MAX_AGENT_TIMELINE_TEXT_BYTES_V1,
+        ProviderPermissionModeV1,
+    };
     use futures_util::{SinkExt, StreamExt};
     use tokio::net::UnixListener;
     use tokio_tungstenite::{accept_async, tungstenite::Message};
@@ -2314,13 +2317,13 @@ mod tests {
     }
 
     /// A backend that takes over while turn 1 runs: attached to Codex's
-    /// snapshot of the turn, which holds `answer` when it ended already.
+    /// snapshot of the turn, which holds `items` after its prompt.
     async fn take_over(
         folder: &std::path::Path,
         name: &str,
         binding: &AgentInteractionBindingV1,
         service: &Arc<AgentConversationService<crate::SqliteDomainStore>>,
-        answer: Option<&str>,
+        items: &[Value],
     ) -> (
         CodexTimelineBridge<crate::SqliteDomainStore>,
         JsonRpcSocketIncoming,
@@ -2328,7 +2331,11 @@ mod tests {
         let socket_path = folder.join(name);
         let (_server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, binding, service, None).await;
-        let running = answering_turn("inProgress", answer);
+        let mut running = answering_turn("inProgress", None);
+        running["items"]
+            .as_array_mut()
+            .unwrap()
+            .extend_from_slice(items);
         bridge
             .reconcile_history(
                 json!({ "thread": { "id": "thread-history", "turns": [running] } }),
@@ -2340,90 +2347,183 @@ mod tests {
         (bridge, incoming)
     }
 
-    async fn stream_answer(bridge: &CodexTimelineBridge<crate::SqliteDomainStore>, delta: &str) {
+    type StoreBridge = CodexTimelineBridge<crate::SqliteDomainStore>;
+
+    fn answer(id: &str, text: &str) -> Value {
+        json!({ "type": "agentMessage", "id": id, "text": text })
+    }
+
+    fn command(id: &str, status: &str) -> Value {
+        json!({ "type": "commandExecution", "id": id, "status": status, "command": "ls" })
+    }
+
+    async fn tell(bridge: &StoreBridge, method: &str, params: Value) {
         bridge
-            .handle_incoming(answer_event(
-                "item/agentMessage/delta",
-                json!({ "itemId": "history-answer-1", "delta": delta }),
-            ))
+            .handle_incoming(answer_event(method, params))
             .await
             .unwrap();
     }
 
+    async fn stream(bridge: &StoreBridge, id: &str, delta: &str) {
+        let params = json!({ "itemId": id, "delta": delta });
+        tell(bridge, "item/agentMessage/delta", params).await;
+    }
+
+    async fn end_turn(bridge: &StoreBridge) {
+        let turn = json!({ "id": "provider-turn-1", "status": "completed", "items": [] });
+        tell(bridge, "turn/completed", json!({ "turn": turn })).await;
+    }
+
+    /// The answers and ended commands of the timeline, in order.
+    async fn told(
+        service: &AgentConversationService<crate::SqliteDomainStore>,
+        binding: &AgentInteractionBindingV1,
+    ) -> Vec<String> {
+        timeline_rows(service, binding)
+            .await
+            .into_iter()
+            .filter_map(|row| match row.item.body {
+                AgentTimelineItemBodyV1::Message {
+                    role: AgentTimelineMessageRoleV1::Assistant,
+                    markdown,
+                } => Some(markdown),
+                AgentTimelineItemBodyV1::Tool {
+                    tool_call_id,
+                    state: AgentTimelineToolStateV1::Completed,
+                    ..
+                } => Some(tool_call_id),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// A backend that ended with part of an answer not stored leaves a hole
     /// in the middle of it, as the next one stores what streams on. The
-    /// finished answer is Codex's whole text (#3664). Before, it kept the
-    /// hole and looked whole.
+    /// finished answer is Codex's whole text (#3664), unless that is too
+    /// large for the timeline. Before, it kept the hole and looked whole.
     #[tokio::test]
     async fn an_answer_with_a_part_not_stored_at_a_backends_end_finishes_whole() {
+        let too_large = format!("one two {}", "x".repeat(MAX_AGENT_TIMELINE_TEXT_BYTES_V1));
+        for (recorded, finished) in [
+            ("one two three four five six", "one two three four five six"),
+            (too_large.as_str(), "one two five six"),
+        ] {
+            let (temporary, service, binding) =
+                conversation_fixture("codex", "thread-history").await;
+            let folder = temporary.path();
+            let (ending, incoming) = take_over(folder, "a.sock", &binding, &service, &[]).await;
+            stream(&ending, "answer", "one two ").await;
+            // "three four " reached this backend, which ended before storing it.
+            drop((ending, incoming));
+
+            let (next, _incoming) = take_over(folder, "b.sock", &binding, &service, &[]).await;
+            stream(&next, "answer", "five six").await;
+            let item = json!({ "item": answer("answer", recorded) });
+            tell(&next, "item/completed", item).await;
+
+            assert_eq!(
+                answers(&service, &binding).await,
+                (vec![finished.to_owned()], Vec::new())
+            );
+        }
+    }
+
+    /// The messages not stored can be the ones that ended an answer. Codex
+    /// doesn't send them again, but its snapshot of the turn holds the
+    /// answers, which keep their places in it (#3664). Before, they went away
+    /// as the turn ended.
+    #[tokio::test]
+    async fn answers_whose_ends_were_not_stored_stay_in_their_places() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let folder = temporary.path();
-        let (ending, incoming) = take_over(folder, "ending.sock", &binding, &service, None).await;
-        stream_answer(&ending, "one two ").await;
-        // "three four " reached this backend, which ended before it stored it.
+        let (ending, incoming) = take_over(folder, "a.sock", &binding, &service, &[]).await;
+        stream(&ending, "first", "I look ").await;
+        // The rest up to the end of the second answer isn't stored.
         drop((ending, incoming));
 
-        let (next, _incoming) = take_over(folder, "next.sock", &binding, &service, None).await;
-        stream_answer(&next, "five six").await;
-        assert_eq!(
-            answers(&service, &binding).await,
-            (Vec::new(), vec!["one two five six".to_owned()])
-        );
-        next.handle_incoming(answer_event(
-            "item/completed",
-            json!({ "item": {
-                "type": "agentMessage",
-                "id": "history-answer-1",
-                "text": "one two three four five six",
-            }}),
-        ))
-        .await
-        .unwrap();
+        let held = [
+            answer("first", "I look first."),
+            command("command-1", "completed"),
+            answer("second", "Then I fix it."),
+        ];
+        let (next, _incoming) = take_over(folder, "b.sock", &binding, &service, &held).await;
+        for (method, status) in [
+            ("item/started", "inProgress"),
+            ("item/completed", "completed"),
+        ] {
+            tell(
+                &next,
+                method,
+                json!({ "item": command("command-2", status) }),
+            )
+            .await;
+        }
+        let done = json!({ "item": answer("last", "Done.") });
+        tell(&next, "item/completed", done).await;
+        end_turn(&next).await;
 
         assert_eq!(
-            answers(&service, &binding).await,
-            (vec!["one two three four five six".to_owned()], Vec::new())
+            told(&service, &binding).await,
+            [
+                "I look first.",
+                "command-1",
+                "Then I fix it.",
+                "command-2",
+                "Done."
+            ]
         );
     }
 
-    /// The message not stored can be the one that ended the answer. Codex
-    /// doesn't send it again, but its snapshot of the turn holds the answer,
-    /// which then stays when the turn ends (#3664). Before, it went with the
-    /// unfinished text of the turn.
+    /// A snapshot of a whole thread can end with an answer Codex still
+    /// writes. It goes on, also past a command that ends beside it, until
+    /// Codex ends it.
     #[tokio::test]
-    async fn an_answer_whose_end_was_not_stored_stays_when_its_turn_ends() {
+    async fn a_half_written_answer_of_the_snapshot_goes_on() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let held = [
+            command("command-1", "inProgress"),
+            answer("answer", "one two "),
+        ];
+        let (next, _incoming) =
+            take_over(temporary.path(), "a.sock", &binding, &service, &held).await;
+        let ended = json!({ "item": command("command-1", "completed") });
+        tell(&next, "item/completed", ended).await;
+        stream(&next, "answer", "three").await;
+        assert_eq!(
+            answers(&service, &binding).await,
+            (Vec::new(), vec!["one two three".to_owned()])
+        );
+        let whole = json!({ "item": answer("answer", "one two three") });
+        tell(&next, "item/completed", whole).await;
+        end_turn(&next).await;
+
+        assert_eq!(
+            told(&service, &binding).await,
+            ["command-1", "one two three"]
+        );
+    }
+
+    /// A draft Codex gave up takes the place of the answer written instead
+    /// when a snapshot is matched by position. It isn't that answer, and goes
+    /// as the turn ends (#3571).
+    #[tokio::test]
+    async fn a_draft_given_up_before_a_takeover_does_not_repeat_the_answer_after_it() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let folder = temporary.path();
-        let (ending, incoming) = take_over(folder, "ending.sock", &binding, &service, None).await;
-        stream_answer(&ending, "one two ").await;
-        // "three" and the answer's end reached this backend, not its store.
+        let (ending, incoming) = take_over(folder, "a.sock", &binding, &service, &[]).await;
+        stream(&ending, "draft", "half a sen").await;
         drop((ending, incoming));
 
-        let (next, _incoming) = take_over(
-            folder,
-            "next.sock",
-            &binding,
-            &service,
-            Some("one two three"),
-        )
-        .await;
-        // Codex began another answer and gave it up without an end.
-        next.handle_incoming(answer_event(
-            "item/agentMessage/delta",
-            json!({ "itemId": "abandoned-answer", "delta": "half a sen" }),
-        ))
-        .await
-        .unwrap();
-        next.handle_incoming(answer_event(
-            "turn/completed",
-            json!({ "turn": { "id": "provider-turn-1", "status": "completed", "items": [] } }),
-        ))
-        .await
-        .unwrap();
+        let held = [answer("answer", "Done.")];
+        let (next, _incoming) = take_over(folder, "b.sock", &binding, &service, &held).await;
+        // The connection driver kept these while no backend was attached.
+        stream(&next, "answer", "Done.").await;
+        tell(&next, "item/completed", json!({ "item": held[0] })).await;
+        end_turn(&next).await;
 
         assert_eq!(
             answers(&service, &binding).await,
-            (vec!["one two three".to_owned()], Vec::new())
+            (vec!["Done.".to_owned()], Vec::new())
         );
     }
 
@@ -3236,6 +3336,7 @@ mod tests {
                 finish: false,
                 final_text: "hello".into(),
                 diverges: false,
+                replaces: false,
             }
         );
         assert_eq!(
@@ -3245,6 +3346,7 @@ mod tests {
                 finish: true,
                 final_text: "hello".into(),
                 diverges: false,
+                replaces: false,
             }
         );
         assert_eq!(
@@ -3254,10 +3356,11 @@ mod tests {
                 finish: false,
                 final_text: "hello".into(),
                 diverges: false,
+                replaces: false,
             }
         );
-        // A live text the snapshot no longer extends stays as it was shown,
-        // and finishes so (#2467).
+        // A live text the snapshot no longer extends finishes as Codex's
+        // text (#2467, #3664).
         assert_eq!(
             assistant_text_plan("hex", "hello", true),
             AssistantTextPlan {
@@ -3265,6 +3368,7 @@ mod tests {
                 finish: true,
                 final_text: "hello".into(),
                 diverges: true,
+                replaces: true,
             }
         );
     }

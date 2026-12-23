@@ -1047,8 +1047,8 @@ log_events! {
     own_file_failed(file: OwnFile, step: FileStep, errno: Option<SystemCode>);
 
     /// A backend ended with this many messages of a Chat not stored. An answer
-    /// they were part of has a hole until it ends: the next backend then
-    /// stores it as the provider recorded it.
+    /// they were part of has a hole until it ends: a next backend that goes on
+    /// with the same provider then stores it as the provider recorded it.
     messages_not_stored(conversation: Option<ConversationId>, count: Count);
 
     /// An answer stays as it was shown, though the provider's record of it

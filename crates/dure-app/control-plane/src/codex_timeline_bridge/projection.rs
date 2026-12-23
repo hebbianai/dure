@@ -5,7 +5,7 @@ use dure_app::{
     AgentTimelineItemBodyV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
     AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1, AgentTimelineRowV1,
     AgentTimelineStreamIdV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnFailureReasonV1, AgentTurnIdV1,
+    AgentTurnFailureReasonV1, AgentTurnIdV1, MAX_AGENT_TIMELINE_TEXT_BYTES_V1,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -137,6 +137,9 @@ pub(super) struct AssistantTextPlan {
     /// before it stored a part of it (#3664). The live text stays as it was
     /// shown while the answer goes on, and the finished answer is Codex's.
     pub(super) diverges: bool,
+    /// The answer finishes as Codex recorded it instead of as it was shown.
+    /// One too large for the timeline can't.
+    pub(super) replaces: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -153,11 +156,11 @@ pub(super) struct CodexTimelineProjection {
     pub(super) provider_items: BTreeSet<String>,
     pub(super) client_messages: BTreeSet<String>,
     pub(super) text: BTreeMap<String, ProjectedText>,
-    /// The answers Codex's snapshot of a running turn held, by provider
-    /// message. One that ended before the snapshot may never be told ended
-    /// here: the backend before this one took that message and didn't store
-    /// it (#3664). The end of the turn then finishes it.
-    pub(super) snapshot_answers: BTreeMap<AgentProviderMessageIdV1, String>,
+    /// The answer a running turn's snapshot ends with, still live here. Its
+    /// end may never be told: the backend before this one can have taken that
+    /// message without storing it (#3664). What Codex does next then shows
+    /// that it ended ([`Self::take_ended_answer`]).
+    pub(super) snapshot_end: Option<(AgentProviderMessageIdV1, String)>,
     text_provider_ids_by_turn: BTreeMap<String, Vec<AgentProviderMessageIdV1>>,
     pub(super) tools: BTreeMap<String, AgentTimelineItemBodyV1>,
     /// The files of the edits under way, by thread and item: also those of
@@ -194,6 +197,33 @@ impl CodexTimelineProjection {
             ProjectedText::Live(streams) => streams.contains_key(stream_id),
             ProjectedText::Completed { .. } => false,
         })
+    }
+
+    /// Takes [`Self::snapshot_end`] once a notification shows that this
+    /// answer ended: Codex began something else, or ended the turn. More about
+    /// the answer itself means that its own end is still to come.
+    pub(super) fn take_ended_answer(
+        &mut self,
+        method: &str,
+        params: &Value,
+    ) -> Option<(AgentProviderMessageIdV1, String)> {
+        let item_id = match method {
+            "turn/completed" => return self.snapshot_end.take(),
+            "item/started" | "item/completed" => params.pointer("/item/id"),
+            method if TEXT_DELTA_METHODS.contains(&method) => params.get("itemId"),
+            _ => return None,
+        };
+        let named = provider_message_id(item_id?.as_str()?).ok()?;
+        let (answer, _) = self.snapshot_end.as_ref()?;
+        if *answer == named {
+            self.snapshot_end = None;
+            return None;
+        }
+        // A tool that ran beside the answer can end before it.
+        if method == "item/completed" {
+            return None;
+        }
+        self.snapshot_end.take()
     }
 
     /// Keeps the files of an edit that starts, until it ends.
@@ -748,7 +778,8 @@ pub(super) fn assistant_text_plan(
         Some(suffix) => (suffix.to_owned(), false),
         None => (String::new(), !live_text.starts_with(snapshot_text)),
     };
-    let final_text = if suffix.is_empty() && !diverges {
+    let replaces = diverges && terminal && snapshot_text.len() <= MAX_AGENT_TIMELINE_TEXT_BYTES_V1;
+    let final_text = if suffix.is_empty() && !replaces {
         live_text.to_owned()
     } else {
         snapshot_text.to_owned()
@@ -758,6 +789,7 @@ pub(super) fn assistant_text_plan(
         finish: terminal,
         final_text,
         diverges,
+        replaces,
     }
 }
 

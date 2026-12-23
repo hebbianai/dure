@@ -138,12 +138,11 @@ where
                 .insert(client_message_id.as_str().into(), turn_id.clone());
             let mut assistant_ordinal = 0;
             let mut reasoning_ordinal = 0;
-            for item in turn
+            let items = turn
                 .get("items")
                 .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
+                .map_or(&[][..], Vec::as_slice);
+            for (index, item) in items.iter().enumerate() {
                 let item_type = item.get("type").and_then(Value::as_str).unwrap_or_default();
                 let kind_and_ordinal = match item_type {
                     "agentMessage" => {
@@ -170,15 +169,25 @@ where
                         ordinal,
                         &observed_provider,
                     );
+                    let text = completed_text(item).unwrap_or_default();
+                    // Codex goes on once it has ended an answer, so only the
+                    // last item of a running turn can be half-written. One
+                    // matched by its place alone may be another answer.
+                    let own_answer = kind == AgentTimelineTextKindV1::Assistant
+                        && canonical_provider == observed_provider;
+                    let last = index + 1 == items.len();
+                    if running && own_answer && last {
+                        projection.snapshot_end = Some((observed_provider, text.clone()));
+                    }
                     mutations.extend(self.reconcile_text_snapshot_with_identity(
                         CodexTextIdentity {
                             item_id,
                             kind,
                             provider_message_id: canonical_provider,
                         },
-                        completed_text(item).unwrap_or_default(),
+                        text,
                         &turn_context,
-                        terminal_state.is_some(),
+                        !running || (own_answer && !last),
                         &mut projection,
                     )?);
                 } else {
@@ -716,11 +725,6 @@ where
         let provider_key = provider_message_id.as_str().to_owned();
         projection.provider_items.insert(provider_key.clone());
         projection.remember_text_provider(Some(&context.turn_id), &provider_message_id);
-        if !terminal && kind == AgentTimelineTextKindV1::Assistant {
-            projection
-                .snapshot_answers
-                .insert(provider_message_id.clone(), snapshot_text.clone());
-        }
         let existing = projection.text.remove(&provider_key);
         let mut mutations = Vec::new();
         match existing {
@@ -787,7 +791,7 @@ where
                     .next()
                     .expect("one matching stream was proven");
                 let plan = assistant_text_plan(&live.text, &snapshot_text, terminal);
-                if plan.diverges && !plan.finish {
+                if plan.diverges && !plan.replaces {
                     self.report_kept_answer(&live.text, &snapshot_text);
                 }
                 if !plan.suffix.is_empty() {
@@ -811,7 +815,7 @@ where
                     mutations.push(AgentTimelineMutationV1::FinishTextForProviderMessage {
                         provider_message_id,
                         finished_at_ms: context.observed_at_ms,
-                        recorded_answer: plan.diverges.then(|| plan.final_text.clone()),
+                        recorded_answer: plan.replaces.then(|| plan.final_text.clone()),
                     });
                     projection.text.insert(
                         provider_key,
@@ -878,35 +882,36 @@ where
         Ok(mutations)
     }
 
-    /// Finishes the answers of an ending turn that Codex's snapshot held and
-    /// that no message has ended since ([`CodexTimelineProjection::snapshot_answers`]).
-    pub(super) fn finish_snapshot_answers(
+    /// Finishes the answer the snapshot ended with once `method` shows that it
+    /// ended ([`CodexTimelineProjection::take_ended_answer`]), before what
+    /// `method` itself adds: the answer keeps its place in the turn.
+    pub(super) async fn finish_ended_answer(
         &self,
+        method: &str,
+        params: &Value,
         context: &CodexTurnContext,
         projection: &mut CodexTimelineProjection,
-    ) -> Result<Vec<AgentTimelineMutationV1>, AgentProviderCommandErrorV1> {
-        let mut mutations = Vec::new();
-        for (provider_message_id, text) in std::mem::take(&mut projection.snapshot_answers) {
-            if !matches!(
-                projection.text.get(provider_message_id.as_str()),
-                Some(ProjectedText::Live(_))
-            ) {
-                continue;
-            }
-            let item_id = provider_message_id.as_str().to_owned();
-            mutations.extend(self.reconcile_text_snapshot_with_identity(
-                CodexTextIdentity {
-                    item_id: &item_id,
-                    kind: AgentTimelineTextKindV1::Assistant,
-                    provider_message_id,
-                },
-                text,
-                context,
-                true,
-                projection,
-            )?);
+    ) -> Result<(), AgentProviderCommandErrorV1> {
+        let Some((provider_message_id, text)) = projection.take_ended_answer(method, params) else {
+            return Ok(());
+        };
+        let source = json!({ "threadId": self.thread_id, "answer": provider_message_id });
+        let mutations = self.reconcile_text_snapshot_with_identity(
+            CodexTextIdentity {
+                item_id: provider_message_id.clone().as_str(),
+                kind: AgentTimelineTextKindV1::Assistant,
+                provider_message_id,
+            },
+            text,
+            context,
+            true,
+            projection,
+        )?;
+        if mutations.is_empty() {
+            return Ok(());
         }
-        Ok(mutations)
+        self.commit("thread/history/answer", &source, mutations)
+            .await
     }
 
     /// Logs an answer the timeline keeps although Codex's snapshot of it
