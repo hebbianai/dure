@@ -422,6 +422,10 @@ pub(super) struct RelaunchingRuntime {
     kept_live: AtomicUsize,
     relaunch_attempts: AtomicUsize,
     credential_unavailable: AtomicBool,
+    /// Whether that login is refused only after the relaunch wrote the
+    /// conversation's new binding, as Codex's runtime does for a provider
+    /// that is gone. Claude's checks the login first.
+    login_checked_after_relaunch: AtomicBool,
     /// The conversations it says an older build's host runs (#2553), or
     /// `None` when it says no such host is left.
     on_older_hosts: std::sync::Mutex<Option<Vec<AgentInteractionBindingV1>>>,
@@ -464,13 +468,16 @@ impl RelaunchingRuntime {
                 .without_target(),
             );
         }
-        if self.credential_unavailable.load(Ordering::SeqCst) {
-            return Err(
-                structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
-                    structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
-                    "relaunching_runtime_credential_unavailable",
-                ),
-            );
+        let login_refused = || {
+            structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
+                "relaunching_runtime_credential_unavailable",
+            )
+        };
+        let signed_out = self.credential_unavailable.load(Ordering::SeqCst);
+        let checked_after = self.login_checked_after_relaunch.load(Ordering::SeqCst);
+        if signed_out && !checked_after {
+            return Err(login_refused());
         }
         let relaunched = self
             .state_store
@@ -493,6 +500,9 @@ impl RelaunchingRuntime {
             })
             .await
             .map_err(|_| CountingStructuredRuntime::unavailable())?;
+        if signed_out {
+            return Err(login_refused());
+        }
         self.registry
             .register(relaunched.clone(), self.commands.clone())
             .map_err(|_| CountingStructuredRuntime::unavailable())?;
@@ -674,6 +684,7 @@ fn use_relaunching_runtime(
         kept_live: AtomicUsize::new(0),
         relaunch_attempts: AtomicUsize::new(0),
         credential_unavailable: AtomicBool::new(credential_unavailable),
+        login_checked_after_relaunch: AtomicBool::new(false),
         on_older_hosts: std::sync::Mutex::new(None),
         move_marks: std::sync::Mutex::new(Vec::new()),
         refuse_next_stop: AtomicBool::new(false),
@@ -1516,13 +1527,95 @@ async fn input_behind_a_login_recovery_could_not_reattach_on_waits_on_it_until_s
 /// A Resume refused for the session's own login tells what waits on it, as
 /// recovery's refused reattach does (#2662): the input queued for the
 /// runtime reads as waiting on that error, with the runtime's code, instead
-/// of as work. Recovery doesn't run here, so only the Resume can have said it.
+/// of as work, and its readers are told. Recovery doesn't run here, so only
+/// the Resume can have said it. A runtime that finds the login refused
+/// before it relaunches (Claude) leaves the binding as it was; one that
+/// finds it after (Codex, whose provider is gone) has written the
+/// conversation's new binding, and the reading is for that one.
 #[tokio::test]
 async fn a_resume_refused_for_the_login_reads_its_queued_input_as_waiting_on_it() {
-    let (_root, mut state, binding, _) =
-        selected_codex_recovery_fixture(AgentExecutionProfileV1::ProviderDefault).await;
-    let _runtime = use_relaunching_runtime(&mut state, &binding, true);
-    queue_input(&state, &binding, "continue the work").await;
+    for checked_after_relaunch in [false, true] {
+        let (_root, mut state, binding, _) =
+            selected_codex_recovery_fixture(AgentExecutionProfileV1::ProviderDefault).await;
+        let runtime = use_relaunching_runtime(&mut state, &binding, true);
+        runtime
+            .login_checked_after_relaunch
+            .store(checked_after_relaunch, Ordering::SeqCst);
+        queue_input(&state, &binding, "continue the work").await;
+        let read = async || {
+            crate::agent_conversation_activity::observe(
+                &state.store,
+                &state.agent_conversation_runtimes,
+                &binding.agent_id,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        };
+        assert_eq!(read().await.attention, "none");
+        let mut told = state.agent_conversations.service().subscribe();
+
+        let refused = dispatch(&state, &recovery_request(&state, &binding))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "agent_conversation_runtime_unavailable");
+        let current = state
+            .store
+            .agent_interaction_for_agent(&binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            current.binding_revision,
+            binding.binding_revision + i64::from(checked_after_relaunch),
+            "after relaunch: {checked_after_relaunch}"
+        );
+        let login = format!(
+            "login:{}:message-after-exit",
+            current.runtime.runtime_generation
+        );
+        let waiting = read().await;
+        assert_eq!(
+            (
+                waiting.activity,
+                waiting.attention,
+                waiting.attention_id.as_deref(),
+                waiting.reason_code.as_deref()
+            ),
+            (
+                "waiting",
+                "error",
+                Some(login.as_str()),
+                Some("relaunching_runtime_credential_unavailable")
+            ),
+            "after relaunch: {checked_after_relaunch}"
+        );
+        let notice = told.try_recv().expect("the Resume told no reader");
+        assert_eq!(
+            notice.kinds,
+            [crate::agent_conversation::AgentConversationNotificationKindV1::Recovery]
+        );
+    }
+}
+
+/// Recovery's refused reattach, when the runtime finds the login refused
+/// only after it wrote the conversation's new binding (Codex, whose provider
+/// is gone): the input queued for it reads as waiting on that login, for
+/// the new binding, as when the login is refused first (#2662).
+#[tokio::test]
+async fn input_behind_a_login_refused_after_its_relaunch_waits_on_it() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(true).await;
+    runtime
+        .login_checked_after_relaunch
+        .store(true, Ordering::SeqCst);
+    relaunch_is_refused_while_input_waits(&state, &binding, &runtime).await;
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.binding_revision, binding.binding_revision + 1);
     let read = async || {
         crate::agent_conversation_activity::observe(
             &state.store,
@@ -1533,31 +1626,23 @@ async fn a_resume_refused_for_the_login_reads_its_queued_input_as_waiting_on_it(
         .unwrap()
         .unwrap()
     };
-    assert_eq!(read().await.attention, "none");
-
-    let refused = dispatch(&state, &recovery_request(&state, &binding))
+    eventually(async || read().await.attention == "error")
         .await
-        .unwrap_err();
-    assert_eq!(refused.code, "agent_conversation_runtime_unavailable");
-    let login = format!(
-        "login:{}:message-after-exit",
-        binding.runtime.runtime_generation
-    );
+        .expect("the input that waits for the login never read as waiting on it");
     let waiting = read().await;
     assert_eq!(
+        (waiting.attention_id, waiting.reason_code.as_deref()),
         (
-            waiting.activity,
-            waiting.attention,
-            waiting.attention_id.as_deref(),
-            waiting.reason_code.as_deref()
-        ),
-        (
-            "waiting",
-            "error",
-            Some(login.as_str()),
+            Some(format!(
+                "login:{}:message-after-exit",
+                current.runtime.runtime_generation
+            )),
             Some("relaunching_runtime_credential_unavailable")
         )
     );
+    for task in loops {
+        task.abort();
+    }
 }
 
 /// A client's recover (the composer's Resume, `dure runs resume`) relaunches
