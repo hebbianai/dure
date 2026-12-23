@@ -129,18 +129,18 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     .unwrap_or_else(|_| panic!("{what} never happened"));
 }
 
-/// A Linux build checks its Claude and Codex accounts, now that the app
+/// A Linux build checks the accounts of every provider, now that the app
 /// registers every account it lists and the registry is the one list
-/// (#3202). A build for another platform leaves them to the app beside it,
-/// and every build still leaves Antigravity's.
+/// (#3202). A build for another platform leaves them to the app beside it.
 #[test]
-fn a_linux_build_checks_its_claude_and_codex_accounts_and_no_build_its_antigravity_ones_yet() {
-    assert_eq!(checks::<ClaudeUsage>(), cfg!(target_os = "linux"));
+fn a_linux_build_checks_every_providers_accounts_and_another_build_none() {
     // Each platform's entry comes after a real run of the provider's
     // program there (#3202): `a_real_codex_app_server_answers_a_profile_with_no_login`
-    // for Codex.
+    // for Codex, `a_real_agy_reads_an_unusable_login_in_the_account_s_folder_alone`
+    // for Antigravity.
+    assert_eq!(checks::<ClaudeUsage>(), cfg!(target_os = "linux"));
     assert_eq!(checks::<CodexUsage>(), cfg!(target_os = "linux"));
-    assert!(!checks::<AntigravityUsage>());
+    assert_eq!(checks::<AntigravityUsage>(), cfg!(target_os = "linux"));
 }
 
 /// The catalog is the registered accounts, a folder once under its first
