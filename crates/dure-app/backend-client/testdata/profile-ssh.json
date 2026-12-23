@@ -1,0 +1,12 @@
+{
+  "hostId": "ssh-build",
+  "sshConfigAlias": "build-box",
+  "generation": "generation-remote-a",
+  "instanceId": "backend-scope-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "release": "0.3.34",
+  "lastAutomaticRepin": {
+    "fromRelease": "0.3.33",
+    "toRelease": "0.3.34",
+    "atMs": 1765000000000
+  }
+}

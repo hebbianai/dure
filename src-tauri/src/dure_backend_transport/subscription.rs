@@ -1108,6 +1108,7 @@ mod tests {
     fn selected() -> SelectedProfile {
         SelectedProfile {
             profile: BackendProfile {
+                ssh: None,
                 id: "local".into(),
                 default: true,
                 transport: ProfileTransport::Local {

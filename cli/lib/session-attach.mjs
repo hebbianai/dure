@@ -1,3 +1,4 @@
+import { sshProfileReferences } from "./backend-profiles.mjs";
 import { spawn } from "./program-launch.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
@@ -68,11 +69,7 @@ async function remoteArgv(hmuxCommand, session, backend, hmuxCapabilities) {
   const profile = backend.profile;
   let found;
   try {
-    found = backend.transportOptions.resolveSshReferences({
-      auth: { ...profile.auth },
-      profileId: profile.id,
-      trust: { ...profile.trust },
-    });
+    found = backend.transportOptions.resolveSshReferences(sshProfileReferences(profile));
   } catch (cause) {
     fail("dure_attach_transport_unsupported", { cause });
   }

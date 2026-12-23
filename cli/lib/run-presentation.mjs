@@ -5,6 +5,7 @@ import {
   requestAppControl,
 } from "./app-control-client.mjs";
 import { backendHostLinksOrNone } from "./backend-host-links.mjs";
+import { profileHostLink } from "./backend-profiles.mjs";
 import { AGENT_SPAWN_SEND_DELIVERIES, agentSpawnLaunchProjection } from "./agent-spawn-query.mjs";
 import { folderTrustGuidance, startupGateGuidance, stoppedAtStartupGate } from "./run-startup-gate.mjs";
 import { runLoginGuidance } from "./spawn-credential-refusal.mjs";
@@ -43,7 +44,7 @@ export const APP_HOST_TARGET_FEATURE = "app_host_target_v1";
  * unknown request keys and finds the Host by the address. */
 function presentedAppHost({ profile, descriptor, loadLinks = backendHostLinksOrNone }) {
   if (!appCapabilityFeature(descriptor, RUN_BACKGROUND_CAPABILITY, APP_HOST_TARGET_FEATURE)) return {};
-  const appHostId = loadLinks().get(profile.id)?.hostId;
+  const appHostId = profileHostLink(profile, (id) => loadLinks().get(id))?.hostId;
   return appHostId === undefined ? {} : { appHostId };
 }
 
