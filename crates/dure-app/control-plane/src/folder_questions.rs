@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use dure_app::{
     AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
-    AgentSpawnLaunchPlanV1, AgentSpawnRecoveryDirectiveV1, AgentTimelineStore, DomainStore,
-    HeldAgentStartV1, OperationIdV1,
+    AgentSpawnRecoveryDirectiveV1, AgentTimelineStore, DomainStore, HeldAgentStartV1,
+    OperationIdV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -20,9 +20,7 @@ use crate::agent_change_feed::AgentChangeTopic;
 use crate::agent_spawn_discard::{discard_as, left_nothing};
 use crate::agent_spawn_parents::run_parents;
 use crate::agent_spawn_support::store_error;
-use crate::{
-    BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply, agent_start,
-};
+use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply};
 
 pub(crate) const LIST: &str = "agent_spawn.folder_questions";
 pub(crate) const SETTLE: &str = "agent_spawn.folder_question.settle";
@@ -111,16 +109,7 @@ impl FolderQuestions {
             let same = tried_folder(state, receipt).await?;
             return Ok(same.map_or(FolderHold::Anywhere, FolderHold::AnywhereBut));
         }
-        // In the folder Dure made for this one Chat there is nothing yet to ask
-        // about; a terminal there would stop at its provider's own dialog.
-        let chat = matches!(
-            receipt.plan.launch,
-            AgentSpawnLaunchPlanV1::StructuredProtocol
-        );
-        let own = chat
-            .then(|| agent_start::own_folder(state, receipt))
-            .flatten();
-        Ok(own.map_or(FolderHold::Anywhere, FolderHold::AnywhereBut))
+        Ok(FolderHold::Anywhere)
     }
 }
 

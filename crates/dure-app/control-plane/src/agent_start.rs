@@ -2,7 +2,7 @@
 //! the only launch owner; the personal store keeps the note and claims its
 //! delivery for that journal in the same transaction as the message.
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use dure_app::{
     AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, AgentSpawnJournalReceiptV1,
@@ -314,7 +314,21 @@ pub(crate) async fn start(
         add_status(state, &ended, &mut result).await?;
         return Ok(result);
     }
-    place::materialize(state, &resolved).await?;
+    let request = &receipt.plan.request;
+    if place::materialize(state, &resolved).await?
+        && dure_provider_profile::keeps_workspace_trust(request.provider_id.as_str())
+        && place::close_to_others(state).is_ok()
+    {
+        state
+            .credential_profiles
+            .trust_made_folder(
+                &receipt.plan.agent_id,
+                &request.provider_id,
+                &request.execution_profile,
+                project.root(),
+            )
+            .await;
+    }
     let client = note_client_id(&receipt)?;
     let kept = opened
         .start_note(client.clone())
@@ -462,18 +476,6 @@ pub(crate) fn execution_project(
     catalog
         .project(receipt.plan.authority.project_id.as_str())
         .ok_or_else(|| "agent_spawn_project_not_found".into())
-}
-
-/// The folder Dure makes for this start's agent; `None` for a start somewhere
-/// else.
-pub(crate) fn own_folder(
-    state: &ServiceState,
-    receipt: &AgentSpawnJournalReceiptV1,
-) -> Option<PathBuf> {
-    let plan = &receipt.plan;
-    let own = is_start(receipt) && plan.authority.project_id.as_str() == plan.agent_id.as_str();
-    own.then(|| place::own_folder(state, &plan.agent_id, &plan.request.agent_name))
-        .flatten()
 }
 
 fn place_projection(receipt: &AgentSpawnJournalReceiptV1, root: &Path) -> Value {
