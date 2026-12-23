@@ -66,9 +66,14 @@ describe("the folder card", () => {
 		expect(buttonsOf(card)).toEqual([t("home.folderAsk.dontTrust"), t("home.folderAsk.trust")]);
 	});
 
-	it("says what trust covers in Codex", () => {
-		const card = draw([{ ...asked, provider_id: "codex", provider_name: "Codex" }]);
-		expect(card.textContent).toContain(t("home.folderAsk.effectCodex"));
+	it("says a Codex answer reaches the accounts only for the person's own login", () => {
+		const codex = { ...asked, provider_id: "codex", provider_name: "Codex" };
+		const said = (question: HubFolderQuestion) =>
+			draw([question]).querySelector(".folder-ask__effect")?.textContent;
+		const effect = t("home.folderAsk.effectCodex");
+		expect(said(codex)).toBe(effect);
+		const { account: _account, account_name: _name, ...own } = codex;
+		expect(said(own)).toBe(t("home.folderAsk.effectCodexOwnLogin", { effect }));
 	});
 
 	it("breaks the path only between folders", () => {

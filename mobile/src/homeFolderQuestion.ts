@@ -113,6 +113,14 @@ const EFFECTS: Readonly<Record<string, string>> = {
 	codex: "home.folderAsk.effectCodex",
 };
 
+/** Codex's accounts take their trust from the person's own login. */
+function trustEffect({ provider_id, account }: HubFolderQuestion, provider: string): string {
+	const effect = t(EFFECTS[provider_id] ?? "home.folderAsk.effect", { provider });
+	return provider_id === "codex" && !account
+		? t("home.folderAsk.effectCodexOwnLogin", { effect })
+		: effect;
+}
+
 /** The path whole, on a new line only after a folder, not inside a name. */
 function folderPath(folder: string): HTMLElement {
 	const path = element("code", "folder-ask__path");
@@ -179,7 +187,7 @@ export function renderFolderCard(
 			"folder-ask__effect",
 			gone
 				? t("home.folderAsk.goneEffect")
-				: t(EFFECTS[question.provider_id] ?? "home.folderAsk.effect", { provider }),
+				: trustEffect(question, provider),
 		),
 	);
 	if (answer?.problem) {

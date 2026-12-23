@@ -20,6 +20,14 @@ const EFFECTS: Record<string, string> = {
 	codex: "agents.folderTrust.effectCodex",
 };
 
+/** Codex's accounts take their trust from the person's own login. */
+function trustEffect({ provider, account }: FolderQuestion, label: string): string {
+	const effect = t(EFFECTS[provider] ?? "agents.folderTrust.effect", { provider: label });
+	return provider === "codex" && account === null
+		? t("agents.folderTrust.effectCodexOwnLogin", { effect })
+		: effect;
+}
+
 /** Long enough to read a whole path. */
 export const FOLDER_NOTE_MS = 6_000;
 
@@ -93,9 +101,7 @@ function FolderQuestionCard({
 			<p id={effectId} className="mt-3 text-sm text-muted-foreground">
 				{question.accountGone
 					? t("agents.folderTrust.goneEffect")
-					: t(EFFECTS[question.provider] ?? "agents.folderTrust.effect", {
-							provider: names.provider,
-						})}
+					: trustEffect(question, names.provider)}
 			</p>
 			<div className="mt-4 flex items-center justify-end gap-2">
 				{waiting.length > 1 && (
