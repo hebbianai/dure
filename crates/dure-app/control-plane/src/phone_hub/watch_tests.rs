@@ -2070,7 +2070,7 @@ async fn a_phones_approval_answer_makes_the_watch_read_that_agent() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phones_answers_are_on_record() {
     use dure_phone_hub::conversation::{AnsweredKind, PhoneAnswered};
-    let mut watched = Watched::new().await;
+    let watched = Watched::new().await;
     let conversations = NudgedConversations {
         sink: Writes(HubAgentPromptResult::written("e1", "record-1")),
         owner: watched.alerting().owner,
