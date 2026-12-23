@@ -25,8 +25,19 @@ pub fn handshake(
     request: HubRequest,
 ) -> Result<(HubHelloAck, HubStream), HubClientError> {
     let ack = greet(&mut stream, credential, request)?;
+    Ok((ack, opened(stream)))
+}
+
+/// The session without the deadline it was opened under: from here each read
+/// and write has the protocol's own wait.
+///
+/// [`handshake`] ends with this. The phone, which greets in its own words, calls
+/// it after [`crate::connect`]. It takes a session whose certificate was checked,
+/// so no plain socket comes out of it.
+#[must_use]
+pub fn opened(stream: TimedStream) -> HubStream {
     let StreamOwned { conn, sock } = stream;
-    Ok((ack, StreamOwned::new(conn, sock.opened())))
+    StreamOwned::new(conn, sock.opened())
 }
 
 pub(crate) fn greet(

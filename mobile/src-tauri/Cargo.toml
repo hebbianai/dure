@@ -53,7 +53,10 @@ tauri-plugin-notification = "2"
 # 허브 경로. 폰이 앱의 TLS 리스너에 직접 붙는 길이고, SSH 경로와 공존한다
 # (`src-tauri/src/hub/mod.rs`).
 #
-# 와이어 포맷과 연결 클라이언트는 데스크탑·백엔드와 **같은 크레이트**를 링크한다.
+# The wire format and the client that reaches a hub are the crates the desktop
+# app and the backend link: two copies would drift apart unseen until a phone is
+# in somebody's hand. TLS and the certificate check come with the client, so the
+# app links `rustls` only for its tests.
 dure-hub-client = { path = "../../crates/dure-hub-client" }
 dure-hub-protocol = { path = "../../crates/dure-hub-protocol" }
 # The phone's push key signs its alert grants (#660, `push_key.rs`): ECDSA

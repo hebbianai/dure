@@ -56,10 +56,9 @@ pub enum HubClientError {
 }
 
 impl HubClientError {
-    /// The stable name a screen branches on. The phone app maps these onto its
-    /// own error codes in `mobile/src-tauri/src/hub_client.rs` (for instance,
-    /// mapping [`Self::Silent`] to `hub_refused` because the phone opts into
-    /// removal notices, and [`Self::ConnectionLost`] to `hub_unreachable`).
+    /// The stable name a screen branches on. The phone's screens have names of
+    /// their own, given where it takes these errors over
+    /// (`mobile/src-tauri/src/hub_client.rs`).
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {

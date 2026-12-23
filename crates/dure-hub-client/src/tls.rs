@@ -13,7 +13,8 @@ use std::io;
 use std::net::TcpStream;
 use std::sync::Arc;
 
-/// A TLS session with the pinned hub that has acknowledged this caller.
+/// A TLS session with the pinned hub, past the deadline it was opened under
+/// ([`crate::opened`]).
 pub type HubStream = StreamOwned<ClientConnection, TcpStream>;
 
 /// A TLS session with the pinned hub under a deadline: the one it was dialled

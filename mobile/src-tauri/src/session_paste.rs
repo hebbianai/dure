@@ -158,7 +158,7 @@ pub async fn hub_stage_session_file(
             .relay_endpoint
             .as_deref()
             .zip(entry.server_id.as_deref());
-        let mut stream = hub_client::dial_tls(&entry.endpoint, relay, &entry.fingerprint)?;
+        let mut stream = hub_client::dial_tls(relay, &entry.fingerprint)?;
         stage_on_stream(&mut stream, &entry.token, request, &staged)
     })
     .await

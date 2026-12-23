@@ -21,10 +21,9 @@
 //! What the credential is, what the request means and what the hub answers
 //! after the acknowledgement belong to the caller and to `dure-hub-protocol`.
 //!
-//! `mobile/src-tauri/src/hub_client.rs` is the phone's own client, which this
-//! crate was written from. The phone moves onto this crate in a change that is
-//! checked on real devices; [`HubClientError::code`] says what has to change
-//! there first.
+//! The phone (`mobile/src-tauri/src/hub_client.rs`) takes the first two steps
+//! from here. Its greeting is its own: it asks to be told when the computer
+//! removed it, and the code a screen shows for each error is the phone's.
 
 mod backoff;
 mod dial;
@@ -38,7 +37,7 @@ mod tls;
 pub use backoff::Backoff;
 pub use dial::dial_relay;
 pub use error::HubClientError;
-pub use hello::{handshake, read_answer};
+pub use hello::{handshake, opened, read_answer};
 pub use timed::{OPEN_BUDGET, TimedSocket};
 pub use tls::{HubPin, HubStream, TimedStream, attach_tls};
 
