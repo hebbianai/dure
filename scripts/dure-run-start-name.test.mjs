@@ -29,7 +29,7 @@ function fixture({ capabilities = ["agent_name.v1"], refuses = false, transport 
 }
 
 async function run({ renames, order, ...target }, options) {
-  const { report } = await collectAgentRun({ ...request(), prompt: "Fix it", ...target, parent: PARENT,
+  const { report } = await collectAgentRun({ ...request(), prompt: "never serialize this prompt", ...target, parent: PARENT,
     agentNameSupplied: true, parentSource: "explicit", ...options });
   expect(report.receipt?.state, JSON.stringify(report)).toBe("succeeded");
   return { renames, order, agentId: report.receipt.plan.agentId,
