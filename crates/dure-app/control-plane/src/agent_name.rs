@@ -44,7 +44,9 @@ struct SetBodyV1 {
 /// (`AgentNameInputV1`), or what [`called`] says after one was taken back or
 /// an initial one did not count.
 pub(crate) async fn set(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
-    let request_invalid = || BackendDispatchError::terminal("backend_request_invalid");
+    // Not the generic code: from that the app knows a backend too old for
+    // `initial` or a null name (v0.3.28, `agentNameSync.ts`).
+    let request_invalid = || BackendDispatchError::terminal("agent_manager_request_invalid");
     let body: SetBodyV1 = serde_json::from_value(body.clone()).map_err(|_| request_invalid())?;
     if body.schema_version != 1
         || body

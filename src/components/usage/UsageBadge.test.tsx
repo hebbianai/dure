@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountLoginUsage } from "@/lib/ipc";
 import type { CodexAccountUsage } from "@/lib/usage/usageAccounts";
+import { refreshProviderUsage } from "@/lib/usage/providerUsageRefresh";
 import { usageDurationLabel } from "@/lib/usage/usageLabels";
 import type { ProviderUsage } from "@/lib/usage/usageMeter";
 import {
@@ -321,6 +322,69 @@ describe("UsageBadge", () => {
 			document.querySelector(`[aria-label="${ANTIGRAVITY_METER}"]`),
 		).toBeNull();
 		expect(screen.getByRole("dialog")).toBe(dialog);
+	});
+
+	it("says what a refresh did when this computer's backend checks the accounts", async () => {
+		mockUsage({ usedPercent: 10 }, { usedPercent: 20 });
+		render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
+		const refresh = (await screen.findByRole("button", {
+			name: "새로고침",
+		})) as HTMLButtonElement;
+		const now = Math.floor(Date.now() / 1000);
+		// The backend's readings, from its last check a minute ago, or from
+		// before it checked them.
+		const readings = (checked: boolean) => {
+			const checkedAt = now - 60;
+			const reports = {
+				claude: provider(),
+				codex: provider(),
+				claudeLogins: checked
+					? [
+							servedLogin(null, {
+								capturedAt: checkedAt,
+								source: "check",
+								fiveHour: { usedPercent: 10, resetsAt: null },
+								lastCheck: { checkedAt, error: null },
+							}),
+						]
+					: [],
+			};
+			return { fiveHours: reports, twentyFourHours: reports };
+		};
+		const notChecked = t("usage.source.backendNotCheckedYet");
+		const showsLast = t("usage.source.backendShowsLastCheck");
+		const answered = async (outcome: unknown, checked = true) => {
+			usageRefreshMock.mockResolvedValueOnce({
+				...readings(checked),
+				refresh: outcome,
+			});
+			fireEvent.click(refresh);
+			expect(refresh.disabled).toBe(true);
+			await waitFor(() => expect(refresh.disabled).toBe(false));
+		};
+
+		// It could not be asked to check now, and hasn't checked them yet.
+		await answered({ outcome: "showedLast" }, false);
+		expect(screen.getByRole("status").textContent).toBe(notChecked);
+		expect(screen.queryByRole("alert")).toBeNull();
+		// As it goes on checking them, the readings are its last check's.
+		usageRefreshMock.mockResolvedValueOnce(readings(true));
+		await act(() => refreshProviderUsage("claude", []));
+		expect(screen.getByRole("status").textContent).toBe(showsLast);
+
+		// It checked and could not reach the provider, or had not finished.
+		await answered({ outcome: "unreachable" });
+		expect(screen.getByRole("alert").textContent).toBe(
+			t("usage.source.refreshFailedKeepLast"),
+		);
+		expect(screen.queryByRole("status")).toBeNull();
+
+		// It checked: the readings say how.
+		await answered({ outcome: "checked" });
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(usageRefreshMock).toHaveBeenCalledTimes(4);
 	});
 
 	it.each([

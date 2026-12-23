@@ -148,6 +148,25 @@ pub struct UsageRecentSnapshot {
     pub five_hours: UsageReport,
     pub twenty_four_hours: UsageReport,
     pub telemetry: UsageScanTelemetry,
+    /// What a manual refresh did, when the snapshot answers one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<UsageRefreshOutcome>,
+}
+
+/// What a manual refresh did, for the words beside the readings it shows
+/// (#3202).
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", tag = "outcome")]
+pub enum UsageRefreshOutcome {
+    /// The accounts were checked, here or by the backend here: how each
+    /// check went is in its reading.
+    Checked,
+    /// The backend here checked and could not reach the provider, or its
+    /// check had not ended when it answered.
+    Unreachable,
+    /// The backend here checks the accounts and could not be asked to now:
+    /// the readings are its last check's, whose time they carry.
+    ShowedLast,
 }
 
 /// 하루치 토큰 합계 (히트맵/일일 강도용)
@@ -1065,7 +1084,12 @@ fn usage_recent_snapshot_at(
 
         let five_hours = usage_report(five_claude, five_codex, five_accounts);
         let twenty_four_hours = usage_report(day_claude, day_codex, day_accounts);
-        UsageRecentSnapshot { five_hours, twenty_four_hours, telemetry }
+        UsageRecentSnapshot {
+            five_hours,
+            twenty_four_hours,
+            telemetry,
+            refresh: None,
+        }
     });
     snapshot.telemetry.scan_duration_ms =
         started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
