@@ -53,33 +53,32 @@ enum Message {
     Event(Event, SystemTime),
     /// The generation this backend runs as, known once it is prepared.
     Generation(Option<Generation>),
+    /// Answer whether lines land.
+    Check(SyncSender<bool>),
     /// Write what is only counted so far, then answer.
     Flush(SyncSender<()>),
 }
 
 /// Starts this process's log in `<backend_root>/logs` and has every panic
-/// leave a line in it. A process has one log; a second call fails.
+/// leave a line in it. A process has one log; a second call fails. While the
+/// file can't be written, what is lost is counted, and `is_on` says so.
 pub fn install(backend_root: &Path) -> Result<(), ControlPlaneError> {
-    let lines = Lines::new(BoundedLog::open(backend_root, LOG_FILE)?);
+    let lines = Lines::new(BoundedLog::unopened(backend_root, LOG_FILE));
     let (sender, receiver) = sync_channel(QUEUE);
-    WRITER
-        .set(sender.clone())
-        .map_err(|_| ControlPlaneError::Invalid("backend log is already installed"))?;
-    let waiting = std::mem::take(
-        &mut *BEFORE_THE_LOG
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    );
-    for (event, at) in waiting {
-        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) =
-            sender.try_send(Message::Event(event, at))
-        {
-            NOT_TAKEN.fetch_add(1, Ordering::Relaxed);
-        }
-    }
     std::thread::Builder::new()
         .name("backend-log".into())
         .spawn(move || write_all(&receiver, lines))?;
+    {
+        let mut waiting = BEFORE_THE_LOG
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        WRITER
+            .set(sender.clone())
+            .map_err(|_| ControlPlaneError::Invalid("backend log is already installed"))?;
+        for (event, at) in waiting.drain(..) {
+            hand_over(&sender, Message::Event(event, at));
+        }
+    }
 
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -92,13 +91,28 @@ pub fn install(backend_root: &Path) -> Result<(), ControlPlaneError> {
     Ok(())
 }
 
-/// Whether this backend's log can be written, as it is now. A log that could
-/// not start is started here once nothing is in its way any more.
-pub(crate) fn is_on(backend_root: &Path, generation: &str) -> bool {
-    if WRITER.get().is_none() && install(backend_root).is_ok() {
-        runs_as(generation);
+/// Whether lines land in this process's log, as its writer finds it now. Waits
+/// for the writer, so not for an async thread.
+pub(crate) fn is_on() -> bool {
+    let Some(writer) = WRITER.get() else {
+        return false;
+    };
+    let (answer, lands) = sync_channel(1);
+    match writer.try_send(Message::Check(answer)) {
+        // A writer that is busy or slow is not off; one that is gone is.
+        Ok(()) => !matches!(
+            lands.recv_timeout(FLUSH_WAIT),
+            Ok(false) | Err(RecvTimeoutError::Disconnected)
+        ),
+        Err(TrySendError::Full(_)) => true,
+        Err(TrySendError::Disconnected(_)) => false,
     }
-    WRITER.get().is_some() && BoundedLog::open(backend_root, LOG_FILE).is_ok_and(|log| log.opens())
+}
+
+fn hand_over(writer: &SyncSender<Message>, message: Message) {
+    if writer.try_send(message).is_err() {
+        NOT_TAKEN.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// Records `event`. Returns at once, and does nothing in a process without a
@@ -109,10 +123,7 @@ pub fn record(event: Event) {
     let Some(writer) = WRITER.get() else {
         return;
     };
-    let message = Message::Event(event, SystemTime::now());
-    if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = writer.try_send(message) {
-        NOT_TAKEN.fetch_add(1, Ordering::Relaxed);
-    }
+    hand_over(writer, Message::Event(event, SystemTime::now()));
 }
 
 /// Records that `step` failed for a file of Dure's own, with the system's
@@ -124,14 +135,15 @@ pub(crate) fn record_file_failed(file: OwnFile, step: FileStep, error: &impl Sys
 /// Keeps `event` until this process has a log: for what happens on the way to
 /// one.
 pub fn record_once_open(event: Event) {
+    // Held while `install` takes what waits, so none comes after that.
+    let mut waiting = BEFORE_THE_LOG
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     if WRITER.get().is_some() {
         return record(event);
     }
     #[cfg(test)]
     RECORDED.with_borrow_mut(|recorded| recorded.push(event.clone()));
-    let mut waiting = BEFORE_THE_LOG
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     if waiting.len() < QUEUE {
         waiting.push((event, SystemTime::now()));
     } else {
@@ -194,6 +206,9 @@ fn write_all(receiver: &Receiver<Message>, mut lines: Lines) {
         match message {
             Ok(Message::Event(event, at)) => lines.take(event, at, Instant::now()),
             Ok(Message::Generation(generation)) => lines.generation = generation,
+            Ok(Message::Check(answer)) => {
+                let _ = answer.try_send(lines.land(SystemTime::now()));
+            }
             Ok(Message::Flush(done)) => {
                 lines.settle(None);
                 lines.write_lost(SystemTime::now());
@@ -281,6 +296,13 @@ impl Lines {
         self.windows
             .front()
             .map_or(REPEAT_WINDOW, |window| window.ends.duration_since(now))
+    }
+
+    /// Whether a line can be written now: its file opens, and the count of
+    /// what was lost before, if anything was, is written.
+    fn land(&mut self, at: SystemTime) -> bool {
+        self.write_lost(at);
+        self.not_written == 0 && self.log.file().is_ok()
     }
 
     fn write_lost(&mut self, at: SystemTime) {

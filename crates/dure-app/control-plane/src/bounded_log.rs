@@ -16,6 +16,7 @@ pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
 pub(crate) const LOGS_DIRECTORY: &str = "logs";
 
 pub(crate) struct BoundedLog {
+    backend_root: PathBuf,
     path: PathBuf,
     file: Option<File>,
 }
@@ -24,10 +25,18 @@ impl BoundedLog {
     /// The log `name` in `<backend_root>/logs`. Fails when that directory is
     /// not the owner's only.
     pub(crate) fn open(backend_root: &Path, name: &str) -> Result<Self, ControlPlaneError> {
-        Ok(Self {
-            path: ensure_owner_subdirectory(backend_root, LOGS_DIRECTORY)?.join(name),
+        ensure_owner_subdirectory(backend_root, LOGS_DIRECTORY)?;
+        Ok(Self::unopened(backend_root, name))
+    }
+
+    /// [`Self::open`], but it is each line that fails while that directory is
+    /// not the owner's only.
+    pub(crate) fn unopened(backend_root: &Path, name: &str) -> Self {
+        Self {
+            backend_root: backend_root.into(),
+            path: backend_root.join(LOGS_DIRECTORY).join(name),
             file: None,
-        })
+        }
     }
 
     #[cfg(test)]
@@ -41,15 +50,21 @@ impl BoundedLog {
         name.into()
     }
 
-    /// Whether its file can be opened to append, which makes one if there is none.
-    pub(crate) fn opens(&self) -> bool {
-        owner_append_file(&self.path).is_ok()
+    /// The file a line goes to, opened unless it is.
+    pub(crate) fn file(&mut self) -> Result<&mut File, ControlPlaneError> {
+        self.let_go_if_moved();
+        if self.file.is_none() {
+            ensure_owner_subdirectory(&self.backend_root, LOGS_DIRECTORY)?;
+            self.file = Some(owner_append_file(&self.path)?);
+        }
+        self.file
+            .as_mut()
+            .ok_or(ControlPlaneError::Invalid("backend log is not open"))
     }
 
-    /// Appends one line, which ends with its line break.
-    pub(crate) fn append(&mut self, line: &[u8]) -> Result<(), ControlPlaneError> {
-        // Another backend generation on this home may have moved the file
-        // since: follow the path rather than the file.
+    /// Another backend generation on this home may have moved the file since:
+    /// follow the path rather than the file.
+    fn let_go_if_moved(&mut self) {
         if self
             .file
             .as_ref()
@@ -57,6 +72,11 @@ impl BoundedLog {
         {
             self.file = None;
         }
+    }
+
+    /// Appends one line, which ends with its line break.
+    pub(crate) fn append(&mut self, line: &[u8]) -> Result<(), ControlPlaneError> {
+        self.let_go_if_moved();
         let written = match self.file.as_ref() {
             Some(file) => file.metadata()?.len(),
             None => fs::symlink_metadata(&self.path).map_or(0, |metadata| metadata.len()),
@@ -69,10 +89,7 @@ impl BoundedLog {
                 Err(error) => return Err(error.into()),
             }
         }
-        let file = match self.file.as_mut() {
-            Some(file) => file,
-            None => self.file.insert(owner_append_file(&self.path)?),
-        };
+        let file = self.file()?;
         // A write that failed, of any backend on this home, can have left a
         // part of a line at the end.
         let mut last = *b"\n";

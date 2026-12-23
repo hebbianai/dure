@@ -33,15 +33,15 @@ fn a_hub_says_that_its_log_is_off_until_it_can_write_it() {
     assert_eq!(said["logOff"], true, "{said}");
     assert_eq!(said["openFilesLow"], Value::Null, "{said}");
 
-    // Once nothing is in the way, asking again is enough: no restart.
+    // A file that others may read is refused too.
     fs::remove_file(&logs).unwrap();
-    assert_eq!(answer(root)["logOff"], false);
+    fs::DirBuilder::new().mode(0o700).create(&logs).unwrap();
     let log = logs.join("backend.log");
-    assert!(log.is_file());
-
-    // A file that others may read is refused, as when the hub starts.
+    fs::write(&log, "").unwrap();
     fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(answer(root)["logOff"], true);
+
+    // Once nothing is in the way, the log goes on without a restart.
     fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(answer(root)["logOff"], false);
     served_hub::stop(root, &mut hub);

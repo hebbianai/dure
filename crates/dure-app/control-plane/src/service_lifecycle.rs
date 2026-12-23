@@ -520,7 +520,10 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     let backend_root = options.home.join("backend");
     // Before anything else, so that a crash while preparing leaves its line.
     // The very first start has no folder for it yet.
-    let logging = crate::backend_log::install(&backend_root);
+    let has_folder = backend_root.is_dir();
+    if has_folder {
+        let _ = crate::backend_log::install(&backend_root);
+    }
     let _flush_at_end = crate::backend_log::FlushAtEnd;
     crate::phone_hub::record_library_troubles();
     crate::account_sharing_log::record_left_undone();
@@ -541,8 +544,9 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
             error.system_code(),
         ));
     }
-    // One that stays off is what `backend.release` tells who asks.
-    let _ = logging.or_else(|_| crate::backend_log::install(&backend_root));
+    if !has_folder {
+        let _ = crate::backend_log::install(&backend_root);
+    }
     crate::backend_log::runs_as(&prepared.runtime.state.descriptor.generation);
     // What a Dure process that ended left of its backend connections.
     let _ = std::thread::Builder::new()

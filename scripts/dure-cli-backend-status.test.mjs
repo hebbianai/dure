@@ -651,15 +651,15 @@ describe("Dure backend status CLI", () => {
       const lines = formatBackendStatus(report).split("\n").filter((line) => /^ {2}(open files|log):/.test(line));
       expect(lines).toEqual(logOff ? [
         "  open files: the backend may open 256, and phones can need 1438, so their connections can fail. " +
-          "Raise your account's hard limit (ulimit -Hn) to at least 1438, then restart this computer",
-        `  log: off, because the backend can't write ${log}. Make that file and its folder the account's own, ` +
-          "with access for nobody else (chmod 600 and 700), then run this again",
+          "Raise your account's hard limit (ulimit -Hn shows it) to at least 1438, then restart this computer",
+        `  log: off, because the backend can't write ${log}. Check that the disk has room, and that ` +
+          "logs is a folder and backend.log a file, both the account's own and open to nobody else (chmod 700 and 600)",
       ] : [`  log: ${log}`]);
       if (!logOff) return;
       const target = { kind: "remote", id: "build-box", transport: "ssh" };
       const server = { ...report, backendLog: null, target, controlPlane: { ...report.controlPlane, target } };
       expect(formatBackendStatus(server)).toContain(
-        "Raise the account's hard limit on build-box (ulimit -Hn) to at least 1438, then restart that server\n");
+        "Raise the account's hard limit on build-box (ulimit -Hn shows it) to at least 1438, then restart that server\n");
       expect(formatBackendStatus(server)).toContain(
         "can't write backend/logs/backend.log in the Dure home on build-box. ");
     } finally {

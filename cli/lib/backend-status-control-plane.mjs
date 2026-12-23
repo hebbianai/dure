@@ -264,13 +264,13 @@ export function openFilesLine({ target, openFilesLow }) {
     ? [`the account's hard limit on ${target.id}`, "that server"]
     : ["your account's hard limit", "this computer"];
   return [`  open files: the backend may open ${limit}, and phones can need ${needed}, so their connections can fail. ` +
-    `Raise ${account} (ulimit -Hn) to at least ${needed}, then restart ${computer}`];
+    `Raise ${account} (ulimit -Hn shows it) to at least ${needed}, then restart ${computer}`];
 }
 
 /** Where the backend's log is, or that it can't be written. */
 export function logLine({ target, logOff }, backendLog) {
   if (!logOff) return backendLog ? [`  log: ${backendLog}`] : [];
   const file = backendLog ?? `backend/logs/backend.log in the Dure home on ${target.id}`;
-  return [`  log: off, because the backend can't write ${file}. Make that file and its folder the account's own, ` +
-    "with access for nobody else (chmod 600 and 700), then run this again"];
+  return [`  log: off, because the backend can't write ${file}. Check that the disk has room, and that ` +
+    "logs is a folder and backend.log a file, both the account's own and open to nobody else (chmod 700 and 600)"];
 }
