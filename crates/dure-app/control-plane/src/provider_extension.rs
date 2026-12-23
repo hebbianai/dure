@@ -816,6 +816,31 @@ pub(crate) fn test_bundled_provider_registry(
     executable: &str,
     structured: bool,
 ) -> AgentProviderRegistry {
+    test_provider_registry(provider, executable, structured, test_integration_source())
+}
+
+/// One whose sessions start through Dure's launcher, here `executable` itself.
+#[cfg(test)]
+pub(crate) fn test_launcher_provider_registry(
+    provider: &str,
+    executable: &str,
+) -> AgentProviderRegistry {
+    let launcher = ProviderRuntimeIntegrationV1::CommandWrapper {
+        path: executable.into(),
+    };
+    let source = Arc::new(StaticProviderRuntimeIntegrationSource {
+        integrations: BTreeMap::from([(ProviderIdV1::new(provider).unwrap(), launcher)]),
+    });
+    test_provider_registry(provider, executable, false, source)
+}
+
+#[cfg(test)]
+fn test_provider_registry(
+    provider: &str,
+    executable: &str,
+    structured: bool,
+    source: Arc<dyn ProviderRuntimeIntegrationSource>,
+) -> AgentProviderRegistry {
     let structured_sessions = test_structured_sessions(structured.then_some(provider));
     let mut registry = AgentProviderRegistry::default();
     register_provider(
@@ -825,7 +850,7 @@ pub(crate) fn test_bundled_provider_registry(
             "Dure test Codex provider",
             provider,
             executable,
-            test_integration_source(),
+            source,
             structured_sessions,
         ),
     );

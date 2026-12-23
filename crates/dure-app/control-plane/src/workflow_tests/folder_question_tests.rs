@@ -677,10 +677,9 @@ async fn a_worktree_of_a_repository_that_is_the_home_folder_is_asked_about_itsel
 async fn an_antigravity_worktree_starts_once_its_repository_is_trusted() {
     let mut on = untrusting().await;
     with_claudes_record(&mut on);
-    on.state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+    on.state.agent_providers = Arc::new(provider_extension::test_launcher_provider_registry(
         "antigravity",
         on._root.path().join("codex-fixture").to_str().unwrap(),
-        false,
     ));
     commit_repository(Path::new(&on.folder));
     let settings = on
