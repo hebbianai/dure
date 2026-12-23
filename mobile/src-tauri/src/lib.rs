@@ -3775,7 +3775,10 @@ mod tests {
         let value =
             serde_json::to_value(describe("hub-1", "Laptop", false, ack, &catalog)).unwrap();
         assert_eq!(value["folder_answer"], true);
-        assert_eq!(value["folder_questions"], vector["catalog"]["folder_questions"]);
+        assert_eq!(
+            value["folder_questions"],
+            vector["catalog"]["folder_questions"]
+        );
     }
 
     /// The server keys that wait on the person reach the screen as the
