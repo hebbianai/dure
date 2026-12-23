@@ -187,6 +187,7 @@ describe("chooseAgentManagers", () => {
 					const agents = withReportedAgentManagerLinks(state.agents, reported);
 					return agents === state.agents ? state : { agents: [...agents] };
 				}),
+			names: { ask: () => () => undefined },
 			watch: () => () => undefined,
 			now: () => 0,
 			setInterval: () => 0 as unknown as ReturnType<typeof setInterval>,

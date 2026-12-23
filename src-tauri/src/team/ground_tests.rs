@@ -24,6 +24,7 @@ fn messages_on(messages: Vec<Message>, more: bool) -> Value {
     answered(Answer::Messages(MessagePage {
         messages,
         receipts: Vec::new(),
+        progress: None,
         more,
         following: None,
         progress: None,

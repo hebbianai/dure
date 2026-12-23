@@ -1702,6 +1702,7 @@ fn a_window_is_told_a_watched_reply_with_its_root_and_place() {
             dure_team::host::Answer::Messages(dure_team::host::MessagePage {
                 messages: vec![root],
                 receipts: Vec::new(),
+                progress: None,
                 more: false,
                 following: None,
                 progress: None,
