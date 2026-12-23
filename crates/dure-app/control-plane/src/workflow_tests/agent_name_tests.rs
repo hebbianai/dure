@@ -1,4 +1,7 @@
+use tokio::time::Duration;
+
 use super::*;
+use crate::agent_change_feed::AgentChangeEvent;
 
 /// One request over the backend wire, as a client sends it.
 async fn request(
@@ -43,7 +46,7 @@ fn refused(result: Result<Value, BackendDispatchError>) -> String {
 async fn given(state: &ServiceState, agent: &str) -> Option<String> {
     let agent_id = AgentIdV1::new(agent).unwrap();
     let names = state.store.given_agent_names(&[agent_id]).await.unwrap();
-    names.into_iter().next().map(|(_, name)| name)
+    names.into_iter().next().and_then(|(_, name)| name)
 }
 
 /// What a person names an Agent (#1978) its backend keeps. Its display name,
@@ -189,4 +192,125 @@ async fn a_name_is_kept_as_one_line_and_a_rename_without_words_is_refused() {
         );
     }
     assert_eq!(given(&state, "agent-a").await.as_deref(), Some("two lines"));
+}
+
+/// What clients read each Agent is called, beside its manager.
+async fn called(state: &ServiceState, agents: &[&str]) -> Value {
+    let body = json!({ "schemaVersion": 1, "agentIds": agents });
+    request(state, "agent_manager.links", body).await.unwrap()["names"].clone()
+}
+
+/// Every client reads a name where it reads who manages the Agent, and its
+/// feed names the Agent once per change.
+#[tokio::test]
+async fn clients_read_a_name_and_hear_of_a_rename() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    for agent in ["agent-a", "agent-b"] {
+        known_agent(&state, agent, "project-one").await;
+    }
+    let mut changes = state
+        .agent_manager_changes
+        .feed_with_coalesce(Duration::ZERO);
+    let agents = ["agent-a", "agent-b", "agent-unknown"];
+    assert_eq!(
+        called(&state, &agents).await,
+        json!({ "agent-a": null, "agent-b": null }),
+        "an Agent this backend doesn't know has no answer"
+    );
+    let heard = || AgentChangeEvent::Changed(vec![AgentIdV1::new("agent-a").unwrap()]);
+
+    rename(&state, "agent-a", "서버 메시지", None)
+        .await
+        .unwrap();
+    assert_eq!(changes.next().await.unwrap(), heard());
+    assert_eq!(
+        called(&state, &agents).await,
+        json!({ "agent-a": "서버 메시지", "agent-b": null })
+    );
+    rename(&state, "agent-a", "서버 메시지", None)
+        .await
+        .unwrap();
+    assert_eq!(changes.queued(), None, "nothing changed");
+
+    let take_back = json!({ "schemaVersion": 1, "agentId": "agent-a", "name": null });
+    assert_eq!(
+        request(&state, "agent_name.set", take_back).await.unwrap(),
+        json!({ "schemaVersion": 1, "name": null, "changed": true })
+    );
+    assert_eq!(changes.next().await.unwrap(), heard());
+    assert_eq!(
+        called(&state, &["agent-a"]).await,
+        json!({ "agent-a": null })
+    );
+}
+
+/// A name an app kept from before backends held any gives way to one a person
+/// gave here, and the app hears which stands.
+#[tokio::test]
+async fn an_initial_name_answers_with_the_one_that_stands() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    known_agent(&state, "agent-a", "project-one").await;
+    let initial = |name: &str| json!({ "schemaVersion": 1, "agentId": "agent-a", "name": name, "initial": true });
+    for (name, changed) in [("Kept in the app", true), ("Kept elsewhere", false)] {
+        assert_eq!(
+            request(&state, "agent_name.set", initial(name))
+                .await
+                .unwrap(),
+            json!({ "schemaVersion": 1, "name": "Kept in the app", "changed": changed })
+        );
+    }
+}
+
+/// An Agent whose Run was given a name is called by it until somebody names
+/// the Agent, and again once that name is taken back.
+#[tokio::test]
+async fn an_agent_is_called_by_the_name_its_run_was_given() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let repository = crate::workspace_git::tests::repository().await;
+    let folder = repository.path().canonicalize().unwrap();
+    register_project(
+        &state.projects_catalog_path,
+        "named-project".into(),
+        "Named fixture".into(),
+        folder.to_str().unwrap().into(),
+    )
+    .unwrap();
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    for (key, supplied, run_name) in [
+        ("run-named", true, json!("lead-auth")),
+        ("run-unnamed", false, Value::Null),
+    ] {
+        let mut start = json!({
+            "schemaVersion": 1,
+            "idempotencyKey": key,
+            "projectId": "named-project",
+            "providerId": "codex",
+            "agentName": "lead-auth",
+            "interactionPreference": "native_cli",
+            "worktree": { "kind": "project_root" },
+            "promptDigest": null,
+        });
+        if supplied {
+            start["agentNameSupplied"] = json!(true);
+        } else {
+            start["agentName"] = json!(crate::agent_spawn_api::agent_name::made_up_agent_name(
+                "codex", key
+            ));
+        }
+        let preview = preview_agent_spawn(&state, &authority, &start)
+            .await
+            .unwrap();
+        let id = preview["receipt"]["plan"]["agentId"].as_str().unwrap();
+        known_agent(&state, id, "project-one").await;
+        assert_eq!(called(&state, &[id]).await[id], run_name);
+        rename(&state, id, "Phone messages", None).await.unwrap();
+        assert_eq!(called(&state, &[id]).await[id], "Phone messages");
+        let take_back = json!({ "schemaVersion": 1, "agentId": id, "name": null });
+        let taken = request(&state, "agent_name.set", take_back).await.unwrap();
+        assert_eq!(taken["name"], run_name);
+        assert_eq!(called(&state, &[id]).await[id], run_name);
+    }
 }

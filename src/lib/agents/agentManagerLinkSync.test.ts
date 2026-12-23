@@ -70,6 +70,7 @@ function fixture(agents: Agent[]) {
 			recorded.push(reported);
 			write(withReportedAgentManagerLinks(current, reported));
 		},
+		names: { ask: () => () => undefined },
 		watch: (listener) => {
 			announce = listener;
 			return () => {
@@ -524,6 +525,36 @@ describe("installAgentManagerLinkSync", () => {
 			["old-remote", ["chat-worker"]],
 			["here: old-remote", ["chat-worker"]],
 		]);
+		stop();
+	});
+
+	it("asks again for the name of an Agent the backend does not know yet", async () => {
+		const f = fixture([chatAgent("new", "local")]);
+		const take = vi.fn();
+		const says = (names: ReadonlyMap<string, string | null>) =>
+			f.read.mockResolvedValue({ links: new Map(), unread: new Set(), names });
+		says(new Map());
+		const stop = installAgentManagerLinkSync({ ...f.deps, names: { ask: () => take } });
+		await settle();
+		const known = new Map([["new", null]]);
+		says(known);
+		await f.tick();
+		expect(take.mock.calls).toEqual([[new Map()], [known]]);
+		await f.tick(60 * MINUTE);
+		expect(f.read).toHaveBeenCalledTimes(2);
+		stop();
+	});
+
+	it("asks again about an Agent that left the list and is back", async () => {
+		const agent = chatAgent("back", "local");
+		const f = fixture([agent]);
+		const stop = installAgentManagerLinkSync(f.deps);
+		await settle();
+		f.setAgents([]);
+		await settle();
+		f.setAgents([agent]);
+		await settle();
+		expect(f.read).toHaveBeenCalledTimes(2);
 		stop();
 	});
 

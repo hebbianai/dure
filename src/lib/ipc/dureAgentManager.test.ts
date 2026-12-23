@@ -5,6 +5,7 @@ import {
 	agentManagerUnsupported,
 	chooseAgentManager,
 	readAgentManagerLinks,
+	setAgentName,
 } from "@/lib/ipc/dureAgentManager";
 import { agentRuntimeBackendEnvelope } from "@/test/dureAgentRuntimeFixtures";
 
@@ -63,6 +64,31 @@ describe("readAgentManagerLinks", () => {
 			]),
 			unread: new Set(["worker-4"]),
 		});
+	});
+
+	it("reads what each Agent is called, and refuses a malformed name", async () => {
+		const read = (names: unknown) =>
+			readAgentManagerLinks(
+				{ profileId },
+				["worker-1", "worker-2", "worker-3"],
+				vi.fn().mockResolvedValue(
+					answer({ schemaVersion: 1, links: [], unread: [], names }),
+				),
+			);
+		expect(
+			(await read({ "worker-1": "서버 메시지", "worker-2": null })).names,
+		).toEqual(
+			new Map([
+				["worker-1", "서버 메시지"],
+				["worker-2", null],
+			]),
+		);
+		expect((await read(undefined)).names).toBeUndefined();
+		for (const names of [[], null, "names", { "worker-1": 1 }, { stranger: "x" }]) {
+			await expect(read(names)).rejects.toMatchObject({
+				code: "agent_manager_response_invalid",
+			});
+		}
 	});
 
 	it("answers with Run parents only from a backend that predates manager links", async () => {
@@ -298,4 +324,28 @@ it("asks this computer's backend about a server's Agents by that server's profil
 			body: { schemaVersion: 1, profileId: "build-box", agentIds: ["worker"] },
 		}),
 	);
+});
+
+describe("setAgentName", () => {
+	const answering = (result: unknown) => vi.fn().mockResolvedValue(answer(result));
+
+	it("gives an Agent a name and resolves to the one that stands", async () => {
+		const invokeCommand = answering({ schemaVersion: 1, name: "Release", changed: false });
+		const change = { agentId: "agent-1", name: "Login", initial: true } as const;
+		expect(await setAgentName(profileId, change, invokeCommand)).toBe("Release");
+		expect(invokeCommand.mock.calls[0][1]).toMatchObject({
+			operation: "agent_name.set",
+			body: { schemaVersion: 1, ...change },
+		});
+	});
+
+	it("resolves to null once nobody names the Agent, and refuses a malformed answer", async () => {
+		const change = { agentId: "agent-1", name: null };
+		expect(
+			await setAgentName(profileId, change, answering({ schemaVersion: 1, name: null })),
+		).toBeNull();
+		await expect(
+			setAgentName(profileId, change, answering({ schemaVersion: 1 })),
+		).rejects.toMatchObject({ code: "agent_manager_response_invalid" });
+	});
 });

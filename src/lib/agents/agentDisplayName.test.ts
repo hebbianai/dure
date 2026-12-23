@@ -17,4 +17,9 @@ describe("agentDisplayName", () => {
 		expect(normalizeAgentDisplayName("codex-1", " codex-1 ")).toBeUndefined();
 		expect(normalizeAgentDisplayName("codex-1", " QA ")).toBe("QA");
 	});
+
+	it("keeps a name as its backend does: one line of at most 60 characters", () => {
+		expect(normalizeAgentDisplayName("codex-1", "two\n lines")).toBe("two lines");
+		expect(normalizeAgentDisplayName("codex-1", "🙂".repeat(61))).toBe("🙂".repeat(60));
+	});
 });

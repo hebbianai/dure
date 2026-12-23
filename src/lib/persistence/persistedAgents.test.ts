@@ -158,6 +158,15 @@ describe("normalizePersistedAgents", () => {
 		]);
 	});
 
+	it("keeps what the Agent's backend holds as its name, and drops anything else", () => {
+		const restored = normalizePersistedAgents([
+			{ ...agent, displayName: "Login", nameHeld: null },
+			{ ...agent, id: "agent-2", displayName: "Login", nameHeld: "Login" },
+			{ ...agent, id: "agent-3", displayName: "Login", nameHeld: 1 },
+		]);
+		expect(restored.map(({ nameHeld }) => nameHeld)).toEqual([null, "Login", undefined]);
+	});
+
 	it("keeps whether a Run was given its name and drops anything else", () => {
 		const [given, madeUp, malformed, unread] = normalizePersistedAgents([
 			{ ...agent, nameSupplied: true },

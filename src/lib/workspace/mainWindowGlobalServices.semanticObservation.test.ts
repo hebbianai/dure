@@ -66,7 +66,7 @@ vi.mock("@/lib/agents/providerConversationMetadataRuntime", () => ({
 	installProviderConversationMetadataRuntime: () => () => undefined,
 }));
 vi.mock("@/lib/agents/agentManagerLinkSync", () => ({
-	installAgentManagerLinkSync: () => () => undefined,
+	installAgentFactSync: () => () => undefined,
 }));
 vi.mock("@/lib/persistence/registry", () => ({
 	startRegistrySync: mocks.startRegistry,

@@ -55,7 +55,8 @@ export function sharedConversations(
  * to its number, which is what tells the two apart. */
 function earlierName(title: string, number: number): string {
 	const suffix = ` (${number})`;
-	return title.slice(0, MAX_AGENT_DISPLAY_NAME_LENGTH - suffix.length) + suffix;
+	const kept = title.slice(0, MAX_AGENT_DISPLAY_NAME_LENGTH - suffix.length);
+	return kept.trimEnd() + suffix;
 }
 
 /** The Agent that went on after an ended one, past those that are gone. */

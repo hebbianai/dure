@@ -13,6 +13,7 @@ use dure_app_sqlite::SqliteDomainStore;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::agent_spawn_api::agent_name::agent_name_supplied;
 use crate::agent_spawn_support::store_error;
 
 /// Gated by the `agent_spawn.parents.v1` capability the control-plane
@@ -66,6 +67,8 @@ pub(crate) struct RunParents {
     pub(crate) parents: Vec<(AgentIdV1, RunParent)>,
     /// The Agents whose Run record can't be read now.
     pub(crate) unread: Vec<AgentIdV1>,
+    /// The name each Agent's Run was given at its start, where one was.
+    pub(crate) names: BTreeMap<AgentIdV1, String>,
 }
 
 /// The parent of each requested Agent that has a Run record with one, once
@@ -78,6 +81,7 @@ pub(crate) async fn run_parents(
 ) -> Result<RunParents, String> {
     let mut recorded = Vec::new();
     let mut unread = Vec::new();
+    let mut names = BTreeMap::new();
     let mut asked = BTreeSet::new();
     for agent_id in agent_ids {
         if !asked.insert(agent_id.as_str().to_owned()) {
@@ -95,6 +99,9 @@ pub(crate) async fn run_parents(
         // delivery reads it; a Session recorded beside it is only where
         // that Agent ran when the Run started.
         let request = receipt.plan.request;
+        if agent_name_supplied(&request) {
+            names.insert(agent_id.clone(), request.agent_name.clone());
+        }
         let parent = match (request.parent_agent, request.parent) {
             (Some(parent), _) => RunParent::Agent(parent.agent_id),
             (None, Some(session)) => RunParent::Session {
@@ -136,6 +143,7 @@ pub(crate) async fn run_parents(
     Ok(RunParents {
         parents: recorded,
         unread,
+        names,
     })
 }
 
@@ -177,7 +185,9 @@ pub(crate) async fn read(
     if body.schema_version != 1 || body.agent_ids.is_empty() || body.agent_ids.len() > MAX_AGENTS {
         return Err("agent_spawn_parents_request_invalid".into());
     }
-    let RunParents { parents, unread } = run_parents(store, body.agent_ids).await?;
+    let RunParents {
+        parents, unread, ..
+    } = run_parents(store, body.agent_ids).await?;
     let run_parents: Vec<Value> = parents
         .iter()
         .map(|(agent_id, parent)| json!({ "agentId": agent_id, "runParent": parent.to_json() }))

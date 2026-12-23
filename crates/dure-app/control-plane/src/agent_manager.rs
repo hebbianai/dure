@@ -5,7 +5,8 @@
 //! and every client reads the same link.
 //!
 //! - `agent_manager.links` reads each Agent's facts: its recorded choice and
-//!   its Run parent. Clients build their view from them.
+//!   its Run parent. Clients build their view from them. Beside the links it
+//!   says what each Agent is called (#1978), as clients follow both alike.
 //! - `agent_manager.choose` records a choice for several Agents at once:
 //!   under an Agent, at the top level, or back under the Run parent
 //!   (`{ "runParent": true }`). Like a Run parent, the manager is another
@@ -13,7 +14,7 @@
 //!   Work view's same-project rule) is the client's choice: this backend's
 //!   projects for app-launched Agents follow their runtime workspaces, not
 //!   the app's projects.
-//! - `agent_manager.changes.subscribe` names the Agents whose choice
+//! - `agent_manager.changes.subscribe` names the Agents whose choice or name
 //!   changed, so a client that did not make the change reads them again.
 //!
 //! Asked with `profileId`, the first two are about the Agents of the server
@@ -41,7 +42,7 @@ use tokio::net::UnixStream;
 
 use crate::agent_change_feed::{self, AgentChangeTopic};
 use crate::agent_spawn_parents::{self, RunParent, RunParents};
-use crate::{BackendDispatchError, BackendRequest, ServiceState, client_link, now_ms};
+use crate::{BackendDispatchError, BackendRequest, ServiceState, agent_name, client_link, now_ms};
 
 // All three operations are gated by the one `agent_manager.v1` capability, and
 // naming a server in `profileId` by `agent_manager.servers.v1` (#2823).
@@ -136,14 +137,24 @@ async fn own_choices(
 
 /// Each requested Agent's manager facts. An Agent with neither a choice nor
 /// a Run parent is left out; one whose Run record can't be read now is
-/// listed only in `unread`, so its facts are asked again whole.
+/// listed only in `unread`, so its facts are asked again whole. `names` is
+/// what each Agent this backend knows is called, null for one nobody named.
+/// Clients that predate it read past it. A server's own backend names its
+/// Agents, so it is left out for those.
 pub(crate) async fn links(
     state: &ServiceState,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     let body: LinksBodyV1 = serde_json::from_value(body.clone()).map_err(|_| request_invalid())?;
     let agent_ids = requested(body.schema_version, body.agent_ids)?;
-    let (choices, RunParents { parents, unread }) = match &body.profile_id {
+    let (
+        choices,
+        RunParents {
+            parents,
+            unread,
+            names,
+        },
+    ) = match &body.profile_id {
         Some(profile_id) => client_link::servers::managers(state, profile_id, &agent_ids).await?,
         None => (
             own_choices(state, &agent_ids).await?,
@@ -166,7 +177,15 @@ pub(crate) async fn links(
             (link.as_object()?.len() > 1).then_some(link)
         })
         .collect();
-    Ok(json!({ "schemaVersion": 1, "links": links, "unread": unread }))
+    let mut result = json!({ "schemaVersion": 1, "links": links, "unread": unread });
+    if body.profile_id.is_none() {
+        let mut names = agent_name::called(&state.store, &agent_ids, names)
+            .await
+            .map_err(|_| unavailable())?;
+        names.retain(|agent_id, _| !unread.contains(agent_id));
+        result["names"] = json!(names);
+    }
+    Ok(result)
 }
 
 /// Who manages an Agent, as a list row names it: another Agent, or the
@@ -208,10 +227,11 @@ async fn run_parent(
     store: &SqliteDomainStore,
     agent_id: &AgentIdV1,
 ) -> Result<Option<RunParent>, BackendDispatchError> {
-    let RunParents { parents, unread } =
-        agent_spawn_parents::run_parents(store, [agent_id.clone()])
-            .await
-            .map_err(|_| unavailable())?;
+    let RunParents {
+        parents, unread, ..
+    } = agent_spawn_parents::run_parents(store, [agent_id.clone()])
+        .await
+        .map_err(|_| unavailable())?;
     if !unread.is_empty() {
         return Err(unavailable());
     }

@@ -56,6 +56,10 @@ export function agentManagerUnsupported(error: unknown): boolean {
 export interface AgentManagerLinksReadV1 {
 	readonly links: ReadonlyMap<string, AgentManagerLinkV1>;
 	readonly unread: ReadonlySet<string>;
+	/** What each Agent the backend knows is called (#1978), null for one nobody
+	 * named. Left out by a backend that predates it, and for a server's Agents,
+	 * which that server names. */
+	readonly names?: ReadonlyMap<string, string | null>;
 }
 
 /** Whom to ask about Agents: the backend that runs them, or this computer's
@@ -129,12 +133,12 @@ export async function readAgentManagerLinks(
 		return links;
 	};
 	try {
-		const { links, unread } = await read("agent_manager.links", "links");
+		const { links, unread, names } = await read("agent_manager.links", "links");
 		// It keeps the choices, so that an Agent has none is an answer too.
 		const facts = agentIds
 			.filter((agentId) => !unread.has(agentId))
 			.map((id) => [id, { managerChoice: null, ...links.get(id) }] as const);
-		return { links: new Map(facts), unread };
+		return { links: new Map(facts), unread, names };
 	} catch (error) {
 		if (source.serverProfileId || !agentManagerUnsupported(error)) throw error;
 		return read("agent_spawn.parents", "runParents");
@@ -202,7 +206,15 @@ function parseLinks(
 		}
 		unread.add(agentId);
 	}
-	return { links, unread };
+	if (result.names === undefined) return { links, unread };
+	const names = Object.entries(asRecord(result.names) ?? { "": undefined });
+	return names.every(
+		(entry): entry is [string, string | null] =>
+			requested.has(entry[0]) &&
+			(entry[1] === null || typeof entry[1] === "string"),
+	)
+		? { links, unread, names: new Map(names) }
+		: undefined;
 }
 
 /** Back where an Agent was before a person moved it. */
@@ -270,8 +282,36 @@ async function recordChoice(
 	}
 }
 
-/** The backend subscription that names each Agent whose manager choice
- * another client changed, such as `dure runs parent`. */
+export interface AgentNameChangeV1 {
+	readonly agentId: string;
+	/** Null takes the name somebody gave back. */
+	readonly name: string | null;
+	/** Dure made the name up; no person did. */
+	readonly by?: "agent";
+	/** Counts only where no person named the Agent on that backend. */
+	readonly initial?: true;
+}
+
+/** Gives an Agent its name on the backend that runs it. Resolves to what it is
+ * called there now, null when nobody named it. */
+export async function setAgentName(
+	profileId: string,
+	change: AgentNameChangeV1,
+	invokeCommand?: DureBackendInvoke,
+): Promise<string | null> {
+	const { result } = await requester(profileId, invokeCommand)(
+		"agent_name.set",
+		{ schemaVersion: 1, ...change },
+	);
+	const { name } = result;
+	if (result.schemaVersion !== 1 || (name !== null && typeof name !== "string")) {
+		throw invalidResponse();
+	}
+	return name;
+}
+
+/** The backend subscription that names each Agent whose manager choice or
+ * name another client changed, such as `dure runs parent`. */
 const AGENT_MANAGER_CHANGES = {
 	operation: "agent_manager.changes.subscribe",
 	capability: CAPABILITY,

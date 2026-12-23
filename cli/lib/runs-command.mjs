@@ -64,8 +64,7 @@ one line of up to 60 characters, cut there. Its backend keeps it, and list and s
 (givenName in --json). Its worktree, branch, ID and the handle its Run started with
 (name) stay as they were and still select it. Only a person changes a name a person
 gave; from an agent's own shell, here or for a server's agent, the rename is that
-agent's. Until the app reads names from the backend, it goes on showing its own name
-for the agent.
+agent's. The app shows the same name, and one given there is the backend's too.
 
 Lists durable Run records, including headless Runs and earlier app/Host generations.
 List and show add the pull requests the backend observed on each Run's own branch
