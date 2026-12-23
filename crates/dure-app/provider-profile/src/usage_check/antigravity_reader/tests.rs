@@ -303,3 +303,65 @@ async fn an_unknown_answer_is_noted_by_the_host_by_what_did_not_match() {
         ["not one JSON document"]
     );
 }
+
+/// A real `agy`, named by `DURE_QA_AGY_BIN`, read as the reader reads an
+/// account whose two token files hold nothing agy can use. agy (1.6.3 on
+/// Linux) keeps to the account's folder, its state and the login files
+/// included, and never touches the home's own `.gemini`, which is the
+/// person's login. Its `usage --json` then exits 1 with nothing printed,
+/// which the reader names as unavailable. Run it on a platform before its
+/// build says it checks Antigravity (#3202), with network:
+/// `DURE_QA_AGY_BIN=… cargo test -p dure-provider-profile --lib -- --ignored
+/// --nocapture real_agy`.
+#[test]
+#[ignore = "needs a real agy: set DURE_QA_AGY_BIN"]
+fn a_real_agy_reads_an_unusable_login_in_the_account_s_folder_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let private = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let executable = std::env::var_os("DURE_QA_AGY_BIN")
+        .map(PathBuf::from)
+        .expect("DURE_QA_AGY_BIN names a real agy");
+    let home = tempfile::tempdir().unwrap();
+    private(home.path(), 0o700);
+    let account = home.path().join("accounts/antigravity-work");
+    let login = account.join(".gemini/antigravity-cli");
+    std::fs::create_dir_all(&login).unwrap();
+    for directory in [
+        &home.path().join("accounts"),
+        &account,
+        &account.join(".gemini"),
+        &login,
+    ] {
+        private(directory, 0o700);
+    }
+    let token_files = [
+        "antigravity-oauth-token-unified",
+        "antigravity-oauth-token-unified-session",
+    ];
+    for file in token_files {
+        std::fs::write(login.join(file), b"{}").unwrap();
+        private(&login.join(file), 0o600);
+    }
+    let command = LaunchCommand {
+        executable,
+        environment: [("PATH".to_owned(), "/usr/bin:/bin".to_owned())]
+            .into_iter()
+            .collect(),
+    };
+    let started = std::time::Instant::now();
+    let read = read_account(&command, home.path(), &account);
+    eprintln!("a real agy answered {read:?} in {:?}", started.elapsed());
+    assert_eq!(
+        read,
+        Err(ReadFailure::Refused("antigravity_usage_unavailable"))
+    );
+    assert!(
+        !home.path().join(".gemini").exists(),
+        "agy wrote the home's own .gemini"
+    );
+    for file in token_files {
+        assert!(login.join(file).is_file(), "agy removed {file}");
+    }
+}
