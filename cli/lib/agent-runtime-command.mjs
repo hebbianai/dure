@@ -322,7 +322,8 @@ export async function collectAgentRuntimeCommand({
     }
     return { ...base, ok: true, backend: response.backend, result };
   } catch (error) {
-    const refusal = withSourceBusyGuidance(backendRequestFailure(error, backend.profile));
+    const refusal = withSourceBusyGuidance(backendRequestFailure(error, backend.profile), undefined, undefined,
+      "retry", action === "hibernate" ? "Nothing was stopped." : undefined);
     // A restart after the stop that the backend refused leaves the agent asleep.
     if (action === "hibernate" && (refusal.remoteCode ?? refusal.code) === "agent_runtime_target_deferred") {
       const asleep = await collectAgentRuntimeCommand({ args: ["get", agentId],

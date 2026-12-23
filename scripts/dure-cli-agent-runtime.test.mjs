@@ -354,7 +354,8 @@ describe("headless runtime command", () => {
     });
     expect(report).toMatchObject({ ok: false, error: { reasonCode: "agent_provider_limit" } });
     expect(report.error.message).toContain("stopped at its account's usage limit");
-    expect(report.error.message).toContain("Nothing was stopped or switched.");
+    expect(report.error.message).toContain("Nothing was stopped. ");
+    expect(report.error.message).not.toContain("switched");
     expect(report.error.message).toContain("so it restarts only after its next turn");
     expect(report.error.message).toContain(
       "Run the same command again after its next turn, which it takes when it continues after the limit resets " +
@@ -602,7 +603,9 @@ describe("headless runtime command", () => {
       reasonCode: "controller_input_pending" });
     const output = formatAgentRuntimeCommand(report);
     expect(output).toContain("agent_runtime_source_busy (controller_input_pending): The session has typed input that was not submitted.");
-    expect(output).toContain("Nothing was stopped or switched.");
+    // Each change says what it didn't do (#2662).
+    expect(output).toContain(action === "switch" ? "Nothing was stopped or switched." : "Nothing was stopped. ");
+    if (action === "hibernate") expect(output).not.toContain("switched");
     expect(output).not.toContain("the backend rejected the request");
   });
 

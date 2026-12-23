@@ -166,6 +166,16 @@ describe("conversation project move command", () => {
     expect(formatAgentProjectMove(result, { agentId: "agent-1", name: "worker", selector: "worker" }))
       .toContain(`${code}: ${result.error.message}`);
   });
+  it("says a preview the backend refused for a busy session moved nothing (#2662)", async () => {
+    const f = fixture();
+    f.requestBackend.mockRejectedValue(new BackendTransportError("backend_transport_remote_error",
+      { details: { code: "agent_runtime_source_busy", reasonCode: "agent_working" } }));
+    const result = await collectAgentProjectMove(f);
+    expect(result).toMatchObject({ ok: false, state: "refused", execution: "not_requested",
+      error: { remoteCode: "agent_runtime_source_busy" } });
+    expect(result.error.message).toContain("Nothing was stopped or moved. Wait for that work to finish");
+    expect(result.error.message).not.toContain("switched");
+  });
   /** The apply of a previewed plan, answered by `refusal`. A read of the
    * agent's runtime after it answers `observed`, or fails without one;
    * `read: false` asserts that none is made. */
@@ -278,7 +288,7 @@ describe("conversation project move command", () => {
     expect(text).toContain("After response loss, inspect status and retain this exact plan; do not create another move.");
   });
   it.each([
-    ["a turn started after the preview", "agent_runtime_source_busy", "agent_working", "then preview the move again."],
+    ["a turn started after the preview", "agent_runtime_source_busy", "agent_working", "Nothing was stopped or moved. Wait for that work to finish, or finish, answer or stop it inside the session, then preview the move again."],
     ["its stop found the source busy", "agent_runtime_source_retained", "agent_working", "then preview the move again."],
     ["its stop kept the source", "agent_runtime_source_retained", undefined, "as a new request: repeating this one only repeats this answer."],
     ["the source changed since the preview", "agent_project_move_preview_stale", undefined, "changed since this move was previewed, so the plan no longer matches them. Nothing was stopped or moved. Preview the move again."],
@@ -286,6 +296,8 @@ describe("conversation project move command", () => {
     const { result, text } = await applyAnswered(answered(code, reasonCode), undefined, { read: false });
     expect(result).toMatchObject({ ok: false, state: "refused", execution: "refused", error: { remoteCode: code } });
     expect(result.error.message).toContain(words);
+    // A move's words, not a switch's (#2662).
+    expect(result.error.message).not.toContain("switched");
     // That answer ended the plan: no exact apply is offered again.
     expect(result.continuation).toEqual({ preview: ["runs", "move", "agent-1", "--project", "new", "--backend", "remote-owner", "--json"] });
     // Text selects the Agent again as the person did, on the backend they
