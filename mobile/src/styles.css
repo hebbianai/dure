@@ -3559,6 +3559,12 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   text-align: center;
 }
 
+/* Centring opts out of flex stretch. Keep both lines between the controls. */
+.session__header--center .session__heading > * {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .diff__counts {
   margin: 0;
   display: flex;
