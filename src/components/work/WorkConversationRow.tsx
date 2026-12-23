@@ -21,7 +21,7 @@ import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { rowMarkState } from "@/lib/work/conversationList";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
-import { useFailedStart, useFailedStarts } from "@/lib/work/failedStartStore";
+import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
 import type { WorkListChoices } from "@/lib/work/workSections";
 
 /** The newest words, "You: …" when they are the person's own. */
@@ -144,10 +144,13 @@ export function WorkConversationRow({
 	);
 	const said = useAgentWords(row, markedUnread);
 	const failedStart = useFailedStart(row);
+	const folderWaits = useStartWaits(row);
 	const retrying = useFailedStarts((state) => state.busy.has(row.key));
 	const words = failedStart
 		? t(row.startWaits ? "work.conversations.notStartedMessageWaits" : "work.conversations.notStarted")
-		: (said.words ?? rowWords(row));
+		: folderWaits
+			? t("work.conversations.folderWaits")
+			: (said.words ?? rowWords(row));
 	// Resume, or another try of a start that failed, in the time's place while the row is pointed at or in focus,
 	// and first in its menu.
 	const app = said.ended ? row.agent?.app : undefined;

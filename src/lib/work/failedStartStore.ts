@@ -8,13 +8,18 @@ import { type FailedStart, removeStart, retryStart } from "@/lib/work/failedStar
 
 interface FailedStartState {
 	readonly starts: ReadonlyMap<string, FailedStart>;
+	/** Rows whose start waits for the person's answer about its folder. */
+	readonly waits: ReadonlySet<string>;
+	/** Changes when those answers may have: the starts under way are read again. */
+	readonly questions: object;
 	/** Rows whose start is being tried again or removed. */
 	readonly busy: ReadonlySet<string>;
 	/** The row whose removal the person is asked to confirm. */
 	readonly confirming: string | null;
 	/** Rows to read again now. */
 	readonly again: { readonly key: string } | null;
-	keep(key: string, start: FailedStart | undefined): void;
+	keep(key: string, start: FailedStart | undefined, waits?: boolean): void;
+	questionsChanged(): void;
 	ask(key: string | null): void;
 	/** Goes on with the row's start, on the backend `profile`. */
 	retry(key: string, profile: string): Promise<void>;
@@ -26,6 +31,11 @@ interface FailedStartState {
  * before the listing reads it again. */
 export function useFailedStart(row: { readonly key: string; readonly agent?: unknown }): FailedStart | undefined {
 	return useFailedStarts((state) => (row.agent ? undefined : state.starts.get(row.key)));
+}
+
+/** Whether a row's start waits for the person's answer about its folder. */
+export function useStartWaits(row: { readonly key: string; readonly agent?: unknown }): boolean {
+	return useFailedStarts((state) => !row.agent && state.waits.has(row.key));
 }
 
 export const useFailedStarts = create<FailedStartState>()((set, get) => {
@@ -45,16 +55,22 @@ export const useFailedStarts = create<FailedStartState>()((set, get) => {
 	};
 	return {
 		starts: new Map(),
+		waits: new Set(),
+		questions: {},
+		questionsChanged: () => set({ questions: {} }),
 		busy: new Set(),
 		confirming: null,
 		again: null,
-		keep: (key, start) =>
-			set(({ starts, confirming }) => {
-				if (!start && !starts.has(key)) return {};
+		keep: (key, start, waiting = false) =>
+			set(({ starts, waits: before, confirming }) => {
+				let waits = before;
+				if (before.has(key) !== waiting)
+					waits = new Set(waiting ? [...before, key] : [...before].filter((each) => each !== key));
+				if (!start && !starts.has(key)) return { waits };
 				const next = new Map(starts);
 				if (start) next.set(key, start);
 				else next.delete(key);
-				return { starts: next, confirming: !start && confirming === key ? null : confirming };
+				return { starts: next, waits, confirming: !start && confirming === key ? null : confirming };
 			}),
 		ask: (confirming) => set({ confirming }),
 		retry: async (key, profile) => {

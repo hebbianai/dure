@@ -365,6 +365,25 @@ describe("an agent with nothing to list (#3532)", () => {
 		expect(read).toHaveBeenCalledTimes(2);
 	});
 
+	it("says one waits about its folder, and reads it again as soon as the questions change (#3460)", async () => {
+		const waits = () => useFailedStarts.getState().waits.has(key);
+		const direct = feed(row);
+		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
+		const read = reads({ is: "starting" }, { is: "waits" }, { is: "starting" }, { is: "waits" });
+		stop = installWorkAgentListing(direct, list, read);
+		await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+		for (const [reading, waiting] of [[2, true], [3, false], [4, true]] as const) {
+			await vi.waitFor(() => {
+				useFailedStarts.getState().questionsChanged();
+				expect(read.mock.calls.length).toBeGreaterThanOrEqual(reading);
+			});
+			await vi.waitFor(() => expect(waits()).toBe(waiting));
+		}
+		expect(shown()).toBeUndefined();
+		direct.change({ rows: [] });
+		expect(waits()).toBe(false);
+	});
+
 	it("reads it again once the person's try or removal answered, even with an error", async () => {
 		const list = vi.fn<typeof listUnlistedAgent>().mockResolvedValue(false);
 		const ended: FailedStart = { ...failure, onlyRemove: true };

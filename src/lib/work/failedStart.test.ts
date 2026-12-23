@@ -117,9 +117,9 @@ describe("a start that failed (#3532)", () => {
 		expect(await reading(patch)).toEqual({ is: "other" });
 	});
 
-	it("is still starting, however long it waits for the person to trust its folder (#3460)", async () => {
+	it("waits, however long, for the person to trust its folder (#3460)", async () => {
 		const waits = { ...failed, stage: "runtime_launch", error_code: "agent_spawn_waiting_for_folder_trust" };
-		expect(await reading({ recovery: waits, updatedAtMs: 1 })).toEqual({ is: "starting" });
+		expect(await reading({ recovery: waits, updatedAtMs: 1 })).toEqual({ is: "waits" });
 	});
 
 	it.each(["agent_spawn_discarded", "agent_spawn_folder_not_trusted"])("leaves only Remove once its Run ended with %s", async (terminalCode) => {

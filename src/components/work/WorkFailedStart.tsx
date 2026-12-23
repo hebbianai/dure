@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import { QuickDispatchFailureText } from "@/components/agents/quickDispatch/QuickDispatchFailureText";
 import { FailureLine } from "@/components/common/FailureLine";
 import { Button } from "@/components/ui/button";
+import { WholeWords } from "@/components/ui/whole-words";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { WorkStartSignIn } from "@/components/work/WorkStartSignIn";
@@ -10,19 +11,26 @@ import { startStepDetails, startStepSentence } from "@/lib/agents/startStepWords
 import { t } from "@/lib/i18n";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { showErrorToast } from "@/lib/toast";
-import { useFailedStart, useFailedStarts } from "@/lib/work/failedStartStore";
+import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
 import { changeWorkRow } from "@/lib/work/workListActions";
 
 /** Over the box of a conversation whose agent never started (#3532): why, and
- * its recovery actions. `line`, what the agent does now, stands there otherwise. */
+ * its recovery actions, or that it waits for the person's answer (#3460). `line`, what the agent does now, stands there otherwise. */
 export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: string; line: ReactNode }) {
 	const start = useFailedStart(row);
+	const folderWaits = useStartWaits(row);
 	const busy = useFailedStarts((state) => state.busy.has(row.key));
 	const confirming = useFailedStarts((state) => state.confirming === row.key);
 	const { ask, retry, remove } = useFailedStarts.getState();
 	const list = directConversations();
 	const { sources } = useSyncExternalStore(list.subscribe, list.getState);
 	const profile = row.direct?.source.profile;
+	if (folderWaits)
+		return (
+			<p data-slot="work-start-waits" role="status" className="m-0 shrink-0 px-2.5 pt-1 pb-1.5 text-xs text-muted-foreground @2xl/chat:px-4">
+				<WholeWords text={t(profile === "local" ? "work.new.folderWaits" : "agents.startFailure.folderWaiting")} />
+			</p>
+		);
 	if (!start || profile === undefined) return line;
 	const server = sources.find((each) => each.profile === profile)?.server ?? null;
 	const { step } = start;
