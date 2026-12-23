@@ -46,6 +46,15 @@ impl SshTargetRequest {
         Ok(self.ssh_options())
     }
 
+    /// [`Self::checkout_options`] for what a phone asks for there.
+    #[cfg(unix)]
+    pub(crate) fn phone_options(&self) -> Result<super::SshOptions, String> {
+        Ok(super::SshOptions {
+            for_phone: true,
+            ..self.checkout_options()?
+        })
+    }
+
     pub(crate) fn ssh_options(&self) -> super::SshOptions {
         super::SshOptions {
             host: self.host.clone(),

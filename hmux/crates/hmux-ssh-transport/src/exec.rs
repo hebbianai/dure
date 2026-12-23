@@ -16,6 +16,7 @@ use crate::session::{
 use russh::client::Msg;
 use russh::{ChannelReadHalf, ChannelWriteHalf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
@@ -85,7 +86,19 @@ pub(crate) struct CommandRequest {
     pub(crate) config: SshExecConfig,
     pub(crate) input: Arc<[u8]>,
     pub(crate) output_limit: usize,
+    pub(crate) sending: Arc<Claim>,
     pub(crate) report: SyncSender<Result<SshExecOutput, OpenFailure>>,
+}
+
+/// Whether a command is sent, or given up before that: whichever comes first
+/// claims it, so that whoever gave it up knows that it never runs.
+#[derive(Default)]
+pub(crate) struct Claim(AtomicBool);
+
+impl Claim {
+    pub(crate) fn take(&self) -> bool {
+        !self.0.swap(true, Ordering::SeqCst)
+    }
 }
 
 /// Runs one command on `session` and reports how it went. Answers whether the
@@ -121,7 +134,7 @@ pub(crate) async fn serve_command(
         Err(_) => {
             let late = deadline.expired("opening the SSH exec channel");
             let _ = request.report.send(Err(if Instant::now() < deadline.at {
-                OpenFailure::Full(late)
+                OpenFailure::Silent(late)
             } else {
                 OpenFailure::Refused(late)
             }));
@@ -137,6 +150,10 @@ pub(crate) async fn serve_command(
             return true;
         }
     };
+    if !request.sending.take() {
+        let _ = write.close().await;
+        return true;
+    }
     let ran = tokio::select! {
         () = connection.halted() => Err(lost("the SSH connection closed")),
         ran = tokio::time::timeout_at(deadline.at.into(), run(&mut read, &write, &request)) => {

@@ -10,7 +10,9 @@
 //! protocol multiplexes for.
 
 use crate::error::SshTransportError;
-use crate::exec::{CommandRequest, ExecBudget, REMOTE_COMMAND, SshExecOutput, serve_command};
+use crate::exec::{
+    Claim, CommandRequest, ExecBudget, REMOTE_COMMAND, SshExecOutput, serve_command,
+};
 use crate::forward::{ForwardRequest, ForwardTarget, Spliced, splice};
 use crate::halt::Halt;
 use crate::pump;
@@ -193,20 +195,34 @@ pub(crate) fn run_on_shared_connection(
             at: Instant::now() + budget.timeout,
             budget: budget.timeout,
         };
-        connection.submit(deadline, REMOTE_COMMAND, |report| {
+        let sending = Arc::new(Claim::default());
+        let ran = connection.submit(deadline, REMOTE_COMMAND, |report| {
             ChannelKind::Command(Box::new(CommandRequest {
                 config: config.clone(),
                 input: Arc::clone(input),
                 output_limit: budget.output_limit,
+                sending: Arc::clone(&sending),
                 report,
             }))
+        });
+        ran.map_err(|failure| match (failure, sending.take()) {
+            (OpenFailure::Refused(SshTransportError::Timeout { .. }), true) => {
+                OpenFailure::Refused(deadline.expired("opening the SSH exec channel"))
+            }
+            // The connection's thread ended without a word about it.
+            (OpenFailure::ConnectionGone(error), false) => {
+                OpenFailure::Refused(SshTransportError::CommandLost {
+                    detail: error.to_string(),
+                })
+            }
+            (failure, _) => failure,
         })
     })
 }
 
 /// Runs `open` on a shared connection for `config`. One found in the slot may
-/// have died since it was last used, and is then answered by a fresh one, once.
-/// Where the server takes no more channels on one, the next there is gets it,
+/// have died since it was last used, and then the next there is gets it, or a
+/// fresh one. Where one says nothing, those as old as it are not asked. Where the server takes no more channels on one, the next there is gets it,
 /// and after `patience` a fresh one. A fresh connection's failure is the
 /// answer, except that others may have filled it first, once.
 fn on_shared_connection<T>(
@@ -216,9 +232,10 @@ fn on_shared_connection<T>(
     mut open: impl FnMut(&Arc<SharedConnection>) -> Result<T, OpenFailure>,
 ) -> Result<T, SshTransportError> {
     let slot = registry().slot(&ConnectionKey::of(config));
-    let patient_until = Instant::now() + patience;
+    let began = Instant::now();
+    let patient_until = began + patience;
     let mut full: Vec<Arc<SharedConnection>> = Vec::new();
-    let (mut fresh_was_full, mut one_was_gone) = (false, false);
+    let mut fresh_was_full = false;
     loop {
         if !full.is_empty() && Instant::now() < patient_until && !slot.has_other_than(&full) {
             thread::sleep(FULL_RETRY);
@@ -237,9 +254,16 @@ fn on_shared_connection<T>(
                 }
                 full.push(connection);
             }
+            Err(OpenFailure::Silent(error)) => {
+                if fresh {
+                    return Err(error);
+                }
+                full.push(connection);
+                full.extend(slot.made_before(began));
+            }
             Err(OpenFailure::ConnectionGone(error)) => {
                 slot.forget(&connection);
-                if fresh || std::mem::replace(&mut one_was_gone, true) {
+                if fresh {
                     return Err(error);
                 }
             }
@@ -328,9 +352,11 @@ struct SlotState {
 }
 
 impl SlotState {
+    /// The newest first: an older one may have gone silent.
     fn other_than(&self, full: &[Arc<SharedConnection>]) -> Option<Arc<SharedConnection>> {
         self.connections
             .iter()
+            .rev()
             .find(|connection| {
                 connection.is_live() && !full.iter().any(|one| Arc::ptr_eq(one, connection))
             })
@@ -416,6 +442,12 @@ impl ConnectionSlot {
             .retain(|current| !Arc::ptr_eq(current, connection));
     }
 
+    fn made_before(&self, then: Instant) -> Vec<Arc<SharedConnection>> {
+        let state = self.lock();
+        let older = state.connections.iter().filter(|one| one.made < then);
+        older.cloned().collect()
+    }
+
     fn has_other_than(&self, full: &[Arc<SharedConnection>]) -> bool {
         self.lock().other_than(full).is_some()
     }
@@ -475,6 +507,8 @@ pub(crate) enum OpenFailure {
     Refused(SshTransportError),
     /// The connection is up and opens no more channels now: another one may.
     Full(SshTransportError),
+    /// The connection said nothing in time. What runs on it is left alone.
+    Silent(SshTransportError),
     /// The connection itself is gone or unresponsive; a fresh one may succeed.
     ConnectionGone(SshTransportError),
 }
@@ -545,6 +579,7 @@ impl Live {
 
 /// One authenticated SSH connection and the thread that drives it.
 pub(crate) struct SharedConnection {
+    made: Instant,
     requests: UnboundedSender<ChannelRequest>,
     /// Newest facts-listing request version this SSH connection served, keyed
     /// by the exec command so distinct gateway binaries on one connection stay
@@ -567,6 +602,7 @@ impl SharedConnection {
             .map_err(SshTransportError::runtime)?;
         match outcome.recv_timeout(remaining) {
             Ok(Ok(())) => Ok(Self {
+                made: Instant::now(),
                 requests,
                 listing_versions: Mutex::new(HashMap::new()),
             }),

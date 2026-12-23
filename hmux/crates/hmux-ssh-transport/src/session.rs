@@ -142,7 +142,8 @@ fn key_exchanges() -> Vec<kex::Name> {
 }
 
 /// How often a quiet connection is asked whether it is still there, unless its
-/// config says otherwise. The third question without an answer ends it.
+/// config says otherwise. It ends when the question after the third without an
+/// answer is due.
 pub(crate) const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 
 /// A client that asks for host keys of `known_types` first.
@@ -595,8 +596,8 @@ pub struct SshExecConfig {
     /// because a deployment may install it under a path.
     pub command: String,
     pub connect_timeout: Duration,
-    /// How often a quiet connection is asked whether it is still there. After
-    /// three questions without an answer what runs over it ends.
+    /// How often a quiet connection is asked whether it is still there. What
+    /// runs over it ends after four times this without an answer.
     pub keepalive_interval: Duration,
     /// How long a writer waits for a stalled channel to drain before giving
     /// up. `None` waits forever. Bounding it is safe here in a way that
@@ -1090,9 +1091,9 @@ pub(crate) async fn start_exec(
     let mut events = Vec::new();
     loop {
         let Some(message) = read.wait().await else {
-            return Err(SshTransportError::Exec {
-                command: config.command.clone(),
-                detail: "the channel closed before the command started".to_string(),
+            // It was sent, so it may have started all the same.
+            return Err(SshTransportError::CommandLost {
+                detail: "the channel closed before the server confirmed the command".to_string(),
             });
         };
         match message {

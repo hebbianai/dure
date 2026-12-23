@@ -166,3 +166,43 @@ fn a_command_whose_connection_is_cut_is_not_run_again() {
         "the next one connects again and ends"
     );
 }
+
+/// A computer that wakes finds its connections silent. One command asks one of
+/// them, not each in turn, and what runs on them is left alone.
+#[test]
+fn a_command_that_a_silent_connection_does_not_take_gets_a_new_one() {
+    let lab = Lab::start_sshd("MaxSessions 1\n");
+    let signal = |name: &str, pid: &str| {
+        let sent = std::process::Command::new("kill")
+            .args([name, pid])
+            .status();
+        assert!(sent.unwrap().success());
+    };
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let mut terminal =
+            SshExecDialer::open_halves(running(&lab, "echo $PPID; exec cat")).unwrap();
+        let mut pid = String::new();
+        let mut byte = [0];
+        while byte != *b"\n" {
+            terminal.reader.read_exact(&mut byte).unwrap();
+            pid.push(char::from(byte[0]));
+        }
+        held.push((terminal, pid.trim().to_string()));
+    }
+    assert_eq!(logins(&lab), 2);
+    for (_, pid) in &held {
+        signal("-STOP", pid);
+    }
+    let asked = Instant::now();
+    let output = execute_bounded_over_ssh(running(&lab, "printf in"), COMMAND_TIMEOUT);
+    let took = asked.elapsed();
+    for (_, pid) in &held {
+        signal("-CONT", pid);
+    }
+    assert_eq!(output.unwrap().stdout, b"in");
+    assert!(took < Duration::from_secs(9), "took {took:?}");
+    for (terminal, _) in &mut held {
+        assert_echoes(terminal);
+    }
+}

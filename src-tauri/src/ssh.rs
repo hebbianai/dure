@@ -72,15 +72,6 @@ pub struct SshOptions {
     pub route_digest: Option<String>,
 }
 
-impl SshOptions {
-    pub(crate) fn for_a_phone(self) -> Self {
-        Self {
-            for_phone: true,
-            ..self
-        }
-    }
-}
-
 #[derive(Serialize, Clone)]
 pub struct ExecResult {
     pub stdout: String,

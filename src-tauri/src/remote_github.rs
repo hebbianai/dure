@@ -10,7 +10,7 @@ use hmux_client::transport::{FrameReader, FrameWriter};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -18,15 +18,27 @@ use std::time::Duration;
 const CLIENT: &str = include_str!("remote_github/client.py");
 const SERVER: &str = include_str!("remote_github/server.py");
 const MAX_REQUEST: u64 = 16_384;
-/// How long the remote side may take for each line. It says that it is there
-/// every ten seconds.
-const LINE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the remote side may say nothing. It says that it is there every ten
+/// seconds.
+const SILENCE_LIMIT: Duration = Duration::from_secs(30);
 
 /// The bridge's stdin and stdout, on the Host's shared SSH connection. The
 /// remote side ends when it is dropped.
 struct Transport {
-    reader: BufReader<SshFrameReader>,
+    reader: BufReader<Listening>,
     writer: SshFrameWriter,
+}
+
+/// Reads no longer than [`SILENCE_LIMIT`] at a time.
+struct Listening(SshFrameReader);
+
+impl Read for Listening {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.0
+            .wait_readable(Some(SILENCE_LIMIT))
+            .map_err(std::io::Error::other)?;
+        self.0.read(buffer)
+    }
 }
 
 struct Bridge {
@@ -147,13 +159,13 @@ fn connect(
     );
     let mut config = ssh::command::config_for(opts)?;
     config.command = command;
-    config.write_admission_timeout = Some(LINE_TIMEOUT);
-    let halves = SshExecDialer::open_halves(config).map_err(|error| error.to_string())?;
+    config.write_admission_timeout = Some(SILENCE_LIMIT);
+    let halves = SshExecDialer::open_halves(config).map_err(|error| ssh::command::worded(&error))?;
     let mut transport = Transport {
-        reader: BufReader::new(halves.reader),
+        reader: BufReader::new(Listening(halves.reader)),
         writer: halves.writer,
     };
-    let hello = transport.read_request()?;
+    let hello = read_request(&mut transport.reader)?;
     let Some(repository) = hello
         .get("origin")
         .and_then(Value::as_str)
@@ -168,7 +180,7 @@ fn connect(
         return Err("remote GitHub origin changed from the pinned repository".into());
     }
     transport.write_response(&json!({"ready": true}))?;
-    if transport.read_request()? != json!({"listening": true}) {
+    if read_request(&mut transport.reader)? != json!({"listening": true}) {
         return Err("remote GitHub listener did not become ready".into());
     }
     Ok(Some((transport, repository)))
@@ -176,7 +188,7 @@ fn connect(
 
 fn serve(transport: &mut Transport, repository: &str) -> Result<(), String> {
     loop {
-        let request = transport.read_request()?;
+        let request = read_request(&mut transport.reader)?;
         let response = if request == json!({"heartbeat": true}) {
             json!({"ready": true})
         } else {
@@ -191,7 +203,7 @@ fn serve(transport: &mut Transport, repository: &str) -> Result<(), String> {
 
 fn read_request(reader: &mut impl BufRead) -> Result<Value, String> {
     let mut bytes = Vec::new();
-    std::io::Read::take(reader, MAX_REQUEST + 1)
+    Read::take(reader, MAX_REQUEST + 1)
         .read_until(b'\n', &mut bytes)
         .map_err(|error| error.to_string())?;
     if bytes.len() as u64 > MAX_REQUEST || bytes.last() != Some(&b'\n') {
@@ -201,16 +213,6 @@ fn read_request(reader: &mut impl BufRead) -> Result<Value, String> {
 }
 
 impl Transport {
-    fn read_request(&mut self) -> Result<Value, String> {
-        if self.reader.buffer().is_empty() {
-            self.reader
-                .get_mut()
-                .wait_readable(Some(LINE_TIMEOUT))
-                .map_err(|error| error.to_string())?;
-        }
-        read_request(&mut self.reader)
-    }
-
     fn write_response(&mut self, value: &Value) -> Result<(), String> {
         let mut line = serde_json::to_vec(value).map_err(|error| error.to_string())?;
         line.push(b'\n');

@@ -32,7 +32,7 @@ pub(crate) const DEFAULT_BUDGET: ExecBudget = ExecBudget {
 
 /// How often a quiet connection of this app is asked whether it is still
 /// there: a laptop slept, or a network went away without closing anything.
-/// What runs over it ends about 45 s after the server last answered.
+/// What runs over it ends about a minute after the server last answered.
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
 /// A budget a frontend request may ask for by name; the values stay here.
@@ -269,8 +269,12 @@ pub(super) fn exec_from(
 
 /// A failure, telling callers by its code when the command was sent: it may
 /// then have run.
-fn worded(error: &SshTransportError) -> String {
+pub(crate) fn worded(error: &SshTransportError) -> String {
     match error {
+        // Without the command: it can carry a file's contents.
+        SshTransportError::Exec { detail, .. } => {
+            format!("the host refused to run the command: {detail}")
+        }
         SshTransportError::Timeout { phase, .. } if *phase == REMOTE_COMMAND => {
             "ssh_exec_timeout".to_string()
         }
@@ -347,6 +351,8 @@ pub(crate) fn upload(
 /// Under `sh` explicitly: the account's login shell may not be POSIX. The file
 /// gets the mode the account gives new files, and never lets others write.
 fn upload_command(path: &str, unique: &str, data: &[u8], check: UploadCheck) -> String {
+    // Not made from the file's own name, which may be as long as a name can be.
+    let folder = path.rfind('/').map_or("", |end| &path[..=end]);
     let checksum = match check {
         UploadCheck::Size => String::new(),
         UploadCheck::Sha256 => format!(
@@ -364,7 +370,7 @@ cat > "$part"
 [ "$(wc -c < "$part")" -eq {size} ] || {{ echo 'the upload is incomplete' >&2; exit 74; }}{checksum}
 chmod go-w "$part"
 mv -f "$part" {path}"#,
-        part = shell_words::quote(&format!("{path}.{unique}.part")),
+        part = shell_words::quote(&format!("{folder}.dure-upload-{unique}")),
         size = data.len(),
         path = shell_words::quote(path),
     );
@@ -436,6 +442,11 @@ mod tests {
         ] {
             assert_eq!(worded(&error), text);
         }
+        let refused = SshTransportError::Exec {
+            command: "printf secret".into(),
+            detail: "no".into(),
+        };
+        assert_eq!(worded(&refused), "the host refused to run the command: no");
         let connecting = SshTransportError::Timeout {
             phase: hmux_ssh_transport::SSH_HANDSHAKE,
             after,
@@ -458,6 +469,7 @@ mod tests {
     }
 
     /// What the hub does on a Host for a phone is no work of the person's agent.
+    #[cfg(unix)]
     #[test]
     fn nothing_done_for_a_phone_signs_with_the_agent() {
         let target = crate::ssh::target::SshTargetRequest {
@@ -468,13 +480,13 @@ mod tests {
             auth: "auto".into(),
             secret_id: None,
             key_path: None,
-            host_key_fingerprints: Vec::new(),
+            host_key_fingerprints: vec![format!("SHA256:{}", "A".repeat(43))],
             ssh_config_alias: None,
             known_hosts_name: None,
             route_digest: None,
         };
-        let person = target.ssh_options();
-        let phone = person.clone().for_a_phone();
+        let person = target.checkout_options().unwrap();
+        let phone = target.phone_options().unwrap();
         for (opts, signs) in [(person, true), (phone, false)] {
             match authentication_of(&opts) {
                 SshAuthentication::Automatic { agent, .. } => assert_eq!(agent, signs),
@@ -483,6 +495,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn authentication_of(opts: &SshOptions) -> SshAuthentication {
         let local = Local::with(hmux_ssh_transport::OpenSsh::new("ssh", "/nowhere"), None);
         config(opts, &["SHA256:pin".into()], &local)
@@ -517,7 +530,9 @@ mod tests {
     fn an_upload_replaces_a_file_only_when_all_of_it_arrived() {
         use std::os::unix::fs::PermissionsExt;
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("it's $(here); a file");
+        // As long as a name can be.
+        let name = format!("{:x<255}", "it's $(here); a file");
+        let path = folder.path().join(name);
         for check in [UploadCheck::Size, UploadCheck::Sha256] {
             fs::write(&path, "before").unwrap();
             let cut = uploaded(&path, b"wh", b"whole", check);

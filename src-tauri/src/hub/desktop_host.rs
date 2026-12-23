@@ -199,9 +199,9 @@ fn paste_by_upload(
         return SessionFileResult::refused("Pictures can be PNG, JPEG, GIF or WebP");
     };
     let opts = match crate::remote_hmux::hub_remote_target(host)
-        .and_then(|target| target.checkout_options())
+        .and_then(|target| target.phone_options())
     {
-        Ok(opts) => opts.for_a_phone(),
+        Ok(opts) => opts,
         Err(detail) => return route_refusal(&detail),
     };
     let file_name = format!("pasted-image.{}", kind.extension());
