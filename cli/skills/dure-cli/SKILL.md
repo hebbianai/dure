@@ -661,6 +661,9 @@ holds it. Until then `diagnostic` says it is queued behind the current turn or
 held by the provider. It fails with `wait_message_dropped` when the queue or the
 provider dropped it; a turn that ended failed first leaves it unknown
 (`wait_message_turn_ended`): read `dure transcript` before sending it again.
+While the agent waits for its account to be signed in again, it returns unknown
+(`wait_response_attention_required`) and says why: the message stays queued and
+runs once someone signs in, so do not resend it.
 
 `dure wait --message <receiptPath> --timeout 0 --json` reads the receipt once and
 returns: stored (`observation.acceptedAtMs`), wake queued or held (`diagnostic`),

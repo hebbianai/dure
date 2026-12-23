@@ -1577,7 +1577,9 @@ With `--track` that input keeps a tracking file: the receipt names the input
 (`inputId`) and `receiptPath`, and `dure wait --message <receiptPath>` waits
 until a turn takes it up, or fails with `wait_message_dropped` when the
 conversation's queue or the provider dropped it. A turn that ended failed
-first leaves it unknown (`wait_message_turn_ended`). A Chat agent the app lists
+first leaves it unknown (`wait_message_turn_ended`), and so does an agent that
+waits for its account to be signed in again (`wait_response_attention_required`):
+the message stays queued and runs then, so do not resend it. A Chat agent the app lists
 takes `--track` the same way, through the backend the app's list places it on.
 
 Every `dure send` starts terminal and chat input with a header the CLI builds
