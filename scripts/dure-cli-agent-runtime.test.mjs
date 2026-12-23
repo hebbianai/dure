@@ -354,7 +354,8 @@ describe("headless runtime command", () => {
     });
     expect(report).toMatchObject({ ok: false, error: { reasonCode: "agent_provider_limit" } });
     expect(report.error.message).toContain("stopped at its account's usage limit");
-    expect(report.error.message).toContain("Nothing was stopped or switched.");
+    expect(report.error.message).toContain("Nothing was stopped. ");
+    expect(report.error.message).not.toContain("switched");
     expect(report.error.message).toContain("so it restarts only after its next turn");
     expect(report.error.message).toContain(
       "Run the same command again after its next turn, which it takes when it continues after the limit resets " +
