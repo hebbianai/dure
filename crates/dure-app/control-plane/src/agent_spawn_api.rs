@@ -1189,8 +1189,9 @@ mod tests {
         store
             .rename_agent(
                 &receipt.plan.agent_id,
-                &name,
+                Some(&name),
                 dure_app::AgentNamedByV1::Person,
+                false,
             )
             .await
             .unwrap();

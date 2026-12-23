@@ -71,6 +71,8 @@ pub enum AgentRenameV1 {
     Renamed { changed: bool },
     /// A person named the Agent, and an agent asked.
     NamedByPerson,
+    /// The Agent has a name, and an initial one was offered.
+    Named,
 }
 
 #[cfg(test)]

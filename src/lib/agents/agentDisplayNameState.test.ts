@@ -49,7 +49,10 @@ describe("renameAgentDisplayName", () => {
 		suggestAgentDisplayName(agent.id, "Fix the login");
 		expect(named()).toEqual(["Fix the login", "Fix the login"]);
 		renameAgentDisplayName(agent.id, "Login");
-		expect(named()).toEqual(["Login", "Fix the login"]);
+		expect(named()).toEqual(["Login", undefined]);
+		// The person's own words, also when they are the same ones.
+		renameAgentDisplayName(agent.id, "Fix the login");
+		expect(named()).toEqual(["Fix the login", undefined]);
 
 		// Named before the suggestion came.
 		useStore.setState({ agents: [{ ...agent, displayName: "Login" }] });

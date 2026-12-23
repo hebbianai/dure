@@ -52,10 +52,42 @@ export function useAgentNow(
 	return principal.state === undefined ? undefined : agentNow(agentDisplayState(principal.state), { askedAtMs });
 }
 
+/** Last verified live-observed runtime activity timestamp for an agent this
+ * app runs, used as a fallback age when no interim finding is available. */
+export function useVerifiedAgentActivityAt(principal: TeamPrincipal | undefined): number | undefined {
+	const id = principal?.kind === "agent" ? principal.agentId : undefined;
+	return useStore((state) => {
+		if (id === undefined) return undefined;
+		const sessionId = state.agents.find((agent) => agent.id === id)?.sessionId;
+		if (sessionId === undefined) return undefined;
+		const runtime = state.sessionAgentRuntimeState[sessionId];
+		const observed = hasSessionAgentRuntimeObservation(
+			runtime,
+			state.sessionAgentRuntimeObservers[sessionId],
+		);
+		if (
+			!observed ||
+			runtime?.lifecycle !== "running" ||
+			runtime.activity !== "working" ||
+			runtime.progress?.progress_unconfirmed === true
+		) {
+			return undefined;
+		}
+		return state.sessionActivity[sessionId]?.at;
+	});
+}
+
 /** How long a working agent has worked, in whole minutes (`workedFor`), for
  * the line and the list's row alike. Read off the lists' shared clock: it
  * changes at most once a minute, and rests while the window isn't in front. */
 export function useWorkedFor(sinceMs: number | undefined): string {
 	const visible = useWorkspaceVisible();
 	return useClockValue((nowMs) => workedFor(sinceMs, nowMs), sinceMs !== undefined && visible);
+}
+
+/** Current clock value shared with `useWorkedFor`, ticking only while active
+ * and visible so quiet progress age updates without waking any model. */
+export function useQuietProgressNowMs(active: boolean): number {
+	const visible = useWorkspaceVisible();
+	return useClockValue((nowMs) => nowMs, active && visible);
 }

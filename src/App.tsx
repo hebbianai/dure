@@ -23,7 +23,6 @@ import { installStructuredAgentRuntimeWatch } from "@/lib/agents/structuredAgent
 import { installAccountServersLeft } from "@/lib/agents/accountServersLeft";
 import { installAgentRecoveryWaitRuntime } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { installAgentReadMarkSync } from "@/lib/agents/agentReadMarkSync";
-import { installAgentRunNameRuntime } from "@/lib/agents/agentRunNameRuntime";
 import { installAgentTracker } from "@/lib/agents/agentTracker";
 import { refreshInstalledProviders } from "@/lib/agents/agentInstalls";
 import { installAutomaticManagedRebootRecoveryService } from "@/lib/sessions/managed/automaticManagedRebootRecoveryService";
@@ -352,12 +351,6 @@ export default function App() {
   useEffect(() => {
     if (!isMainWindow()) return;
     return installChatHandoverWatch();
-  }, []);
-  // Whether each Run was given its Agent's name, read once from its backend
-  // and kept on the Agent from the one main-window owner.
-  useEffect(() => {
-    if (!isMainWindow()) return;
-    return installAgentRunNameRuntime();
   }, []);
   // Local Agents whose Host is gone (after a reboot) are restored in the
   // visible Spaces from the one main window; the rest wait for Restore all.

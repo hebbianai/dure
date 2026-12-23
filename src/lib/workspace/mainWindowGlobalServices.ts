@@ -1,4 +1,4 @@
-import { installAgentManagerLinkSync } from "@/lib/agents/agentManagerLinkSync";
+import { installAgentFactSync } from "@/lib/agents/agentManagerLinkSync";
 import { installAgentWorkTimeStats } from "@/lib/agents/agentWorkTimeStats";
 import { installAgentRuntimeChangeWatch } from "@/lib/agents/agentRuntimeChangeWatch";
 import {
@@ -73,7 +73,7 @@ const defaultServices: MainWindowGlobalServices = {
 	installProviderConversationMetadata: installProviderConversationMetadataRuntime,
 	installConversationContinuation: () =>
 		installConversationContinuationRuntime(),
-	installManagerLinkSync: () => installAgentManagerLinkSync(),
+	installManagerLinkSync: () => installAgentFactSync(),
 	installUnlistedManagers: () => installUnlistedManagerListing(),
 	installWorkAgents: () => installWorkAgentListing(),
 	installDiscoveryStateGc: () =>

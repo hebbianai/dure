@@ -599,6 +599,24 @@ async fn launch_conversation(
     launch_provider(state, hmux, key, "codex", conversation).await
 }
 
+/// The conversation `continue_into_a_held_conversation` continues into.
+const CONTINUED: &str = "019f0000-0000-7000-8000-000000002880";
+
+/// Another session, `holder`, takes `CONTINUED`. Then `source`, which runs
+/// `CONVERSATION`, continues into it (Claude's `/clear`) and ends its turn,
+/// idle: its Host accepts the continuation and the writer claim stays with
+/// the holder, so Hmux refuses any other create of it while the holder runs.
+async fn continue_into_a_held_conversation(
+    state: &ServiceState,
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    holder: &str,
+) -> WorkflowSessionGenerationV1 {
+    let holder = launch_conversation(state, hmux, holder, Some(CONTINUED)).await;
+    state_reporter::report_continued(hmux, source, CONVERSATION, CONTINUED);
+    holder
+}
+
 /// Launch `provider`'s fixture, `<provider>-fixture` in the Hmux root,
 /// resuming `conversation` as that provider's command line would.
 async fn launch_provider(

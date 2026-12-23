@@ -29,7 +29,7 @@ fn key_digest(idempotency_key: &str) -> String {
 /// Run started before it, shows it all the same: a name Dure made up from
 /// the Run's key ends in that key's digest ([`made_up_agent_name`]), and
 /// the app's Add Agent names its Runs itself. Any other name was given.
-pub(super) fn agent_name_supplied(request: &AgentSpawnPreviewRequestV1) -> bool {
+pub(crate) fn agent_name_supplied(request: &AgentSpawnPreviewRequestV1) -> bool {
     name_supplied(
         request.agent_name_supplied,
         &request.idempotency_key,

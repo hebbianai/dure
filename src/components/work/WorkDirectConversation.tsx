@@ -271,6 +271,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 									name={name}
 									// Keep the card once: at the top of the side panel while its Work tab shows it, else here.
 									asking={sideShowsTopCard ? undefined : agent}
+									sideOpen={Boolean(side?.open)}
 									onOpenTerminal={openAttentionTerminal}
 									reviewAction={review.action}
 									fileContext={fileContext}
@@ -609,6 +610,7 @@ function DirectTimeline({
 	listed,
 	name,
 	asking,
+	sideOpen,
 	onOpenTerminal,
 	reviewAction,
 	fileContext,
@@ -618,6 +620,7 @@ function DirectTimeline({
 	listed: TeamListedConversation;
 	name: string;
 	asking?: Agent;
+	sideOpen: boolean;
 	onOpenTerminal?: () => void;
 	reviewAction?: ReactNode;
 	fileContext?: NativeSearchFileContext;
@@ -692,7 +695,7 @@ function DirectTimeline({
 			<WorkAgentAsks
 				agent={asking}
 				title={name}
-				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} />} />}
+				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} />} />}
 				onOpenTerminal={onOpenTerminal}
 			/>
 			{startedHere && <p className="m-0 px-4 pb-2 text-meta text-muted-foreground">{t("work.new.started", { name: started.name, place: started.place })}</p>}
