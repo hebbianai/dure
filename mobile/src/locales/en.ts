@@ -378,7 +378,7 @@ export const en: Record<string, string> = {
   "settings.security.disableApprovalBiometricReason":
     "Confirm to stop requiring biometric authentication for approvals",
   "approval.biometricRequired":
-    "Biometric authentication is required before answering this approval",
+    "Biometric authentication is required before answering",
   "approval.biometricCancelled":
     "Biometric authentication was cancelled, so the input was not sent",
   "approval.biometricUnavailable":
@@ -678,6 +678,7 @@ export const en: Record<string, string> = {
   "chat.attention.heldPrompts.other": "Unsent text in the terminal is holding {n} messages.",
   "chat.question.title": "The agent asks a question",
   "chat.question.inTerminal": "Answer this question in the terminal.",
+  "chat.question.wordsInTerminal": "To type something else, open the terminal.",
   "chat.question.ownWords": "Type something else",
   "chat.question.more.one": "1 more question",
   "chat.question.more.other": "{n} more questions",

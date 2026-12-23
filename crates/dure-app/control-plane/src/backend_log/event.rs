@@ -239,12 +239,17 @@ enum Ending {
     Hex(usize),
     /// This many random characters, as the app draws them.
     Random(usize),
+    /// A count.
+    Number,
 }
 
 impl Ending {
     fn fits(&self, ending: &str) -> bool {
         match *self {
             Self::Hex(length) => lower_hex(ending, length),
+            Self::Number => {
+                (1..=20).contains(&ending.len()) && ending.bytes().all(|byte| byte.is_ascii_digit())
+            }
             Self::Random(length) => {
                 let is_drawn =
                     |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
@@ -258,15 +263,15 @@ impl Ending {
 /// gives that kind. An ID of another shape is left out, and so is any other
 /// text: a capability is a word and hexadecimal digits too, and is a key.
 macro_rules! own_ids {
-    ($($(#[$doc:meta])* $name:ident($id:ty) { $($beginning:literal => $ending:expr),* $(,)? })*) => {$(
+    ($($(#[$doc:meta])* $name:ident($id:ident: $kind:ty => $text:expr) { $($beginning:literal => $ending:expr),* $(,)? })*) => {$(
         $(#[$doc])*
         #[derive(Clone, Debug, Eq, PartialEq)]
         pub struct $name(String);
 
         impl $name {
             /// The only way to one.
-            pub(crate) fn of(id: &$id) -> Option<Self> {
-                let id = id.as_str();
+            pub(crate) fn of($id: &$kind) -> Option<Self> {
+                let id: &str = $text;
                 [$(($beginning, $ending)),*]
                     .iter()
                     .any(|(beginning, ending)| {
@@ -286,21 +291,42 @@ macro_rules! own_ids {
 }
 
 own_ids! {
-    AgentId(dure_app::AgentIdV1) {
+    AgentId(id: dure_app::AgentIdV1 => id.as_str()) {
         "agent-" => Ending::Hex(32),
         "agent-" => Ending::Random(8),
         "agent-workflow-" => Ending::Hex(64),
     }
 
-    ConversationId(dure_app::AgentInteractionSessionIdV1) {
+    ConversationId(id: dure_app::AgentInteractionSessionIdV1 => id.as_str()) {
         "claude-chat-" => Ending::Hex(24),
         "codex-chat-" => Ending::Hex(24),
         "opencode-chat-" => Ending::Hex(24),
         "pi-chat-" => Ending::Hex(24),
     }
 
+    /// A phone paired with this computer.
+    PhoneId(id: str => id) {
+        "device_" => Ending::Hex(16),
+    }
+
+    /// A terminal session.
+    SessionId(id: str => id) {
+        "session-" => Ending::Hex(32),
+        "session_" => Ending::Hex(32),
+        "runtime-native-" => Ending::Hex(32),
+        "managed_shell_" => Ending::Hex(32),
+        "managed_rehost_" => Ending::Hex(32),
+        "term-" => Ending::Random(8),
+        "agent-" => Ending::Random(8),
+    }
+
+    /// One thing an Agent asked for in one run of its terminal.
+    AskId(id: str => id) {
+        "attention-" => Ending::Number,
+    }
+
     /// A change of an Agent's runtime.
-    ChangeId(dure_app::OperationIdV1) {
+    ChangeId(id: dure_app::OperationIdV1 => id.as_str()) {
         "runtime-transition-" => Ending::Hex(64),
     }
 }
@@ -680,6 +706,22 @@ log_codes! {
         /// One phone or more did not get it.
         NotEveryPhone => "not_every_phone",
         NameTooLong => "name_too_long",
+    }
+
+    /// What a phone answered.
+    PhoneAnswerKind {
+        Approval => "approval",
+        Question => "question",
+    }
+
+    /// What became of a phone's answer.
+    PhoneAnswerOutcome {
+        /// It was typed into the Agent's terminal.
+        Written => "written",
+        /// Nothing was typed.
+        Refused => "refused",
+        /// It may have been typed.
+        Unknown => "unknown",
     }
 
     /// What a team's store was asked for.
@@ -1131,6 +1173,16 @@ log_events! {
     /// An alert did not reach a phone.
     phone_alert_not_sent(why: AlertUnsent);
 
+    /// A paired phone answered what an Agent asked in its terminal. `ask`
+    /// tells two answers to one session apart, so each has its own line.
+    phone_answered(
+        phone: Option<PhoneId>,
+        session: Option<SessionId>,
+        ask: Option<AskId>,
+        kind: PhoneAnswerKind,
+        outcome: PhoneAnswerOutcome,
+    );
+
     /// A phone's terminal did not open.
     phone_terminal_failed(
         step: PhoneTerminalStep,
@@ -1293,6 +1345,41 @@ mod tests {
             assert_eq!(agent(&other), None, "{other}");
             assert_eq!(conversation(&other), None, "{other}");
             assert_eq!(change(&other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_phones_answer_is_logged_by_ids_alone_and_each_on_its_own() {
+        let hex = "0123456789abcdef".repeat(2);
+        let answered = |phone: &str, session: &str, ask: &str| {
+            phone_answered(
+                PhoneId::of(phone),
+                SessionId::of(session),
+                AskId::of(ask),
+                PhoneAnswerKind::Question,
+                PhoneAnswerOutcome::Written,
+            )
+        };
+        let phone = format!("device_{}", &hex[..16]);
+        for session in [
+            format!("session-{hex}"),
+            format!("session_{hex}"),
+            format!("runtime-native-{hex}"),
+            format!("managed_shell_{hex}"),
+            format!("managed_rehost_{hex}"),
+            "term-4Kvv4TPp".into(),
+            "agent-xiM8m561".into(),
+        ] {
+            let event = answered(&phone, &session, "attention-7");
+            let fields: Vec<_> = event.fields().map(|(_, value)| value.clone()).collect();
+            let said = ["question", "written"];
+            let expected = [phone.as_str(), &session, "attention-7", said[0], said[1]];
+            assert_eq!(fields, expected);
+            assert!(!event.repeats(&answered(&phone, &session, "attention-8")));
+        }
+        let event = answered("Jane's phone", "session-jane", "attention-which database?");
+        for name in ["phone", "session", "ask"] {
+            assert_eq!(event.field(name), Some(&Value::Null), "{name}");
         }
     }
 
