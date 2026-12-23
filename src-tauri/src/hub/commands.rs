@@ -25,7 +25,6 @@ use dure_hub_protocol::{
 use dure_phone_hub::agent_remove::PendingAgentRemove;
 use dure_phone_hub::agent_setting::PendingAgentSetting;
 use dure_phone_hub::app_host::task::HostTask;
-use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::file_diff::PendingFileDiff;
 use dure_phone_hub::git_status::PendingGitStatus;
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};

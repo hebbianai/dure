@@ -28,7 +28,7 @@ struct Drawn {
 
 /// A paired phone as the windows list it.
 #[derive(Debug, Serialize)]
-pub(crate) struct ListedPhone {
+pub struct ListedPhone {
     #[serde(flatten)]
     phone: PairedDevice,
     /// Whether this app drew its code.
