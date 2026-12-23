@@ -1,5 +1,5 @@
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
-import type { Provider } from "@/types";
+import type { Provider } from "@/lib/agents/providerContracts";
 import type {
 	AgentTimelineFailureV1,
 	TurnFailureReason,

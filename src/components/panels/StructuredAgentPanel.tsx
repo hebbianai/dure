@@ -280,10 +280,14 @@ export function StructuredAgentPanel({
 	);
 	const accountPool = accountChoices.choices;
 	// Where every account of its own is at the limit, a Chat agent can go on
-	// with another provider's login as the same agent (#2857).
-	const moveTarget = launchSelection.loaded
-		? providerMoveTarget(agent.provider, launchSelection.permissionMode)
-		: undefined;
+	// with another provider's login as the same agent (#2857); never while its
+	// own logins are unread, which would read as none with room.
+	const ownLoginsRead =
+		!accountChoices.backend?.loading && !accountChoices.backend?.failed;
+	const moveTarget =
+		launchSelection.loaded && ownLoginsRead
+			? providerMoveTarget(agent.provider, launchSelection.permissionMode)
+			: undefined;
 	const moveChoices = useAgentAccountChoices(
 		agent,
 		{ accounts, project, provider: moveTarget },

@@ -193,10 +193,16 @@ async function transitionOnce(
 			// Presentation observers cannot participate in runtime authority.
 		}
 	}
+	// A move to another provider goes on in that provider's own conversation, so
+	// only its receipt may name a new one (#2857). Every other change keeps the
+	// conversation it was asked from.
+	const movesProvider =
+		targetProviderId !== undefined &&
+		targetProviderId !== initialAgent.provider;
 	const commit = async (result: DureAgentRuntimeTransitionResultV1) => {
 		if (assertSelectedAuthority) await assertSelectedAuthority();
 		checkpoint();
-		assertConversation(result.providerConversationRef);
+		if (!movesProvider) assertConversation(result.providerConversationRef);
 		const projected = withAgentRuntimeProjectionContext(
 			result,
 			observation.routeAuthority,

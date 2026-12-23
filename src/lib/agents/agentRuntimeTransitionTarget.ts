@@ -104,5 +104,6 @@ export function validateAgentRuntimeProjection(
 		projectionContext,
 		routeAuthority: observation.routeAuthority,
 		sshHosts: state.sshHosts,
+		followsProviderMove: true,
 	});
 }

@@ -180,6 +180,52 @@ describe("admitted runtime actions", () => {
 	});
 });
 
+describe("a move to another provider (#2857)", () => {
+	const onCodex = {
+		...result,
+		providerId: "codex",
+		providerConversationRef: "codex-thread-1",
+	};
+	beforeEach(() => {
+		useStore.setState({
+			agents: [
+				agentFixture({
+					provider: "claude",
+					conversationId: "claude-session-1",
+					runtimeBinding: managedBindingFixture(),
+				}),
+			],
+		});
+		mocks.transition.mockResolvedValue(onCodex);
+	});
+
+	it("takes the new conversation its receipt names, which no other change may", async () => {
+		await expect(
+			transitionAgentRuntime({
+				agentId: "agent-1",
+				targetInteractionProfile: "structured_protocol",
+				targetProviderId: "codex",
+			}),
+		).resolves.toEqual(onCodex);
+		expect(mocks.transition).toHaveBeenCalledWith(
+			expect.objectContaining({ targetProviderId: "codex" }),
+		);
+		expect(mocks.project).toHaveBeenCalledWith(
+			"agent-1",
+			expect.objectContaining({ providerConversationRef: "codex-thread-1" }),
+		);
+
+		mocks.project.mockClear();
+		await expect(
+			transitionAgentRuntime({
+				agentId: "agent-1",
+				targetInteractionProfile: "structured_protocol",
+			}),
+		).rejects.toThrow("client_agent_runtime_transition_conflict");
+		expect(mocks.project).not.toHaveBeenCalled();
+	});
+});
+
 describe("a change the backend refused, read once after it (#2662)", () => {
 	/** Asks the change, which the backend answers with `answer`; the runtime
 	 * then reads as `after` (an Error for a read that fails). */

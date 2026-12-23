@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	agentRuntimeTransitionBackendProfileId,
+	assertAgentRuntimeProjectionContext,
 	projectNativeCliTransition,
 	projectRuntimeTransition,
 	projectStructuredChatTransition,
@@ -655,15 +656,34 @@ describe("agent runtime profile switch", () => {
 		expect(moved.credentialId).toBe("codex-login");
 
 		// The receipt of the app's own move, read against what it saw before.
+		const onCodexOptions = {
+			...localRecoveryOptions(),
+			projectionContext: {
+				...localProjectionContext,
+				agent: { ...localProjectionContext.agent, providerId: "codex" as const },
+			},
+		};
 		const answered = projectRuntimeTransition(
 			chat,
-			{ ...onCodex, selectionRevision: 4 },
+			onCodex,
 			"local",
 			project,
-			localRecoveryOptions(),
+			onCodexOptions,
 		);
 		expect(answered.provider).toBe("codex");
 		expect(answered.conversationId).toBe("codex-thread");
+
+		// Only what takes the backend's state into the store follows the move;
+		// nothing starts from a store that has not heard of it yet.
+		expect(() =>
+			assertAgentRuntimeProjectionContext(chat, project, onCodexOptions),
+		).toThrow("client_agent_runtime_transition_conflict");
+		expect(() =>
+			assertAgentRuntimeProjectionContext(chat, project, {
+				...onCodexOptions,
+				followsProviderMove: true,
+			}),
+		).not.toThrow();
 
 		// A Terminal agent never changes provider, into Chat or not.
 		expect(() =>

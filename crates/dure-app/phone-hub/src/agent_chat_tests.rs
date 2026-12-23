@@ -710,6 +710,30 @@ fn a_queued_remote_message_crosses_with_its_notice() {
 }
 
 #[test]
+fn a_move_to_another_provider_reads_by_its_own_sentence_on_the_phone() {
+    let codex = dure_app::ProviderIdV1::new("codex").unwrap();
+    let moved = dure_app::AgentNoticeV1::provider_move(
+        codex,
+        Some(dure_app::AgentTurnFailureReasonV1::UsageLimit),
+    );
+    assert_eq!(
+        chat_notice(&moved),
+        Some(AgentChatItemNotice::Other {
+            summary: "Moved to Codex after a usage limit. The agent continues.".to_owned()
+        })
+    );
+    assert!(matches!(
+        chat_notice(&dure_app::AgentNoticeV1::account_move(
+            dure_app::AgentTurnFailureReasonV1::UsageLimit
+        )),
+        Some(AgentChatItemNotice::AccountMove {
+            stopped_by: Some(_),
+            ..
+        })
+    ));
+}
+
+#[test]
 fn a_steered_notice_projects_like_a_queued_notice_and_its_refusal_shows_once() {
     for kind in ["remote_message", "child_results", "account_move"] {
         let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
