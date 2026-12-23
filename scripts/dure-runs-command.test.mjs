@@ -511,6 +511,21 @@ describe("durable Run commands", () => {
     expect(runsCommandExitCode(report)).toBe(2);
   });
 
+  it.each([[2, "waiting"], [3, "unknown"]])(
+    "reads the runtime again while the backend is busy with the Agent (%i timed out: %s) (#3702)", async (busy, state) => {
+      let reads = 0;
+      const { report } = await failedRestart("hmux_descriptor_unavailable", (f) => {
+        reads += 1;
+        if (reads <= busy) {
+          throw new BackendTransportError("backend_transport_remote_error",
+            { details: { code: "backend_request_deadline_exceeded", disposition: "retry_same" } });
+        }
+        return restartAt("source_stopped", f);
+      });
+      expect(report).toMatchObject({ ok: false, recovery: { state, error: { remoteCode: "hmux_descriptor_unavailable" } } });
+      expect(reads).toBe(3);
+    });
+
   it.each([
     ["g-1", "g-1", "under_way", "completed"],
     // The backend fills in the generation a source does not record.
