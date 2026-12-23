@@ -546,6 +546,10 @@ describe("the Work list", () => {
     ])), noActions);
     const label = (name: string) => rowOf(screen, name)?.querySelector(".work-row__account")?.textContent;
     expect(label("a")).toBe("Team");
+    expect(rowOf(screen, "a")?.querySelector(".work-row__head .work-row__account")).toBeNull();
+    expect(rowOf(screen, "a")?.querySelector(".work-row__facts")?.textContent).toBe(
+      t(AGENT_STATUS_MARK.waiting.labelKey) + "Team",
+    );
     expect(label("b")).toBe(t("account.default"));
     expect(label("c")).toBeUndefined();
   });

@@ -130,6 +130,24 @@ const grouped = (list: WorkList) =>
 const inGroups = (list: WorkList) => list.groups.flatMap((group) => group.items);
 
 describe("the Work list's order", () => {
+	it("keeps both pins at a tied position and all unranked pins in their prior order", () => {
+		const list = listOf(model([hub("alpha", "Alpha Mac", [
+			agent("legacy", "waiting", { minutes: 2, pinned: true }),
+			agent("older", "waiting", { minutes: 20, pinned: true, patch: { presentation: { pinOrder: 0 } } }),
+			agent("newer", "waiting", { minutes: 10, pinned: true, patch: { presentation: { pinOrder: 0 } } }),
+			agent("last", "waiting", { minutes: 3, pinned: true }),
+		])]));
+		expect(grouped(list)).toEqual([["(pinned)", "Agent newer", "Agent older", "Agent legacy", "Agent last"]]);
+	});
+
+	it("ignores a leftover order on an unpinned row and keeps it in its project", () => {
+		const list = listOf(model([hub("alpha", "Alpha Mac", [
+			agent("plain", "waiting", { patch: { presentation: { pinned: false, pinOrder: 0 } } }),
+			agent("pinned", "waiting", { pinned: true, patch: { presentation: { pinOrder: 0 } } }),
+		])]));
+		expect(grouped(list)).toEqual([["(pinned)", "Agent pinned"], ["Atlas", "Agent plain"]]);
+	});
+
 	it("keeps the computer's pin order across new activity and leaves legacy pins together", () => {
 		const list = listOf(model([hub("alpha", "Alpha Mac", [
 			agent("recent", "waiting", { minutes: 1, pinned: true, patch: { presentation: { pinOrder: 2 } } }),
