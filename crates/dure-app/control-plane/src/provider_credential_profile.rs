@@ -30,6 +30,8 @@ pub(crate) mod servers;
 use crate::backend_log;
 use crate::backend_log::event::{self, AccountProvider, SystemCode};
 use crate::listed_sign_ins::{ListedSignIn, ListedSignIns};
+use crate::owner_write_access::AccountDirectory;
+use crate::project_catalog::only_the_user_writes;
 use crate::provider_login_observation::{
     CODEX_CREDENTIAL_FILE, ProviderLoginObservationV1, RegisteredLoginObservationV1, StoredLoginV1,
     file_written_at_ms, keychain_item_written_at_ms,
@@ -1701,12 +1703,14 @@ where
     }
 
     /// The main folder of the repository `worktree` was made in for `project`,
-    /// when the person's trust there lets the provider start in `worktree`.
+    /// when the person's trust there lets the provider start in `worktree` and,
+    /// by `accounts`, nobody else can write to it.
     pub(crate) fn repository_to_trust(
         &self,
         provider_id: &ProviderIdV1,
         project: &Path,
         worktree: &Path,
+        accounts: &impl AccountDirectory,
     ) -> Option<PathBuf> {
         dure_provider_profile::repository_to_trust(
             provider_id.as_str(),
@@ -1714,6 +1718,7 @@ where
             project,
             worktree,
         )
+        .filter(|repository| only_the_user_writes(repository, accounts))
     }
 
     /// Records `worktree`, which Dure just made, as trusted in the profile this

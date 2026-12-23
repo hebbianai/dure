@@ -201,7 +201,13 @@ impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<Sqlit
         project: &Path,
         worktree: &Path,
     ) -> Option<PathBuf> {
-        ProviderCredentialProfileRegistry::repository_to_trust(self, provider_id, project, worktree)
+        ProviderCredentialProfileRegistry::repository_to_trust(
+            self,
+            provider_id,
+            project,
+            worktree,
+            &crate::owner_write_access::SystemAccounts,
+        )
     }
 }
 

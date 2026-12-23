@@ -295,6 +295,11 @@ fn owner_directory(metadata: &fs::Metadata) -> bool {
         && metadata.uid() == unsafe { libc::geteuid() }
 }
 
+/// Whether `folder` is the user's own and nobody else can write to it.
+pub(crate) fn only_the_user_writes(folder: &Path, accounts: &impl AccountDirectory) -> bool {
+    owner_directory_snapshot_in(folder, accounts).is_ok()
+}
+
 fn owner_directory_snapshot(path: &Path) -> Result<FileSnapshot, &'static str> {
     owner_directory_snapshot_in(path, &SystemAccounts)
 }
