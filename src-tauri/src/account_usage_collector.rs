@@ -9,15 +9,18 @@
 //! with `account_usage.collect.<provider>.v1`. While the backend the app
 //! runs here says so, the app checks none of that provider's accounts
 //! itself and shows that backend's readings from the files they share
-//! (#3202).
+//! (#3202). A manual refresh of them asks that backend to check them now,
+//! when it says `account_usage.refresh.v1`.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use dure_provider_profile::usage_check::collector::{
     now_millis, now_secs, validate_accounts, AccountUsageProfileInput, AccountUsageReader,
-    ProviderAccounts, Round, ScheduleSignals, UsageHome,
+    ProviderAccounts, ScheduleSignals, UsageHome,
 };
 
 use crate::antigravity_usage_reader::AntigravityUsage;
@@ -25,8 +28,17 @@ use crate::claude_usage_reader::ClaudeUsage;
 use crate::codex_usage_collector::CodexUsage;
 use crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle;
 use crate::dure_backend_transport::{BackendProfile, ProfileTransport};
-use crate::usage::UsageReport;
+use crate::usage::{UsageRefreshOutcome, UsageReport};
 use crate::usage_recent_runtime::UsageRefreshProvider;
+
+/// What a backend that checks a provider's accounts says when it can be
+/// asked to check them now.
+const REFRESHES: &str = "account_usage.refresh.v1";
+/// The operation that asks it, with `{"schemaVersion": 1, "provider": …}`.
+pub(crate) const REFRESH_OPERATION: &str = "account_usage.refresh";
+/// How long a refresh waits for that backend's answer, which comes within
+/// the 60 s it waits for its own check.
+pub(crate) const REFRESH_WITHIN: Duration = Duration::from_secs(70);
 
 /// The app home, where the check keeps its readings, which its owner keeps
 /// private.
@@ -55,6 +67,9 @@ struct CollectorShared {
     /// Whose accounts the catalog lists: the person's home, read the same
     /// way the checks read it.
     home: Arc<dyn UsageHome>,
+    /// Whether the backend the app runs here can be asked to check the
+    /// accounts it checks now ([`REFRESHES`]).
+    backend_refreshes: AtomicBool,
     started: AtomicBool,
 }
 
@@ -65,6 +80,7 @@ impl CollectorShared {
             claude: ProviderAccounts::new(Arc::clone(&home)),
             antigravity: ProviderAccounts::new(Arc::clone(&home)),
             home,
+            backend_refreshes: AtomicBool::new(false),
             started: AtomicBool::new(false),
         }
     }
@@ -133,6 +149,17 @@ impl AccountUsageCollector {
 
     fn check_beside(&self, local: Option<&BackendProfile>) {
         let shared = &self.shared;
+        shared.backend_refreshes.store(
+            local.is_some_and(|profile| {
+                matches!(profile.transport, ProfileTransport::Local { .. })
+                    && profile
+                        .expected
+                        .capabilities
+                        .iter()
+                        .any(|capability| capability == REFRESHES)
+            }),
+            Ordering::Relaxed,
+        );
         shared.codex.check_here(checks_beside::<CodexUsage>(local));
         shared
             .claude
@@ -143,12 +170,64 @@ impl AccountUsageCollector {
     }
 
     /// Check one provider's accounts now, for a manual refresh. It joins a
-    /// collection already running for that provider.
-    pub(crate) async fn refresh(&self, provider: UsageRefreshProvider) -> Round {
+    /// collection already running for that provider. Accounts the backend
+    /// here checks, it asks that backend to check with `ask` (the backend's
+    /// answer to [`REFRESH_OPERATION`] with this body, if it gave one), or
+    /// shows that backend's last check when it can't be asked.
+    pub(crate) async fn refresh<F, Fut>(
+        &self,
+        provider: UsageRefreshProvider,
+        ask: F,
+    ) -> UsageRefreshOutcome
+    where
+        F: FnOnce(serde_json::Value) -> Fut,
+        Fut: Future<Output = Option<serde_json::Value>>,
+    {
         match provider {
-            UsageRefreshProvider::Codex => self.shared.codex.refresh().await,
-            UsageRefreshProvider::Claude => self.shared.claude.refresh().await,
-            UsageRefreshProvider::Antigravity => self.shared.antigravity.refresh().await,
+            UsageRefreshProvider::Codex => self.refresh_of(&self.shared.codex, ask).await,
+            UsageRefreshProvider::Claude => self.refresh_of(&self.shared.claude, ask).await,
+            UsageRefreshProvider::Antigravity => {
+                self.refresh_of(&self.shared.antigravity, ask).await
+            }
+        }
+    }
+
+    async fn refresh_of<R, F, Fut>(
+        &self,
+        accounts: &ProviderAccounts<R>,
+        ask: F,
+    ) -> UsageRefreshOutcome
+    where
+        R: AccountUsageReader,
+        F: FnOnce(serde_json::Value) -> Fut,
+        Fut: Future<Output = Option<serde_json::Value>>,
+    {
+        if accounts.checks_here() {
+            accounts.refresh().await;
+            return UsageRefreshOutcome::Checked;
+        }
+        let answer = match self.shared.backend_refreshes.load(Ordering::Relaxed) {
+            true => ask(serde_json::json!({ "schemaVersion": 1, "provider": R::PROVIDER })).await,
+            false => None,
+        };
+        // Its answer is the round's state alone: each check's own result is
+        // in the readings, which the app reads as it always does.
+        match answer
+            .as_ref()
+            .and_then(|answer| answer.get("round"))
+            .and_then(serde_json::Value::as_str)
+        {
+            Some("read" | "failed") => UsageRefreshOutcome::Checked,
+            Some("unreachable") => UsageRefreshOutcome::Unreachable,
+            // A backend that can't be asked, stopped checking here, or gave
+            // no answer: what the app shows is that backend's last check.
+            _ => UsageRefreshOutcome::ShowedLast {
+                checked_at: accounts
+                    .snapshots()
+                    .iter()
+                    .filter_map(|snapshot| snapshot.attempted_at)
+                    .max(),
+            },
         }
     }
 
@@ -284,6 +363,7 @@ mod tests {
     use dure_provider_profile::usage_check::{
         ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
     };
+    use serde_json::{json, Value};
     use std::collections::BTreeMap;
 
     /// A test folder for the app home, kept private as the app keeps its own.
@@ -605,8 +685,10 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            collector.refresh(UsageRefreshProvider::Claude).await,
-            Round::Failed
+            collector
+                .refresh(UsageRefreshProvider::Claude, not_asked)
+                .await,
+            UsageRefreshOutcome::Checked
         );
         let claude = collector.shared.claude.snapshots();
         assert_eq!(claude.len(), 1);
@@ -678,6 +760,116 @@ mod tests {
         assert_eq!(
             validate_accounts::<AntigravityUsage>(home, &own.iter().collect::<Vec<_>>()),
             Err("account_usage_default_login_unread".to_string())
+        );
+    }
+
+    /// The backend here, when it must not be asked.
+    async fn not_asked(_body: Value) -> Option<Value> {
+        panic!("the app asks the backend here nothing");
+    }
+
+    /// What the backend says when it can be asked to check its accounts now.
+    const REFRESHES_NOW: &str = "account_usage.refresh.v1";
+
+    /// One Claude account, read at 100 before the app leaves its accounts
+    /// to the backend it runs here, which says `capabilities`.
+    fn deferring_to(root: &Path, capabilities: &[&str]) -> AccountUsageCollector {
+        let collector = collector_in(root);
+        let account = UsageAccount {
+            credential_id: Some("claude-a".into()),
+            directory: None,
+        };
+        let catalog = BTreeMap::from([(credential_key(Some("claude-a")), account.clone())]);
+        collector.shared.claude.sync(catalog).1.unwrap();
+        let failed = Err(ClaudeUsage::CREDENTIAL_UNAVAILABLE);
+        collector.shared.claude.record_result(&account, 100, failed);
+        collector.check_beside(Some(&local_backend(capabilities)));
+        assert!(!collector.shared.claude.checks_here());
+        collector
+    }
+
+    /// A refresh of the accounts the backend here checks asks it to check
+    /// them, naming the provider alone, and says what its answer did: the
+    /// app checks none of them itself. With no answer, as from a backend
+    /// that stopped checking here or did not answer in time, the refresh
+    /// shows that backend's last check. What the app checks itself asks the
+    /// backend nothing.
+    #[tokio::test]
+    async fn a_refresh_of_what_the_backend_here_checks_asks_it_and_says_what_it_did() {
+        let root = tempfile::tempdir().unwrap();
+        let collector = deferring_to(root.path(), &[COLLECTS_CLAUDE, REFRESHES_NOW, OLDER]);
+        let asked = std::sync::Mutex::new(Vec::new());
+        for (round, outcome) in [
+            ("read", UsageRefreshOutcome::Checked),
+            ("failed", UsageRefreshOutcome::Checked),
+            ("unreachable", UsageRefreshOutcome::Unreachable),
+        ] {
+            let refreshed = collector
+                .refresh(UsageRefreshProvider::Claude, |body| {
+                    asked.lock().unwrap().push(body);
+                    async move { Some(json!({ "schemaVersion": 1, "round": round })) }
+                })
+                .await;
+            assert_eq!(refreshed, outcome, "{round}");
+        }
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![json!({ "schemaVersion": 1, "provider": "claude" }); 3]
+        );
+        let unanswered = collector
+            .refresh(UsageRefreshProvider::Claude, |_| async { None })
+            .await;
+        assert_eq!(
+            unanswered,
+            UsageRefreshOutcome::ShowedLast {
+                checked_at: Some(100)
+            }
+        );
+        let snapshots = collector.shared.claude.snapshots();
+        assert_eq!(snapshots[0].attempted_at, Some(100), "checked nothing here");
+
+        assert_eq!(
+            collector
+                .refresh(UsageRefreshProvider::Codex, not_asked)
+                .await,
+            UsageRefreshOutcome::Checked
+        );
+    }
+
+    /// A backend here that checks the accounts and can't be asked to now,
+    /// as one from before it could, is not asked: the refresh shows its last
+    /// check.
+    #[tokio::test]
+    async fn a_backend_here_that_cannot_be_asked_shows_its_last_check() {
+        let root = tempfile::tempdir().unwrap();
+        let collector = deferring_to(root.path(), &[COLLECTS_CLAUDE, OLDER]);
+        assert_eq!(
+            collector
+                .refresh(UsageRefreshProvider::Claude, not_asked)
+                .await,
+            UsageRefreshOutcome::ShowedLast {
+                checked_at: Some(100)
+            }
+        );
+    }
+
+    /// The outcome reaches the screen as `{"outcome": …}`.
+    #[test]
+    fn a_refresh_outcome_is_named_for_the_screen() {
+        let named = |outcome| serde_json::to_value(outcome).unwrap();
+        assert_eq!(
+            named(UsageRefreshOutcome::Checked),
+            json!({ "outcome": "checked" })
+        );
+        assert_eq!(
+            named(UsageRefreshOutcome::Unreachable),
+            json!({ "outcome": "unreachable" })
+        );
+        assert_eq!(
+            named(UsageRefreshOutcome::ShowedLast {
+                checked_at: Some(100)
+            }),
+            json!({ "outcome": "showedLast", "checkedAt": 100 })
         );
     }
 

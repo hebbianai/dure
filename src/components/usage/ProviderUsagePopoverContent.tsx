@@ -21,6 +21,7 @@ import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { t } from "@/lib/i18n";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import type { ProviderUsageView } from "@/lib/usage/providerUsageView";
+import { backendLastCheckNote } from "@/lib/usage/usageLabels";
 import { isUsageScope } from "@/lib/usage/usageScope";
 import { useStore } from "@/store";
 import type { Provider } from "@/types";
@@ -31,6 +32,9 @@ export interface UsageRefreshAction {
 	busy: boolean;
 	disabled: boolean;
 	failed: boolean;
+	/** The refresh showed the last check of this computer's backend, which
+	 * checks these accounts and could not be asked to now. */
+	showedLastAt: { checkedAt: number | null } | null;
 	onRefresh: () => void;
 	/** The popover opened and shows the readings: check them again when
 	 * they are behind the account usage check's schedule. */
@@ -108,6 +112,14 @@ export function ProviderUsagePopoverContent({
 				{refresh?.failed && (
 					<p role="alert" className="px-2 py-1 text-xs text-destructive">
 						{t("usage.source.refreshFailedKeepLast")}
+					</p>
+				)}
+				{refresh?.showedLastAt && (
+					<p role="status" className="px-2 py-1 text-xs text-muted-foreground">
+						{backendLastCheckNote(
+							refresh.showedLastAt.checkedAt,
+							Date.now() / 1000,
+						)}
 					</p>
 				)}
 				<UsageDivider />

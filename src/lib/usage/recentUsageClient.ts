@@ -1,9 +1,20 @@
 export type UsageRefreshProvider = "codex" | "claude" | "antigravity";
 
+/** What a manual refresh did (`UsageRefreshOutcome`, src-tauri/src/usage.rs).
+ *  `showedLast`: this computer's backend checks the accounts and could not be
+ *  asked to now, so the readings are its last check's, the newest begun at
+ *  `checkedAt` (Unix seconds). */
+export type UsageRefreshOutcome =
+	| { outcome: "checked" }
+	| { outcome: "unreachable" }
+	| { outcome: "showedLast"; checkedAt: number | null };
+
 interface RecentUsageWindows<T, M = unknown> {
 	fiveHours: T;
 	twentyFourHours: T;
 	telemetry: M;
+	/** With the snapshot that answers a refresh. */
+	refresh?: UsageRefreshOutcome;
 }
 
 interface RecentUsageClient<T, M> {

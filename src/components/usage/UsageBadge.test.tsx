@@ -323,6 +323,46 @@ describe("UsageBadge", () => {
 		expect(screen.getByRole("dialog")).toBe(dialog);
 	});
 
+	it("says what a refresh did when this computer's backend checks the accounts", async () => {
+		mockUsage({ usedPercent: 10 }, { usedPercent: 20 });
+		render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
+		const refresh = await screen.findByRole("button", { name: "새로고침" });
+		const answered = (outcome: unknown) => {
+			const reports = { claude: provider(), codex: provider() };
+			usageRefreshMock.mockResolvedValueOnce({
+				fiveHours: reports,
+				twentyFourHours: reports,
+				refresh: outcome,
+			});
+		};
+		const checkedAt = Math.floor(Date.now() / 1000) - 2 * 3600;
+		const lastCheck = t("usage.source.backendLastCheckAgo", {
+			ago: usageDurationLabel("2h") ?? "",
+		});
+
+		// It could not be asked to check now: the readings are its last check's.
+		answered({ outcome: "showedLast", checkedAt });
+		fireEvent.click(refresh);
+		expect((await screen.findByRole("status")).textContent).toBe(lastCheck);
+		expect(screen.queryByRole("alert")).toBeNull();
+
+		// It checked and could not reach the provider, or had not finished.
+		answered({ outcome: "unreachable" });
+		fireEvent.click(refresh);
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			t("usage.source.refreshFailedKeepLast"),
+		);
+		expect(screen.queryByText(lastCheck)).toBeNull();
+
+		// It checked: the readings say how.
+		answered({ outcome: "checked" });
+		fireEvent.click(refresh);
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+		expect(screen.queryByText(lastCheck)).toBeNull();
+		expect(usageRefreshMock).toHaveBeenCalledTimes(3);
+	});
+
 	it.each([
 		["codex", CODEX_METER],
 		["claude", CLAUDE_METER],

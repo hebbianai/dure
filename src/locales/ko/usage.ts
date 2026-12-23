@@ -74,6 +74,8 @@ export const usage: Record<string, string> = {
 	"usage.source.accountCheckFailedKeepLast": "계정 사용량 확인 실패 — {ago} 전 마지막 값을 유지합니다",
 	"usage.source.appServerCaptured": "App Server 실측 · {ago} 전 수집",
 	"usage.source.appServerFailedKeepLast": "App Server 수집 실패 — {ago} 전 마지막 값을 유지합니다",
+	"usage.source.backendLastCheckAgo": "이 컴퓨터의 백엔드가 이 계정들을 확인합니다 — {ago} 전 마지막 확인을 보여 줍니다",
+	"usage.source.backendNotCheckedYet": "이 컴퓨터의 백엔드가 이 계정들을 확인하지만 아직 확인하지 않았습니다",
 	"usage.source.checkedAgo": "{ago} 전 확인",
 	"usage.source.defaultLoginNotRead": "직접 로그인한 {provider}의 한도는 Dure가 읽지 않습니다. 추가한 계정으로 전환하면 한도가 표시됩니다.",
 	"usage.source.lastValueAgo": "마지막 값 · {ago} 전",

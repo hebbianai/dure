@@ -6,11 +6,28 @@ import type { AccountUsageCheck } from "./accountUsageSnapshots";
 import type { LoginCredits } from "./registeredLoginUsage";
 import {
 	accountLimitLines,
+	backendLastCheckNote,
 	codexCreditsLabel,
 	codexResetCreditsLabel,
 	uncheckedUsageNote,
+	usageDurationLabel,
 	withInlineReset,
 } from "./usageLabels";
+
+describe("the backend's last check", () => {
+	it("says when this computer's backend last checked, or that it hasn't yet", () => {
+		expect(backendLastCheckNote(1_000, 1_000 + 2 * 3600)).toBe(
+			t("usage.source.backendLastCheckAgo", { ago: usageDurationLabel("2h") ?? "" }),
+		);
+		expect(backendLastCheckNote(null, 1_000)).toBe(
+			t("usage.source.backendNotCheckedYet"),
+		);
+		// A check ahead of this clock began just now.
+		expect(backendLastCheckNote(2_000, 1_000)).toBe(
+			t("usage.source.backendLastCheckAgo", { ago: usageDurationLabel("1m") ?? "" }),
+		);
+	});
+});
 
 describe("Codex credit labels", () => {
 	// The account's check, as its served login says.

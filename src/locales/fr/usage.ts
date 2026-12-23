@@ -74,6 +74,8 @@ export const usage: Record<string, string> = {
 	"usage.source.accountCheckFailedKeepLast": "Échec de la vérification de l’utilisation du compte — dernière valeur d’il y a {ago} conservée",
 	"usage.source.appServerCaptured": "Mesuré via App Server · relevé il y a {ago}",
 	"usage.source.appServerFailedKeepLast": "Échec de l’actualisation App Server — dernière valeur d’il y a {ago} conservée",
+	"usage.source.backendLastCheckAgo": "Le backend de cet ordinateur vérifie ces comptes — affichage de sa dernière vérification, d’il y a {ago}",
+	"usage.source.backendNotCheckedYet": "Le backend de cet ordinateur vérifie ces comptes et ne les a pas encore vérifiés",
 	"usage.source.checkedAgo": "Vérifié il y a {ago}",
 	"usage.source.defaultLoginNotRead": "Dure ne lit pas les limites de votre propre connexion {provider}. Passez à un compte que vous avez ajouté pour voir ses limites.",
 	"usage.source.lastValueAgo": "Dernière valeur · il y a {ago}",

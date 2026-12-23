@@ -25,6 +25,7 @@ export function UsageBadge() {
 		setCollector,
 		refreshing,
 		refreshError,
+		showedLast,
 		refresh,
 		checkWhenBehind,
 	} = useRecentUsage(accounts);
@@ -63,6 +64,10 @@ export function UsageBadge() {
 							busy: refreshing === provider,
 							disabled: refreshing != null,
 							failed: refreshError === provider,
+							showedLastAt:
+								showedLast?.provider === provider
+									? { checkedAt: showedLast.checkedAt }
+									: null,
 							onRefresh: () => void refresh(provider),
 							onShown: () => void checkWhenBehind([provider]),
 						}}

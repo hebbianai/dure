@@ -74,6 +74,8 @@ export const usageEnglishTranslations: Record<string, string> = {
 	"usage.source.accountCheckFailedKeepLast": "Account usage check failed — keeping the last value from {ago} ago",
 	"usage.source.appServerCaptured": "Measured via App Server · captured {ago} ago",
 	"usage.source.appServerFailedKeepLast": "App Server refresh failed — keeping the last value from {ago} ago",
+	"usage.source.backendLastCheckAgo": "This computer's backend checks these accounts — showing its last check from {ago} ago",
+	"usage.source.backendNotCheckedYet": "This computer's backend checks these accounts and hasn't checked them yet",
 	"usage.source.checkedAgo": "Checked {ago} ago",
 	"usage.source.defaultLoginNotRead": "Dure doesn't read the limits of your own {provider} login. Switch to an account you added to see its limits.",
 	"usage.source.lastValueAgo": "Last value · {ago} ago",
