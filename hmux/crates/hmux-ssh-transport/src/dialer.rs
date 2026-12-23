@@ -17,7 +17,8 @@ use crate::forward::{ForwardRequest, ForwardTarget, Spliced, splice};
 use crate::halt::Halt;
 use crate::pump;
 use crate::session::{
-    AuthenticatedSession, SshExecConfig, connect_authenticated, open_exec, open_session_channel,
+    AuthenticatedSession, ServingSession, SshExecConfig, connect_authenticated, open_exec,
+    open_session_channel,
 };
 use crate::shared::{PumpOwner, SessionLifetime, SessionShared};
 use crate::transport::{SshFrameReader, SshFrameWriter, SshInterrupt};
@@ -742,7 +743,7 @@ async fn serve_channels(
 ) {
     // Channel tasks share the handle on this thread's LocalSet; russh opens
     // channels through `&self`.
-    let session = Rc::new(session);
+    let session = Rc::new(ServingSession::new(session));
     let (events, mut event_inbox) = unbounded_channel::<ChannelEvent>();
     let mut live: HashMap<u64, Live> = HashMap::new();
     let mut next_channel = 0u64;
@@ -840,7 +841,7 @@ async fn serve_channels(
 /// Opens one exec channel, reports to the caller, and pumps it to its end.
 async fn serve_channel(
     id: u64,
-    session: Rc<AuthenticatedSession>,
+    session: Rc<ServingSession>,
     request: ExecRequest,
     deadline: OpenDeadline,
     events: UnboundedSender<ChannelEvent>,
@@ -850,15 +851,14 @@ async fn serve_channel(
     // authenticated connection.
     let opening = async {
         let channel = open_session_channel(&session, &request.config, deadline).await?;
-        let started = open_exec(channel, &request.config);
-        match tokio::time::timeout_at(deadline.at.into(), started).await {
-            Ok(Ok(channel)) => Ok(channel),
-            Ok(Err(error)) if session.is_closed() => Err(OpenFailure::ConnectionGone(error)),
-            Ok(Err(error)) => Err(OpenFailure::Refused(error)),
-            Err(_) => Err(OpenFailure::Refused(
-                deadline.expired("opening the SSH exec channel"),
-            )),
-        }
+        let started = open_exec(channel, &request.config, deadline).await;
+        started.map_err(|error| match error {
+            SshTransportError::Timeout { .. } => OpenFailure::Refused(error),
+            // It may have started, and is started again: what is asked of it
+            // is sent to it only afterwards.
+            error if session.is_closed() => OpenFailure::ConnectionGone(error),
+            error => OpenFailure::Refused(error),
+        })
     };
     let channel = match opening.await {
         Ok(channel) => channel,

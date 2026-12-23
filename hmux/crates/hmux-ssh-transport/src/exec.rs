@@ -10,9 +10,7 @@ use crate::channel::ChannelEvent;
 use crate::dialer::{OpenDeadline, OpenFailure, run_on_shared_connection};
 use crate::error::SshTransportError;
 use crate::halt::Halt;
-use crate::session::{
-    AuthenticatedSession, SshExecConfig, classify, open_session_channel, start_exec,
-};
+use crate::session::{ServingSession, SshExecConfig, classify, open_session_channel, start_exec};
 use russh::client::Msg;
 use russh::{ChannelReadHalf, ChannelWriteHalf};
 use std::rc::Rc;
@@ -102,7 +100,7 @@ impl Claim {
 /// Runs one command on `session` and reports how it went. Answers whether the
 /// connection is still usable.
 pub(crate) async fn serve_command(
-    session: &Rc<AuthenticatedSession>,
+    session: &Rc<ServingSession>,
     request: CommandRequest,
     deadline: OpenDeadline,
     connection: &Halt,

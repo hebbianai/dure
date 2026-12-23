@@ -808,15 +808,17 @@ pub fn record_remote(
     let home = sftp
         .realpath(Path::new("."))
         .map_err(|error| format!("resolve remote home: {error}"))?;
-    record_remote_on_sftp(
-        &sftp,
-        opts,
-        &home,
-        host_id,
-        provider,
-        conversation_id,
-        transcript_cache(),
-    )
+    sftp.find(|sftp| {
+        record_remote_on_sftp(
+            sftp,
+            opts,
+            &home,
+            host_id,
+            provider,
+            conversation_id,
+            transcript_cache(),
+        )
+    })
 }
 
 #[cfg(test)]

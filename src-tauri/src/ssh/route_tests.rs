@@ -717,6 +717,9 @@ fn answers_are_taken_for_what_they_are() {
     let cut = served_by("cut", &[named(1, b"a", 1)]);
     cut.names(path).unwrap_err();
     assert!(cut.stat(path).is_err(), "nothing more is asked");
+    // Nor is what a reader that passes over errors found until then.
+    let found = cut.find(|cut| Ok(cut.names(path).unwrap_or_default()));
+    assert!(found.unwrap_err().starts_with("Read files over SFTP: "));
     let endless = (1..60).map(|id| named(id, b".", 2_000)).collect::<Vec<_>>();
     let endless = served(&endless).names(path).unwrap_err();
     assert!(endless.to_string().contains("too many"), "{endless}");

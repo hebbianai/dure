@@ -24,6 +24,7 @@ use russh::client::{Handle, Msg};
 use russh::keys::{Algorithm, HashAlg, PrivateKey, PublicKeyOrCertificate, decode_secret_key};
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, kex};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::fmt;
 use std::io;
 #[cfg(unix)]
@@ -760,27 +761,67 @@ pub(crate) struct ExecChannel {
 
 pub(crate) type SessionChannel = (ChannelReadHalf, ChannelWriteHalf<Msg>);
 
+/// Starts the configured command on a channel, which is closed where that
+/// fails: a refused one would keep its place among the server's sessions.
 pub(crate) async fn open_exec(
     (mut read, write): SessionChannel,
     config: &SshExecConfig,
+    deadline: OpenDeadline,
 ) -> Result<ExecChannel, SshTransportError> {
     // No `request_pty`, and that is a precondition rather than an omission. A
     // PTY would put a line discipline between the gateway and this stream:
     // ONLCR would rewrite \n inside a frame payload, ^C would be interpreted
     // rather than delivered, and the 8-bit-clean byte stream the frame codec
     // requires would be gone. An exec channel without a PTY is a raw pipe.
-    let events = start_exec(&mut read, &write, config).await?;
-    Ok(ExecChannel {
-        reader: RusshChannelReader { read },
-        writer: RusshChannelWriter::new(write),
-        prelude: events,
-    })
+    let starting = start_exec(&mut read, &write, config);
+    let started = tokio::time::timeout_at(deadline.at.into(), starting).await;
+    let late = |_| Err(deadline.expired("opening the SSH exec channel"));
+    match started.unwrap_or_else(late) {
+        Ok(prelude) => Ok(ExecChannel {
+            reader: RusshChannelReader { read },
+            writer: RusshChannelWriter::new(write),
+            prelude,
+        }),
+        Err(error) => {
+            // The caller hears of it first; a dead connection takes no close.
+            tokio::task::spawn_local(async move {
+                let _ = write.close().await;
+            });
+            Err(error)
+        }
+    }
 }
 
 pub(crate) type AuthenticatedSession = Handle<ClientHandler>;
 
-/// How long a connection may take to open a channel before another one is asked.
+/// How long a connection that has opened channels may take for the next one
+/// before another connection is asked.
 const SILENCE_LIMIT: Duration = Duration::from_secs(5);
+
+/// A connection that serves channels.
+pub(crate) struct ServingSession {
+    session: AuthenticatedSession,
+    /// Whether it has answered for a channel yet. Until then the server may
+    /// still be setting up the login, which can take it longer.
+    answered: Cell<bool>,
+}
+
+impl ServingSession {
+    pub(crate) fn new(session: AuthenticatedSession) -> Self {
+        Self {
+            session,
+            answered: Cell::new(false),
+        }
+    }
+}
+
+impl std::ops::Deref for ServingSession {
+    type Target = AuthenticatedSession;
+
+    fn deref(&self) -> &Self::Target {
+        &self.session
+    }
+}
 
 /// How long before its deadline a handshake through a proxy gives up: what is
 /// left is for saying where the route stopped, since the caller waits no
@@ -1049,13 +1090,21 @@ async fn open_route(
 /// A channel for a command. A server that says nothing about it is not waited
 /// for until `deadline`: a computer that slept finds its connections silent.
 pub(crate) async fn open_session_channel(
-    session: &Rc<Handle<ClientHandler>>,
+    session: &Rc<ServingSession>,
     config: &SshExecConfig,
     deadline: OpenDeadline,
 ) -> Result<SessionChannel, OpenFailure> {
     let asked = Rc::clone(session);
-    let mut opening = Box::pin(async move { asked.channel_open_session().await });
-    let give_up = deadline.at.min(Instant::now() + SILENCE_LIMIT);
+    let mut opening = Box::pin(async move {
+        let opened = asked.channel_open_session().await;
+        asked.answered.set(true);
+        opened
+    });
+    let give_up = if session.answered.get() {
+        deadline.at.min(Instant::now() + SILENCE_LIMIT)
+    } else {
+        deadline.at
+    };
     match tokio::time::timeout_at(give_up.into(), &mut opening).await {
         Ok(Ok(channel)) => Ok(channel.split()),
         Ok(Err(error)) => {
@@ -1093,10 +1142,7 @@ pub(crate) async fn start_exec(
     write: &ChannelWriteHalf<Msg>,
     config: &SshExecConfig,
 ) -> Result<Vec<ChannelEvent>, SshTransportError> {
-    if let Err(given_up) = config.still_wanted.or_refuse() {
-        let _ = write.close().await;
-        return Err(given_up);
-    }
+    config.still_wanted.or_refuse()?;
     let sent = if config.subsystem {
         write.request_subsystem(true, config.command.as_str()).await
     } else {

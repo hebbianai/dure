@@ -100,8 +100,11 @@ fn resolve(sftp: &Files, path: Option<&str>) -> Result<String, String> {
 }
 
 pub fn browse(opts: &SshOptions, path: Option<&str>) -> Result<DirectoryListing, String> {
-    let sftp = Files::of(opts)?;
-    let path = resolve(&sftp, path)?;
+    Files::of(opts)?.find(|sftp| list(sftp, path))
+}
+
+fn list(sftp: &Files, path: Option<&str>) -> Result<DirectoryListing, String> {
+    let path = resolve(sftp, path)?;
     // Read names separately from local Path components: a POSIX filename may
     // contain backslashes even when the desktop running this adapter is Windows.
     let names = sftp

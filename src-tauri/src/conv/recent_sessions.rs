@@ -2630,14 +2630,14 @@ pub fn details_remote(
     let home = sftp
         .realpath(Path::new("."))
         .map_err(|error| format!("resolve remote home: {error}"))?;
-    match provider {
+    sftp.find(|sftp| match provider {
         "claude" => remote_claude_details(
-            &sftp,
+            sftp,
             &home.join(".claude/projects"),
             conversation_id,
         ),
         "codex" => Ok(remote_codex_details(
-            &sftp,
+            sftp,
             &home.join(".codex/sessions"),
             conversation_id,
         )),
@@ -2646,7 +2646,7 @@ pub fn details_remote(
             subagents: Vec::new(),
             total_count: 0,
         }),
-    }
+    })
 }
 
 /// Scan bounded provider-owned records through one explicitly registered SSH
@@ -2677,9 +2677,11 @@ pub fn list_remote(
             .saturating_sub(MAX_REMOTE_AGE_SECONDS),
         cache: transcript_cache(),
     };
-    collect_remote_claude(&mut scan, &home.join(".claude/projects"), &mut candidates);
-    collect_remote_codex(&mut scan, &home.join(".codex/sessions"), &mut candidates);
-    Ok(finalize(candidates))
+    sftp.find(|_| {
+        collect_remote_claude(&mut scan, &home.join(".claude/projects"), &mut candidates);
+        collect_remote_codex(&mut scan, &home.join(".codex/sessions"), &mut candidates);
+        Ok(finalize(candidates))
+    })
 }
 
 #[cfg(test)]

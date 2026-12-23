@@ -167,30 +167,65 @@ fn a_command_whose_connection_is_cut_is_not_run_again() {
     );
 }
 
+/// `terminal` and the process that serves its connection.
+fn terminal_and_server(lab: &Lab) -> (SshTransportHalves, String) {
+    let mut terminal = SshExecDialer::open_halves(running(lab, "echo $PPID; exec cat")).unwrap();
+    let mut pid = String::new();
+    let mut byte = [0];
+    while byte != *b"\n" {
+        terminal.reader.read_exact(&mut byte).unwrap();
+        pid.push(char::from(byte[0]));
+    }
+    (terminal, pid.trim().to_string())
+}
+
+fn signal(name: &str, pid: &str) {
+    let sent = std::process::Command::new("kill")
+        .args([name, pid])
+        .status();
+    assert!(sent.unwrap().success());
+}
+
+/// A program the server refuses to start keeps no place there.
+#[test]
+fn a_refused_start_leaves_no_channel_behind() {
+    let lab = Lab::start_sshd("MaxSessions 2\n");
+    let mut terminal = terminal(&lab);
+    for _ in 0..4 {
+        let mut config = running(&lab, "no-such-subsystem");
+        config.subsystem = true;
+        assert!(SshExecDialer::open_halves(config).is_err());
+    }
+    assert_echoes(&mut terminal);
+    assert_eq!(logins(&lab), 1);
+}
+
+/// One that a silent connection opens after all is closed again.
+#[test]
+fn a_channel_opened_too_late_keeps_no_place() {
+    let lab = Lab::start_sshd("MaxSessions 2\n");
+    let (mut first, server) = terminal_and_server(&lab);
+    signal("-STOP", &server);
+    let second = SshExecDialer::open_halves(running(&lab, "cat"));
+    signal("-CONT", &server);
+    let mut second = second.unwrap();
+    assert_echoes(&mut first);
+    assert_eq!(logins(&lab), 2);
+    // The newer connection takes one more, and then the older one does.
+    let mut more = [terminal(&lab), terminal(&lab)];
+    for open in more.iter_mut().chain([&mut first, &mut second]) {
+        assert_echoes(open);
+    }
+    assert_eq!(logins(&lab), 2);
+}
+
 /// A computer that wakes finds its connections silent. A command or a terminal
 /// asks one of them, not each in turn, and what runs on them is left alone.
 #[test]
 fn what_a_silent_connection_does_not_take_gets_a_new_one() {
-    let signal = |name: &str, pid: &str| {
-        let sent = std::process::Command::new("kill")
-            .args([name, pid])
-            .status();
-        assert!(sent.unwrap().success());
-    };
     for asks_for_a_terminal in [false, true] {
         let lab = Lab::start_sshd("MaxSessions 1\n");
-        let mut held = Vec::new();
-        for _ in 0..2 {
-            let mut terminal =
-                SshExecDialer::open_halves(running(&lab, "echo $PPID; exec cat")).unwrap();
-            let mut pid = String::new();
-            let mut byte = [0];
-            while byte != *b"\n" {
-                terminal.reader.read_exact(&mut byte).unwrap();
-                pid.push(char::from(byte[0]));
-            }
-            held.push((terminal, pid.trim().to_string()));
-        }
+        let mut held = [terminal_and_server(&lab), terminal_and_server(&lab)];
         assert_eq!(logins(&lab), 2);
         for (_, pid) in &held {
             signal("-STOP", pid);

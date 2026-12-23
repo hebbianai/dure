@@ -70,6 +70,19 @@ impl Files {
         Self::over(conversation).map_err(|error| format!("Open SFTP: {error}"))
     }
 
+    /// What `work` finds. It may pass over what it can't read, so where the
+    /// connection was lost meanwhile, that is said instead of a part.
+    pub(crate) fn find<T>(
+        &self,
+        work: impl FnOnce(&Self) -> std::result::Result<T, String>,
+    ) -> std::result::Result<T, String> {
+        let found = work(self)?;
+        match &self.0.borrow().lost {
+            Some(lost) => Err(format!("Read files over SFTP: {lost}")),
+            None => Ok(found),
+        }
+    }
+
     pub(super) fn over(conversation: Conversation) -> Result<Self> {
         let mut talk = Talk {
             conversation,
