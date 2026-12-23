@@ -1626,7 +1626,9 @@ async fn input_behind_a_login_refused_after_its_relaunch_waits_on_it() {
         .unwrap()
         .unwrap()
     };
-    eventually(async || read().await.attention == "error")
+    // The timeline can read as an error by itself; waiting on the login
+    // names its attention id.
+    eventually(async || read().await.attention_id.is_some())
         .await
         .expect("the input that waits for the login never read as waiting on it");
     let waiting = read().await;
