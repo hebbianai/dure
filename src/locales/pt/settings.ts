@@ -327,6 +327,7 @@ export const settings: Record<string, string> = {
 	"settings.trustedFolders.title": "Pastas em que você confiou",
 	"settings.trustedFolders.desc": "Cada uma permitiu iniciar um agente nela. Ao retirar a confiança, só sai o que o Dure adicionou; os agentes em execução continuam.",
 	"settings.trustedFolders.on": "Confiada em {date}",
+	"settings.trustedFolders.onPhone": "Confiada em {date} pelo {phone}",
 	"settings.trustedFolders.takeBack": "Retirar",
 	"settings.trustedFolders.takeBackFolder": "Retirar a confiança em {folder}",
 	"settings.trustedFolders.failed": "O Dure não conseguiu retirar. {error}",

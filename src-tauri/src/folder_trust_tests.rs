@@ -14,11 +14,11 @@ const RECORDS: [(&str, &str); 2] = [
 
 /// A person's home with a record of each provider, there and in one account
 /// each, and a repository nobody has trusted.
-struct Person {
+pub(super) struct Person {
     _root: tempfile::TempDir,
-    home: PathBuf,
-    dure_home: PathBuf,
-    folder: PathBuf,
+    pub(super) home: PathBuf,
+    pub(super) dure_home: PathBuf,
+    pub(super) folder: PathBuf,
 }
 
 fn git(folder: &Path, arguments: &[&str]) {
@@ -32,7 +32,7 @@ fn git(folder: &Path, arguments: &[&str]) {
 }
 
 impl Person {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().canonicalize().unwrap().join("home");
         let folder = home.join("elsewhere/outside");
@@ -61,7 +61,7 @@ impl Person {
             .join(format!("{provider}-work"))
     }
 
-    fn records(&self) -> Vec<String> {
+    pub(super) fn records(&self) -> Vec<String> {
         RECORDS
             .iter()
             .flat_map(|(provider, record)| {
@@ -80,7 +80,7 @@ impl Person {
     }
 
     fn give(&self, held: &Value, question: FolderQuestion) -> Result<(), String> {
-        give(&self.dure_home, &self.home, held, question)
+        give(&self.dure_home, &self.home, held, question, None, || Ok(()))
     }
 }
 

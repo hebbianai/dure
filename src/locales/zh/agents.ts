@@ -658,6 +658,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.dontTrust": "不信任",
 	"agents.folderTrust.more": "还有 {count} 个在等待",
 	"agents.folderTrust.notStarted": "你没有信任 {folder}，因此 {agent} 没有启动。",
+	"agents.folderTrust.startedFromPhone": "你已在 {phone} 上信任 {folder}，因此 {agent} 已启动。",
 	"agents.folderTrust.stillUntrusted": "{provider} 仍不信任 {folder}，因此智能体继续等待。",
 	"agents.folderTrust.startFailed": "你已信任该文件夹，但 {agent} 无法启动。",
 	"agents.folderTrust.failed": "Dure 无法处理你的回答。{error}",

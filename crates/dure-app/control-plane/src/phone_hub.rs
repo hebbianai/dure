@@ -1660,6 +1660,7 @@ impl PhoneHubService {
             &screen.link,
             Arc::clone(&screen.published.launch),
             Arc::clone(&screen.published.key_asks),
+            Arc::clone(&screen.published.folder_questions),
         )
         .redeeming(Arc::clone(&hosting.codes))
         .telling_removed(Arc::clone(&hosting.untold))

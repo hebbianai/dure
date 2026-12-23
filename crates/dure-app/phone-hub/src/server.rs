@@ -160,6 +160,9 @@ pub(super) struct ServedHub<'a> {
     /// The server keys that wait on the person, and who answers them. None:
     /// no desktop app publishes any here.
     pub key_asks: Option<&'a super::ssh_key_asks::KeyAsks>,
+    /// The starts that wait for the person to trust their folder, and who
+    /// answers them. None: no desktop app publishes any here.
+    pub folder_questions: Option<&'a super::folder_questions::FolderQuestions>,
 }
 
 impl ServedHub<'_> {
@@ -260,6 +263,7 @@ pub struct HubServices {
     pub(crate) notices: Option<Arc<super::notice::NoticeStore>>,
     /// The server keys that wait on the person, and who answers them.
     pub(crate) key_asks: Option<super::ssh_key_asks::KeyAsks>,
+    pub(crate) folder_questions: Option<super::folder_questions::FolderQuestions>,
 }
 
 impl HubServices {
@@ -311,6 +315,7 @@ impl HubServices {
             untold: None,
             notices: None,
             key_asks: None,
+            folder_questions: None,
         }
     }
 
@@ -366,6 +371,7 @@ impl HubServices {
             untold: self.untold.as_deref(),
             notices: self.notices.as_deref(),
             key_asks: self.key_asks.as_ref(),
+            folder_questions: self.folder_questions.as_ref(),
         }
     }
 
@@ -381,6 +387,14 @@ impl HubServices {
     #[must_use]
     pub fn asking_keys(mut self, key_asks: super::ssh_key_asks::KeyAsks) -> Self {
         self.key_asks = Some(key_asks);
+        self
+    }
+
+    /// Show this hub's own paired phones the starts that wait for the person
+    /// to trust their folder, and take their answers to `questions`.
+    #[must_use]
+    pub fn asking_folders(mut self, questions: super::folder_questions::FolderQuestions) -> Self {
+        self.folder_questions = Some(questions);
         self
     }
 
@@ -520,12 +534,17 @@ impl HubServices {
         link: &Arc<super::screen_link::hub::HubLink>,
         offer: Arc<start_agent::LaunchOfferState>,
         key_asks: Arc<super::ssh_key_asks::KeyAskState>,
+        folder_questions: Arc<super::folder_questions::FolderQuestionState>,
     ) -> Self {
         use super::screen_link::hub::ScreenSink;
         let link = || Arc::clone(link);
         self.asking_keys(super::ssh_key_asks::KeyAsks::new(
             key_asks,
             Arc::new(super::screen_link::key_asks::ScreenKeyAnswers::new(link())),
+        ))
+        .asking_folders(super::folder_questions::FolderQuestions::new(
+            folder_questions,
+            Arc::new(super::screen_link::folder_questions::ScreenFolderAnswers::new(link())),
         ))
         .reporting_status(Arc::new(
             ScreenSink::<dure_hub_protocol::HubGitStatusResult>::new(link()),
@@ -1383,6 +1402,8 @@ impl CatalogSource for LocalSessions {
                 unreachable: Vec::new(),
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
+                folder_questions: Vec::new(),
+                folder_answer: false,
                 personal: None,
                 agent_spawn: None,
             };

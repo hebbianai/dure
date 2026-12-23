@@ -658,6 +658,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.dontTrust": "信頼しない",
 	"agents.folderTrust.more": "ほかに {count} 件が待機中",
 	"agents.folderTrust.notStarted": "{folder} を信頼しなかったため、{agent} は開始されませんでした。",
+	"agents.folderTrust.startedFromPhone": "{phone} で {folder} を信頼したため、{agent} を開始しました。",
 	"agents.folderTrust.stillUntrusted": "{provider} はまだ {folder} を信頼していないため、エージェントは待機を続けます。",
 	"agents.folderTrust.startFailed": "フォルダーは信頼されましたが、{agent} を開始できませんでした。",
 	"agents.folderTrust.failed": "回答を処理できませんでした。{error}",

@@ -141,6 +141,8 @@ mod tests {
             unreachable: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
             personal: None,
             agent_spawn: None,
         };

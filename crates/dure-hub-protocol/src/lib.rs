@@ -39,6 +39,7 @@ pub mod conversation;
 pub mod file_diff;
 pub mod fingerprint;
 pub mod folder_browser;
+pub mod folder_question;
 pub mod frame;
 pub mod git_status;
 pub mod held_hosts;

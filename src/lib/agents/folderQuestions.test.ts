@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
-import { answerFolderQuestion, folderTrustNames } from "./folderQuestions";
+import { answerFolderQuestion, folderTrustNames, trustedOutcome } from "./folderQuestions";
 
 const ipc = vi.hoisted(() => ({
 	give: vi.fn(async (_scope: unknown) => undefined),
@@ -32,6 +32,15 @@ const question = (patch: Partial<FolderQuestion> = {}): FolderQuestion => ({
 beforeEach(() => vi.clearAllMocks());
 
 describe("the person's answer to a folder question", () => {
+	it("follows a phone's Trust by the receipts the app hands on", () => {
+		const started = (agentId: string) => ({ state: "succeeded", plan: { agentId } });
+		expect(trustedOutcome([started("a"), undefined, started("b")])).toEqual({
+			kind: "started",
+			agentIds: ["a", "b"],
+		});
+		expect(trustedOutcome([undefined, started("b")])).toEqual({ kind: "failed" });
+	});
+
 	it("trusts the folder before the start goes on", async () => {
 		const own = question();
 		await expect(answerFolderQuestion(own, true, [own])).resolves.toEqual({
