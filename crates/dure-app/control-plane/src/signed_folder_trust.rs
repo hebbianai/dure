@@ -239,7 +239,10 @@ pub(crate) async fn give_by(
         return Err(not_asked());
     }
     answer.count(&signed)?;
-    let folder = state.folder_questions.folders.of(&operation_id);
+    let folder = state
+        .folder_questions
+        .folders
+        .of(&state.home, &operation_id);
     let grant = FolderTrustGrant {
         provider: question.provider,
         account: question.account,
@@ -264,13 +267,17 @@ pub(crate) async fn give_by(
         })
         .await;
     let changed = written.as_ref().is_err_and(|why| why == CHANGED);
-    if changed {
-        state.folder_questions.folders.forget(&operation_id);
-    }
+    let forgotten = if changed {
+        let folders = &state.folder_questions.folders;
+        folders.forget(&state.home, &operation_id)
+    } else {
+        Ok(())
+    };
     // An app that read the questions meanwhile may have taken this one for
     // going on.
     drop(lock);
     state.folder_questions.changes().announce(&agent_id);
+    forgotten.map_err(storage_failure)?;
     if changed {
         return Err(refused(
             CHANGED,

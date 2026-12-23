@@ -7,6 +7,7 @@ use dure_phone_hub::signed_answers::{
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
 use super::*;
+use crate::owner_write_access::AccountDirectory;
 use crate::signed_folder_trust::{GIVE, GIVEN, TAKE_BACK, give_by};
 
 const MINUTE: u64 = 60_000;
@@ -348,29 +349,102 @@ async fn a_folder_others_can_write_to_since_the_question_is_asked_about_again() 
     assert_eq!(trusted(&on), [on.folder.as_str()]);
 }
 
-/// The same for a repository that a worktree start is asked about.
+/// Who may write to a folder can change between the two checks of an answer.
+struct SharedAfter {
+    looks: std::sync::atomic::AtomicUsize,
+    private: Accounts,
+    shared: Accounts,
+}
+
+impl SharedAfter {
+    fn now(&self) -> &Accounts {
+        if self.looks.load(Ordering::SeqCst) > 1 {
+            &self.shared
+        } else {
+            &self.private
+        }
+    }
+}
+
+impl AccountDirectory for SharedAfter {
+    fn account(&self, uid: u32) -> Option<crate::owner_write_access::Account> {
+        self.looks.fetch_add(1, Ordering::SeqCst);
+        self.now().account(uid)
+    }
+
+    fn group(&self, gid: u32) -> Option<crate::owner_write_access::Group> {
+        self.now().group(gid)
+    }
+
+    fn primary_group_holders(&self, gid: u32) -> Option<Vec<u32>> {
+        self.now().primary_group_holders(gid)
+    }
+}
+
+/// The last check is the one under the locks of the provider's record.
 #[tokio::test]
-async fn a_repository_others_can_write_to_since_the_question_is_not_trusted() {
+async fn a_folder_others_can_write_to_since_the_first_check_is_not_trusted() {
     let on = server().await;
     let state = &on.state;
     let _app = state.folder_questions.changes().feed();
     put_key(state, 1);
     let folder = Path::new(&on.folder);
-    commit_repository(folder);
     fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut request = claude("held", &on.folder);
-    request.as_object_mut().unwrap().remove("worktree");
-    start(state, request).await.unwrap();
+    start(state, claude("held", &on.folder)).await.unwrap();
     let question = questions(state).await.remove(0);
-    assert_eq!(question["folder"], on.folder.as_str());
-
-    let owned = fs::metadata(folder).unwrap();
-    let shared = Accounts::shared_group(owned.uid(), owned.gid());
     fs::set_permissions(folder, fs::Permissions::from_mode(0o775)).unwrap();
+    let owned = fs::metadata(folder).unwrap();
+    let accounts = SharedAfter {
+        looks: std::sync::atomic::AtomicUsize::new(0),
+        private: Accounts::private_group(owned.uid(), owned.gid()),
+        shared: Accounts::shared_group(owned.uid(), owned.gid()),
+    };
     let answer = trust(state, 1, &question["operationId"], &on.folder, now());
-    let given = give_by(state, &answer, shared).await;
+    let given = give_by(state, &answer, accounts).await;
     assert_eq!(given.unwrap_err().code, "folder_trust_folder_changed");
     assert!(trusted(&on).is_empty());
+}
+
+/// A worktree start is asked about its repository. That has to be private, and
+/// the worktree's repository, at the answer too.
+#[tokio::test]
+async fn a_worktrees_repository_is_trusted_only_while_it_still_is_that() {
+    for change in ["none", "shared", "unlinked"] {
+        let on = server().await;
+        let state = &on.state;
+        let _app = state.folder_questions.changes().feed();
+        put_key(state, 1);
+        let folder = Path::new(&on.folder);
+        commit_repository(folder);
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut request = claude("held", &on.folder);
+        request.as_object_mut().unwrap().remove("worktree");
+        start(state, request).await.unwrap();
+        let question = questions(state).await.remove(0);
+        assert_eq!(question["folder"], on.folder.as_str());
+
+        if change == "shared" {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o775)).unwrap();
+        }
+        if change == "unlinked" {
+            let run = recorded(state, "held").await;
+            let made = state.store.workspace(&run.plan.workspace_id).await;
+            let link = Path::new(&made.unwrap().unwrap().root_path).join(".git");
+            fs::write(link, "gitdir: /nowhere\n").unwrap();
+        }
+        let owned = fs::metadata(folder).unwrap();
+        let shared = Accounts::shared_group(owned.uid(), owned.gid());
+        let answer = trust(state, 1, &question["operationId"], &on.folder, now());
+        let given = give_by(state, &answer, shared).await;
+        if change == "none" {
+            given.unwrap();
+            assert_eq!(trusted(&on), [on.folder.as_str()]);
+        } else {
+            let refused = given.unwrap_err().code;
+            assert_eq!(refused, "folder_trust_folder_changed", "{change}");
+            assert!(trusted(&on).is_empty(), "{change}");
+        }
+    }
 }
 
 /// The path names another folder now, through a link or in its place.
@@ -403,27 +477,32 @@ async fn a_folder_replaced_since_the_question_is_not_trusted() {
     }
 }
 
-/// Nothing vouches for the folder after the backend starts anew.
+/// A restart of the backend forgets nothing of the folder. A start that nothing
+/// is kept of, as from before Dure kept it, is asked about again first.
 #[tokio::test]
-async fn a_restarted_backend_asks_again_before_an_answer_counts() {
-    let mut on = server().await;
-    let _app = on.state.folder_questions.changes().feed();
-    put_key(&on.state, 1);
-    start(&on.state, claude("held", &on.folder)).await.unwrap();
-    let question = questions(&on.state).await.remove(0);
-    on.state.folder_questions = crate::folder_questions::FolderQuestions::default();
-    let _app = on.state.folder_questions.changes().feed();
-    let state = &on.state;
-
-    let at = now();
-    let operation = &question["operationId"];
-    let answer = trust(state, 1, operation, &on.folder, at);
-    let refused = refusal(state, GIVE, answer).await;
-    assert_eq!(refused, "folder_trust_folder_changed");
-    assert!(trusted(&on).is_empty());
-    settle(state, &question, "go_on").await.unwrap();
-    assert!(on.launcher.requests().is_empty(), "it still waits");
-    let answer = trust(state, 1, operation, &on.folder, at + 1);
-    call(state, GIVE, answer).await.unwrap();
-    assert_eq!(trusted(&on), [on.folder.as_str()]);
+async fn a_restarted_backend_still_knows_the_folder() {
+    for kept in [true, false] {
+        let mut on = server().await;
+        let _app = on.state.folder_questions.changes().feed();
+        put_key(&on.state, 1);
+        start(&on.state, claude("held", &on.folder)).await.unwrap();
+        let question = questions(&on.state).await.remove(0);
+        on.state.folder_questions = crate::folder_questions::FolderQuestions::default();
+        let _app = on.state.folder_questions.changes().feed();
+        let state = &on.state;
+        let operation = &question["operationId"];
+        let at = now();
+        if !kept {
+            fs::remove_file(state.home.join("folder-questions-asked.json")).unwrap();
+            let answer = trust(state, 1, operation, &on.folder, at);
+            let refused = refusal(state, GIVE, answer).await;
+            assert_eq!(refused, "folder_trust_folder_changed");
+            assert!(trusted(&on).is_empty());
+            settle(state, &question, "go_on").await.unwrap();
+            assert!(on.launcher.requests().is_empty(), "it still waits");
+        }
+        let answer = trust(state, 1, operation, &on.folder, at + 1);
+        call(state, GIVE, answer).await.unwrap();
+        assert_eq!(trusted(&on), [on.folder.as_str()]);
+    }
 }

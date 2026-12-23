@@ -538,6 +538,15 @@ async fn a_retry_waits_unless_its_try_had_the_same_folder_and_account() {
     let error = &moved["receipt"]["recovery"]["error_code"];
     assert_eq!(error, WAITING, "{moved}");
     assert_eq!(questions(state).await.len(), 1);
+    // It is asked about as itself, wherever the try was recorded.
+    let folders = &state.folder_questions.folders;
+    let asked = folders.of(&state.home, &recorded(state, "again").await.operation_id);
+    let accounts = crate::owner_write_access::SystemAccounts;
+    assert!(
+        asked
+            .unwrap()
+            .still_stands("claude", &state.home, &accounts)
+    );
     // Waiting there says nothing of where the try ran, also once cut off.
     let run = cut_off(state, "again").await;
     let held = state.folder_questions.hold(state, &run).await;
