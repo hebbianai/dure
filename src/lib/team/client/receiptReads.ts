@@ -1,11 +1,11 @@
-// The receipts a personal message page carries beside its messages: Sent,
-// Read or Answered, by sequence number. An older host sends none, and a
-// status this build does not know reads as Sent.
-import { count, each, record } from "@/lib/team/client/wireReaders";
-import type { TeamMessage } from "@/lib/team/teamModel";
+// The receipts and quiet interim progress a personal message page carries
+// beside its messages. An older host sends neither, and unknown statuses read
+// as Sent.
+import { count, each, record, text } from "@/lib/team/client/wireReaders";
+import type { TeamConversationProgress, TeamMessage } from "@/lib/team/teamModel";
 
 /** `messages` with the receipt the page's `receipts` holds for each. */
-export function withReceipts(messages: readonly TeamMessage[], receipts: unknown): TeamMessage[] {
+function withReceipts(messages: readonly TeamMessage[], receipts: unknown): TeamMessage[] {
 	const bySeq = new Map(each(receipts, (item) => {
 		const receipt = record(item);
 		if (!receipt || !count(receipt.seq)) return undefined;
@@ -16,4 +16,40 @@ export function withReceipts(messages: readonly TeamMessage[], receipts: unknown
 		const receipt = bySeq.get(message.seq);
 		return receipt ? { ...message, receipt } : message;
 	});
+}
+
+function positiveTimestamp(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+/** Reads optional quiet interim progress projected onto a personal message page. */
+function readConversationProgress(value: unknown): TeamConversationProgress | undefined {
+	const doc = record(value);
+	if (!doc) return undefined;
+	const summary = text(doc.summary) ? doc.summary.trim() || undefined : undefined;
+	const updatedAtMs = positiveTimestamp(doc.updatedAtMs);
+	const activityAtMs = positiveTimestamp(doc.activityAtMs);
+	if (summary === undefined && activityAtMs === undefined) return undefined;
+	return {
+		...(summary !== undefined ? { summary } : {}),
+		...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
+		...(activityAtMs !== undefined ? { activityAtMs } : {}),
+	};
+}
+
+/** Reads a `messages` answer body with its personal receipts and optional quiet progress. */
+export function readPersonalMessagePage<Checked>(
+	body: Record<string, unknown>,
+	readOne: (value: unknown) => TeamMessage | undefined,
+	checked: Checked | undefined,
+) {
+	const progress = readConversationProgress(body.progress);
+	return {
+		answer: "messages" as const,
+		messages: withReceipts(each(body.messages, readOne), body.receipts),
+		...(progress ? { progress } : {}),
+		more: body.more === true,
+		...(count(body.missing) ? { missing: body.missing } : {}),
+		...(checked ? { checked } : {}),
+	};
 }

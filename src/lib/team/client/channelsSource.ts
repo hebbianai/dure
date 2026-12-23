@@ -18,6 +18,7 @@ import {
 	type PrincipalId,
 	type TeamChannelsActions,
 	type TeamChannelsSnapshot,
+	type TeamConversationProgress,
 	type TeamAttachment,
 	type TeamDraftFile,
 	type TeamListedConversation,
@@ -46,6 +47,7 @@ export function channelsSnapshot(
 	const members = new Map<ConversationKey, readonly PrincipalId[]>();
 	const moreMembers = new Set<ConversationKey>();
 	const messages = new Map<ConversationKey, readonly TeamMessage[]>();
+	const progress = new Map<ConversationKey, TeamConversationProgress>();
 	const earlier = new Set<ConversationKey>();
 	const missing = new Map<ConversationKey, readonly TeamMissingMessages[]>();
 	const organizationMembers = new Map<OrganizationId, readonly PrincipalId[]>();
@@ -84,9 +86,11 @@ export function channelsSnapshot(
 		for (const [conversation, list] of held.members) members.set(keyOf(conversation), list.filter(isIn));
 		for (const conversation of held.moreMembers.keys()) moreMembers.add(keyOf(conversation));
 		for (const [conversation, window] of held.timelines) {
-			messages.set(keyOf(conversation), window.messages);
-			if (window.older) earlier.add(keyOf(conversation));
-			if (window.missing !== undefined) missing.set(keyOf(conversation), [{ seq: window.missing }]);
+			const key = keyOf(conversation);
+			messages.set(key, window.messages);
+			if (window.progress) progress.set(key, window.progress);
+			if (window.older) earlier.add(key);
+			if (window.missing !== undefined) missing.set(key, [{ seq: window.missing }]);
 		}
 		for (const [key, window] of held.threads) {
 			const [id, root] = key.split("\u0000");
@@ -144,6 +148,7 @@ export function channelsSnapshot(
 		moreMembers,
 		earlier,
 		messages,
+		progress,
 		missing,
 		// Milestones are not in the contract at the people-only milestone.
 		milestones: new Map(),

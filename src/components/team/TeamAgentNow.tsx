@@ -10,15 +10,22 @@ import { TextShimmer } from "@/components/ui/text-shimmer";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { useIndexedAgent } from "@/components/agents/useAgentIndex";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
-import { useAgentNow, useWorkedFor } from "@/components/team/useAgentNow";
+import {
+	useAgentNow,
+	useQuietProgressNowMs,
+	useVerifiedAgentActivityAt,
+	useWorkedFor,
+} from "@/components/team/useAgentNow";
 import { useWorkResume } from "@/components/work/useWorkResume";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import { dmPartner, type TeamListedConversation } from "@/lib/team/teamModel";
+import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { cn } from "@/lib/utils";
 import { unansweredSinceMs } from "@/lib/work/agentNow";
+import { quietProgressDetail, unansweredStretchSinceMs } from "@/lib/work/quietProgress";
 import { isWorkAttentionState } from "@/lib/work/workSideWorkView";
 
 const OpenAgentWork = createContext<
@@ -100,11 +107,34 @@ export function AgentWaitBar({ display, reported }: { display: AgentDisplayState
 	);
 }
 
-export function TeamAgentNow({ listed }: { listed: TeamListedConversation }) {
+export function TeamAgentNow({
+	listed,
+	sideOpen = false,
+}: {
+	listed: TeamListedConversation;
+	/** When true, the side pane already shows live work so the conversation
+	 * keeps its compact status line instead of duplicating interim findings. */
+	sideOpen?: boolean;
+}) {
 	const { snapshot } = useTeamChannels();
 	const partner = dmPartner(snapshot, listed.conversation);
-	const now = useAgentNow(partner, unansweredSinceMs(snapshot.messages.get(listed.key), snapshot.viewer));
+	const messages = snapshot.messages.get(listed.key);
+	const stretchSinceMs = unansweredStretchSinceMs(messages, snapshot.viewer);
+	const now = useAgentNow(partner, stretchSinceMs ?? unansweredSinceMs(messages, snapshot.viewer));
 	const worked = useWorkedFor(now?.kind === "responding" ? now.sinceMs : undefined);
+	const progress = snapshot.progress?.get(listed.key);
+	const liveActivityAtMs = useVerifiedAgentActivityAt(partner);
+	const nowMs = useQuietProgressNowMs(
+		!sideOpen && now?.kind === "responding" && stretchSinceMs !== undefined,
+	);
+	const quiet = quietProgressDetail({
+		now,
+		sideOpen,
+		progress,
+		stretchSinceMs,
+		liveActivityAtMs,
+		nowMs,
+	});
 	// One of this app's agents whose session ended: Resume, right above the
 	// box (#3407).
 	const ended = now?.kind === "away" && now.display === "exited" && partner?.kind === "agent" ? partner.agentId : undefined;
@@ -161,11 +191,41 @@ export function TeamAgentNow({ listed }: { listed: TeamListedConversation }) {
 									<span className="shrink-0 tabular-nums">{worked}</span>
 								</>
 							)}
-							{now.reported && (
+							{quiet?.kind === "finding" ? (
 								<>
 									<Dot />
-									<Quote message={now.reported} />
+									<span
+										data-slot="work-quiet-progress"
+										title={quiet.text}
+										className="min-w-0 truncate text-muted-foreground"
+									>
+										{quiet.text}
+									</span>
 								</>
+							) : quiet?.kind === "step" ? (
+								<>
+									<Dot />
+									<Quote message={quiet.text} />
+								</>
+							) : quiet?.kind === "activity" ? (
+								<>
+									<Dot />
+									<span
+										data-slot="work-quiet-progress"
+										className="min-w-0 truncate text-muted-foreground"
+									>
+										{t("work.backgroundWork.activeAgo", {
+											age: formatRelativeAge(quiet.atMs, quiet.nowMs),
+										})}
+									</span>
+								</>
+							) : (
+								now.reported && (
+									<>
+										<Dot />
+										<Quote message={now.reported} />
+									</>
+								)
 							)}
 						</div>
 					) : (
