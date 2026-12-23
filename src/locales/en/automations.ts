@@ -14,6 +14,7 @@ export const automationsEnglishTranslations: Record<string, string> = {
 	"automations.flow": "Flow",
 	"automations.trigger": "Trigger",
 	"automations.agent": "Agent",
+	"automations.runTitle": "Scheduled task · {id}",
 	"automations.result": "Result",
 	"automations.retainedReport": "Saved report",
 	"automations.flowScope":

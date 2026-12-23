@@ -2883,6 +2883,7 @@ fn describe(
                 agent_chat: false,
                 chat_watch: entry.conversation_watch,
                 approval_answer: entry.approval_answer,
+                question_answer: entry.question_answer,
                 prompt_while_working: entry.prompt_while_working,
                 prompt_images: entry.prompt_images,
                 paste_images: entry.paste_images,
@@ -2987,6 +2988,7 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
         agent_chat: true,
         chat_watch: entry.watch,
         approval_answer: false,
+        question_answer: false,
         prompt_while_working: false,
         prompt_images: false,
         paste_images: false,
@@ -3186,6 +3188,9 @@ pub struct HubProbeSession {
     /// The computer answers this session's approvals from the chat card
     /// (`HubCatalogEntry::approval_answer`). False from an older computer.
     pub approval_answer: bool,
+    /// The computer takes the answer to this session's question from the chat
+    /// card (`HubCatalogEntry::question_answer`). False from an older one.
+    pub question_answer: bool,
     /// The computer asks the session's Host to take a prompt during a turn
     /// too (`HubCatalogEntry::prompt_while_working`). False from an older
     /// computer, from a Host that predates it and for providers whose prompt
@@ -3584,6 +3589,7 @@ pub fn run() {
             hub_personal::hub_personal_command,
             hub_watch::hub_unwatch,
             hub_conversation::hub_agent_approval_answer,
+            hub_conversation::hub_agent_question_answer,
             hub_key_asks::hub_ssh_key_answer,
             push::sync_push_notifications,
             push::push_activations,
@@ -3870,6 +3876,7 @@ mod tests {
                 conversation: false,
                 background_work: false,
                 approval_answer: false,
+                question_answer: false,
                 conversation_watch: false,
                 prompt_while_working: true,
                 prompt_images: true,

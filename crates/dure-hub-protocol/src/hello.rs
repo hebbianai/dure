@@ -625,6 +625,34 @@ pub enum HubRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shown: Option<crate::allow::AllowShown>,
     },
+    /// Answer the agent's pending question by picking one of its options, as
+    /// the chat card shows them (#2011).
+    ///
+    /// The option goes by its label, never by a key: the Host finds it in the
+    /// question it holds under `attention_id`, and types that option's key
+    /// only while exactly that question is pending, takes one option, stands
+    /// whole and untouched on the terminal, and no one has typed since it was
+    /// raised. Otherwise nothing is written and the answer is refused
+    /// `attention_changed`. Answered with a
+    /// `conversation::HubAgentPromptResult`. Only this hub's own paired phones
+    /// may send it, and only where the catalog entry carries
+    /// `question_answer`. A desktop that predates it reads it as
+    /// [`Self::Unsupported`].
+    AgentQuestionAnswerV1 {
+        /// The catalog entry's box, as `Attach` names it.
+        box_id: String,
+        /// The catalog entry's workspace, as for `ConversationTranscriptV1`.
+        workspace_id: String,
+        session_id: String,
+        /// The provider process the person was looking at.
+        expected_terminal_epoch: String,
+        /// The Host's identity of the question the card shows.
+        attention_id: String,
+        /// The question's text, as the card shows it.
+        question: String,
+        /// The picked option's label, as the card shows it.
+        option: String,
+    },
     /// Accept or decline a server key that waits on the person
     /// (`ssh_key_ask.rs`). Only this hub's own paired phones may send it, and
     /// only where the catalog says `ssh_key_answer`. Answered with an
@@ -1276,6 +1304,19 @@ mod tests {
             workspace_id: "workspace-1".to_string(),
             session_id: "session-1".to_string(),
         };
+        let pick = HubRequest::AgentQuestionAnswerV1 {
+            box_id: "this-laptop".to_string(),
+            workspace_id: "workspace-1".to_string(),
+            session_id: "session-1".to_string(),
+            expected_terminal_epoch: "terminal-1".to_string(),
+            attention_id: "attention-8".to_string(),
+            question: "Which database?".to_string(),
+            option: "SQLite".to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(&pick).expect("to value")["kind"],
+            "agent_question_answer_v1"
+        );
         assert_eq!(
             serde_json::to_value(&answer).expect("to value")["kind"],
             "agent_approval_answer_v1"
@@ -1284,7 +1325,7 @@ mod tests {
             serde_json::to_value(&watch).expect("to value")["kind"],
             "conversation_watch_v1"
         );
-        for request in [read, prompt, answer, watch] {
+        for request in [read, prompt, answer, pick, watch] {
             let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
             assert_eq!(
                 read_hello(&mut framed.as_slice()).expect("reads").request,

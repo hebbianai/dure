@@ -1,0 +1,69 @@
+import { chatSignIn, chatSignInLabel, type ChatSignIn } from "@/lib/agents/chat/chatSignIn";
+import { PROVIDERS } from "@/lib/agents/providerCatalog";
+import { registeredLoginChoice, registeredLoginDirectory } from "@/lib/agents/registeredLoginAccounts";
+import { createRemoteHmuxShellSession } from "@/lib/hmux/remote/remoteHmuxTerminalSession";
+import { t } from "@/lib/i18n";
+import { hmux } from "@/lib/ipc";
+import { resolveDureBackendSshHost } from "@/lib/ipc/dureBackendRoute";
+import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
+import type { FailedStart } from "@/lib/work/failedStart";
+import { createPersonalTerminalOwnerId } from "@/lib/work/workPersonalTerminal";
+import { createHmuxStandaloneShellSession } from "@/lib/workspace/dock/standaloneShellTerminal";
+import type { AccountProfile, SshHostConfig } from "@/types";
+
+/** Resolve only the Run's own login, never the active project or the last account used. */
+export function startSignIn(
+	start: FailedStart,
+	profile: string,
+	accounts: readonly AccountProfile[],
+	hosts: readonly SshHostConfig[],
+) {
+	if (!start.login || start.onlyRemove || profile !== start.authority.profileId) return;
+	const { provider, referenceId } = start.login;
+	const remote = start.authority.target.source === "ssh";
+	if (remote && !isDureBackendProfileIdV1(profile)) return;
+	const account = !remote && referenceId
+		? accounts.find((item) => item.provider === provider && item.id === referenceId)
+		: undefined;
+	let host: SshHostConfig | undefined;
+	if (remote) {
+		try {
+			host = resolveDureBackendSshHost(start.authority, hosts, (code) => { throw new Error(code); });
+		} catch {
+			// Only a named login can be reached through the backend alone.
+			if (!referenceId) return;
+		}
+	}
+	const action = chatSignIn({
+		provider,
+		referenceId,
+		localAccount: account,
+		remote: remote ? {
+			host,
+			backendProfileId: profile,
+			loginDirectory: referenceId && registeredLoginDirectory(provider, referenceId),
+		} : undefined,
+	});
+	if (!action) return;
+	const named = account ?? (referenceId
+		? registeredLoginChoice(provider, referenceId)
+		: { name: `${PROVIDERS[provider].label} · ${t("common.default")}` });
+	return { action, label: chatSignInLabel(provider, named, remote ? host?.name || profile : undefined) };
+}
+
+/** A one-shot terminal owned solely by this click, even if closed during creation. */
+export async function openStartSignIn(action: ChatSignIn) {
+	const ownerId = createPersonalTerminalOwnerId();
+	if (action.kind === "host_terminal") {
+		const shell = await createRemoteHmuxShellSession({
+			hostId: action.host.id, ownerId, commandLine: action.commandLine,
+		});
+		return { ownerId, sessionId: shell.session.sessionId, binding: shell.binding, close: shell.depart };
+	}
+	const shell = await createHmuxStandaloneShellSession({ commandLine: action.command });
+	const { sessionId, workspaceId } = shell.created;
+	return {
+		ownerId, sessionId, binding: shell.binding,
+		close: () => hmux.terminateStandalone(sessionId, workspaceId),
+	};
+}

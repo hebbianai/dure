@@ -5,6 +5,10 @@
 use super::alerts::AlertOwner;
 use super::chats::BackendChats;
 use crate::HmuxToolchainIdentity;
+use crate::backend_log::{
+    self,
+    event::{AskId, PhoneAnswerKind, PhoneAnswerOutcome, PhoneId, SessionId, phone_answered},
+};
 use crate::host_pass::Nudges;
 use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
 use dure_hub_protocol::conversation::{
@@ -13,8 +17,8 @@ use dure_hub_protocol::conversation::{
 };
 use dure_hub_protocol::watch::Changes;
 use dure_phone_hub::conversation::{
-    ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
-    TranscriptRequest,
+    AnsweredKind, ApprovalAnswerRequest, ConversationSink, ImageRequest, PhoneAnswered,
+    PromptRequest, QuestionAnswerRequest, Refusal, SessionRequest, TranscriptRequest,
 };
 use dure_phone_hub::host::{LocalBox, RecordedConversations};
 use dure_phone_hub::permission::PhonePermission;
@@ -63,7 +67,7 @@ impl LocalBox for BackendBox {
 }
 
 /// This box's conversations as the hub serves them to phones. While the
-/// watch runs, a prompt or an approval answer a phone may have written
+/// watch runs, a prompt or an answer a phone may have written
 /// nudges the Host pass to read that agent, so one the phone set working
 /// moves to the quick pace (#1246 S3 design 6.3).
 pub(super) struct NudgedConversations<S> {
@@ -104,6 +108,33 @@ impl<S: ConversationSink> ConversationSink for NudgedConversations<S> {
         let session_id = request.session_id.clone();
         let result = self.sink.approval_answer(request, permission);
         self.wrote(&session_id, result)
+    }
+
+    fn question_answer(
+        &self,
+        request: QuestionAnswerRequest,
+        permission: &PhonePermission,
+    ) -> HubAgentPromptResult {
+        let session_id = request.session_id.clone();
+        let result = self.sink.question_answer(request, permission);
+        self.wrote(&session_id, result)
+    }
+
+    fn answered(&self, answer: PhoneAnswered<'_>) {
+        backend_log::record(phone_answered(
+            PhoneId::of(answer.device_id),
+            SessionId::of(answer.session_id),
+            AskId::of(answer.attention_id),
+            match answer.kind {
+                AnsweredKind::Approval => PhoneAnswerKind::Approval,
+                AnsweredKind::Question => PhoneAnswerKind::Question,
+            },
+            match answer.state {
+                AgentPromptState::WrittenToPty => PhoneAnswerOutcome::Written,
+                AgentPromptState::Refused => PhoneAnswerOutcome::Refused,
+                AgentPromptState::Unknown => PhoneAnswerOutcome::Unknown,
+            },
+        ));
     }
 
     fn image(&self, request: ImageRequest) -> HubConversationImageResult {

@@ -89,6 +89,23 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		});
 	});
 
+	it("updates the phone title when an unopened Run learns its schedule name", () => {
+		mocks.history = { entries: [], loadState: "ready" };
+		const run = {
+			...agent, name: "scheduled-aaaaaaaaaaaa", nameSupplied: false,
+			worktreePath: `/repo/.worktrees/automation-${"a".repeat(64)}`,
+		};
+		useStore.setState({ agents: [run] });
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const title = () => lastSent(send).placements["hmux-1"].title;
+		expect(title()).not.toContain("automation-");
+		act(() => useStore.setState({ agents: [{ ...run, scheduleName: "Morning triage" }] }));
+		expect(title()).toBe("Morning triage");
+		act(() => useStore.setState({ agents: [{ ...run, scheduleName: "Morning triage", displayName: "Mine" }] }));
+		expect(title()).toBe("Mine");
+	});
+
 	it("keeps both repository readers current without redrawing the window", () => {
 		const status = vi.spyOn(git, "useHubGitStatus").mockImplementation(() => {});
 		const patch = vi.spyOn(diff, "useHubFileDiff").mockImplementation(() => {});

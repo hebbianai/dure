@@ -9,6 +9,7 @@ import {
 	type PendingApproval,
 	parseAgentApprovalRequest,
 } from "@/lib/agents/approvalRequest";
+import { answerableQuestion, type PendingQuestion, parseAgentQuestionRequest } from "@/lib/agents/questionRequest";
 import {
 	currentEpochFailure,
 	type NeedsPerson,
@@ -113,6 +114,10 @@ export interface NeedsYouCard {
 	 * card opens the agent, where the person answers.
 	 */
 	readonly approval?: PendingApproval;
+	/** The terminal agent's one-choice question the card answers in place
+	 * (#2011): the computer carried it whole and takes its answer from the
+	 * phone (`question_answer`). Any other opens the agent. */
+	readonly question?: PendingQuestion;
 	/**
 	 * The request a chat-owned agent waits on, read from its timeline
 	 * (`homeChatRequests.ts`), when this card answers it in place (#2471):
@@ -205,6 +210,19 @@ function answerableApproval(view: HomeRow): PendingApproval | undefined {
 		: undefined;
 }
 
+/** The question a row's computer carried, by the same rule. */
+function questionToAnswer(view: HomeRow): PendingQuestion | undefined {
+	const source = view.row.source;
+	if (source.kind !== "hub" || source.session.question_answer !== true) return undefined;
+	const carried: unknown = source.session.presentation?.question;
+	if (typeof carried !== "object" || carried === null) return undefined;
+	const { attentionId, request } = carried as Record<string, unknown>;
+	const parsed = parseAgentQuestionRequest(request);
+	return typeof attentionId === "string" && attentionId && parsed && answerableQuestion(parsed)
+		? { attentionId, request: parsed }
+		: undefined;
+}
+
 /**
  * Every agent only a person can move forward — an approval, an answer, an
  * error or an unexpected exit — newest wait first.
@@ -234,6 +252,7 @@ export function needsYou(
 		if (need.reason !== "unexpected_exit" && !view.row.source.session.ready)
 			continue;
 		const approval = need.reason === "approval" ? answerableApproval(view) : undefined;
+		const question = status.kind === "input" ? questionToAnswer(view) : undefined;
 		const chatRequest =
 			view.row.source.kind === "hub" && view.row.source.session.agent_chat === true
 				? homeChatRequestFor(status.kind, chatPending?.[view.row.key])
@@ -244,6 +263,7 @@ export function needsYou(
 			view,
 			status,
 			...(approval ? { approval } : {}),
+			...(question ? { question } : {}),
 			...(chatRequest ? { chatRequest } : {}),
 			...(server ? { server } : {}),
 		});

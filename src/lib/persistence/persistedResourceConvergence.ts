@@ -207,6 +207,7 @@ const AGENT_CLIENT_FACTS = [
 	"runParent",
 	"managerChoice",
 	"nameSupplied",
+	"scheduleName",
 	"notificationsMuted",
 	"muteHeld",
 ] as const satisfies readonly (keyof Agent)[];

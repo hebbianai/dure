@@ -2123,6 +2123,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_queue::QUEUED_ORDER,
     crate::agent_read_marks::CREATE_READ_MARKS,
     crate::agent_mutes::CREATE_MUTES,
+    crate::held_agent_starts::CREATE_HELD_STARTS,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
     crate::agent_runtime_checkout::roots::CREATE_ROOTS,
@@ -3898,6 +3899,18 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     90,
                     &statements,
                     "migrate_v89_to_v90",
+                )
+                .await?;
+            }
+            90 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    90,
+                    91,
+                    &[crate::held_agent_starts::CREATE_HELD_STARTS],
+                    "migrate_v90_to_v91",
                 )
                 .await?;
             }

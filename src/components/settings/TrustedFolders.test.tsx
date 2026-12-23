@@ -1,0 +1,69 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TrustedFolders } from "@/components/settings/TrustedFolders";
+import { t } from "@/lib/i18n";
+import type { FolderTrustGrant } from "@/lib/ipc/dureFolderQuestions";
+
+const ipc = vi.hoisted(() => ({
+	given: vi.fn(async (): Promise<unknown[]> => []),
+	takeBack: vi.fn(async (_grant: unknown) => undefined),
+	main: true,
+}));
+vi.mock("@/lib/ipc", async (original) => ({
+	...(await original<typeof import("@/lib/ipc")>()),
+	backendSupports: vi.fn(async () => true),
+}));
+vi.mock("@/lib/ipc/dureFolderQuestions", () => ({
+	folderTrustGiven: ipc.given,
+	takeBackFolderTrust: ipc.takeBack,
+}));
+vi.mock("@/lib/workspace/window/windows", async (original) => ({
+	...(await original<typeof import("@/lib/workspace/window/windows")>()),
+	isMainWindow: () => ipc.main,
+}));
+
+const grant: FolderTrustGrant = {
+	folder: "/work/cedar",
+	provider: "claude",
+	account: null,
+	answeredOn: "window",
+	atMs: 1_790_000_000_000,
+};
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	ipc.main = true;
+});
+afterEach(cleanup);
+
+describe("the folders the person trusted", () => {
+	it("shows nothing where there are none", async () => {
+		const view = render(<TrustedFolders />);
+		await act(async () => undefined);
+		expect(ipc.given).toHaveBeenCalled();
+		expect(view.container.textContent).toBe("");
+	});
+
+	it("names each answer and takes back the one chosen", async () => {
+		ipc.given.mockResolvedValueOnce([grant]);
+		const view = render(<TrustedFolders />);
+		const back = await screen.findByRole("button", {
+			name: t("settings.trustedFolders.takeBackFolder", { folder: grant.folder }),
+		});
+		const text = view.container.textContent ?? "";
+		for (const said of [grant.folder, "Claude", t("agents.folderTrust.ownLogin")])
+			expect(text).toContain(said);
+		await act(async () => fireEvent.click(back));
+		expect(ipc.takeBack).toHaveBeenCalledWith(grant);
+		expect(view.container.textContent).toBe("");
+	});
+
+	it("offers Take back only in the main window, which alone may", async () => {
+		ipc.main = false;
+		ipc.given.mockResolvedValueOnce([grant]);
+		render(<TrustedFolders />);
+		await waitFor(() => expect(document.querySelector("code")?.textContent).toBe(grant.folder));
+		expect(screen.queryByRole("button")).toBeNull();
+	});
+});

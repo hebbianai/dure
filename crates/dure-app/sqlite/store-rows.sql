@@ -399,3 +399,7 @@ UPDATE agents SET given_name = 'agents.given_name', named_by = 'person';
 -- The generated metadata is read from this typed lifecycle payload.
 INSERT INTO agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, item_id, body_json, created_at_ms, turn_id, client_message_id)
 VALUES ('agent_interaction_sessions.interaction_session_id', 'agent_timeline_rows.timeline_epoch', 2, 'indexed-lifecycle', '{"type":"lifecycle","state":"turn_started","detail":null}', 1699999980001, 'indexed-turn', 'indexed-input');
+
+-- step 90 -> 91
+INSERT INTO held_agent_starts (operation_id, folder, prompt, held_at_ms)
+VALUES ('held_agent_starts.operation_id', 'held_agent_starts.folder', 'held_agent_starts.prompt', 1699999980000);

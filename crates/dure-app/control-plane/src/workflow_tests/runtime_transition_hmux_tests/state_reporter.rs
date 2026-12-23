@@ -107,7 +107,53 @@ pub(super) fn report_approval(
     request: hmux_client::AgentApprovalRequest,
     the_dialog_opened: impl FnOnce(),
 ) {
-    let report = |sequence, activity, attention, approval_request| {
+    let detail = Detail {
+        approval_request: Some(request),
+        ..Detail::default()
+    };
+    let attention = hmux_client::AgentRuntimeAttention::ApprovalRequired;
+    report_ask(
+        hmux,
+        source,
+        conversation,
+        attention,
+        detail,
+        the_dialog_opened,
+    );
+}
+
+/// The same of a turn that comes to a question, `request`.
+pub(super) fn report_question(
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    conversation: &str,
+    request: hmux_client::AgentQuestionRequest,
+    the_dialog_opened: impl FnOnce(),
+) {
+    let detail = Detail {
+        question_request: Some(request),
+        ..Detail::default()
+    };
+    let attention = hmux_client::AgentRuntimeAttention::InputRequired;
+    report_ask(
+        hmux,
+        source,
+        conversation,
+        attention,
+        detail,
+        the_dialog_opened,
+    );
+}
+
+fn report_ask(
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    conversation: &str,
+    attention: hmux_client::AgentRuntimeAttention,
+    asked: Detail,
+    the_dialog_opened: impl FnOnce(),
+) {
+    let report = |sequence, activity, attention, detail| {
         report_state(
             hmux,
             source,
@@ -116,12 +162,11 @@ pub(super) fn report_approval(
             false,
             Some(conversation),
             Detail {
-                approval_request,
                 causality: Some(hmux_client::AgentStateReportCausality {
                     sequence,
                     work_id: Some("turn-1".into()),
                 }),
-                ..Detail::default()
+                ..detail
             },
         );
     };
@@ -129,14 +174,14 @@ pub(super) fn report_approval(
         1,
         hmux_client::AgentRuntimeActivity::Working,
         hmux_client::AgentRuntimeAttention::None,
-        None,
+        Detail::default(),
     );
     the_dialog_opened();
     report(
         2,
         hmux_client::AgentRuntimeActivity::Waiting,
-        hmux_client::AgentRuntimeAttention::ApprovalRequired,
-        Some(request),
+        attention,
+        asked,
     );
 }
 
@@ -257,6 +302,7 @@ struct Detail {
     turn_failure: Option<hmux_client::AgentTurnFailure>,
     startup_gate: Option<hmux_client::AgentStartupGate>,
     approval_request: Option<hmux_client::AgentApprovalRequest>,
+    question_request: Option<hmux_client::AgentQuestionRequest>,
     background_work: bool,
     scheduled_only: bool,
     causality: Option<hmux_client::AgentStateReportCausality>,
@@ -274,6 +320,7 @@ fn report_state(
         turn_failure,
         startup_gate,
         approval_request,
+        question_request,
         background_work,
         scheduled_only,
         causality,
@@ -298,7 +345,7 @@ fn report_state(
         hmux_client::ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
         hmux_client::AgentStateReport {
             approval_request,
-            question_request: None,
+            question_request,
             progress: None,
             identity_only: false,
             activity,

@@ -464,6 +464,11 @@
   font-weight: 500;
 }
 
+/* A question keeps its own lines, as on the chat's card. */
+.work-question .needs-you__ask {
+  white-space: pre-wrap;
+}
+
 .work-approval .needs-you__summary,
 .work-approval .needs-you__problem,
 .work-approval .needs-you__elsewhere {

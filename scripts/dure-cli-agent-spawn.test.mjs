@@ -514,6 +514,33 @@ describe("agent spawn query contract", () => {
         `the same command again with --idempotency-key ${value.plan.request.idempotencyKey}, which sends the task.`);
     });
 
+    it("says only the person can trust the folder a Run waits for, and that it goes on by itself", () => {
+      const value = trustGatedNativeReceipt();
+      value.completed.pop();
+      value.state = "retry_required";
+      value.recovery = { kind: "retry_required", stage: "runtime_launch", failed_attempt: 1,
+        error_code: "agent_spawn_waiting_for_folder_trust",
+        error_detail: "waiting for the person to answer in Dure whether to trust /work/cedar" };
+      const { message, detail } = runReceiptSummary(applied(value), headless).error;
+      expect(detail).toContain("/work/cedar");
+      expect(message).toMatch(/only they can answer\. Once they trust it, the agent starts by itself: do not run the command again\./u);
+      expect(message).toContain(`runs show ${value.plan.agentId}`);
+      expect(formatAgentRun(applied(value), { presentation: headless })).toContain(message);
+    });
+
+    it("names the folder the person chose not to trust", () => {
+      const value = trustGatedNativeReceipt();
+      value.state = "failed";
+      value.recovery = { kind: "none" };
+      value.terminalCode = "agent_spawn_folder_not_trusted";
+      value.checkoutRegistration = { instance: { canonicalPath: "/work/cedar" } };
+      expect(runReceiptSummary(applied(value), headless).error.message)
+        .toBe("The agent did not start, because the person chose not to trust /work/cedar. " +
+          "Starting an agent there again asks them again.");
+      delete value.checkoutRegistration;
+      expect(runReceiptSummary(applied(value), headless).error.message).toContain("not to trust its folder.");
+    });
+
     it("leaves what becomes of the task to the detail for a question only the delivery names", async () => {
       const value = trustGatedNativeReceipt();
       delete value.completed[1].evidence.startup_gate;

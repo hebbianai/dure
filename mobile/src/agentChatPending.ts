@@ -93,7 +93,7 @@ export function hasOptionDescriptions(options: readonly AgentChatQuestionOption[
  */
 export function questionOptionButton(
 	option: AgentChatQuestionOption,
-	prefix: "agent-chat" | "needs-you",
+	prefix: "agent-chat" | "needs-you" | "chat-question",
 ): HTMLButtonElement {
 	const description = optionDescription(option);
 	if (!description) {
