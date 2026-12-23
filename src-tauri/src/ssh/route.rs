@@ -9,9 +9,8 @@
 use super::accepted::{DureKeys, Said};
 use super::known_hosts;
 use hmux_ssh_transport::{
-    filed_in, Destination, KnownHost, LearnedRoute, Located,
-    NotLocated, OpenSsh, ProxyRoute, RouteChange,
-    SavedAlias, SavedHost, SshEndpoint, SshTransportError, UntrustedJumpHost,
+    filed_in, Destination, KnownHost, LearnedRoute, Located, NotLocated, OpenSsh, ProxyRoute,
+    RouteChange, SavedAlias, SavedHost, SshEndpoint, SshTransportError, UntrustedJumpHost,
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;

@@ -608,7 +608,10 @@ impl Local {
         let saved = question.saved(&endpoint);
         let mut also_read = Vec::new();
         let algorithms = host_key_algorithms(&[]);
-        let mut key_types = algorithms.iter().map(|name| key_type_of(name)).collect::<Vec<_>>();
+        let mut key_types = algorithms
+            .iter()
+            .map(|name| key_type_of(name))
+            .collect::<Vec<_>>();
         key_types.dedup();
         for key_type in key_types {
             // Each step takes what is left, and none starts with too little.
@@ -624,7 +627,9 @@ impl Local {
                 break;
             };
             let left = deadline.saturating_duration_since(std::time::Instant::now());
-            let of_type = algorithms.iter().filter(|name| key_type_of(name) == key_type);
+            let of_type = algorithms
+                .iter()
+                .filter(|name| key_type_of(name) == key_type);
             let asked = of_type.copied().collect::<Vec<_>>();
             let Ok(key) = read_key(&mut located, &asked, left.min(KEY_TIMEOUT)) else {
                 continue;

@@ -94,7 +94,7 @@ pub use trusted::{
 #[cfg(not(unix))]
 use unsupported::PendingProxy;
 #[cfg(not(unix))]
-pub(crate) use unsupported::{ProxyStream, RouteProcess};
+pub(crate) use unsupported::ProxyStream;
 
 /// How a connection reaches its endpoint.
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
