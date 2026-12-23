@@ -457,10 +457,14 @@ export function sshProfileReferences({ auth, id, trust, ssh }) {
   return { auth: { ...auth }, profileId: id, trust: { ...trust }, ...(ssh && { ssh }) };
 }
 
-/** Which Host and pin a profile names, including profiles without a link. */
+// Keep the catalog's Host index with a selected legacy profile. A symbol
+// follows a profile spread but can never become a field of a JSON write.
+const FOLDED_HOST_IDS = Symbol("foldedHostIds");
+
 export function profileHostLink(profile, loadLink) {
-  if (!profile.ssh) return loadLink(profile.id);
-  return profile.ssh.hostId === undefined ? undefined : profile.ssh;
+  if (profile.ssh) return profile.ssh.hostId === undefined ? undefined : profile.ssh;
+  const link = loadLink(profile.id);
+  return profile[FOLDED_HOST_IDS]?.has(link?.hostId) ? undefined : link;
 }
 
 function parseProfile(value) {
@@ -538,6 +542,11 @@ export function parseBackendProfiles(source) {
     if (profile.default) defaults += 1;
   }
   if (defaults > 1) fail("backend_profiles_default_ambiguous");
+  if (hosts.size) {
+    for (const profile of profiles) {
+      if (profile.transport.kind === "ssh" && !profile.ssh) profile[FOLDED_HOST_IDS] = hosts;
+    }
+  }
   profiles.sort((left, right) =>
     left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
   );
@@ -715,8 +724,6 @@ export function backendProfilesForSshHost(catalog, host, links = new Map()) {
     reachesSshDestination(profile.transport, host),
   );
   const link = (profile) => profileHostLink(profile, (id) => links.get(id));
-  const folded = catalog.profiles.find((profile) => profile.ssh?.hostId === host.id && host.id !== undefined);
-  if (folded) return reaching.filter((profile) => profile === folded);
   const pinned = reaching.filter((profile) => link(profile)?.hostId === host.id);
   return pinned.length > 0 ? pinned : reaching.filter((profile) => !link(profile));
 }

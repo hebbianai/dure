@@ -120,12 +120,16 @@ function resolveCatalogReferences({ auth, profileId, trust }, environment) {
   );
   if (source === null) return null;
   const references = parseBackendSshReferenceCatalog(source);
+  // Check the pins before the identity and route, so a withdrawal keeps
+  // its specific diagnosis even if a second file is unreadable.
   return {
     knownHostsFile: referencePath(references, trust.reference, "known_hosts_file"),
-    identityFile: auth.kind === "identity_file"
-      ? referencePath(references, auth.reference, "identity_file")
-      : undefined,
-    sshConfigAlias: readBackendSshRoute(profileId, environment)?.sshConfigAlias,
+    get identityFile() {
+      return referencePath(references, auth.reference, "identity_file");
+    },
+    get sshConfigAlias() {
+      return readBackendSshRoute(profileId, environment)?.sshConfigAlias;
+    },
   };
 }
 
@@ -135,12 +139,6 @@ function resolveCompatibilityReferences(profileId, environment) {
     knownHostsFile: environment.DURE_BACKEND_KNOWN_HOSTS_FILE,
     identityFile: environment.DURE_BACKEND_IDENTITY_FILE,
   };
-}
-
-function resolveMaterialPaths(auth, profileId, knownHosts, identity) {
-  const resolved = { knownHostsFile: pinnedKnownHosts(profileId, knownHosts) };
-  if (auth.kind === "identity_file") resolved.identityFile = selectBackendSshMaterial(identity);
-  return resolved;
 }
 
 /** What this computer connects an SSH profile with: `pin()` snapshots its
@@ -166,8 +164,10 @@ export function resolveBackendSshReferencesFromEnvironment(
   }
   const paths = ssh ?? resolveCatalogReferences({ auth, profileId, trust }, environment)
     ?? resolveCompatibilityReferences(profileId, environment);
-  const material = resolveMaterialPaths(auth, profileId, paths.knownHostsFile, paths.identityFile);
-  const route = paths.sshConfigAlias && Object.freeze({ sshConfigAlias: paths.sshConfigAlias });
+  const material = { knownHostsFile: pinnedKnownHosts(profileId, paths.knownHostsFile) };
+  if (auth.kind === "identity_file") material.identityFile = selectBackendSshMaterial(paths.identityFile);
+  const { sshConfigAlias } = paths;
+  const route = sshConfigAlias && Object.freeze({ sshConfigAlias });
   return Object.freeze({
     pin: () => pinBackendSshMaterial(material),
     hostKeys: () => material.knownHostsFile.hostKeys,

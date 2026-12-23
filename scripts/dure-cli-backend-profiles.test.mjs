@@ -23,6 +23,7 @@ import {
   MAX_BACKEND_PROFILES_READ_BYTES,
   BackendProfileError,
   backendProfilesForSshHost,
+  profileHostLink,
   sshProfileReferences,
   loadBackendProfiles,
   parseBackendProfiles,
@@ -896,9 +897,19 @@ describe("Dure backend profiles", () => {
     const host = { ...profile.transport, id: shared.hostId };
     const links = new Map([[profile.id, { hostId: "ssh-old" }]]);
     expect(backendProfilesForSshHost(profiles, host, links)).toEqual([profile]);
-    const older = { ...profile, id: "older", ssh: undefined };
-    links.set(older.id, { hostId: shared.hostId });
-    expect(backendProfilesForSshHost(catalog([older, profile]), host, links)).toEqual([profile]);
+    const mixed = parseBackendProfiles(JSON.stringify(catalog([
+      { ...remote, id: "older", ssh: undefined }, remote,
+    ])));
+    const older = selectBackendProfile(mixed, { explicitId: "older" }).profile;
+    const stale = { profileId: older.id, hostId: shared.hostId, generation: shared.generation,
+      instanceId: shared.instanceId, release: shared.release };
+    links.set(older.id, stale);
+    writeFileSync(join(root, "backend-hosts.json"), JSON.stringify({
+      schemaVersion: 1, kind: "dure.backend_hosts", links: [stale],
+    }), { mode: 0o600 });
+    expect(backendProfilesForSshHost(mixed, host, links)).toEqual([profile]);
+    expect(profileHostLink(older, (id) => links.get(id))).toBeUndefined();
+    expect(pinnedInstance(root, older)).toBeNull();
     expect(backendProfilesForSshHost(profiles, { ...host, id: "ssh-old" }, links)).toEqual([]);
     expect(pinnedInstance(root, profile)).toEqual({ instanceId: shared.instanceId, release: shared.release });
     expect(pinnedInstance(root, { ...profile, expected: { generation: "later" } })).toBeNull();
@@ -916,6 +927,17 @@ describe("Dure backend profiles", () => {
     expect(readFileSync(configPath, "utf8")).toBe(original);
     writeFileSync(remote.ssh.knownHostsFile, "# withdrawn\n");
     expect(resolve).toThrow(expect.objectContaining({ code: "backend_transport_host_key_not_pinned" }));
+  });
+
+  it("reports a withdrawn legacy pin even when the route file is unreadable", () => {
+    const root = temporaryRoot();
+    const profile = namedRemoteProfile("remote-a");
+    const paths = writeSshReferenceCatalog(root, [profile.id]);
+    writeFileSync(paths[profile.id].knownHostsFile, "# withdrawn\n");
+    writeFileSync(join(root, "backend-ssh-routes.json"), "invalid", { mode: 0o600 });
+    expect(() => resolveBackendSshReferencesFromEnvironment(
+      sshProfileReferences(profile), { DURE_HOME: root },
+    )).toThrow(expect.objectContaining({ code: "backend_transport_host_key_not_pinned" }));
   });
 
   it("tests a folded profile through the SSH stub without consulting side files or exposing paths", () => {
