@@ -1084,6 +1084,64 @@ async fn a_start_that_failed_before_its_agent_was_registered_keeps_its_name() {
     }
 }
 
+/// The Agent a new one reports to counts as the one who named it. A person who
+/// did says so before the launch, and it stays theirs whatever comes of it.
+#[tokio::test]
+async fn a_person_names_a_planned_agent_that_reports_to_another() {
+    use dure_app::AgentNamedByV1::{Agent, Person};
+    use dure_app::AgentRenameV1::{Named, NamedByPerson, Renamed};
+    let (_root, state, _, _) = backend().await;
+    let mut request = note("reports", json!({"kind":"no_project"}));
+    request["name"] = json!("Phone messages");
+    request["parentClaim"] = json!({"agentId":"agent-lead"});
+    let mut plan = request.clone();
+    plan["prepareOnly"] = json!(true);
+    start(&state, plan).await.unwrap();
+    let run = recorded(&state, "reports").await;
+    let agent = &run.plan.agent_id;
+    let name = async |words: &str, by, initial| {
+        let words = dure_app::AgentNameInputV1::new(words).unwrap();
+        let store = &state.store;
+        store.rename_agent(agent, Some(&words), by, initial).await
+    };
+    for (words, by, initial, answer) in [
+        ("Phone messages", Person, true, Renamed { changed: true }),
+        ("Other", Person, true, Named),
+        ("Other", Agent, false, NamedByPerson),
+        ("Phone messages", Person, false, Renamed { changed: false }),
+    ] {
+        assert_eq!(name(words, by, initial).await.unwrap(), answer, "{words}");
+    }
+
+    on_store(&state, NO_REGISTRATION).await;
+    let failed = start(&state, request).await.unwrap();
+    assert_eq!(failed["receipt"]["state"], "retry_required", "{failed}");
+    on_store(&state, "DROP TRIGGER no_registration").await;
+    let (again, _) = again_from_work(&state, &failed).await;
+    assert_eq!(again["receipt"]["state"], "succeeded", "{again}");
+    let asked = std::slice::from_ref(agent);
+    let named = state.store.given_agent_names(asked).await.unwrap();
+    assert_eq!(named[0].1.as_deref(), Some("Phone messages"));
+    assert_eq!(name("Other", Agent, false).await.unwrap(), NamedByPerson);
+
+    // Nothing will register the Agent of a start that ended.
+    let mut ended = note("ended", json!({"kind":"no_project"}));
+    ended["prepareOnly"] = json!(true);
+    start(&state, ended).await.unwrap();
+    let run = recorded(&state, "ended").await;
+    discard(&state, &json!(run.operation_id)).await.unwrap();
+    let words = dure_app::AgentNameInputV1::new("Late").unwrap();
+    let late = state
+        .store
+        .rename_agent(&run.plan.agent_id, Some(&words), Person, false)
+        .await;
+    assert!(
+        matches!(late, Err(dure_app::DomainStoreErrorV1::NotFound { .. })),
+        "{late:?}"
+    );
+    assert!(kept_names(&state).await.is_empty());
+}
+
 /// A start that ends without registering its Agent leaves no name behind.
 #[tokio::test]
 async fn an_abandoned_start_leaves_no_name() {

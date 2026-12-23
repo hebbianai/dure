@@ -272,23 +272,31 @@ describe("New's shared start adapter", () => {
 		});
 		expect(body).not.toHaveProperty("worktree");
 	});
-	it("keeps a typed name the person's when the agent reports to another", async () => {
+	it("records a typed name as the person's before an agent that reports to another starts", async () => {
+		const named = { name: " Phone messages ", reportsTo: "lead-1" };
+		await startNewAgent(request(named));
+		expect(fixture.rename.mock.calls).toEqual([
+			[
+				route.profileId,
+				{ agentId: "agent-1", name: "Phone messages", initial: true },
+			],
+		]);
+		const [plan, start] = fixture.request.mock.calls;
+		expect(plan?.[1]).toEqual({ ...start?.[1], prepareOnly: true });
+		expect(fixture.rename.mock.invocationCallOrder[0]).toBeLessThan(
+			fixture.request.mock.invocationCallOrder[1] ?? 0,
+		);
+
+		// A backend that can't record it starts the agent all the same.
 		fixture.rename.mockRejectedValueOnce(new Error("Backend too old"));
-		for (const patch of [
-			{ name: " Phone messages ", reportsTo: "lead-1" },
-			{ name: "Phone messages", reportsTo: "lead-1" },
-			{ name: "Phone messages" },
-			{ reportsTo: "lead-1" },
-		])
-			await expect(startNewAgent(request(patch))).resolves.toMatchObject({
-				agentId: "agent-1",
-			});
-		// Given again as the person, after the start and without `by`.
-		const again = [
-			route.profileId,
-			{ agentId: "agent-1", name: "Phone messages" },
-		];
-		expect(fixture.rename.mock.calls).toEqual([again, again]);
+		await startNewAgent(request(named));
+		fixture.request.mockRejectedValueOnce(new Error("Plan refused"));
+		await startNewAgent(request(named));
+		expect(fixture.rename).toHaveBeenCalledTimes(2);
+
+		for (const other of [{ name: "Phone messages" }, { reportsTo: "lead-1" }])
+			await startNewAgent(request(other));
+		expect(fixture.rename).toHaveBeenCalledTimes(2);
 	});
 	it("retains a valid non-success receipt and its stage evidence for the same retry", async () => {
 		fixture.request.mockResolvedValueOnce(

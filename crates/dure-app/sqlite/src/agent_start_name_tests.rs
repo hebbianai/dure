@@ -1,6 +1,6 @@
 use dure_app::{
-    AgentRenameV1, CURRENT_STORE_SCHEMA_VERSION, DomainStore, ProjectIdV1, ProjectRecordV1,
-    ProviderIdV1, WorkspaceIdV1, WorkspaceRecordV1,
+    CURRENT_STORE_SCHEMA_VERSION, DomainStore, ProjectIdV1, ProjectRecordV1, ProviderIdV1,
+    WorkspaceIdV1, WorkspaceRecordV1,
 };
 use tempfile::TempDir;
 

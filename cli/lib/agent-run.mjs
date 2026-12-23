@@ -5,7 +5,7 @@ import {
   agentSpawnQueryExitCode,
   collectAgentSpawnQuery,
 } from "./agent-spawn-query.mjs";
-import { claimStartName } from "./agent-name.mjs";
+import { claimPlannedName } from "./agent-name.mjs";
 import { formatRunReceipt } from "./spawn-receipt-text.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
 import { resolveAppSelectedAccount, selectedAccountNotOnBackend } from "./app-selected-account.mjs";
@@ -402,6 +402,11 @@ export async function collectAgentRun({
     }
   }
 
+  if (parentSource === "explicit" && agentNameSupplied) {
+    await claimPlannedName({ backend, requestBackend: requestBackend ?? performBackendProfileRequest,
+      agentId: previewReport.receipt.plan.agentId, name: agentName });
+  }
+
   // This computer records the Run before its child can act, so that the
   // child's first result finds it (#1799). Without the record, no result of
   // the Run reaches the agent that starts it.
@@ -434,11 +439,6 @@ export async function collectAgentRun({
     verbose,
   });
   const report = hostWarnings.length > 0 ? { ...started, hostWarnings } : started;
-  if (report.receipt?.state === "succeeded" && parentSource === "explicit" && agentNameSupplied) {
-    const unnamed = await claimStartName({ backend, requestBackend: requestBackend ?? performBackendProfileRequest,
-      agentId: report.receipt.plan.agentId, name: agentName });
-    if (unnamed) warn(`${unnamed}\n`);
-  }
   // The agent of this computer that started the Run is introduced to that
   // backend only now that it started there (#1799).
   if (report.receipt?.state === "succeeded" && validSpawnParentClient(parent)) {

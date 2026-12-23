@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
 import { callerAgent } from "./caller-agent.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
-import { dureCommandLine } from "./dure-command-line.mjs";
 import { localBackend } from "./run-parent.mjs";
 
 /** The refusals of a rename, worded for `name`, what the Agent is called now. */
@@ -28,7 +27,7 @@ async function agentAsks({ environment, loadRegistry, callerBackend, requestBack
 /** Renames the Agent `agentId`: as the agent whose shell this is, else as a
  * person. The local backend looks the shell's claim up (callerClaim); a
  * server, which can't, is told `by: "agent"`. `called` words a refusal. */
-export async function requestAgentRename({ backend, requestBackend, agentId, name, called,
+export async function requestAgentRename({ backend, requestBackend, agentId, name, called, initial = false,
   environment = process.env, loadRegistry, callerBackend }) {
   const unsupported = backendCapabilityUnsupported(backend, "agent_name.v1", "keep agent names");
   if (unsupported) return { error: unsupported };
@@ -39,7 +38,8 @@ export async function requestAgentRename({ backend, requestBackend, agentId, nam
   try {
     response = await requestBackend(backend.profile, {
       requestId: randomUUID(), operation: "agent_name.set", requiredCapabilities: ["agent_name.v1"],
-      body: { schemaVersion: 1, agentId, name, ...(caller ? { caller } : {}), ...(byAgent ? { by: "agent" } : {}) },
+      body: { schemaVersion: 1, agentId, name, ...(caller ? { caller } : {}), ...(byAgent ? { by: "agent" } : {}),
+        ...(initial ? { initial } : {}) },
     }, backend.transportOptions);
   } catch (error) {
     const refusal = RENAME_REFUSALS[error?.details?.code];
@@ -53,21 +53,15 @@ export async function requestAgentRename({ backend, requestBackend, agentId, nam
   return { name: result.name, changed: result.changed };
 }
 
-/** Gives a started Agent its `--name` again, as whoever ran the command: with
- * `--parent` the backend takes the parent for the one who named it, and a
- * person's name is only a person's to change (#3745). Resolves to what to tell
- * them when that wasn't recorded; the Agent runs under the name all the same. */
-export async function claimStartName({ backend, requestBackend, agentId, name, environment }) {
-  if (!backend.profile.expected?.capabilities?.includes("agent_name.v1")) return undefined;
-  try {
-    const { error } = await requestAgentRename({ backend, requestBackend, agentId, name, called: name, environment,
-      loadRegistry: () => undefined });
-    if (!error) return undefined;
-  } catch {
-    // Said below: the start itself succeeded.
-  }
-  return `The agent started, but the backend did not record who named it, so another agent can rename it. ` +
-    `To keep the name, run ${dureCommandLine(["runs", "rename", agentId, name])}.`;
+/** Records a person's `--name` as theirs before the planned Run starts: with
+ * `--parent` the backend takes the parent for the one who named it (#3745).
+ * It never replaces a name that is kept already. A backend that can't record
+ * it starts the agent under the name all the same, and so does one that can't
+ * look this shell's claim up: no agent's name is ever said to be a person's. */
+export async function claimPlannedName({ backend, requestBackend, agentId, name, environment = process.env }) {
+  if (!localBackend(backend) && callerClaim(environment)) return;
+  await requestAgentRename({ backend, requestBackend, agentId, name, called: name, environment, initial: true })
+    .catch(() => {});
 }
 
 export function formatAgentRename(report) {

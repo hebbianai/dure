@@ -282,6 +282,7 @@ export const startNewAgent: StartNewAgent = async (request) => {
 		throw cause;
 	}
 	const retained = attempt;
+	await claimPlannedName(attempt.prepared);
 	const call = await createAgentStartClient()
 		.start(attempt.prepared.body, attempt.prepared.route)
 		.catch(async (cause: unknown) => {
@@ -355,6 +356,27 @@ async function folderAnswered(
 	}
 }
 
+/** The backend takes the agent a new one reports to for the one who named it.
+ * A person did, and only a person changes that name, so it is recorded as
+ * theirs once the start is planned and before it launches. A name that is kept
+ * already stands. The agent runs under the name either way: a backend that
+ * can't record this, or refuses the plan, says so in the start itself. */
+async function claimPlannedName({ body, route }: PreparedNewAgent) {
+	const { name, parentClaim } = body;
+	if (!name || !parentClaim) return;
+	try {
+		const { result } = await createAgentStartClient().start(
+			{ ...body, prepareOnly: true },
+			route,
+		);
+		const agentId = asRecord(asRecord(result.receipt)?.plan)?.agentId;
+		if (typeof agentId === "string")
+			await setAgentName(route.profileId, { agentId, name, initial: true });
+	} catch {
+		// The start goes on, and reports what is wrong with it.
+	}
+}
+
 async function completeStart(
 	request: StartNewAgentRequest,
 	start: PreparedNewAgent,
@@ -424,15 +446,6 @@ async function completeStart(
 		(place.kind !== "project" && place.kind !== "no_project")
 	)
 		throw invalidRunReceipt();
-	// The backend takes the agent it reports to for the one who named it. A
-	// person did, and only a person changes that name. The agent runs under it
-	// either way, so a backend that can't say so holds up nothing.
-	const { name, parentClaim } = start.body;
-	if (name && parentClaim)
-		void setAgentName(start.route.profileId, {
-			agentId: plan.agentId,
-			name,
-		}).catch(() => {});
 	const opened = await directConversations().openWith(
 		start.route.profileId,
 		plan.agentId,
