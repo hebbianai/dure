@@ -1513,6 +1513,53 @@ async fn input_behind_a_login_recovery_could_not_reattach_on_waits_on_it_until_s
     }
 }
 
+/// A Resume refused for the session's own login tells what waits on it, as
+/// recovery's refused reattach does (#2662): the input queued for the
+/// runtime reads as waiting on that error, with the runtime's code, instead
+/// of as work. Recovery doesn't run here, so only the Resume can have said it.
+#[tokio::test]
+async fn a_resume_refused_for_the_login_reads_its_queued_input_as_waiting_on_it() {
+    let (_root, mut state, binding, _) =
+        selected_codex_recovery_fixture(AgentExecutionProfileV1::ProviderDefault).await;
+    let _runtime = use_relaunching_runtime(&mut state, &binding, true);
+    queue_input(&state, &binding, "continue the work").await;
+    let read = async || {
+        crate::agent_conversation_activity::observe(
+            &state.store,
+            &state.agent_conversation_runtimes,
+            &binding.agent_id,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    };
+    assert_eq!(read().await.attention, "none");
+
+    let refused = dispatch(&state, &recovery_request(&state, &binding))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "agent_conversation_runtime_unavailable");
+    let login = format!(
+        "login:{}:message-after-exit",
+        binding.runtime.runtime_generation
+    );
+    let waiting = read().await;
+    assert_eq!(
+        (
+            waiting.activity,
+            waiting.attention,
+            waiting.attention_id.as_deref(),
+            waiting.reason_code.as_deref()
+        ),
+        (
+            "waiting",
+            "error",
+            Some(login.as_str()),
+            Some("relaunching_runtime_credential_unavailable")
+        )
+    );
+}
+
 /// A client's recover (the composer's Resume, `dure runs resume`) relaunches
 /// the provider outside runtime recovery. The input that waited for it
 /// starts then, not when the hold on the refused relaunch ends.
