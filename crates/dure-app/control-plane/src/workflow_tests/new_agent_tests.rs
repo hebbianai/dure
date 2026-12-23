@@ -168,7 +168,8 @@ async fn a_registered_project_uses_run_and_keeps_the_persons_first_note_once() {
 
 #[tokio::test]
 async fn an_agent_nobody_named_is_called_by_its_task() {
-    let (_root, state, _, _) = backend().await;
+    let launches = vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed];
+    let (_root, state, _, _) = backend_launching(launches).await;
     let given = async |sent: &Value| {
         let agent = sent["receipt"]["plan"]["agentId"].as_str().unwrap();
         let agent = dure_app::AgentIdV1::new(agent).unwrap();
