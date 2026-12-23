@@ -171,7 +171,6 @@ async fn queued_input_behind_a_failed_login_waits_on_that_error() {
     let login = || {
         Some(crate::runtime_login_failures::LoginFailure {
             reason_code: "managed_provider_credential_unavailable".into(),
-            runtime_generation: chat.binding.runtime.runtime_generation.clone(),
         })
     };
     let mut queued = idle.clone();
