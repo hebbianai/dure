@@ -255,7 +255,6 @@ fn query(
         tls.flush().unwrap();
     });
     let result = hub_client::resolve_session_successor(
-        "hub.invalid:6767",
         Some((&endpoint, "paired-hub")),
         &pin,
         "paired-device-token",

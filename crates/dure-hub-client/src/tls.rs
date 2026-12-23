@@ -2,6 +2,8 @@
 
 use crate::{HubClientError, TimedSocket};
 use dure_hub_protocol::fingerprint;
+use dure_hub_protocol::team::{HELLO_EXPORTER_LABEL, SessionValue};
+use dure_hub_protocol::tls::{TlsInterrupt, TlsReader, TlsWriter};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -9,16 +11,171 @@ use rustls::{
     ClientConfig, ClientConnection, DigitallySignedStruct, PeerIncompatible, SignatureScheme,
     StreamOwned,
 };
-use std::io;
-use std::net::TcpStream;
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
-
-/// A TLS session with the pinned hub that has acknowledged this caller.
-pub type HubStream = StreamOwned<ClientConnection, TcpStream>;
+use std::time::Duration;
 
 /// A TLS session with the pinned hub under a deadline: the one it was dialled
 /// with until the hub acknowledges.
-pub type TimedStream = StreamOwned<ClientConnection, TimedSocket>;
+///
+/// Only [`attach_tls`] makes one, once the hub's certificate was the pinned
+/// one. So whoever takes this type, to send a credential on it, need not ask.
+/// Nobody else can wrap a connection of their own, whose certificate may not
+/// have been checked:
+///
+/// ```compile_fail,E0423
+/// use dure_hub_client::{TimedSocket, TimedStream};
+/// use rustls::{ClientConnection, StreamOwned};
+///
+/// fn unchecked(connection: ClientConnection, socket: TimedSocket) -> TimedStream {
+///     TimedStream(StreamOwned::new(connection, socket))
+/// }
+/// ```
+///
+/// The same lines without this type compile, so it is the type that refuses:
+///
+/// ```
+/// use dure_hub_client::TimedSocket;
+/// use rustls::{ClientConnection, StreamOwned};
+///
+/// fn unchecked(
+///     connection: ClientConnection,
+///     socket: TimedSocket,
+/// ) -> StreamOwned<ClientConnection, TimedSocket> {
+///     StreamOwned::new(connection, socket)
+/// }
+/// ```
+#[derive(Debug)]
+pub struct TimedStream(StreamOwned<ClientConnection, TimedSocket>);
+
+/// A TLS session with the pinned hub, past the deadline it was opened under.
+///
+/// Only [`opened`] makes one, from a [`TimedStream`]:
+///
+/// ```compile_fail,E0423
+/// use dure_hub_client::HubStream;
+/// use rustls::{ClientConnection, StreamOwned};
+/// use std::net::TcpStream;
+///
+/// fn unchecked(connection: ClientConnection, socket: TcpStream) -> HubStream {
+///     HubStream(StreamOwned::new(connection, socket))
+/// }
+/// ```
+///
+/// Here too only the type refuses:
+///
+/// ```
+/// use dure_hub_client::HubStream;
+/// use rustls::{ClientConnection, StreamOwned};
+/// use std::net::TcpStream;
+///
+/// fn unchecked(
+///     connection: ClientConnection,
+///     socket: TcpStream,
+/// ) -> (StreamOwned<ClientConnection, TcpStream>, Option<HubStream>) {
+///     (StreamOwned::new(connection, socket), None)
+/// }
+/// ```
+#[derive(Debug)]
+pub struct HubStream(StreamOwned<ClientConnection, TcpStream>);
+
+/// The session without the deadline it was opened under: from here each read
+/// and write has the protocol's own wait.
+///
+/// [`crate::handshake`] ends with this. The phone, which greets in its own
+/// words, calls it after [`attach_tls`].
+#[must_use]
+pub fn opened(stream: TimedStream) -> HubStream {
+    let StreamOwned { conn, sock } = stream.0;
+    HubStream(StreamOwned::new(conn, sock.opened()))
+}
+
+impl TimedStream {
+    /// What comes next has `budget`, from now.
+    pub(crate) fn allow(&mut self, budget: Duration) {
+        self.0.sock.allow(budget);
+    }
+
+    /// The value a team credential is signed over. Both ends of this session
+    /// derive it, and no other session has it.
+    pub(crate) fn session_value(&self) -> Result<SessionValue, HubClientError> {
+        self.0
+            .conn
+            .export_keying_material(SessionValue::default(), HELLO_EXPORTER_LABEL, None)
+            .map_err(|error| HubClientError::Protocol(error.to_string()))
+    }
+
+    /// End the connection for every handle to it.
+    pub(crate) fn close(&self) {
+        self.0.sock.close();
+    }
+
+    pub(crate) fn closer(&self) -> io::Result<Closer> {
+        self.0.sock.second_handle().map(Closer)
+    }
+}
+
+impl HubStream {
+    /// A handle that ends this connection from another thread.
+    ///
+    /// # Errors
+    /// When the system gives no second handle to the socket.
+    pub fn closer(&self) -> io::Result<Closer> {
+        self.0.sock.try_clone().map(Closer)
+    }
+
+    /// The session as a reader and a writer that do not wait for each other,
+    /// and what interrupts both ([`dure_hub_protocol::tls::split`]).
+    ///
+    /// # Errors
+    /// When the system gives no further handles to the socket.
+    pub fn split(self) -> io::Result<(TlsReader, TlsWriter, TlsInterrupt)> {
+        dure_hub_protocol::tls::split(self.0)
+    }
+}
+
+impl Read for TimedStream {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
+impl Write for TimedStream {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.0.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Read for HubStream {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
+impl Write for HubStream {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.0.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// Ends a connection that another thread waits on.
+pub struct Closer(TcpStream);
+
+impl Closer {
+    /// The waiting read ends. False when the connection was over already.
+    pub fn close(&self) -> bool {
+        self.0.shutdown(Shutdown::Both).is_ok()
+    }
+}
 
 /// The fingerprint of the one certificate a hub is trusted by.
 ///
@@ -53,7 +210,7 @@ impl HubPin {
 /// I/O error, which reads as a lost network.
 ///
 /// TLS 1.3 only. Every hub speaks it, and a credential bound to this session
-/// (the exporter value of `conn.export_keying_material`) needs it.
+/// (`TimedStream::session_value`) needs it.
 ///
 /// # Errors
 /// [`HubClientError::NotThisHub`] when TLS refused the other side,
@@ -68,7 +225,7 @@ pub fn attach_tls(transport: TimedSocket, pin: &HubPin) -> Result<TimedStream, H
             .complete_io(&mut stream.sock)
             .map_err(|error| classify_handshake(&error))?;
     }
-    Ok(stream)
+    Ok(TimedStream(stream))
 }
 
 fn client_config(pin: &HubPin) -> Result<ClientConfig, HubClientError> {

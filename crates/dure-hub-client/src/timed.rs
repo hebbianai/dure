@@ -170,6 +170,24 @@ mod tests {
         }
     }
 
+    /// An open connection has the protocol's wait, whatever was left to open it.
+    #[test]
+    fn an_opened_socket_waits_as_long_as_the_protocol_says() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let stream = TcpStream::connect(listener.local_addr().expect("bound")).expect("connected");
+        let left = Duration::from_millis(100);
+        let mut socket = TimedSocket::new(stream, Instant::now() + left);
+        socket
+            .write_all(b"hello")
+            .expect("written under the deadline");
+
+        let opened = socket.opened();
+
+        let wait = Some(hello::CLIENT_READ_TIMEOUT);
+        assert_eq!(opened.read_timeout().expect("set"), wait);
+        assert_eq!(opened.write_timeout().expect("set"), wait);
+    }
+
     /// The peer answers and goes without reading, so the connection is reset
     /// and the second write fails. Windows drops what had arrived, so there the
     /// read finds the end instead.
