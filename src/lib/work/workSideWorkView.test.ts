@@ -250,7 +250,7 @@ describe("resolveWorkSideWorkSurface", () => {
 		});
 	});
 
-	it("offers Terminal ↔ Chat (without Conversation) for local Antigravity terminal agents", () => {
+	it("offers Conversation but keeps the terminal until Antigravity records its identity", () => {
 		const agy = localManagedAgent({
 			provider: "antigravity",
 			conversationId: undefined,
@@ -267,7 +267,7 @@ describe("resolveWorkSideWorkSurface", () => {
 			kind: "terminal",
 			canOpenLargeWindow: true,
 			presentedView: "terminal",
-			conversationOffered: false,
+			conversationOffered: true,
 			conversationAvailable: false,
 			chatAvailable: true,
 			canSwitchView: true,
