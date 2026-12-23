@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use dure_app::{
-    AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
-    AgentSpawnPromptDigestV1,
+    AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, AgentSpawnJournalReceiptV1,
+    AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnPromptDigestV1,
 };
 use dure_team::host::Settlement;
 use dure_team::id::{AgentRef, ClientId};
@@ -82,6 +82,21 @@ fn name_from_note(note: &str, occupied: &BTreeSet<String>) -> String {
         }
     }
     unreachable!()
+}
+
+/// What an Agent nobody named is called: its task's first line, as many whole
+/// words as a name holds. None where that has no words.
+fn title_from_note(note: &str) -> Option<AgentNameInputV1> {
+    let line = note.lines().find(|line| !line.trim().is_empty())?;
+    let name = AgentNameInputV1::new(line).ok()?;
+    let rest = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut_in_a_word = rest
+        .strip_prefix(name.as_str())
+        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with(' '));
+    match name.as_str().rsplit_once(' ') {
+        Some((whole, _)) if cut_in_a_word => AgentNameInputV1::new(whole).ok(),
+        _ => Some(name),
+    }
 }
 
 /// A draft can show the same naming rule without planning or launching a
@@ -201,6 +216,10 @@ pub(crate) async fn start(
             "agent_spawn_idempotency_conflict",
         ));
     }
+    let title = match incoming.name {
+        Some(_) => None,
+        None => title_from_note(&incoming.note),
+    };
     let name = match (&incoming.name, &existing) {
         (Some(name), _) => name.clone(),
         (None, Some(existing)) => existing.plan.request.agent_name.clone(),
@@ -333,6 +352,17 @@ pub(crate) async fn start(
         crate::folder_questions::UntrustedFolder::Ask,
     )
     .await?;
+    // The Agent is registered now. Its title only labels it, so a store that
+    // can't take it leaves the made-up name.
+    let agent_id = &receipt.plan.agent_id;
+    if let Some(title) = title
+        && let Ok(AgentRenameV1::Renamed { changed: true }) = state
+            .store
+            .rename_agent(agent_id, Some(&title), AgentNamedByV1::Agent, true)
+            .await
+    {
+        state.agent_manager_changes.announce(agent_id);
+    }
     result["place"] = place_projection(&receipt, project.root());
     result["conversation"] = json!({"conversation": conversation, "seq": seq});
     if let Some(project) = planned.get("presentationProject") {
@@ -472,5 +502,23 @@ mod tests {
             "write-the-release-notes-3"
         );
         assert_eq!(name_from_note(" !!! ", &BTreeSet::new()), "agent");
+    }
+
+    #[test]
+    fn a_title_is_the_first_line_in_whole_words() {
+        let title = |note: &str| title_from_note(note).map(|name| name.as_str().to_owned());
+        for (note, expected) in [
+            ("\n  Fix  the login page \nIt loops.", "Fix the login page"),
+            (
+                "Stop the login page from sending people who are signed in back",
+                "Stop the login page from sending people who are signed in",
+            ),
+            ("로그인 화면을 고쳐 줘", "로그인 화면을 고쳐 줘"),
+        ] {
+            assert_eq!(title(note).as_deref(), Some(expected), "{note}");
+        }
+        // One long word is cut where a name ends.
+        assert_eq!(title(&"a".repeat(80)), Some("a".repeat(60)));
+        assert_eq!(title(" \n "), None);
     }
 }
