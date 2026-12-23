@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentApprovalChoice, PendingApproval } from "@/lib/agents/approvalRequest";
+import type { PendingQuestion } from "@/lib/agents/questionRequest";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubProbe, HubProbeSession } from "./ipc";
 
@@ -10,6 +11,7 @@ const native = vi.hoisted(() => ({
 	takeSessionCensus: vi.fn(),
 	hubOpen: vi.fn(),
 	hubAgentApprovalAnswer: vi.fn(),
+	hubAgentQuestionAnswer: vi.fn(),
 	hubAgentChatTimeline: vi.fn(),
 	hubAgentChatAction: vi.fn(),
 	attachHubSession: vi.fn(),
@@ -48,6 +50,20 @@ const approval: PendingApproval = {
 		choices: ["approve", "approve_always", "deny"],
 		dialogName: "approve Bash: cargo test -p dure",
 		whole: true,
+	},
+};
+const question: PendingQuestion = {
+	attentionId: "attention-8",
+	request: {
+		questions: [
+			{
+				header: "Database",
+				question: "Which database should it use?",
+				options: [{ label: "SQLite", description: "One file" }, { label: "Postgres" }],
+				otherAnswer: true,
+			},
+		],
+		dialogName: "Which database should it use?",
 	},
 };
 /** The same approval while its dialog is not on the terminal, or from a
@@ -321,6 +337,32 @@ describe("needsYou", () => {
 		// An approval rides only on the wait it names.
 		const [question] = cardsOf([session("c", "input", { presentation: { approval } })]);
 		expect(question.approval).toBeUndefined();
+	});
+
+	it("answers in place only a one-choice question the computer carried whole and answers from here (#2011)", () => {
+		const asks = (patch: Partial<HubProbeSession>) => cardsOf([session("q", "input", patch)])[0];
+		expect(asks({ question_answer: true, presentation: { question } }).question).toEqual(question);
+
+		const [asked] = question.request.questions;
+		const of = (request: unknown, attentionId = question.attentionId) =>
+			({ question_answer: true, presentation: { question: { attentionId, request } } }) as Partial<HubProbeSession>;
+		for (const patch of [
+			{ presentation: { question } },
+			{ question_answer: true },
+			of(question.request, ""),
+			of({ ...question.request, dialogName: undefined }),
+			of({ ...question.request, questions: [{ ...asked, multiSelect: true }] }),
+			of({ ...question.request, questions: [{ ...asked, options: [] }] }),
+			of({ ...question.request, questions: [asked, { ...asked, question: "And which port?" }] }),
+			of({ questions: "Which?" }),
+		]) {
+			const card = asks(patch);
+			expect(card.status).toEqual({ kind: "input" });
+			expect(card.question).toBeUndefined();
+		}
+		// It rides only on the wait it names.
+		const [blocked] = cardsOf([session("q", "blocked", { question_answer: true, presentation: { question } })]);
+		expect(blocked.question).toBeUndefined();
 	});
 });
 
@@ -1046,6 +1088,83 @@ describe("answering from home", () => {
 		expect(card()?.querySelector(".needs-you__problem")?.textContent).toBe(
 			t("chat.approval.changed"),
 		);
+	});
+
+	describe("a terminal agent's question (#2011)", () => {
+		const asking = (id: string) => session(id, "input", { question_answer: true, presentation: { question } });
+		beforeEach(() => {
+			native.hubOpen.mockResolvedValue(probe([asking("approve-me")]));
+			native.hubAgentQuestionAnswer.mockResolvedValue({ state: "written_to_pty", record_id: "r" });
+		});
+
+		it("shows the whole question, answers past Face ID with the option's label, then the card leaves", async () => {
+			dispose = startApp(root);
+			await settle();
+			expect(card()?.querySelector(".needs-you__header")?.textContent).toBe("Database");
+			expect(card()?.querySelector(".needs-you__ask")?.textContent).toBe("Which database should it use?");
+			expect([...card()!.querySelectorAll(".needs-you__option")].map((option) => option.textContent)).toEqual([
+				"SQLiteOne file",
+				"Postgres",
+			]);
+
+			press("Postgres");
+			await settle();
+			expect(biometric.authenticate).toHaveBeenCalledTimes(1);
+			expect(native.hubAgentQuestionAnswer.mock.calls).toEqual([
+				[
+					"qa-hub",
+					{ boxId: "this-laptop", workspaceId: "qa", sessionId: "approve-me" },
+					"epoch-approve-me",
+					"attention-8",
+					"Which database should it use?",
+					"Postgres",
+				],
+			]);
+			expect(native.hubAgentApprovalAnswer).not.toHaveBeenCalled();
+			expect(card()).toBeNull();
+		});
+
+		it("sends one answer while it is on its way, and none when the sheet is cancelled", async () => {
+			native.hubAgentQuestionAnswer.mockReturnValue(new Promise(() => {}));
+			biometric.authenticate.mockRejectedValueOnce("userCancel");
+			dispose = startApp(root);
+			await settle();
+			press("Postgres");
+			await settle();
+			expect(native.hubAgentQuestionAnswer).not.toHaveBeenCalled();
+
+			press("Postgres");
+			await settle();
+			const options = [...card()!.querySelectorAll<HTMLButtonElement>(".needs-you__option")];
+			expect(options.every((option) => option.disabled)).toBe(true);
+			for (const option of options) option.click();
+			await settle();
+			expect(native.hubAgentQuestionAnswer).toHaveBeenCalledTimes(1);
+		});
+
+		it("asks for Face ID for each of two agents whose questions count to the same id", async () => {
+			native.hubOpen.mockResolvedValue(probe([asking("approve-me"), asking("ask-too")]));
+			dispose = startApp(root);
+			await settle();
+			press("Postgres");
+			await settle();
+			const other = root.querySelector('[data-needs-you="ask-too"]')!;
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			buttonIn(other, "Postgres").click();
+			await settle();
+			expect(biometric.authenticate).toHaveBeenCalledTimes(2);
+			expect(native.hubAgentQuestionAnswer.mock.calls.map((call) => call[1].sessionId)).toEqual(["approve-me", "ask-too"]);
+		});
+
+		it("keeps the card with the reason when the computer refuses the answer", async () => {
+			native.hubAgentQuestionAnswer.mockResolvedValue({ state: "refused", code: "attention_changed" });
+			dispose = startApp(root);
+			await settle();
+			press("Postgres");
+			await settle();
+			expect(card()?.querySelector(".needs-you__problem")?.textContent).toBe(t("chat.approval.changed"));
+			expect(buttonIn(card()!, "Postgres").disabled).toBe(false);
+		});
 	});
 
 	describe("chat-owned agent requests on Home (#2471)", () => {

@@ -694,7 +694,7 @@ export const en: Record<string, string> = {
   "chat.approval.changed": "Not sent: this request was already answered, or the terminal shows something else. Check the terminal.",
   "chat.approval.unavailable": "This request can't be answered from here. Answer it in the terminal.",
   "chat.approval.unconfirmed": "The answer could not be confirmed. Check the terminal before answering again.",
-  "chat.approval.failed": "The answer could not be delivered. Answer it in the terminal.",
+  "chat.approval.failed": "The answer could not be delivered. Try again, or answer it in the terminal.",
   "home.silentComputer": "{computer} isn't sending its agents' state. Open Dure on that computer.",
   "home.phoneUpdate.one": "{computer} has features this version of Dure can't show.",
   "home.phoneUpdate.two": "{first} and {second} have features this version of Dure can't show.",

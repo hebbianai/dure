@@ -51,13 +51,22 @@ export function sendAttachedApprovalAnswer(
 	return pastAttached(attached, home, answer, () => ipc.hubAgentApprovalAnswer(...answer));
 }
 
+/** Picks an option of a terminal agent's question. */
+export function sendQuestionAnswer(
+	gate: ApprovalGate,
+	questionId: string,
+	...answer: QuestionAnswerArgs
+): Promise<Awaited<ReturnType<typeof ipc.hubAgentQuestionAnswer>> | undefined> {
+	return past(gate, questionId, () => ipc.hubAgentQuestionAnswer(...answer));
+}
+
 /** Picks an option of the attached agent's question, by the rule of its
  * approval's answer. */
 export function sendAttachedQuestionAnswer(
 	attached: ApprovalGate | undefined,
 	home: () => ApprovalGate,
 	...answer: QuestionAnswerArgs
-): Promise<Awaited<ReturnType<typeof ipc.hubAgentQuestionAnswer>> | undefined> {
+): ReturnType<typeof sendQuestionAnswer> {
 	return pastAttached(attached, home, answer, () => ipc.hubAgentQuestionAnswer(...answer));
 }
 

@@ -348,7 +348,7 @@ export const ko: Record<string, string> = {
   "chat.approval.changed": "보내지 않았습니다. 이 요청은 이미 답했거나 터미널에 다른 화면이 떠 있습니다. 터미널을 확인하세요.",
   "chat.approval.unavailable": "이 요청은 여기서 답할 수 없습니다. 터미널에서 답하세요.",
   "chat.approval.unconfirmed": "답이 전달됐는지 확인하지 못했습니다. 다시 답하기 전에 터미널을 확인하세요.",
-  "chat.approval.failed": "답을 전달하지 못했습니다. 터미널에서 답하세요.",
+  "chat.approval.failed": "답을 전달하지 못했습니다. 다시 시도하거나 터미널에서 답하세요.",
   "home.silentComputer": "{computer}에서 에이전트 상태를 보내지 않고 있습니다. 그 컴퓨터에서 Dure를 열어 주세요.",
   "home.phoneUpdate.one": "{computer}에 이 버전의 Dure에서 볼 수 없는 기능이 있습니다.",
   "home.phoneUpdate.two": "{first}, {second}에 이 버전의 Dure에서 볼 수 없는 기능이 있습니다.",
