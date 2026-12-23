@@ -27,6 +27,7 @@ vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
 vi.mock("@/lib/quickMessage/quickMessageSettings", () => ({ readSavedSettings: async () => {} }));
 
 import { QuickMessageRoot } from "@/components/quickMessage/QuickMessageRoot";
+import { useQuickMessageWindow } from "@/components/quickMessage/useQuickMessageWindow";
 
 const lead: QuickRecipient = { id: "local\nlead", name: "lead", waits: false, kind: "message", files: true };
 const docs: QuickRecipient = { id: "local\ndocs", name: "docs", waits: false, kind: "opensInDure", files: false };
@@ -188,6 +189,62 @@ describe("the quick message box closes when its window loses the focus (#3098)",
 		expect(quickAsks()[1]).toEqual({ kind: "newAgent" });
 		await focusQuickWindow(false);
 		expect(quickWindow.hide).not.toHaveBeenCalled();
+	});
+});
+
+describe("a Send that waits for a file or a picture is a Send on its way (#3098)", () => {
+	beforeEach(() => setDesktopPlatform("macos"));
+
+	/** The box's window alone, shown and in front, with what it gives the
+	 * box: as the box tells it, in the order a browser runs things, where
+	 * the end of a picture's taking is told before the Send it held goes. */
+	async function windowInFront() {
+		let hook: ReturnType<typeof useQuickMessageWindow> | undefined;
+		function Window() {
+			hook = useQuickMessageWindow("box-1");
+			return null;
+		}
+		render(<Window />);
+		await settleQuickWindow();
+		await answerQuickWindow(state());
+		await focusQuickWindow(true);
+		return () => hook as ReturnType<typeof useQuickMessageWindow>;
+	}
+
+	it("does not close under it when the picture is in and the focus is lost, and closes once that Send will not go", async () => {
+		const box = await windowInFront();
+		act(() => box().taking(true));
+		act(() => box().held(true));
+		await focusQuickWindow(false);
+		act(() => box().taking(false));
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		act(() => box().held(false));
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("hidden with it, still takes a file in and tells the main window, and says it closed once that Send will not go", async () => {
+		const box = await windowInFront();
+		act(() => box().held(true));
+		await becomes("hidden");
+		expect(kinds()).not.toContain("closed");
+		expect(box().takesIn()).toBe(true);
+		act(() => {
+			box().session.attach([{ fileName: "screen.png", mediaType: "image/png", bytes: 3, dataB64: "AQID" }]);
+		});
+		await settleQuickWindow();
+		expect(quickAsks().map((ask) => ask.kind)).toEqual(["attach"]);
+		act(() => box().held(false));
+		await settleQuickWindow();
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+		expect(box().takesIn()).toBe(false);
+	});
+
+	it("hidden with none, takes nothing more in", async () => {
+		const box = await windowInFront();
+		expect(box().takesIn()).toBe(true);
+		await becomes("hidden");
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+		expect(box().takesIn()).toBe(false);
 	});
 });
 
