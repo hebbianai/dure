@@ -7,6 +7,7 @@ import {
 	installAgentRunNameRuntime,
 	listedRunName,
 } from "@/lib/agents/agentRunNameRuntime";
+import { resolveAgentPaneTitle } from "@/lib/workspace/pane/paneTitle";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
 
@@ -97,6 +98,25 @@ function harness(
 }
 
 describe("Run name facts", () => {
+	it("restores the original Run title when the next read no longer lists a deleted schedule", async () => {
+		const original = agent("scheduled-aaaaaaaaaaaa", {
+			canonicalSpawn: run("spawn-a"), nameSupplied: false,
+		});
+		const h = harness([{ ...original, scheduleName: "Morning triage" }], async () => false);
+		const title = (agent: Agent) => resolveAgentPaneTitle({ agent });
+		expect(title(h.agents()[0])).toBe("Morning triage");
+		const dispose = installAgentRunNameRuntime({
+			...h.deps,
+			readName: async (spawn) => listedRunName({
+				runs: [{ operationId: spawn.operationId, agentNameSupplied: false }],
+			}, spawn.operationId),
+		});
+		await settle();
+		expect(title(h.agents()[0])).toBe(title(original));
+		expect(h.agents()[0].name).toBe(original.name);
+		dispose();
+	});
+
 	it("backfills the schedule label by operation even after learning the slug was generated", async () => {
 		const h = harness([agent("scheduled-aaaaaaaaaaaa", {
 			canonicalSpawn: run("spawn-b", "remote"), nameSupplied: false,

@@ -25,11 +25,10 @@ interface RunName {
 	scheduleName?: string;
 }
 
-// An older desktop may already have learned that a scheduled name was made
-// up. Give its Run the same one read as a new one, including after an update.
+// An existing scheduled Run may have gained or lost its label. The main
+// window reads each one once, even if it already knows the slug was generated.
 function needsRunName(agent: Agent): boolean {
-	return agent.nameSupplied === undefined ||
-		(!agent.scheduleName && scheduledRunDigest(agent) !== undefined);
+	return agent.nameSupplied === undefined || scheduledRunDigest(agent) !== undefined;
 }
 
 export interface AgentRunNameRuntimeDependencies {
@@ -71,7 +70,7 @@ export function listedRunName(
 	const label = entry?.scheduleName;
 	return !supplied && typeof label === "string" && label.trim()
 		? { nameSupplied: false, scheduleName: label.trim() }
-		: { nameSupplied: supplied };
+		: { nameSupplied: supplied, scheduleName: undefined };
 }
 
 async function readRunName(
@@ -103,6 +102,7 @@ function recordRunName(
 	const awaiting = (agent: Agent) =>
 		agent.id === agentId &&
 		needsRunName(agent) &&
+		(agent.nameSupplied !== name.nameSupplied || agent.scheduleName !== name.scheduleName) &&
 		sameAgentCanonicalSpawn(agent.canonicalSpawn, run);
 	useStore.setState((state) =>
 		state.agents.some(awaiting)

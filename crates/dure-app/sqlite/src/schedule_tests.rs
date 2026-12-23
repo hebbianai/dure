@@ -296,6 +296,29 @@ async fn deleted_schedule_cannot_admit_a_new_occurrence() {
         .put_schedule(&put_request(), 1_700_000_000_000)
         .await
         .unwrap();
+    store
+        .run_schedule_once(
+            &schedule.schedule_id,
+            1,
+            "manual-before-delete",
+            schedule.updated_at_ms,
+        )
+        .await
+        .unwrap();
+    store
+        .finish_schedule_launch(
+            "manual-before-delete",
+            Some("spawn-before-delete"),
+            None,
+            schedule.updated_at_ms,
+        )
+        .await
+        .unwrap();
+    let operations = [dure_app::OperationIdV1::new("spawn-before-delete").unwrap()];
+    assert_eq!(
+        store.schedule_run_names(&operations).await.unwrap()["spawn-before-delete"],
+        "Morning triage"
+    );
     let deleted = store
         .delete_schedule(
             &ScheduleDeleteRequestV1 {
@@ -309,6 +332,13 @@ async fn deleted_schedule_cannot_admit_a_new_occurrence() {
         .await
         .unwrap();
     assert_eq!(deleted.revision, 2);
+    assert!(
+        store
+            .schedule_run_names(&operations)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         store
             .schedule(&schedule.schedule_id)
