@@ -295,6 +295,51 @@ fn a_codex_rollout_under_an_account_profile_is_found() {
     );
 }
 
+/// An Antigravity account keeps its conversations in its own `.gemini` folder
+/// until it shares the person's.
+#[test]
+fn an_antigravity_conversation_under_an_account_profile_is_found() {
+    let temporary = tempfile::tempdir().unwrap();
+    let locations = locations(&temporary);
+    let conversation_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let directory = temporary
+        .path()
+        .join(".dure/accounts/antigravity-work/.gemini/antigravity-cli/brain")
+        .join(conversation_id)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&directory).unwrap();
+    let steps = [
+        serde_json::json!({ "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "content": "<USER_REQUEST>\nRun the tests\n</USER_REQUEST>" }),
+        serde_json::json!({ "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "content": "All green" }),
+    ];
+    fs::write(
+        directory.join("transcript_full.jsonl"),
+        steps
+            .iter()
+            .map(|step| format!("{step}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+
+    assert!(
+        default_roots_only(&locations)
+            .transcript("antigravity", conversation_id)
+            .is_err(),
+        "the default state root alone misses the profile"
+    );
+    let transcript = locations
+        .transcript("antigravity", conversation_id)
+        .unwrap();
+    assert_eq!(
+        transcript
+            .entries
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Run the tests", "All green"]
+    );
+}
+
 /// A profile whose `projects` is the shared overlay link resolves to the
 /// default directory; it is searched once, and the conversation is found.
 #[cfg(unix)]

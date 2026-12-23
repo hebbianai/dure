@@ -135,6 +135,14 @@ describe("nativeConversationRecord", () => {
 	it("is nothing for a remote, standalone or unsupported terminal", () => {
 		const others: Agent[] = [
 			{ ...recorded, provider: "opencode" },
+			// Its transcript can be read, but Work writes to it first (#3111).
+			{
+				...recorded,
+				provider: "antigravity",
+				runtimeBinding: managedBindingFixture({
+					conversationIdentity: { ...identity, providerId: "antigravity" },
+				}),
+			},
 			{
 				...recorded,
 				sessionKind: "ssh",

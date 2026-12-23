@@ -74,7 +74,7 @@ export type ProviderTranscriptSource = {
 
 /** A conversation whose native CLI transcript this desktop reads itself. */
 export type NativeAgentTranscriptSource = ProviderTranscriptSource & {
-  provider: "claude" | "codex" | "pi";
+  provider: "claude" | "codex" | "pi" | "antigravity";
 };
 
 export type NativeAgentTranscriptSourceResolution =
