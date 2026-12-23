@@ -111,11 +111,11 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 		 * way while it does, so a Send asked for meanwhile waits for them as
 		 * for files read in, and they join the draft the same way. `null`:
 		 * the reading came to nothing, and that Send does not go; the caller
-		 * says why. */
-		takeRead(reading: Promise<Kept[] | null>) {
+		 * says why. Over once they are in the draft, or were left out. */
+		takeRead(reading: Promise<Kept[] | null>): Promise<void> {
 			if (unavailable) onError(unavailable);
 			const ticket = capture.current;
-			if (!ticket || unavailable) return;
+			if (!ticket || unavailable) return Promise.resolve();
 			ticket.pending++;
 			const settled = (files: Kept[] | null) => {
 				if (capture.current !== ticket) return;
@@ -124,7 +124,7 @@ export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload
 				ticket.pending--;
 				settle((current) => current + 1);
 			};
-			void reading.then(settled, () => settled(null));
+			return reading.then(settled, () => settled(null));
 		},
 		inputProps: broughtFiles<HTMLTextAreaElement>(take),
 	};

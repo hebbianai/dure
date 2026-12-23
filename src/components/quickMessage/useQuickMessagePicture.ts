@@ -33,8 +33,9 @@ export function useQuickMessagePicture({
 	/** Whether the box is on screen now. */
 	showing?(): boolean;
 	/** Puts the picture being taken in the draft the way a file being read
-	 * in goes: a Send waits for it. `null`: none was taken. */
-	attach(taking: Promise<ReturnType<typeof quickPictureFile>[] | null>): void;
+	 * in goes: a Send waits for it. `null`: none was taken. Over once it is
+	 * in the draft, or was left out. */
+	attach(taking: Promise<ReturnType<typeof quickPictureFile>[] | null>): Promise<void>;
 	/** A picture is being taken, or that ended, the picture in the draft or
 	 * none taken. */
 	onTaking?(on: boolean): void;
@@ -70,7 +71,7 @@ export function useQuickMessagePicture({
 		now.current.onTaking?.(true);
 		try {
 			const taking = port.take();
-			now.current.attach(
+			const attached = now.current.attach(
 				taking.then((taken) => {
 					if (typeof taken === "string") return null;
 					const theirs = now.current.to() === whom && now.current.showing();
@@ -79,6 +80,7 @@ export function useQuickMessagePicture({
 			);
 			const taken = await taking;
 			if (typeof taken === "string") setNotice(taken);
+			await attached;
 		} finally {
 			busy.current = false;
 			setTaking(false);

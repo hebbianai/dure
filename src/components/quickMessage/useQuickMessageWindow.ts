@@ -45,6 +45,9 @@ export function useQuickMessageWindow(me: string): {
 	 * the draft or none taken: the box does not close under it meanwhile,
 	 * and closes then if its window lost the focus (quickMessageFocus.ts). */
 	taking(on: boolean): void;
+	/** Whether the box is on screen now: what comes for a box the person
+	 * closed, such as a picture still being taken, is not for its draft. */
+	showing(): boolean;
 } {
 	/** Not shown: before its first showing, and from each time it hides. */
 	const hidden = useRef(true);
@@ -264,7 +267,6 @@ export function useQuickMessageWindow(me: string): {
 		},
 		[step],
 	);
-	/** Whether the box is on screen now. */
 	const showing = useCallback(() => !hidden.current, []);
 	return { session, shown, opening, taking, showing };
 }
