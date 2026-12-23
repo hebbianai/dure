@@ -58,9 +58,7 @@ pub async fn hub_host_pairing_offer(
             "" => DEFAULT_RELAY_ENDPOINT.to_owned(),
             endpoint => endpoint.to_owned(),
         },
-        drawn_by: own_certificate(&app)
-            .await
-            .map_err(computer_not_ready)?,
+        drawn_by: own_certificate(&app).await.map_err(computer_not_ready)?,
         profile_id,
     };
     let machine = app
