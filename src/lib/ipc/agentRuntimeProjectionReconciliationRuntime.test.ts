@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, expect, it, vi } from "vitest";
+import { omitRemovedAgentRecords } from "@/lib/agents/removedAgentRecords";
 import { inspectAgentRuntimeProjection } from "@/lib/agents/agentRuntimeProjectionInspection";
 import { installAgentRuntimeProjectionReconciliationRuntime } from "@/lib/agents/agentRuntimeProjectionReconciliationRuntime";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
@@ -177,6 +178,7 @@ function setAgents(
 		agentActivity: {},
 		sessionAgentRuntimeState: {},
 		agentRuntimeLaunchPresentation: {},
+		sessionScheduleNotices: {},
 	});
 }
 
@@ -1042,5 +1044,36 @@ it("rejects an SSH snapshot whose exact backend target was remapped", async () =
 	});
 	await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
 	expect(projectRuntime).not.toHaveBeenCalled();
+	runtime.stop();
+});
+
+it("refreshes a schedule warning's route after reconnect without losing a namesake's warning", async () => {
+	vi.useFakeTimers();
+	const agent = nativeAgent();
+	const other = {
+		...agent,
+		sessionId: "other-session",
+		runtimeBinding: managedBindingFixture({ sessionId: "other-session", backendProfileId: "other", stopFence: stopFenceFixture() }),
+	};
+	setAgents([agent, other]);
+	const scheduleNotice = { state: "failed", revision: 2 } as const;
+	const local = { ...stableNative(agent), scheduleNotice };
+	projectAgentRuntimeTransition(agent.id, local);
+	projectAgentRuntimeTransition(other.id, { ...stableNative(other), scheduleNotice });
+	const notices = () => useStore.getState().sessionScheduleNotices;
+	expect(notices()[agent.sessionId].local.revision).toBe(2);
+	expect(notices()[other.sessionId].other.revision).toBe(2);
+
+	const { inspect, projectRuntime, runtime } = harness();
+	projectRuntime.mockImplementation(projectAgentRuntimeTransition);
+	const routeAuthority = testDureBackendRouteAuthority("backend-1", "generation-2");
+	inspect.mockResolvedValue({ ...local, backend: routeAuthority.backend, routeAuthority });
+	runtime.request({ agentId: agent.id, backendProfileId: "local", origin: "backend", evidence: "resync" });
+	await vi.runAllTimersAsync();
+	expect(notices()[agent.sessionId].local.routeAuthority).toEqual(routeAuthority);
+	expect(notices()[other.sessionId].other.routeAuthority.profileId).toBe("other");
+	const cleaned = omitRemovedAgentRecords(useStore.getState(), new Set([other.id]), new Set([other.sessionId]));
+	expect(cleaned.sessionScheduleNotices[agent.sessionId].local.revision).toBe(2);
+	expect(cleaned.sessionScheduleNotices[other.sessionId]).toBeUndefined();
 	runtime.stop();
 });

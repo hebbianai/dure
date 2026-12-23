@@ -12,6 +12,7 @@ export type RemovedAgentRecordsHost = Pick<
 	SessionRuntimeStoreSlice,
 	| "agentActivity"
 	| "agentRuntimeLaunchPresentation"
+	| "sessionScheduleNotices"
 	| "agentRuntimeRepair"
 	| "sessionAgentRuntimeState"
 	| "sessionAgentRuntimeObservers"
@@ -39,6 +40,7 @@ export function omitRemovedAgentRecords(
 			s.agentRuntimeLaunchPresentation,
 			agentIds,
 		),
+		sessionScheduleNotices: omitRecordKeys(s.sessionScheduleNotices, sessionIds),
 		agentRuntimeRepair: omitRecordKeys(s.agentRuntimeRepair, agentIds),
 		diffComments: omitRecordKeys(s.diffComments, agentIds),
 		sessionAgentRuntimeState: omitRecordKeys(

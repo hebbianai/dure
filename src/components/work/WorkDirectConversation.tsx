@@ -46,6 +46,7 @@ import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
+import { WorkScheduleNotice } from "@/components/work/WorkScheduleNotice";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { useWorkReview } from "@/components/work/WorkReview";
@@ -417,7 +418,7 @@ function WorkConversationHead({
 	const project = useAgentProjectName(agent);
 	const close = useWorkColumnClose();
 	const working = useAgentManagedSummary(agent?.id ?? "")?.working ?? 0;
-	return (
+	const header = (
 		<header
 			ref={headRef}
 			className="@container/chat flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline px-2"
@@ -477,6 +478,7 @@ function WorkConversationHead({
 			)}
 		</header>
 	);
+	return <>{header}<WorkScheduleNotice agent={agent} name={name} /></>;
 }
 
 /** Reads the workspace of the conversation shown from the start again, when

@@ -1,3 +1,4 @@
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { withAgentPinCarried } from "@/lib/agents/agentPin";
 import { projectAgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
@@ -6,6 +7,36 @@ import type { useStore } from "@/store";
 import type { Agent } from "@/types";
 
 type AgentRuntimeStoreState = ReturnType<typeof useStore.getState>;
+
+/** Work can show the same agent id on two backends. Keep each warning
+ * with its own selection, including on a reconnect to the same terminal. */
+function scheduleNoticePatch(
+	state: AgentRuntimeStoreState,
+	current: Agent,
+	projected: Agent,
+	transition: AgentRuntimeActionProjectionV1,
+) {
+	const notices = state.sessionScheduleNotices;
+	const from = agentBackendProfileId(current);
+	const next = transition.interactionProfile === "native_cli" && transition.scheduleNotice;
+	if (!next && !notices[current.sessionId]?.[from]) return {};
+	const sessions = { ...notices };
+	const remaining = omitRecord(notices[current.sessionId] ?? {}, from);
+	if (Object.keys(remaining).length) sessions[current.sessionId] = remaining;
+	else delete sessions[current.sessionId];
+	if (next) {
+		sessions[projected.sessionId] = {
+			...sessions[projected.sessionId],
+			[transition.routeAuthority.profileId]: {
+				...next,
+				ownerKey: agentRuntimePresentationOwnerKey(projected),
+				routeAuthority: transition.routeAuthority,
+				selectionRevision: transition.selectionRevision,
+			},
+		};
+	}
+	return { sessionScheduleNotices: sessions };
+}
 
 /** Projects one committed runtime generation into the IDE store. The backend
  * transition remains authoritative; this only removes presentation records
@@ -60,7 +91,10 @@ export function agentRuntimeTransitionStatePatch(
 	// A transition to another backend takes the agent's pin along: the pin is
 	// kept under the backend that runs the agent (agentPin).
 	const pinnedPanes = withAgentPinCarried(state.pinnedPanes, current, selected);
-	const carriedPin = pinnedPanes === state.pinnedPanes ? {} : { pinnedPanes };
+	const presentation = {
+		...(pinnedPanes === state.pinnedPanes ? {} : { pinnedPanes }),
+		...scheduleNoticePatch(state, current, selected, transition),
+	};
 	const agentRuntimeLaunchPresentation =
 		launchPresentation === state.agentRuntimeLaunchPresentation[current.id]
 			? state.agentRuntimeLaunchPresentation
@@ -102,7 +136,7 @@ export function agentRuntimeTransitionStatePatch(
 	if (transition.interactionProfile !== "native_cli") {
 		return {
 			agents,
-			...carriedPin,
+			...presentation,
 			agentRuntimeLaunchPresentation,
 			agentRuntimeRepair,
 			...retiredProjection,
@@ -116,7 +150,7 @@ export function agentRuntimeTransitionStatePatch(
 	sessionCwd[transition.sessionId] = projected.worktreePath;
 	return {
 		agents,
-		...carriedPin,
+		...presentation,
 		agentRuntimeLaunchPresentation,
 		agentRuntimeRepair,
 		...retiredProjection,
