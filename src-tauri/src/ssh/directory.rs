@@ -1,11 +1,10 @@
 use std::path::Path;
 
+use super::files::Files;
+use super::{exec_once, SshOptions};
+use crate::shell_words;
 use base64::Engine;
 use serde::Serialize;
-use ssh2::Sftp;
-
-use super::{acquire_sftp, exec_once, SshOptions};
-use crate::shell_words;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,7 +68,7 @@ fn join_path(parent: &str, name: &str) -> String {
     )
 }
 
-fn resolve(sftp: &Sftp, path: Option<&str>) -> Result<String, String> {
+fn resolve(sftp: &Files, path: Option<&str>) -> Result<String, String> {
     let requested = path.unwrap_or(".");
     if requested.len() > 32_768 || requested.contains('\0') {
         return Err("Invalid remote directory path".into());
@@ -101,34 +100,23 @@ fn resolve(sftp: &Sftp, path: Option<&str>) -> Result<String, String> {
 }
 
 pub fn browse(opts: &SshOptions, path: Option<&str>) -> Result<DirectoryListing, String> {
-    let sftp = acquire_sftp(opts)?;
-    let path = resolve(&sftp, path)?;
+    Files::of(opts)?.find(|sftp| list(sftp, path))
+}
+
+fn list(sftp: &Files, path: Option<&str>) -> Result<DirectoryListing, String> {
+    let path = resolve(sftp, path)?;
     // Read names separately from local Path components: a POSIX filename may
     // contain backslashes even when the desktop running this adapter is Windows.
-    let mut directory = sftp
-        .opendir(Path::new(&path))
+    let names = sftp
+        .names(Path::new(&path))
         .map_err(|e| format!("List remote directory: {e}"))?;
     let mut entries = Vec::new();
     let mut is_repo = false;
-    loop {
-        let (name, stat) = match directory.readdir() {
-            Ok(entry) => entry,
-            Err(e) if e.code() == ssh2::ErrorCode::Session(-16) => break,
-            Err(e) => return Err(format!("List remote directory: {e}")),
-        };
-        let name = name
-            .to_str()
-            .ok_or("Remote filename is not UTF-8")?
-            .to_owned();
-        if name == "." || name == ".." {
-            continue;
-        }
-        if entries.len() >= 100_000 {
-            return Err("Remote directory contains too many entries".into());
-        }
+    for (name, stat) in names {
+        let name = String::from_utf8(name).map_err(|_| "Remote filename is not UTF-8")?;
         let entry_path = join_path(&path, &name);
         let is_dir = stat.is_dir()
-            || (stat.file_type().is_symlink()
+            || (stat.is_symlink()
                 && sftp
                     .stat(Path::new(&entry_path))
                     .is_ok_and(|target| target.is_dir()));
@@ -174,8 +162,7 @@ fn project_command(path: &str) -> String {
 }
 
 pub fn project(opts: &SshOptions, path: &str) -> Result<ProjectDirectory, String> {
-    let sftp = acquire_sftp(opts)?;
-    let path = resolve(&sftp, Some(path))?;
+    let path = resolve(&Files::of(opts)?, Some(path))?;
     let result = exec_once(opts, &project_command(&path))?;
     if result.code != 0 {
         return Err(format!(

@@ -36,7 +36,7 @@ use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
     fs,
-    io::{Read, Seek},
+    io::Read,
     path::{Path, PathBuf},
     sync::OnceLock,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -45,7 +45,7 @@ use std::{
 use crate::{conv::stamped_cache::StampedCache, usage_cache::FileStamp};
 use transcript_facts::{transcript_cache, TranscriptCache, TranscriptFacts, TranscriptOutcome};
 
-use ssh2::Sftp;
+use crate::ssh::files::{Facts, Files};
 
 const MAX_DISCOVERED_SESSIONS: usize = 200;
 const MAX_PROVIDER_RECORDS: usize = 200;
@@ -530,7 +530,7 @@ fn record(
     })
 }
 
-fn remote_bounded_prefix(sftp: &Sftp, path: &Path, max_bytes: u64) -> Option<String> {
+fn remote_bounded_prefix(sftp: &Files, path: &Path, max_bytes: u64) -> Option<String> {
     let metadata = sftp.stat(path).ok()?;
     if !metadata.is_file() {
         return None;
@@ -539,7 +539,7 @@ fn remote_bounded_prefix(sftp: &Sftp, path: &Path, max_bytes: u64) -> Option<Str
 }
 
 fn remote_prefix_with_size(
-    sftp: &Sftp,
+    sftp: &Files,
     path: &Path,
     size: u64,
     max_bytes: u64,
@@ -547,12 +547,7 @@ fn remote_prefix_with_size(
     if size == 0 {
         return None;
     }
-    let mut bytes = Vec::with_capacity(size.min(max_bytes) as usize);
-    sftp.open(path)
-        .ok()?
-        .take(max_bytes)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    let bytes = sftp.read(path, 0, size.min(max_bytes) as usize).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -560,7 +555,7 @@ fn remote_prefix_with_size(
 /// bytes. `Ok(None)` when no whole record fits in the window; `Err` when the
 /// read failed, as on a dropped session or a timeout.
 fn remote_suffix_with_size(
-    sftp: &Sftp,
+    sftp: &Files,
     path: &Path,
     size: u64,
     max_bytes: u64,
@@ -568,11 +563,8 @@ fn remote_suffix_with_size(
     if size == 0 {
         return Ok(None);
     }
-    let mut file = sftp.open(path).map_err(std::io::Error::from)?;
     let start = size.saturating_sub(max_bytes);
-    file.seek(std::io::SeekFrom::Start(start))?;
-    let mut bytes = Vec::new();
-    file.take(max_bytes).read_to_end(&mut bytes)?;
+    let bytes = sftp.read(path, start, size.min(max_bytes) as usize)?;
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if start > 0 {
         let Some(newline) = text.find('\n') else {
@@ -586,7 +578,7 @@ fn remote_suffix_with_size(
 /// The suffix a details read shows of a remote transcript of `size` bytes:
 /// none when its prefix holds it all, or when the read failed. Details are
 /// read afresh each time they are asked for, so nothing partial is kept.
-fn remote_details_suffix(sftp: &Sftp, path: &Path, size: u64) -> Option<String> {
+fn remote_details_suffix(sftp: &Files, path: &Path, size: u64) -> Option<String> {
     if size <= MAX_REMOTE_PREFIX_BYTES {
         return None;
     }
@@ -958,7 +950,7 @@ struct RemoteClaudeSubagentFile {
 }
 
 fn remote_claude_subagent_files(
-    sftp: &Sftp,
+    sftp: &Files,
     project: &Path,
     conversation_id: &str,
 ) -> Vec<RemoteClaudeSubagentFile> {
@@ -1816,7 +1808,7 @@ struct RemoteClaudeConversation {
 }
 
 fn find_remote_claude_conversation(
-    sftp: &Sftp,
+    sftp: &Files,
     root: &Path,
     conversation_id: &str,
 ) -> Option<RemoteClaudeConversation> {
@@ -1845,7 +1837,7 @@ fn find_remote_claude_conversation(
 }
 
 fn remote_claude_details(
-    sftp: &Sftp,
+    sftp: &Files,
     root: &Path,
     conversation_id: &str,
 ) -> Result<ProviderConversationDetails, String> {
@@ -1913,7 +1905,7 @@ struct RemoteCodexSubagentFile {
 }
 
 fn collect_remote_codex_subagent_files(
-    sftp: &Sftp,
+    sftp: &Files,
     directory: &Path,
     parent_id: &str,
     depth: usize,
@@ -1990,7 +1982,7 @@ fn collect_remote_codex_subagent_files(
 }
 
 fn remote_codex_details(
-    sftp: &Sftp,
+    sftp: &Files,
     root: &Path,
     conversation_id: &str,
 ) -> ProviderConversationDetails {
@@ -2034,7 +2026,7 @@ fn remote_codex_details(
 /// One SSH host's listing: its SFTP loan, where its working directories are,
 /// the oldest activity it lists, and the transcripts read before.
 struct RemoteScan<'a> {
-    sftp: &'a Sftp,
+    sftp: &'a Files,
     host_id: &'a str,
     locations: RemoteLocations<'a>,
     minimum_mtime: u64,
@@ -2047,7 +2039,7 @@ impl RemoteScan<'_> {
     fn transcript(
         &self,
         path: &Path,
-        metadata: &ssh2::FileStat,
+        metadata: &Facts,
         outcome: impl FnOnce(&TranscriptWindows) -> TranscriptOutcome,
     ) -> Option<(TranscriptOutcome, u64)> {
         let mtime = metadata.mtime.unwrap_or(0);
@@ -2620,18 +2612,18 @@ pub fn details_remote(
     if !safe_id(conversation_id) {
         return Err("provider conversation id is invalid".to_string());
     }
-    let sftp = crate::ssh::acquire_sftp(opts)?;
+    let sftp = Files::of(opts)?;
     let home = sftp
         .realpath(Path::new("."))
         .map_err(|error| format!("resolve remote home: {error}"))?;
-    match provider {
+    sftp.find(|sftp| match provider {
         "claude" => remote_claude_details(
-            &sftp,
+            sftp,
             &home.join(".claude/projects"),
             conversation_id,
         ),
         "codex" => Ok(remote_codex_details(
-            &sftp,
+            sftp,
             &home.join(".codex/sessions"),
             conversation_id,
         )),
@@ -2640,7 +2632,7 @@ pub fn details_remote(
             subagents: Vec::new(),
             total_count: 0,
         }),
-    }
+    })
 }
 
 /// Scan bounded provider-owned records through one explicitly registered SSH
@@ -2655,7 +2647,7 @@ pub fn list_remote(
     if !safe_id(host_id) {
         return Err("remote provider history host id is invalid".to_string());
     }
-    let sftp = crate::ssh::acquire_sftp(opts)?;
+    let sftp = Files::of(opts)?;
     let home = sftp
         .realpath(Path::new("."))
         .map_err(|error| format!("resolve remote home: {error}"))?;
@@ -2671,9 +2663,11 @@ pub fn list_remote(
             .saturating_sub(MAX_REMOTE_AGE_SECONDS),
         cache: transcript_cache(),
     };
-    collect_remote_claude(&mut scan, &home.join(".claude/projects"), &mut candidates);
-    collect_remote_codex(&mut scan, &home.join(".codex/sessions"), &mut candidates);
-    Ok(finalize(candidates))
+    sftp.find(|_| {
+        collect_remote_claude(&mut scan, &home.join(".claude/projects"), &mut candidates);
+        collect_remote_codex(&mut scan, &home.join(".codex/sessions"), &mut candidates);
+        Ok(finalize(candidates))
+    })
 }
 
 #[cfg(test)]

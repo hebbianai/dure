@@ -134,7 +134,7 @@ fn quiet_middle_hop(middle_options: &str) -> (Duration, String) {
     let waited = ended.duration_since(went_quiet);
     eprintln!("middle hop {middle_options:?}: failed {waited:?} after going quiet: {ran:?}");
     // The next command connects again, through a link that gets through.
-    assert_eq!(lab.run_command(&opts).unwrap(), "routed");
+    assert_eq!(lab.run_shared(&opts).unwrap(), "routed");
     (waited, ran.unwrap_err())
 }
 
