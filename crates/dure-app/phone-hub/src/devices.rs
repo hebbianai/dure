@@ -1147,12 +1147,13 @@ mod tests {
         assert!(!redeemed(0, false).is_abandoned(now - week * 2));
     }
 
-    /// Lists written before one-time codes still read, and gain nothing.
+    /// Lists written before one-time codes still read, and gain no code: only
+    /// that the phone has connected, once it did.
     #[test]
     fn a_list_from_before_one_time_codes_reads_as_it_was() {
         let root = tempfile::tempdir().unwrap();
         let registry = DeviceRegistry::new(root.path());
-        let written = serde_json::json!({
+        let mut written = serde_json::json!({
             "hub_devices_version": 1,
             "devices": [{ "device_id": "device_1", "label": "Phone", "token": "t" }],
         });
@@ -1164,6 +1165,7 @@ mod tests {
 
         registry.record_connection("device_1").unwrap();
         registry.record_connection("device_gone").unwrap();
+        written["devices"][0]["connected"] = true.into();
 
         assert_eq!(registry.list(None).unwrap()[0].redeemed, None);
         let kept: serde_json::Value =

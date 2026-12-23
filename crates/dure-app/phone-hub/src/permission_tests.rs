@@ -638,7 +638,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             attachments: Vec::new(),
             answers: Some(PersonalAnswers {
                 seq: 1,
-                value: serde_json::from_value(json!({ "kind": "select", "option_ids": ["yes"] }))
+                value: serde_json::from_value(json!({ "kind": "select", "optionIds": ["yes"] }))
                     .unwrap(),
             }),
         };
