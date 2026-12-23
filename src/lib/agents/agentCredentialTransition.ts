@@ -56,6 +56,8 @@ export function requestAgentCredentialTransition({
 }): Promise<AgentCredentialTransitionResult> {
 	return withManagedCredentialSwitchTransition(agentId, async () => {
 		const agent = resolveTargetAgent(agentId, backendProfileId);
+		const movesProvider =
+			targetProviderId !== undefined && targetProviderId !== agent.provider;
 		// A pane is needed only for a native replacement or its deferred queue.
 		const panel = () =>
 			typeof sourcePanelId === "string" ? sourcePanelId : sourcePanelId(agent);
@@ -64,7 +66,7 @@ export function requestAgentCredentialTransition({
 			// switch that waits for a turn can't ask the person later.
 			if (
 				!shareConversations &&
-				!targetProviderId &&
+				!movesProvider &&
 				(await readAccountsToShare(agent, targetCredentialId)).length > 0
 			) {
 				throw sharingNotAgreed();
