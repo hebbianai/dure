@@ -1322,6 +1322,10 @@ impl CatalogSource for LocalSessions {
             rows.asked(rows.now_ms());
         }
         let (mut layout, screen) = self.layout.get_with_screen();
+        if !screen.any() {
+            let agents = layout.agent_ids();
+            layout.name_agents(&self.unplaced.given_names(&agents, UNPLACED_BUDGET));
+        }
         // Chat-owned agents live on the backend, not in Hmux: a census that
         // fails does not take their rows away.
         let chats = self.chats.list(&layout, CHAT_LIST_BUDGET);
