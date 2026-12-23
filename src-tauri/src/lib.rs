@@ -1358,7 +1358,7 @@ async fn usage_recent_snapshot(
     refresh: Option<usage_recent_runtime::UsageRefreshProvider>,
 ) -> Result<usage::UsageRecentSnapshot, String> {
     let refreshed = match refresh {
-        Some(provider) => Some(
+        Some(provider) => {
             collector
                 .refresh(provider, |body| {
                     launch_answers::ask_local_within(
@@ -1368,8 +1368,8 @@ async fn usage_recent_snapshot(
                         account_usage_collector::REFRESH_WITHIN,
                     )
                 })
-                .await,
-        ),
+                .await
+        }
         None => None,
     };
     let runtime = runtime.inner().clone();

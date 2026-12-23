@@ -156,11 +156,7 @@ pub struct UsageRecentSnapshot {
 /// What a manual refresh did, for the words beside the readings it shows
 /// (#3202).
 #[derive(Serialize, Clone, Copy, Debug, PartialEq)]
-#[serde(
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    tag = "outcome"
-)]
+#[serde(rename_all = "camelCase", tag = "outcome")]
 pub enum UsageRefreshOutcome {
     /// The accounts were checked, here or by the backend here: how each
     /// check went is in its reading.
@@ -169,9 +165,8 @@ pub enum UsageRefreshOutcome {
     /// check had not ended when it answered.
     Unreachable,
     /// The backend here checks the accounts and could not be asked to now:
-    /// the readings are its last check's, the newest of which began at
-    /// `checked_at` (Unix seconds), if it ever checked them.
-    ShowedLast { checked_at: Option<u64> },
+    /// the readings are its last check's, whose time they carry.
+    ShowedLast,
 }
 
 /// 하루치 토큰 합계 (히트맵/일일 강도용)

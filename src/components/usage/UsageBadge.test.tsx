@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountLoginUsage } from "@/lib/ipc";
 import type { CodexAccountUsage } from "@/lib/usage/usageAccounts";
+import { refreshProviderUsage } from "@/lib/usage/providerUsageRefresh";
 import { usageDurationLabel } from "@/lib/usage/usageLabels";
 import type { ProviderUsage } from "@/lib/usage/usageMeter";
 import {
@@ -327,40 +328,62 @@ describe("UsageBadge", () => {
 		mockUsage({ usedPercent: 10 }, { usedPercent: 20 });
 		render(<UsageBadge />);
 		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
-		const refresh = await screen.findByRole("button", { name: "새로고침" });
-		const answered = (outcome: unknown) => {
-			const reports = { claude: provider(), codex: provider() };
+		const refresh = (await screen.findByRole("button", {
+			name: "새로고침",
+		})) as HTMLButtonElement;
+		const now = Math.floor(Date.now() / 1000);
+		// The backend's readings, its last check of them `ago` seconds back.
+		const readings = (ago: number) => {
+			const checkedAt = now - ago;
+			const reports = {
+				claude: provider(),
+				codex: provider(),
+				claudeLogins: [
+					servedLogin(null, {
+						capturedAt: checkedAt,
+						source: "check",
+						fiveHour: { usedPercent: 10, resetsAt: null },
+						lastCheck: { checkedAt, error: null },
+					}),
+				],
+			};
+			return { fiveHours: reports, twentyFourHours: reports };
+		};
+		const lastCheck = (ago: string) =>
+			t("usage.source.backendLastCheckAgo", {
+				ago: usageDurationLabel(ago) ?? "",
+			});
+		const answered = async (outcome: unknown) => {
 			usageRefreshMock.mockResolvedValueOnce({
-				fiveHours: reports,
-				twentyFourHours: reports,
+				...readings(2 * 3600),
 				refresh: outcome,
 			});
+			fireEvent.click(refresh);
+			expect(refresh.disabled).toBe(true);
+			await waitFor(() => expect(refresh.disabled).toBe(false));
 		};
-		const checkedAt = Math.floor(Date.now() / 1000) - 2 * 3600;
-		const lastCheck = t("usage.source.backendLastCheckAgo", {
-			ago: usageDurationLabel("2h") ?? "",
-		});
 
 		// It could not be asked to check now: the readings are its last check's.
-		answered({ outcome: "showedLast", checkedAt });
-		fireEvent.click(refresh);
-		expect((await screen.findByRole("status")).textContent).toBe(lastCheck);
+		await answered({ outcome: "showedLast" });
+		expect(screen.getByRole("status").textContent).toBe(lastCheck("2h"));
 		expect(screen.queryByRole("alert")).toBeNull();
+		// As it goes on checking them, the time is its newest check's.
+		usageRefreshMock.mockResolvedValueOnce(readings(60));
+		await act(() => refreshProviderUsage("claude", []));
+		expect(screen.getByRole("status").textContent).toBe(lastCheck("1m"));
 
 		// It checked and could not reach the provider, or had not finished.
-		answered({ outcome: "unreachable" });
-		fireEvent.click(refresh);
-		expect((await screen.findByRole("alert")).textContent).toBe(
+		await answered({ outcome: "unreachable" });
+		expect(screen.getByRole("alert").textContent).toBe(
 			t("usage.source.refreshFailedKeepLast"),
 		);
-		expect(screen.queryByText(lastCheck)).toBeNull();
+		expect(screen.queryByRole("status")).toBeNull();
 
 		// It checked: the readings say how.
-		answered({ outcome: "checked" });
-		fireEvent.click(refresh);
-		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-		expect(screen.queryByText(lastCheck)).toBeNull();
-		expect(usageRefreshMock).toHaveBeenCalledTimes(3);
+		await answered({ outcome: "checked" });
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(usageRefreshMock).toHaveBeenCalledTimes(4);
 	});
 
 	it.each([

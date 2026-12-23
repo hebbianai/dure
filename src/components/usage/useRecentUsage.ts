@@ -38,11 +38,11 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 		null,
 	);
 	// A refresh that showed the last check of this computer's backend, which
-	// checks that provider's accounts and could not be asked to now.
-	const [showedLast, setShowedLast] = useState<{
-		provider: UsageRefreshProvider;
-		checkedAt: number | null;
-	} | null>(null);
+	// checks that provider's accounts and could not be asked to now. Its
+	// time is the readings', which go on as that backend checks them.
+	const [showedLast, setShowedLast] = useState<UsageRefreshProvider | null>(
+		null,
+	);
 	const refresh = useRef<(provider: UsageRefreshProvider) => Promise<void>>(
 		async () => {},
 	);
@@ -85,8 +85,7 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 					// The backend that checks them could not reach the provider,
 					// or had not finished: the same words as a refresh that failed.
 					if (next.refresh?.outcome === "unreachable") setRefreshError(provider);
-					if (next.refresh?.outcome === "showedLast")
-						setShowedLast({ provider, checkedAt: next.refresh.checkedAt });
+					if (next.refresh?.outcome === "showedLast") setShowedLast(provider);
 				}
 			} catch {
 				if (!stop) setRefreshError(provider);
