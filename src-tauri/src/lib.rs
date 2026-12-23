@@ -2600,6 +2600,7 @@ pub fn run() {
             folder_trust::folder_trust_give,
             folder_trust::folder_trust_given,
             folder_trust::folder_trust_take_back,
+            folder_trust::phone::folder_question_names,
             design_mode::design_mode_open_browser,
             design_mode::design_mode_screenshot,
             design_mode::design_mode_close_browser,

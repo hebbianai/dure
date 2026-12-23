@@ -403,8 +403,9 @@ fn a_caller_the_gate_does_not_admit_meets_silence() {
 
 /// The phones pin the same certificate, so a relay can bring a phone's dial to
 /// this link. A phone deletes its pairing on a close in order before any answer,
-/// so it must not get one here. The gate is not asked. Nor is a key answer
-/// taken here: only this home's own paired phones answer a key.
+/// so it must not get one here. The gate is not asked. Nor is an answer to a
+/// server key or a folder taken here: only this home's own paired phones give
+/// one.
 #[test]
 fn a_phone_brought_to_the_team_link_is_cut_off_and_not_told_it_was_removed() {
     let hosted = Hosted::start(|method, _| panic!("{method}"));
@@ -418,7 +419,17 @@ fn a_phone_brought_to_the_team_link_is_cut_off_and_not_told_it_was_removed() {
             accept: true,
         },
     };
-    for request in [HubRequest::Catalog, HubRequest::LaunchOffer, key_answer] {
+    let folder_answer = HubRequest::FolderAnswerV1 {
+        answer: dure_hub_protocol::folder_question::FolderAnswer {
+            operation_id: "start-1".into(),
+            folder: "/Users/dev/outside".into(),
+            provider_id: "claude".into(),
+            account: None,
+            trust: true,
+        },
+    };
+    let reads = [HubRequest::Catalog, HubRequest::LaunchOffer];
+    for request in reads.into_iter().chain([key_answer, folder_answer]) {
         let mut tls = hosted.session();
         let hello = hello::encode_hello_for(&paired, request).unwrap();
         tls.write_all(&hello).and_then(|()| tls.flush()).unwrap();

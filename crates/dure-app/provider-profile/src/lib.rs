@@ -33,7 +33,7 @@ pub mod usage_check;
 
 pub use codex_sandbox::codex_sandboxed_by_settings;
 pub use trust_grants::{
-    FolderTrustGrant, TrustAnsweredOn, folder_trust_grants, grant_folder_trust,
+    AnsweredPhone, FolderTrustGrant, TrustAnsweredOn, folder_trust_grants, grant_folder_trust,
     take_back_folder_trust,
 };
 

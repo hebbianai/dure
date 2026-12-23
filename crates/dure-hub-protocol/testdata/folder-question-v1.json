@@ -1,0 +1,100 @@
+{
+  "about": "Folder questions on the phone (#3460). `published` is what the desktop app hands its hub; `catalog` is what the hub serves its own paired phones after its display filter. A provider's or account's name a phone can't show as written is left out, and its ID stands for it. A question whose folder, Agent or asking Agent can't be shown so is not served: it is answered on the computer. `request` is a phone's answer to the first question; `results` are the answers it can get.",
+  "published": [
+    {
+      "operation_id": "operation-1",
+      "folder": "/Users/dev/clients/northwind/reporting",
+      "provider_id": "antigravity",
+      "provider_name": "Antigravity",
+      "account": "antigravity-1f0c",
+      "account_name": "Work",
+      "agent_name": "report-builder",
+      "asked_by": "planner"
+    },
+    {
+      "operation_id": "operation-2",
+      "folder": "/Users/dev/노트",
+      "provider_id": "claude",
+      "provider_name": "Clau​de",
+      "account": "claude-9ab2",
+      "account_name": "Old‮gro",
+      "agent_name": "notes",
+      "account_gone": true
+    },
+    {
+      "operation_id": "operation-3",
+      "folder": "/Users/dev/in⁧voice",
+      "provider_id": "claude",
+      "agent_name": "invoices"
+    },
+    {
+      "operation_id": "operation-4",
+      "folder": "/Users/dev/invoices",
+      "provider_id": "claude",
+      "agent_name": "invoices",
+      "asked_by": "plan​ner"
+    },
+    {
+      "operation_id": "operation-5",
+      "folder": "/Users/dev/invoices",
+      "provider_id": "claude",
+      "agent_name": "in‮voices"
+    }
+  ],
+  "catalog": {
+    "hub_catalog_version": 5,
+    "sessions": [],
+    "unreachable": [],
+    "folder_questions": [
+      {
+        "operation_id": "operation-1",
+        "folder": "/Users/dev/clients/northwind/reporting",
+        "provider_id": "antigravity",
+        "provider_name": "Antigravity",
+        "account": "antigravity-1f0c",
+        "account_name": "Work",
+        "agent_name": "report-builder",
+        "asked_by": "planner"
+      },
+      {
+        "operation_id": "operation-2",
+        "folder": "/Users/dev/노트",
+        "provider_id": "claude",
+        "account": "claude-9ab2",
+        "agent_name": "notes",
+        "account_gone": true
+      }
+    ],
+    "folder_answer": true
+  },
+  "request": {
+    "kind": "folder_answer_v1",
+    "operation_id": "operation-1",
+    "folder": "/Users/dev/clients/northwind/reporting",
+    "provider_id": "antigravity",
+    "account": "antigravity-1f0c",
+    "trust": true
+  },
+  "results": [
+    {
+      "hub_folder_answer_version": 1,
+      "outcome": "trusted"
+    },
+    {
+      "hub_folder_answer_version": 1,
+      "outcome": "ended"
+    },
+    {
+      "hub_folder_answer_version": 1,
+      "outcome": "stale"
+    },
+    {
+      "hub_folder_answer_version": 1,
+      "outcome": "phone_not_allowed"
+    },
+    {
+      "hub_folder_answer_version": 1,
+      "outcome": "refused"
+    }
+  ]
+}

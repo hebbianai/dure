@@ -529,6 +529,34 @@ fn installed_cli(root: &Path) -> PathBuf {
     cli
 }
 
+/// Only this home's installed copy uses the shorter wait. Check the original
+/// declaration so a change to the CLI's deadlines can't silently skip it.
+fn shorten_cli_wait(root: &Path, module: &str, declaration: &str, ms: u64) {
+    let path = installed_cli(root)
+        .parent()
+        .unwrap()
+        .join("lib")
+        .join(module);
+    let source = fs::read_to_string(&path).unwrap();
+    assert_eq!(source.matches(declaration).count(), 1, "{declaration}");
+    let (name, _) = declaration.split_once(" = ").unwrap();
+    fs::write(
+        path,
+        source.replace(declaration, &format!("{name} = {ms};")),
+    )
+    .unwrap();
+}
+
+fn shorten_takeover_wait(root: &Path) {
+    // Leave time for a full service answer while the successor starts waiting.
+    shorten_cli_wait(
+        root,
+        "local-backend.mjs",
+        "const TAKE_OVER_TIMEOUT_MS = 15_000;",
+        3000,
+    );
+}
+
 fn rewrite_cli_build_identity(
     cli: &Path,
     current_build_id: &str,
@@ -4049,6 +4077,7 @@ fn interrupted_upgrade_resumes_exact_generation_for_checkpoint_and_sessions() {
         .unwrap();
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
+    write_provider_runtime_integration_fixture(root);
     let source_generation = "local-v1-11111111111111111111111111111111";
     let capabilities = vec![
         "agent_checkpoint.binding.ensure",
@@ -4137,11 +4166,22 @@ fn interrupted_upgrade_resumes_exact_generation_for_checkpoint_and_sessions() {
     );
     let delayed_control_plane = root.join("delayed-control-plane");
     let serve_started = root.join("delayed-serve-started");
+    let resume = root.join("resume-serve");
     write_fixture_executable(
         &delayed_control_plane,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = serve ]; then : > '{}'; sleep 5; fi\nexec '{}' \"$@\"\n",
+            r#"#!/bin/sh
+if [ "$1" = serve ]; then
+    : > '{}'
+    while [ ! -f '{}' ]; do
+        [ -d "$DURE_HOME" ] || exit 1
+        sleep 0.02
+    done
+fi
+exec '{}' "$@"
+"#,
             serve_started.display(),
+            resume.display(),
             env!("CARGO_BIN_EXE_dure-control-plane")
         )
         .as_bytes(),
@@ -4169,6 +4209,7 @@ fn interrupted_upgrade_resumes_exact_generation_for_checkpoint_and_sessions() {
         .join(format!("{source_generation}.json"));
     assert!(intent_path.exists());
 
+    fs::write(resume, []).unwrap();
     let sessions = command_with_control_plane(
         root,
         &hmux,

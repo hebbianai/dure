@@ -662,6 +662,15 @@ pub enum HubRequest {
         #[serde(flatten)]
         answer: crate::ssh_key_ask::SshKeyAnswer,
     },
+    /// Trust the folder an agent waits to start in, or end that start
+    /// (`folder_question.rs`). Only this hub's own paired phones may send it,
+    /// and only where the catalog says `folder_answer`. Answered with a
+    /// `folder_question::HubFolderAnswerResult`. A desktop that predates it
+    /// reads it as [`Self::Unsupported`].
+    FolderAnswerV1 {
+        #[serde(flatten)]
+        answer: crate::folder_question::FolderAnswer,
+    },
     /// Change one setting of the desktop's Agent, such as muting its
     /// notifications (`agent_setting.rs`).
     ///

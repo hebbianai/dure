@@ -63,6 +63,65 @@ async fn a_chat_agent_nobody_placed_is_seated_beside_the_kept_sidebar() {
     state.phone_hub.shutdown().await;
 }
 
+/// A name given while the app is closed, as `dure runs rename` gives it, is
+/// what the phone shows (#1978): on a row the sidebar kept, whose title is as
+/// old as the screen that left it, and on one no screen placed. While a screen
+/// is attached its title stands, since it may have a name this backend is
+/// still to hear.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_given_while_the_app_is_closed_reaches_the_phone() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (_conversation, _provider) = chat_coordinator(&state).await;
+    let (state, phone) = hosted(state).await;
+    let title = async || {
+        let catalog = phone.catalog().await;
+        assert_eq!(catalog.chat_sessions[0].agent_id, "chat-coordinator");
+        catalog.chat_sessions[0].display_title.clone().unwrap()
+    };
+    let rename = async |name: &str| {
+        super::agent_name_tests::rename(&state, "chat-coordinator", name, None)
+            .await
+            .unwrap();
+    };
+    assert_eq!(title().await, "Chat coordinator", "nobody named it");
+    rename("Phone messages").await;
+    assert_eq!(title().await, "Phone messages", "with no sidebar");
+
+    let kept = state.phone_hub.kept_layout().await.expect("the hub hosts");
+    kept.publish(sidebar_before());
+    kept.screen_left();
+    assert_eq!(title().await, "Phone messages", "with no seat");
+
+    let mut sidebar = sidebar_before();
+    let seat = &sidebar.placements["session-open"];
+    let seat = SessionPlacement {
+        title: "Login fix".into(),
+        presentation: Some(SessionPresentation {
+            agent_id: Some("chat-coordinator".into()),
+            ..SessionPresentation::default()
+        }),
+        ..seat.clone()
+    };
+    sidebar.placements.insert("chat-coordinator".into(), seat);
+    kept.publish(sidebar);
+    assert_eq!(title().await, "Login fix", "as the open app shows it");
+    kept.screen_left();
+    rename("Release notes").await;
+    assert_eq!(title().await, "Release notes", "over the title it left");
+    let record = state
+        .store
+        .agent(&AgentIdV1::new("chat-coordinator").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        state.phone_hub.agent_name(&state.store, record).await,
+        "Release notes",
+        "a notice names it the same"
+    );
+    state.phone_hub.shutdown().await;
+}
+
 /// A terminal agent is named by the session its current binding names, with
 /// the name its Run was given, its project and its lead. A session no Agent
 /// is bound to, and an id that names no agent, are no agents.

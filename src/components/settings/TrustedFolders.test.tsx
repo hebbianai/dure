@@ -59,6 +59,13 @@ describe("the folders the person trusted", () => {
 		expect(view.container.textContent).toBe("");
 	});
 
+	it("says which phone an answer came from", async () => {
+		const phone = { name: "Dev's phone", deviceId: "device-1" };
+		ipc.given.mockResolvedValueOnce([{ ...grant, phone }]);
+		const view = render(<TrustedFolders />);
+		await waitFor(() => expect(view.container.textContent).toContain(phone.name));
+	});
+
 	it("offers Take back only in the main window, which alone may", async () => {
 		ipc.main = false;
 		ipc.given.mockResolvedValueOnce([grant]);

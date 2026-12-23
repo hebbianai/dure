@@ -15,6 +15,7 @@ use crate::permission::PhonePermission;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::terminal_width::Snapshot;
 use crate::trouble::{HubTrouble, report};
+use dure_hub_protocol::folder_question::HubFolderQuestion;
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::ssh_key_ask::HubSshKeyAsk;
@@ -195,6 +196,12 @@ impl Attachment {
         self.published
             .change(|waiting| waiting.key_asks = Some(asks));
     }
+
+    /// Tell the hub every start that waits for the person to trust its folder.
+    pub fn publish_folder_questions(&self, questions: Vec<HubFolderQuestion>) {
+        self.published
+            .change(|waiting| waiting.folder_questions = Some(questions));
+    }
 }
 
 impl Drop for Attachment {
@@ -274,6 +281,7 @@ struct Waiting {
     offer: Option<HubLaunchOffer>,
     rules: Option<AlertRules>,
     key_asks: Option<Vec<HubSshKeyAsk>>,
+    folder_questions: Option<Vec<HubFolderQuestion>>,
     /// Answers a phone waits for, so they go first.
     rows: VecDeque<FromScreen>,
     closed: bool,
@@ -314,6 +322,9 @@ impl Published {
             }
             if let Some(asks) = waiting.key_asks.take() {
                 return Some(FromScreen::SshKeyAsks { asks });
+            }
+            if let Some(questions) = waiting.folder_questions.take() {
+                return Some(FromScreen::FolderQuestions { questions });
             }
             if let Some(rules) = waiting.rules.take() {
                 return Some(FromScreen::AlertRules { rules });

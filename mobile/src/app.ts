@@ -87,7 +87,8 @@ import { type StructuredTerminalSurface, mountStructuredTerminal } from "./struc
 import { stagePastedImage } from "./terminalPaste";
 import type { ApprovalGate } from "./approvalGate";
 import { ownerGate } from "./ownerGate";
-import { createHomeKeyAnswering } from "./homeKeyAskAnswer";
+import { createHomeAsks } from "./homeAsks";
+import { folderCards } from "./homeFolderQuestion";
 import {
   type BiometricBridge,
   type BiometryKind,
@@ -787,13 +788,12 @@ export function startApp(root: HTMLElement): () => void {
   let homeApprovalGate: ApprovalGate | undefined;
   const homeGate = () => (homeApprovalGate ??= newApprovalGate());
   const say = (banner: string) => setState({ banner });
-  // A key's accept asks for the owner every time, whatever the setting (#1787).
-  const keyAnswering = createHomeKeyAnswering({
+  // A key's accept and a folder's Trust ask for the owner every time, whatever the setting.
+  const asks = createHomeAsks({
     changed: () => !disposed && setState({}),
     approvalGate: homeGate,
-    acceptGate: () => ownerGate({ enabled: () => true, bridge: biometricBridge, say,
-      reason: "home.keyAsk.ownerReason", unavailable: "home.keyAsk.noOwnerCheck",
-      cancelled: "home.keyAsk.ownerCancelled", failed: "home.keyAsk.ownerFailed" }),
+    owner: (words) => ownerGate({ enabled: () => true, bridge: biometricBridge, say, ...words }),
+    report,
     readAgain: () => void (!disposed && readHubs({ fresh: true })),
   });
   /**
@@ -2362,7 +2362,7 @@ export function startApp(root: HTMLElement): () => void {
         ...homeListing(),
         failures: reports ? failures(reports) : [],
         busy: state.censusBusy,
-        approvalAnswers: state.homeApprovals, chatAnswers: home.chatAnswers(), keyAnswers: keyAnswering.answers(),
+        approvalAnswers: state.homeApprovals, chatAnswers: home.chatAnswers(), keyAnswers: asks.keys.answers(), folderAnswers: asks.folders.answersFor(folderCards(Object.values(state.hubSessions))),
         opening: state.opening,
         // The conversation beside the list in a wide window, or under it.
         current: conversationOf(selectedTerminal(state.screen) ?? state.screen) ??
@@ -2399,7 +2399,7 @@ export function startApp(root: HTMLElement): () => void {
         refresh: () => void census(),
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
-        answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: keyAnswering.answer,
+        answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: asks.keys.answer, answerFolder: asks.folders.answer,
         openLink: (url) => void openLink(url),
         dismissPhoneUpdate: (notice) => { savePhoneUpdateDismissal(notice); setState({}); },
       },

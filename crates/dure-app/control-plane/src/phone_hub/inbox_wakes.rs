@@ -82,5 +82,5 @@ async fn told(backend: &ServiceState, reference: &str, most: usize) -> Vec<Inbox
 async fn agent_name(backend: &ServiceState, agent_id: &str) -> Option<String> {
     let agent_id = AgentIdV1::new(agent_id).ok()?;
     let agent = backend.store.agent(&agent_id).await.ok()??;
-    Some(backend.phone_hub.agent_name(agent))
+    Some(backend.phone_hub.agent_name(&backend.store, agent).await)
 }

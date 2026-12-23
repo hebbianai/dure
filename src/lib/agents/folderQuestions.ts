@@ -88,19 +88,28 @@ export async function answerFolderQuestion(
 			other.provider === question.provider &&
 			other.account === question.account,
 	);
-	const receipts = [own];
-	for (const other of others) {
-		// One that fails keeps its card, or its start's own report.
-		const receipt = await settleFolderQuestion(other.operationId, "go_on").catch(() => undefined);
-		if (receipt) receipts.push(receipt);
-	}
-	if (own.state !== "succeeded" && own.state !== "prompt_delivery_uncertain")
+	const receipts: Receipt[] = [own];
+	// One that fails keeps its card, or its start's own report.
+	for (const other of others)
+		receipts.push(await settleFolderQuestion(other.operationId, "go_on").catch(() => undefined));
+	return trustedOutcome(receipts);
+}
+
+type Receipt = Record<string, unknown> | undefined;
+
+/** What Trust came to: the receipt of the start asked about, then those of the
+ * others it let go on. */
+export function trustedOutcome(
+	receipts: readonly Receipt[],
+): Exclude<FolderAnswerOutcome, { kind: "ended" }> {
+	const own = receipts[0];
+	if (own?.state !== "succeeded" && own?.state !== "prompt_delivery_uncertain")
 		return { kind: waitsForFolderTrust(own) ? "still_untrusted" : "failed" };
 	return {
 		kind: "started",
 		agentIds: receipts.flatMap((receipt) => {
-			const agentId = asRecord(receipt.plan)?.agentId;
-			return receipt.state === "succeeded" && typeof agentId === "string" ? [agentId] : [];
+			const agentId = asRecord(receipt?.plan)?.agentId;
+			return receipt?.state === "succeeded" && typeof agentId === "string" ? [agentId] : [];
 		}),
 	};
 }

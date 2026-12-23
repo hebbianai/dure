@@ -86,7 +86,10 @@ async fn live_name(
         .agent(&agent_id)
         .await
         .map_err(|error| BackendDispatchError::from(format!("team_storage_failed: {error}")))?;
-    Ok(record.map(|record| state.phone_hub.agent_name(record)))
+    Ok(match record {
+        Some(record) => Some(state.phone_hub.agent_name(&state.store, record).await),
+        None => None,
+    })
 }
 
 /// Fills in what the core does not know of this backend's agents in a

@@ -8,11 +8,12 @@
 use super::desktop_host::{gateway_within, paste_listed, remembered_boxes};
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_phone_hub::agent_chat::ChatBackend;
+use dure_phone_hub::folder_questions::FolderAnswers;
 use dure_phone_hub::host::{ListedBox, RemoteBoxes};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::screen_link::screen::Answers;
 use dure_phone_hub::screen_link::server_messages::{self, ServerMessages};
-use dure_phone_hub::screen_link::{chats, key_asks, remote_boxes, wire};
+use dure_phone_hub::screen_link::{chats, folder_questions, key_asks, remote_boxes, wire};
 use dure_phone_hub::ssh_key_asks::KeyAnswers;
 use dure_phone_hub::terminal_width::Snapshot;
 use std::os::unix::net::UnixStream;
@@ -31,6 +32,8 @@ pub struct ScreenAnswers {
     pub widths: Box<dyn Fn(Snapshot) + Send + Sync>,
     /// Answers a phone's answer to a server key that waits on the person.
     pub key_answers: Box<dyn KeyAnswers>,
+    /// Answers a phone's answer to whether a folder may be trusted.
+    pub folder_answers: Box<dyn FolderAnswers>,
 }
 
 impl ScreenAnswers {
@@ -52,6 +55,7 @@ impl Answers for ScreenAnswers {
             wire::SERVER_MESSAGES,
             wire::SERVER_MESSAGES_WATCH,
             wire::SSH_KEY_ANSWER,
+            wire::FOLDER_ANSWER,
         ]
         .map(String::from)
         .into()
@@ -92,6 +96,11 @@ impl Answers for ScreenAnswers {
                     self.key_answers.answer(answer, permission)
                 });
             }
+            wire::FOLDER_ANSWER => {
+                folder_questions::answer_folder(stream, |answer, phone, permission| {
+                    self.folder_answers.answer(answer, phone, permission)
+                });
+            }
             // The hub asks only for what `serves` names.
             _ => {}
         }
@@ -127,6 +136,17 @@ mod tests {
             _: &dure_phone_hub::permission::PhonePermission,
         ) -> dure_hub_protocol::ssh_key_ask::HubSshKeyAnswerResult {
             unreachable!("no key is answered")
+        }
+    }
+
+    impl FolderAnswers for NoKeyAnswers {
+        fn answer(
+            &self,
+            _: &dure_hub_protocol::folder_question::FolderAnswer,
+            _: &dure_phone_hub::folder_questions::AnsweringPhone,
+            _: &dure_phone_hub::permission::PhonePermission,
+        ) -> dure_hub_protocol::folder_question::HubFolderAnswerResult {
+            unreachable!("no folder is answered")
         }
     }
 
@@ -183,6 +203,7 @@ mod tests {
             servers: Box::new(NoServers),
             widths: Box::new(|_| {}),
             key_answers: Box::new(NoKeyAnswers),
+            folder_answers: Box::new(NoKeyAnswers),
         };
         // A PNG's signature and the header of a 64×64 image.
         let mut picture = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
@@ -279,6 +300,7 @@ mod tests {
             servers: Box::new(NoServers),
             widths: Box::new(|_| {}),
             key_answers: Box::new(NoKeyAnswers),
+            folder_answers: Box::new(NoKeyAnswers),
         };
         let within = Duration::from_secs(1);
         let asked = Instant::now();
