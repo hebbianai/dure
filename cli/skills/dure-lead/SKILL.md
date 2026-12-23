@@ -112,10 +112,11 @@ gh api -X PATCH repos/OWNER/REPO/issues/comments/COMMENT_ID -F body=@plan.md   #
 
 ## 3. Dispatch one worker Run per item
 
-Worker name and worktree are the same token, `work-<issue>` (lowercase
-letters, digits, `.`, `_`, `-`; 1–64 characters, starting and ending with a
-letter or digit). The branch becomes `agent/work-<issue>` and the worktree
-`<project>/.worktrees/work-<issue>`.
+Name each worker for its job, in a few plain words such as `Fix login`: that is
+what the person reads in Dure. The issue number goes in the worktree,
+`work-<issue>` (lowercase letters, digits, `.`, `_`, `-`; 1–64 characters,
+starting and ending with a letter or digit). The branch becomes
+`agent/work-<issue>` and the worktree `<project>/.worktrees/work-<issue>`.
 
 Fill the brief in §7 (`<REPO>`, `<N>`, `<BASE>`, `<CHECKS>`, `<MERGE>`) into a
 local UTF-8 file such as `brief-123.md` under 16 KiB. Pass the file directly so
@@ -125,7 +126,7 @@ start the worker.
 ```sh
 gh issue edit 123 --repo OWNER/REPO --add-label lead:claimed
 dure run --project PROJECT_ID --provider claude \
-  --name work-123 --worktree work-123 \
+  --name "Fix login" --worktree work-123 \
   --permission-override bypass_approvals --json \
   --prompt-file brief-123.md
 ```
@@ -141,7 +142,7 @@ Read the receipt before moving on. Exit 0 means setup and prompt delivery
 finished; it does not mean the worker understood anything. Keep, per worker:
 `summary.agentId`, `summary.sessionId`, `summary.workspaceId`, the
 `Retry key:` line from stderr, the issue number and the branch. Those
-identities work without a connected app; names do not.
+identities stay the same; a name can change, and two workers can share one.
 
 **The worker may not have started.** A Claude Run into a worktree the
 selected account has never trusted stops at Claude Code's folder-trust prompt
@@ -168,7 +169,7 @@ lead. Instead:
    Claude accepts a trusted ancestor, so trusting the project root covers every
    `<project>/.worktrees/<name>` under it. Opening one Claude session in the
    project root with the same account and answering the prompt there is
-   enough; so is answering it in the parked worker's pane (`dure read work-123`
+   enough; so is answering it in the parked worker's pane (`dure read AGENT_ID`
    shows it). The receipt's `summary.error.message` (text form: the lines after
    the receipt) gives the `dure attach` and `dure runs open` commands that show
    the person that worker's terminal; pass them on.
@@ -327,7 +328,7 @@ the tracking issue still shows that item as in progress.
   Then `dure wait` again. `hmux_input_draft_pending` means a person is typing
   in that terminal, or it shows them a question, approval, dialog or a list they opened: retry
   later without `--ignore-draft`. If the worker exited,
-  `dure runs resume work-123 --confirm-restart --json` brings the conversation
+  `dure runs resume AGENT_ID --confirm-restart --json` brings the conversation
   back; then send the message. Two rounds without a green run: leave the pull
   request open, comment what is failing, label the issue `needs:founder`, move
   on.
@@ -341,8 +342,8 @@ the tracking issue still shows that item as in progress.
   not decide a disagreement between the reviewer and the issue yourself: label
   the issue `needs:founder` and put the question in a comment.
 - **Worker crashed before a pull request** (`exited`, nothing pushed). Resume
-  it once as above. If that fails, dispatch the item again as `work-123-2` with
-  a new worktree and say so in the issue; the old branch stays for inspection.
+  it once as above. If that fails, dispatch the item again in a new worktree,
+  `work-123-2`, and say so in the issue; the old branch stays for inspection.
 - **Worker is signed out** (`signed_out`, `startupGate: "login"`). Its
   account's sign-in expired. With account recovery on, Dure moves it to the
   next signed-in account and it continues by itself; do not send it work
@@ -464,10 +465,10 @@ Project `<project id>` on `OWNER/REPO` · <k> items · <m> workers started · <p
 
 | Issue | Item | Worker | PR | Result |
 | --- | --- | --- | --- | --- |
-| #123 | <item> | work-123 | #140 merged | done |
-| #124 | <item> | work-124 | #141 open, CI red (<test>) | needs:founder: <question> |
-| #125 | <item> | work-125 | – | not started: folder-trust prompt (see below) |
-| #126 | <item> | work-126 | #142 open, green | awaiting review (review policy) |
+| #123 | <item> | Fix login | #140 merged | done |
+| #124 | <item> | Export to CSV | #141 open, CI red (<test>) | needs:founder: <question> |
+| #125 | <item> | Dark mode | – | not started: folder-trust prompt (see below) |
+| #126 | <item> | Faster search | #142 open, green | awaiting review (review policy) |
 
 ### Needs a person
 - <decision or unblock, with the issue link>
