@@ -119,9 +119,9 @@ struct Signer {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SignedAnswer {
-    pub(super) at_ms: u64,
-    pub(super) key: String,
-    pub(super) signature: String,
+    pub(crate) at_ms: u64,
+    pub(crate) key: String,
+    pub(crate) signature: String,
 }
 
 /// What a Host's backend refuses with while no app's key is there.
