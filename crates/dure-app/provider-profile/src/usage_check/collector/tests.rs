@@ -1370,8 +1370,10 @@ async fn a_hold_ends_when_its_reading_is_a_round_old_or_a_wake_comes() {
         credential_id: Some("counting-a".into()),
         directory: Some(directories[0].clone()),
     };
-    // Two seconds short of a round old: it holds for a second or two.
-    let nearly_a_round_ago = now_secs() - (POLL_INTERVAL.as_secs() - 2);
+    // Four seconds short of a round old: it holds for three or four, by a
+    // clock of whole seconds, so a busy machine's pause before the schedule
+    // starts leaves it holding still.
+    let nearly_a_round_ago = now_secs() - (POLL_INTERVAL.as_secs() - 4);
     accounts.record_result(&account, nearly_a_round_ago, Ok(GatedReading::default()));
     accounts.signals.failing.store(true, Ordering::Relaxed);
     let providers = [&accounts.signals];
