@@ -30,13 +30,15 @@ export interface StartStepFailure {
 	sentence?: string;
 }
 
-const LOGIN_CODES: ReadonlySet<string> = new Set([
+export const START_LOGIN_CODES: ReadonlySet<string> = new Set([
 	...AGENT_LOGIN_FAILURES,
 	...Object.keys(RESUME_LOGIN_REFUSALS),
 ]);
 const RUNTIME_NO_ROOM = "claude_conversation_runtime_no_room";
 const BRANCH_OPEN = "workspace_branch_already_checked_out";
 const FOLDER_GONE = "agent_runtime_workspace_unavailable";
+/** The start waits for the person to trust its folder (#3460). */
+export const FOLDER_WAITING = "agent_spawn_waiting_for_folder_trust";
 const NOT_A_REPOSITORY: ReadonlySet<string> = new Set([
 	"workspace_project_root_invalid",
 	"workspace_repository_unavailable",
@@ -82,7 +84,7 @@ export const startAgainCanHelp = (code: string): boolean =>
 		code === BRANCH_OPEN ||
 		code === FOLDER_GONE ||
 		NOT_A_REPOSITORY.has(code) ||
-		LOGIN_CODES.has(code)
+		START_LOGIN_CODES.has(code)
 	);
 
 function runtimeSentence(
@@ -114,10 +116,11 @@ export function startStepSentence(step: StartStepFailure, hostName: string | nul
 	const said = step.sentence ?? runtimeSentence(step, hostName, t);
 	if (said) return said;
 	const { stage, errorCode, providerId, cloud } = step;
-	if (LOGIN_CODES.has(errorCode)) {
+	if (START_LOGIN_CODES.has(errorCode)) {
 		return t(step.sameAccount ? "agents.startFailure.signInSameAccount" : "agents.startFailure.signIn");
 	}
 	if (errorCode === FOLDER_GONE) return t("agents.startFailure.folderGone");
+	if (errorCode === FOLDER_WAITING) return t("agents.startFailure.folderWaiting");
 	if (stage === "worktree") return worktreeSentence(step, t);
 	if (stage === "prompt_delivery" || stage === "structured_prompt_delivery") {
 		return t("agents.startFailure.messageNotDelivered");

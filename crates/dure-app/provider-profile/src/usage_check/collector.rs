@@ -329,10 +329,26 @@ impl ScheduleSignals {
     }
 }
 
+/// The latest round's result, and when it ended (`now_millis`). By the wall
+/// clock, since a monotonic one stops while the computer sleeps: a round
+/// from before a night's sleep is never a moment ago.
+struct LastRound {
+    round: Round,
+    ended: Option<i64>,
+}
+
+/// Whether a round that ended at `ended` ended less than `within` before
+/// `now`. A clock that went back says no.
+fn ended_within(ended: i64, now: i64, within: Duration) -> bool {
+    now.checked_sub(ended)
+        .and_then(|age| u128::try_from(age).ok())
+        .is_some_and(|age| age < within.as_millis())
+}
+
 /// One provider's accounts and readings inside the shared owner.
 pub struct ProviderAccounts<R: AccountUsageReader> {
     inner: Mutex<AccountsInner<R::Reading>>,
-    refresh: AsyncMutex<Round>,
+    refresh: AsyncMutex<LastRound>,
     signals: ScheduleSignals,
     /// The service could not be reached at the latest check that found out:
     /// a reading clears it, a check that could not reach the service sets
@@ -356,7 +372,10 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     pub fn new(dure_home: Arc<dyn UsageHome>) -> Self {
         Self {
             inner: Mutex::new(AccountsInner::default()),
-            refresh: AsyncMutex::new(Round::Failed),
+            refresh: AsyncMutex::new(LastRound {
+                round: Round::Failed,
+                ended: None,
+            }),
             signals: ScheduleSignals::default(),
             unreachable: AtomicBool::new(false),
             checks_here: watch::Sender::new(true),
@@ -368,10 +387,11 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     /// Whether this host checks the accounts (`true`, as at the start), or
     /// defers to another host that checks the same Dure home. A round under
     /// way stops before its next account, and nothing more of it is kept; a
-    /// host that checks here again checks at once, going on from the
-    /// readings as the file holds them, so the accounts are never checked
-    /// twice over nor left unchecked across the change. Saying the same
-    /// again changes nothing.
+    /// host that checks here again goes on from the readings as the file
+    /// holds them, checking once they are a round old
+    /// ([`Self::readings_hold_for`]), so the accounts are never checked twice
+    /// over nor left unchecked across the change. Saying the same again
+    /// changes nothing.
     pub fn check_here(&self, here: bool) {
         // Under the lock, a record either lands before the change or sees it.
         let mut inner = self.inner.lock().unwrap();
@@ -560,22 +580,84 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             .is_none_or(|attempted_at| now.saturating_sub(attempted_at) > CHECKED_WITHIN.as_secs())
     }
 
+    /// How long the readings in the file still hold, when the last check of
+    /// every account here read it less than a round ago. A host that starts,
+    /// or checks here again after the other host checked, goes on from them
+    /// and checks once the oldest is a round old, instead of checking every
+    /// account again at once (#3202). `None`, to check every account now,
+    /// when one has no such reading: never read, read in another folder, a
+    /// round old, or its last check failed.
+    fn readings_hold_for(&self, now: u64) -> Option<Duration> {
+        let mut inner = self.inner.lock().unwrap();
+        self.load_if_needed(&mut inner);
+        let oldest = inner
+            .accounts
+            .iter()
+            .map(|(key, account)| {
+                inner
+                    .snapshots
+                    .get(key)
+                    .filter(|snapshot| {
+                        snapshot.error.is_none()
+                            && snapshot.profile_directory_name == account.profile_directory_name()
+                    })
+                    .and_then(|snapshot| snapshot.attempted_at)
+            })
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .min()?;
+        let left = POLL_INTERVAL
+            .as_secs()
+            .saturating_sub(now.saturating_sub(oldest));
+        (left > 0).then(|| Duration::from_secs(left))
+    }
+
     /// Check every account now. A refresh requested while one is running
     /// shares that collection's result instead of starting another. A host
     /// that defers checks nothing: its readings are the other host's.
     pub async fn refresh(&self) -> Round {
+        self.refresh_unless_within(Duration::ZERO)
+            .await
+            .unwrap_or(Round::Read)
+    }
+
+    /// [`Self::refresh`], unless a round ended less than `within` ago: that
+    /// round's result answers instead. However many refreshes are asked for,
+    /// as by a button pressed again and again, at most one round runs per
+    /// `within` (#3202). `None` when this host does not check here, or
+    /// stopped during the round: the other host reads the rest, and the
+    /// round stands for no check.
+    pub async fn refresh_unless_within(&self, within: Duration) -> Option<Round> {
         if !self.checks_here() {
-            return Round::Read;
+            return None;
         }
-        let mut result = match self.refresh.try_lock() {
+        let mut last = match self.refresh.try_lock() {
             Ok(guard) => guard,
-            Err(_) => return *self.refresh.lock().await,
+            Err(_) => {
+                let round = self.refresh.lock().await.round;
+                return self.checks_here().then_some(round);
+            }
         };
-        *result = self.collect().await;
+        if last
+            .ended
+            .is_some_and(|ended| ended_within(ended, now_millis(), within))
+        {
+            return Some(last.round);
+        }
+        let round = self.collect().await;
+        if !self.checks_here() {
+            // Not failing here either: the other host checks it.
+            self.signals.failing.store(false, Ordering::Relaxed);
+            return None;
+        }
+        *last = LastRound {
+            round,
+            ended: Some(now_millis()),
+        };
         self.signals
             .failing
-            .store(*result != Round::Read, Ordering::Relaxed);
-        *result
+            .store(round != Round::Read, Ordering::Relaxed);
+        Some(round)
     }
 
     /// Returns once a login renewal under way, if any, has ended. A host that
@@ -588,20 +670,42 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     }
 
     /// Check every account now and then on the schedule, for as long as the
-    /// host runs. `providers` holds every provider's signals, this one's
-    /// included.
+    /// host runs, the first time once the readings in the file are a round
+    /// old ([`Self::readings_hold_for`]). `providers` holds every provider's
+    /// signals, this one's included.
     pub async fn run(&self, providers: &[&ScheduleSignals]) {
         let mut schedule = Schedule::default();
         let mut read = true;
         let mut checks_here = self.checks_here.subscribe();
+        // As it starts, and each time it checks here again, it goes on from
+        // the readings in the file.
+        let mut from_file = true;
         loop {
             // A host that defers waits, taking in the wakes meant for its
             // rounds: none is left to start a second round right after the
             // one it runs when it checks here again.
-            while !self.checks_here() {
+            // Marked seen, so a change it took in here starts nothing later.
+            while !*checks_here.borrow_and_update() {
+                from_file = true;
                 tokio::select! {
                     _ = checks_here.changed() => {}
                     _ = self.signals.wake.notified() => {}
+                }
+            }
+            if std::mem::take(&mut from_file)
+                && let Some(hold) = self.readings_hold_for(now_secs())
+            {
+                // Every account read last time: this provider is not failing,
+                // whatever it was before it deferred.
+                self.signals.failing.store(false, Ordering::Relaxed);
+                tokio::select! {
+                    _ = tokio::time::sleep(hold) => {}
+                    // A changed catalog checks now.
+                    _ = self.signals.wake.notified() => {}
+                    _ = checks_here.changed() => {
+                        from_file = true;
+                        continue;
+                    }
                 }
             }
             let round = self.refresh().await;
@@ -619,7 +723,9 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
                 _ = self.signals.wake.notified() => {}
-                _ = checks_here.changed() => {}
+                // It stopped checking, or stopped and checks again: it goes
+                // on from the file's readings either way.
+                _ = checks_here.changed() => from_file = true,
             }
         }
     }

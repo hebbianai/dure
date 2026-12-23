@@ -28,8 +28,9 @@ const STEPS = [
 	"The build passes on a clean image. Pushing the fix to the branch.",
 ];
 
-/** What the agent asks after its first message (`&asks=one|several`), in the
- * terminal's dialog: one choice, or several questions of every shape. */
+/** What the agent asks after its first message (`&asks=one|pick|several`), in
+ * the terminal's dialog: one choice, the same answered from the phone, or
+ * several questions of every shape. */
 const DATABASE = {
 	header: "Database",
 	question: "Which database should the build image ship?",
@@ -39,8 +40,9 @@ const DATABASE = {
 	],
 	otherAnswer: true,
 } as const;
-const ASKS: Record<"one" | "several", AgentQuestionRequest> = {
+const ASKS: Record<"one" | "pick" | "several", AgentQuestionRequest> = {
 	one: { questions: [DATABASE] },
+	pick: { questions: [DATABASE], dialogName: "answer: Which database?" },
 	several: {
 		questions: [
 			DATABASE,
@@ -250,7 +252,7 @@ const SUMMARIES = [
 export interface ChatFixture {
 	readonly options: Pick<
 		ChatViewOptions,
-		"fetch" | "send" | "watch" | "promptWhileWorking" | "backgroundWork" | "readImage"
+		"fetch" | "send" | "watch" | "promptWhileWorking" | "backgroundWork" | "readImage" | "answerQuestion"
 	>;
 	/** Start the turn; `observe` hears the runtime as it works and ends. */
 	start(observe: (runtime: AgentRuntimeState) => void): void;
@@ -485,6 +487,15 @@ export function createChatFixture({
 				return { state: "written_to_pty" };
 			},
 			promptWhileWorking: whileWorking,
+			// The second option meets a terminal that moved on.
+			...(asks === "pick"
+				? {
+						answerQuestion: async (_attention, _question, option) =>
+							option === DATABASE.options[1].label
+								? { state: "refused", code: "attention_changed" }
+								: { state: "written_to_pty" },
+					}
+				: {}),
 			...(work === "none" ? {} : { backgroundWork: async () => backgroundWork(work) }),
 			watch: async (onNotice) => {
 				listener = onNotice;

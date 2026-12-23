@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 import type { createRunRequester } from "@/lib/ipc/dureAgentRun";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
-import { type FailedStart, readStart, removeStart, retryStart, undelivered } from "@/lib/work/failedStart";
+import { confirmStartLogin, type FailedStart, readStart, removeStart, retryStart, undelivered } from "@/lib/work/failedStart";
 
 type Request = ReturnType<typeof createRunRequester>;
 const backend = { id: "dure-local", generation: "local-v1" };
@@ -50,6 +50,42 @@ const start: FailedStart = {
 };
 
 describe("a start that failed (#3532)", () => {
+	it("checks only the original operation and refuses a login after its Run succeeded", async () => {
+		const request = { agentName: "review", providerId: "codex", executionProfile: { kind: "provider_default" } };
+		const loginStart = { ...start, login: { provider: "codex" as const } };
+		const status = (patch: Record<string, unknown>) => answering({
+			"agent_spawn.status": { schemaVersion: 1, receipt: receipt({
+				plan: { ...receipt().plan, request },
+				recovery: { ...failed, error_code: "codex_app_server_credential_unavailable" },
+				...patch,
+			}) },
+		});
+		const check = status({});
+		await confirmStartLogin(loginStart, check);
+		expect(check).toHaveBeenCalledExactlyOnceWith(
+			"agent_spawn.status", { schemaVersion: 1, operationId: "start-a", includeStart: true }, { kind: "exact", authority },
+		);
+		await expect(confirmStartLogin(loginStart, status({ state: "succeeded", recovery: { kind: "none" } }))).rejects.toThrow();
+		await expect(confirmStartLogin(loginStart, status({ operationId: "other" }))).rejects.toThrow();
+	});
+
+	it("targets only an explicit login in a recoverable launch receipt", async () => {
+		const login = async (executionProfile: unknown, worktree = { kind: "dedicated" }) => {
+			const request = { providerId: "codex", agentName: "review", executionProfile, worktree };
+			const result = await reading({
+				plan: { ...receipt().plan, request },
+				recovery: { ...failed, error_code: "codex_app_server_credential_unavailable" },
+			});
+			return result.is === "failed" ? result.start.login : undefined;
+		};
+		expect(await login({ kind: "provider_default" })).toEqual({ provider: "codex" });
+		expect(await login({ kind: "credential_reference", reference_id: "codex-team", credential_generation: null }))
+			.toEqual({ provider: "codex", referenceId: "codex-team" });
+		expect(await login(undefined)).toBeUndefined();
+		expect(await login({ kind: "credential_reference" })).toBeUndefined();
+		expect(await login({ kind: "provider_default" }, { kind: "cloud" })).toBeUndefined();
+	});
+
 	it("reads the failed step and what another try needs", async () => {
 		expect(await reading()).toEqual({
 			is: "failed",
@@ -81,8 +117,13 @@ describe("a start that failed (#3532)", () => {
 		expect(await reading(patch)).toEqual({ is: "other" });
 	});
 
-	it("leaves only Remove once its Run was ended, so a removal cut short can finish", async () => {
-		const ended = { state: "failed", recovery: { kind: "none" }, terminalCode: "agent_spawn_discarded" };
+	it("is still starting, however long it waits for the person to trust its folder (#3460)", async () => {
+		const waits = { ...failed, stage: "runtime_launch", error_code: "agent_spawn_waiting_for_folder_trust" };
+		expect(await reading({ recovery: waits, updatedAtMs: 1 })).toEqual({ is: "starting" });
+	});
+
+	it.each(["agent_spawn_discarded", "agent_spawn_folder_not_trusted"])("leaves only Remove once its Run ended with %s", async (terminalCode) => {
+		const ended = { state: "failed", recovery: { kind: "none" }, terminalCode };
 		expect(await reading(ended)).toEqual({ is: "failed", start: { ...start, onlyRemove: true } });
 	});
 

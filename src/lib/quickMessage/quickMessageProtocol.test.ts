@@ -51,8 +51,15 @@ describe("readQuickMessageState", () => {
 			},
 		};
 		expect(readQuickMessageState(JSON.parse(JSON.stringify(prompt)))).toEqual(prompt);
+		// A hold that is of the draft's own words says so, and only a hold does.
+		const ofWords = { ...prompt, draft: { ...prompt.draft!, body: "/clear", heldForWords: "/clear" } };
+		expect(readQuickMessageState(JSON.parse(JSON.stringify(ofWords)))).toEqual(ofWords);
+		const { held: _, ...open } = ofWords.draft;
+		expect(readQuickMessageState({ ...prompt, draft: open })?.draft).not.toHaveProperty("heldForWords");
 		for (const draft of [
 			{ ...prompt.draft, held: 3 },
+			{ ...prompt.draft, heldForWords: true },
+			{ ...prompt.draft, heldForWords: 3 },
 			{ ...prompt.draft, failure: "failed" },
 			{ ...prompt.draft, failure: { detail: "backend_unreachable" } },
 			{ ...prompt.draft, failure: { message: "Failed.", over: false } },
@@ -70,6 +77,35 @@ describe("readQuickMessageState", () => {
 		expect(readQuickMessageState(JSON.parse(JSON.stringify(fixed)))).toEqual(fixed);
 		expect(readQuickMessageState({ ...fixed, draft: { ...fixed.draft, readOnly: false } })).toBeUndefined();
 		expect(readQuickMessageState({ ...fixed, applied: { ...fixed.applied, unwritten: "no" } })).toBeUndefined();
+	});
+
+	it("reads the line of what only Dure can do, with Send on or off, and a draft that has none", () => {
+		const waits: QuickMessageState = {
+			...state,
+			recipients: [{ id: "local\nclaude", name: "Claude", waits: true, kind: "prompt", files: true }],
+			chosen: "local\nclaude",
+			draft: { body: "Go on", files: [], sending: false, inDure: "Permission required" },
+		};
+		expect(readQuickMessageState(JSON.parse(JSON.stringify(waits)))).toEqual(waits);
+		const ended: QuickMessageState = { ...waits, draft: { ...waits.draft!, held: "", inDure: "This session ended." } };
+		expect(readQuickMessageState(JSON.parse(JSON.stringify(ended)))).toEqual(ended);
+		// A main window from before the line sends none, and the box shows none:
+		// the same draft, with Send as `held` says.
+		const { inDure: _, ...before } = ended.draft!;
+		expect(readQuickMessageState({ ...ended, draft: before })).toEqual({ ...ended, draft: before });
+		expect(readQuickMessageState({ ...ended, draft: before })?.draft).not.toHaveProperty("inDure");
+		// No words are no line, and anything but words is not a draft.
+		expect(readQuickMessageState({ ...ended, draft: { ...before, inDure: "" } })?.draft).not.toHaveProperty("inDure");
+		for (const inDure of [true, 3, { words: "Permission required" }, null]) {
+			expect(readQuickMessageState({ ...ended, draft: { ...before, inDure } })).toBeUndefined();
+		}
+	});
+
+	it("reads that the main window wrote none of an edit's words for another's change, and drops a state that does not say so plainly", () => {
+		const refused = { ...state, applied: { from: "box-1", seq: 4, refused: true as const } };
+		expect(readQuickMessageState(JSON.parse(JSON.stringify(refused)))?.applied).toEqual(refused.applied);
+		expect(readQuickMessageState(state)?.applied).not.toHaveProperty("refused");
+		expect(readQuickMessageState({ ...state, applied: { from: "box-1", seq: 4, refused: "yes" } })).toBeUndefined();
 	});
 
 	it("reads the showing a state names, and one that names none", () => {
@@ -105,6 +141,8 @@ describe("readQuickMessageIntent", () => {
 		{ from: "box-1", on: ON, kind: "closed" },
 		{ from: "box-1", on: ON, kind: "choose", seq: 1, id: "local\nlead" },
 		{ from: "box-1", on: ON, kind: "write", seq: 2, to: "local\nlead", body: "Ship" },
+		// Words to go after whatever the draft holds.
+		{ from: "box-1", on: ON, kind: "write", seq: 2, to: "local\nlead", body: "Ship", after: true },
 		{ from: "box-1", on: ON, kind: "send", seq: 3, to: "local\nlead", body: "Ship it" },
 		{
 			from: "box-1",
@@ -137,6 +175,9 @@ describe("readQuickMessageIntent", () => {
 			{ from: "box-1", on: ON, kind: "opened", opening: -1 },
 			{ from: "box-1", on: ON, kind: "send", seq: 1, to: "local\nlead" },
 			{ from: "box-1", on: ON, kind: "write", seq: 1.5, to: "local\nlead", body: "" },
+			// A write that does not say plainly whether it goes after the draft.
+			{ from: "box-1", on: ON, kind: "write", seq: 1, to: "local\nlead", body: "Ship", after: "yes" },
+			{ from: "box-1", on: ON, kind: "write", seq: 1, to: "local\nlead", body: "Ship", after: false },
 			{ from: "box-1", on: ON, kind: "attach", to: "local\nlead", files: [{ fileName: "a.txt" }] },
 			// A file the box names no id for, or an attach it did not number.
 			{

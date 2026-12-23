@@ -210,6 +210,45 @@ fn only_the_main_windows_own_page_answers_a_key_card() {
     assert!(reached.contains("ssh_host_key_answer_invalid"), "{reached}");
 }
 
+/// A folder is trusted, and that taken back, from the main window's own page
+/// only: no page from elsewhere reaches either command in any window, and the
+/// app's own page in another window is refused by the command itself (#3460).
+#[test]
+fn only_the_main_windows_own_page_trusts_a_folder() {
+    let app = test_support::app(tauri::test::mock_builder().invoke_handler(tauri::generate_handler![
+        crate::folder_trust::folder_trust_give,
+        crate::folder_trust::folder_trust_take_back,
+    ]));
+    let main = app.get_webview_window("main").unwrap();
+    let pages = [
+        main.clone(),
+        window(&app, crate::design_mode::DESIGN_MODE_WINDOW_LABEL),
+        window(&app, "win-popout-desk-a"),
+    ];
+    // No agent waits for the one, and the other names a provider whose record
+    // Dure doesn't write, so nothing is written even where a call gets through.
+    let question = json!({ "folder": "/nowhere", "provider": "none", "account": null });
+    let grant = json!({ "folder": "/nowhere", "provider": "none", "account": null, "answeredOn": "window", "atMs": 1 });
+    let calls = [
+        ("folder_trust_give", json!({ "question": question }), "this app has no backend"),
+        ("folder_trust_take_back", json!({ "grant": grant }), "keeps no folder trust"),
+    ];
+    for (command, body, reaches) in &calls {
+        for page in &pages {
+            let label = page.label();
+            for url in ["https://example.com/", "http://localhost:3000/", "file:///tmp/page.html", "about:srcdoc"] {
+                let refused = invoke_from(page, url, command, body.clone())
+                    .expect_err(&format!("{command} from {url} in {label}"));
+                assert!(refused.contains("not allowed"), "{command} from {url} in {label}: {refused}");
+            }
+        }
+        let refused = invoke(&pages[2], command, body.clone()).unwrap_err();
+        assert!(refused.contains(&format!("{command}_refused: only the main window")), "{refused}");
+        let reached = invoke(&main, command, body.clone()).unwrap_err();
+        assert!(reached.contains(reaches), "{reached}");
+    }
+}
+
 /// Only the main window's own page says how the Hosts whose keys wait on the
 /// person are reached, for their phones. No page from elsewhere reaches the
 /// command in any window, and the app's own page in another window is refused

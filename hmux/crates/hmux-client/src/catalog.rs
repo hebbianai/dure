@@ -24,11 +24,19 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "local-runtime")]
+use std::time::{Duration, Instant};
 
 mod creation;
 mod sources;
 
 pub const DISCOVERY_ROOT_ENV: &str = "HMUX_DISCOVERY_ROOT";
+/// How long a launcher gives a Host to publish its session as Ready. A
+/// provider's report waits no longer for it.
+#[cfg(feature = "local-runtime")]
+pub const HOST_START_TIMEOUT: Duration = Duration::from_secs(20);
+#[cfg(feature = "local-runtime")]
+const HOST_START_POLL: Duration = Duration::from_millis(25);
 pub(crate) const MAX_DISCOVERED_SESSIONS: usize = 1_024;
 pub const SESSION_CATALOG_QUERY_SCHEMA_VERSION: u16 = 1;
 const MAX_SESSION_CATALOG_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -691,11 +699,27 @@ impl LocalSessionCatalog {
             .map(LocalSession::from_discovered)
     }
 
+    /// Waits while the Host generation `expected` names is still starting. The
+    /// Host lets its provider run before it publishes the session as Ready, and
+    /// that publication is written to disk, so on a busy disk a provider's
+    /// first report comes before it: Claude's session start, which it reports
+    /// only once (#3483), or the readiness of Codex's driver, which ends Codex
+    /// when the Host does not take it (#3457). Any other generation has nothing
+    /// to wait for.
+    #[cfg(feature = "local-runtime")]
+    pub fn wait_for_host_start(&self, expected: &SessionFence) -> Result<(), ClientError> {
+        let deadline = Instant::now() + HOST_START_TIMEOUT;
+        while self.generation_is_starting(expected)? && Instant::now() < deadline {
+            std::thread::sleep(HOST_START_POLL);
+        }
+        Ok(())
+    }
+
     /// Whether the Host generation `expected` names is still starting: its
     /// provider may already run, but the session is not Ready, so `open` does
     /// not find it yet. Only the canonical root creates sessions.
     #[cfg(feature = "local-runtime")]
-    pub fn generation_is_starting(&self, expected: &SessionFence) -> Result<bool, ClientError> {
+    fn generation_is_starting(&self, expected: &SessionFence) -> Result<bool, ClientError> {
         let Some(root) = Self::open_path_if_present(&self.discovery_root)? else {
             return Ok(false);
         };

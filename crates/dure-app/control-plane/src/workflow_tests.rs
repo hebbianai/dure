@@ -1557,6 +1557,7 @@ async fn fixture_with_source_launch_authority(
     );
     let profile_dialing = crate::client_link::profile_dialing(&hmux_identity.executable_path);
     let state = ServiceState {
+        account_usage: crate::account_usage::AccountUsage::new(root.path(), None),
         scope_id: crate::backend_scope::load_or_create(
             ensure_backend_root(root.path()).unwrap().durable(),
         )
@@ -1607,6 +1608,7 @@ async fn fixture_with_source_launch_authority(
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity,
         agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
+        folder_questions: Default::default(),
         store,
         credential_profiles,
         structured_runtimes: Arc::new(
@@ -1869,6 +1871,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
     let prompt_activity_observer =
         FakePromptActivityObserver::new(vec![ActivityOutcome::Observed("9")]);
     let reopened = ServiceState {
+        account_usage: crate::account_usage::AccountUsage::new(&state.home, None),
         scope_id: state.scope_id.clone(),
         browser: crate::browser_service::BrowserService::new(
             ensure_backend_root(database_path.parent().unwrap()).unwrap(),
@@ -1905,6 +1908,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity: state.hmux_identity.clone(),
         agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
+        folder_questions: Default::default(),
         store,
         credential_profiles,
         structured_runtimes: Arc::new(

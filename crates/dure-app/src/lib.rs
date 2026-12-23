@@ -38,6 +38,7 @@ mod compatibility;
 mod contract;
 mod domain_store;
 mod generation_socket;
+mod held_agent_start;
 mod issue_tracker;
 mod issue_tracker_v2;
 mod managed_provider_hooks;
@@ -199,6 +200,7 @@ pub use dure_app_protocol::{
     MAX_GIT_CHECKOUT_USE_REVISION_V1,
 };
 pub use generation_socket::{generation_socket_name, is_generation_socket_name};
+pub use held_agent_start::HeldAgentStartV1;
 pub use issue_tracker::{
     ISSUE_TRACKER_QUERY_LIMIT_V1, ISSUE_TRACKER_SCHEMA_VERSION_V1,
     IssueTrackerAgentBindingSourceV1, IssueTrackerAgentBindingV1, IssueTrackerContractErrorV1,

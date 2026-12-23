@@ -86,6 +86,14 @@ describe("dure runs rename", () => {
     expect(formatRunsCommand(again)).toBe("서버 메시지: already its name.\nID: agent-one");
   });
 
+  it("lists the handle, not the name again, beside a name the app shows too", async () => {
+    const f = fixture({ registry: { state: "available",
+      agents: [{ id: "agent-one", name: "codex-1", displayName: "Phone messages", provider: "codex" }] } });
+    await f.run(["rename", "agent-one", "Phone messages"]);
+    const [row] = formatRunsCommand(await f.run(["list"])).split("\n").slice(1);
+    expect(row.split("\t")[0]).toBe("Phone messages (codex-1)");
+  });
+
   it("lets this computer's backend look up who asks, a plain terminal pane too", async () => {
     for (const [environment, caller] of [
       [{ DURE_AGENT_ID: "agent-one" }, { agentId: "agent-one" }],

@@ -106,7 +106,7 @@ export function WorkDirectConversation({
 	const name = useRowName(row);
 	if (!row) return reading ? <WorkConversationWait /> : <PaneEmptyState title={t("work.list.empty")} />;
 	const agent = row.agent;
-	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} profile={agent.profile} name={name} />;
+	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} name={name} />;
 	return <ConversationArea row={row} name={name} />;
 }
 
@@ -115,26 +115,19 @@ export function WorkDirectConversation({
 function NotWrittenYet({
 	row,
 	agent,
-	profile,
 	name,
 }: {
 	row: WorkRow;
 	agent: Agent;
-	profile: string;
 	name: string;
 }) {
 	const { runtime } = useNativeAgentResponseState(agent);
-	const fileContext = useWorkAgentFileContext(agent);
 	// Judged from what is known at mount, so a moment without the runtime's
 	// state doesn't swap one box for the other.
 	if (workRowBox({ written: false, app: agent }, runtime) === "agentWork") {
 		return <AgentWork row={row} agent={agent} name={name} />;
 	}
-	return (
-		<ConversationArea row={row} name={name}>
-			<WorkWriteFirst profile={profile} agentId={agent.id} name={name} fileContext={fileContext} />
-		</ConversationArea>
-	);
+	return <ConversationArea row={row} name={name} />;
 }
 
 /** Mounted per Agent so a continuation noticed after this row opened moves
@@ -144,19 +137,19 @@ function WorkConversationFollow({ agent }: { agent: Agent }) {
 	return null;
 }
 
-/** The conversation's place: its head, the conversation under it (or
- * `children` before there is one), and the agent's right side beside it when
- * asked. */
-function ConversationArea({
-	row,
-	name,
-	children,
-}: {
-	row: WorkRow;
-	name: string;
-	children?: ReactNode;
-}) {
-	const side = useWorkSideStore((state) => state.byRow.get(row.key));
+/** The agent's conversation or first draft, and its work beside it. */
+function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
+	const agent = row.agent?.app;
+	const { currentRoute: attentionRoute, routeFor: attentionRouteFor, dialog, now } =
+		useWorkAttentionRouting(agent);
+	const selected = useWorkConversationStore((state) => state.selected === row.key);
+	const remembered = useWorkSideStore((state) => state.byRow.get(row.key));
+	const showDialog =
+		selected &&
+		!!dialog &&
+		remembered?.dismissedDialog !== dialog &&
+		(!remembered?.open || remembered.tab === "work");
+	const side = showDialog ? { open: true, tab: "work" as const } : remembered;
 	const previewFile = useWorkSideStore((state) => state.previewByRow.get(row.key) ?? null);
 	const { listed, readAgain, ready } = useListedConversation(row.direct?.conversation);
 	const review = useWorkReview(row, ready ? listed : undefined, !!side?.open && side.tab === "review");
@@ -166,16 +159,25 @@ function ConversationArea({
 	const closeSide = useWorkSideStore((state) => state.close);
 	const source = useOptionalTeamChannels();
 	const headRef = useRef<HTMLElement>(null);
+	const [attentionRequest, setAttentionRequest] = useState<
+		WorkSideAttentionRequest | undefined
+	>(undefined);
+	useEffect(() => {
+		void row.key;
+		setAttentionRequest(undefined);
+	}, [row.key]);
 	const closeSideAndFocusTrigger = useCallback(() => {
-		flushSync(() => closeSide(row.key));
+		flushSync(() => {
+			setAttentionRequest(undefined);
+			closeSide(row.key, dialog);
+		});
 		headRef.current?.querySelector<HTMLButtonElement>('[data-slot="work-show-work"]')?.focus();
-	}, [closeSide, row.key]);
+	}, [closeSide, row.key, dialog]);
 	const organization = source?.snapshot.organizations[0]?.id;
 	const activeConversation =
 		organization !== undefined && row.direct
 			? conversationKey(organization, row.direct.conversation)
 			: undefined;
-	const agent = row.agent?.app;
 	const fileContext = useWorkAgentFileContext(agent, row.direct);
 	const personalTerminalTarget = useWorkPersonalTerminalTarget(row);
 	const hasPersonalTerminal = useWorkHasPersonalTerminal(row.key);
@@ -190,15 +192,6 @@ function ConversationArea({
 				: undefined,
 		[agent, hasPersonalTerminal, openSideTab, personalTerminalTarget, row.key],
 	);
-	const [attentionRequest, setAttentionRequest] = useState<
-		WorkSideAttentionRequest | undefined
-	>(undefined);
-	useEffect(() => {
-		void row.key;
-		setAttentionRequest(undefined);
-	}, [row.key]);
-	const { currentRoute: attentionRoute, routeFor: attentionRouteFor } =
-		useWorkAttentionRouting(agent);
 	const openAttentionTerminal = useCallback(() => {
 		if (!agent) return;
 		openSideTab(row.key, "work");
@@ -278,6 +271,7 @@ function ConversationArea({
 									name={name}
 									// Keep the card once: at the top of the side panel while its Work tab shows it, else here.
 									asking={sideShowsTopCard ? undefined : agent}
+									sideOpen={Boolean(side?.open)}
 									onOpenTerminal={openAttentionTerminal}
 									reviewAction={review.action}
 									fileContext={fileContext}
@@ -287,8 +281,14 @@ function ConversationArea({
 							)}
 						</TeamAttachmentPreviewProvider>
 					</ChatFileLinks>
-				) : (
-					children
+				) : row.agent && (
+					<WorkWriteFirst
+						profile={row.agent.profile}
+						agentId={row.agent.app.id}
+						name={name}
+						now={now}
+						fileContext={fileContext}
+					/>
 				)}
 			</section>
 			{agent && side?.open && (
@@ -302,6 +302,7 @@ function ConversationArea({
 					previewFile={previewFile}
 					review={review.panel}
 					attentionRequest={attentionRequest}
+					showDialog={showDialog}
 					onSelectTab={(tab) => openSideTab(row.key, tab)}
 					onOpenFilePreview={(target) => openFilePreview(row.key, target)}
 					onClearFilePreview={() => clearFilePreview(row.key)}
@@ -609,6 +610,7 @@ function DirectTimeline({
 	listed,
 	name,
 	asking,
+	sideOpen,
 	onOpenTerminal,
 	reviewAction,
 	fileContext,
@@ -618,6 +620,7 @@ function DirectTimeline({
 	listed: TeamListedConversation;
 	name: string;
 	asking?: Agent;
+	sideOpen: boolean;
 	onOpenTerminal?: () => void;
 	reviewAction?: ReactNode;
 	fileContext?: NativeSearchFileContext;
@@ -692,7 +695,7 @@ function DirectTimeline({
 			<WorkAgentAsks
 				agent={asking}
 				title={name}
-				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} />} />}
+				line={<WorkFailedStart row={row} name={name} line={<TeamAgentNow listed={listed} sideOpen={sideOpen} />} />}
 				onOpenTerminal={onOpenTerminal}
 			/>
 			{startedHere && <p className="m-0 px-4 pb-2 text-meta text-muted-foreground">{t("work.new.started", { name: started.name, place: started.place })}</p>}

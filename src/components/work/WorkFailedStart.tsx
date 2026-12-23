@@ -5,6 +5,7 @@ import { FailureLine } from "@/components/common/FailureLine";
 import { Button } from "@/components/ui/button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import type { WorkRow } from "@/components/work/useWorkConversations";
+import { WorkStartSignIn } from "@/components/work/WorkStartSignIn";
 import { startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
@@ -13,7 +14,7 @@ import { useFailedStart, useFailedStarts } from "@/lib/work/failedStartStore";
 import { changeWorkRow } from "@/lib/work/workListActions";
 
 /** Over the box of a conversation whose agent never started (#3532): why, and
- * the two ways out. `line`, what the agent does now, stands there otherwise. */
+ * its recovery actions. `line`, what the agent does now, stands there otherwise. */
 export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: string; line: ReactNode }) {
 	const start = useFailedStart(row);
 	const busy = useFailedStarts((state) => state.busy.has(row.key));
@@ -59,7 +60,11 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 							<span className="text-status-warn">{t(start.onlyRemove ? "work.failedStart.onlyRemove" : "work.failedStart.cutOff")}</span>
 						)}
 					</span>
-					<span className="flex shrink-0 items-center gap-2">
+					<span className="flex min-w-0 flex-wrap items-center gap-2">
+						{start.login && (
+							<WorkStartSignIn key={JSON.stringify([row.key, start.operationId, start.authority.revision])}
+								start={start} profile={profile} busy={busy} />
+						)}
 						{!start.onlyRemove && (
 							<Button size="xs" variant="outline" disabled={busy} aria-busy={busy || undefined} onClick={() => void retry(row.key, profile)}>
 								{t("common.retry")}

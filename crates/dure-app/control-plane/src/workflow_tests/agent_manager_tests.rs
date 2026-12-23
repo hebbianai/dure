@@ -116,6 +116,8 @@ async fn a_choice_is_recorded_read_back_and_announced() {
                 { "agentId": "agent-a", "managerChoice": { "agentId": "agent-lead" } },
                 { "agentId": "agent-b", "managerChoice": { "topLevel": true } },
             ],
+            // Known, and nobody named them.
+            "names": { "agent-a": null, "agent-b": null, "agent-lead": null },
             "unread": [],
         })
     );

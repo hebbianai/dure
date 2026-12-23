@@ -117,15 +117,7 @@ fn ask_notice(
         .relay_endpoint
         .as_deref()
         .zip(entry.server_id.as_deref());
-    crate::hub_client::read_notice(
-        &entry.endpoint,
-        relay,
-        &entry.fingerprint,
-        &entry.token,
-        notice,
-        deadline,
-    )
-    .ok()
+    crate::hub_client::read_notice(relay, &entry.fingerprint, &entry.token, notice, deadline).ok()
 }
 
 /// The subtitle and body of a message alert: the words of the notice it
@@ -416,6 +408,7 @@ mod tests {
             conversation: true,
             background_work: false,
             approval_answer: true,
+            question_answer: true,
             conversation_watch: false,
             prompt_while_working: false,
             prompt_images: false,

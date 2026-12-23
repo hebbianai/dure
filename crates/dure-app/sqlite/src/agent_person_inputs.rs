@@ -10,7 +10,7 @@
 
 use dure_app::{
     AgentInputOriginV1, AgentInteractionSessionIdV1, AgentStartTurnIntentV1, AgentTimelineCursorV1,
-    DomainStoreErrorV1,
+    AgentTurnIdV1, DomainStoreErrorV1,
 };
 use sqlx::{AssertSqlSafe, SqliteConnection};
 
@@ -24,6 +24,36 @@ CREATE TABLE IF NOT EXISTS agent_person_inputs (
     PRIMARY KEY (interaction_session_id, client_message_id)
 )
 "#;
+
+/// SQL that is true when `turn_id` in `interaction_session_id` carries at
+/// least one in-flight or accepted input marked as the person's own message.
+/// Both lookups use primary keys (`agent_person_inputs` and
+/// `agent_turn_effects`).
+pub(crate) const TURN_HAS_PERSON_INPUT_SQL: &str = "SELECT EXISTS(\
+    SELECT 1 \
+    FROM agent_person_inputs AS person \
+    JOIN agent_turn_effects AS taken \
+      ON taken.interaction_session_id = person.interaction_session_id \
+     AND taken.client_message_id = person.client_message_id \
+    WHERE person.interaction_session_id = ?1 \
+      AND taken.turn_id = ?2 \
+      AND taken.state IN ('prepared', 'accepted'))";
+
+/// Whether `turn_id` in `session` carries an in-flight or accepted person
+/// input. Used inside write transactions to isolate person-facing turns from
+/// non-person background steers.
+pub(crate) async fn turn_has_person_input_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    turn_id: &AgentTurnIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    sqlx::query_scalar::<_, bool>(TURN_HAS_PERSON_INPUT_SQL)
+        .bind(session.as_str())
+        .bind(turn_id.as_str())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_agent_turn_person_input", error))
+}
 
 /// Marks `intent`, which the caller's transaction has just admitted, as the
 /// person's own message when its `origin` says so.

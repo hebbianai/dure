@@ -204,7 +204,7 @@ fn a_failure_the_person_can_mend_is_named() {
     // It had shown the trusted key, and the handshake broke off after that.
     assert_eq!(Unreached::failed(code, true), Unreached::Failed(code));
     let user = "dev".to_string();
-    let refused = Error::Authentication { user }.code();
+    let refused = Error::Authentication { user, agent: None }.code();
     assert_eq!(Unreached::failed(refused, true), Unreached::LoginRefused);
     let key = Error::PrivateKey { detail: detail() }.code();
     assert_eq!(Unreached::failed(key, true), Unreached::KeyUnusable);

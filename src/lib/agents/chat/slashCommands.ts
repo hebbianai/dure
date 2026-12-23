@@ -135,3 +135,12 @@ export function resolveSlashCommand(
 		? { kind: "command", command, args: parsed.args }
 		: { kind: "unknown", name: parsed.name };
 }
+
+/** The one of Dure's own commands a draft names, written as the person
+ * types it (`/clear`): what a surface with none of the pane's controls
+ * reads, where such a command neither runs nor is the provider's. Dure's
+ * names are never a provider's here (`chatSlashCommands`). */
+export function dureCommandNamed(draft: string): string | undefined {
+	const name = parseSlashCommandDraft(draft)?.name.toLowerCase();
+	return DURE_COMMANDS.some(({ id }) => id === name) ? `/${name}` : undefined;
+}

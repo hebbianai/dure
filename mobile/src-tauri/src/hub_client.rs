@@ -1,46 +1,27 @@
-//! 폰이 노트북의 Dure 허브에 붙는 쪽.
+//! The phone's end of a paired computer's hub.
 //!
-//! SSH 가 아니다. 저쪽에 sshd 는 없고, 앱 프로세스가 띄운 TLS 리스너가 있다 —
-//! 제품이 사용자에게 시스템 스위치(원격 로그인)를 켜라고 요구하지 않기 위해서다
-//! (`src-tauri/src/hub/mod.rs`).
+//! Reaching the computer and proving it is the paired one is
+//! `dure_hub_client`'s, which the desktop app and the backend use as well: the
+//! relay, TLS 1.3 and the one certificate the phone pinned when it scanned the
+//! code. This module adds what is the phone's own:
 //!
-//! # 붙는 순서
-//!
-//! 1. TLS 핸드셰이크. **폰이 인증서 지문을 고정한다** — 인증서 기관이 없으므로
-//!    신뢰의 출발점은 책상에서 QR 을 스캔한 그 순간 하나뿐이다.
-//! 2. TLS **안에서** 기기 토큰을 보낸다. 핸드셰이크 전에 보내면 평문이고, 지문
-//!    고정이 끝나기 전에 자격증명을 넘기는 것이 된다.
-//! 3. 허브가 받아들이면 ack, 이어서 목록 한 덩이.
-//!
-//! # 왜 핸드셰이크가 스트림 제네릭인가
-//!
-//! 릴레이 전송(`crates/dure-relay/src/lib.rs`)이 바꾸는 것은 **소켓이
-//! 어떻게 성립하는가** 하나다. 그 위의 TLS·인사·목록은 글자 하나 바뀌지 않는다.
-//! [`attach_tls`] 와 [`read_catalog`] 가 `TcpStream` 을 모르게 두면, 릴레이는
-//! 소켓을 여는 한 곳에만 남는다. 두 벌을 쓰게 되면
-//! 그때부터 "직결에서는 되는데 릴레이에서만 안 되는" 부류가 생긴다.
+//! - the greeting, sent inside that TLS session with the device token. It asks
+//!   to be told when the computer removed this phone ([`handshake_for`]);
+//! - the code its screens branch on for each way this can fail
+//!   ([`HubClientError::code`]);
+//! - the requests, each one greeting and one answer.
 
 use crate::hub_store::HubEntry;
+use dure_hub_client::{HubPin, HubStream, TimedStream, OPEN_BUDGET};
 use dure_hub_protocol::catalog::{self, HubCatalog, HUB_CATALOG_VERSION};
-use dure_hub_protocol::fingerprint;
-use dure_hub_protocol::frame;
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
-use dure_hub_protocol::offer;
 use dure_hub_protocol::redemption::{self, KnownAs, RedemptionId};
-use dure_hub_protocol::relay::{
-    RelayAnswer, RelayHello, RelayRole, RelayUnavailable, MAX_RELAY_FRAME_BYTES,
-    RELAY_PROTOCOL_VERSION,
-};
+use dure_hub_protocol::relay::RelayUnavailable;
 use dure_hub_protocol::versioned::DocumentError;
 use hmux_client::transport::{AttachedTransport, FrameWriter, TransportInterrupt};
 use hmux_ssh_transport::session_resolution::{self, SessionResolution};
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
-use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::io::{Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -52,19 +33,14 @@ use std::time::{Duration, Instant};
 /// so the value is the protocol's, not this client's.
 const REQUEST_TIMEOUT: Duration = dure_hub_protocol::hello::CLIENT_READ_TIMEOUT;
 
-/// 릴레이에 붙고 이어지기까지.
-///
-/// 직결보다 넉넉하다. 여기에는 노트북이 데이터 연결을 여는 왕복이 들어 있고,
-/// 그 노트북은 지금 다른 대륙에 있을 수 있다.
-pub const RELAY_DIAL_TIMEOUT: Duration = Duration::from_secs(10);
-
 #[derive(Debug)]
 pub enum HubClientError {
     /// 고정해 둔 지문이 지문의 모양이 아니다. **소켓을 열기 전에** 걸러진다.
     UnusablePin,
     /// 주소를 풀지 못했거나 붙지 못했다.
     Unreachable(String),
-    /// TLS 가 서지 않았다. 지문 불일치가 여기 포함된다 — 아래 주석 참조.
+    /// TLS refused the other side: another certificate than the pinned one, or
+    /// that one without its key.
     NotThisMachine(String),
     /// 붙긴 했는데 상대가 이 판을 말하지 않거나 프레임이 깨졌다.
     Protocol(String),
@@ -175,252 +151,46 @@ impl From<HelloError> for HubClientError {
     }
 }
 
-/// 폰이 고정해 둔 인증서 하나만 받아들이는 검증자.
-///
-/// # 무엇을 검사하지 *않는가*, 그리고 왜인가
-///
-/// 이름(SAN/CN)도 유효기간도 보지 않는다. 인증서 기관이 없고 이름도 없다 —
-/// 노트북의 주소는 인터페이스마다 다르고 릴레이를 타면 또 달라진다. 여기서
-/// 기계를 정하는 것은 **지문 하나**이고, 그것이 페어링이 하는 일 전부다.
-///
-/// 유효기간을 보지 않는 것은 결정이다. 자체 서명 인증서가 만료되었다는 사실은
-/// 이 신뢰 모델에서 아무 뜻도 없다 — 만료를 판정해 줄 제3자가 없으므로, 그것을
-/// 이유로 끊으면 어느 날 갑자기 자기 노트북에 못 붙는 것으로만 보인다.
-#[derive(Debug)]
-struct PinnedCertificate {
-    /// 페어링 때 QR 에서 받아 적은 값.
-    fingerprint: String,
-    provider: Arc<CryptoProvider>,
-}
-
-impl ServerCertVerifier for PinnedCertificate {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        // 허브는 자체 서명 인증서 하나만 내민다. 사슬이 왔다는 것은 저쪽이
-        // 허브가 아니라는 뜻이고, 그 경우 leaf 만 골라 비교하면 중간자가
-        // 고른 leaf 를 우리가 검사하는 모양이 된다.
-        if !intermediates.is_empty() {
-            return Err(rustls::Error::General(
-                "허브는 인증서 하나만 내민다 — 사슬이 왔다".into(),
-            ));
-        }
-        if !fingerprint::matches(end_entity.as_ref(), &self.fingerprint) {
-            return Err(rustls::Error::General(
-                "인증서 지문이 페어링 때 고정한 값과 다르다".into(),
-            ));
-        }
-        Ok(ServerCertVerified::assertion())
-    }
-
-    // 서명 검증은 직접 쓰지 않는다. 지문을 고정한다고 해서 핸드셰이크 서명까지
-    // 손으로 검사해도 되는 것은 아니다 — 그 자리를 비워 두면 인증서만 베낀
-    // 상대가 개인키 없이 붙는다.
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.provider
-            .signature_verification_algorithms
-            .supported_schemes()
-    }
-}
-
-/// 이 지문 하나만 믿는 클라이언트 설정.
-fn client_config(pinned_fingerprint: &str) -> Result<Arc<ClientConfig>, HubClientError> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier = PinnedCertificate {
-        fingerprint: pinned_fingerprint.to_string(),
-        provider: Arc::clone(&provider),
-    };
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|error| HubClientError::Protocol(error.to_string()))?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
-    Ok(Arc::new(config))
-}
-
-/// TLS 가 요구하는 이름. 이 연결에서는 아무것도 정하지 않는다.
-///
-/// 검증자가 이름을 보지 않으므로(위 주석) 여기서 하는 일은 rustls 의 요구를
-/// 채우는 것뿐이다. 그래도 실제 호스트를 넘긴다 — SNI 로 나가는 값이라, 언젠가
-/// 저쪽이 이름으로 갈라야 할 때 이미 맞는 값이 가 있다.
-fn server_name_for(host: &str) -> ServerName<'static> {
-    ServerName::try_from(offer::bare_host(host).to_string())
-        .unwrap_or_else(|_| ServerName::try_from("hub.invalid").expect("고정 문자열은 이름이다"))
-}
-
-/// `호스트:포트` 를 호스트와 포트로.
-///
-/// 규칙은 [`offer::split_endpoint`] 가 소유한다 — QR 을 받아들일지 정하는 것과
-/// **같은 함수**여야 한다. 두 벌로 두면 스캔은 통과했는데 다이얼러가 거부하는
-/// (또는 그 반대) 상태가 생기고, 그 갈림은 책상에서 폰을 들고서야 보인다.
-fn split_endpoint(endpoint: &str) -> Result<(&str, u16), HubClientError> {
-    offer::split_endpoint(endpoint)
-        .ok_or_else(|| HubClientError::Unreachable(format!("주소가 아닙니다: {endpoint}")))
-}
-
-fn connect_before<T>(
-    deadline: Instant,
-    mut connect: impl FnMut(Duration) -> io::Result<T>,
-) -> io::Result<T> {
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "connection deadline elapsed",
-            ));
-        }
-        match connect(remaining) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            outcome => return outcome,
-        }
-    }
-}
-
-/// 인터넷 릴레이까지의 TCP 소켓 하나.
-fn dial_endpoint(endpoint: &str, budget: Duration) -> Result<TcpStream, HubClientError> {
-    let (host, port) = split_endpoint(endpoint)?;
-    let bare = offer::bare_host(host);
-
-    // 이름 풀이는 이 예산 **밖이다**. `to_socket_addrs` 는 블로킹이고 상한을
-    // 받지 않는다. QR 이 나르는 주소는 오늘 언제나 IP 라(허브가 고른 인터페이스
-    // 주소를 광고한다) 실제로는 즉시 끝나지만, 이름이 오는 경로가 생기면
-    // 셀룰러에서 이 한 줄이 예산을 통째로 넘길 수 있다.
-    let addresses = (bare, port)
-        .to_socket_addrs()
-        .map_err(|error| HubClientError::Unreachable(error.to_string()))?;
-
-    // 예산은 **주소마다가 아니라 전체**다. 주소마다 주면 AAAA + A 를 가진
-    // 이름이 예산의 두 배를 쓰고, 그 시간이 곧 밖에서 앱을 켰을 때 아무것도
-    // 안 뜨는 시간이 된다.
-    let deadline = Instant::now() + budget;
-
-    // 이름 하나가 여러 주소로 풀릴 수 있다(IPv6 먼저 오는 경우가 흔하다).
-    // 첫 실패로 포기하면 IPv4 로만 닿는 노트북에 못 붙는다.
-    let mut last = None;
-    for address in addresses {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        match connect_before(deadline, |remaining| {
-            TcpStream::connect_timeout(&address, remaining)
-        }) {
-            Ok(stream) => {
-                stream
-                    .set_read_timeout(Some(REQUEST_TIMEOUT))
-                    .and_then(|()| stream.set_write_timeout(Some(REQUEST_TIMEOUT)))
-                    .map_err(|error| HubClientError::Unreachable(error.to_string()))?;
-                return Ok(stream);
+impl From<dure_hub_client::HubClientError> for HubClientError {
+    /// What can go wrong before the greeting, in the phone's codes.
+    fn from(error: dure_hub_client::HubClientError) -> Self {
+        use dure_hub_client::HubClientError as Shared;
+        match error {
+            Shared::UnusablePin => Self::UnusablePin,
+            Shared::Unreachable(detail) => Self::Unreachable(detail),
+            Shared::NotThisHub(detail) => Self::NotThisMachine(detail),
+            Shared::Protocol(detail) => Self::Protocol(detail),
+            // The one relay reason a person can do something about.
+            Shared::Relay(RelayUnavailable::Offline) => Self::ComputerOffline,
+            Shared::Relay(reason) => Self::Protocol(format!("릴레이: {reason:?}")),
+            // These come of the shared crate's own greeting, which the phone
+            // does not send. None may read as [`Self::Refused`], on which the
+            // phone drops its pairing.
+            Shared::ConnectionLost | Shared::Silent | Shared::NotSigned(_) | Shared::Refused(_) => {
+                Self::Unreachable(error.to_string())
             }
-            Err(error) => last = Some(error),
         }
     }
-    Err(HubClientError::Unreachable(last.map_or_else(
-        || "주소가 하나도 없습니다".to_string(),
-        |e| e.to_string(),
-    )))
 }
 
-/// 이미 열린 바이트 스트림 위에 TLS 를 세운다.
+/// Greet the computer with the device token on a session [`dial_tls`] opened.
 ///
-/// **지문 검사는 소켓을 열기 전에 한 번 더 있다** ([`fetch_catalog`]). 여기서만
-/// 하면, 모양이 깨진 지문을 들고 있는 폰이 일단 붙고 나서 실패한다 — 그 사이에
-/// 이미 TCP 연결이 상대에게 관측된다.
-pub fn attach_tls<S: Read + Write>(
-    transport: S,
-    pinned_fingerprint: &str,
-    host: &str,
-) -> Result<StreamOwned<ClientConnection, S>, HubClientError> {
-    if !fingerprint::is_fingerprint(pinned_fingerprint) {
-        return Err(HubClientError::UnusablePin);
-    }
-    let config = client_config(pinned_fingerprint)?;
-    let connection = ClientConnection::new(config, server_name_for(host))
-        .map_err(|error| HubClientError::NotThisMachine(error.to_string()))?;
-    let mut stream = StreamOwned::new(connection, transport);
-
-    // **핸드셰이크를 여기서 끝까지 몬다.** rustls 는 기본적으로 첫 I/O 까지
-    // 미루는데, 그러면 지문 불일치가 인사를 쓰는 자리에서 `io::Error` 로
-    // 나타나고 그 자리는 그것을 "네트워크가 사라졌다" 로 읽는다. 사용자에게는
-    // "컴퓨터에 연결하지 못했습니다" 로 뜨고 — 와이파이를 보러 간다. 정작
-    // 필요한 문장은 "페어링한 그 컴퓨터가 아닙니다" 다.
-    //
-    // 노트북 앱을 재설치해 인증서가 새로 만들어지면 페어링된 폰 전부가 그
-    // 상태가 된다.
-    while stream.conn.is_handshaking() {
-        stream
-            .conn
-            .complete_io(&mut stream.sock)
-            .map_err(|error| classify_handshake(&error))?;
-    }
-    Ok(stream)
-}
-
-/// 핸드셰이크가 죽은 이유가 **상대가 아니어서**인가, 소켓이 죽어서인가.
+/// It takes that session and no other stream, so a token can't leave the phone
+/// before the certificate was checked.
 ///
-/// rustls 는 자기 오류를 `io::Error` 안에 넣어 돌려준다. 그것이 있으면 TLS 가
-/// 거부한 것이고 — 우리 검증자가 지문을 보고 끊은 경우가 여기다 — 없으면
-/// 바이트가 오가지 못한 것이다.
-fn classify_handshake(error: &std::io::Error) -> HubClientError {
-    if let Some(tls) = error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-    {
-        return HubClientError::NotThisMachine(tls.to_string());
-    }
-    // rustls 가 감싸는 방식이 바뀌어 downcast 가 실패해도, `InvalidData` 는
-    // 소켓 오류가 아니라 프로토콜 거부다. 여기서 `Unreachable` 로 떨어지면
-    // 위 주석의 오진이 조용히 돌아온다.
-    if error.kind() == std::io::ErrorKind::InvalidData {
-        return HubClientError::NotThisMachine(error.to_string());
-    }
-    HubClientError::Unreachable(error.to_string())
-}
-
-/// 인사를 보내고 답을 받는다. TLS 가 이미 서 있는 스트림 위에서.
-pub fn handshake<S: Read + Write>(
-    stream: &mut S,
+/// # Errors
+/// [`HubClientError::Refused`] when the computer removed this phone,
+/// [`HubClientError::Unreachable`] when the connection ended any other way.
+pub fn greet(
+    stream: &mut HubStream,
     token: &str,
+    request: HubRequest,
 ) -> Result<HubHelloAck, HubClientError> {
-    handshake_for(stream, token, HubRequest::Catalog)
+    handshake_for(stream, token, request)
 }
 
-pub fn handshake_for<S: Read + Write>(
+/// [`greet`] for this crate, whose tests greet a stream in memory.
+pub(crate) fn handshake_for<S: Read + Write>(
     stream: &mut S,
     token: &str,
     request: HubRequest,
@@ -451,69 +221,18 @@ pub fn read_catalog<S: Read + Write>(stream: &mut S) -> Result<HubCatalog, HubCl
     })
 }
 
-/// 릴레이를 지나는 소켓 하나.
-///
-/// 릴레이는 두 소켓을 잇기만 한다. 이 함수가 돌려주는 스트림 위에서 폰과 허브가
-/// **끝단 간** TLS 를 세우므로, 릴레이는 그 위를 볼 수 없다 — 보려면 TLS 를
-/// 자기가 종단해야 하고 그러면 지문 고정이 깨진다.
-pub fn dial_relay(
-    relay_endpoint: &str,
-    server_id: &str,
-    budget: Duration,
-) -> Result<TcpStream, HubClientError> {
-    relay_through(dial_endpoint(relay_endpoint, budget)?, server_id)
-}
-
-/// Asks the relay on `stream` to pair it with the computer `server_id`.
-fn relay_through<S: Read + Write>(mut stream: S, server_id: &str) -> Result<S, HubClientError> {
-    let framed = frame::encode(
-        &RelayHello {
-            relay_protocol_version: RELAY_PROTOCOL_VERSION,
-            role: RelayRole::Client,
-            server_id: server_id.to_string(),
-            connection_id: None,
-        },
-        MAX_RELAY_FRAME_BYTES,
-    )
-    .map_err(|error| HubClientError::Protocol(error.to_string()))?;
-    stream
-        .write_all(&framed)
-        .and_then(|()| stream.flush())
-        .map_err(|error| HubClientError::Unreachable(error.to_string()))?;
-
-    match frame::read::<RelayAnswer, _>(&mut stream, MAX_RELAY_FRAME_BYTES) {
-        Ok(RelayAnswer::Paired) => Ok(stream),
-        // 이 셋을 한 문장으로 뭉치지 않는다. "컴퓨터가 꺼져 있다" 는 사용자가
-        // 고칠 수 있는 것이고, 나머지는 아니다.
-        Ok(RelayAnswer::Unavailable {
-            reason: RelayUnavailable::Offline,
-        }) => Err(HubClientError::ComputerOffline),
-        Ok(RelayAnswer::Unavailable { reason }) => {
-            Err(HubClientError::Protocol(format!("릴레이: {reason:?}")))
-        }
-        Err(error) => Err(HubClientError::Unreachable(error.to_string())),
-    }
-}
-
 /// 붙어서 목록을 받아 오는 것 전부.
 ///
 /// 인터넷 릴레이가 없는 옛 페어링은 연결하지 않는다. 사설 주소를 먼저 만지는
 /// 것만으로 iOS Local Network 권한이 필요해지고, 제품의 연결 모델도 네트워크
 /// 변경에 다시 묶이기 때문이다.
 pub fn fetch_catalog(
-    endpoint: &str,
     relay: Option<(&str, &str)>,
     pinned_fingerprint: &str,
     token: &str,
 ) -> Result<(HubHelloAck, HubCatalog), HubClientError> {
-    // 소켓을 열기 전에 거른다. 고정된 값이 지문이 아니면 이 연결은 아무것도
-    // 검증하지 못하고, 그 상태로 붙는 것은 아무 기계나 믿는 것과 같다.
-    if !fingerprint::is_fingerprint(pinned_fingerprint) {
-        return Err(HubClientError::UnusablePin);
-    }
-    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
-
-    let ack = handshake(&mut tls, token)?;
+    let mut tls = dial_tls(relay, pinned_fingerprint)?;
+    let ack = handshake_for(&mut tls, token, HubRequest::Catalog)?;
     let catalog = read_catalog(&mut tls)?;
     Ok((ack, catalog))
 }
@@ -526,16 +245,12 @@ pub fn fetch_catalog(
 /// # Errors
 /// 지문이 쓸 수 없거나, 붙지 못하거나, 노트북이 모르는 판을 돌려주면.
 pub fn send_git_status(
-    endpoint: &str,
     relay: Option<(&str, &str)>,
     pinned_fingerprint: &str,
     token: &str,
     request: HubRequest,
 ) -> Result<dure_hub_protocol::HubGitStatusResult, HubClientError> {
-    if !fingerprint::is_fingerprint(pinned_fingerprint) {
-        return Err(HubClientError::UnusablePin);
-    }
-    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
+    let mut tls = dial_tls(relay, pinned_fingerprint)?;
     let _ack = handshake_for(&mut tls, token, request)?;
     dure_hub_protocol::git_status::read(&mut tls)
         .map_err(|error| HubClientError::Protocol(error.to_string()))
@@ -547,16 +262,12 @@ pub fn send_git_status(
 /// 어느 문서를 읽을지 요청의 종류로 다시 갈라야 하고, 그 분기가 틀리면
 /// 프레임이 어긋나 다음 읽기까지 조용히 깨진다.
 pub fn send_file_diff(
-    endpoint: &str,
     relay: Option<(&str, &str)>,
     pinned_fingerprint: &str,
     token: &str,
     request: HubRequest,
 ) -> Result<dure_hub_protocol::HubFileDiffResult, HubClientError> {
-    if !fingerprint::is_fingerprint(pinned_fingerprint) {
-        return Err(HubClientError::UnusablePin);
-    }
-    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
+    let mut tls = dial_tls(relay, pinned_fingerprint)?;
     let _ack = handshake_for(&mut tls, token, request)?;
     dure_hub_protocol::file_diff::read(&mut tls)
         .map_err(|error| HubClientError::Protocol(error.to_string()))
@@ -564,16 +275,12 @@ pub fn send_file_diff(
 
 /// Read or create a local folder on the hub computer.
 pub fn send_folder_browser(
-    endpoint: &str,
     relay: Option<(&str, &str)>,
     pinned_fingerprint: &str,
     token: &str,
     request: HubRequest,
 ) -> Result<dure_hub_protocol::folder_browser::HubFolderBrowserResult, HubClientError> {
-    if !fingerprint::is_fingerprint(pinned_fingerprint) {
-        return Err(HubClientError::UnusablePin);
-    }
-    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
+    let mut tls = dial_tls(relay, pinned_fingerprint)?;
     let _ack = handshake_for(&mut tls, token, request)?;
     dure_hub_protocol::folder_browser::read(&mut tls)
         .map_err(|error| HubClientError::Protocol(error.to_string()))
@@ -589,16 +296,12 @@ pub fn send_folder_browser(
 /// version this build does not read. A desktop too old to know the question
 /// closes after the greeting, which arrives here as a protocol error.
 pub fn send_session_account(
-    endpoint: &str,
     relay: Option<(&str, &str)>,
     pinned_fingerprint: &str,
     token: &str,
     request: HubRequest,
 ) -> Result<dure_hub_protocol::session_account::HubSessionAccountResult, HubClientError> {
-    if !fingerprint::is_fingerprint(pinned_fingerprint) {
-        return Err(HubClientError::UnusablePin);
-    }
-    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
+    let mut tls = dial_tls(relay, pinned_fingerprint)?;
     let _ack = handshake_for(&mut tls, token, request)?;
     dure_hub_protocol::session_account::read(&mut tls)
         .map_err(|error| HubClientError::Protocol(error.to_string()))
@@ -612,16 +315,12 @@ pub fn send_session_account(
 /// When the pin is unusable, the computer is unreachable, or it answers in a
 /// version this build does not read.
 pub fn send_agent_setting(
-    endpoint: &str,
     relay: Option<(&str, &str)>,
     pinned_fingerprint: &str,
     token: &str,
     request: HubRequest,
 ) -> Result<dure_hub_protocol::agent_setting::HubAgentSettingResult, HubClientError> {
-    if !fingerprint::is_fingerprint(pinned_fingerprint) {
-        return Err(HubClientError::UnusablePin);
-    }
-    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
+    let mut tls = dial_tls(relay, pinned_fingerprint)?;
     let _ack = handshake_for(&mut tls, token, request)?;
     dure_hub_protocol::agent_setting::read(&mut tls)
         .map_err(|error| HubClientError::Protocol(error.to_string()))
@@ -634,16 +333,12 @@ pub fn send_agent_setting(
 /// When the pin is unusable, the computer is unreachable, or it answers in a
 /// version this build does not read.
 pub fn send_agent_remove(
-    endpoint: &str,
     relay: Option<(&str, &str)>,
     pinned_fingerprint: &str,
     token: &str,
     request: HubRequest,
 ) -> Result<dure_hub_protocol::agent_remove::HubAgentRemoveResult, HubClientError> {
-    if !fingerprint::is_fingerprint(pinned_fingerprint) {
-        return Err(HubClientError::UnusablePin);
-    }
-    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
+    let mut tls = dial_tls(relay, pinned_fingerprint)?;
     let _ack = handshake_for(&mut tls, token, request)?;
     dure_hub_protocol::agent_remove::read(&mut tls)
         .map_err(|error| HubClientError::Protocol(error.to_string()))
@@ -656,16 +351,12 @@ pub fn send_agent_remove(
 /// When the pin is unusable, the computer is unreachable, or it answers in a
 /// version this build does not read.
 pub fn send_agent_read(
-    endpoint: &str,
     relay: Option<(&str, &str)>,
     pinned_fingerprint: &str,
     token: &str,
     request: HubRequest,
 ) -> Result<dure_hub_protocol::agent_read::HubAgentReadResult, HubClientError> {
-    if !fingerprint::is_fingerprint(pinned_fingerprint) {
-        return Err(HubClientError::UnusablePin);
-    }
-    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
+    let mut tls = dial_tls(relay, pinned_fingerprint)?;
     let _ack = handshake_for(&mut tls, token, request)?;
     dure_hub_protocol::agent_read::read(&mut tls)
         .map_err(|error| HubClientError::Protocol(error.to_string()))
@@ -674,112 +365,27 @@ pub fn send_agent_read(
 /// One notice's words from the computer that keeps them (`NoticeV1`), asked
 /// by its exact id over the pinned link, with the relay's pairing, the TLS
 /// handshake, the greeting and the answer all done by `deadline`: every read
-/// and write waits only for what is left ([`BeforeDeadline`]). A computer that
-/// predates notices, or keeps none, closes the connection. Resolving the
-/// relay's name is outside the budget, as for every dial ([`dial_endpoint`]).
+/// and write waits only for what is left ([`TimedStream`]). A computer that
+/// predates notices, or keeps none, closes the connection. Only looking up the
+/// relay's name can run past it, as for every dial.
 ///
 /// # Errors
 /// When the pin is unusable, the computer is unreachable or out of time, or
 /// it answers in a shape this build does not read.
 pub fn read_notice(
-    endpoint: &str,
     relay: Option<(&str, &str)>,
     pinned_fingerprint: &str,
     token: &str,
     notice: &str,
     deadline: Instant,
 ) -> Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError> {
-    if !fingerprint::is_fingerprint(pinned_fingerprint) {
-        return Err(HubClientError::UnusablePin);
-    }
-    let (host, _) = split_endpoint(endpoint)?;
-    let (relay_endpoint, server_id) = relay.ok_or(HubClientError::RelayRequired)?;
-    let budget = time_left(deadline)?.min(RELAY_DIAL_TIMEOUT);
-    let socket = BeforeDeadline::new(dial_endpoint(relay_endpoint, budget)?, deadline);
-    let transport = relay_through(socket, server_id)?;
-    notice_through(transport, host, pinned_fingerprint, token, notice)
-}
-
-/// [`read_notice`] on a socket already open to the computer.
-///
-/// # Errors
-/// As [`read_notice`].
-pub fn notice_on(
-    transport: TcpStream,
-    host: &str,
-    pinned_fingerprint: &str,
-    token: &str,
-    notice: &str,
-    deadline: Instant,
-) -> Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError> {
-    notice_through(
-        BeforeDeadline::new(transport, deadline),
-        host,
-        pinned_fingerprint,
-        token,
-        notice,
-    )
-}
-
-fn notice_through(
-    transport: BeforeDeadline,
-    host: &str,
-    pinned_fingerprint: &str,
-    token: &str,
-    notice: &str,
-) -> Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError> {
-    let mut tls = attach_tls(transport, pinned_fingerprint, host)?;
+    let mut tls = dial_within(relay, pinned_fingerprint, time_left(deadline)?)?;
     let request = HubRequest::NoticeV1 {
         notice: notice.to_string(),
     };
     handshake_for(&mut tls, token, request)?;
     dure_hub_protocol::notice::read(&mut tls)
         .map_err(|error| HubClientError::Protocol(error.to_string()))
-}
-
-/// A socket whose every read and write waits only until `deadline`, and
-/// fails once it has passed: a peer that sends a byte now and then cannot
-/// stretch a step past it, as a socket's own timeout restarts on each byte.
-struct BeforeDeadline {
-    socket: TcpStream,
-    deadline: Instant,
-}
-
-impl BeforeDeadline {
-    fn new(socket: TcpStream, deadline: Instant) -> Self {
-        Self { socket, deadline }
-    }
-
-    fn arm(&self) -> io::Result<()> {
-        let left = self.deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "The time for this alert ran out",
-            ));
-        }
-        self.socket.set_read_timeout(Some(left))?;
-        self.socket.set_write_timeout(Some(left))
-    }
-}
-
-impl Read for BeforeDeadline {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.arm()?;
-        self.socket.read(buffer)
-    }
-}
-
-impl Write for BeforeDeadline {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.arm()?;
-        self.socket.write(buffer)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.arm()?;
-        self.socket.flush()
-    }
 }
 
 /// What is left until `deadline`, or the error that says it passed.
@@ -804,7 +410,6 @@ fn time_left(deadline: Instant) -> Result<Duration, HubClientError> {
 /// answer lost after it did is [`HubClientError::Unreachable`]: asking again
 /// is then the right thing to do.
 pub fn redeem_offer(
-    endpoint: &str,
     relay: Option<(&str, &str)>,
     pinned_fingerprint: &str,
     secret: &str,
@@ -812,7 +417,7 @@ pub fn redeem_offer(
     device_label: String,
     known_as: Option<KnownAs>,
 ) -> Result<String, HubClientError> {
-    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
+    let mut tls = dial_tls(relay, pinned_fingerprint)?;
     let request = HubRequest::RedeemOfferV1 {
         redemption_id,
         device_label,
@@ -832,39 +437,57 @@ pub fn redeem_offer(
 }
 
 /// A fresh pinned TLS connection to a paired computer, through its relay.
-pub(crate) fn dial(
-    entry: &HubEntry,
-) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, HubClientError> {
+pub(crate) fn dial(entry: &HubEntry) -> Result<HubStream, HubClientError> {
     let relay = entry
         .relay_endpoint
         .as_deref()
         .zip(entry.server_id.as_deref());
-    dial_tls(&entry.endpoint, relay, &entry.fingerprint)
+    dial_tls(relay, &entry.fingerprint)
 }
 
-pub(crate) fn dial_tls(
-    endpoint: &str,
+/// A pinned TLS session with the computer `relay` names, before any greeting.
+/// Each read and write on it has [`REQUEST_TIMEOUT`].
+///
+/// # Errors
+/// When the pin is unusable, the pairing has no relay, the relay or the
+/// computer can't be reached, or what answered is not the pinned computer.
+pub fn dial_tls(
     relay: Option<(&str, &str)>,
     pinned_fingerprint: &str,
-) -> Result<StreamOwned<ClientConnection, TcpStream>, HubClientError> {
-    if !fingerprint::is_fingerprint(pinned_fingerprint) {
-        return Err(HubClientError::UnusablePin);
-    }
-    let (host, _) = split_endpoint(endpoint)?;
+) -> Result<HubStream, HubClientError> {
+    dial_within(relay, pinned_fingerprint, OPEN_BUDGET).map(dure_hub_client::opened)
+}
+
+/// [`dial_tls`] with everything on the session done within `budget`. The pin
+/// and the relay are checked before a socket is opened.
+fn dial_within(
+    relay: Option<(&str, &str)>,
+    pinned_fingerprint: &str,
+    budget: Duration,
+) -> Result<TimedStream, HubClientError> {
+    let pin = HubPin::new(pinned_fingerprint)?;
     let (relay_endpoint, server_id) = relay.ok_or(HubClientError::RelayRequired)?;
-    let transport = dial_relay(relay_endpoint, server_id, RELAY_DIAL_TIMEOUT)?;
-    attach_tls(transport, pinned_fingerprint, host)
+    let transport = dure_hub_client::dial_relay(relay_endpoint, server_id, budget).map_err(
+        |error| match error {
+            // Whatever answered in the relay's place, nothing reached the
+            // computer: a queued prompt waits for the next try.
+            dure_hub_client::HubClientError::Protocol(detail) => {
+                HubClientError::Unreachable(detail)
+            }
+            error => error.into(),
+        },
+    )?;
+    Ok(dure_hub_client::attach_tls(transport, &pin)?)
 }
 
 fn gateway_tls(
-    endpoint: &str,
     relay: Option<(&str, &str)>,
     pinned_fingerprint: &str,
     token: &str,
     writable: bool,
     box_id: &str,
-) -> Result<StreamOwned<ClientConnection, TcpStream>, HubClientError> {
-    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
+) -> Result<HubStream, HubClientError> {
+    let mut tls = dial_tls(relay, pinned_fingerprint)?;
     handshake_for(
         &mut tls,
         token,
@@ -877,7 +500,6 @@ fn gateway_tls(
 }
 
 pub fn resolve_session_successor(
-    endpoint: &str,
     relay: Option<(&str, &str)>,
     pinned_fingerprint: &str,
     token: &str,
@@ -885,7 +507,7 @@ pub fn resolve_session_successor(
     source: &hmux_client::SessionFence,
 ) -> Result<SessionResolution<crate::catalog::RemoteSession>, HubClientError> {
     let started = Instant::now();
-    let tls = gateway_tls(endpoint, relay, pinned_fingerprint, token, false, box_id)?;
+    let tls = gateway_tls(relay, pinned_fingerprint, token, false, box_id)?;
     resolve_gateway_session(
         tls,
         source,
@@ -894,11 +516,12 @@ pub fn resolve_session_successor(
 }
 
 fn resolve_gateway_session(
-    tls: StreamOwned<ClientConnection, TcpStream>,
+    tls: HubStream,
     source: &hmux_client::SessionFence,
     budget: Duration,
 ) -> Result<SessionResolution<crate::catalog::RemoteSession>, HubClientError> {
-    let (reader, writer, interrupt) = dure_hub_protocol::tls::split(tls)
+    let (reader, writer, interrupt) = tls
+        .split()
         .map_err(|error| HubClientError::Unreachable(error.to_string()))?;
     let (mut reader, mut writer, interrupt) =
         crate::hub_transport::frame_halves(reader, writer, interrupt);
@@ -920,15 +543,15 @@ fn resolve_gateway_session(
 }
 
 pub fn open_transport(
-    endpoint: &str,
     relay: Option<(&str, &str)>,
     pinned_fingerprint: &str,
     token: &str,
     writable: bool,
     box_id: &str,
 ) -> Result<(AttachedTransport, Arc<dyn TransportInterrupt>), HubClientError> {
-    let tls = gateway_tls(endpoint, relay, pinned_fingerprint, token, writable, box_id)?;
-    let (reader, writer, interrupt) = dure_hub_protocol::tls::split(tls)
+    let tls = gateway_tls(relay, pinned_fingerprint, token, writable, box_id)?;
+    let (reader, writer, interrupt) = tls
+        .split()
         .map_err(|error| HubClientError::Unreachable(error.to_string()))?;
     let (reader, writer, interrupt) = crate::hub_transport::frame_halves(reader, writer, interrupt);
     let handle = Arc::clone(&interrupt) as Arc<dyn TransportInterrupt>;
@@ -975,86 +598,71 @@ mod tests {
         }
     }
 
-    fn verifier(pinned: &str) -> PinnedCertificate {
-        PinnedCertificate {
-            fingerprint: pinned.to_string(),
-            provider: Arc::new(rustls::crypto::ring::default_provider()),
+    /// The codes the phone's screens branch on, for everything the shared client
+    /// can say. Nothing it says may cost a pairing (`hub_refused`): that is
+    /// only the computer's answer to the phone's own greeting.
+    #[test]
+    fn every_way_a_dial_can_fail_keeps_its_phone_code() {
+        use dure_hub_client::HubClientError as Shared;
+        for (shared, code) in [
+            (Shared::UnusablePin, "hub_unusable_pin"),
+            (Shared::Unreachable("down".into()), "hub_unreachable"),
+            (Shared::NotThisHub("other".into()), "hub_not_this_machine"),
+            (Shared::Protocol("broken".into()), "hub_protocol"),
+            (
+                Shared::Relay(RelayUnavailable::Offline),
+                "hub_computer_offline",
+            ),
+            (Shared::Relay(RelayUnavailable::Timeout), "hub_protocol"),
+            (Shared::Relay(RelayUnavailable::Busy), "hub_protocol"),
+            (Shared::Relay(RelayUnavailable::Unknown), "hub_protocol"),
+            (Shared::ConnectionLost, "hub_unreachable"),
+            (Shared::Silent, "hub_unreachable"),
+            (Shared::NotSigned("no".into()), "hub_unreachable"),
+            (Shared::Refused(Vec::new()), "hub_unreachable"),
+        ] {
+            let error = HubClientError::from(shared);
+            assert_eq!(error.code(), code, "{error:?}");
         }
     }
 
-    fn verify(
-        pinned: &str,
-        presented: &[u8],
-        intermediates: &[CertificateDer<'static>],
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        verifier(pinned).verify_server_cert(
-            &CertificateDer::from(presented.to_vec()),
-            intermediates,
-            &ServerName::try_from("hub.invalid").expect("이름"),
-            &[],
-            UnixTime::since_unix_epoch(Duration::from_secs(1_800_000_000)),
-        )
-    }
-
+    /// A hotel's sign-in page, say. The queue keeps a prompt on this code, as
+    /// nothing was sent (`NOT_SENT_CODES` in `mobile/src/chatQueue.ts`).
     #[test]
-    fn the_pinned_certificate_is_accepted() {
-        let der = b"the laptop's certificate";
-        assert!(verify(&fingerprint::of_der(der), der, &[]).is_ok());
-    }
+    fn an_answer_no_relay_gives_reads_as_unreachable() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let endpoint = listener.local_addr().expect("bound").to_string();
+        let other = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the phone");
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\n\r\n")
+                .expect("answered");
+            // Read to the end, so that closing does not reset the connection.
+            let _ = stream.read_to_end(&mut Vec::new());
+        });
 
-    /// 이 시험이 이 모듈의 존재 이유다. 통과하면 폰은 아무 기계나 자기
-    /// 노트북으로 받아들인다.
-    #[test]
-    fn another_machines_certificate_is_refused() {
-        let pinned = fingerprint::of_der(b"the laptop");
-        assert!(verify(&pinned, b"someone else entirely", &[]).is_err());
-    }
+        let pin = dure_hub_protocol::fingerprint::of_der(b"the laptop");
+        let outcome = fetch_catalog(Some((&endpoint, "server-1")), &pin, "token-1");
 
-    /// 모양이 깨진 지문을 들고 있으면 **아무것도** 받아들이지 않는다.
-    ///
-    /// 빈 문자열이 통과하는 상태가 이 파일에서 만들어질 수 있는 유일한
-    /// 재앙이다 — 아무것도 고정하지 않은 폰이 아무 기계나 믿게 된다.
-    #[test]
-    fn a_pin_that_is_not_a_fingerprint_accepts_nothing() {
-        for broken in ["", "SHA256:", "SHA256:abc", "not a fingerprint"] {
-            assert!(verify(broken, b"anything at all", &[]).is_err(), "{broken}");
-        }
-    }
-
-    /// 허브는 인증서 하나만 내민다. 사슬이 왔다면 저쪽은 허브가 아니다.
-    #[test]
-    fn a_certificate_chain_is_refused_even_when_the_leaf_matches() {
-        let leaf = b"the laptop's certificate";
-        let pinned = fingerprint::of_der(leaf);
-        let intermediates = vec![CertificateDer::from(b"an intermediate".to_vec())];
-
-        assert!(verify(&pinned, leaf, &intermediates).is_err());
-    }
-
-    #[test]
-    fn attaching_tls_refuses_an_unusable_pin_without_touching_the_stream() {
-        let outcome = attach_tls(Duplex::new(Vec::new()), "SHA256:abc", "192.168.0.12");
-
-        assert!(matches!(outcome, Err(HubClientError::UnusablePin)));
+        assert_eq!(
+            outcome.expect_err("no relay answered").code(),
+            "hub_unreachable"
+        );
+        other.join().expect("the other side ended");
     }
 
     #[test]
     fn fetching_refuses_an_unusable_pin_before_opening_a_socket() {
-        // 주소는 아무도 듣고 있지 않은 곳이다. 지문 검사가 먼저라면 이 시험은
-        // 즉시 끝나고, 순서가 뒤집히면 접속 시도의 마감만큼 걸린다.
-        let outcome = fetch_catalog("127.0.0.1:9", None, "not a fingerprint", "token-1");
+        // Without a relay either, the pin is what the phone names.
+        let outcome = fetch_catalog(None, "not a fingerprint", "token-1");
 
         assert!(matches!(outcome, Err(HubClientError::UnusablePin)));
     }
 
     #[test]
     fn a_hub_without_an_internet_relay_is_refused_before_local_network_dial() {
-        let outcome = fetch_catalog(
-            "192.168.0.12:47823",
-            None,
-            &fingerprint::of_der(b"the laptop"),
-            "token-1",
-        );
+        let pin = dure_hub_protocol::fingerprint::of_der(b"the laptop");
+        let outcome = fetch_catalog(None, &pin, "token-1");
 
         assert_eq!(
             outcome.expect_err("relay is required").code(),
@@ -1067,7 +675,8 @@ mod tests {
         let ack = hello::encode_ack("device-1", "내 폰").expect("ack");
         let mut stream = Duplex::new(ack);
 
-        let received = handshake(&mut stream, "token-1").expect("ack 를 읽는다");
+        let received =
+            handshake_for(&mut stream, "token-1", HubRequest::Catalog).expect("ack 를 읽는다");
 
         assert_eq!(received.device_id, "device-1");
         assert_eq!(received.hub_hello_version, HUB_HELLO_VERSION);
@@ -1086,7 +695,7 @@ mod tests {
     fn a_hub_that_closes_without_answering_reads_as_a_refusal() {
         let mut stream = Duplex::new(Vec::new());
 
-        let outcome = handshake(&mut stream, "token-1");
+        let outcome = handshake_for(&mut stream, "token-1", HubRequest::Catalog);
 
         assert!(
             matches!(outcome, Err(HubClientError::Refused)),
@@ -1154,56 +763,5 @@ mod tests {
         assert_eq!(listed(HUB_CATALOG_VERSION + 1), Err("hub_phone_outdated"));
         assert_eq!(listed(HUB_CATALOG_VERSION - 1), Err("hub_protocol"));
         assert_eq!(listed(HUB_CATALOG_VERSION), Ok(()));
-    }
-
-    #[test]
-    fn an_ipv6_endpoint_is_split_at_the_port_not_the_first_colon() {
-        assert_eq!(
-            split_endpoint("[fe80::1]:47823").expect("갈린다"),
-            ("[fe80::1]", 47823)
-        );
-        assert_eq!(
-            split_endpoint("192.168.0.12:47823").expect("갈린다"),
-            ("192.168.0.12", 47823)
-        );
-    }
-
-    #[test]
-    fn an_endpoint_without_a_port_is_named_rather_than_dialled() {
-        assert!(matches!(
-            split_endpoint("192.168.0.12"),
-            Err(HubClientError::Unreachable(_))
-        ));
-    }
-
-    #[test]
-    fn an_interrupted_connect_is_retried_under_the_same_deadline() {
-        let mut attempts = 0;
-        let connected = connect_before(Instant::now() + Duration::from_secs(1), |_| {
-            attempts += 1;
-            if attempts == 1 {
-                Err(io::Error::from(io::ErrorKind::Interrupted))
-            } else {
-                Ok("connected")
-            }
-        })
-        .expect("the transient interruption is retried");
-
-        assert_eq!(connected, "connected");
-        assert_eq!(attempts, 2);
-    }
-
-    /// 대괄호는 주소 표기이지 이름의 일부가 아니다. 그대로 넘기면 rustls 가
-    /// 이름으로 받지 않고, 폴백이 조용히 삼킨다.
-    #[test]
-    fn a_bracketed_address_becomes_a_usable_server_name() {
-        assert_eq!(
-            server_name_for("[fe80::1]"),
-            ServerName::try_from("fe80::1").expect("주소는 이름이다")
-        );
-        assert_eq!(
-            server_name_for("192.168.0.12"),
-            ServerName::try_from("192.168.0.12").expect("주소는 이름이다")
-        );
     }
 }

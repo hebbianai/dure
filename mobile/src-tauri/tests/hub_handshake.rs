@@ -1,6 +1,6 @@
 //! 진짜 TLS 허브 하나를 세우고 폰이 관통하는지 본다.
 //!
-//! `hub_client` 의 단위 시험은 **검증자의 판단**을 고정한다 — 어떤 DER 을
+//! `dure_hub_client` 의 단위 시험은 **검증자의 판단**을 고정한다 — 어떤 DER 을
 //! 받아들이고 어떤 것을 거부하는가. 그것만으로는 두 가지가 시험되지 않는다:
 //!
 //! 1. rustls 가 그 검증자를 실제로 부르는가. 설정을 잘못 조립하면(예: 기본
@@ -13,13 +13,35 @@
 //! 노트북 쪽 허브(`src-tauri/src/hub`)와 같은 crate 버전과 같은 `ring` 백엔드다.
 
 use dure_hub_protocol::catalog::{self, HubCatalog, UnreachableBox, HUB_CATALOG_VERSION};
-use dure_hub_protocol::{fingerprint, hello};
+use dure_hub_protocol::{fingerprint, frame, hello, relay};
 use dure_mobile_lib::hub_client::{self, HubClientError};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::io::Write as _;
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::thread;
+
+/// The phone's connection as the computer gets it: the relay reads whom the
+/// phone asks for and answers, at once or a byte at a time this far apart.
+/// From there on every byte is the computer's.
+fn joined_by_a_relay(
+    listener: &TcpListener,
+    drip: Option<std::time::Duration>,
+) -> Option<TcpStream> {
+    let (mut stream, _) = listener.accept().ok()?;
+    let _: relay::RelayHello = frame::read(&mut stream, relay::MAX_RELAY_FRAME_BYTES).ok()?;
+    let paired = frame::encode(&relay::RelayAnswer::Paired, relay::MAX_RELAY_FRAME_BYTES).ok()?;
+    match drip {
+        None => stream.write_all(&paired).ok()?,
+        Some(apart) => {
+            for byte in paired {
+                thread::sleep(apart);
+                stream.write_all(&[byte]).ok()?;
+            }
+        }
+    }
+    Some(stream)
+}
 
 /// 노트북 흉내. 인증서 하나와, 붙은 폰 하나를 서빙하는 스레드.
 struct FakeHub {
@@ -75,7 +97,7 @@ fn start_hub() -> FakeHub {
     let endpoint = listener.local_addr().expect("주소").to_string();
 
     let served = thread::spawn(move || {
-        let (stream, _) = listener.accept().ok()?;
+        let stream = joined_by_a_relay(&listener, None)?;
         let connection = rustls::ServerConnection::new(Arc::new(config)).ok()?;
         let mut tls = rustls::StreamOwned::new(connection, stream);
 
@@ -101,11 +123,7 @@ fn fetch_from_fake_hub(
     fingerprint: &str,
     token: &str,
 ) -> Result<(hello::HubHelloAck, HubCatalog), HubClientError> {
-    let stream = TcpStream::connect(endpoint).expect("시험 허브 연결");
-    let mut tls = hub_client::attach_tls(stream, fingerprint, "127.0.0.1")?;
-    let ack = hub_client::handshake(&mut tls, token)?;
-    let catalog = hub_client::read_catalog(&mut tls)?;
-    Ok((ack, catalog))
+    hub_client::fetch_catalog(Some((endpoint, "server-1")), fingerprint, token)
 }
 
 /// 관통. 고정한 지문이 맞으면 붙고, 토큰이 건너가고, 목록이 돌아온다.
@@ -184,25 +202,17 @@ enum NoticeServe {
     Silent(std::time::Duration),
 }
 
-/// How the phone reaches the fake computer.
-enum Path {
-    /// Straight to it.
-    Direct,
-    /// Through a relay that pairs at once, or one that sends its answer a
-    /// byte at a time, this far apart.
-    Relay(Option<std::time::Duration>),
-}
-
 struct NoticeHub {
     endpoint: String,
     fingerprint: String,
 }
 
-/// A computer that takes one `NoticeV1`. Its thread returns the notice id
-/// the phone asked for.
+/// A computer that takes one `NoticeV1` behind a relay that answers as `drip`
+/// says ([`joined_by_a_relay`]). Its thread returns the notice id the phone
+/// asked for.
 fn start_notice_hub(
     serve: NoticeServe,
-    path: Path,
+    drip: Option<std::time::Duration>,
 ) -> (NoticeHub, thread::JoinHandle<Option<String>>) {
     let certified =
         rcgen::generate_simple_self_signed(vec!["hub.invalid".to_string()]).expect("certificate");
@@ -222,25 +232,7 @@ fn start_notice_hub(
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
     let endpoint = listener.local_addr().expect("address").to_string();
     let served = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().ok()?;
-        if let Path::Relay(drip) = path {
-            use dure_hub_protocol::{frame, relay};
-            let _hello: relay::RelayHello =
-                frame::read(&mut stream, relay::MAX_RELAY_FRAME_BYTES).ok()?;
-            let paired =
-                frame::encode(&relay::RelayAnswer::Paired, relay::MAX_RELAY_FRAME_BYTES).ok()?;
-            match drip {
-                None => stream.write_all(&paired).ok()?,
-                Some(apart) => {
-                    for byte in paired {
-                        thread::sleep(apart);
-                        if stream.write_all(&[byte]).is_err() {
-                            return Some(String::new());
-                        }
-                    }
-                }
-            }
-        }
+        let stream = joined_by_a_relay(&listener, drip)?;
         let connection = rustls::ServerConnection::new(Arc::new(config)).ok()?;
         let mut tls = rustls::StreamOwned::new(connection, stream);
         let received = hello::read_hello(&mut tls).ok()?;
@@ -274,33 +266,12 @@ fn start_notice_hub(
     )
 }
 
-/// One way of asking a fake computer for `n.7f3a` within some time.
-type Ask = fn(
-    &NoticeHub,
-    std::time::Duration,
-) -> Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError>;
-
-fn ask_directly(
-    hub: &NoticeHub,
-    within: std::time::Duration,
-) -> Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError> {
-    let stream = TcpStream::connect(&hub.endpoint).expect("test hub");
-    hub_client::notice_on(
-        stream,
-        "127.0.0.1",
-        &hub.fingerprint,
-        "device-token",
-        "n.7f3a",
-        std::time::Instant::now() + within,
-    )
-}
-
-fn ask_through_relay(
+/// Ask a fake computer for `n.7f3a` within some time.
+fn ask(
     hub: &NoticeHub,
     within: std::time::Duration,
 ) -> Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError> {
     hub_client::read_notice(
-        "127.0.0.1:1",
         Some((&hub.endpoint, "server-1")),
         &hub.fingerprint,
         "device-token",
@@ -323,15 +294,10 @@ fn a_phone_reads_a_notice_by_its_exact_id() {
         ),
         HubNoticeAnswer::gone(),
     ] {
-        for (path, ask) in [
-            (Path::Direct, ask_directly as Ask),
-            (Path::Relay(None), ask_through_relay),
-        ] {
-            let (hub, served) = start_notice_hub(NoticeServe::Answer(answer.clone()), path);
-            let read = ask(&hub, std::time::Duration::from_secs(10)).expect("answer");
-            assert!(read == answer);
-            assert_eq!(served.join().unwrap().as_deref(), Some("n.7f3a"));
-        }
+        let (hub, served) = start_notice_hub(NoticeServe::Answer(answer.clone()), None);
+        let read = ask(&hub, std::time::Duration::from_secs(10)).expect("answer");
+        assert!(read == answer);
+        assert_eq!(served.join().unwrap().as_deref(), Some("n.7f3a"));
     }
 }
 
@@ -340,12 +306,12 @@ fn a_phone_reads_a_notice_by_its_exact_id() {
 /// deadline: the alert keeps its sentence and still lands in time.
 #[test]
 fn a_notice_that_is_not_answered_in_time_is_not_read() {
-    let (older, served) = start_notice_hub(NoticeServe::AckThenClose, Path::Direct);
-    assert!(ask_directly(&older, std::time::Duration::from_secs(10)).is_err());
+    let (older, served) = start_notice_hub(NoticeServe::AckThenClose, None);
+    assert!(ask(&older, std::time::Duration::from_secs(10)).is_err());
     served.join().unwrap();
 
-    let ends_by_its_deadline = |serve: NoticeServe, path: Path, ask: Ask| {
-        let (hub, served) = start_notice_hub(serve, path);
+    let ends_by_its_deadline = |serve: NoticeServe, drip: Option<std::time::Duration>| {
+        let (hub, served) = start_notice_hub(serve, drip);
         let started = std::time::Instant::now();
         let answer: Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError> =
             ask(&hub, std::time::Duration::from_millis(600));
@@ -357,17 +323,12 @@ fn a_notice_that_is_not_answered_in_time_is_not_read() {
         );
         served.join().unwrap();
     };
-    ends_by_its_deadline(
-        NoticeServe::Silent(std::time::Duration::from_secs(3)),
-        Path::Direct,
-        ask_directly,
-    );
+    ends_by_its_deadline(NoticeServe::Silent(std::time::Duration::from_secs(3)), None);
     // Each byte would restart a plain socket timeout; the whole answer takes
     // seconds to arrive.
     ends_by_its_deadline(
         NoticeServe::Silent(std::time::Duration::ZERO),
-        Path::Relay(Some(std::time::Duration::from_millis(150))),
-        ask_through_relay,
+        Some(std::time::Duration::from_millis(150)),
     );
 }
 
@@ -409,7 +370,7 @@ fn start_unaccepting_hub(how: Unaccepted) -> UnacceptingHub {
     let endpoint = listener.local_addr().expect("address").to_string();
 
     let asked = thread::spawn(move || {
-        let (stream, _) = listener.accept().ok()?;
+        let stream = joined_by_a_relay(&listener, None)?;
         let connection = rustls::ServerConnection::new(Arc::new(config)).ok()?;
         let mut tls = rustls::StreamOwned::new(connection, stream);
         let received = hello::read_hello(&mut tls).ok()?;
@@ -427,9 +388,9 @@ fn start_unaccepting_hub(how: Unaccepted) -> UnacceptingHub {
 }
 
 fn greet(hub: &UnacceptingHub) -> Result<hello::HubHelloAck, HubClientError> {
-    let stream = TcpStream::connect(&hub.endpoint).expect("test hub");
-    let mut tls = hub_client::attach_tls(stream, &hub.fingerprint, "127.0.0.1")?;
-    hub_client::handshake(&mut tls, "token-1")
+    let relay = Some((hub.endpoint.as_str(), "server-1"));
+    let mut tls = hub_client::dial_tls(relay, &hub.fingerprint)?;
+    hub_client::greet(&mut tls, "token-1", hello::HubRequest::Catalog)
 }
 
 /// The computer removed this phone: its hub ends the greeting with

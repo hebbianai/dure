@@ -4,7 +4,8 @@
 //! session; `ConversationImageV1` reads one image a message of it names;
 //! `AgentPromptV1` types one prompt into it while it waits for input, and
 //! `AgentPromptV2` one with pictures;
-//! `AgentApprovalAnswerV1` answers the approval it waits on.
+//! `AgentApprovalAnswerV1` answers the approval it waits on, and
+//! `AgentQuestionAnswerV1` its question.
 //! Both ride a fresh TLS connection over the paired relay, the way the account
 //! sheet's questions do: the greeting carries the request, the ack comes back,
 //! then one answer document (`dure_hub_protocol::conversation`).
@@ -305,7 +306,7 @@ fn pictures_prompt_on_stream<S: Read + Write>(
 }
 
 /// The pinned TLS stream [`hub_client::dial_tls`] opens.
-pub(crate) type HubStream = rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>;
+pub(crate) use dure_hub_client::HubStream;
 
 /// Dial the computer behind `id` on a blocking thread and hand `run` the
 /// stream, with the device token to greet it with.
@@ -320,7 +321,7 @@ pub(crate) async fn with_stream<T: Send + 'static>(
             .relay_endpoint
             .as_deref()
             .zip(entry.server_id.as_deref());
-        let stream = hub_client::dial_tls(&entry.endpoint, relay, &entry.fingerprint)
+        let stream = hub_client::dial_tls(relay, &entry.fingerprint)
             .map_err(|error| client_error(&error))?;
         run(stream, &entry.token)
     })
@@ -870,6 +871,46 @@ pub(crate) async fn answer_approval(
     .await
 }
 
+/// One option picked for the agent's pending question, as its chat card shows
+/// both.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionAnswerInput {
+    box_id: String,
+    workspace_id: String,
+    session_id: String,
+    expected_terminal_epoch: String,
+    attention_id: String,
+    question: String,
+    option: String,
+}
+
+fn question_answer_request(input: QuestionAnswerInput) -> HubRequest {
+    HubRequest::AgentQuestionAnswerV1 {
+        box_id: input.box_id,
+        workspace_id: input.workspace_id,
+        session_id: input.session_id,
+        expected_terminal_epoch: input.expected_terminal_epoch,
+        attention_id: input.attention_id,
+        question: input.question,
+        option: input.option,
+    }
+}
+
+/// Deliver one question's answer, with the outcomes of an approval's.
+#[tauri::command]
+pub async fn hub_agent_question_answer(
+    app: tauri::AppHandle,
+    id: String,
+    input: QuestionAnswerInput,
+) -> Result<HubAgentPromptResult, CommandError> {
+    let request = question_answer_request(input);
+    exchange(&app, &id, move |stream, token| {
+        prompt_on_stream(stream, token, request)
+    })
+    .await
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1339,6 +1380,26 @@ pub(crate) mod tests {
         let partial = serde_json::json!({"scope": "once", "partial": true});
         assert_eq!(input(partial.clone()), partial);
         assert!(input(serde_json::Value::Null).is_null());
+    }
+
+    /// The shape the phone's screen sends (`ipc.hubAgentQuestionAnswer`).
+    #[test]
+    fn a_question_s_answer_carries_the_texts_the_card_showed() {
+        let input = serde_json::json!({
+            "boxId": "box-1", "workspaceId": "workspace-1", "sessionId": "session-1",
+            "expectedTerminalEpoch": "terminal-1", "attentionId": "attention-1",
+            "question": "Which database?", "option": "SQLite",
+        });
+        let request = question_answer_request(serde_json::from_value(input).expect("reads"));
+        assert_eq!(
+            serde_json::to_value(request).expect("to value"),
+            serde_json::json!({
+                "kind": "agent_question_answer_v1",
+                "box_id": "box-1", "workspace_id": "workspace-1", "session_id": "session-1",
+                "expected_terminal_epoch": "terminal-1", "attention_id": "attention-1",
+                "question": "Which database?", "option": "SQLite",
+            })
+        );
     }
 
     /// The shape the phone's screen sends.

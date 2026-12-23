@@ -366,3 +366,125 @@ async fn the_catalog_follows_the_registry_and_survives_a_failed_read() {
         test,
     );
 }
+
+/// A refresh runs a round now and answers with its state, and one right
+/// after answers with that round; a backend that does not check the
+/// provider here refuses it and reads nothing.
+#[tokio::test]
+async fn a_refresh_checks_now_and_only_where_the_provider_is_checked() {
+    let root = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(accounts_in(root.path()));
+    let (key, work) = account(root.path(), "acc-work");
+    let directory = work.directory.clone().unwrap();
+    accounts.sync(BTreeMap::from([(key, work)])).1.unwrap();
+    accounts.check_here(false);
+    let not_here = Err("account_usage_not_checked_here");
+    assert_eq!(
+        refresh_now(Some(&accounts), REFRESH_DEADLINE).await,
+        not_here
+    );
+    assert_eq!(
+        refresh_now::<CountingUsage>(None, REFRESH_DEADLINE).await,
+        not_here
+    );
+    assert_eq!(reads(&directory), 0);
+
+    accounts.check_here(true);
+    for _ in 0..2 {
+        assert_eq!(
+            refresh_now(Some(&accounts), REFRESH_DEADLINE).await,
+            Ok(Round::Read)
+        );
+    }
+    assert_eq!(reads(&directory), 1);
+}
+
+/// Past its deadline a refresh answers `unreachable`, never hanging, and its
+/// round goes on to its end: what it reads lands in the file.
+#[tokio::test]
+async fn a_refresh_past_its_deadline_is_unreachable_and_its_round_goes_on() {
+    let root = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(accounts_in(root.path()));
+    let (key, work) = account(root.path(), "acc-work");
+    let directory = work.directory.clone().unwrap();
+    std::fs::write(directory.join("hold"), b"").unwrap();
+    accounts.sync(BTreeMap::from([(key, work)])).1.unwrap();
+    assert_eq!(
+        refresh_now(Some(&accounts), Duration::from_millis(200)).await,
+        Ok(Round::Unreachable)
+    );
+    assert!(directory.join("started").exists());
+    std::fs::remove_file(directory.join("hold")).unwrap();
+    until("the round's read", || reads(&directory) == 1).await;
+    until("the reading in the file", || {
+        std::fs::read_to_string(snapshot_file(root.path()))
+            .is_ok_and(|file| file.contains("\"reads\":1"))
+    })
+    .await;
+}
+
+/// A refresh's body names the provider, and one this build does not check
+/// asks for no accounts; a body it can't read is refused.
+#[test]
+fn a_refresh_asks_for_the_accounts_its_body_names() {
+    let root = tempfile::tempdir().unwrap();
+    let checking = AccountUsage {
+        claude: Some(Arc::new(ProviderAccounts::new(Arc::new(BackendHome {
+            root: root.path().into(),
+            person: None,
+        })))),
+        person_home: None,
+    };
+    let other_build = AccountUsage {
+        claude: None,
+        person_home: None,
+    };
+    let claude = json!({ "schemaVersion": 1, "provider": "claude" });
+    assert!(requested(&checking, &claude).unwrap().is_some());
+    assert!(requested(&other_build, &claude).unwrap().is_none());
+    let codex = json!({ "schemaVersion": 1, "provider": "codex" });
+    assert!(requested(&checking, &codex).unwrap().is_none());
+    for unreadable in [
+        json!({}),
+        json!({ "schemaVersion": 2, "provider": "claude" }),
+        json!({ "schemaVersion": 1, "provider": "claude", "account": "acc-work" }),
+        json!({ "schemaVersion": 1 }),
+    ] {
+        assert_eq!(
+            requested(&checking, &unreadable).err(),
+            Some("provider_recovery_request_invalid"),
+            "{unreadable}"
+        );
+    }
+}
+
+/// A backend that stops being the authority during a refresh's round
+/// refuses it: the round checked nothing it can answer for.
+#[tokio::test]
+async fn a_refresh_whose_backend_stops_checking_during_the_round_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let accounts = Arc::new(accounts_in(root.path()));
+    let (key, work) = account(root.path(), "acc-work");
+    let directory = work.directory.clone().unwrap();
+    std::fs::write(directory.join("hold"), b"").unwrap();
+    accounts.sync(BTreeMap::from([(key, work)])).1.unwrap();
+    let stop = async {
+        until("the round's read", || directory.join("started").exists()).await;
+        accounts.check_here(false);
+        std::fs::remove_file(directory.join("hold")).unwrap();
+    };
+    let (refused, ()) = tokio::join!(refresh_now(Some(&accounts), REFRESH_DEADLINE), stop);
+    assert_eq!(refused, Err("account_usage_not_checked_here"));
+}
+
+/// The answer carries the round's state alone.
+#[test]
+fn a_refresh_answers_with_the_rounds_state_alone() {
+    for (round, word) in [
+        (Round::Read, "read"),
+        (Round::Failed, "failed"),
+        (Round::Unreachable, "unreachable"),
+    ] {
+        assert_eq!(answer(round), json!({ "schemaVersion": 1, "round": word }));
+    }
+}

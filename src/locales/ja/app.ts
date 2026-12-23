@@ -40,6 +40,7 @@ export const app: Record<string, string> = {
 	"app.quickMessage.opening": "Dureを開いています…",
 	"app.quickMessage.opensInDure": "Dureで開きます",
 	"app.quickMessage.title": "クイックメッセージ",
+	"app.quickMessage.commandInDure": "{command} はDureで実行します",
 	"app.renderFailure.description": "レンダリング中にエラーが発生しました。セッションは維持されているので、もう一度お試しください。",
 	"app.renderFailure.reportError": "エラーを報告",
 	"app.renderFailure.reportLoadFailed": "エラー報告画面を読み込めませんでした: {error}",

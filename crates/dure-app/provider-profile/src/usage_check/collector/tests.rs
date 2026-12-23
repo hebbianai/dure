@@ -165,7 +165,7 @@ async fn concurrent_refresh_joins_the_running_collection_result() {
     let root = tempfile::tempdir().unwrap();
     let accounts = in_home::<ClaudeShaped>(root.path());
     let mut running = accounts.refresh.lock().await;
-    *running = Round::Unreachable;
+    running.round = Round::Unreachable;
     let joined = accounts.refresh();
     tokio::pin!(joined);
     tokio::select! {
@@ -177,6 +177,89 @@ async fn concurrent_refresh_joins_the_running_collection_result() {
     // An extra pass over the empty catalog would find nothing to read.
     assert_eq!(joined.await, Round::Unreachable);
     assert_eq!(accounts.refresh().await, Round::Read);
+}
+
+/// However many refreshes come, at once or one after another, as a button
+/// pressed again and again sends, one round runs per window: five join the
+/// round under way, five more answer with the one that just ended. Past
+/// the window, a refresh checks again.
+#[tokio::test]
+async fn ten_quick_refreshes_run_one_round() {
+    let root = tempfile::tempdir().unwrap();
+    let (accounts, directories) = counting_accounts(root.path(), &["counting-a"]);
+    let hold = directories[0].join("hold");
+    std::fs::write(&hold, b"").unwrap();
+    let within = Duration::from_secs(30);
+    let refresh = || accounts.refresh_unless_within(within);
+    let release = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(reads(&directories), [0], "the round is under way");
+        std::fs::remove_file(&hold).unwrap();
+    };
+    let (a, b, c, d, e, ()) = tokio::join!(
+        refresh(),
+        refresh(),
+        refresh(),
+        refresh(),
+        refresh(),
+        release
+    );
+    assert_eq!([a, b, c, d, e], [Some(Round::Read); 5]);
+    for _ in 0..5 {
+        assert_eq!(refresh().await, Some(Round::Read));
+    }
+    assert_eq!(reads(&directories), [1]);
+
+    let short = Duration::from_millis(100);
+    tokio::time::sleep(short * 2).await;
+    assert_eq!(
+        accounts.refresh_unless_within(short).await,
+        Some(Round::Read)
+    );
+    assert_eq!(reads(&directories), [2]);
+}
+
+/// A host that stops checking during a round answers that it does not
+/// check here, and that round stands for none: checking here again, the
+/// next refresh runs a round of its own, however soon.
+#[tokio::test]
+async fn a_round_cut_by_a_host_that_stops_checking_stands_for_no_round() {
+    let root = tempfile::tempdir().unwrap();
+    let (accounts, directories) = counting_accounts(root.path(), &["counting-a"]);
+    let hold = directories[0].join("hold");
+    std::fs::write(&hold, b"").unwrap();
+    let within = Duration::from_secs(30);
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        accounts.check_here(false);
+        std::fs::remove_file(&hold).unwrap();
+    };
+    let (cut, ()) = tokio::join!(accounts.refresh_unless_within(within), stop);
+    assert_eq!(cut, None);
+    assert_eq!(accounts.refresh_unless_within(within).await, None);
+    assert_eq!(
+        accounts.refresh().await,
+        Round::Read,
+        "as it always answered"
+    );
+    accounts.check_here(true);
+    assert_eq!(
+        accounts.refresh_unless_within(within).await,
+        Some(Round::Read)
+    );
+    assert_eq!(reads(&directories), [2]);
+}
+
+/// The window is by the wall clock, and a clock that went back is outside
+/// it.
+#[test]
+fn a_round_ended_within_the_window_by_the_wall_clock() {
+    let within = Duration::from_secs(30);
+    assert!(ended_within(1_000, 1_000, within));
+    assert!(ended_within(1_000, 30_999, within));
+    assert!(!ended_within(1_000, 31_000, within));
+    assert!(!ended_within(1_000, 999, within));
+    assert!(!ended_within(1_000, 1_000, Duration::ZERO));
 }
 
 /// A round that could not reach the service runs again in a minute,
@@ -1156,6 +1239,9 @@ impl AccountUsageReader for CountingUsage {
         directory: &'a Path,
     ) -> Result<GatedReading, &'static str> {
         use std::io::Write as _;
+        while directory.join("hold").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         let mut reads = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -1224,11 +1310,12 @@ async fn run_for(run: &mut std::pin::Pin<&mut impl Future<Output = ()>>, period:
     }
 }
 
-/// A schedule that defers runs no round and a refresh checks nothing; each
-/// time it checks here again it checks at once, without waiting out its
-/// interval, and saying it checks here once more checks nothing.
+/// A schedule that defers runs no round and a refresh checks nothing. Each
+/// time it checks here again it goes on from the file's readings: it checks
+/// at once only when they are a round old, and saying it checks here once
+/// more checks nothing.
 #[tokio::test]
-async fn a_schedule_that_defers_runs_no_round_and_checks_at_once_when_it_checks_here_again() {
+async fn a_schedule_that_defers_runs_no_round_and_checks_here_again_from_the_files_readings() {
     let root = tempfile::tempdir().unwrap();
     let (accounts, directories) = counting_accounts(root.path(), &["counting-a"]);
     accounts.check_here(false);
@@ -1254,9 +1341,118 @@ async fn a_schedule_that_defers_runs_no_round_and_checks_at_once_when_it_checks_
     accounts.check_here(false);
     run_for(&mut run, Duration::from_millis(200)).await;
     assert_eq!(reads(&directories), [1]);
-    // Its next round was a scheduled interval away.
+    // The reading is a moment old: the round it holds for is a round away.
+    accounts.check_here(true);
+    run_for(&mut run, Duration::from_millis(200)).await;
+    assert_eq!(reads(&directories), [1]);
+
+    // The other host checked last a round ago.
+    let account = UsageAccount {
+        credential_id: Some("counting-a".into()),
+        directory: Some(directories[0].clone()),
+    };
+    let round_ago = now_secs() - POLL_INTERVAL.as_secs();
+    accounts.record_result(&account, round_ago, Ok(GatedReading::default()));
+    accounts.check_here(false);
     accounts.check_here(true);
     run_until(&mut run, || reads(&directories) == [2]).await;
+}
+
+/// A schedule that goes on from the file's readings checks once the oldest
+/// is a round old, and at once when a changed catalog wakes it; one that
+/// stops and checks again unseen, between rounds or while it holds, goes on
+/// holding. While it holds, its provider is not failing.
+#[tokio::test]
+async fn a_hold_ends_when_its_reading_is_a_round_old_or_a_wake_comes() {
+    let root = tempfile::tempdir().unwrap();
+    let (accounts, directories) = counting_accounts(root.path(), &["counting-a"]);
+    let account = UsageAccount {
+        credential_id: Some("counting-a".into()),
+        directory: Some(directories[0].clone()),
+    };
+    // Four seconds short of a round old: it holds for three or four, by a
+    // clock of whole seconds, so a busy machine's pause before the schedule
+    // starts leaves it holding still.
+    let nearly_a_round_ago = now_secs() - (POLL_INTERVAL.as_secs() - 4);
+    accounts.record_result(&account, nearly_a_round_ago, Ok(GatedReading::default()));
+    accounts.signals.failing.store(true, Ordering::Relaxed);
+    let providers = [&accounts.signals];
+    let run = accounts.run(&providers);
+    tokio::pin!(run);
+    run_for(&mut run, Duration::from_millis(300)).await;
+    assert_eq!(reads(&directories), [0]);
+    assert!(!accounts.signals.failing());
+    run_until(&mut run, || reads(&directories) == [1]).await;
+
+    // Between rounds.
+    run_for(&mut run, Duration::from_millis(100)).await;
+    accounts.check_here(false);
+    accounts.check_here(true);
+    run_for(&mut run, Duration::from_millis(300)).await;
+    assert_eq!(reads(&directories), [1]);
+    // While it holds.
+    accounts.check_here(false);
+    accounts.check_here(true);
+    run_for(&mut run, Duration::from_millis(300)).await;
+    assert_eq!(reads(&directories), [1]);
+
+    accounts.wake();
+    run_until(&mut run, || reads(&directories) == [2]).await;
+}
+
+/// The file's readings hold until the oldest is a round old, while the
+/// last check of every account read it; an account never read, or whose
+/// last check failed, is checked now.
+#[test]
+fn the_files_readings_hold_until_the_oldest_is_a_round_old() {
+    let root = tempfile::tempdir().unwrap();
+    let (accounts, directories) = counting_accounts(root.path(), &["counting-a", "counting-b"]);
+    let account = |index: usize| UsageAccount {
+        credential_id: Some(["counting-a", "counting-b"][index].into()),
+        directory: Some(directories[index].clone()),
+    };
+    let now = 100_000;
+    let read_at = |index: usize, at: u64| {
+        accounts.record_result(&account(index), at, Ok(GatedReading::default()));
+    };
+    assert_eq!(accounts.readings_hold_for(now), None);
+    read_at(0, now - 60);
+    assert_eq!(accounts.readings_hold_for(now), None, "b was never read");
+    read_at(1, now - 300);
+    assert_eq!(
+        accounts.readings_hold_for(now),
+        Some(POLL_INTERVAL - Duration::from_secs(300))
+    );
+    accounts.record_result(&account(1), now - 30, Err("counting_usage_unavailable"));
+    assert_eq!(
+        accounts.readings_hold_for(now),
+        None,
+        "b's last check failed"
+    );
+    read_at(1, now - POLL_INTERVAL.as_secs());
+    assert_eq!(accounts.readings_hold_for(now), None, "b is a round old");
+    read_at(1, now - 300);
+    assert!(accounts.readings_hold_for(now).is_some());
+    // The same account in another folder: its reading is the old folder's.
+    let moved = root.path().join("counting-moved");
+    std::fs::create_dir(&moved).unwrap();
+    let mut catalog: BTreeMap<_, _> = (0..2)
+        .map(|index| {
+            (
+                credential_key(account(index).credential_id.as_deref()),
+                account(index),
+            )
+        })
+        .collect();
+    catalog
+        .get_mut(&credential_key(Some("counting-b")))
+        .unwrap()
+        .directory = Some(moved);
+    accounts.sync(catalog).1.unwrap();
+    assert_eq!(accounts.readings_hold_for(now), None, "b moved");
+    // A catalog without accounts has nothing to hold for.
+    accounts.sync(BTreeMap::new()).1.unwrap();
+    assert_eq!(accounts.readings_hold_for(now), None);
 }
 
 /// A round under way when its host begins to defer reads no further account.

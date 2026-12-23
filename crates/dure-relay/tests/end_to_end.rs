@@ -310,9 +310,8 @@ fn pair(
     (phone, hub_ends.recv().expect("the hub's end"))
 }
 
-/// 지문을 고정한 폰의 TLS 설정. `mobile/src-tauri/src/hub_client.rs` 와 같은
-/// 판단을 한다 — 그 모듈을 여기서 링크할 수는 없다(폰 빌드에 릴레이 서버가
-/// 딸려 오면 안 된다).
+/// The TLS check of a phone that pinned its computer, deciding as
+/// `crates/dure-hub-client/src/tls.rs` does.
 #[derive(Debug)]
 struct Pinned {
     fingerprint: String,

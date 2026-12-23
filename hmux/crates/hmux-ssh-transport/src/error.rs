@@ -8,17 +8,26 @@
 
 use crate::route::{ProxyRoute, RouteChange};
 use hmux_client::ClientError;
+use russh::AlgorithmKind;
 use serde::Serialize;
 use std::fmt;
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum SshTransportError {
     /// The owning I/O thread or its runtime could not be started.
-    Runtime(io::Error),
+    Runtime(Arc<io::Error>),
     /// No SSH session could be established with the host.
     Connect { target: String, detail: String },
+    /// The server answered, and for `kind` offers only algorithms this client
+    /// does not use: those `offered`.
+    Algorithms {
+        target: String,
+        kind: &'static str,
+        offered: String,
+    },
     /// The route an SSH config alias takes to the host could not be followed.
     Route { alias: String, detail: String },
     /// The SSH config no longer defines the alias a Host follows, so OpenSSH
@@ -65,8 +74,9 @@ pub enum SshTransportError {
     Agent { detail: String },
     /// The configured trust file did not contain a key for the exact endpoint.
     KnownHosts { detail: String },
-    /// sshd refused the credentials.
-    Authentication { user: String },
+    /// sshd refused the credentials. `agent` says why an automatic login did
+    /// not get to all the SSH agent holds.
+    Authentication { user: String, agent: Option<String> },
     /// The session opened but the exec request did not.
     Exec { command: String, detail: String },
     /// A phase did not finish inside its budget.
@@ -189,6 +199,15 @@ impl fmt::Display for SshTransportError {
             Self::Connect { target, detail } => {
                 write!(formatter, "could not reach {target} over SSH: {detail}")
             }
+            Self::Algorithms {
+                target,
+                kind,
+                offered,
+            } => write!(
+                formatter,
+                "the SSH server at {target} answered, but offers only {kind} that Dure does \
+                 not use: {offered}"
+            ),
             Self::Route { alias, detail } => write!(
                 formatter,
                 "could not follow the route of SSH config alias {alias}: {detail}"
@@ -265,8 +284,12 @@ impl fmt::Display for SshTransportError {
                     "the SSH known-hosts trust could not be used: {detail}"
                 )
             }
-            Self::Authentication { user } => {
-                write!(formatter, "SSH authentication for {user} was refused")
+            Self::Authentication { user, agent } => {
+                write!(formatter, "SSH authentication for {user} was refused")?;
+                match agent {
+                    Some(agent) => write!(formatter, " (SSH agent: {agent})"),
+                    None => Ok(()),
+                }
             }
             Self::Exec { command, detail } => {
                 write!(formatter, "the host refused to run `{command}`: {detail}")
@@ -304,13 +327,55 @@ impl fmt::Display for SshTransportError {
 impl std::error::Error for SshTransportError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Runtime(source) => Some(source),
+            Self::Runtime(source) => Some(source.as_ref()),
             _ => None,
         }
     }
 }
 
+/// How much of a server's own list of algorithms a refusal repeats.
+const MAX_OFFERED_BYTES: usize = 300;
+
 impl SshTransportError {
+    pub(crate) fn runtime(source: io::Error) -> Self {
+        Self::Runtime(Arc::new(source))
+    }
+
+    /// Why no SSH session began with `target`: the two sides share no
+    /// algorithm, or anything else, in the words of `explain`.
+    pub(crate) fn not_connected(
+        target: String,
+        error: &russh::Error,
+        explain: impl FnOnce(&russh::Error) -> String,
+    ) -> Self {
+        let russh::Error::NoCommonAlgo { kind, theirs, .. } = error else {
+            return Self::Connect {
+                target,
+                detail: explain(error),
+            };
+        };
+        let kind = match kind {
+            AlgorithmKind::Kex => "key exchanges",
+            AlgorithmKind::Key => "host key algorithms",
+            AlgorithmKind::Cipher => "ciphers",
+            AlgorithmKind::Mac => "message authentication codes",
+            AlgorithmKind::Compression => "compression methods",
+        };
+        // Extensions stand among the key exchanges, and are none.
+        let named = theirs
+            .iter()
+            .filter(|name| !name.starts_with("ext-info-") && !name.starts_with("kex-strict-"));
+        let mut offered = named.map(String::as_str).collect::<Vec<_>>().join(", ");
+        // The server wrote these.
+        offered.retain(|character| character.is_ascii_graphic() || character == ' ');
+        offered.truncate(MAX_OFFERED_BYTES);
+        Self::Algorithms {
+            target,
+            kind,
+            offered,
+        }
+    }
+
     /// The jump host that stopped the route, where one is known to have.
     #[must_use]
     pub fn jump_host(&self) -> Option<FailedJumpHost> {
@@ -331,6 +396,7 @@ impl SshTransportError {
         match self {
             Self::Runtime(_) => "hmux_ssh_runtime_unavailable",
             Self::Connect { .. } => "hmux_ssh_unreachable",
+            Self::Algorithms { .. } => "hmux_ssh_algorithms_unsupported",
             Self::Route { .. } => "hmux_ssh_route_unavailable",
             Self::AliasLost { .. } => "hmux_ssh_alias_lost",
             Self::AliasMoved { .. } => "hmux_ssh_alias_moved",

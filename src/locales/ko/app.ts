@@ -40,6 +40,7 @@ export const app: Record<string, string> = {
 	"app.quickMessage.opening": "Dure 여는 중…",
 	"app.quickMessage.opensInDure": "Dure에서 열립니다",
 	"app.quickMessage.title": "빠른 메시지",
+	"app.quickMessage.commandInDure": "{command} 명령은 Dure에서 실행합니다",
 	"app.renderFailure.description": "렌더링 중 오류가 발생했습니다. 세션은 유지되고 있으니 다시 시도해 보세요.",
 	"app.renderFailure.reportError": "오류 보고",
 	"app.renderFailure.reportLoadFailed": "오류 보고 화면을 불러오지 못했습니다: {error}",

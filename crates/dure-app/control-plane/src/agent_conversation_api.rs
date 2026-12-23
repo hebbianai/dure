@@ -852,14 +852,14 @@ where
         Ok(())
     }
 
-    /// Delivers input Dure writes for the agent itself, such as the low disk
-    /// warning, so the agent hears it at its next step: into the running
-    /// turn, which the provider takes up at its next tool step, or, while no
-    /// turn runs or the running one can't take it, into the queue that
-    /// starts the next turn. `intent` is the turn it would start. Its input
-    /// ID is the idempotency key: input already delivered is not delivered
-    /// again. Input that is Dure's `notice` is kept as it, in the turn that
-    /// takes it or while it waits.
+    /// Delivers input Dure or another agent writes for the agent (such as
+    /// `dure send`, remote relays, schedules, or warnings): into a running
+    /// non-person turn at its next step, or into the queue when no turn runs,
+    /// the running turn carries a person input, or the provider can't take it.
+    /// `intent` is the turn it would start. Its input ID is the idempotency
+    /// key: input already delivered is not delivered again. Input that is
+    /// Dure's `notice` is kept as it, in the turn that takes it or while it
+    /// waits.
     pub(crate) async fn deliver_input(
         &self,
         intent: &AgentStartTurnIntentV1,
@@ -868,10 +868,50 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        let steered = self.steer_input_from(intent, None, notice).await?;
+        let steered = self.steer_background_input_from(intent, notice).await?;
         self.queue_unsteered(intent, steered, None, notice)
             .await
             .map(|_| ())
+    }
+
+    /// Steers background/non-person input into a running turn unless that turn
+    /// carries a person input, returning where the input stands.
+    pub(crate) async fn steer_background_input(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+    ) -> Result<InputState, AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
+        self.steer_background_input_from(intent, None).await
+    }
+
+    async fn steer_background_input_from(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+        notice: Option<&dure_app::AgentNoticeV1>,
+    ) -> Result<InputState, AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
+        intent
+            .validate()
+            .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
+        if self.intent_state(intent).await? == InputState::Undelivered
+            && let Some(turn_id) = self.running_turn(intent).await?
+        {
+            let steer = AgentStartTurnIntentV1 {
+                turn_id,
+                ..intent.clone()
+            };
+            if let Ok(commands) = self.commands(&intent.interaction_session_id).await {
+                let _ = self
+                    .service
+                    .steer_background_turn_from(commands.as_ref(), &steer, notice)
+                    .await;
+            }
+        }
+        self.intent_state(intent).await
     }
 
     /// Steers input into the turn the conversation runs now, if any, and

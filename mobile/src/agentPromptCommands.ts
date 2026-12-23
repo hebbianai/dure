@@ -1,7 +1,7 @@
 /**
  * The commands that send words to an agent: a prompt, through the paired
  * computer or straight to a server over SSH, and an answer to the approval
- * the agent waits on. Each answers in one shape (`AgentPromptAnswer`): a
+ * or the question the agent waits on. Each answers in one shape (`AgentPromptAnswer`): a
  * refusal is an answer, and an error means nothing was written.
  */
 
@@ -21,6 +21,15 @@ export interface AgentPromptAnswer {
   /** Only with `rate_limited`: how long until pictures may go again. */
   retry_after_ms?: number | null;
   prompt_while_working_negotiated?: boolean | null;
+}
+
+/** What a computer's row takes an answer to from the phone. Missing from older
+ * computers. */
+export interface AnswerOffers {
+  /** The session's approvals (`AgentApprovalAnswerV1`). */
+  approval_answer?: boolean;
+  /** An option of its question (`AgentQuestionAnswerV1`). */
+  question_answer?: boolean;
 }
 
 export const agentPromptCommands = {
@@ -74,6 +83,25 @@ export const agentPromptCommands = {
     invoke<AgentPromptAnswer>("hub_agent_approval_answer", {
       id: hubId,
       input: { ...session, expectedTerminalEpoch, attentionId, choice, shown },
+    }),
+
+  /**
+   * Answer the agent's pending question by picking `option`, its label as the
+   * card shows it under `question` (`AgentQuestionAnswerV1`). The computer's
+   * Host finds the option in the question it holds, and refuses as for an
+   * approval's answer. Only where the row has `question_answer`.
+   */
+  hubAgentQuestionAnswer: (
+    hubId: string,
+    session: ConversationSession,
+    expectedTerminalEpoch: string,
+    attentionId: string,
+    question: string,
+    option: string,
+  ) =>
+    invoke<AgentPromptAnswer>("hub_agent_question_answer", {
+      id: hubId,
+      input: { ...session, expectedTerminalEpoch, attentionId, question, option },
     }),
 
   /**

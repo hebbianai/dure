@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	mirrorAttach,
 	mirrorChoose,
+	mirrorChoosing,
 	mirrorDetach,
+	mirrorLeaves,
 	mirrorSend,
 	mirrorSending,
 	mirrorShown,
@@ -14,7 +16,9 @@ import {
 } from "@/lib/quickMessage/quickMessageMirror";
 import type { QuickFileAdded, QuickMessageAsk, QuickMessageState } from "@/lib/quickMessage/quickMessageProtocol";
 
-/** How long typing gathers before its words go to the main window. */
+/** How long typing gathers before its words go to the main window, counted
+ * from the first key that has not gone: a person who types without a pause
+ * is followed all the same, this far behind at most. */
 const WRITE_MS = 100;
 
 /** What the box shows and does: its words, as typed, and the main window's
@@ -24,7 +28,10 @@ const WRITE_MS = 100;
  * While the main window has not answered a showing, what the person does
  * to the draft is kept here and told to nobody: the words and a Send in the
  * mirror, files and what was taken away in a list. Its answer says whether
- * they go (`mirrorState`). */
+ * they go (`mirrorState`). Words typed for one just chosen wait the same
+ * way for the answer to the choice, which says what that one's draft holds;
+ * where the person turns from that one first, they go after whatever it
+ * holds (`leave`). */
 export interface QuickMessageSession {
 	/** This run of the box. */
 	me: string;
@@ -41,8 +48,9 @@ export interface QuickMessageSession {
 	/** Whether the words shown are on their way, between renders. */
 	sending(): boolean;
 	write(body: string): void;
-	/** Sends what was typed and not sent yet. */
-	flush(): void;
+	/** Sends what was typed and not sent yet, as the person turns from the
+	 * one shown: the box hides, or they choose another. */
+	leave(): void;
 	choose(id: string): void;
 	send(): void;
 	attach(files: readonly Omit<QuickFileAdded, "id">[]): void;
@@ -84,6 +92,17 @@ export function useQuickMessageMirror({
 		if (to !== null) port.current.tell({ kind: "write", seq, to, body });
 	}, []);
 	useEffect(() => flush, [flush]);
+	const leave = useCallback(
+		(forAnother = false) => {
+			flush();
+			// Typed for one just chosen, whose draft the main window has not told.
+			const left = mirrorLeaves(latest.current, forAnother);
+			if (!left.ask) return;
+			update(left.mirror);
+			port.current.tell(left.ask);
+		},
+		[flush, update],
+	);
 	/** Files added or taken away, a reply or a notice closed, before the
 	 * main window answered the showing: in order, to go once it has. */
 	const held = useRef<QuickMessageAsk[]>([]);
@@ -120,9 +139,10 @@ export function useQuickMessageMirror({
 		state,
 		latest: () => latest.current,
 		shown: (opening) => {
-			// Words typed in a showing that was answered go first, as its own.
-			// Nothing kept in one that was not goes in this one by itself.
-			flush();
+			// Words typed in a showing that was answered go first, as its own,
+			// also where the page never saw the box hide. Nothing kept in one
+			// that was not goes in this one by itself.
+			leave();
 			held.current = [];
 			const next = mirrorShown(latest.current, taken.current, opening);
 			update(next.mirror);
@@ -133,14 +153,16 @@ export function useQuickMessageMirror({
 		sending: () => mirrorSending(latest.current, taken.current),
 		write: (body) => {
 			update(mirrorWrite(latest.current, body));
-			// Unanswered, the words wait in the mirror for the showing's answer.
-			if (mirrorUnanswered(latest.current)) return;
-			clearTimeout(pending.current);
-			pending.current = setTimeout(flush, WRITE_MS);
+			// Unanswered, the words wait in the mirror for the showing's answer,
+			// or for the answer to a choice.
+			if (mirrorUnanswered(latest.current) || mirrorChoosing(latest.current)) return;
+			// One timer for the words that have not gone, never started over
+			// by the next key: what goes is what the field holds then.
+			pending.current ??= setTimeout(flush, WRITE_MS);
 		},
-		flush,
+		leave: () => leave(),
 		choose: (id) => {
-			flush();
+			leave(true);
 			// What was kept was for the one shown before.
 			held.current = [];
 			const next = mirrorChoose(latest.current, id);
@@ -177,12 +199,17 @@ export function useQuickMessageMirror({
 			change({ kind: "detach", to, id });
 		},
 		tell: (ask) => {
-			flush();
-			if (ask.kind === "unquote" || ask.kind === "dismiss") change(ask);
-			else port.current.tell(ask);
+			if (ask.kind === "unquote" || ask.kind === "dismiss") {
+				flush();
+				change(ask);
+				return;
+			}
+			// Dure comes forward for it, and the box hides.
+			leave();
+			port.current.tell(ask);
 		},
 		hide: () => {
-			flush();
+			leave();
 			port.current.hide();
 		},
 	};

@@ -1,7 +1,7 @@
 use hmux_client::{
     AgentStateReport as ClientReport, AgentStateReportObservationFence,
-    AgentStateReportOutcome as ClientOutcome, ClientError, LocalProcessGenerationStatus,
-    LocalSession, LocalSessionCatalog, ManagedAttachRequest, ProcessDescriptor,
+    AgentStateReportOutcome as ClientOutcome, ClientError, HOST_START_TIMEOUT,
+    LocalProcessGenerationStatus, LocalSession, LocalSessionCatalog, ManagedAttachRequest, ProcessDescriptor,
     ProviderConversationIdentity, SessionDescriptor, inspect_local_session,
     prepare_managed_attach_receipt, probe_local_process_generation,
 };
@@ -17,9 +17,10 @@ use hmux_runtime_contract::{
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use super::{READY_POLL, READY_TIMEOUT};
+/// Between two attempts at a Host that did not answer.
+const RESEND_PAUSE: Duration = Duration::from_millis(200);
 
 /// Private runtime ingress for provider lifecycle adapters. It resolves one
 /// exact managed generation, mints the one-use Host authorization grant, and
@@ -68,8 +69,10 @@ fn deliver(
         &expected_fence.workspace_id,
     )
         .map_err(|error| request_failure(error.to_string()))?;
-    let deadline = Instant::now() + READY_TIMEOUT;
-    wait_for_host_start(&catalog, &expected_fence, deadline)?;
+    let deadline = Instant::now() + HOST_START_TIMEOUT;
+    catalog
+        .wait_for_host_start(&expected_fence)
+        .map_err(client_failure)?;
     // The Host drops an ordered report it already has, so one it did not
     // answer in time is sent again: Claude does not repeat its session start,
     // and a resumed conversation takes no prompt before it (#3458).
@@ -88,7 +91,7 @@ fn deliver(
                     && error.host_did_not_answer()
                     && Instant::now() < deadline =>
             {
-                thread::sleep(READY_POLL);
+                thread::sleep(RESEND_PAUSE);
             }
             delivered => {
                 return delivered
@@ -130,27 +133,6 @@ fn deliver_once(
     session
         .report_agent_state(report, Some(authorization_proof_reference))
         .map(map_outcome)
-}
-
-/// Waits while the source generation is still starting. The Host lets its
-/// provider run before it publishes the session as Ready, and that publication
-/// is written to disk, so on a busy disk a provider's first report comes before
-/// it. Claude reports its session start only once, and a fresh brief is typed
-/// only after it (#3483). A Host gets no longer to start than its launcher
-/// gives it, and a hook that reports ends its own wait sooner.
-fn wait_for_host_start(
-    catalog: &LocalSessionCatalog,
-    expected_fence: &hmux_host::local_protocol::SessionFence,
-    deadline: Instant,
-) -> Result<(), ManagedAgentStateReportFailure> {
-    while catalog
-        .generation_is_starting(expected_fence)
-        .map_err(client_failure)?
-        && Instant::now() < deadline
-    {
-        thread::sleep(READY_POLL);
-    }
-    Ok(())
 }
 
 /// Decides a Claude hook event with the provider-owned rules, or `None` when

@@ -1,21 +1,35 @@
 /**
  * The question a terminal agent waits on, shown over the chat's composer: what
  * its provider asks and every option it offers, numbered as the terminal
- * numbers them (#2011). It is read here and answered in the terminal, one tap
- * away, so nothing on it looks like an answer to give. Where several do not
- * fit, it shows the first whole and says how many more there are.
+ * numbers them (#2011). One question that takes one option is answered here,
+ * where its computer takes the answer: each option is a button. Any other is
+ * read here and answered in the terminal, one tap away, so nothing on it looks
+ * like an answer to give. Where several do not fit, it shows the first whole
+ * and says how many more there are.
  */
 
 import "./chatQuestionCard.css";
-import type { AgentQuestion, PendingQuestion } from "@/lib/agents/questionRequest";
+import { type AgentQuestion, answerableQuestion, type PendingQuestion } from "@/lib/agents/questionRequest";
+import { questionOptionButton } from "./agentChatPending";
 import { element, fadeWhileScrollable, withMessageLang } from "./dom";
 import { t } from "./i18n";
+import { createRequestPresses } from "./requestPress";
+
+/** How the shown question is answered from here. */
+export interface QuestionAnswering {
+	/** Names the question among every one this card shows. */
+	readonly key: string;
+	readonly sending: boolean;
+	/** Why the last answer did not land, in the person's words. */
+	readonly problem?: string;
+	readonly pick: (question: string, option: string) => void;
+}
 
 export interface QuestionCard {
 	readonly node: HTMLElement;
-	/** Shows `pending`, or nothing. The same question again leaves the card,
-	 * and how far it was scrolled, as it is. */
-	show(pending: PendingQuestion | undefined): void;
+	/** Shows `pending`, or nothing, to answer here with `answering`. The same
+	 * question again leaves the card, and how far it was scrolled, as it is. */
+	show(pending: PendingQuestion | undefined, answering?: QuestionAnswering): void;
 	/** The card was moved into another tree, which loses how far it was
 	 * scrolled: scrolls it back once that tree is in the document. */
 	moved(): void;
@@ -24,20 +38,26 @@ export interface QuestionCard {
 const said = (tag: "span" | "h3", className: string, text: string) =>
 	withMessageLang(element(tag, className, text), text);
 
-function questionSection({ header, question, options, multiSelect, otherAnswer }: AgentQuestion): HTMLElement {
+/** `pick` makes the button of an option that is picked here. */
+function questionSection(
+	{ header, question, options, multiSelect, otherAnswer }: AgentQuestion,
+	pick?: (option: AgentQuestion["options"][number]) => HTMLButtonElement,
+): HTMLElement {
 	const section = element("div", "chat-question__asked");
 	if (header) section.append(said("span", "chat-question__header", header));
 	section.append(said("h3", "chat-question__text", question));
 	if (multiSelect) section.append(element("p", "chat-question__hint", t("chat.question.selectAny")));
 	if (options.length === 0) return section;
 	const list = element("ol", "chat-question__options");
-	for (const { label, description } of options) {
+	for (const option of options) {
+		const { label, description } = option;
 		const item = element("li");
-		item.append(said("span", "chat-question__label", label));
-		if (description) item.append(said("span", "chat-question__description", description));
+		if (pick) item.append(pick(option));
+		else item.append(said("span", "chat-question__label", label));
+		if (description && !pick) item.append(said("span", "chat-question__description", description));
 		list.append(item);
 	}
-	if (otherAnswer) list.append(element("li", "chat-question__other", t("chat.question.ownWords")));
+	if (otherAnswer && !pick) list.append(element("li", "chat-question__other", t("chat.question.ownWords")));
 	section.append(list);
 	return section;
 }
@@ -82,17 +102,54 @@ export function createQuestionCard(openTerminal: () => void): QuestionCard {
 	const open = element("button", "chat__approval-action chat__approval-action--primary", t("chat.openTerminal"));
 	open.type = "button";
 	open.addEventListener("click", openTerminal);
-	foot.append(element("p", "chat-question__where", t("chat.question.inTerminal")), open);
-	node.append(asked, more, foot);
+	const where = element("p", "chat-question__where");
+	foot.append(where, open);
+	const problem = element("p", "chat__approval-problem");
+	problem.setAttribute("role", "alert");
+	problem.hidden = true;
+	node.append(asked, more, problem, foot);
 	let shown: string | undefined;
+	const presses = createRequestPresses();
+	let answering: QuestionAnswering | undefined;
+	/** Sets each option's button by the answer's state. */
+	let refreshes: (() => void)[] = [];
 	return {
 		node,
-		show(pending) {
-			const next = pending && JSON.stringify([pending.attentionId, pending.request.questions]);
-			if (next === shown) return;
+		show(pending, how) {
+			const question = pending && how && answerableQuestion(pending.request);
+			answering = question && how;
+			const key = answering?.key;
+			const next = pending && JSON.stringify([pending.attentionId, pending.request.questions, key]);
+			// What went wrong moves the options over it.
+			problem.textContent = answering?.problem ?? "";
+			problem.hidden = !answering?.problem;
+			// A problem's own words already send the person to the terminal.
+			where.textContent = !question
+				? t("chat.question.inTerminal")
+				: question.otherAnswer && !answering?.problem
+					? t("chat.question.wordsInTerminal")
+					: "";
+			presses.place(next ? [next, problem.textContent] : []);
+			if (next === shown) {
+				for (const refresh of refreshes) refresh();
+				return;
+			}
 			shown = next;
 			node.hidden = pending === undefined;
-			asked.replaceChildren(...(pending?.request.questions ?? []).map(questionSection));
+			refreshes = [];
+			const pick = question && key
+				? (option: AgentQuestion["options"][number]) => {
+						const button = questionOptionButton(option, "chat-question");
+						refreshes.push(
+							presses.wire(button, key, () => answering?.sending === true, () =>
+								answering?.pick(question.question, option.label)),
+						);
+						return button;
+					}
+				: undefined;
+			asked.replaceChildren(...(pending?.request.questions ?? []).map((each) => questionSection(each, pick)));
+			open.classList.toggle("chat__approval-action--primary", !pick);
+			node.classList.toggle("chat-question--picked-here", pick !== undefined);
 			// Another question is read from its first line.
 			place = 0;
 			asked.scrollTop = 0;

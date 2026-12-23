@@ -368,9 +368,6 @@ pub struct PreparedControlPlane {
     descriptor_target: DescriptorTarget,
     /// Until it is published, so that no older backend is ended meanwhile.
     starting: File,
-    /// Whose own Claude login the usage check reads, and the `HOME` it reads
-    /// and renews every account with (`ServeOptions`).
-    person_home: Option<PathBuf>,
 }
 
 impl PreparedControlPlane {
@@ -398,7 +395,6 @@ impl PreparedControlPlane {
             mut runtime,
             descriptor_target,
             starting,
-            person_home,
         } = self;
         let mut staged_publication = descriptor_target.publish(&runtime.state.descriptor)?;
         drop(starting);
@@ -423,6 +419,11 @@ impl PreparedControlPlane {
         background_tasks.spawn(
             crate::provider_credential_profile::prune_worktree_trust_hourly(Arc::clone(&state)),
         );
+        let held = Arc::clone(&state);
+        background_tasks.spawn(async move {
+            // What stays is forgotten when an app next lists the questions.
+            let _ = crate::folder_questions::forget_ended(&held).await;
+        });
         background_tasks.spawn(crate::agent_conversation::continuation::run(Arc::clone(
             &state,
         )));
@@ -437,7 +438,6 @@ impl PreparedControlPlane {
         let mut account_usage = JoinSet::new();
         account_usage.spawn(crate::account_usage::check_when_active(
             Arc::clone(&state),
-            person_home,
             account_usage_closing,
         ));
         let mut connections = JoinSet::new();
@@ -849,6 +849,12 @@ pub async fn prepare_with_agent_conversation_runtimes(
     let profile_dialing = crate::client_link::profile_dialing(&hmux_identity.executable_path);
     let state = Arc::new(ServiceState {
         scope_id: crate::backend_scope::load_or_create(backend_root.durable())?,
+        // Whose own Claude login the usage check reads, and the `HOME` it
+        // reads and renews every account with.
+        account_usage: crate::account_usage::AccountUsage::new(
+            &options.home,
+            options.person_home.clone(),
+        ),
         browser: crate::browser_service::BrowserService::new(
             backend_root.clone(),
             &descriptor.generation,
@@ -907,6 +913,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             config: profile_dialing,
         }),
         agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
+        folder_questions: Default::default(),
         store,
         credential_profiles,
         structured_runtimes,
@@ -959,7 +966,6 @@ pub async fn prepare_with_agent_conversation_runtimes(
         },
         descriptor_target,
         starting,
-        person_home: options.person_home,
     })
 }
 

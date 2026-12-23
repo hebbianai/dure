@@ -158,6 +158,15 @@ describe("normalizePersistedAgents", () => {
 		]);
 	});
 
+	it("keeps what the Agent's backend holds as its name, and drops anything else", () => {
+		const restored = normalizePersistedAgents([
+			{ ...agent, displayName: "Login", nameHeld: null },
+			{ ...agent, id: "agent-2", displayName: "Login", nameHeld: "Login" },
+			{ ...agent, id: "agent-3", displayName: "Login", nameHeld: 1 },
+		]);
+		expect(restored.map(({ nameHeld }) => nameHeld)).toEqual([null, "Login", undefined]);
+	});
+
 	it("keeps whether a Run was given its name and drops anything else", () => {
 		const [given, madeUp, malformed, unread] = normalizePersistedAgents([
 			{ ...agent, nameSupplied: true },
@@ -169,6 +178,21 @@ describe("normalizePersistedAgents", () => {
 		expect(madeUp.nameSupplied).toBe(false);
 		expect("nameSupplied" in malformed).toBe(false);
 		expect("nameSupplied" in unread).toBe(false);
+	});
+
+	it("keeps a schedule label only for a Run with a generated name", () => {
+		const scheduled = {
+			...agent, nameSupplied: false, scheduleName: "Morning triage",
+			canonicalSpawn: { schemaVersion: 1, backendProfileId: "local", operationId: "spawn-1" },
+		};
+		const [kept, supplied, malformed, other] = normalizePersistedAgents([
+			scheduled,
+			{ ...scheduled, id: "agent-2", nameSupplied: true },
+			{ ...scheduled, id: "agent-3", scheduleName: 1 },
+			{ ...agent, id: "agent-4", nameSupplied: false, scheduleName: "Wrong run" },
+		]);
+		expect(kept.scheduleName).toBe("Morning triage");
+		for (const row of [supplied, malformed, other]) expect(row.scheduleName).toBeUndefined();
 	});
 
 	it("keeps the title Dure suggested and drops anything else", () => {

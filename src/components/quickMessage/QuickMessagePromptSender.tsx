@@ -3,16 +3,18 @@ import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplay
 import { type NativeAgentChatState, useNativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
 import { useNativeAgentPromptSend } from "@/components/agents/useNativeAgentPromptSend";
 import { useNativeAgentTranscriptPage } from "@/components/agents/useNativeAgentTranscriptPage";
+import { QuickMessageChatSender } from "@/components/quickMessage/QuickMessageChatSender";
 import { useQuickPromptAgent } from "@/components/quickMessage/useQuickPromptAgent";
+import { useQuickPromptPortReturned, useQuickPromptSubmit } from "@/components/quickMessage/useQuickPromptPort";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeAgentChatRest } from "@/lib/agents/chat/nativeAgentComposer";
-import type { NativeAgentPromptSent } from "@/lib/agents/chat/nativeAgentDraft";
 import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
 import { type LiveNativeConversationRecordV1, nativeConversationRecord } from "@/lib/agents/nativeConversationView";
 import { quickPromptRead, quickPromptUnavailable, useQuickPrompt } from "@/lib/quickMessage/quickMessagePrompt";
 import type { QuickFailure } from "@/lib/quickMessage/quickMessageProtocol";
 import { workPromptAway, workPromptRecord, workPromptShown } from "@/lib/work/workRowBox";
+import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
 
 /** The composer of the agent the quick message box writes to (#3098), run
@@ -27,11 +29,20 @@ import type { Agent } from "@/types";
  * nothing read, says no view of it, and reads the transcript only when
  * Work's column would, never following what the provider writes. While the
  * agent's Host says nothing of the conversation for a moment, it stands in
- * with Send off and the composer's words for that (AwayPromptSender). */
+ * with Send off and the composer's words for that (AwayPromptSender).
+ *
+ * A Chat agent has no terminal: its composer is its Chat composer, which
+ * its session runs (QuickMessageChatSender), by the same rule that shows it
+ * in Work's column (WorkConversation.tsx). */
 export function QuickMessagePromptSender() {
 	const wanted = useQuickPromptAgent();
 	if (!wanted) return null;
-	return <PromptSender key={wanted.row} row={wanted.row} agent={wanted.agent} />;
+	const { row, agent } = wanted;
+	const chat = agentSessionWindowTarget(agent);
+	if (chat?.kind === "chat") {
+		return <QuickMessageChatSender key={row} row={row} agent={agent} profile={chat.profile} />;
+	}
+	return <PromptSender key={row} row={row} agent={agent} />;
 }
 
 function PromptSender({ row, agent }: { row: string; agent: Agent }) {
@@ -60,17 +71,6 @@ function PromptSender({ row, agent }: { row: string; agent: Agent }) {
 	);
 }
 
-/** Takes its port back when the composer that handed it goes. */
-function usePortReturned(row: string) {
-	useEffect(
-		() => () => {
-			const prompt = useQuickPrompt.getState();
-			if (prompt.port?.row === row) prompt.hand(undefined);
-		},
-		[row],
-	);
-}
-
 const NOT_SENT = async () => undefined;
 const NOTHING = () => undefined;
 
@@ -82,7 +82,7 @@ function AwayPromptSender({ row, sending }: { row: string; sending: boolean }) {
 	useEffect(() => {
 		useQuickPrompt.getState().hand({ row, held, sending, submit: NOT_SENT, edited: NOTHING });
 	}, [row, held, sending]);
-	usePortReturned(row);
+	useQuickPromptPortReturned(row);
 	return null;
 }
 
@@ -140,33 +140,10 @@ function LivePromptSender({
 		if (composerShown === false && answered) useQuickPrompt.getState().refuse(row, read);
 	}, [composerShown, answered, row, read]);
 
-	// The host writes the box's words into the draft and asks for Send at
-	// once: the send runs after the render that shows that draft, as the
-	// composer's Send runs on the draft it shows.
+	// The send runs after the render that shows the draft the host wrote.
+	const submit = useQuickPromptSubmit(() => send.submit());
 	const latest = useRef(send);
 	latest.current = send;
-	const [asked, setAsked] = useState(0);
-	const [asking] = useState<((sent: NativeAgentPromptSent | undefined) => void)[]>(() => []);
-	useEffect(() => {
-		if (asked === 0) return;
-		const answer = asking.splice(0);
-		void latest.current.submit().then(
-			(sent) => {
-				for (const each of answer) each(sent);
-			},
-			() => {
-				for (const each of answer) each(undefined);
-			},
-		);
-	}, [asked, asking]);
-	const submit = useCallback(
-		() =>
-			new Promise<NativeAgentPromptSent | undefined>((resolve) => {
-				asking.push(resolve);
-				setAsked((count) => count + 1);
-			}),
-		[asking],
-	);
 	const edited = useCallback(() => latest.current.setAttachmentError(undefined), []);
 
 	// It says nothing of Send until the conversation is read (`unread`): a
@@ -192,13 +169,6 @@ function LivePromptSender({
 			.getState()
 			.hand({ row, held, ...(unread ? { unread: true as const } : {}), failure, sending, submit, edited });
 	}, [row, held, unread, failure, sending, submit, edited]);
-	usePortReturned(row);
-	useEffect(
-		() => () => {
-			// A Send it was asked for and never ran took nothing.
-			for (const each of asking.splice(0)) each(undefined);
-		},
-		[asking],
-	);
+	useQuickPromptPortReturned(row);
 	return null;
 }

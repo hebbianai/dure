@@ -14,6 +14,7 @@ export const automations: Record<string, string> = {
 	"automations.flow": "흐름",
 	"automations.trigger": "트리거",
 	"automations.agent": "에이전트",
+	"automations.runTitle": "예약 작업 · {id}",
 	"automations.result": "결과",
 	"automations.retainedReport": "보관된 보고서",
 	"automations.flowScope":

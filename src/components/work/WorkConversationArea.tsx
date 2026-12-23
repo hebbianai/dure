@@ -1,6 +1,9 @@
-import type { ReactNode } from "react";
+import { createContext, type ReactNode, type RefObject, useRef } from "react";
 import { OpenAgentWorkProvider } from "@/components/team/TeamAgentNow";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+
+/** A failed start has a conversation but no agent to own a Work side tab. */
+export const WorkSignInSide = createContext<RefObject<HTMLDivElement | null> | null>(null);
 
 /** The new Work screen's main area: the conversation, and the agent's work
  * beside it when asked. Clicking an attention mark routes to where the person
@@ -13,9 +16,15 @@ export function WorkConversationArea({
 	openWork?: (display: AgentDisplayState) => void;
 	children: ReactNode;
 }) {
+	const side = useRef<HTMLDivElement>(null);
 	return (
 		<OpenAgentWorkProvider value={openWork}>
-			<div className="flex min-h-0 min-w-0 flex-1">{children}</div>
+			<WorkSignInSide.Provider value={side}>
+				<div className="flex min-h-0 min-w-0 flex-1">
+					{children}
+					<div className="contents" ref={side} />
+				</div>
+			</WorkSignInSide.Provider>
 		</OpenAgentWorkProvider>
 	);
 }

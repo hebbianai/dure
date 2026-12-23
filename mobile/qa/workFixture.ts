@@ -29,6 +29,8 @@ interface Agent {
 	readonly detail?: string;
 	/** An approval the computer carried, answered from the phone or not. */
 	readonly approval?: { readonly tool: string; readonly summary: string; readonly answer: boolean };
+	/** A one-choice question the phone answers, in English and Korean. */
+	readonly question?: Readonly<Record<"en" | "ko", { readonly header: string; readonly ask: string; readonly options: readonly (readonly [string, string])[] }>>;
 	readonly said?: {
 		readonly en: string;
 		readonly ko: string;
@@ -227,7 +229,8 @@ const AGENTS: readonly Agent[] = [
 
 const COMPUTERS = { laptop: "MacBook Pro", studio: "Studio" } as const;
 
-function session(agent: Agent, now: number): HubProbeSession {
+function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
+	const question = agent.question?.[ko ? "ko" : "en"];
 	return {
 		session_id: `s-${agent.id}`,
 		session_name: agent.name,
@@ -245,6 +248,7 @@ function session(agent: Agent, now: number): HubProbeSession {
 		box_id: "this-laptop",
 		box_label: COMPUTERS[agent.hub],
 		...(agent.approval?.answer ? { approval_answer: true } : {}),
+		...(question ? { question_answer: true } : {}),
 		...(agent.crashed
 			? {
 					failure: {
@@ -266,6 +270,24 @@ function session(agent: Agent, now: number): HubProbeSession {
 			...(agent.manager ? { managerAgentId: agent.manager } : {}),
 			...(agent.resetsIn ? { limitResetsAtMs: now + agent.resetsIn * MINUTE } : {}),
 			...(agent.detail ? { detail: agent.detail, detailSource: "location" } : {}),
+			...(question
+				? {
+						question: {
+							attentionId: `ask-${agent.id}`,
+							request: {
+								questions: [
+									{
+										header: question.header,
+										question: question.ask,
+										options: question.options.map(([label, description]) => ({ label, description })),
+										otherAnswer: true,
+									},
+								],
+								dialogName: question.ask,
+							},
+						},
+					}
+				: {}),
 			...(agent.approval
 				? {
 						approval: {
@@ -299,22 +321,49 @@ function conversation(agent: Agent, ko: boolean, now: number): TeamRecentConvers
 
 /** Agents a usage limit stopped (#2170): one that said something, one that
  * said nothing, and one whose limit has reset since. */
-const LIMITED: Readonly<Record<string, Partial<Agent>>> = {
+export const LIMITED: Readonly<Record<string, Partial<Agent>>> = {
 	"login-fix": { state: "error", resetsIn: 95 },
 	"token-tests": { state: "error", resetsIn: 95 },
 	"search-index": { state: "error", resetsIn: -5 },
 };
 
-/** The scene, in Korean words where the agents would write them; `limited`
- * with usage limits reached. */
-export function workFixture(ko: boolean, now = Date.now(), limited = false): CensusModel {
-	const agents = limited ? AGENTS.map((agent) => ({ ...agent, ...LIMITED[agent.id] })) : AGENTS;
+/** An agent that asks a question its phone answers (#2011). */
+export const ASKING: Readonly<Record<string, Partial<Agent>>> = {
+	"invoice-export": {
+		state: "input",
+		question: {
+			en: {
+				header: "Date format",
+				ask: "Which date format should the exported invoices use?",
+				options: [
+					["ISO 8601", "2026-03-31, the same in every country"],
+					["The customer's own", "31/03/2026 or 03/31/2026, by the country on the invoice"],
+					["Both", "The customer's own, with ISO 8601 in the file name"],
+				],
+			},
+			ko: {
+				header: "날짜 형식",
+				ask: "내보낸 청구서의 날짜는 어떤 형식으로 쓸까요?",
+				options: [
+					["ISO 8601", "2026-03-31, 어느 나라에서나 같아요"],
+					["고객의 형식", "청구서의 나라에 따라 31/03/2026 또는 03/31/2026"],
+					["둘 다", "고객의 형식으로 쓰고, 파일 이름에는 ISO 8601"],
+				],
+			},
+		},
+	},
+};
+
+/** The scene, in Korean words where the agents would write them; `patch`
+ * changes agents by id, such as `LIMITED`. */
+export function workFixture(ko: boolean, now = Date.now(), patch: Readonly<Record<string, Partial<Agent>>> = {}): CensusModel {
+	const agents = AGENTS.map((agent) => ({ ...agent, ...patch[agent.id] }));
 	const hubs = (["laptop", "studio"] as const).map((hub) => ({
 		hubId: hub,
 		hubLabel: COMPUTERS[hub],
 		reachable: true,
 		personal: true as const,
-		sessions: agents.filter((agent) => agent.hub === hub).map((agent) => session(agent, now)),
+		sessions: agents.filter((agent) => agent.hub === hub).map((agent) => session(agent, now, ko)),
 	}));
 	const said: RecentSource[] = (["laptop", "studio"] as const).map((hub) => ({
 		id: hub,

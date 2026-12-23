@@ -64,6 +64,7 @@ mod client_outbox;
 mod client_views;
 mod conversation_account;
 mod error;
+mod held_agent_starts;
 mod operations;
 mod orchestration;
 mod personal_nudges;
@@ -846,6 +847,16 @@ impl AgentTimelineStore for SqliteDomainStore {
     ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
         Box::pin(agent_timeline::record_steer_intent(
             &self.pool, intent, origin, notice,
+        ))
+    }
+
+    fn record_agent_background_steer_intent_from<'a>(
+        &'a self,
+        intent: &'a dure_app::AgentStartTurnIntentV1,
+        notice: Option<&'a dure_app::AgentNoticeV1>,
+    ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
+        Box::pin(agent_timeline::record_background_steer_intent(
+            &self.pool, intent, notice,
         ))
     }
 

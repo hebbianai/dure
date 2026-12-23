@@ -449,6 +449,7 @@ describe("persisted app field convergence policies", () => {
 				managerChoice: { agentId: "agent-lead" },
 				nameSupplied: true,
 				suggestedName: "Fix the login",
+				nameHeld: null,
 				notificationsMuted: true,
 				muteHeld: false,
 			} satisfies Partial<Agent>;

@@ -26,6 +26,17 @@ pub(crate) struct TrustFile<'a> {
 }
 
 impl TrustFile<'_> {
+    /// Whether `edit` could write here now: the user's own readable file, under
+    /// one name, in a real folder of theirs.
+    pub(crate) fn takes_edits(self) -> bool {
+        let own_folder = |folder| require_owned_real_directory(folder, "settings folder").is_ok();
+        self.path.parent().is_some_and(own_folder)
+            && matches!(read_settings_file(self.path), Ok(Some((source, generation)))
+                if source.len() as u64 <= self.max_bytes
+                    && generation.link_count == 1
+                    && serde_json::from_slice::<Value>(&source).is_ok())
+    }
+
     /// Writes what `change` made of the document when it says it changed it,
     /// and says whether it wrote. A missing file stays missing. One that is not
     /// the user's own regular file under one name, or that changes meanwhile,

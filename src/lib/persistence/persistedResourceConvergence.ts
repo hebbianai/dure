@@ -197,16 +197,19 @@ function isAgentRegistrationSuccessor(
 }
 
 /** What this client records about an Agent itself, not about its runtime
- * registration: its display name, its Run parent, where a person put it,
- * whether its name was given, and its mute with what the backend holds of it. A registration is selected whole, but a
+ * registration: its name and its mute, each with what the backend
+ * holds of it, its Run parent, where a person put it and whether its name was
+ * given. A registration is selected whole, but a
  * successor registration (a rehost, an account switch) is the same Agent, so
  * each of these converges on its own and neither side's record is lost. */
 const AGENT_CLIENT_FACTS = [
 	"displayName",
 	"suggestedName",
+	"nameHeld",
 	"runParent",
 	"managerChoice",
 	"nameSupplied",
+	"scheduleName",
 	"notificationsMuted",
 	"muteHeld",
 ] as const satisfies readonly (keyof Agent)[];

@@ -153,8 +153,10 @@ export function useAgentChatSession(
 			controller
 				? controller.retryTurn()
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
-		editRetryableTurn: async (restore: RestoreRetainedInput) =>
-			controller?.editRetryableTurn(restore),
+		editRetryableTurn: async (
+			restore: RestoreRetainedInput,
+			forExit?: string,
+		) => controller?.editRetryableTurn(restore, forExit),
 		answerPending: (requestId: string, answer: unknown) =>
 			controller
 				? controller.answerPending(requestId, answer)
