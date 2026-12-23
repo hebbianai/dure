@@ -111,6 +111,33 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
     }
 }
 
+/// Keeps that the Agent's Chat runtime was refused on its own login, with the
+/// runtime's code, for the binding the store holds now, and tells its readers
+/// (#2662): input queued for it then reads as waiting on that login. The
+/// binding the attach was asked for may be old by then, as a Codex runtime
+/// whose provider is gone writes the new one before its login is refused.
+/// The caller holds the Agent's operation lock: recovery's attach, or a
+/// Resume.
+pub(crate) async fn keep_refused_login(state: &ServiceState, agent_id: &AgentIdV1, code: &str) {
+    let Ok(AgentRuntimeObservedV1::Stable { authority, .. }) =
+        agent_runtime_projection::read_locked(state, agent_id).await
+    else {
+        return;
+    };
+    let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = *authority else {
+        return;
+    };
+    if state
+        .agent_conversation_runtimes
+        .keep_login_failure(&binding, code)
+    {
+        let _ = state
+            .agent_conversations
+            .publish_recovery_change(agent_id)
+            .await;
+    }
+}
+
 /// Asks for the Agent's selected structured runtime to be relaunched: durable
 /// input waits for it and no provider takes it, as when its provider process
 /// ended (hebbianai/dure#777). The relaunch goes through `attach_existing`,
@@ -619,15 +646,7 @@ async fn drive_observed(
                     // runtime, so its conversation reads as waiting on that
                     // login until a runtime registers for it (#2662).
                     Err(error) if error.kind.is_login_failure() => {
-                        if state
-                            .agent_conversation_runtimes
-                            .keep_login_failure(&binding, &error.code)
-                        {
-                            let _ = state
-                                .agent_conversations
-                                .publish_recovery_change(agent_id)
-                                .await;
-                        }
+                        keep_refused_login(state, agent_id, &error.code).await;
                         return Ok(RecoveryStep::Complete);
                     }
                     Err(error)
