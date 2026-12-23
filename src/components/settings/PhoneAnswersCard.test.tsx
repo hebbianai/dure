@@ -7,7 +7,7 @@ import { PhoneAnswersCorner } from "@/components/settings/PhoneAnswersCard";
 import { usePhonesToAllow } from "@/components/settings/usePhonesToAllow";
 import { t } from "@/lib/i18n";
 import type { PairedDevice } from "@/lib/ipc/system";
-import { onCloseSettings } from "@/lib/settings/settingsBus";
+import { askAboutPhone, onCloseSettings } from "@/lib/settings/settingsBus";
 
 const ipc = vi.hoisted(() => ({
 	devices: vi.fn(async (): Promise<unknown[]> => []),
@@ -28,7 +28,7 @@ const phone = (patch: Partial<PairedDevice> = {}): PairedDevice => ({
 	drawn_here: true,
 	...patch,
 });
-const answered = vi.fn(async () => undefined);
+const answered = vi.fn(async (_deviceId: string) => undefined);
 const failed = vi.fn(async () => undefined);
 const show = (waiting: PairedDevice[], hidden = false) =>
 	render(
@@ -129,7 +129,7 @@ describe("the card that asks whether a phone may answer", () => {
 			["device_1", false],
 			["device_1", false],
 		]);
-		expect(answered).toHaveBeenCalledOnce();
+		expect(answered.mock.calls).toEqual([["device_1"]]);
 	});
 
 	it("leaves the corner while it is hidden", () => {
@@ -174,8 +174,20 @@ describe("the phones that wait", () => {
 		expect(closed).toHaveBeenCalledOnce();
 		expect(result.current.phones).toEqual([declined, other]);
 		expect(ipc.answer).not.toHaveBeenCalled();
-		await act(() => result.current.answered());
+		await act(() => result.current.answered("device_1"));
 		expect(result.current.phones).toEqual([other]);
+	});
+
+	it("take an answered one off at once, and keep the card another was asked for", async () => {
+		const declined = phone({ device_id: "device_2", answers_declined: true });
+		ipc.devices.mockResolvedValue([phone(), declined]);
+		const { result } = renderHook(() => usePhonesToAllow(true));
+		await act(() => vi.advanceTimersByTimeAsync(0));
+		await act(async () => askAboutPhone("device_2"));
+		expect(result.current.phones).toEqual([declined, phone()]);
+		ipc.devices.mockRejectedValue(new Error("not ready"));
+		await act(() => result.current.answered("device_1"));
+		expect(result.current.phones).toEqual([declined]);
 	});
 
 	it("say so in Settings", () => {
@@ -188,9 +200,8 @@ describe("the phones that wait", () => {
 	});
 });
 
-/** An agent reaches a pane through the actions that pane declares, and nothing
- * else in the window. */
-it("only the card gives the answer, and it declares no action for an agent", () => {
+/** `app_pane_act` runs the actions a pane declares. */
+it("only the card's source gives the answer, and it declares no pane action", () => {
 	const files = readdirSync("src", { recursive: true, encoding: "utf8" })
 		.map((file) => `src/${file.replaceAll("\\", "/")}`)
 		.filter((file) => /\.tsx?$/.test(file) && !/\.test\./.test(file));

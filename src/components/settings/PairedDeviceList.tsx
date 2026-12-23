@@ -63,7 +63,7 @@ function AnswersWaiting({ deviceId }: { deviceId: string }) {
 				<button
 					type="button"
 					onClick={() => askAboutPhone(deviceId)}
-					className="text-foreground underline-offset-4 hover:underline"
+					className="text-foreground underline underline-offset-4"
 				>
 					{t("settings.mobile.answers.ask")}
 				</button>

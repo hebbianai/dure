@@ -21,7 +21,7 @@ use dure_hub_protocol::ssh_key_ask::{self, HubSshKeyAnswerResult, SshKeyAnswerOu
 /// For the hub's log, and for a phone that shows the hub's sentence with a
 /// reason it does not know, as an older one does in a chat.
 const ALLOW_IT_FIRST: &str =
-    "Open Dure on the computer and allow this phone to answer for you, then answer again.";
+    "In Dure on the computer, allow this phone under Settings → Mobile, then answer again.";
 
 /// What an answer is refused with, as a frame and its name in the log. None: the
 /// request answers nothing. A message's question is [`answers`]' to tell, since

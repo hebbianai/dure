@@ -23,7 +23,7 @@ function PhoneAnswersCard({
 	phone: PairedDevice;
 	/** How many other phones wait. */
 	more: number;
-	onAnswered: () => Promise<void>;
+	onAnswered: (deviceId: string) => Promise<void>;
 	/** The answer didn't get through: the phone may be gone. */
 	onFailed: () => Promise<void>;
 }) {
@@ -40,7 +40,7 @@ function PhoneAnswersCard({
 		setBusy(true);
 		try {
 			await hubPhoneAnswers(phone.device_id, allow);
-			await onAnswered();
+			await onAnswered(phone.device_id);
 		} catch (error) {
 			showErrorToast(t("settings.mobile.answers.failed", { error: errorMessage(error) }));
 			await onFailed();
@@ -120,7 +120,7 @@ export function PhoneAnswersCorner({
 }: {
 	waiting: readonly PairedDevice[];
 	hidden: boolean;
-	onAnswered: () => Promise<void>;
+	onAnswered: (deviceId: string) => Promise<void>;
 	/** The answer didn't get through: the phone may be gone. */
 	onFailed: () => Promise<void>;
 }) {

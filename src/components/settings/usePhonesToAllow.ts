@@ -60,9 +60,14 @@ export function usePhonesToAllow(asking: boolean) {
 			...refused.filter((phone) => phone.device_id !== wanted && !phone.answers_declined),
 		];
 	}, [asking, refused, wanted]);
-	const answered = useCallback(async () => {
-		await read();
-		setWanted(undefined);
-	}, [read]);
+	const answered = useCallback(
+		(deviceId: string) => {
+			// Off the card at once, whatever becomes of the next read.
+			setRefused((before) => before.filter((phone) => phone.device_id !== deviceId));
+			setWanted((now) => (now === deviceId ? undefined : now));
+			return read();
+		},
+		[read],
+	);
 	return { phones, read, answered };
 }
