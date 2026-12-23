@@ -141,6 +141,12 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         Err("workspace_trust_unavailable")
     }
 
+    /// Whether an answer to trust a folder can be written to the record
+    /// `workspace_trusted` reads.
+    fn takes_folder_trust(&self, _provider_id: &ProviderIdV1, _directory: Option<&Path>) -> bool {
+        false
+    }
+
     /// Carry the trust the provider recorded for `repository` to its linked
     /// `worktree`, in the same record `workspace_trusted` reads.
     fn carry_repository_trust(
@@ -334,6 +340,14 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         dure_provider_profile::workspace_trusted(provider_id.as_str(), root, workspace)
             .ok_or("workspace_trust_unavailable")?
             .map_err(|_| "workspace_trust_unavailable")
+    }
+
+    fn takes_folder_trust(&self, provider_id: &ProviderIdV1, directory: Option<&Path>) -> bool {
+        directory
+            .or(self.platform_home.as_deref())
+            .is_some_and(|root| {
+                dure_provider_profile::takes_folder_trust(provider_id.as_str(), root)
+            })
     }
 
     fn carry_repository_trust(
@@ -1664,6 +1678,22 @@ where
                 .workspace_trusted(provider_id, directory, workspace)
         })
         .await
+    }
+
+    /// Whether the person's answer to trust a folder can be written for this
+    /// launch. Without a record yet, the provider asks in its own dialog.
+    pub(crate) async fn takes_folder_trust(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+    ) -> bool {
+        self.resolve(provider_id, execution_profile)
+            .await
+            .is_ok_and(|profile| {
+                let directory = profile.as_ref().map(|profile| profile.directory());
+                self.launch_preparer
+                    .takes_folder_trust(provider_id, directory)
+            })
     }
 
     /// Records `worktree`, which Dure just made, as trusted in the profile this

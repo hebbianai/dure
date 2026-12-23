@@ -5,6 +5,7 @@ import {
   AgentUpdateNotice,
   useAgentUpdateCard,
 } from "@/components/agents/AgentUpdateNotice";
+import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
 import { UpdateNoticeQueue } from "@/components/common/UpdateNoticeQueue";
 import { RestartPreparationNotice } from "@/components/common/RestartPreparationNotice";
 import {
@@ -25,6 +26,7 @@ import { SshKeyAskPhones } from "@/components/ssh/SshKeyAskPhones";
 import { SshRefusalStepsDialog } from "@/components/ssh/SshRefusalStepsDialog";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { useFolderQuestions } from "@/lib/agents/folderQuestions";
 import { t } from "@/lib/i18n";
 import {
   claimPaneToasts,
@@ -147,26 +149,28 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   const updateNotice = updateNotices.find(
     (notice) => !notice.dismissed,
   );
-  const visibleNotice = modalOpen ? undefined : updateNotice;
   const mainWindow = isMainWindow();
+  // What an agent waits on comes first, a server's key and then a folder to
+  // trust: until the person answers, that agent stands still, while an update
+  // or a setup notice can wait (#3460).
+  const keyAsks = useWaitingSshKeyAsks(mainWindow);
+  const keyAsk = mainWindow && keyAsks.length > 0;
+  const folderQuestions = useFolderQuestions(mainWindow);
+  const agentWaits = keyAsk || folderQuestions.length > 0;
+  const visibleNotice = modalOpen || agentWaits ? undefined : updateNotice;
   // The first-run guide has the corner before the telemetry question does.
   const onboarding = useOnboardingPending();
   // Agents to restore outrank the telemetry question; an update outranks both.
   const restoreAllPhase = useRestoreAllState().phase;
   const restoreAll = mainWindow && restoreAllPhase !== "idle";
   // Agents that still run an older Dure come after an update, agents to
-  // restore, a server key to answer and a filling disk, before the telemetry
-  // question (#2694).
+  // restore and a filling disk, before the telemetry question (#2694).
   const agentUpdateCard = useAgentUpdateCard();
   const agentUpdate = mainWindow && agentUpdateCard !== null;
   // Finished worktrees to remove on a filling disk outrank the telemetry
   // question; an update and agents to restore outrank both.
   const lowDiskOffer = useLowDiskOffer();
   const lowDisk = mainWindow && lowDiskOffer !== null;
-  // A server key waiting for the person: an agent may wait on the answer, so
-  // it comes after an update and agents to restore, before the rest.
-  const keyAsks = useWaitingSshKeyAsks(mainWindow);
-  const keyAsk = mainWindow && keyAsks.length > 0;
   return (
     <>
       <RestartPreparationNotice />
@@ -181,7 +185,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
       ) : null}
       {mainWindow ? (
         <RestoreAllAgentsNotice
-          hidden={modalOpen || visibleNotice !== undefined}
+          hidden={modalOpen || agentWaits || visibleNotice !== undefined}
         />
       ) : null}
       {mainWindow ? (
@@ -190,7 +194,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
             modalOpen ||
             visibleNotice !== undefined ||
             restoreAll ||
-            keyAsk ||
+            agentWaits ||
             lowDisk
           }
         />
@@ -200,14 +204,23 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
       {mainWindow ? (
         <SshKeyAskCorner
           waiting={keyAsks}
-          hidden={modalOpen || visibleNotice !== undefined || restoreAll}
+          hidden={modalOpen}
         />
       ) : null}
       {mainWindow ? <SshKeyAskPhones waiting={keyAsks} /> : null}
       {mainWindow ? (
+        <FolderQuestionCorner
+          waiting={folderQuestions}
+          hidden={modalOpen || keyAsk}
+        />
+      ) : null}
+      {mainWindow ? (
         <LowDiskSpaceNotice
           hidden={
-            modalOpen || visibleNotice !== undefined || restoreAll || keyAsk
+            modalOpen ||
+            visibleNotice !== undefined ||
+            restoreAll ||
+            agentWaits
           }
         />
       ) : null}
@@ -222,7 +235,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
             onboarding ||
             restoreAll ||
             agentUpdate ||
-            keyAsk ||
+            agentWaits ||
             lowDisk
           }
         />

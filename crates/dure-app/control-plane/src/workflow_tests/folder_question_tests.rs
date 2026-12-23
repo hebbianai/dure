@@ -1,0 +1,340 @@
+use std::path::Path;
+
+use super::*;
+use crate::folder_questions::{DECLINED, LIST, SETTLE, WAITING};
+use crate::provider_credential_profile::{
+    NativeProviderCredentialProfileLaunchPreparer, ProviderCredentialLaunchFailureV1,
+    ProviderCredentialProfileLaunchPreparer, ProviderCredentialProfileRegistry,
+};
+
+/// A provider record that trusts every folder or none.
+struct Trust {
+    given: Arc<AtomicBool>,
+    /// Whether the provider has a record that takes an answer.
+    kept: Arc<AtomicBool>,
+    delegate: NativeProviderCredentialProfileLaunchPreparer,
+}
+
+impl ProviderCredentialProfileLaunchPreparer for Trust {
+    fn prepare(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Result<
+        dure_provider_profile::PreparedProviderProfileLaunch,
+        ProviderCredentialLaunchFailureV1,
+    > {
+        self.delegate.prepare(provider_id, directory)
+    }
+
+    fn takes_folder_trust(&self, _provider_id: &ProviderIdV1, _directory: Option<&Path>) -> bool {
+        self.kept.load(Ordering::SeqCst)
+    }
+
+    fn workspace_trusted(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _directory: Option<&Path>,
+        _workspace: &Path,
+    ) -> Result<bool, &'static str> {
+        Ok(self.given.load(Ordering::SeqCst))
+    }
+}
+
+struct Untrusting {
+    _root: TempDir,
+    state: ServiceState,
+    launcher: FakeLauncher,
+    given: Arc<AtomicBool>,
+    kept: Arc<AtomicBool>,
+    folder: String,
+}
+
+/// A backend whose Claude trusts nothing yet, and the folder to start in.
+async fn untrusting() -> Untrusting {
+    let (root, mut state, launcher, _) = backend().await;
+    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "claude",
+        root.path().join("codex-fixture").to_str().unwrap(),
+        false,
+    ));
+    let given = Arc::new(AtomicBool::new(false));
+    let kept = Arc::new(AtomicBool::new(true));
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+        root.path().to_path_buf(),
+        Arc::clone(&state.store),
+        Arc::new(Trust {
+            given: Arc::clone(&given),
+            kept: Arc::clone(&kept),
+            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
+                root.path().to_path_buf(),
+                Some(root.path().to_path_buf()),
+            ),
+        }),
+    ));
+    let folder = root.path().join("elsewhere/a folder");
+    fs::create_dir_all(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap().to_str().unwrap().to_string();
+    Untrusting {
+        _root: root,
+        state,
+        launcher,
+        given,
+        kept,
+        folder,
+    }
+}
+
+fn claude(key: &str, folder: &str) -> Value {
+    let mut request = note(key, json!({"kind":"folder","path":folder}));
+    request["providerId"] = json!("claude");
+    request
+}
+
+async fn call(
+    state: &ServiceState,
+    operation: &str,
+    body: Value,
+) -> Result<Value, BackendDispatchError> {
+    let mut wire = orchestration_backend_request(state, "folder-question", "", Value::Null);
+    wire.operation = operation.into();
+    wire.body = body;
+    dispatch(state, &wire).await
+}
+
+async fn questions(state: &ServiceState) -> Vec<Value> {
+    let listed = call(state, LIST, json!({"schemaVersion":1})).await.unwrap();
+    listed["questions"].as_array().unwrap().clone()
+}
+
+async fn settle(
+    state: &ServiceState,
+    question: &Value,
+    outcome: &str,
+) -> Result<Value, BackendDispatchError> {
+    let body = json!({"schemaVersion":1, "operationId":question["operationId"], "outcome":outcome});
+    call(state, SETTLE, body).await
+}
+
+#[tokio::test]
+async fn a_start_waits_only_while_an_app_can_ask() {
+    let on = untrusting().await;
+    // Reading the questions, as an Agent can, is no app that asks them; nor is
+    // one that has quit.
+    assert!(questions(&on.state).await.is_empty());
+    drop(on.state.folder_questions.changes().feed());
+    start(&on.state, claude("nobody-to-ask", &on.folder))
+        .await
+        .unwrap();
+    assert_eq!(on.launcher.requests().len(), 1);
+    assert!(questions(&on.state).await.is_empty());
+}
+
+/// Trust could never be written there, so the provider asks as before.
+#[tokio::test]
+async fn a_start_does_not_wait_for_an_answer_its_provider_cannot_keep() {
+    let on = untrusting().await;
+    let _app = on.state.folder_questions.changes().feed();
+    on.kept.store(false, Ordering::SeqCst);
+    start(&on.state, claude("first-use", &on.folder))
+        .await
+        .unwrap();
+    assert_eq!(on.launcher.requests().len(), 1);
+    assert!(questions(&on.state).await.is_empty());
+}
+
+/// `run`, cut off inside the launch that followed an answer.
+async fn cut_off(state: &ServiceState, key: &str) -> dure_app::AgentSpawnJournalReceiptV1 {
+    let run = recorded(state, key).await;
+    let dure_app::AgentSpawnRecoveryDirectiveV1::RetryRequired {
+        stage,
+        failed_attempt,
+        ..
+    } = run.recovery
+    else {
+        panic!("{key} waits")
+    };
+    let again = dure_app::AgentSpawnJournalEventBodyV1::RetryAuthorized {
+        stage,
+        failed_attempt,
+    };
+    let run = agent_spawn_apply::append(&state.store, &run, again)
+        .await
+        .unwrap();
+    agent_spawn_apply::prepare_stage(&state.store, &run, stage, failed_attempt + 1)
+        .await
+        .unwrap()
+}
+
+/// Its provider may stand at its own dialog already: another start would be
+/// held for a question that nothing here could end.
+#[tokio::test]
+async fn a_start_whose_provider_may_run_already_is_not_held() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    start(state, claude("found", &on.folder)).await.unwrap();
+    let run = cut_off(state, "found").await;
+    assert_eq!(state.folder_questions.hold(state, &run).await, Ok(true));
+    state
+        .store
+        .release_agent_start(&run.operation_id)
+        .await
+        .unwrap();
+    let dure_app::AgentSpawnLaunchPlanV1::NativeCli { session_id, .. } = &run.plan.launch else {
+        panic!("the start asks for a terminal")
+    };
+    let _launch = hmux_client::recovery_journal::managed_create_ledger::reserve(
+        &state.hmux_identity.discovery_root,
+        run.plan.workspace_id.as_str(),
+        session_id,
+        &agent_spawn_apply::launch_key(&run.operation_id),
+        &"a".repeat(64),
+    )
+    .unwrap();
+    assert_eq!(state.folder_questions.hold(state, &run).await, Ok(false));
+}
+
+/// The prompt of a start that ended while no backend ran, or whose record is
+/// gone, is forgotten when the backend starts. One that waits keeps its own.
+#[tokio::test]
+async fn a_backend_that_starts_forgets_the_prompts_of_ended_starts() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    start(state, claude("waits", &on.folder)).await.unwrap();
+    start(state, claude("ended", &on.folder)).await.unwrap();
+    let asked = questions(state).await;
+    let mut rows = state.store.held_agent_starts().await.unwrap();
+    settle(state, &asked[1], "end").await.unwrap();
+    let waits = rows[0].clone();
+    rows[0].operation_id = OperationIdV1::new("operation-whose-record-is-gone").unwrap();
+    for row in &rows {
+        state.store.hold_agent_start(row).await.unwrap();
+    }
+    assert_eq!(state.store.held_agent_starts().await.unwrap().len(), 3);
+    crate::folder_questions::forget_ended(state).await.unwrap();
+    assert_eq!(state.store.held_agent_starts().await.unwrap(), [waits]);
+}
+
+/// The backend stopped, or the launch broke off, after the person's answer.
+#[tokio::test]
+async fn a_start_that_broke_off_keeps_its_question_until_it_is_over() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    start(state, claude("goes-on", &on.folder)).await.unwrap();
+    start(state, claude("ends", &on.folder)).await.unwrap();
+    let asked = questions(state).await;
+    let run = cut_off(state, "goes-on").await;
+    cut_off(state, "ends").await;
+    {
+        let _going_on = state.agent_operations.acquire(&run.plan.agent_id).await;
+        assert_eq!(questions(state).await, asked[1..], "one goes on right now");
+    }
+    assert_eq!(questions(state).await, asked);
+
+    on.given.store(true, Ordering::SeqCst);
+    let started = settle(state, &asked[0], "go_on").await.unwrap();
+    assert_eq!(started["receipt"]["state"], "succeeded", "{started}");
+    assert_eq!(on.launcher.requests().len(), 1);
+    let ended = settle(state, &asked[1], "end").await.unwrap();
+    assert_eq!(ended["receipt"]["terminalCode"], DECLINED, "{ended}");
+    assert!(questions(state).await.is_empty());
+    assert!(state.store.held_agent_starts().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_start_in_an_untrusted_folder_waits_until_the_folder_is_trusted() {
+    let Untrusting {
+        _root,
+        mut state,
+        launcher,
+        given,
+        folder,
+        ..
+    } = untrusting().await;
+    let mut changes = state.folder_questions.changes().feed();
+    let request = claude("wait-for-trust", &folder);
+    let waiting = start(&state, request.clone()).await.unwrap();
+    assert!(changes.queued().is_some(), "the app hears of the question");
+    let recovery = &waiting["receipt"]["recovery"];
+    assert_eq!(waiting["receipt"]["state"], "retry_required", "{waiting}");
+    assert_eq!(recovery["error_code"], WAITING, "{waiting}");
+    assert!(
+        recovery["error_detail"]
+            .as_str()
+            .unwrap()
+            .ends_with(&folder)
+    );
+
+    let asked = questions(&state).await;
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["folder"], json!(folder));
+    assert_eq!(asked[0]["providerId"], "claude");
+    assert_eq!(asked[0]["account"], Value::Null, "the person's own login");
+    assert_eq!(asked[0]["agentName"], "write-release-notes");
+    assert_eq!(asked[0]["agentId"], waiting["receipt"]["plan"]["agentId"]);
+    assert!(!json!(asked).to_string().contains("Write release notes"));
+
+    // Neither asking to go on nor the same start again answers the question,
+    // also after this backend started anew and before an app asked it.
+    state.folder_questions = Default::default();
+    let record = _root.path().join(".claude.json");
+    fs::write(&record, r#"{"keepMe":1}"#).unwrap();
+    let same = settle(&state, &asked[0], "go_on").await.unwrap();
+    assert_eq!(same["receipt"]["recovery"]["error_code"], WAITING);
+    let untouched = fs::read_to_string(&record).unwrap();
+    assert_eq!(untouched, r#"{"keepMe":1}"#, "going on grants nothing");
+    let again = start(&state, request).await.unwrap();
+    assert_eq!(again["receipt"]["recovery"]["error_code"], WAITING);
+    assert!(launcher.requests().is_empty());
+    assert_eq!(questions(&state).await, asked);
+
+    given.store(true, Ordering::SeqCst);
+    let mut changes = state.folder_questions.changes().feed();
+    let started = settle(&state, &asked[0], "go_on").await.unwrap();
+    assert_eq!(started["receipt"]["state"], "succeeded", "{started}");
+    assert_eq!(launcher.requests().len(), 1);
+    assert_eq!(launcher.requests()[0].working_directory, folder);
+    assert!(changes.queued().is_some(), "the app hears it is answered");
+    assert!(state.store.held_agent_starts().await.unwrap().is_empty());
+    let gone = settle(&state, &asked[0], "go_on").await.unwrap_err();
+    assert_eq!(gone.code, "agent_spawn_operation_not_found");
+}
+
+#[tokio::test]
+async fn dont_trust_ends_only_that_start() {
+    let Untrusting {
+        _root,
+        state,
+        launcher,
+        folder,
+        ..
+    } = untrusting().await;
+    let _app = state.folder_questions.changes().feed();
+    start(&state, claude("first", &folder)).await.unwrap();
+    start(&state, claude("second", &folder)).await.unwrap();
+    let asked = questions(&state).await;
+    assert_eq!(asked.len(), 2);
+    let ended = settle(&state, &asked[0], "end").await.unwrap();
+    assert_eq!(ended["receipt"]["state"], "failed", "{ended}");
+    assert_eq!(ended["receipt"]["terminalCode"], DECLINED);
+    assert_eq!(questions(&state).await, asked[1..]);
+    // Its prompt is gone with it.
+    assert_eq!(state.store.held_agent_starts().await.unwrap().len(), 1);
+    // The same folder asked for again is asked about again.
+    start(&state, claude("third", &folder)).await.unwrap();
+    assert_eq!(questions(&state).await.len(), 2);
+    assert!(launcher.requests().is_empty());
+
+    // Removing an agent that waits takes its question and its prompt along.
+    let removed = json!({"schemaVersion":1, "operationId":asked[1]["operationId"]});
+    call(&state, agent_spawn_discard::OPERATION, removed)
+        .await
+        .unwrap();
+    let left = questions(&state).await;
+    assert_eq!(left.len(), 1);
+    assert_ne!(left[0]["operationId"], asked[1]["operationId"]);
+    assert_eq!(state.store.held_agent_starts().await.unwrap().len(), 1);
+}

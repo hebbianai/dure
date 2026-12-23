@@ -45,7 +45,9 @@ describe("computer input transaction", () => {
   it.each(["io.hebbian.ade", "io.hebbian.ade.dev.a1b2c3", "io.hebbian.ade.release.d4e5"])(
     "sends nothing to Dure's own windows (%s), in either focus mode",
     (bundle) => {
-      for (const request of [input, { ...input, foreground: false }, { sub: "activate", app: "Dure" }, { sub: "key", pid: 42, key: "return" }]) {
+      for (const request of [input, { ...input, foreground: false }, { sub: "activate", app: "Dure" }, { sub: "key", pid: 42, key: "return" },
+        // The buttons of a card that asks the person, such as Trust on a folder's.
+        { sub: "press", pid: 42, element: "Trust" }, { sub: "click", pid: 42, x: 1, y: 1 }]) {
         const adapter = desktop({
           resolve: () => [{ ...target, bundle }],
           observe: () => ({ ...target, bundle, frontmostPid: 42 }),

@@ -5,13 +5,20 @@ import { SshHostKeyMark } from "@/components/ssh/SshHostKeyMark";
 import { Toaster } from "@/components/Toaster";
 import { t } from "@/lib/i18n";
 import type { SshKeyAsk } from "@/lib/ipc";
+import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
 import { forgetSshKeyCardState } from "@/lib/ssh/sshKeyCardState";
+import { resetUpdateNotices, upsertUpdateNotice } from "@/lib/updates/updateNotice";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	asks: vi.fn(async (): Promise<SshKeyAsk[]> => []),
 	askHosts: vi.fn(async (_hosts: unknown) => undefined),
+	folders: vi.fn((): readonly FolderQuestion[] => []),
+}));
+vi.mock("@/lib/agents/folderQuestions", async (original) => ({
+	...(await original<typeof import("@/lib/agents/folderQuestions")>()),
+	useFolderQuestions: mocks.folders,
 }));
 vi.mock("@/lib/ipc/telemetry", () => ({
 	telemetryState: vi.fn(async () => ({ effective: "pending", choice: null })),
@@ -55,6 +62,8 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	forgetSshKeyCardState();
+	resetUpdateNotices();
+	mocks.folders.mockReturnValue([]);
 	useStore.setState({ sshHosts: [], uiPrefs: { ...DEFAULT_UI_PREFS } });
 });
 
@@ -111,6 +120,44 @@ describe("Toaster key ask card", () => {
 		// The question's state has loaded by now; it waits its turn.
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		expect(screen.queryByText(t("settings.privacy.notice.title"))).toBeNull();
+	});
+
+	it("lets nothing that can wait cover what an agent waits on", async () => {
+		mocks.asks.mockResolvedValue([]);
+		mocks.folders.mockReturnValue([
+			{
+				operationId: "run-1",
+				folder: "/work/outside",
+				provider: "claude",
+				account: null,
+				agentName: "review",
+				askedBy: null,
+				askedAtMs: 1,
+				accountGone: false,
+			},
+		]);
+		upsertUpdateNotice({
+			sourceRef: "tooling.fixture",
+			revision: "1",
+			title: "Tooling maintenance",
+			description: "Review tooling",
+			impact: "No restart",
+			primaryAction: { label: "Open Settings", progressLabel: "Opening", completion: "retain", run: vi.fn() },
+		});
+		const { rerender } = render(<Toaster brief={false} />);
+		const path = screen.getByText((_, element) => element?.tagName === "CODE");
+		expect(path.textContent).toBe("/work/outside");
+		expect(screen.queryByRole("heading", { name: "Tooling maintenance" })).toBeNull();
+		// Answered: the notice that waited comes back.
+		mocks.folders.mockReturnValue([]);
+		rerender(<Toaster brief={false} />);
+		expect(await screen.findByRole("heading", { name: "Tooling maintenance" })).toBeTruthy();
+		// A server's key comes before it too.
+		cleanup();
+		mocks.asks.mockResolvedValue([waiting(host.id)]);
+		render(<Toaster brief={false} />);
+		expect(await screen.findByRole("region", { name: t("ssh.keyAsk.title") })).toBeTruthy();
+		expect(screen.queryByRole("heading", { name: "Tooling maintenance" })).toBeNull();
 	});
 
 	it("stands only for a Host the app lists", async () => {

@@ -296,6 +296,55 @@ describe("New's shared start adapter", () => {
 			fixture.request.mock.calls[0],
 		);
 	});
+	describe("in a folder its provider doesn't trust", () => {
+		const waiting = {
+			state: "retry_required",
+			recovery: {
+				kind: "retry_required",
+				stage: "runtime_launch",
+				error_code: "agent_spawn_waiting_for_folder_trust",
+				error_detail: "waiting for the person to answer in Dure whether to trust /work/cedar",
+			},
+		};
+
+		it("waits for the person's answer and then opens the conversation, starting once", async () => {
+			vi.useFakeTimers();
+			try {
+				fixture.request.mockResolvedValueOnce(response(waiting));
+				fixture.status
+					.mockResolvedValueOnce(response(waiting))
+					// Answered: its launch takes a while.
+					.mockResolvedValueOnce(response({ state: "applying" }))
+					.mockResolvedValueOnce(response({ state: "inspect_before_retry" }))
+					.mockResolvedValueOnce(response());
+				const started = startNewAgent(request());
+				await vi.advanceTimersByTimeAsync(4_800);
+				expect(fixture.open).not.toHaveBeenCalled();
+				await vi.advanceTimersByTimeAsync(1_600);
+				await expect(started).resolves.toMatchObject({ agentId: "agent-1" });
+				expect(fixture.request).toHaveBeenCalledTimes(1);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it("says why the agent didn't start when the person doesn't trust the folder", async () => {
+			vi.useFakeTimers();
+			try {
+				fixture.request.mockResolvedValueOnce(response(waiting));
+				fixture.status.mockResolvedValueOnce(
+					response({ state: "failed", terminalCode: "agent_spawn_folder_not_trusted" }),
+				);
+				const ended = expect(startNewAgent(request())).rejects.toThrow(
+					t("agents.startFailure.folderNotTrusted"),
+				);
+				await vi.advanceTimersByTimeAsync(1_600);
+				await ended;
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+	});
 	it("tells a failed cloud start from one on a computer", async () => {
 		const cloud = { kind: "cloud" as const, environmentId: "ws~asenvcfg_qa" };
 		const executionProfile = {

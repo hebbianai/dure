@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/dialog";
 import { IconButton } from "@/components/ui/icon-button";
 import { TerminalPage } from "@/components/settings/TerminalPage";
+import { TrustedFolders } from "@/components/settings/TrustedFolders";
 import { AppearancePage, UsageIndicators } from "@/components/settings/AppearancePage";
 import { ShortcutsPage } from "@/components/settings/ShortcutsPage";
 import { SearchField } from "@/components/ui/search-field";
@@ -321,6 +322,7 @@ export function SettingsDialog({
                     ["accounts", t("settings.accounts.title"), () => (
                       <>
                         <AccountsPage embedded onClose={onClose} />
+                        <TrustedFolders />
                         <SettingsSection>
                           <AccountRecoverySettings
                             initialBackendId={server}

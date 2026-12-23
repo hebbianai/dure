@@ -25,21 +25,30 @@ pub mod conversation_sharing;
 pub mod left_undone;
 pub mod login_usage;
 mod trust_file;
+mod trust_grants;
 mod trust_ledger;
 #[cfg(test)]
 mod trust_project_tests;
 pub mod usage_check;
 
 pub use codex_sandbox::codex_sandboxed_by_settings;
+pub use trust_grants::{
+    FolderTrustGrant, TrustAnsweredOn, folder_trust_grants, grant_folder_trust,
+    take_back_folder_trust,
+};
 
 /// Where a provider records the folders a person trusted at its prompt,
 /// relative to its profile folder or home, and how to read that record.
 struct WorkspaceTrustRecord {
     provider: &'static str,
     path: &'static str,
+    file: fn(&Path) -> trust_file::TrustFile<'_>,
     read: fn(&Path, &Path) -> Result<bool, String>,
     /// Adds a folder the person chose, given its canonical path.
     trust: fn(&Path, &str) -> Result<bool, String>,
+    /// Whether exactly this folder is recorded, and how to take that out.
+    lists: fn(&Path, &str) -> Result<bool, String>,
+    untrust: fn(&Path, &str) -> Result<bool, String>,
     /// How to carry a trusted repository's trust to one of its linked
     /// worktrees, for a provider that asks again in each.
     carry: Option<CarryRepositoryTrust>,
@@ -55,16 +64,22 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
     WorkspaceTrustRecord {
         provider: "claude",
         path: ".claude.json",
+        file: claude_shared_state::settings_file,
         read: claude_shared_state::workspace_trusted,
         trust: claude_shared_state::trust_folder,
+        lists: claude_shared_state::lists_folder,
+        untrust: claude_shared_state::untrust_folder,
         // Claude Code 2.1.354 looks up a worktree's repository itself.
         carry: None,
     },
     WorkspaceTrustRecord {
         provider: "antigravity",
         path: ".gemini/antigravity-cli/settings.json",
+        file: antigravity_trust::settings_file,
         read: antigravity_trust::workspace_trusted,
         trust: antigravity_trust::trust_folder,
+        lists: antigravity_trust::lists,
+        untrust: antigravity_trust::untrust_folder,
         carry: Some(antigravity_trust::carry_repository_trust),
     },
 ];
@@ -113,6 +128,16 @@ pub fn workspace_trusted(
         .iter()
         .find(|record| record.provider == provider)
         .map(|record| (record.read)(&root.join(record.path), workspace))
+}
+
+/// Whether an answer to trust a folder can be written for `provider` in `root`.
+/// A home where the provider has no record yet gets none, and one that links
+/// its settings from elsewhere keeps them as they are.
+pub fn takes_folder_trust(provider: &str, root: &Path) -> bool {
+    WORKSPACE_TRUST_RECORDS
+        .iter()
+        .filter(|record| record.provider == provider)
+        .any(|record| (record.file)(&root.join(record.path)).takes_edits())
 }
 
 /// Records `folder` as trusted by each provider above, in the person's own
@@ -241,7 +266,8 @@ pub fn prune_worktree_trust(dure_home: &Path, platform_home: &Path) -> Result<()
         .filter(|record| record.carry.is_some())
         .flat_map(|record| record.files(platform_home, &accounts))
         .collect();
-    antigravity_trust::prune_worktree_trust(dure_home, &homes)
+    antigravity_trust::prune_worktree_trust(dure_home, &homes)?;
+    trust_grants::folder_trust_grants(dure_home, platform_home).map(|_| ())
 }
 
 mod codex_approvals;
