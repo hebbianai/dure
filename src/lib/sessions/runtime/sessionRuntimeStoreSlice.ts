@@ -55,7 +55,8 @@ export interface SessionRuntimeStoreSlice {
 	/** The chat runtime's Host-like tier, by backend profile, present only
 	 * while that backend's activity subscription is live. */
 	structuredAgentRuntimeTiers: StructuredAgentRuntimeTiers;
-	agentScheduleNotices: Record<string, Record<string, AgentScheduleNotice>>;
+	/** Missed handoffs by terminal session and backend profile. */
+	sessionScheduleNotices: Record<string, Record<string, AgentScheduleNotice>>;
 	/** Complete backend-committed launch selection keyed by registered Agent. */
 	agentRuntimeLaunchPresentation: Record<
 		string,
@@ -191,7 +192,7 @@ export function createSessionRuntimeStoreSlice(
 		sessionAgentRuntimeObservers: {},
 		structuredAgentRuntimeTiers: {},
 		agentRuntimeLaunchPresentation: {},
-		agentScheduleNotices: {},
+		sessionScheduleNotices: {},
 		agentRuntimeRepair: {},
 		hmuxSessionMetadata: {},
 		terminalRefreshRequests: {},

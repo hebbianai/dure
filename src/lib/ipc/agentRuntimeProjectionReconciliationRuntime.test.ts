@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, expect, it, vi } from "vitest";
+import { omitRemovedAgentRecords } from "@/lib/agents/removedAgentRecords";
 import { inspectAgentRuntimeProjection } from "@/lib/agents/agentRuntimeProjectionInspection";
 import { installAgentRuntimeProjectionReconciliationRuntime } from "@/lib/agents/agentRuntimeProjectionReconciliationRuntime";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
@@ -177,7 +178,7 @@ function setAgents(
 		agentActivity: {},
 		sessionAgentRuntimeState: {},
 		agentRuntimeLaunchPresentation: {},
-		agentScheduleNotices: {},
+		sessionScheduleNotices: {},
 	});
 }
 
@@ -1051,16 +1052,17 @@ it("refreshes a schedule warning's route after reconnect without losing a namesa
 	const agent = nativeAgent();
 	const other = {
 		...agent,
-		runtimeBinding: managedBindingFixture({ backendProfileId: "other", stopFence: stopFenceFixture() }),
+		sessionId: "other-session",
+		runtimeBinding: managedBindingFixture({ sessionId: "other-session", backendProfileId: "other", stopFence: stopFenceFixture() }),
 	};
 	setAgents([agent, other]);
 	const scheduleNotice = { state: "failed", revision: 2 } as const;
 	const local = { ...stableNative(agent), scheduleNotice };
 	projectAgentRuntimeTransition(agent.id, local);
 	projectAgentRuntimeTransition(other.id, { ...stableNative(other), scheduleNotice });
-	const notices = () => useStore.getState().agentScheduleNotices[agent.id];
-	expect(notices().local.revision).toBe(2);
-	expect(notices().other.revision).toBe(2);
+	const notices = () => useStore.getState().sessionScheduleNotices;
+	expect(notices()[agent.sessionId].local.revision).toBe(2);
+	expect(notices()[other.sessionId].other.revision).toBe(2);
 
 	const { inspect, projectRuntime, runtime } = harness();
 	projectRuntime.mockImplementation(projectAgentRuntimeTransition);
@@ -1068,7 +1070,10 @@ it("refreshes a schedule warning's route after reconnect without losing a namesa
 	inspect.mockResolvedValue({ ...local, backend: routeAuthority.backend, routeAuthority });
 	runtime.request({ agentId: agent.id, backendProfileId: "local", origin: "backend", evidence: "resync" });
 	await vi.runAllTimersAsync();
-	expect(notices().local.routeAuthority).toEqual(routeAuthority);
-	expect(notices().other.routeAuthority.profileId).toBe("other");
+	expect(notices()[agent.sessionId].local.routeAuthority).toEqual(routeAuthority);
+	expect(notices()[other.sessionId].other.routeAuthority.profileId).toBe("other");
+	const cleaned = omitRemovedAgentRecords(useStore.getState(), new Set([other.id]), new Set([other.sessionId]));
+	expect(cleaned.sessionScheduleNotices[agent.sessionId].local.revision).toBe(2);
+	expect(cleaned.sessionScheduleNotices[other.sessionId]).toBeUndefined();
 	runtime.stop();
 });

@@ -280,7 +280,7 @@ function isCurrentNativeProjection(
 	if (projection.interactionProfile !== "native_cli") return false;
 	const agent = targetAgent(snapshot, source);
 	const binding = agent?.runtimeBinding;
-	const notice = snapshot.agentScheduleNotices?.[source.agentId]?.[projection.backendProfileId];
+	const notice = snapshot.sessionScheduleNotices?.[projection.sessionId]?.[projection.backendProfileId];
 	return (
 		notice?.revision === projection.scheduleNotice?.revision &&
 		(!notice || (notice.selectionRevision === projection.selectionRevision &&

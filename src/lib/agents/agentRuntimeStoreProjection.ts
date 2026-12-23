@@ -20,21 +20,26 @@ function scheduleNoticePatch(
 	projected: Agent,
 	transition: AgentRuntimeActionProjectionV1,
 ) {
-	const notices = state.agentScheduleNotices[current.id];
+	const notices = state.sessionScheduleNotices;
 	const from = agentBackendProfileId(current);
 	const next = transition.interactionProfile === "native_cli" && transition.scheduleNotice;
-	if (!next && !notices?.[from]) return {};
-	const byProfile = { ...notices };
-	delete byProfile[from];
+	if (!next && !notices[current.sessionId]?.[from]) return {};
+	const sessions = { ...notices };
+	const remaining = omitRecord(notices[current.sessionId] ?? {}, from);
+	if (Object.keys(remaining).length) sessions[current.sessionId] = remaining;
+	else delete sessions[current.sessionId];
 	if (next) {
-		byProfile[transition.routeAuthority.profileId] = {
-			...next,
-			ownerKey: agentRuntimePresentationOwnerKey(projected),
-			routeAuthority: transition.routeAuthority,
-			selectionRevision: transition.selectionRevision,
+		sessions[projected.sessionId] = {
+			...sessions[projected.sessionId],
+			[transition.routeAuthority.profileId]: {
+				...next,
+				ownerKey: agentRuntimePresentationOwnerKey(projected),
+				routeAuthority: transition.routeAuthority,
+				selectionRevision: transition.selectionRevision,
+			},
 		};
 	}
-	return { agentScheduleNotices: { ...state.agentScheduleNotices, [current.id]: byProfile } };
+	return { sessionScheduleNotices: sessions };
 }
 
 /** Projects one committed runtime generation into the IDE store. The backend

@@ -14,14 +14,14 @@ vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({ sendNativeAgentPrompt: vi.fn(
 
 afterEach(() => {
 	cleanup();
-	useStore.setState({ agentScheduleNotices: {} });
+	useStore.setState({ sessionScheduleNotices: {} });
 	vi.resetAllMocks();
 });
 
 function moved(id: string) {
 	const agent = managedAgentFixture({ id, runtimeBinding: managedBindingFixture({ stopFence: stopFenceFixture() }) });
-	useStore.setState({ agentScheduleNotices: {
-		[id]: { local: {
+	useStore.setState({ sessionScheduleNotices: {
+		[agent.sessionId]: { local: {
 			ownerKey: agentRuntimePresentationOwnerKey(agent),
 			routeAuthority: testDureBackendRouteAuthority("backend", "generation"),
 			selectionRevision: 4,

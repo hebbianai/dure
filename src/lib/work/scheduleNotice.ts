@@ -13,7 +13,7 @@ const useDismissed = create<Record<string, string>>(() => ({}));
 
 export function useScheduleNotice(agent: Agent | undefined, name: string) {
 	const profile = agent && managedBackendProfileId(agent);
-	const notice = useStore((state) => agent && profile ? state.agentScheduleNotices[agent.id]?.[profile] : undefined);
+	const notice = useStore((state) => agent && profile ? state.sessionScheduleNotices[agent.sessionId]?.[profile] : undefined);
 	const key = JSON.stringify(["work-schedule-dismissed", profile, agent?.id]);
 	const dismissed = useDismissed((state) => state[key]);
 	const binding = agent?.runtimeBinding;

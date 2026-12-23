@@ -1041,7 +1041,7 @@ async fn restart_over_schedules(state: &mut ServiceState) -> AgentRuntimeTransit
     let admitted = active_switch(state).await.unwrap();
     write_restart_inspection(
         state,
-        "codex",
+        admitted.intent.source.provider_id.as_str(),
         only_scheduled(),
         false,
         Some(&admitted.intent.operation_id),
@@ -1099,7 +1099,8 @@ async fn only_a_missed_schedule_notice_can_be_sent_again_once_to_its_own_termina
             Some("uncertain"),
         ),
     ] {
-        let (root, _destination, mut state, launcher) = setup(vec![LaunchOutcome::Succeed]).await;
+        let (root, _destination, mut state, launcher) =
+            setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
         make_fixture_mutation_authority(&mut state);
         let deliverer = FakePromptDeliverer::new([
             outcome,
@@ -1108,7 +1109,7 @@ async fn only_a_missed_schedule_notice_can_be_sent_again_once_to_its_own_termina
             DeliveryOutcome::Succeed,
         ]);
         state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
-        write_runtime_inspection(&mut state, only_scheduled(), false);
+        write_restart_inspection(&mut state, "claude", only_scheduled(), false, None);
         let admitted = restart_over_schedules(&mut state).await;
         let mut notice = schedule_notice(&state, &admitted).await;
         assert_eq!(deliverer.requests().len(), 1);

@@ -105,7 +105,7 @@ pub(super) async fn pending(
         return Ok(None);
     };
     Ok(
-        (receipt.state == OperationReceiptStateV1::Running).then(|| ScheduleNotice {
+        (receipt.state == OperationReceiptStateV1::Running).then_some(ScheduleNotice {
             revision: receipt.last_sequence,
             state: match receipt.current_stage.as_deref() {
                 Some("failed") => Delivery::Failed,
