@@ -57,6 +57,20 @@ fn nonce(backend: &str, key: &str) -> String {
     format!("{:x}", hash.finalize())[..32].to_owned()
 }
 
+/// `name`, numbered after `separator` where another Agent has it.
+fn unoccupied(name: String, separator: char, occupied: &BTreeSet<String>) -> String {
+    if !occupied.contains(&name) {
+        return name;
+    }
+    for suffix in 2_u64.. {
+        let candidate = format!("{name}{separator}{suffix}");
+        if !occupied.contains(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
 /// The same short, filesystem-safe name for every caller. Names consisting
 /// entirely of characters outside the existing slug contract use `agent`.
 fn name_from_note(note: &str, occupied: &BTreeSet<String>) -> String {
@@ -72,31 +86,32 @@ fn name_from_note(note: &str, occupied: &BTreeSet<String>) -> String {
     if name.is_empty() {
         name = "agent".into();
     }
-    if !occupied.contains(&name) {
-        return name;
-    }
-    for suffix in 2_u64.. {
-        let candidate = format!("{name}-{suffix}");
-        if !occupied.contains(&candidate) {
-            return candidate;
-        }
-    }
-    unreachable!()
+    unoccupied(name, '-', occupied)
 }
 
-/// What an Agent nobody named is called: its task's first line, as many whole
-/// words as a name holds. None where that has no words.
-fn title_from_note(note: &str) -> Option<AgentNameInputV1> {
-    let line = note.lines().find(|line| !line.trim().is_empty())?;
-    let name = AgentNameInputV1::new(line).ok()?;
-    let rest = line.split_whitespace().collect::<Vec<_>>().join(" ");
-    let cut_in_a_word = rest
-        .strip_prefix(name.as_str())
-        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with(' '));
-    match name.as_str().rsplit_once(' ') {
-        Some((whole, _)) if cut_in_a_word => AgentNameInputV1::new(whole).ok(),
-        _ => Some(name),
+/// The most characters of a title, which leaves a name room for its number.
+const MAX_TITLE_CHARS: usize = 56;
+
+/// What an Agent nobody named is called: the whole words its task's first
+/// line begins with, without heading, list or quote marks. None where the task
+/// has no words.
+fn title_from_note(note: &str, occupied: &BTreeSet<String>) -> Option<AgentNameInputV1> {
+    let line = note
+        .lines()
+        .find(|line| line.contains(char::is_alphanumeric))?
+        .trim_start_matches(|c: char| c.is_whitespace() || "#>*-`".contains(c));
+    let mut title = String::new();
+    for word in line.split_whitespace() {
+        if !title.is_empty() {
+            if title.chars().count() + 1 + word.chars().count() > MAX_TITLE_CHARS {
+                break;
+            }
+            title.push(' ');
+        }
+        title.push_str(word);
     }
+    let title = title.chars().take(MAX_TITLE_CHARS).collect();
+    AgentNameInputV1::new(&unoccupied(title, ' ', occupied)).ok()
 }
 
 /// A draft can show the same naming rule without planning or launching a
@@ -216,21 +231,20 @@ pub(crate) async fn start(
             "agent_spawn_idempotency_conflict",
         ));
     }
-    let title = match incoming.name {
-        Some(_) => None,
-        None => title_from_note(&incoming.note),
-    };
-    let name = match (&incoming.name, &existing) {
-        (Some(name), _) => name.clone(),
-        (None, Some(existing)) => existing.plan.request.agent_name.clone(),
-        (None, None) => name_from_note(
-            &incoming.note,
-            &state
+    let (name, title) = match &incoming.name {
+        Some(name) => (name.clone(), None),
+        None => {
+            let occupied = state
                 .store
                 .occupied_agent_names()
                 .await
-                .map_err(crate::agent_spawn_support::store_error)?,
-        ),
+                .map_err(crate::agent_spawn_support::store_error)?;
+            let name = match &existing {
+                Some(existing) => existing.plan.request.agent_name.clone(),
+                None => name_from_note(&incoming.note, &occupied),
+            };
+            (name, title_from_note(&incoming.note, &occupied))
+        }
     };
     let resolved = place::resolve(state, &incoming.place, &agent_id, &name).await?;
     let project = &resolved.project;
@@ -506,19 +520,23 @@ mod tests {
 
     #[test]
     fn a_title_is_the_first_line_in_whole_words() {
-        let title = |note: &str| title_from_note(note).map(|name| name.as_str().to_owned());
+        let occupied = BTreeSet::from(["release".into(), "release 2".into()]);
+        let title =
+            |note: &str| title_from_note(note, &occupied).map(|name| name.as_str().to_owned());
         for (note, expected) in [
             ("\n  Fix  the login page \nIt loops.", "Fix the login page"),
+            ("---\n## Fix the login page", "Fix the login page"),
+            ("[urgent] fix it", "[urgent] fix it"),
             (
                 "Stop the login page from sending people who are signed in back",
-                "Stop the login page from sending people who are signed in",
+                "Stop the login page from sending people who are signed",
             ),
             ("로그인 화면을 고쳐 줘", "로그인 화면을 고쳐 줘"),
+            ("release", "release 3"),
         ] {
             assert_eq!(title(note).as_deref(), Some(expected), "{note}");
         }
-        // One long word is cut where a name ends.
-        assert_eq!(title(&"a".repeat(80)), Some("a".repeat(60)));
-        assert_eq!(title(" \n "), None);
+        assert_eq!(title(&"a".repeat(80)), Some("a".repeat(56)));
+        assert_eq!(title(" \n !!! "), None);
     }
 }
