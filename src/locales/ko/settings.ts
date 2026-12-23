@@ -337,6 +337,7 @@ export const settings: Record<string, string> = {
 	"settings.trustedFolders.on": "{date}에 신뢰함",
 	"settings.trustedFolders.onPhone": "{date}에 {phone}에서 신뢰함",
 	"settings.trustedFolders.takeBack": "신뢰 취소",
+	"settings.trustedFolders.replace": "교체하고 신뢰 취소",
 	"settings.trustedFolders.takeBackFolder": "{folder} 신뢰 취소",
 	"settings.trustedFolders.failed": "신뢰를 취소하지 못했습니다. {error}",
 	"settings.trustedFolders.unread": "{servers}에서 신뢰한 폴더를 읽지 못했습니다.",

@@ -340,6 +340,7 @@ export const settingsEnglishTranslations = {
 	"settings.trustedFolders.on": "Trusted {date}",
 	"settings.trustedFolders.onPhone": "Trusted {date} from {phone}",
 	"settings.trustedFolders.takeBack": "Take back",
+	"settings.trustedFolders.replace": "Replace and take back",
 	"settings.trustedFolders.takeBackFolder": "Take back trust in {folder}",
 	"settings.trustedFolders.failed": "Dure couldn't take it back. {error}",
 	"settings.trustedFolders.unread": "Couldn't read the folders you trusted on {servers}.",

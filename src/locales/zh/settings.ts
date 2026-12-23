@@ -337,6 +337,7 @@ export const settings: Record<string, string> = {
 	"settings.trustedFolders.on": "于 {date} 信任",
 	"settings.trustedFolders.onPhone": "于 {date} 在 {phone} 上信任",
 	"settings.trustedFolders.takeBack": "撤回",
+	"settings.trustedFolders.replace": "替换并撤回",
 	"settings.trustedFolders.takeBackFolder": "撤回对 {folder} 的信任",
 	"settings.trustedFolders.failed": "Dure 无法撤回。{error}",
 	"settings.trustedFolders.unread": "无法读取你在 {servers} 上信任的文件夹。",

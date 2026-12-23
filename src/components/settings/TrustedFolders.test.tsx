@@ -9,7 +9,7 @@ const ipc = vi.hoisted(() => ({
 	given: vi.fn(async (): Promise<unknown[]> => []),
 	onServer: vi.fn(async (_profileId: string): Promise<unknown[] | null> => null),
 	profiles: [] as { id: string; kind: string; target: { source: string } }[],
-	takeBack: vi.fn(async (_grant: unknown, _server?: string) => undefined),
+	takeBack: vi.fn(async (_grant: unknown, _server?: string, _replace?: boolean) => undefined),
 	main: true,
 }));
 const errors = vi.hoisted(() => ({ show: vi.fn() }));
@@ -69,7 +69,7 @@ describe("the folders the person trusted", () => {
 		for (const said of [grant.folder, "Claude", t("agents.folderTrust.ownLogin")])
 			expect(text).toContain(said);
 		await act(async () => fireEvent.click(back));
-		expect(ipc.takeBack).toHaveBeenCalledWith(grant, undefined);
+		expect(ipc.takeBack).toHaveBeenCalledWith(grant, undefined, false);
 		expect(view.container.textContent).toBe("");
 	});
 
@@ -128,8 +128,33 @@ describe("the folders the person trusted", () => {
 		);
 		ipc.onServer.mockImplementation(async () => []);
 		await act(async () => fireEvent.click(back));
-		expect(ipc.takeBack).toHaveBeenCalledWith(grant, "build-box");
+		expect(ipc.takeBack).toHaveBeenCalledWith(grant, "build-box", false);
 		await waitFor(() => expect(view.container.textContent).toBe(""));
 		quiet.mockRestore();
+	});
+
+	it("asks before it replaces the app that a server goes by", async () => {
+		ipc.profiles = [{ id: "build-box", kind: "ssh", target: { source: "ssh" } }];
+		ipc.onServer.mockResolvedValue([grant]);
+		render(<TrustedFolders />);
+		const label = t("settings.trustedFolders.takeBackFolder", { folder: grant.folder });
+		const back = await screen.findByRole("button", { name: `${label}: build-box` });
+		ipc.takeBack.mockRejectedValueOnce({ code: "folder_trust_other_app", message: "" });
+		vi.useFakeTimers();
+		try {
+			await act(async () => fireEvent.click(back));
+			const asked = t("settings.mobile.answers.otherAppReplace", { server: "build-box" });
+			expect(screen.getByRole("status").textContent).toBe(asked);
+			const replace = screen.getByRole("button", { name: t("settings.trustedFolders.replace") });
+			// The second press of a double click.
+			await act(async () => fireEvent.click(replace, { detail: 2 }));
+			expect(ipc.takeBack).toHaveBeenCalledOnce();
+			await act(() => vi.advanceTimersByTimeAsync(600));
+			fireEvent.pointerDown(replace);
+			await act(async () => fireEvent.click(replace, { detail: 1 }));
+			expect(ipc.takeBack).toHaveBeenLastCalledWith(grant, "build-box", true);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

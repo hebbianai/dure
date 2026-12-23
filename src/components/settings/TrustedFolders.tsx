@@ -2,13 +2,19 @@ import { useState } from "react";
 import { useFolderTrustNames } from "@/components/agents/useFolderQuestionNames";
 import { FilePath } from "@/components/common/FilePath";
 import { KeepWhole } from "@/components/common/KeepWhole";
+import { useHeldAnswers } from "@/components/common/useHeldAnswers";
 import { SettingsSection } from "@/components/settings/SettingsSection";
 import { useTrustedFolders } from "@/components/settings/useTrustedFolders";
 import { Button } from "@/components/ui/button";
 import { trustPlace } from "@/lib/agents/folderQuestions";
 import { listOf, t } from "@/lib/i18n";
 import { type FolderTrustGrant, takeBackFolderTrust } from "@/lib/ipc/dureFolderQuestions";
-import { type PhoneServer, refusalDetails, unpinnedServerLine } from "@/lib/settings/serverPhones";
+import {
+	goesByOtherApp,
+	type PhoneServer,
+	refusalDetails,
+	unpinnedServerLine,
+} from "@/lib/settings/serverPhones";
 import { showErrorToast } from "@/lib/toast";
 import { formatMoment } from "@/lib/ui/moment";
 import { visiblePath } from "@/lib/ui/visibleText";
@@ -57,17 +63,25 @@ function TrustedFolder({
 	onTakenBack: () => void;
 }) {
 	const [busy, setBusy] = useState(false);
+	const [taken, setTaken] = useState(false);
+	const { answers, pressHandlers } = useHeldAnswers(undefined, taken);
 	const names = useFolderTrustNames(grant, server?.profileId);
 	const folder = visiblePath(grant.folder);
 	const date = formatMoment("dateTime", { dateStyle: "medium", timeStyle: "short" }, grant.atMs);
 	const ownLogin = OWN_LOGINS[grant.provider];
 	const label = t("settings.trustedFolders.takeBackFolder", { folder });
-	const takeBack = async () => {
+	const takeBack = async (replace = false) => {
 		setBusy(true);
 		try {
-			await takeBackFolderTrust(grant, server?.profileId);
+			await takeBackFolderTrust(grant, server?.profileId, replace);
+			setTaken(false);
 			onTakenBack();
 		} catch (error) {
+			const other = goesByOtherApp(error);
+			setTaken(other);
+			if (other) return;
+			// The server may have done it all the same.
+			onTakenBack();
 			showErrorToast(
 				(server && unpinnedServerLine(error, server.name)) ||
 					t("settings.trustedFolders.failed", { error: refusalDetails(error) }),
@@ -98,8 +112,40 @@ function TrustedFolder({
 						].join(" · ")}
 					/>
 				</p>
+				{taken && server && (
+					<div className="mt-1 flex flex-col items-start gap-2" {...pressHandlers}>
+						<p role="status" className="text-xs break-words text-status-warn">
+							<KeepWhole
+								text={t("settings.mobile.answers.otherAppReplace", { server: server.name })}
+								name={server.name}
+							/>
+						</p>
+						<div className="flex flex-wrap gap-2">
+							<Button
+								type="button"
+								size="sm"
+								variant="outline"
+								disabled={busy}
+								onClick={() => setTaken(false)}
+							>
+								{t("common.cancel")}
+							</Button>
+							<Button
+								type="button"
+								size="sm"
+								variant="outline"
+								disabled={busy}
+								onClick={(click) => {
+									if (answers(click)) void takeBack(true);
+								}}
+							>
+								{t("settings.trustedFolders.replace")}
+							</Button>
+						</div>
+					</div>
+				)}
 			</div>
-			{isMainWindow() && (
+			{isMainWindow() && !taken && (
 				<Button
 					type="button"
 					size="sm"

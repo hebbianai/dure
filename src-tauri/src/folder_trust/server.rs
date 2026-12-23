@@ -13,8 +13,9 @@ use serde_json::{json, Value};
 use tauri::Manager as _;
 
 use super::{main_window_only, FolderQuestion};
+use crate::dure_backend_transport::DureBackendTransportState;
 use crate::hub::phone_answers::{answer_server, machine, SignedAnswer};
-use crate::hub::{ask, HostHubFailure};
+use crate::hub::{ask, BackendHubError, HostHubFailure};
 
 /// What a server refuses with while no app's key is there.
 const NO_KEY: &str = "folder_trust_no_key";
@@ -23,35 +24,87 @@ const NO_KEY: &str = "folder_trust_no_key";
 /// after another.
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn named(folder: &FolderQuestion) -> TrustedFolder<'_> {
-    TrustedFolder {
-        folder: &folder.folder,
-        provider: &folder.provider,
-        account: folder.account.as_deref(),
-    }
+/// What the person answered about a folder.
+#[derive(Clone)]
+enum Answer {
+    /// Trust, for the start of this operation.
+    Give(String),
+    /// Take back the trust given then.
+    TakeBack(u64),
 }
 
-/// The request that carries `signed` about `folder`, with what else it names.
-fn request(folder: &FolderQuestion, signed: &SignedAnswer, about: Value) -> Value {
-    let mut body = json!({
-        "folder": folder.folder,
-        "providerId": folder.provider,
-        "account": folder.account,
-        "signed": signed,
-    });
-    if let (Some(body), Value::Object(about)) = (body.as_object_mut(), about) {
-        body.extend(about);
+impl Answer {
+    fn operation(&self) -> &'static str {
+        match self {
+            Self::Give(_) => "folder_trust.give",
+            Self::TakeBack(_) => "folder_trust.take_back",
+        }
     }
-    body
+
+    /// What is signed, for the server of this ID alone.
+    fn bytes(&self, folder: &FolderQuestion, server: &str, at_ms: u64) -> Vec<u8> {
+        let named = TrustedFolder {
+            folder: &folder.folder,
+            provider: &folder.provider,
+            account: folder.account.as_deref(),
+        };
+        match self {
+            Self::Give(operation) => folder_trust_bytes(server, operation, &named, at_ms),
+            Self::TakeBack(given) => folder_take_back_bytes(server, &named, *given, at_ms),
+        }
+    }
+
+    fn request(&self, folder: &FolderQuestion, signed: &SignedAnswer) -> Value {
+        let mut body = json!({
+            "folder": folder.folder,
+            "providerId": folder.provider,
+            "account": folder.account,
+            "signed": signed,
+        });
+        match self {
+            Self::Give(operation) => body["operationId"] = json!(operation),
+            Self::TakeBack(given) => body["givenAtMs"] = json!(given),
+        }
+        body
+    }
+
+    /// Signs it for the server that `profile_id` reaches, and sends it. With
+    /// `replace`, the person read that the server goes by another app, and chose
+    /// this one instead.
+    async fn send<R: tauri::Runtime>(
+        self,
+        app: &tauri::AppHandle<R>,
+        profile_id: &str,
+        folder: FolderQuestion,
+        replace: bool,
+    ) -> Result<(), HostHubFailure> {
+        let _one = ONE_AT_A_TIME.lock().await;
+        let machine = machine(app, profile_id).await?;
+        let (answer, about) = (self.clone(), folder.clone());
+        let bytes = move |server: &str, at_ms| answer.bytes(&about, server, at_ms);
+        answer_server(
+            app,
+            (profile_id, &machine),
+            (replace, NO_KEY),
+            bytes,
+            |signed| {
+                let (machine, body) = (&machine, self.request(&folder, &signed));
+                let operation = self.operation();
+                async move {
+                    ask::<Value>(&machine, operation, body).await?;
+                    Ok(())
+                }
+            },
+        )
+        .await
+    }
 }
 
 fn elsewhere(why: String) -> HostHubFailure {
     HostHubFailure::new("full_window_required", why)
 }
 
-/// The person pressed Trust for the start `operation_id` on the server that
-/// `profile_id` reaches. With `replace`, the card said that the server goes by
-/// another app, and they chose this one instead.
+/// The person pressed Trust for the start `operation_id` on that server.
 #[tauri::command]
 pub(crate) async fn server_folder_trust_give<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
@@ -62,45 +115,34 @@ pub(crate) async fn server_folder_trust_give<R: tauri::Runtime>(
 ) -> Result<(), HostHubFailure> {
     main_window_only(&window, "server_folder_trust_give").map_err(elsewhere)?;
     let app = window.app_handle();
-    let _one = ONE_AT_A_TIME.lock().await;
-    let machine = machine(app, &profile_id).await?;
-    let (operation, folder) = (operation_id.clone(), question.clone());
-    let bytes =
-        move |server: &str, at_ms| folder_trust_bytes(server, &operation, &named(&folder), at_ms);
-    answer_server(
-        app,
-        (&profile_id, &machine),
-        (replace, NO_KEY),
-        bytes,
-        |signed| {
-            let body = request(&question, &signed, json!({ "operationId": operation_id }));
-            let machine = &machine;
-            async move {
-                ask::<Value>(&machine, "folder_trust.give", body).await?;
-                Ok(())
-            }
-        },
-    )
-    .await
+    Answer::Give(operation_id)
+        .send(app, &profile_id, question, replace)
+        .await
 }
 
 /// The answers whose trust still stands on that server, oldest first. None:
-/// it takes no answers yet.
+/// it takes no answers yet, as its profile says before it is asked.
 #[tauri::command]
-pub(crate) async fn server_folder_trust_given<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+pub(crate) async fn server_folder_trust_given(
+    backends: tauri::State<'_, DureBackendTransportState>,
     profile_id: String,
 ) -> Result<Option<Vec<FolderTrustGrant>>, HostHubFailure> {
     #[derive(Deserialize)]
     struct Given {
         grants: Vec<FolderTrustGrant>,
     }
-    let machine = machine(&app, &profile_id).await?;
-    match ask::<Given>(&&machine, "folder_trust.given", json!({})).await {
-        Ok(given) => Ok(Some(given.grants)),
-        Err(error) if error.wire_code() == "backend_transport_capability_missing" => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    let body = json!({ "schemaVersion": 1 });
+    let given = backends
+        .request_result(&profile_id, "folder_trust.given", body, None)
+        .await;
+    let given = match given {
+        Ok(given) => given,
+        Err(error) if error.code() == "backend_transport_capability_missing" => return Ok(None),
+        Err(error) => return Err(BackendHubError::from_transport(&error).into()),
+    };
+    let given: Given = serde_json::from_value(given)
+        .map_err(|error| HostHubFailure::new("phone_hub_answer_invalid", error.to_string()))?;
+    Ok(Some(given.grants))
 }
 
 /// Takes one of them back there.
@@ -109,34 +151,64 @@ pub(crate) async fn server_folder_trust_take_back<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     profile_id: String,
     grant: FolderTrustGrant,
+    replace: bool,
 ) -> Result<(), HostHubFailure> {
     main_window_only(&window, "server_folder_trust_take_back").map_err(elsewhere)?;
-    let app = window.app_handle();
-    let _one = ONE_AT_A_TIME.lock().await;
-    let machine = machine(app, &profile_id).await?;
-    let given_at_ms = grant.at_ms;
     let folder = FolderQuestion {
         folder: grant.folder,
         provider: grant.provider,
         account: grant.account,
     };
-    let taken = folder.clone();
-    let bytes = move |server: &str, at_ms| {
-        folder_take_back_bytes(server, &named(&taken), given_at_ms, at_ms)
-    };
-    answer_server(
-        app,
-        (&profile_id, &machine),
-        (false, NO_KEY),
-        bytes,
-        |signed| {
-            let body = request(&folder, &signed, json!({ "givenAtMs": given_at_ms }));
-            let machine = &machine;
-            async move {
-                ask::<Value>(&machine, "folder_trust.take_back", body).await?;
-                Ok(())
-            }
-        },
-    )
-    .await
+    Answer::TakeBack(grant.at_ms)
+        .send(window.app_handle(), &profile_id, folder, replace)
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The server makes the same bytes of what the request names.
+    #[test]
+    fn each_answer_is_signed_and_sent_as_what_it_is() {
+        let question = FolderQuestion {
+            folder: "/srv/cedar".into(),
+            provider: "codex".into(),
+            account: Some("work".into()),
+        };
+        let named = TrustedFolder {
+            folder: "/srv/cedar",
+            provider: "codex",
+            account: Some("work"),
+        };
+        let signed = SignedAnswer {
+            at_ms: 9,
+            key: "key".into(),
+            signature: "signature".into(),
+        };
+        let mut body = json!({
+            "folder": "/srv/cedar",
+            "providerId": "codex",
+            "account": "work",
+            "signed": { "atMs": 9, "key": "key", "signature": "signature" },
+        });
+        let give = Answer::Give("start".into());
+        assert_eq!(give.operation(), "folder_trust.give");
+        assert_eq!(
+            give.bytes(&question, "data", 9),
+            folder_trust_bytes("data", "start", &named, 9)
+        );
+        body["operationId"] = json!("start");
+        assert_eq!(give.request(&question, &signed), body);
+
+        let back = Answer::TakeBack(5);
+        assert_eq!(back.operation(), "folder_trust.take_back");
+        assert_eq!(
+            back.bytes(&question, "data", 9),
+            folder_take_back_bytes("data", &named, 5, 9)
+        );
+        body.as_object_mut().unwrap().remove("operationId");
+        body["givenAtMs"] = json!(5);
+        assert_eq!(back.request(&question, &signed), body);
+    }
 }

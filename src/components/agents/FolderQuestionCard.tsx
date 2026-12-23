@@ -88,6 +88,8 @@ function FolderQuestionCard({
 			else if (outcome.kind !== "other_app")
 				followTrust(outcome, { provider: names.provider, folder, agent, profile: question.server });
 		} catch (error) {
+			// Replaced or not by now, the next Trust says.
+			setTaken(false);
 			showErrorToast(
 				(names.server && unpinnedServerLine(error, names.server)) ||
 					t("agents.folderTrust.failed", { error: refusalDetails(error) }),

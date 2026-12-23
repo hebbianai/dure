@@ -247,8 +247,9 @@ export const folderTrustGiven = () => invoke<FolderTrustGrant[]>("folder_trust_g
 export const serverFolderTrustGiven = (server: string) =>
 	invoke<FolderTrustGrant[] | null>("server_folder_trust_given", { profileId: server });
 
-/** Takes one of them back, here or on `server`. Only the main window may. */
-export const takeBackFolderTrust = (grant: FolderTrustGrant, server?: string) =>
+/** Takes one of them back, here or on `server`. Only the main window may. A server
+ * that goes by the Dure app on another computer refuses, unless `replace`. */
+export const takeBackFolderTrust = (grant: FolderTrustGrant, server?: string, replace = false) =>
 	server === undefined
 		? invoke<void>("folder_trust_take_back", { grant })
-		: invoke<void>("server_folder_trust_take_back", { profileId: server, grant });
+		: invoke<void>("server_folder_trust_take_back", { profileId: server, grant, replace });

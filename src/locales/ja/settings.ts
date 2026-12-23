@@ -337,6 +337,7 @@ export const settings: Record<string, string> = {
 	"settings.trustedFolders.on": "{date} に信頼",
 	"settings.trustedFolders.onPhone": "{date} に {phone} から信頼",
 	"settings.trustedFolders.takeBack": "取り消す",
+	"settings.trustedFolders.replace": "置き換えて取り消す",
 	"settings.trustedFolders.takeBackFolder": "{folder} の信頼を取り消す",
 	"settings.trustedFolders.failed": "取り消せませんでした。{error}",
 	"settings.trustedFolders.unread": "{servers} で信頼したフォルダーを読み取れませんでした。",

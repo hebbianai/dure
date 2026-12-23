@@ -184,9 +184,10 @@ export function serverRowCopy(read: ServerPhonesRead, gone = false): ServerRowCo
 }
 
 /** The server takes answers about its phones from the Dure app on another
- *  computer (`phone_hub/signed_answers.rs`). */
+ *  computer (`phone_hub/signed_answers.rs`, `signed_folder_trust.rs`). */
 export const goesByOtherApp = (cause: unknown): boolean =>
-	refusal(cause).code === "phone_answers_other_app";
+	refusal(cause).code === "phone_answers_other_app" ||
+	refusal(cause).code === "folder_trust_other_app";
 
 const UNPINNED: ReadonlySet<string | undefined> = new Set([
 	"backend_scope_mismatch",

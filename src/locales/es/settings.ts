@@ -337,6 +337,7 @@ export const settings: Record<string, string> = {
 	"settings.trustedFolders.on": "Confiaste el {date}",
 	"settings.trustedFolders.onPhone": "Confiaste el {date} desde {phone}",
 	"settings.trustedFolders.takeBack": "Retirar",
+	"settings.trustedFolders.replace": "Reemplazar y retirar",
 	"settings.trustedFolders.takeBackFolder": "Retirar la confianza en {folder}",
 	"settings.trustedFolders.failed": "Dure no pudo retirarla. {error}",
 	"settings.trustedFolders.unread": "No se pudieron leer las carpetas en las que confiaste en {servers}.",

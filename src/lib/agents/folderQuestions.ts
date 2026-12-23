@@ -199,8 +199,8 @@ export async function answerFolderQuestion(
 		// Going on is what makes the start ask again, about the folder as it is now.
 		if (refused === "folder_changed") {
 			const receipt = await settleFolderQuestion(question, "go_on");
-			// The provider trusts it as it is now.
-			if (receipt.state === "succeeded") return trustedOutcome([receipt]);
+			// It asks no more: the provider trusts the folder as it is now.
+			if (!waitsForFolderTrust(receipt)) return trustedOutcome([receipt]);
 		}
 		return { kind: refused };
 	}
