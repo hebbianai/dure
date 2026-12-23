@@ -51,7 +51,9 @@ fn prune(homes: &Homes) {
     prune_worktree_trust(&homes.dure(), &homes.home).unwrap();
 }
 
-const PROVIDERS: [(&str, Option<&str>); 4] = [
+const PROVIDERS: [(&str, Option<&str>); 6] = [
+    ("codex", None),
+    ("codex", Some("codex-work")),
     ("antigravity", None),
     ("antigravity", Some("antigravity-work")),
     ("claude", None),
@@ -61,7 +63,7 @@ const PROVIDERS: [(&str, Option<&str>); 4] = [
 #[test]
 fn a_made_folder_is_trusted_alone_until_its_agent_is_removed() {
     for (provider, account) in PROVIDERS {
-        let homes = Homes::new();
+        let homes = Homes::new().with_codex();
         let (first, second) = (make(&homes, "first"), make(&homes, "second"));
         let at = account.unwrap_or_default();
         assert_eq!(
@@ -85,15 +87,15 @@ fn a_made_folder_is_trusted_alone_until_its_agent_is_removed() {
         assert_eq!(made(&homes).len(), 1);
     }
     let homes = Homes::new();
-    let folder = make(&homes, "codex");
-    assert_eq!(trust(&homes, "agent-1", "codex", None, &folder), Ok(false));
+    let folder = make(&homes, "other");
+    assert_eq!(trust(&homes, "agent-1", "other", None, &folder), Ok(false));
     assert!(made(&homes).is_empty());
 }
 
 #[test]
 fn trust_goes_with_the_folder_and_stays_out_of_the_one_in_its_place() {
     for (provider, account) in PROVIDERS {
-        let homes = Homes::new();
+        let homes = Homes::new().with_codex();
         let folder = make(&homes, "agent");
         let at = account.unwrap_or_default();
         trust(&homes, "agent-1", provider, account, &folder).unwrap();

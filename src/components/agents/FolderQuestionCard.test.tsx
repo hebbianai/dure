@@ -62,6 +62,27 @@ describe("the card that asks whether to trust a folder", () => {
 		expect(within(card()).getAllByText("a-long-folder-name")[0].parentElement?.className).toContain("inline-block");
 	});
 
+	it("says what trust covers for each provider that asks", () => {
+		for (const [provider, effect] of [
+			["claude", "agents.folderTrust.effectClaude"],
+			["codex", "agents.folderTrust.effectCodex"],
+		] as const) {
+			render(show([question({ provider })]));
+			expect(card().textContent).toContain(t(effect));
+			cleanup();
+		}
+	});
+
+	it("says a Codex answer reaches the accounts only for the person's own login", () => {
+		const effect = t("agents.folderTrust.effectCodex");
+		const said = () => document.getElementById(card().getAttribute("aria-describedby") ?? "")?.textContent;
+		render(show([question({ provider: "codex", account: null })]));
+		expect(said()).toBe(t("agents.folderTrust.effectCodexOwnLogin", { effect }));
+		cleanup();
+		render(show([question({ provider: "codex", account: "codex-work" })]));
+		expect(said()).toBe(effect);
+	});
+
 	it("offers only to end a start whose account is gone", async () => {
 		const asked = question({ account: null, accountGone: true });
 		render(show([asked]));

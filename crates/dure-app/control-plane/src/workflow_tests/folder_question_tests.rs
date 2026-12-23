@@ -598,6 +598,47 @@ async fn planned_folder(state: &ServiceState, request: &Value) -> PathBuf {
     planned["place"]["path"].as_str().unwrap().into()
 }
 
+/// Codex keeps its answers in its own settings; one there that isn't trust is the
+/// person's choice, and nobody is asked again.
+#[tokio::test]
+async fn a_codex_start_waits_on_its_own_settings() {
+    let mut on = untrusting().await;
+    with_claudes_record(&mut on);
+    on.state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "codex",
+        on._root.path().join("codex-fixture").to_str().unwrap(),
+        false,
+    ));
+    let config = on._root.path().join(".codex/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "# mine\n").unwrap();
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let codex = |key: &str| note(key, json!({"kind":"folder","path":on.folder}));
+    let waiting = start(state, codex("waits")).await.unwrap();
+    let error = &waiting["receipt"]["recovery"]["error_code"];
+    assert_eq!(error, WAITING, "{waiting}");
+    let asked = questions(state).await;
+    assert_eq!(asked[0]["providerId"], "codex");
+    assert_eq!(asked[0]["folder"], json!(on.folder));
+
+    let choice = |level: &str| {
+        let entry = format!(
+            "[projects.{}]\ntrust_level = \"{level}\"\n",
+            json!(on.folder)
+        );
+        fs::write(&config, entry).unwrap();
+    };
+    choice("trusted");
+    let launched = settle(state, &asked[0], "go_on").await.unwrap();
+    assert_eq!(launched["receipt"]["state"], "succeeded", "{launched}");
+    choice("untrusted");
+    *on.launcher.outcomes.lock().unwrap() = [LaunchOutcome::Succeed].into();
+    start(state, codex("chosen")).await.unwrap();
+    assert!(questions(state).await.is_empty());
+    assert_eq!(on.launcher.requests().len(), 2);
+}
+
 /// Nobody is asked about a folder Dure just made: only that one is trusted, and
 /// before its agent launches.
 #[cfg(unix)]

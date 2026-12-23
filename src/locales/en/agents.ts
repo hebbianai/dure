@@ -650,6 +650,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.folderTrust.effect": "{provider} can then read, change and run what is in this folder.",
 	"agents.folderTrust.effectAntigravity": "Antigravity can then read, change and run what is in this folder and in the worktrees Dure makes of it, on your other Antigravity accounts here too. It asks again for other folders inside it.",
 	"agents.folderTrust.effectClaude": "Claude Code can then read, change and run what is in this folder, the folders inside it and its worktrees, on your other Claude accounts here too. It asks again for other Git repositories inside it.",
+	"agents.folderTrust.effectCodex": "Codex can then read, change and run what is in this folder. For a Git repository or a worktree, that includes the folders inside it, and a repository's answer covers its worktrees too. It asks again for other folders.",
+	"agents.folderTrust.effectCodexOwnLogin": "{effect} This covers your other Codex accounts here too.",
 	"agents.folderTrust.goneTitle": "{agent} can't start",
 	"agents.folderTrust.goneEffect": "The account for this start was removed or signed in again since. End this start, then start the agent again.",
 	"agents.folderTrust.endStart": "End this start",

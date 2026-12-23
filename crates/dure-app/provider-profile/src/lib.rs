@@ -19,6 +19,7 @@ pub mod claude_settings;
 mod claude_shapes;
 mod claude_shared_state;
 mod codex_sandbox;
+mod codex_trust;
 mod conversation_files;
 mod conversation_projects;
 pub mod conversation_sharing;
@@ -44,6 +45,8 @@ pub use trust_made::{end_made_trust, settle_made_trust, trust_made_folder};
 struct WorkspaceTrustRecord {
     provider: &'static str,
     path: &'static str,
+    /// The same in an account's folder, where that differs.
+    account_path: &'static str,
     file: fn(&Path) -> trust_file::TrustFile<'_>,
     read: fn(&Path, &Path) -> Result<bool, String>,
     /// Adds a folder the person chose, given its canonical path.
@@ -66,6 +69,7 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
     WorkspaceTrustRecord {
         provider: "claude",
         path: ".claude.json",
+        account_path: ".claude.json",
         file: claude_shared_state::settings_file,
         read: claude_shared_state::workspace_trusted,
         trust: claude_shared_state::trust_folder,
@@ -77,12 +81,25 @@ const WORKSPACE_TRUST_RECORDS: &[WorkspaceTrustRecord] = &[
     WorkspaceTrustRecord {
         provider: "antigravity",
         path: ".gemini/antigravity-cli/settings.json",
+        account_path: ".gemini/antigravity-cli/settings.json",
         file: antigravity_trust::settings_file,
         read: antigravity_trust::workspace_trusted,
         trust: antigravity_trust::trust_folder,
         lists: antigravity_trust::lists,
         untrust: antigravity_trust::untrust_folder,
         carry: Some(antigravity_trust::carry_repository_trust),
+    },
+    WorkspaceTrustRecord {
+        provider: "codex",
+        path: ".codex/config.toml",
+        account_path: "config.toml",
+        file: codex_trust::settings_file,
+        read: codex_trust::workspace_trusted,
+        trust: codex_trust::trust_folder,
+        lists: codex_trust::lists,
+        untrust: codex_trust::untrust_folder,
+        // Codex 0.179.0 looks up a worktree's repository itself.
+        carry: None,
     },
 ];
 
@@ -97,8 +114,23 @@ impl WorkspaceTrustRecord {
         });
         std::iter::once(platform_home)
             .chain(own.map(PathBuf::as_path))
-            .map(|home| home.join(self.path))
+            .map(|home| self.at(home))
             .collect()
+    }
+
+    /// This provider's record in `root`: an account's folder, named after the
+    /// provider in the accounts folder, or else a home.
+    fn at(&self, root: &Path) -> PathBuf {
+        let name = root.file_name().and_then(|name| name.to_str());
+        let is_account = name
+            .and_then(|name| name.strip_prefix(self.provider))
+            .is_some_and(|rest| rest.starts_with('-'))
+            && root.parent().and_then(Path::file_name) == Some("accounts".as_ref());
+        root.join(if is_account {
+            self.account_path
+        } else {
+            self.path
+        })
     }
 }
 
@@ -129,7 +161,7 @@ pub fn workspace_trusted(
     WORKSPACE_TRUST_RECORDS
         .iter()
         .find(|record| record.provider == provider)
-        .map(|record| (record.read)(&root.join(record.path), workspace))
+        .map(|record| (record.read)(&record.at(root), workspace))
 }
 
 /// Whether an answer to trust a folder can be written for `provider` in `root`.
@@ -139,7 +171,7 @@ pub fn takes_folder_trust(provider: &str, root: &Path) -> bool {
     WORKSPACE_TRUST_RECORDS
         .iter()
         .filter(|record| record.provider == provider)
-        .any(|record| (record.file)(&root.join(record.path)).takes_edits())
+        .any(|record| (record.file)(&record.at(root)).takes_edits())
 }
 
 /// Records `folder` as trusted by each provider above, in the person's own
@@ -162,7 +194,11 @@ pub fn trust_project(dure_home: &Path, platform_home: &Path, folder: &Path) -> R
     if let Err(error) = antigravity_trust::release(dure_home, folder) {
         refused.push(error);
     }
-    for record in WORKSPACE_TRUST_RECORDS {
+    // Codex's accounts follow the person's home, which the app writes itself.
+    let records = WORKSPACE_TRUST_RECORDS
+        .iter()
+        .filter(|record| record.provider != "codex");
+    for record in records {
         // Everyone who writes Claude's records takes this lock.
         let _claude = if record.provider == "claude" && !accounts.is_empty() {
             match claude_shared_state::lock(&account_root) {

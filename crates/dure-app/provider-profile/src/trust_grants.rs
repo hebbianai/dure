@@ -201,7 +201,7 @@ pub(crate) fn target(
             dure_home.join("accounts").join(account)
         }
     };
-    Ok((record, home.join(record.path)))
+    Ok((record, record.at(&home)))
 }
 
 /// Everyone who writes Claude's records takes this lock.

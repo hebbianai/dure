@@ -17,7 +17,19 @@ import { visiblePath } from "@/lib/ui/visibleText";
 const EFFECTS: Record<string, string> = {
 	antigravity: "agents.folderTrust.effectAntigravity",
 	claude: "agents.folderTrust.effectClaude",
+	codex: "agents.folderTrust.effectCodex",
 };
+
+/** What to add for the person's own login, where accounts take their trust from it. */
+const OWN_LOGIN_EFFECTS: Record<string, string> = {
+	codex: "agents.folderTrust.effectCodexOwnLogin",
+};
+
+function trustEffect({ provider, account }: FolderQuestion, label: string): string {
+	const effect = t(EFFECTS[provider] ?? "agents.folderTrust.effect", { provider: label });
+	const ownLogin = account === null ? OWN_LOGIN_EFFECTS[provider] : undefined;
+	return ownLogin ? t(ownLogin, { effect }) : effect;
+}
 
 /** Long enough to read a whole path. */
 export const FOLDER_NOTE_MS = 6_000;
@@ -92,9 +104,7 @@ function FolderQuestionCard({
 			<p id={effectId} className="mt-3 text-sm text-muted-foreground">
 				{question.accountGone
 					? t("agents.folderTrust.goneEffect")
-					: t(EFFECTS[question.provider] ?? "agents.folderTrust.effect", {
-							provider: names.provider,
-						})}
+					: trustEffect(question, names.provider)}
 			</p>
 			<div className="mt-4 flex items-center justify-end gap-2">
 				{waiting.length > 1 && (

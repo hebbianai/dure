@@ -110,7 +110,19 @@ export function homeFolderQuestion(ended: (card: FolderCard) => void): HomeAsk<F
 const EFFECTS: Readonly<Record<string, string>> = {
 	antigravity: "home.folderAsk.effectAntigravity",
 	claude: "home.folderAsk.effectClaude",
+	codex: "home.folderAsk.effectCodex",
 };
+
+/** What to add for the person's own login, where accounts take their trust from it. */
+const OWN_LOGIN_EFFECTS: Readonly<Record<string, string>> = {
+	codex: "home.folderAsk.effectCodexOwnLogin",
+};
+
+function trustEffect({ provider_id, account }: HubFolderQuestion, provider: string): string {
+	const effect = t(EFFECTS[provider_id] ?? "home.folderAsk.effect", { provider });
+	const ownLogin = account ? undefined : OWN_LOGIN_EFFECTS[provider_id];
+	return ownLogin ? t(ownLogin, { effect }) : effect;
+}
 
 /** The path whole, on a new line only after a folder, not inside a name. */
 function folderPath(folder: string): HTMLElement {
@@ -178,7 +190,7 @@ export function renderFolderCard(
 			"folder-ask__effect",
 			gone
 				? t("home.folderAsk.goneEffect")
-				: t(EFFECTS[question.provider_id] ?? "home.folderAsk.effect", { provider }),
+				: trustEffect(question, provider),
 		),
 	);
 	if (answer?.problem) {

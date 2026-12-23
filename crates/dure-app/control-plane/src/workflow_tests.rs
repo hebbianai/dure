@@ -1146,6 +1146,21 @@ fn no_transcripts() -> dure_agent_transcripts::TranscriptLocations {
     }
 }
 
+/// Codex under `home` trusts `folder`, as after the person's own answer: a
+/// start there meets no question.
+fn trust_in_codex(home: &Path, folder: &Path) {
+    use std::io::Write;
+    let config = home.join(".codex/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let mut config = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(config)
+        .unwrap();
+    let folder = json!(folder.canonicalize().unwrap());
+    writeln!(config, "[projects.{folder}]\ntrust_level = \"trusted\"").unwrap();
+}
+
 async fn fixture(
     outcomes: Vec<LaunchOutcome>,
 ) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
@@ -1441,6 +1456,7 @@ async fn fixture_with_source_launch_authority(
     );
     let hmux_runtime = root.path().join("hmux-runtime-fixture");
     write_fixture_executable(&hmux_runtime, "#!/bin/sh\nexit 0\n");
+    trust_in_codex(root.path(), root.path());
     let provider = root.path().join("codex-fixture");
     write_fixture_executable(&provider, "#!/bin/sh\nexit 0\n");
 

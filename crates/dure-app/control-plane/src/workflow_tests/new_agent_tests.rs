@@ -654,7 +654,13 @@ async fn a_current_directory_under_a_linked_agents_folder_stays_no_project() {
     assert!(launcher.requests().is_empty());
 
     let sent = start(&state, request).await.unwrap();
-    assert_eq!(sent["receipt"]["state"], "succeeded", "{sent}");
+    // Dure gives no trust through a link, so Codex asks about the new folder.
+    let launched = &sent["receipt"]["completed"][1]["evidence"];
+    assert_eq!(
+        launched["startup_gate"]["kind"], "workspace_trust",
+        "{sent}"
+    );
+    assert_eq!(launcher.requests().len(), 1);
     assert_eq!(sent["place"], planned["place"]);
     let folder = PathBuf::from(sent["place"]["path"].as_str().unwrap());
     assert_eq!(

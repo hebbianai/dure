@@ -59,6 +59,18 @@ describe("the folders the person trusted", () => {
 		expect(view.container.textContent).toBe("");
 	});
 
+	it("says that Codex's accounts share an answer for the person's own login", async () => {
+		const shared = t("settings.trustedFolders.codexOwnLogin");
+		ipc.given.mockResolvedValueOnce([{ ...grant, provider: "codex" }]);
+		const view = render(<TrustedFolders />);
+		await waitFor(() => expect(view.container.textContent).toContain(shared));
+		view.unmount();
+		ipc.given.mockResolvedValueOnce([{ ...grant, provider: "codex", account: "codex-work" }]);
+		const account = render(<TrustedFolders />);
+		await waitFor(() => expect(account.container.textContent).toContain("codex-work"));
+		expect(account.container.textContent).not.toContain(shared);
+	});
+
 	it("says which phone an answer came from", async () => {
 		const phone = { name: "Dev's phone", deviceId: "device-1" };
 		ipc.given.mockResolvedValueOnce([{ ...grant, phone }]);
