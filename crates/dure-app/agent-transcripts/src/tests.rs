@@ -265,13 +265,16 @@ fn the_most_recently_written_copy_of_a_conversation_wins() {
 /// Codex keeps its rollouts under `<CODEX_HOME>/sessions`; a profile is a
 /// `CODEX_HOME` of its own.
 #[test]
-fn a_codex_rollout_under_an_account_profile_is_found() {
+fn a_codex_rollout_is_found_in_the_default_directory_and_under_an_account_profile() {
+    assert_codex_rollout_is_found(".codex/sessions/2026/11/02");
+    assert_codex_rollout_is_found(".dure/accounts/codex-work/sessions/2026/11/02");
+}
+
+fn assert_codex_rollout_is_found(directory: &str) {
     let temporary = tempfile::tempdir().unwrap();
     let locations = locations(&temporary);
-    let conversation_id = "rollout-in-profile";
-    let directory = temporary
-        .path()
-        .join(".dure/accounts/codex-work/sessions/2026/11/02");
+    let conversation_id = "rollout";
+    let directory = temporary.path().join(directory);
     fs::create_dir_all(&directory).unwrap();
     let records = [
         serde_json::json!({ "type": "session_meta", "payload": { "id": conversation_id, "cwd": "/repo" } }),
