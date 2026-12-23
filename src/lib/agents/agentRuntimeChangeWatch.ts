@@ -4,6 +4,7 @@
 // rehost does. Each change becomes a refresh hint for the runtime projection
 // reconciler, which reads the backend and projects what it says.
 
+import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import {
 	type AgentRuntimeProjectionRefreshHintV1,
 	reconciledAgentBackendProfile,
@@ -68,12 +69,15 @@ export function installAgentRuntimeChangeWatch(
 			),
 		opened: (profileId) => {
 			if (gaps.delete(profileId)) return readAgain(profileId);
-			// A Chat has no Hmux census to correct a switch missed while
-			// this window was closed. Read it once after subscribing.
-			const chats = useStore.getState().agents
-				.filter((agent) => agent.interactionProfile?.backendProfileId === profileId)
+			// The census cannot report Chat moves or a restarted terminal's
+			// schedule delivery. Inspect terminals that have a generation fence.
+			const moved = useStore.getState().agents
+				.filter((agent) => agent.interactionProfile?.backendProfileId === profileId ||
+					(agent.runtimeBinding?.runtime === "hmux_managed_v1" &&
+						agent.runtimeBinding.stopFence &&
+						managedBackendProfileId(agent) === profileId))
 				.map((agent) => agent.id);
-			if (chats.length) readAgain(profileId, chats);
+			if (moved.length) readAgain(profileId, moved);
 		},
 		withdraw: (profileId) => gaps.add(profileId),
 	});

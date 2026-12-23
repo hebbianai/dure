@@ -1023,22 +1023,9 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
     }
 }
 
-/// A notice the Host neither wrote nor holds is left as a Message in the
-/// inbox the commit moved to the new session, which wakes it to read it.
-#[tokio::test]
-async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
-    let (_root, _destination, mut state, launcher) = setup(vec![LaunchOutcome::Succeed]).await;
-    make_fixture_mutation_authority(&mut state);
-    let deliverer = FakePromptDeliverer::new([
-        DeliveryOutcome::Fail("hmux_agent_prompt_refused", false),
-        DeliveryOutcome::Succeed,
-    ]);
-    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
-    write_runtime_inspection(&mut state, only_scheduled(), false);
-    // The Agent has an inbox on its source session.
-    prepare_exact_session_run(&state).await;
+async fn restart_over_schedules(state: &mut ServiceState) -> AgentRuntimeTransitionRecordV1 {
     let _ = agent_runtime_transition_apply::apply(
-        &state,
+        state,
         "scheduled-inbox",
         agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
             target_execution_profile: None,
@@ -1051,9 +1038,9 @@ async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
         },
     )
     .await;
-    let admitted = active_switch(&state).await.unwrap();
+    let admitted = active_switch(state).await.unwrap();
     write_restart_inspection(
-        &mut state,
+        state,
         "codex",
         only_scheduled(),
         false,
@@ -1071,11 +1058,127 @@ async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
         .await
         .unwrap();
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, stopped)
+        agent_runtime_transition_apply::drive_locked(state, stopped)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
     ));
+    admitted
+}
+
+async fn schedule_notice(state: &ServiceState, admitted: &AgentRuntimeTransitionRecordV1) -> Value {
+    let observation = agent_runtime_transition_apply::inspect(
+        state,
+        agent_runtime_transition_apply::AgentRuntimeInspectBodyV1 {
+            schema_version: 1,
+            agent_id: admitted.intent.source.agent_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let value = serde_json::to_value(observation).unwrap();
+    assert_eq!(value["state"], "stable");
+    assert_eq!(value["receipt"]["scheduledBeforeRestart"], json!([]));
+    value["receipt"]["scheduleNotice"].clone()
+}
+
+#[tokio::test]
+async fn only_a_missed_schedule_notice_can_be_sent_again_once_to_its_own_terminal() {
+    for (outcome, expected) in [
+        (DeliveryOutcome::Succeed, None),
+        (
+            DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+            None,
+        ),
+        (
+            DeliveryOutcome::Fail("hmux_agent_prompt_refused", false),
+            Some("failed"),
+        ),
+        (
+            DeliveryOutcome::Fail("hmux_agent_prompt_uncertain", true),
+            Some("uncertain"),
+        ),
+    ] {
+        let (root, _destination, mut state, launcher) = setup(vec![LaunchOutcome::Succeed]).await;
+        make_fixture_mutation_authority(&mut state);
+        let deliverer = FakePromptDeliverer::new([
+            outcome,
+            DeliveryOutcome::Fail("hmux_agent_prompt_refused", false),
+            DeliveryOutcome::Fail("hmux_agent_prompt_uncertain", true),
+            DeliveryOutcome::Succeed,
+        ]);
+        state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+        write_runtime_inspection(&mut state, only_scheduled(), false);
+        let admitted = restart_over_schedules(&mut state).await;
+        let mut notice = schedule_notice(&state, &admitted).await;
+        assert_eq!(deliverer.requests().len(), 1);
+        let Some(expected) = expected else {
+            assert!(notice.is_null());
+            continue;
+        };
+        assert_eq!(notice["state"], expected);
+        // A wakeup set after the move does not belong to this handoff.
+        record_wakeup(root.path(), 600_000);
+        let mut retry = orchestration_backend_request(&state, "retry-schedule", "", Value::Null);
+        retry.operation = "agent_runtime.native.input".into();
+        retry.expected.required_capabilities.clear();
+        retry.body = json!({"schemaVersion":1,"agentId": "coordinator-1", "expectedSelectionRevision":2,
+            "expectedTerminalEpoch":"wrong-terminal", "retryScheduleNoticeRevision":notice["revision"]});
+        assert_eq!(
+            dispatch(&state, &retry).await.unwrap_err().code,
+            "agent_runtime_native_changed"
+        );
+        retry.body["expectedTerminalEpoch"] = json!("worker-terminal");
+        retry.body["text"] = json!("not a schedule");
+        assert_eq!(
+            dispatch(&state, &retry).await.unwrap_err().code,
+            "agent_runtime_native_request_invalid"
+        );
+        retry.body.as_object_mut().unwrap().remove("text");
+        for next in [Some(expected), Some("uncertain"), None] {
+            retry.body["retryScheduleNoticeRevision"] = notice["revision"].clone();
+            let result = dispatch(&state, &retry).await;
+            assert_eq!(result.is_ok(), next.is_none(), "{result:?}");
+            assert_eq!(
+                dispatch(&state, &retry).await.unwrap_err().code,
+                "agent_runtime_native_changed"
+            );
+            notice = schedule_notice(&state, &admitted).await;
+            assert_eq!(notice["state"].as_str(), next);
+        }
+        assert!(notice.is_null());
+        assert_eq!(launcher.requests().len(), 1);
+        let sent = deliverer.requests();
+        assert_eq!(sent.len(), 4);
+        for retry in &sent[1..] {
+            assert_eq!(retry.session, sent[0].session);
+            assert_eq!(retry.handoff, sent[0].handoff);
+            assert_eq!(
+                retry.intent,
+                dure_app::WorkflowPromptDeliveryIntentV1::ExistingConversation {
+                    provider_conversation_id: CONVERSATION.into()
+                }
+            );
+        }
+    }
+}
+
+/// A notice the Host neither wrote nor holds is left as a Message in the
+/// inbox the commit moved to the new session, which wakes it to read it.
+#[tokio::test]
+async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
+    let (_root, _destination, mut state, launcher) = setup(vec![LaunchOutcome::Succeed]).await;
+    make_fixture_mutation_authority(&mut state);
+    let deliverer = FakePromptDeliverer::new([
+        DeliveryOutcome::Fail("hmux_agent_prompt_refused", false),
+        DeliveryOutcome::Succeed,
+    ]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    write_runtime_inspection(&mut state, only_scheduled(), false);
+    // The Agent has an inbox on its source session.
+    prepare_exact_session_run(&state).await;
+    let admitted = restart_over_schedules(&mut state).await;
+    assert!(schedule_notice(&state, &admitted).await.is_null());
     let target = json!({"sessionId": launcher.requests()[0].session_id, "workspaceId": "workspace-1",
         "providerId": "codex", "runnerPrincipal": "worker-runner", "runnerInstance": "worker-instance",
         "channelEpoch": "2", "hostInstanceId": "worker-host", "terminalEpoch": "worker-terminal"});

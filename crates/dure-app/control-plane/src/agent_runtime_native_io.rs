@@ -21,6 +21,7 @@ struct Request {
     after: Option<Value>,
     #[serde(default)]
     text: Option<String>,
+    retry_schedule_notice_revision: Option<i64>,
     /// An answer: the Host attention identity of the approval or question
     /// being answered.
     #[serde(default)]
@@ -69,6 +70,18 @@ fn is_valid_request(operation: Operation, body: &Request) -> bool {
     let fenced = body.schema_version == 1
         && body.expected_selection_revision >= 1
         && valid_token(&body.expected_terminal_epoch);
+    if let Some(revision) = body.retry_schedule_notice_revision {
+        return fenced
+            && revision > 0
+            && matches!(operation, Operation::Input)
+            && body.text.is_none()
+            && body.after.is_none()
+            && body.attention_id.is_none()
+            && body.choice.is_none()
+            && body.always_rule.is_none()
+            && body.question.is_none()
+            && body.option.is_none();
+    }
     let picks_a_choice = body.choice.is_some() || body.always_rule.is_some();
     let picks_an_option = body.question.is_some() || body.option.is_some();
     let answers = |picks: bool| {
@@ -167,7 +180,15 @@ pub(super) async fn dispatch(
     }
     match operation {
         Operation::Read => read(state, &selection, &authority, body.after.as_ref()).await,
-        Operation::Input => send(state, &selection, &authority, &body.text.unwrap()).await,
+        Operation::Input => match body.retry_schedule_notice_revision {
+            Some(revision) => {
+                agent_runtime_transition_apply::schedule_notice::retry(
+                    state, &selection, &authority, revision,
+                )
+                .await
+            }
+            None => send(state, &selection, &authority, &body.text.unwrap()).await,
+        },
         Operation::AnswerApproval => {
             answer_approval(
                 state,

@@ -5,6 +5,7 @@
 // providerLaunchDefaultsStoreSlice); implementations moved verbatim so update
 // and no-op semantics are unchanged.
 
+import type { AgentScheduleNotice } from "@/lib/agents/agentRuntimeStoreProjection";
 import { pageWork } from "@/lib/workspace/performance/pageWork";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import {
@@ -54,6 +55,7 @@ export interface SessionRuntimeStoreSlice {
 	/** The chat runtime's Host-like tier, by backend profile, present only
 	 * while that backend's activity subscription is live. */
 	structuredAgentRuntimeTiers: StructuredAgentRuntimeTiers;
+	agentScheduleNotices: Record<string, Record<string, AgentScheduleNotice>>;
 	/** Complete backend-committed launch selection keyed by registered Agent. */
 	agentRuntimeLaunchPresentation: Record<
 		string,
@@ -189,6 +191,7 @@ export function createSessionRuntimeStoreSlice(
 		sessionAgentRuntimeObservers: {},
 		structuredAgentRuntimeTiers: {},
 		agentRuntimeLaunchPresentation: {},
+		agentScheduleNotices: {},
 		agentRuntimeRepair: {},
 		hmuxSessionMetadata: {},
 		terminalRefreshRequests: {},

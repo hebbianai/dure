@@ -50,6 +50,7 @@ mod request_replay;
 pub(super) use request_replay::{apply, apply_recovery_locked};
 pub(super) mod native;
 mod replacement;
+pub(super) mod schedule_notice;
 mod session_settings;
 pub(super) mod source_background_work;
 mod successor_prompt;
@@ -150,6 +151,8 @@ pub(crate) struct AgentRuntimeTransitionApplyReceiptV1 {
     launch_idempotency_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     transition_lineage: Option<AgentRuntimeTransitionLineageV1>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schedule_notice: Option<schedule_notice::ScheduleNotice>,
     /// What the previous provider had scheduled to run later when this
     /// transition ended it (`pending_scheduled_prompts`), so a client can say
     /// so where the target was not told.
@@ -388,7 +391,9 @@ async fn observe_replayed_repair(
             let authority = transition.target_authority.as_ref().ok_or_else(|| {
                 super::BackendDispatchError::from("agent_runtime_repair_store_failed")
             })?;
-            transition_receipt(&selection, authority, transition).map_err(Into::into)
+            transition_receipt(state, &selection, authority, transition)
+                .await
+                .map_err(Into::into)
         }
         AgentRuntimeTransitionStateV1::RepairRequired => Err(repair_required_error()),
         AgentRuntimeTransitionStateV1::Superseded => Err(superseded_error()),
@@ -475,15 +480,27 @@ pub(crate) async fn inspect_repair_intent(
 
 /// The receipt of a transition that has just applied its target: that
 /// target's authority still names the conversation the transition resumed.
-fn transition_receipt(
+async fn transition_receipt(
+    state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentRuntimeBindingAuthorityV1,
     transition: &AgentRuntimeTransitionRecordV1,
 ) -> Result<AgentRuntimeTransitionApplyReceiptV1, String> {
-    let receipt = runtime_receipt(selection, authority, Some(transition))?;
+    let receipt = committed_receipt(state, selection, authority, transition).await?;
     authority
         .validate_for_transition_target(selection, &transition.intent.target_conversation_plan())
         .map_err(store_error)?;
+    Ok(receipt)
+}
+
+async fn committed_receipt(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentRuntimeBindingAuthorityV1,
+    transition: &AgentRuntimeTransitionRecordV1,
+) -> Result<AgentRuntimeTransitionApplyReceiptV1, String> {
+    let mut receipt = runtime_receipt(selection, authority, Some(transition))?;
+    receipt.schedule_notice = schedule_notice::pending(state, transition, authority).await?;
     Ok(receipt)
 }
 
@@ -550,6 +567,7 @@ fn runtime_receipt(
             operation_id: record.intent.operation_id.clone(),
             predecessor_operation_id: record.predecessor_operation_id.clone(),
         }),
+        schedule_notice: None,
         scheduled_before_restart: transition
             .and_then(|record| record.intent.pending_scheduled_prompts.clone()),
         continues_turn_stopped_by: transition
@@ -601,7 +619,7 @@ async fn stable_runtime_receipt(
         // live binding may follow a successor its Host verified (Claude's
         // `/clear` or a continued session id, #747) without a new selection,
         // so a stable read validates the binding against the selection only.
-        return runtime_receipt(selection, authority, Some(&transition));
+        return committed_receipt(state, selection, authority, &transition).await;
     }
     let AgentRuntimeBindingAuthorityV1::NativeCli {
         authority: native_authority,

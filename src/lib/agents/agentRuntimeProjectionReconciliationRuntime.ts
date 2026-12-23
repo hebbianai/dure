@@ -20,7 +20,7 @@ import {
 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { HmuxControlPlaneCensus, HmuxSessionSummary } from "@/lib/ipc";
 import type { DureAgentRuntimeInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
-import { assertExactDureBackendProjectTarget } from "@/lib/ipc/dureBackendRoute";
+import { assertExactDureBackendProjectTarget, sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
 import { createKeyedConcurrencyLimit } from "@/lib/scheduling/keyedConcurrencyLimit";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -280,7 +280,12 @@ function isCurrentNativeProjection(
 	if (projection.interactionProfile !== "native_cli") return false;
 	const agent = targetAgent(snapshot, source);
 	const binding = agent?.runtimeBinding;
+	const notice = snapshot.agentScheduleNotices?.[source.agentId]?.[projection.backendProfileId];
 	return (
+		notice?.revision === projection.scheduleNotice?.revision &&
+		(!notice || (notice.selectionRevision === projection.selectionRevision &&
+			sameDureBackendRouteAuthority(notice.routeAuthority, projection.routeAuthority) &&
+			!!agent && notice.ownerKey === agentRuntimePresentationOwnerKey(agent))) &&
 		agent?.sessionId === projection.sessionId &&
 		binding?.runtime === "hmux_managed_v1" &&
 		binding.sessionId === projection.sessionId &&

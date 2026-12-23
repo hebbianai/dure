@@ -177,6 +177,7 @@ function setAgents(
 		agentActivity: {},
 		sessionAgentRuntimeState: {},
 		agentRuntimeLaunchPresentation: {},
+		agentScheduleNotices: {},
 	});
 }
 
@@ -1042,5 +1043,32 @@ it("rejects an SSH snapshot whose exact backend target was remapped", async () =
 	});
 	await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
 	expect(projectRuntime).not.toHaveBeenCalled();
+	runtime.stop();
+});
+
+it("refreshes a schedule warning's route after reconnect without losing a namesake's warning", async () => {
+	vi.useFakeTimers();
+	const agent = nativeAgent();
+	const other = {
+		...agent,
+		runtimeBinding: managedBindingFixture({ backendProfileId: "other", stopFence: stopFenceFixture() }),
+	};
+	setAgents([agent, other]);
+	const scheduleNotice = { state: "failed", revision: 2 } as const;
+	const local = { ...stableNative(agent), scheduleNotice };
+	projectAgentRuntimeTransition(agent.id, local);
+	projectAgentRuntimeTransition(other.id, { ...stableNative(other), scheduleNotice });
+	const notices = () => useStore.getState().agentScheduleNotices[agent.id];
+	expect(notices().local.revision).toBe(2);
+	expect(notices().other.revision).toBe(2);
+
+	const { inspect, projectRuntime, runtime } = harness();
+	projectRuntime.mockImplementation(projectAgentRuntimeTransition);
+	const routeAuthority = testDureBackendRouteAuthority("backend-1", "generation-2");
+	inspect.mockResolvedValue({ ...local, backend: routeAuthority.backend, routeAuthority });
+	runtime.request({ agentId: agent.id, backendProfileId: "local", origin: "backend", evidence: "resync" });
+	await vi.runAllTimersAsync();
+	expect(notices().local.routeAuthority).toEqual(routeAuthority);
+	expect(notices().other.routeAuthority.profileId).toBe("other");
 	runtime.stop();
 });
