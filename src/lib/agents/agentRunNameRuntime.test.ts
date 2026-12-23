@@ -5,7 +5,7 @@ import {
 	AGENT_RUN_NAME_RETRY_MS,
 	type AgentRunNameRuntimeDependencies,
 	installAgentRunNameRuntime,
-	listedRunNameSupplied,
+	listedRunName,
 } from "@/lib/agents/agentRunNameRuntime";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
@@ -46,15 +46,16 @@ function harness(
 			listeners.add(listener);
 			return () => listeners.delete(listener);
 		},
-		readNameSupplied: (spawn) => {
+		readName: async (spawn) => {
 			reads.push(spawn.operationId);
-			return answer(spawn);
+			const supplied = await answer(spawn);
+			return supplied === undefined ? undefined : { nameSupplied: supplied };
 		},
-		record: (agentId, spawn, supplied) => {
+		record: (agentId, spawn, name) => {
 			agents = agents.map((candidate) =>
 				candidate.id === agentId &&
 				candidate.canonicalSpawn?.operationId === spawn.operationId
-					? { ...candidate, nameSupplied: supplied }
+					? { ...candidate, ...name }
 					: candidate,
 			);
 			for (const listener of listeners) listener();
@@ -96,6 +97,26 @@ function harness(
 }
 
 describe("Run name facts", () => {
+	it("backfills the schedule label by operation even after learning the slug was generated", async () => {
+		const h = harness([agent("scheduled-aaaaaaaaaaaa", {
+			canonicalSpawn: run("spawn-b", "remote"), nameSupplied: false,
+		})], async () => false);
+		const page = { runs: [
+			{ operationId: "spawn-a", agentNameSupplied: false, scheduleName: "Other" },
+			{ operationId: "spawn-b", agentNameSupplied: false, scheduleName: " Morning triage " },
+		] };
+		const dispose = installAgentRunNameRuntime({
+			...h.deps,
+			readName: async (spawn) => {
+				expect(spawn.backendProfileId).toBe("remote");
+				return listedRunName(page, spawn.operationId);
+			},
+		});
+		await settle();
+		expect(h.agents()[0].scheduleName).toBe("Morning triage");
+		dispose();
+	});
+
 	it("reads the Run's fact from its catalog page, and nothing from an older backend", () => {
 		const page = (entry: Record<string, unknown>) => ({
 			schemaVersion: 1,
@@ -103,27 +124,27 @@ describe("Run name facts", () => {
 			nextCursor: null,
 		});
 		expect(
-			listedRunNameSupplied(
+			listedRunName(
 				page({ operationId: "spawn-1", agentNameSupplied: true }),
 				"spawn-1",
 			),
-		).toBe(true);
+		).toEqual({ nameSupplied: true });
 		expect(
-			listedRunNameSupplied(
+			listedRunName(
 				page({ operationId: "spawn-1", agentNameSupplied: false }),
 				"spawn-1",
 			),
-		).toBe(false);
+		).toEqual({ nameSupplied: false });
 		expect(
-			listedRunNameSupplied(page({ operationId: "spawn-1" }), "spawn-1"),
+			listedRunName(page({ operationId: "spawn-1" }), "spawn-1"),
 		).toBeUndefined();
 		expect(
-			listedRunNameSupplied(
+			listedRunName(
 				page({ operationId: "spawn-2", agentNameSupplied: true }),
 				"spawn-1",
 			),
 		).toBeUndefined();
-		expect(() => listedRunNameSupplied({}, "spawn-1")).toThrow();
+		expect(() => listedRunName({}, "spawn-1")).toThrow();
 	});
 
 	it("keeps each Run's fact on its Agent, existing Agents included, one read each", async () => {

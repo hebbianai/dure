@@ -11,6 +11,7 @@ import {
 } from "@/lib/agents/agentCanonicalSpawn";
 import { createDureBackendRequester } from "@/lib/ipc/dureBackend";
 import { asRecord } from "@/lib/payloadGuards";
+import { scheduledRunDigest } from "@/lib/workspace/pane/paneTitle";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -19,19 +20,31 @@ import type { Agent } from "@/types";
 export const AGENT_RUN_NAME_RETRY_MS = 60_000;
 export const AGENT_RUN_NAME_MAX_RETRY_MS = 30 * 60_000;
 
+interface RunName {
+	nameSupplied: boolean;
+	scheduleName?: string;
+}
+
+// An older desktop may already have learned that a scheduled name was made
+// up. Give its Run the same one read as a new one, including after an update.
+function needsRunName(agent: Agent): boolean {
+	return agent.nameSupplied === undefined ||
+		(!agent.scheduleName && scheduledRunDigest(agent) !== undefined);
+}
+
 export interface AgentRunNameRuntimeDependencies {
 	readAgents: () => readonly Agent[];
 	/** Called when the Agents change. */
 	subscribe: (listener: () => void) => () => void;
 	/** The Run's fact, or undefined when its backend's catalog does not say
 	 * (it predates the fact, or no longer lists the Run). */
-	readNameSupplied: (
+	readName: (
 		run: AgentCanonicalSpawnV1,
-	) => Promise<boolean | undefined>;
+	) => Promise<RunName | undefined>;
 	record: (
 		agentId: string,
 		run: AgentCanonicalSpawnV1,
-		supplied: boolean,
+		name: RunName,
 	) => void;
 	now: () => number;
 	setTimeout: (
@@ -42,23 +55,28 @@ export interface AgentRunNameRuntimeDependencies {
 }
 
 /** The Run's fact in one `agent_spawn.list` page, by its operation. */
-export function listedRunNameSupplied(
+export function listedRunName(
 	result: unknown,
 	operationId: string,
-): boolean | undefined {
+): RunName | undefined {
 	const runs = asRecord(result)?.runs;
 	if (!Array.isArray(runs)) {
 		throw new Error("The backend's Run catalog page is invalid.");
 	}
-	const supplied = runs
+	const entry = runs
 		.map(asRecord)
-		.find((run) => run?.operationId === operationId)?.agentNameSupplied;
-	return typeof supplied === "boolean" ? supplied : undefined;
+		.find((run) => run?.operationId === operationId);
+	const supplied = entry?.agentNameSupplied;
+	if (typeof supplied !== "boolean") return undefined;
+	const label = entry?.scheduleName;
+	return !supplied && typeof label === "string" && label.trim()
+		? { nameSupplied: false, scheduleName: label.trim() }
+		: { nameSupplied: supplied };
 }
 
-async function readRunNameSupplied(
+async function readRunName(
 	run: AgentCanonicalSpawnV1,
-): Promise<boolean | undefined> {
+): Promise<RunName | undefined> {
 	const request = createDureBackendRequester({
 		profileId: run.backendProfileId,
 		invalidResponseCode: "agent_run_name_response_invalid",
@@ -73,24 +91,24 @@ async function readRunNameSupplied(
 		{ schemaVersion: 1, selector: run.operationId },
 		{ kind: "complete_selected_snapshot" },
 	);
-	return listedRunNameSupplied(response.result, run.operationId);
+	return listedRunName(response.result, run.operationId);
 }
 
 /** Keeps the fact on the Agent the Run still names, unless it has one. */
-function recordRunNameSupplied(
+function recordRunName(
 	agentId: string,
 	run: AgentCanonicalSpawnV1,
-	supplied: boolean,
+	name: RunName,
 ): void {
 	const awaiting = (agent: Agent) =>
 		agent.id === agentId &&
-		agent.nameSupplied === undefined &&
+		needsRunName(agent) &&
 		sameAgentCanonicalSpawn(agent.canonicalSpawn, run);
 	useStore.setState((state) =>
 		state.agents.some(awaiting)
 			? {
 					agents: state.agents.map((agent) =>
-						awaiting(agent) ? { ...agent, nameSupplied: supplied } : agent,
+						awaiting(agent) ? { ...agent, ...name } : agent,
 					),
 				}
 			: state,
@@ -103,8 +121,8 @@ const defaultDependencies: AgentRunNameRuntimeDependencies = {
 		useStore.subscribe((state, previous) => {
 			if (state.agents !== previous.agents) listener();
 		}),
-	readNameSupplied: readRunNameSupplied,
-	record: recordRunNameSupplied,
+	readName: readRunName,
+	record: recordRunName,
 	now: () => Date.now(),
 	setTimeout: (listener, delayMs) => setTimeout(listener, delayMs),
 	clearTimeout: (timer) => clearTimeout(timer),
@@ -136,7 +154,7 @@ export function installAgentRunNameRuntime(
 		let next: { agentId: string; run: AgentCanonicalSpawnV1 } | undefined;
 		for (const agent of deps.readAgents()) {
 			const run = agent.canonicalSpawn;
-			if (!run || agent.nameSupplied !== undefined) continue;
+			if (!run || !needsRunName(agent)) continue;
 			const key = askedKey(agent.id, run);
 			if (asked.has(key)) continue;
 			waiting.add(key);
@@ -177,13 +195,13 @@ export function installAgentRunNameRuntime(
 		const key = askedKey(next.agentId, next.run);
 		reading = true;
 		void Promise.resolve()
-			.then(() => deps.readNameSupplied(next.run))
+			.then(() => deps.readName(next.run))
 			.then(
-				(supplied) => {
+				(name) => {
 					asked.add(key);
 					failing.delete(key);
-					if (supplied !== undefined && !disposed) {
-						deps.record(next.agentId, next.run, supplied);
+					if (name !== undefined && !disposed) {
+						deps.record(next.agentId, next.run, name);
 					}
 				},
 				() => {

@@ -265,6 +265,8 @@ export interface Agent {
    * (`agentRunNameRuntime.ts`). A given name titles the Agent ahead of its
    * runtime's title. Absent until read, and for Agents no Run started. */
   nameSupplied?: boolean;
+  /** Label of the schedule revision that launched this Run, when known. */
+  scheduleName?: string;
   /** The person muted this agent's notifications on the desktop and paired
    * phones (`agentNotificationMute.ts`). Absent means not muted. */
   notificationsMuted?: true;
