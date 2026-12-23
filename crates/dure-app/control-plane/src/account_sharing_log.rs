@@ -1,0 +1,35 @@
+//! What the person's accounts share and an account was left without, in the
+//! backend's log. The app readies accounts
+//! with the same library and knows nothing of this log.
+
+use dure_provider_profile::left_undone::{self, LeftUndone};
+
+use crate::backend_log::event::{Event, SharedByAccounts, account_sharing_left};
+use crate::backend_log::record_once_open;
+
+/// From now on, for all of this process.
+pub(crate) fn record_left_undone() {
+    left_undone::report_to(|undone| record_once_open(event_of(undone)));
+}
+
+fn event_of(undone: LeftUndone) -> Event {
+    account_sharing_left(match undone {
+        LeftUndone::ClaudeSettings => SharedByAccounts::ClaudeSettings,
+        LeftUndone::NewAccountConversations => SharedByAccounts::NewAccountConversations,
+        LeftUndone::Conversations => SharedByAccounts::Conversations,
+        LeftUndone::ConversationFolder => SharedByAccounts::ConversationFolder,
+        LeftUndone::ConversationProjects => SharedByAccounts::ConversationProjects,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_says_what_an_account_was_left_without() {
+        let left = event_of(LeftUndone::ConversationFolder);
+        assert_eq!(left.name(), "account_sharing_left");
+        assert_eq!(left.field("what"), Some(&"conversation_folder".into()));
+    }
+}
