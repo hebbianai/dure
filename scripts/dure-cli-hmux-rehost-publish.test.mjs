@@ -831,7 +831,7 @@ it("does not give local execution commands for a remote native source", async ()
     expect(report.continuation).toBeUndefined();
   }
   expect(operations.map(([, operation]) => operation)).toEqual(
-    ["agent_runtime.projection.inspect", "agent_runtime.projection.inspect"]);
+    ["agent_spawn.list", "agent_runtime.projection.inspect", "agent_spawn.list", "agent_runtime.projection.inspect"]);
 });
 
 it("wakes a sleeping Agent on a remote backend through that backend", async () => {
@@ -843,7 +843,8 @@ it("wakes a sleeping Agent on a remote backend through that backend", async () =
   const woken = await recover(collectManagedRehostNamed, true);
   expect(woken).toMatchObject({ ok: true, state: "completed", backendExecution: "completed" });
   expect(operations.map(([backend, operation]) => `${backend}:${operation}`)).toEqual([
-    "remote:agent_runtime.projection.inspect", "remote:agent_runtime.projection.inspect", "remote:agent_runtime.wake"]);
+    "remote:agent_spawn.list", "remote:agent_runtime.projection.inspect",
+    "remote:agent_spawn.list", "remote:agent_runtime.projection.inspect", "remote:agent_runtime.wake"]);
 });
 
 it("restarts a stopped Chat Agent on a remote backend through that backend's transition", async () => {

@@ -65,8 +65,8 @@ describe("a selector several Agents of the app's Agent list share", () => {
     // send carries this message in --json too, which keeps whole IDs.
     expect(ambiguousSelectionText(ambiguity, "Nothing was sent.").split("\n")).toEqual([
       "2 Agents match 970661. Retry with one of them:",
-      "  builder\tfixture\tstable", `    dure send ${here}`,
-      "  builder\tfixture\tunavailable", `    dure send ${there}`,
+      "  builder\tfixture\tstable\ton this computer", `    dure send ${here}`,
+      "  builder\tfixture\tunavailable\ton devbox", `    dure send ${there}`,
       "Nothing was sent.",
     ]);
   });

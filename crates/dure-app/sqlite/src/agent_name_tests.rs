@@ -336,3 +336,29 @@ async fn schema_eighty_eight_gains_who_named_each_agent() {
         AgentRenameV1::Renamed { changed: true }
     );
 }
+
+/// A name is found as a person types it, whole; an Agent's own ID never finds
+/// another Agent that is called that.
+#[tokio::test]
+async fn an_agent_is_called_by_its_whole_name_in_any_case() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    let called = async |words: &str| {
+        let mut connection = store.pool.acquire().await.unwrap();
+        agents_called_on(&mut connection, words).await.unwrap()
+    };
+    assert!(called("agent-a").await.is_empty());
+
+    rename(&store, "agent-a", "Ärger im Büro", PERSON).await;
+    for typed in ["Ärger im Büro", "ÄRGER  im büro", " ärger im BÜRO "] {
+        assert_eq!(called(typed).await, ["agent-a"], "{typed:?}");
+    }
+    for other in ["Ärger", "Ärger im Büro 2", "arger im buro", ""] {
+        assert!(called(other).await.is_empty(), "{other:?}");
+    }
+
+    rename(&store, "agent-b", "Ärger im Büro", PERSON).await;
+    assert_eq!(called("ärger im büro").await.len(), 2);
+    rename(&store, "agent-b", "agent-a", PERSON).await;
+    assert!(called("agent-a").await.is_empty());
+}

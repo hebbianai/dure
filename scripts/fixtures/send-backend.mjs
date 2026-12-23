@@ -1,4 +1,5 @@
 import { BackendTransportError } from "../../cli/lib/backend-transport.mjs";
+import { agentNameKey } from "../../cli/lib/client-registry.mjs";
 import { DELIVER_INPUT_CAPABILITY } from "../../cli/lib/chat-input.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY as NATIVE_SESSION_RESOLVE } from "../../cli/lib/run-agent-selection.mjs";
 import { hmuxSession } from "../lib/dure-session-test-fixture.mjs";
@@ -172,7 +173,8 @@ export function sendBackend({
     // cursor, in operation ID order, 64 a page.
     "agent_spawn.list": ({ body: { selector, after } }) => {
       const listed = runs.filter((entry) => (selector === undefined ||
-          [entry.name, entry.agentId, entry.operationId].includes(selector)) &&
+          [entry.agentId, entry.operationId].includes(selector) ||
+          [entry.name, entry.givenName].some((name) => name && agentNameKey(name) === agentNameKey(selector))) &&
           (after === undefined || entry.operationId > after))
         .sort((left, right) => (left.operationId < right.operationId ? -1 : 1));
       const page = listed.slice(0, 64);

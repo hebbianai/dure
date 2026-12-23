@@ -1,8 +1,9 @@
 import { parseArgs } from "node:util";
+import { listedAgentBackend } from "./backend-query-context.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
 import { matchingAgents } from "./client-registry.mjs";
 import { resolveLocalManagedInputBinding } from "./exact-session-input.mjs";
-import { ambiguousSelectionText, listedAgentsAmbiguity } from "./run-agent-selection.mjs";
+import { ambiguousSelectionText, checkedChoice, listedAgentsAmbiguity } from "./run-agent-selection.mjs";
 import { controllableHmuxBinding, managedInputFenceJson } from "./managed-input-binding.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
 import { extractKeysDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
@@ -211,7 +212,9 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel }) {
     return failure("target_not_unique", ambiguousSelectionText(await listedAgentsAmbiguity({ selector: name, registry,
       agents: matches, retry: (agentId) => ["send-keys", agentId] })));
   }
-  const agent = matches[0];
+  const { agent, error } = matches.length === 0 ? {} : await checkedChoice({ selector: name, agent: matches[0], strict: true,
+    resolveBackend: listedAgentBackend, retry: (agentId) => ["send-keys", agentId, ...keys] });
+  if (error) return failure("target_not_unique", error.candidates ? ambiguousSelectionText(error) : error.message);
   const executable = hmuxCommand();
   let binding;
   if (agent) binding = controllableHmuxBinding(agent);
