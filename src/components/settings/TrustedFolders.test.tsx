@@ -7,7 +7,9 @@ import type { FolderTrustGrant } from "@/lib/ipc/dureFolderQuestions";
 
 const ipc = vi.hoisted(() => ({
 	given: vi.fn(async (): Promise<unknown[]> => []),
-	takeBack: vi.fn(async (_grant: unknown) => undefined),
+	onServer: vi.fn(async (_profileId: string): Promise<unknown[] | null> => null),
+	profiles: [] as { id: string; kind: string; target: { source: string } }[],
+	takeBack: vi.fn(async (_grant: unknown, _server?: string) => undefined),
 	main: true,
 }));
 vi.mock("@/lib/ipc", async (original) => ({
@@ -17,7 +19,12 @@ vi.mock("@/lib/ipc", async (original) => ({
 vi.mock("@/lib/ipc/dureFolderQuestions", async (original) => ({
 	...(await original<typeof import("@/lib/ipc/dureFolderQuestions")>()),
 	folderTrustGiven: ipc.given,
+	serverFolderTrustGiven: ipc.onServer,
 	takeBackFolderTrust: ipc.takeBack,
+}));
+vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/dureBackendProfiles")>()),
+	listDureBackendProfilesIfAny: async () => ipc.profiles,
 }));
 vi.mock("@/lib/workspace/window/windows", async (original) => ({
 	...(await original<typeof import("@/lib/workspace/window/windows")>()),
@@ -35,6 +42,7 @@ const grant: FolderTrustGrant = {
 beforeEach(() => {
 	vi.clearAllMocks();
 	ipc.main = true;
+	ipc.profiles = [];
 });
 afterEach(cleanup);
 
@@ -56,12 +64,14 @@ describe("the folders the person trusted", () => {
 		for (const said of [grant.folder, "Claude", t("agents.folderTrust.ownLogin")])
 			expect(text).toContain(said);
 		await act(async () => fireEvent.click(back));
-		expect(ipc.takeBack).toHaveBeenCalledWith(grant);
+		expect(ipc.takeBack).toHaveBeenCalledWith(grant, undefined);
 		expect(view.container.textContent).toBe("");
 	});
 
 	it("says that Codex's accounts share an answer for the person's own login", async () => {
-		const shared = t("settings.trustedFolders.codexOwnLogin");
+		const shared = t("settings.trustedFolders.codexOwnLogin", {
+			where: t("agents.folderTrust.here"),
+		});
 		ipc.given.mockResolvedValueOnce([{ ...grant, provider: "codex" }]);
 		const view = render(<TrustedFolders />);
 		await waitFor(() => expect(view.container.textContent).toContain(shared));
@@ -85,5 +95,30 @@ describe("the folders the person trusted", () => {
 		render(<TrustedFolders />);
 		await waitFor(() => expect(document.querySelector("code")?.textContent).toBe(grant.folder));
 		expect(screen.queryByRole("button")).toBeNull();
+	});
+
+	it("lists a server's by its name, takes one back there, and names a server it couldn't read", async () => {
+		const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+		ipc.profiles = ["build-box", "old-box", "off-box"].map((id) => ({
+			id,
+			kind: "ssh",
+			target: { source: "ssh" },
+		}));
+		ipc.onServer.mockImplementation(async (id) => {
+			if (id === "off-box") throw { code: "backend_transport_timeout", message: "timed out" };
+			return id === "build-box" ? [grant] : null;
+		});
+		const view = render(<TrustedFolders />);
+		const label = t("settings.trustedFolders.takeBackFolder", { folder: grant.folder });
+		const back = await screen.findByRole("button", { name: `${label}: build-box` });
+		const unread = t("settings.trustedFolders.unread", { servers: "off-box" });
+		await waitFor(() => expect(view.container.textContent).toContain(unread));
+		expect(view.container.textContent).toContain("build-box");
+		expect(view.container.textContent).not.toContain("old-box");
+		ipc.onServer.mockImplementation(async () => []);
+		await act(async () => fireEvent.click(back));
+		expect(ipc.takeBack).toHaveBeenCalledWith(grant, "build-box");
+		await waitFor(() => expect(view.container.textContent).toBe(""));
+		quiet.mockRestore();
 	});
 });

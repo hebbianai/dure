@@ -121,7 +121,7 @@ pub trait PhoneHubRequests: Send + Sync {
 }
 
 /// Ask `operation` of the hub `requests` reaches, and read its answer.
-pub(super) async fn ask<T: DeserializeOwned>(
+pub(crate) async fn ask<T: DeserializeOwned>(
     requests: &impl PhoneHubRequests,
     operation: &'static str,
     mut body: Value,

@@ -222,6 +222,8 @@ fn only_the_main_windows_own_page_answers_for_the_person() {
         crate::hub::phone_answers::hub_phone_answers,
         crate::hub::phone_answers::hub_host_phone_answers,
         crate::folder_trust::phone::folder_question_names,
+        crate::folder_trust::server::server_folder_trust_give,
+        crate::folder_trust::server::server_folder_trust_take_back,
     ]));
     let main = app.get_webview_window("main").unwrap();
     let pages = [
@@ -238,6 +240,8 @@ fn only_the_main_windows_own_page_answers_for_the_person() {
         ("folder_trust_take_back", json!({ "grant": grant }), "keeps no folder trust"),
         ("hub_phone_answers", json!({ "deviceId": "device_none", "allow": true }), "no longer paired"),
         ("hub_host_phone_answers", json!({ "profileId": "none", "deviceId": "device_none", "allow": true, "replace": false }), "this app has no backend"),
+        ("server_folder_trust_give", json!({ "profileId": "none", "operationId": "start", "question": question, "replace": false }), "this app has no backend"),
+        ("server_folder_trust_take_back", json!({ "profileId": "none", "grant": grant }), "this app has no backend"),
         ("folder_question_names", json!({ "names": vec![json!({ "operationId": "start" }); 65] }), "at most 64"),
     ];
     for (command, body, reaches) in &calls {

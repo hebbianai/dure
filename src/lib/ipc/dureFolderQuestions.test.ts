@@ -1,7 +1,13 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { readFolderQuestions, settleFolderQuestion } from "./dureFolderQuestions";
+import {
+	type FolderQuestion,
+	giveFolderTrust,
+	readFolderQuestions,
+	settleFolderQuestion,
+	takeBackFolderTrust,
+} from "./dureFolderQuestions";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", async (original) => ({
@@ -33,7 +39,7 @@ describe("the person's answer", () => {
 					})
 				: Promise.resolve(answered({ questions: [] })),
 		);
-		const settled = settleFolderQuestion("run-1", "go_on");
+		const settled = settleFolderQuestion({ operationId: "run-1" }, "go_on");
 		await expect(readFolderQuestions()).resolves.toEqual([]);
 		launched(answered({ receipt: { state: "succeeded" } }));
 		await expect(settled).resolves.toEqual({ state: "succeeded" });
@@ -43,7 +49,28 @@ describe("the person's answer", () => {
 		invoke.mockResolvedValue(answered({ questions: [] }));
 		await readFolderQuestions();
 		invoke.mockResolvedValue(answered({ receipt: { state: "succeeded" } }, "generation-2"));
-		await expect(settleFolderQuestion("run-1", "go_on")).resolves.toEqual({ state: "succeeded" });
+		await expect(settleFolderQuestion({ operationId: "run-1" }, "go_on")).resolves.toEqual({ state: "succeeded" });
+	});
+});
+
+describe("an answer about a folder on a server", () => {
+	const scope = { folder: "/srv/cedar", provider: "claude", account: null };
+	const asked = { ...scope, operationId: "run-1" } as FolderQuestion;
+
+	it("is signed for the start there, never written on this computer", async () => {
+		invoke.mockReset().mockResolvedValue(undefined);
+		await giveFolderTrust(asked, true);
+		await giveFolderTrust({ ...asked, server: "build-box" }, true);
+		const grant = { ...scope, answeredOn: "window", atMs: 5 } as const;
+		await takeBackFolderTrust(grant, "build-box");
+		expect(invoke.mock.calls).toEqual([
+			["folder_trust_give", { question: scope }],
+			[
+				"server_folder_trust_give",
+				{ profileId: "build-box", operationId: "run-1", question: scope, replace: true },
+			],
+			["server_folder_trust_take_back", { profileId: "build-box", grant }],
+		]);
 	});
 });
 
@@ -69,7 +96,9 @@ describe("who can trust a folder", () => {
 			"src/lib/agents/folderQuestions.ts",
 		]);
 		expect(naming("src", /<FolderQuestionCorner\b/u)).toEqual(["src/components/Toaster.tsx"]);
-		expect(naming("src", /"folder_trust_give"/u)).toEqual(["src/lib/ipc/dureFolderQuestions.ts"]);
+		expect(naming("src", /"(?:server_)?folder_trust_give"/u)).toEqual([
+			"src/lib/ipc/dureFolderQuestions.ts",
+		]);
 	});
 
 	it("is no CLI command, and an operation of a backend only with the app's signature", () => {

@@ -9,7 +9,8 @@
 //! A full Host's own hub has no app beside it. It takes the answer from its
 //! backend's `phone_hub.phone_answers`, signed by this app with a key it made for
 //! that ([`AppKey`]). It goes by the key that this app put there over SSH
-//! (`host_key.rs`).
+//! (`host_key.rs`). The answers about folders on a server are signed the same way
+//! (`crate::folder_trust::server`).
 
 use super::backend_hub::BackendHubError;
 use super::host_hub::{HostHub, HostHubFailure};
@@ -110,7 +111,10 @@ struct Signer {
     last_at_ms: u64,
 }
 
-pub(super) struct SignedAnswer {
+/// Also as the requests that carry one name it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SignedAnswer {
     pub(super) at_ms: u64,
     pub(super) key: String,
     pub(super) signature: String,
@@ -151,9 +155,7 @@ fn app_key(app_data: &Path) -> Result<AppKey, String> {
 pub(crate) async fn put_key_on_host(app: &tauri::AppHandle, profile_id: &str) {
     let put = async {
         let app_data = super::commands::hub_root(app).map_err(unprepared)?;
-        let key = in_the_keystore(move || app_key(&app_data).map(|key| key.public())).await;
-        let key = key.map_err(unprepared)?;
-        host_key::put(&machine(app, profile_id).await?, &key, false).await
+        put_key(&app_data, &machine(app, profile_id).await?, false).await
     };
     if let Err(failure) = put.await {
         eprintln!(
@@ -176,7 +178,7 @@ fn unprepared(why: String) -> HostHubFailure {
     HostHubFailure::new("host_hub_computer_not_ready", why)
 }
 
-async fn machine<R: tauri::Runtime>(
+pub(crate) async fn machine<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     profile_id: &str,
 ) -> Result<OneMachine, HostHubFailure> {
@@ -189,13 +191,11 @@ async fn machine<R: tauri::Runtime>(
     machine.map_err(|error| BackendHubError::from_transport(&error).into())
 }
 
-/// Sign, for the hub `server_id` alone, what the person answered at `now_ms`.
+/// Sign what the person answered at `now_ms`: `bytes`, by when it counts as given.
 fn sign(
     app_data: &Path,
-    server_id: &str,
-    device_id: &str,
-    allow: bool,
     now_ms: u64,
+    bytes: impl FnOnce(u64) -> Vec<u8>,
 ) -> Result<SignedAnswer, String> {
     let key = app_key(app_data)?;
     let mut at_ms = now_ms;
@@ -204,7 +204,7 @@ fn sign(
         signer.last_at_ms = at_ms;
     })?;
     let signature = key
-        .sign(&signed_bytes(server_id, device_id, allow, at_ms))
+        .sign(&bytes(at_ms))
         .map_err(|error| error.to_string())?;
     Ok(SignedAnswer {
         at_ms,
@@ -233,21 +233,57 @@ pub(crate) async fn hub_host_phone_answers<R: tauri::Runtime>(
     let answer = || {
         hub.decide_answers(&device_id, allow, |server_id| {
             let (app_data, device_id) = (app_data.clone(), device_id.clone());
-            in_the_keystore(move || sign(&app_data, &server_id, &device_id, allow, now_ms()))
+            in_the_keystore(move || {
+                sign(&app_data, now_ms(), |at_ms| {
+                    signed_bytes(&server_id, &device_id, allow, at_ms)
+                })
+            })
         })
     };
-    let put = || async {
-        let app_data = app_data.clone();
-        let key = in_the_keystore(move || app_key(&app_data).map(|key| key.public())).await;
-        host_key::put(&machine, &key.map_err(unprepared)?, replace).await
+    let put = || put_key(&app_data, &machine, replace);
+    answer_with_key(replace, NO_KEY, answer, put).await
+}
+
+async fn put_key(
+    app_data: &Path,
+    machine: &OneMachine,
+    replace: bool,
+) -> Result<(), HostHubFailure> {
+    let app_data = app_data.to_owned();
+    let key = in_the_keystore(move || app_key(&app_data).map(|key| key.public())).await;
+    host_key::put(machine, &key.map_err(unprepared)?, replace).await
+}
+
+/// Sign another answer of the person for the server `machine` (`bytes`, by when
+/// it counts as given), and `send` it. The server refuses with `no_key` while no
+/// app's key is there. The caller has checked that the person gave it.
+pub(crate) async fn answer_server<R, S>(
+    app: &tauri::AppHandle<R>,
+    machine: &OneMachine,
+    (replace, no_key): (bool, &str),
+    bytes: impl Fn(u64) -> Vec<u8> + Clone + Send + 'static,
+    send: impl Fn(SignedAnswer) -> S,
+) -> Result<(), HostHubFailure>
+where
+    R: tauri::Runtime,
+    S: Future<Output = Result<(), HostHubFailure>>,
+{
+    let app_data = super::commands::hub_root(app).map_err(unprepared)?;
+    let answer = || async {
+        let (app_data, bytes) = (app_data.clone(), bytes.clone());
+        let signed = in_the_keystore(move || sign(&app_data, now_ms(), bytes)).await;
+        send(signed.map_err(unprepared)?).await
     };
-    answer_with_key(replace, answer, put).await
+    let put = || put_key(&app_data, machine, replace);
+    answer_with_key(replace, no_key, answer, put).await
 }
 
 /// Give `answer`, after `put` put this app's key there where the person replaces
-/// another's, or where the Host has none: its backend was set up before an app did.
+/// another's, or where the Host has none, which it refuses with `no_key`: its
+/// backend was set up before an app did.
 async fn answer_with_key<A, P>(
     replace: bool,
+    no_key: &str,
     answer: impl Fn() -> A,
     put: impl FnOnce() -> P,
 ) -> Result<(), HostHubFailure>
@@ -257,7 +293,7 @@ where
 {
     if !replace {
         match answer().await {
-            Err(failure) if failure.code == NO_KEY => {}
+            Err(failure) if failure.code == no_key => {}
             answered => return answered,
         }
     }
@@ -322,7 +358,7 @@ mod tests {
             done.lock().unwrap().0.push_str("put ");
             said(put)
         };
-        let ended = answer_with_key(replace, answer, place).await;
+        let ended = answer_with_key(replace, NO_KEY, answer, place).await;
         let did = done.lock().unwrap().0.trim().to_owned();
         (
             did,
@@ -350,7 +386,7 @@ mod tests {
     #[test]
     fn the_first_answers_at_once_are_signed_by_one_key() {
         let app_data = tempfile::tempdir().unwrap();
-        let first = || sign(app_data.path(), "server-1", "device_1", true, 1).unwrap();
+        let first = || sign(app_data.path(), 1, |at_ms| at_ms.to_be_bytes().to_vec()).unwrap();
         let (one, other) = std::thread::scope(|scope| {
             let one = scope.spawn(first);
             let other = scope.spawn(first);
@@ -365,7 +401,10 @@ mod tests {
         use dure_team::identity::{PublicKey, Signature};
         let app_data = tempfile::tempdir().unwrap();
         let signed = |now_ms| {
-            let answer = sign(app_data.path(), "server-1", "device_1", true, now_ms).unwrap();
+            let answer = sign(app_data.path(), now_ms, |at_ms| {
+                signed_bytes("server-1", "device_1", true, at_ms)
+            })
+            .unwrap();
             assert!(crate::team::verify(
                 &PublicKey::parse(&answer.key).unwrap(),
                 &signed_bytes("server-1", "device_1", true, answer.at_ms),

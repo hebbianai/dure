@@ -3,9 +3,9 @@ import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
 import { answerFolderQuestion, folderTrustNames, trustedOutcome, waitingSchedules } from "./folderQuestions";
 
 const ipc = vi.hoisted(() => ({
-	give: vi.fn(async (_scope: unknown) => undefined),
+	give: vi.fn(async (_question: unknown, _replace: boolean) => undefined),
 	settle: vi.fn(
-		async (operationId: string, _outcome: string): Promise<Record<string, unknown>> => ({
+		async ({ operationId }: { operationId: string }, _outcome: string): Promise<Record<string, unknown>> => ({
 			state: "succeeded",
 			plan: { agentId: `agent-of-${operationId}` },
 		}),
@@ -63,7 +63,7 @@ describe("the person's answer to a folder question", () => {
 			kind: "started",
 			agentIds: ["agent-of-start-1"],
 		});
-		expect(ipc.give).toHaveBeenCalledWith(own);
+		expect(ipc.give).toHaveBeenCalledWith(own, false);
 		expect(ipc.give.mock.invocationCallOrder[0]).toBeLessThan(
 			ipc.settle.mock.invocationCallOrder[0] ?? 0,
 		);
@@ -74,7 +74,7 @@ describe("the person's answer to a folder question", () => {
 		await expect(
 			answerFolderQuestion(own, false, [own, question({ operationId: "start-2" })]),
 		).resolves.toEqual({ kind: "ended" });
-		expect(ipc.settle.mock.calls).toEqual([["start-1", "end"]]);
+		expect(ipc.settle.mock.calls).toEqual([[own, "end"]]);
 		expect(ipc.give).not.toHaveBeenCalled();
 	});
 
@@ -93,11 +93,28 @@ describe("the person's answer to a folder question", () => {
 			same,
 			question({ operationId: "start-3", account: "work" }),
 			question({ operationId: "start-4", provider: "claude" }),
+			question({ operationId: "start-5", server: "build-box" }),
 		]);
 		expect(ipc.settle.mock.calls).toEqual([
-			["start-1", "go_on"],
-			["start-2", "go_on"],
+			[own, "go_on"],
+			[same, "go_on"],
 		]);
+	});
+
+	it("has a server ask again about a folder that changed since", async () => {
+		ipc.give.mockRejectedValueOnce({ code: "folder_trust_folder_changed", message: "changed" });
+		const own = question({ server: "build-box" });
+		await expect(answerFolderQuestion(own, true, [own])).resolves.toEqual({ kind: "folder_changed" });
+		expect(ipc.settle.mock.calls).toEqual([[own, "go_on"]]);
+	});
+
+	it("leaves the start waiting where the server goes by another app, until the person replaces it", async () => {
+		ipc.give.mockRejectedValueOnce({ code: "folder_trust_other_app", message: "other" });
+		const own = question({ server: "build-box" });
+		await expect(answerFolderQuestion(own, true, [own])).resolves.toEqual({ kind: "other_app" });
+		expect(ipc.settle).not.toHaveBeenCalled();
+		await answerFolderQuestion(own, true, [own], true);
+		expect(ipc.give).toHaveBeenLastCalledWith(own, true);
 	});
 
 	it("tells a folder that is still untrusted from a start that failed", async () => {

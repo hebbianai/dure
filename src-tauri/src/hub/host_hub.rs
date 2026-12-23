@@ -59,7 +59,7 @@ pub struct HostHubFailure {
 }
 
 impl HostHubFailure {
-    pub(super) fn new(code: &str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: &str, message: impl Into<String>) -> Self {
         Self {
             code: code.to_owned(),
             message: message.into(),

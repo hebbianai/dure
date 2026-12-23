@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { FOLDER_NOTE_MS, followTrust } from "@/components/agents/FolderQuestionCard";
 import { useNameFolderQuestions } from "@/components/agents/useFolderQuestionNames";
 import { folderTrustNames, trustedOutcome } from "@/lib/agents/folderQuestions";
@@ -12,7 +12,8 @@ import { visiblePath } from "@/lib/ui/visibleText";
  *  the card follows its own, saying also what started. It draws nothing; the main window mounts it beside
  *  the corner card, so what changes here renders nothing else. */
 export function FolderQuestionPhones({ waiting }: { waiting: readonly FolderQuestion[] }) {
-	useNameFolderQuestions(waiting);
+	// Phones are asked about this computer's folders only.
+	useNameFolderQuestions(useMemo(() => waiting.filter(({ server }) => !server), [waiting]));
 	useEffect(() => {
 		const listening = onFolderTrustedOnPhone(({ agentName: agent, phone, receipts, ...asked }) => {
 			const folder = visiblePath(asked.folder);

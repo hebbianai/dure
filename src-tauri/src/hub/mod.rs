@@ -10,6 +10,8 @@ mod held_watches;
 /// team space's end-to-end test reaches them over a transport of its own.
 #[cfg(test)]
 pub(crate) use backend_hub::{BackendHosting, BackendHub, BackendHubError, PhoneHubRequests};
+pub(crate) use backend_hub::ask;
+pub(crate) use host_hub::HostHubFailure;
 pub mod commands;
 pub mod desktop_host;
 pub mod host;

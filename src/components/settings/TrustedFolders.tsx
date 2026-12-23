@@ -1,16 +1,14 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useFolderTrustNames } from "@/components/agents/useFolderQuestionNames";
 import { FilePath } from "@/components/common/FilePath";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { SettingsSection } from "@/components/settings/SettingsSection";
+import { useTrustedFolders } from "@/components/settings/useTrustedFolders";
 import { Button } from "@/components/ui/button";
-import { t } from "@/lib/i18n";
-import { BACKEND_FEATURES, backendSupports } from "@/lib/ipc";
-import {
-	type FolderTrustGrant,
-	folderTrustGiven,
-	takeBackFolderTrust,
-} from "@/lib/ipc/dureFolderQuestions";
-import { errorMessage } from "@/lib/payloadGuards";
+import { trustPlace } from "@/lib/agents/folderQuestions";
+import { listOf, t } from "@/lib/i18n";
+import { type FolderTrustGrant, takeBackFolderTrust } from "@/lib/ipc/dureFolderQuestions";
+import { type PhoneServer, refusalDetails } from "@/lib/settings/serverPhones";
 import { showErrorToast } from "@/lib/toast";
 import { formatMoment } from "@/lib/ui/moment";
 import { visiblePath } from "@/lib/ui/visibleText";
@@ -21,57 +19,55 @@ const OWN_LOGINS: Record<string, string> = {
 	codex: "settings.trustedFolders.codexOwnLogin",
 };
 
-/** The folders the person trusted on Dure's card, each with its way back.
- *  Nothing where there are none. */
+/** The folders the person trusted on Dure's card, here and on each server, each
+ *  with its way back. Nothing where there are none. */
 export function TrustedFolders() {
-	const [grants, setGrants] = useState<readonly FolderTrustGrant[]>([]);
-	const [reads, setReads] = useState(0);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `reads` is when
-	useEffect(() => {
-		let current = true;
-		backendSupports(BACKEND_FEATURES.folderTrustAnswers)
-			.then((supported) => (supported ? folderTrustGiven() : []))
-			.then(
-				(given) => current && setGrants(given),
-				(error) => console.error("[folder trust]", error),
-			);
-		return () => {
-			current = false;
-		};
-	}, [reads]);
-	if (grants.length === 0) return null;
+	const { places, readAgain } = useTrustedFolders();
+	const unread = places.flatMap(({ server, unread }) => (server && unread ? [server.name] : []));
+	if (unread.length === 0 && places.every(({ grants }) => grants.length === 0)) return null;
 	return (
 		<SettingsSection label={t("settings.trustedFolders.title")} className="gap-4">
 			<p className="text-xs text-muted-foreground">{t("settings.trustedFolders.desc")}</p>
-			{grants.map((grant) => (
-				<TrustedFolder
-					key={JSON.stringify(grant)}
-					grant={grant}
-					onTakenBack={() => setReads((count) => count + 1)}
-				/>
-			))}
+			{places.flatMap(({ server, grants }) =>
+				grants.map((grant) => (
+					<TrustedFolder
+						key={JSON.stringify([server?.profileId, grant])}
+						grant={grant}
+						server={server}
+						onTakenBack={readAgain}
+					/>
+				)),
+			)}
+			{unread.length > 0 && (
+				<p className="text-xs break-words text-muted-foreground">
+					{t("settings.trustedFolders.unread", { servers: listOf(unread) })}
+				</p>
+			)}
 		</SettingsSection>
 	);
 }
 
 function TrustedFolder({
 	grant,
+	server,
 	onTakenBack,
 }: {
 	grant: FolderTrustGrant;
+	server?: PhoneServer;
 	onTakenBack: () => void;
 }) {
 	const [busy, setBusy] = useState(false);
-	const names = useFolderTrustNames(grant);
+	const names = useFolderTrustNames(grant, server?.profileId);
 	const folder = visiblePath(grant.folder);
 	const date = formatMoment("dateTime", { dateStyle: "medium", timeStyle: "short" }, grant.atMs);
+	const label = t("settings.trustedFolders.takeBackFolder", { folder });
 	const takeBack = async () => {
 		setBusy(true);
 		try {
-			await takeBackFolderTrust(grant);
+			await takeBackFolderTrust(grant, server?.profileId);
 			onTakenBack();
 		} catch (error) {
-			showErrorToast(t("settings.trustedFolders.failed", { error: errorMessage(error) }));
+			showErrorToast(t("settings.trustedFolders.failed", { error: refusalDetails(error) }));
 		} finally {
 			setBusy(false);
 		}
@@ -83,15 +79,21 @@ function TrustedFolder({
 					<FilePath path={folder} className="text-xs" />
 				</p>
 				<p className="text-xs break-words text-muted-foreground">
-					{[
+					<KeepWhole
+						name={server?.name}
+						text={[
 						names.provider,
 						names.account
 							? t("agents.folderTrust.account", { account: names.account })
-							: t(OWN_LOGINS[grant.provider] ?? "agents.folderTrust.ownLogin"),
+							: t(OWN_LOGINS[grant.provider] ?? "agents.folderTrust.ownLogin", {
+									where: trustPlace(server?.name),
+								}),
+						...(server ? [server.name] : []),
 						grant.phone
 							? t("settings.trustedFolders.onPhone", { date, phone: grant.phone.name })
 							: t("settings.trustedFolders.on", { date }),
-					].join(" · ")}
+						].join(" · ")}
+					/>
 				</p>
 			</div>
 			{isMainWindow() && (
@@ -100,7 +102,7 @@ function TrustedFolder({
 					size="sm"
 					variant="outline"
 					disabled={busy}
-					aria-label={t("settings.trustedFolders.takeBackFolder", { folder })}
+					aria-label={server ? `${label}: ${server.name}` : label}
 					onClick={() => void takeBack()}
 				>
 					{t("settings.trustedFolders.takeBack")}
