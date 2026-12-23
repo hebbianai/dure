@@ -1,10 +1,9 @@
 //! What is said inside the TLS session: the hello, and reading the answer.
 
 use crate::timed::unreachable;
-use crate::{HubClientError, HubStream, TimedStream};
+use crate::{HubClientError, HubStream, TimedStream, opened};
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
-use rustls::StreamOwned;
 use serde::Deserialize;
 use std::io::{self, Read, Write};
 
@@ -26,18 +25,6 @@ pub fn handshake(
 ) -> Result<(HubHelloAck, HubStream), HubClientError> {
     let ack = greet(&mut stream, credential, request)?;
     Ok((ack, opened(stream)))
-}
-
-/// The session without the deadline it was opened under: from here each read
-/// and write has the protocol's own wait.
-///
-/// [`handshake`] ends with this. The phone, which greets in its own words, calls
-/// it after [`crate::attach_tls`]. It takes a session whose certificate was checked,
-/// so no plain socket comes out of it.
-#[must_use]
-pub fn opened(stream: TimedStream) -> HubStream {
-    let StreamOwned { conn, sock } = stream;
-    StreamOwned::new(conn, sock.opened())
 }
 
 pub(crate) fn greet(

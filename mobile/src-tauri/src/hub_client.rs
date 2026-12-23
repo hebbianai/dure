@@ -520,7 +520,8 @@ fn resolve_gateway_session(
     source: &hmux_client::SessionFence,
     budget: Duration,
 ) -> Result<SessionResolution<crate::catalog::RemoteSession>, HubClientError> {
-    let (reader, writer, interrupt) = dure_hub_protocol::tls::split(tls)
+    let (reader, writer, interrupt) = tls
+        .split()
         .map_err(|error| HubClientError::Unreachable(error.to_string()))?;
     let (mut reader, mut writer, interrupt) =
         crate::hub_transport::frame_halves(reader, writer, interrupt);
@@ -549,7 +550,8 @@ pub fn open_transport(
     box_id: &str,
 ) -> Result<(AttachedTransport, Arc<dyn TransportInterrupt>), HubClientError> {
     let tls = gateway_tls(relay, pinned_fingerprint, token, writable, box_id)?;
-    let (reader, writer, interrupt) = dure_hub_protocol::tls::split(tls)
+    let (reader, writer, interrupt) = tls
+        .split()
         .map_err(|error| HubClientError::Unreachable(error.to_string()))?;
     let (reader, writer, interrupt) = crate::hub_transport::frame_halves(reader, writer, interrupt);
     let handle = Arc::clone(&interrupt) as Arc<dyn TransportInterrupt>;

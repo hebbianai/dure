@@ -37,9 +37,9 @@ mod tls;
 pub use backoff::Backoff;
 pub use dial::dial_relay;
 pub use error::HubClientError;
-pub use hello::{handshake, opened, read_answer};
+pub use hello::{handshake, read_answer};
 pub use timed::{OPEN_BUDGET, TimedSocket};
-pub use tls::{HubPin, HubStream, TimedStream, attach_tls};
+pub use tls::{Closer, HubPin, HubStream, TimedStream, attach_tls, opened};
 
 /// Where one hub is reached, and the certificate that proves it is that hub.
 #[derive(Clone, Debug, PartialEq, Eq)]
