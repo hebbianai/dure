@@ -1164,6 +1164,40 @@ async fn only_a_missed_schedule_notice_can_be_sent_again_once_to_its_own_termina
     }
 }
 
+#[tokio::test]
+async fn schedule_notice_stays_quiet_if_the_inbox_commits_before_a_wake_error() {
+    let (root, _destination, mut state, _launcher) = setup(vec![LaunchOutcome::Succeed]).await;
+    make_fixture_mutation_authority(&mut state);
+    let deliverer =
+        FakePromptDeliverer::new([DeliveryOutcome::Fail("hmux_agent_prompt_refused", false)]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    write_runtime_inspection(&mut state, only_scheduled(), false);
+    prepare_exact_session_run(&state).await;
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(root.path().join("domain.sqlite")),
+    )
+    .await
+    .unwrap();
+    // The insert succeeds. Only the later wake update fails.
+    sqlx::query(
+        "CREATE TRIGGER refuse_wake BEFORE UPDATE ON workflow_interaction_deliveries
+        WHEN json_extract(NEW.delivery_json, '$.receipt.wake') IS NOT NULL
+        BEGIN SELECT RAISE(ABORT, 'wake unavailable'); END",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let admitted = restart_over_schedules(&mut state).await;
+    let deliveries: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM workflow_interaction_deliveries")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(deliveries > 0);
+    assert_eq!(deliverer.requests().len(), 1);
+    assert!(schedule_notice(&state, &admitted).await.is_null());
+}
+
 /// A notice the Host neither wrote nor holds is left as a Message in the
 /// inbox the commit moved to the new session, which wakes it to read it.
 #[tokio::test]
