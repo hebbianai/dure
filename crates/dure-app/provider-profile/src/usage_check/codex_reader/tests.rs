@@ -379,3 +379,44 @@ fn profile_probe_filters_ambient_provider_credentials() {
     assert!(!is_ambient_provider_auth_environment("HOME"));
     assert!(!is_ambient_provider_auth_environment("PATH"));
 }
+
+/// A real `codex`, named by `DURE_QA_CODEX_BIN`, started as the reader
+/// starts it, on a profile whose `auth.json` holds no login: App Server
+/// answers `initialize`, then refuses the limits read (its usage request
+/// gets 401) and the account read ("plan type is required for chatgpt
+/// authentication", Codex 0.180.0 on Linux). A file Codex can't use is not
+/// a signed-out account, so the reader says the usage is unavailable. Run it
+/// on a platform before its build says it checks Codex (#3202), with
+/// network: `DURE_QA_CODEX_BIN=… cargo test -p dure-provider-profile --lib
+/// -- --ignored --nocapture real_codex`.
+#[tokio::test]
+#[ignore = "needs a real codex: set DURE_QA_CODEX_BIN"]
+async fn a_real_codex_app_server_answers_a_profile_with_no_login() {
+    use std::collections::BTreeMap;
+    let executable = std::env::var_os("DURE_QA_CODEX_BIN")
+        .map(PathBuf::from)
+        .expect("DURE_QA_CODEX_BIN names a real codex");
+    let directory = tempfile::tempdir().unwrap();
+    let codex_home = directory.path().join("codex-home");
+    std::fs::create_dir(&codex_home).unwrap();
+    std::fs::write(codex_home.join("auth.json"), b"{}\n").unwrap();
+    let command = LaunchCommand {
+        executable,
+        environment: BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]),
+    };
+    let started = std::time::Instant::now();
+    let result = probe_profile(
+        &command,
+        "1.2.3",
+        directory.path(),
+        directory.path(),
+        &codex_home,
+    )
+    .await;
+    eprintln!(
+        "a real codex answered {result:?} in {:?}",
+        started.elapsed()
+    );
+    assert_eq!(result.unwrap_err(), UNAVAILABLE);
+}
+
