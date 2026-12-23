@@ -29,11 +29,11 @@ function ScheduleWarning({ notice }: { notice: NonNullable<ReturnType<typeof use
 		}
 	}
 	return (
-		<Alert tone="warn" surface="strip" role="status" className="shrink-0 px-3 py-2 text-xs"
+		<Alert tone="warn" surface="strip" role="status" className="shrink-0 px-3 py-2 text-meta"
 			dismiss={busy ? undefined : { label: t("common.close"), onClick: notice.dismiss }}>
 			<div className="flex flex-wrap items-center gap-2">
 				<span className="min-w-32 flex-1">{notice.message}</span>
-				<Button size="xs" variant="outline" disabled={busy} aria-busy={busy} onClick={() => void retry()}>
+				<Button size="xs" variant="outline" className="text-meta" disabled={busy} aria-busy={busy} onClick={() => void retry()}>
 					{t("work.scheduleNotice.retry")}
 				</Button>
 			</div>
