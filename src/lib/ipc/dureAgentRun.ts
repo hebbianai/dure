@@ -1096,8 +1096,10 @@ export function canonicalAddAgentRunIdempotencyKey(actionId: string): string {
 
 export { invalidReceipt as invalidRunReceipt, transportError as agentRunTransportError };
 
-export function createRunRequester(invokeCommand?: DureBackendInvoke) {
+/** `profileId` is the backend of a request that names no exact route. */
+export function createRunRequester(invokeCommand?: DureBackendInvoke, profileId?: string) {
 	return createDureBackendRequester({
+		...(profileId === undefined ? {} : { profileId }),
 		invokeCommand,
 		invalidResponseCode: "agent_run_response_invalid",
 		invalidResponseMessage: t("ipc.dureRun.invalidResponse"),

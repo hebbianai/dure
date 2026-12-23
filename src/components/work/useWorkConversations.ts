@@ -23,6 +23,8 @@ import {
 	workRowName,
 } from "@/lib/work/conversationList";
 import type { AppAgent } from "@/lib/work/directConversationView";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { waitingStarts } from "@/lib/work/workNeedsPerson";
 import { workListAgents } from "@/lib/work/workListAgents";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { organizeWorkRows, repositoryProject } from "@/lib/work/workSections";
@@ -53,14 +55,16 @@ export function useWorkConversations() {
 	const startedKey = useWorkNewStore(startedRowKey);
 	const chosen = useWorkConversationStore((state) => state.selected);
 	const opening = useWorkConversationStore((state) => state.opening);
+	const failedStarts = useFailedStarts((state) => state.starts);
 	const base = useMemo(
 		() =>
 			workConversationList(
 				workListAgents(agents, relations, needsPerson, displayStates, activityTimes, pins),
 				direct.rows,
 				startedKey,
+				waitingStarts(failedStarts, direct.rows, agents),
 			),
-		[agents, pins, relations, needsPerson, displayStates, activityTimes, direct.rows, startedKey],
+		[agents, pins, relations, needsPerson, displayStates, activityTimes, direct.rows, startedKey, failedStarts],
 	);
 	const choices = useWorkListChoices();
 	const projects = useStore((state) => state.projects);

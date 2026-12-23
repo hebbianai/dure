@@ -128,7 +128,10 @@ export function deriveNextUp(
 ): NextUp {
 	const needsYou: NextUpEntry[] = [];
 	const results: NextUpEntry[] = [];
-	for (const agentId of facts.agentIds) {
+	// The app lists no agent for a start that failed.
+	const unlisted = [...facts.needsPerson].flatMap(([id, need]) => (need.reason === "start_failed" ? [id] : []));
+	const agentIds = [...facts.agentIds, ...unlisted];
+	for (const agentId of agentIds) {
 		const agentFacts = nextUpAgentFacts(facts, agentId);
 		const entry = nextUpEntry(
 			agentId,
@@ -137,7 +140,7 @@ export function deriveNextUp(
 		);
 		if (entry) (entry.reason === "result" ? results : needsYou).push(entry);
 	}
-	const order = new Map(facts.agentIds.map((agentId, index) => [agentId, index]));
+	const order = new Map(agentIds.map((agentId, index) => [agentId, index]));
 	const byWait = (left: NextUpEntry, right: NextUpEntry) =>
 		compareWaitStart(left, right) ||
 		(order.get(left.agentId) ?? 0) - (order.get(right.agentId) ?? 0);

@@ -30,6 +30,7 @@ import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
 import { MENU_GLASS_FILL_CLASS, MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
 import { keepPointerOpenFocusOnSurface } from "@/lib/ui/pointerOpenFocus";
 import { cn } from "@/lib/utils";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 
 const SECTIONS = [
@@ -202,10 +203,15 @@ function NextUpRow({
 		...nextUpRowPlacement(entry),
 		...(spaceName ? { spaceName } : {}),
 	});
-	if (!facts) return null;
+	const failedName = useFailedStarts((state) =>
+		entry.reason === "start_failed" ? [...state.starts.values()].find((start) => start.agentId === entry.agentId)?.name : undefined,
+	);
+	const shown =
+		facts ?? (failedName === undefined ? undefined : { agentId: entry.agentId, title: failedName, ...nextUpRowPlacement(entry) });
+	if (!shown) return null;
 	return (
 		<li>
-			<AgentRow row={agentRowModel(facts)} onSelect={onSelect} />
+			<AgentRow row={agentRowModel(shown)} onSelect={onSelect} />
 		</li>
 	);
 }

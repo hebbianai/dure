@@ -1,4 +1,4 @@
-import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, LayoutGrid, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, SquareArrowOutUpRight, SquareTerminal, Trash2 } from "lucide-react";
+import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, LayoutGrid, type LucideIcon, Mail, MailOpen, Pin, PinOff, Play, RotateCw, SquareArrowOutUpRight, SquareTerminal, Trash2 } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { AgentContextMenu } from "@/components/agents/AgentContextMenu";
 import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
@@ -19,6 +19,8 @@ import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { showErrorToast } from "@/lib/toast";
 import { openContextMenuFromKey } from "@/lib/ui/keyboardContextMenu";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { useFailedStart, useFailedStarts } from "@/lib/work/failedStartStore";
 import { hasRoomBeside } from "@/lib/work/openConversations";
 import { openWorkRowBeside } from "@/lib/work/openWorkRowBeside";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -30,6 +32,8 @@ import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 
 const ICONS: Readonly<Record<WorkRowMenuAction, LucideIcon>> = {
 	resume: Play,
+	retryStart: RotateCw,
+	removeStart: Trash2,
 	pin: Pin,
 	unpin: PinOff,
 	copySessionId: Copy,
@@ -111,9 +115,19 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 	const notifications = useAgentNotificationsMute(agent?.id);
 	const select = useWorkConversationStore((state) => state.select);
 	const roomBeside = useWorkConversationStore((state) => hasRoomBeside(state, row.key, state.room));
+	const failedStart = useFailedStart(row);
 	const run: Readonly<Record<WorkRowMenuAction, () => void>> = {
 		resume: () => {
 			if (!dropdown) place.onResume?.();
+		},
+		retryStart: () => {
+			if (row.direct) void useFailedStarts.getState().retry(row.key, row.direct.source.profile);
+		},
+		// The conversation asks first, over its box.
+		removeStart: () => {
+			useWorkNewStore.getState().close();
+			select(row.key);
+			useFailedStarts.getState().ask(row.key);
 		},
 		pin: () => setWorkRowPinned(row, true),
 		unpin: () => setWorkRowPinned(row, false),
@@ -140,6 +154,7 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 	const drawn = workRowMenuEntries({
 		appAgent: agent !== undefined,
 		resumable: !dropdown && place.onResume !== undefined,
+		failedStart: failedStart && !dropdown ? (failedStart.onlyRemove ? "remove" : "retry") : undefined,
 		inHeader: dropdown,
 		hasSessionId: Boolean(sessionId),
 		pinned: row.agent?.pinned !== undefined,
@@ -154,16 +169,18 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 		const Icon = ICONS[action];
 		return (
 			<Fragment key={action}>
-				{(action === "copy" || action === "delete") && <ContextMenuSeparator />}
-				<Item onSelect={run[action]} disabled={disabled} variant={action === "delete" ? "destructive" : "default"}>
+				{(action === "copy" || action === "delete" || action === "removeStart") && <ContextMenuSeparator />}
+				<Item onSelect={run[action]} disabled={disabled} variant={action === "delete" || action === "removeStart" ? "destructive" : "default"}>
 					<Icon /> {label}
 				</Item>
 			</Fragment>
 		);
 	};
-	// Resume leads the whole menu, before the agent's own entries (#3407).
-	const lead = drawn.filter(({ action }) => action === "resume").map(draw);
-	const entries = drawn.filter(({ action }) => action !== "resume").map(draw);
+	// Resume, or another try of a failed start, leads the whole menu, before
+	// the agent's own entries (#3407).
+	const leads = ({ action }: WorkRowMenuEntry) => action === "resume" || action === "retryStart";
+	const lead = drawn.filter(leads).map(draw);
+	const entries = drawn.filter((entry) => !leads(entry)).map(draw);
 	const more = (
 		<>
 			{dropdown ? (
@@ -222,7 +239,7 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 			) : (
 				<ContextMenu>
 					<ContextMenuTrigger asChild>{trigger}</ContextMenuTrigger>
-					<ContextMenuContent className="min-w-60">{more}</ContextMenuContent>
+					<ContextMenuContent className="min-w-60">{lead}{more}</ContextMenuContent>
 				</ContextMenu>
 			)}
 			{creating && <WorkSectionDialog move={move} close={() => setCreating(false)} />}
