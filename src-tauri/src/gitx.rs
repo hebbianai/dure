@@ -3,7 +3,7 @@ use std::process::Command;
 
 use crate::shell_words;
 use dure_app::worktree_directory_name;
-use hebbian_bounded_process::without_console_window;
+use hebbian_bounded_process::without_console;
 use serde::{Deserialize, Serialize};
 
 /// Child Git commands must not inherit repository-routing variables from the
@@ -69,7 +69,7 @@ pub(crate) fn run_git(repo: &str, args: &[&str]) -> Result<String, String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(repo).args(args);
     scrub_git_environment(&mut command);
-    let out = without_console_window(&mut command)
+    let out = without_console(&mut command)
         .output()
         .map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
@@ -98,7 +98,7 @@ pub struct ExecOut {
 pub fn exec(repo: &str, args: &[String]) -> ExecOut {
     let mut command = Command::new("git");
     command.arg("-C").arg(repo).args(args);
-    match without_console_window(&mut command).output() {
+    match without_console(&mut command).output() {
         Ok(out) => ExecOut {
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -524,7 +524,7 @@ fn ignored_names(dir: &str, names: &[String]) -> std::collections::HashSet<Strin
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    let mut child = match without_console_window(&mut command).spawn() {
+    let mut child = match without_console(&mut command).spawn() {
         Ok(child) => child,
         Err(_) => return std::collections::HashSet::new(),
     };
