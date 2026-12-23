@@ -516,19 +516,15 @@ impl PreparedControlPlane {
     }
 }
 
-/// The one thing the backend's log can't say. It is heard where somebody
-/// started the backend by hand.
-#[allow(clippy::print_stderr)]
-fn say_that_the_log_is_off(error: &ControlPlaneError) {
-    eprintln!("Dure backend log is off: {error}");
-}
-
 /// Serves this process as the hub and keeps its durable run record.
 pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), ControlPlaneError> {
     let backend_root = options.home.join("backend");
     // Before anything else, so that a crash while preparing leaves its line.
     // The very first start has no folder for it yet.
-    let logging = crate::backend_log::install(&backend_root);
+    let has_folder = backend_root.is_dir();
+    if has_folder {
+        let _ = crate::backend_log::install(&backend_root);
+    }
     let _flush_at_end = crate::backend_log::FlushAtEnd;
     crate::phone_hub::record_library_troubles();
     crate::account_sharing_log::record_left_undone();
@@ -549,8 +545,8 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
             error.system_code(),
         ));
     }
-    if let Err(error) = logging.or_else(|_| crate::backend_log::install(&backend_root)) {
-        say_that_the_log_is_off(&error);
+    if !has_folder {
+        let _ = crate::backend_log::install(&backend_root);
     }
     crate::backend_log::runs_as(&prepared.runtime.state.descriptor.generation);
     // What a Dure process that ended left of its backend connections.
