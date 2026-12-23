@@ -178,6 +178,7 @@ export interface AgentRuntimeChange {
   done(stable: RuntimeTransitionEnvelope): boolean;
 }
 export function agentRuntimeChangeOutcome(value: unknown, change: AgentRuntimeChange): AgentRuntimeChangeOutcome;
+export function agentRuntimeRestartChange(receipt: RuntimeTransitionEnvelope["receipt"]): AgentRuntimeChange;
 export function agentRuntimeSelectionChange(change: {
   readonly sourceRevision: number;
   readonly interactionProfile: RuntimeInteractionProfile;

@@ -349,15 +349,29 @@ export async function collectAgentRuntimeCommand({
   }
 }
 
+/** What a `change` (a switch, a restart) says when the backend admitted it but
+ * Hmux could not confirm in time that the old session stopped; undefined for
+ * any other failure. The backend retries on its own; nothing else needs to run. */
+export const stopUnconfirmedMessage = (error, change) => error?.remoteCode === "agent_runtime_stop_outcome_unknown"
+  ? `Hmux could not confirm that the old session stopped, so the ${change} waits for it. Dure keeps trying on its own ` +
+    `and finishes the ${change} once that session has stopped.`
+  : undefined;
+
 /** What `agentId`'s runtime says about a change the backend refused with an
- * answer that leaves open whether it admitted the change, read once and
+ * answer that leaves open whether it admitted the change, read and
  * classified by agentRuntimeChangeOutcome, with the runtime it read. Only a
  * backend's own answer is read after: a request lost on the way may still
- * run. Never sends the change again (#2662, #2877). */
+ * run. Never sends the change again (#2662, #2877). The backend works on one
+ * change of an agent at a time, so a read that waited for its turn until its
+ * deadline is asked again, up to three times in all (#3702). */
 export async function readAgentRuntimeChangeOutcome(failure, { agentId, backend, requestBackend, ...change }) {
   if (!failure?.remoteCode) return { outcome: "unknown" };
-  const read = await collectAgentRuntimeCommand({ args: ["get", agentId],
-    resolveBackend: async () => backend, requestBackend });
+  let read;
+  for (let reads = 0; reads < 3; reads += 1) {
+    read = await collectAgentRuntimeCommand({ args: ["get", agentId],
+      resolveBackend: async () => backend, requestBackend });
+    if (read.error?.remoteCode !== "backend_request_deadline_exceeded") break;
+  }
   return read.ok ? { outcome: agentRuntimeChangeOutcome(read.result, change), observed: read.result } : { outcome: "unknown" };
 }
 

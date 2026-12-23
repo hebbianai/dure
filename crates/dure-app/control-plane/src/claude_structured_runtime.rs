@@ -41,6 +41,7 @@ use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::managed_conversation_identity::{
     ManagedSessionConversationReporter, ProviderConversationObserver,
 };
+use crate::managed_stop::stop_until_known;
 use crate::provider_credential_profile::{
     AccountLookup, ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
@@ -3442,24 +3443,11 @@ async fn stop_exact(
     let stopper =
         ManagedSessionStopper::new(&configuration.hmux_runtime, &configuration.state_root)
             .with_discovery_root(&configuration.discovery_root);
-    let deadline = Instant::now() + EXACT_STOP_RECONCILE_TIMEOUT;
-    let receipt = loop {
-        let stopper = stopper.clone();
-        let request = request.clone();
-        let result = tokio::task::spawn_blocking(move || stopper.stop(request))
-            .await
-            .map_err(|_| ClaudeStructuredRuntimeErrorV1::StopFailed)?;
-        match result {
-            Ok(receipt) => break receipt,
-            Err(error)
-                if error.code() == "hmux_managed_stop_outcome_unknown"
-                    && Instant::now() < deadline =>
-            {
-                tokio::time::sleep(EXACT_STOP_RECONCILE_INTERVAL).await;
-            }
-            Err(_) => return Err(ClaudeStructuredRuntimeErrorV1::StopFailed),
-        }
-    };
+    let receipt = stop_until_known(stopper, request)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(ClaudeStructuredRuntimeErrorV1::StopFailed)?;
     let deadline = Instant::now() + EXACT_STOP_RECONCILE_TIMEOUT;
     loop {
         if relay_generation_is_absent(descriptor)? {

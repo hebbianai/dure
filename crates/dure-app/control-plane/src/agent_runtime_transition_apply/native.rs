@@ -17,7 +17,7 @@ use hmux_client::{
     PresentationCheckpointPredecessor,
 };
 use sha2::{Digest, Sha256};
-use tokio::time::{Instant, sleep};
+use tokio::time::Instant;
 
 use super::{
     HmuxSessionInspection, RuntimeWorkspaceError, ServiceState, TargetStartFailure, advance,
@@ -26,6 +26,7 @@ use super::{
 };
 use crate::agent_runtime_stop_boundary::SourceStopFailure;
 use crate::hmux_session_inspection::{AgentBusyReason, HmuxSessionInspectionFailure};
+use crate::managed_stop::stop_until_known;
 use crate::provider_credential_profile::PreparedProviderCredentialLaunchV1;
 use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
@@ -33,7 +34,6 @@ use crate::structured_provider_runtime::{
 };
 
 const STOP_RECONCILE_TIMEOUT: Duration = Duration::from_secs(5);
-const STOP_RECONCILE_INTERVAL: Duration = Duration::from_millis(25);
 
 pub(super) mod handoff;
 mod stop;
@@ -524,37 +524,17 @@ async fn stop_managed_request(
     let stopper =
         ManagedSessionStopper::new(&state.hmux_identity.runtime_executable_path, workspace)
             .with_discovery_root(&state.hmux_identity.discovery_root);
-    let deadline = Instant::now() + STOP_RECONCILE_TIMEOUT;
-    let receipt = loop {
-        let stopper = stopper.clone();
-        let request = request.clone();
-        let result = tokio::task::spawn_blocking(move || stopper.stop(request))
-            .await
-            .map_err(|_| ExactStopFailure::Failed("agent_runtime_stop_failed".into()))?;
-        match result {
-            Ok(receipt) => break receipt,
-            Err(error) if error.code() == MANAGED_STOP_OUTCOME_UNKNOWN_CODE => {
-                if Instant::now() >= deadline {
-                    return Err(ExactStopFailure::Failed(
-                        "agent_runtime_stop_outcome_unknown".into(),
-                    ));
-                }
-                sleep_until_retry(deadline).await;
-                if Instant::now() >= deadline {
-                    return Err(ExactStopFailure::Failed(
-                        "agent_runtime_stop_outcome_unknown".into(),
-                    ));
-                }
-            }
-            Err(error) if error.is_definitive_managed_stop_refusal() => {
-                return Err(ExactStopFailure::Refused);
-            }
-            Err(error) => {
-                return Err(ExactStopFailure::Failed(stop_failed_detail(&error)));
-            }
-        }
-    };
-    Ok(receipt.outcome())
+    match stop_until_known(stopper, request)
+        .await
+        .map_err(|_| ExactStopFailure::Failed("agent_runtime_stop_failed".into()))?
+    {
+        Ok(receipt) => Ok(receipt.outcome()),
+        Err(error) if error.code() == MANAGED_STOP_OUTCOME_UNKNOWN_CODE => Err(
+            ExactStopFailure::Failed("agent_runtime_stop_outcome_unknown".into()),
+        ),
+        Err(error) if error.is_definitive_managed_stop_refusal() => Err(ExactStopFailure::Refused),
+        Err(error) => Err(ExactStopFailure::Failed(stop_failed_detail(&error))),
+    }
 }
 
 /// Name Hmux's own cause and the way out, so a session Hmux cannot stop never
@@ -672,11 +652,6 @@ pub(super) async fn cleanup_rejected_workspace_target(
         .await
         .map(|_| ())
         .map_err(|_| "agent_runtime_native_target_cleanup_failed".to_owned())
-}
-
-async fn sleep_until_retry(deadline: Instant) {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    sleep(STOP_RECONCILE_INTERVAL.min(remaining)).await;
 }
 
 enum ExactStopFailure {

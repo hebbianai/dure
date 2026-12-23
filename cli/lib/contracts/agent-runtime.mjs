@@ -435,6 +435,22 @@ export const agentRuntimeSelectionChange = ({ sourceRevision, interactionProfile
   };
 };
 
+/** A restart of the running agent `receipt` describes, as
+ * agentRuntimeChangeOutcome reads it: a change that starts the agent again
+ * and keeps its mode and login (#3702). The backend fills in the login's
+ * generation when the source records none. */
+export const agentRuntimeRestartChange = ({ selectionRevision, authority, executionProfile: source }) => {
+  const keeps = (mode, profile) => mode === authority?.interactionProfile && sameAgentExecutionProfile(profile,
+    source?.credential_generation ? source : { ...source, credential_generation: profile?.credential_generation });
+  return {
+    sourceRevision: selectionRevision,
+    ours: (transition) => RESTARTS.has(transition.deferredTarget?.state) &&
+      keeps(transition.targetInteractionProfile, transition.targetExecutionProfile),
+    done: ({ receipt }) => receipt.selectionRevision === selectionRevision + 1 &&
+      keeps(receipt.authority?.interactionProfile, receipt.executionProfile),
+  };
+};
+
 /** Serialize an intent, not an observation-derived recovery plan. Omitted
  * targets inherit backend selection; explicit null model/effort reset it. */
 export function agentRuntimeTransitionBody({
