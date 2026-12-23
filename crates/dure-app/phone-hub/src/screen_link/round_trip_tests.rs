@@ -34,6 +34,7 @@ impl Published for Nothing {
     fn launch_offer(&self, _: HubLaunchOffer) {}
     fn alert_rules(&self, _: AlertRules) {}
     fn ssh_key_asks(&self, _: Vec<dure_hub_protocol::ssh_key_ask::HubSshKeyAsk>) {}
+    fn folder_questions(&self, _: Vec<dure_hub_protocol::folder_question::HubFolderQuestion>) {}
     fn screen_left(&self) {}
 }
 
@@ -69,7 +70,12 @@ impl Linked {
         let phone = TestHub::start({
             let link = Arc::clone(&link);
             move |services| {
-                services.asking_screen(&link, Arc::new(LaunchOfferState::default()), Arc::default())
+                services.asking_screen(
+                    &link,
+                    Arc::new(LaunchOfferState::default()),
+                    Arc::default(),
+                    Arc::default(),
+                )
             }
         });
         Self {

@@ -213,11 +213,13 @@ fn only_the_main_windows_own_page_answers_a_key_card() {
 /// A folder is trusted, and that taken back, from the main window's own page
 /// only: no page from elsewhere reaches either command in any window, and the
 /// app's own page in another window is refused by the command itself (#3460).
+/// So are the names a phone's question is shown with.
 #[test]
 fn only_the_main_windows_own_page_trusts_a_folder() {
     let app = test_support::app(tauri::test::mock_builder().invoke_handler(tauri::generate_handler![
         crate::folder_trust::folder_trust_give,
         crate::folder_trust::folder_trust_take_back,
+        crate::folder_trust::phone::folder_question_names,
     ]));
     let main = app.get_webview_window("main").unwrap();
     let pages = [
@@ -232,6 +234,7 @@ fn only_the_main_windows_own_page_trusts_a_folder() {
     let calls = [
         ("folder_trust_give", json!({ "question": question }), "this app has no backend"),
         ("folder_trust_take_back", json!({ "grant": grant }), "keeps no folder trust"),
+        ("folder_question_names", json!({ "names": vec![json!({ "operationId": "start" }); 65] }), "at most 64"),
     ];
     for (command, body, reaches) in &calls {
         for page in &pages {

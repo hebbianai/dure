@@ -1,7 +1,7 @@
 /**
  * What waits on the person in the Work list (#3089): an agent's approval,
  * answered in its own row, what any other wait says in place of its row's
- * words, and the server keys that wait above the rows.
+ * words, and the server keys and folders that wait above the rows.
  *
  * Which agents wait is decided in `homeProjection.needsYou`. An approval is
  * answered through the same request the chat card sends, past the same
@@ -30,8 +30,9 @@ import { needsPersonParts } from "./agentRowText";
 import { approvalUnshownLine } from "./approvalUnshown";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element, withMessageLang } from "./dom";
+import type { HomeAskAnswers } from "./homeAsk";
+import { type FolderCard, folderCardKey, renderFolderCard } from "./homeFolderQuestion";
 import { type KeyAskCard, keyAskKey, renderKeyAskCard } from "./homeKeyAsk";
-import type { HomeKeyAskAnswers } from "./homeKeyAskAnswer";
 import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import { createRequestPresses } from "./requestPress";
@@ -59,12 +60,21 @@ export interface WaitActions {
 	readonly answerChat?: (card: NeedsYouCard, requestId: string, answer: AgentChatAnswer) => void;
 	/** Accept or decline a server key. Without it the card only shows it. */
 	readonly answerKey?: (card: KeyAskCard, accept: boolean) => void;
+	/** Trust a folder or end the start that waits for it. As for a key. */
+	readonly answerFolder?: (card: FolderCard, trust: boolean) => void;
 }
 
-/** The server keys that wait on the person, and the answers given to them. */
-export interface WaitKeys {
-	readonly cards: readonly KeyAskCard[];
-	readonly answers: HomeKeyAskAnswers;
+/** Cards that wait on the person, and the answers given to them. */
+interface Asked<Card> {
+	readonly cards: readonly Card[];
+	readonly answers: HomeAskAnswers;
+}
+
+/** What the computers themselves ask: server keys, and the folders agents wait
+ * to start in. */
+export interface ComputerAsks {
+	readonly keys: Asked<KeyAskCard>;
+	readonly folders: Asked<FolderCard>;
 }
 
 /** The presses on the list's answers. The list is drawn anew with the rest of
@@ -120,23 +130,36 @@ export function waitsInline(card: NeedsYouCard): boolean {
 	return waitsOnApproval(card) || card.chatRequest?.kind === "question";
 }
 
-/** Tells the presses which answers stand this draw, keys first, so a new
+/** Tells the presses which answers stand this draw, the computers' asks first, so a new
  * answer under the finger holds still a moment (`requestPress.ts`). */
-export function placeWaits(cards: readonly NeedsYouCard[], keys: readonly KeyAskCard[]): void {
-	presses.place([...keys.map(keyAskKey), ...cards.map(needsYouKey)]);
+export function placeWaits(cards: readonly NeedsYouCard[], { keys, folders }: ComputerAsks): void {
+	presses.place([
+		...waiting(keys, keyAskKey).map(keyAskKey),
+		...waiting(folders, folderCardKey).map(folderCardKey),
+		...cards.map(needsYouKey),
+	]);
 }
 
-/** The server keys still waiting: an answered one leaves before the
- * computer's next list says so. A key comes before the rows: an agent may be
- * waiting on it. */
-export function renderKeyAsks(keys: WaitKeys, answerKey: WaitActions["answerKey"]): HTMLElement[] {
-	return shownKeys(keys).map((card) =>
-		renderKeyAskCard(card, keys.answers[keyAskKey(card)], answerKey, presses),
-	);
+/** The cards still waiting: an answered one leaves before the computer's next
+ * list says so. */
+function waiting<Card>({ cards, answers }: Asked<Card>, key: (card: Card) => string): Card[] {
+	return cards.filter((card) => answers[key(card)]?.state !== "sent");
 }
 
-export function shownKeys(keys: WaitKeys): KeyAskCard[] {
-	return keys.cards.filter((card) => keys.answers[keyAskKey(card)]?.state !== "sent");
+/** What the computers ask comes before the rows: an agent may be waiting on
+ * it. */
+export function renderComputerAsks(
+	{ keys, folders }: ComputerAsks,
+	actions: Pick<WaitActions, "answerKey" | "answerFolder">,
+): HTMLElement[] {
+	return [
+		...waiting(keys, keyAskKey).map((card) =>
+			renderKeyAskCard(card, keys.answers[keyAskKey(card)], actions.answerKey, presses),
+		),
+		...waiting(folders, folderCardKey).map((card) =>
+			renderFolderCard(card, folders.answers[folderCardKey(card)], actions.answerFolder, presses),
+		),
+	];
 }
 
 /**

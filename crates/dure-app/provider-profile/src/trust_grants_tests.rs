@@ -70,7 +70,7 @@ impl Homes {
     }
 
     fn grant(&self, grant: &FolderTrustGrant) -> Result<bool, String> {
-        grant_folder_trust(&self.dure(), &self.home, grant)
+        grant_folder_trust(&self.dure(), &self.home, grant, || Ok(()))
     }
 
     fn grants(&self) -> Vec<FolderTrustGrant> {
@@ -252,6 +252,35 @@ fn an_answer_given_meanwhile_in_another_claude_account_stays_the_persons() {
     homes.put("", ".claude.json", &own);
     let answer = homes.answer("claude", Some("claude-work"));
     assert_eq!(homes.grant(&answer), Ok(false));
+    assert!(homes.grants().is_empty());
+}
+
+/// A phone removed while its answer waited trusts nothing. One that stands is
+/// kept with the phone it came from, and taken back as any other.
+#[test]
+fn a_phones_answer_is_asked_for_last_and_kept_with_its_phone() {
+    let homes = Homes::new();
+    let answer = FolderTrustGrant {
+        answered_on: TrustAnsweredOn::Phone {
+            name: "Phone".into(),
+            device_id: "device-1".into(),
+        },
+        ..homes.answer("claude", None)
+    };
+    let before = homes.read("", ".claude.json");
+    let removed = grant_folder_trust(&homes.dure(), &homes.home, &answer, || Err("gone".into()));
+    assert_eq!(removed, Err("gone".into()));
+    assert_eq!(homes.read("", ".claude.json"), before);
+    assert!(homes.grants().is_empty());
+
+    assert_eq!(homes.grant(&answer), Ok(true));
+    assert_eq!(homes.grants(), std::slice::from_ref(&answer));
+    let kept = serde_json::to_value(&answer).unwrap();
+    assert_eq!(
+        kept["answeredOn"],
+        json!({"phone": {"name": "Phone", "deviceId": "device-1"}})
+    );
+    homes.take_back(&answer).unwrap();
     assert!(homes.grants().is_empty());
 }
 

@@ -15,6 +15,11 @@ const mocks = vi.hoisted(() => ({
 	asks: vi.fn(async (): Promise<SshKeyAsk[]> => []),
 	askHosts: vi.fn(async (_hosts: unknown) => undefined),
 	folders: vi.fn((): readonly FolderQuestion[] => []),
+	folderNames: vi.fn(async (_names: unknown) => undefined),
+}));
+vi.mock("@/lib/ipc/dureFolderQuestions", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/dureFolderQuestions")>()),
+	nameFolderQuestions: mocks.folderNames,
 }));
 vi.mock("@/lib/agents/folderQuestions", async (original) => ({
 	...(await original<typeof import("@/lib/agents/folderQuestions")>()),
@@ -109,6 +114,29 @@ describe("Toaster key ask card", () => {
 		mocks.asks.mockResolvedValue([]);
 		render(<Toaster brief={false} />);
 		await vi.waitFor(() => expect(mocks.askHosts).toHaveBeenCalledWith([]));
+	});
+
+	it("names the folders that wait for the person's own phones, and none once none do", async () => {
+		mocks.folderNames.mockClear();
+		mocks.folders.mockReturnValue([
+			{
+				operationId: "run-1",
+				folder: "/work/outside",
+				provider: "claude",
+				account: null,
+				agentName: "review",
+				askedBy: { agentId: "agent-gone" },
+				askedAtMs: 1,
+				accountGone: false,
+			},
+		]);
+		const view = render(<Toaster brief={false} />);
+		expect(mocks.folderNames.mock.calls).toEqual([
+			[[{ operationId: "run-1", provider: "Claude Code", askedBy: "agent-gone" }]],
+		]);
+		mocks.folders.mockReturnValue([]);
+		view.rerender(<Toaster brief={false} />);
+		expect(mocks.folderNames).toHaveBeenLastCalledWith([]);
 	});
 
 	it("takes the corner before the usage-data question while a key waits", async () => {

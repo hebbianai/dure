@@ -1,0 +1,175 @@
+use super::*;
+use crate::test_hub::TestHub;
+use dure_hub_protocol::hello::HubRequest;
+use serde_json::Value;
+
+fn vector() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../dure-hub-protocol/testdata/folder-question-v1.json"
+    ))
+    .unwrap()
+}
+
+fn published() -> Arc<FolderQuestionState> {
+    let state = Arc::new(FolderQuestionState::default());
+    state.set(serde_json::from_value(vector()["published"].clone()).unwrap());
+    state
+}
+
+fn answer() -> FolderAnswer {
+    serde_json::from_value(vector()["request"].clone()).unwrap()
+}
+
+fn phone() -> AnsweringPhone {
+    AnsweringPhone {
+        device_id: "device-1".into(),
+        label: "Phone".into(),
+    }
+}
+
+/// An app that trusts whatever it is asked to, and records it.
+#[derive(Default)]
+struct Answered(Mutex<Vec<(FolderAnswer, AnsweringPhone)>>);
+
+impl FolderAnswers for Answered {
+    fn answer(
+        &self,
+        answer: &FolderAnswer,
+        phone: &AnsweringPhone,
+        _: &PhonePermission,
+    ) -> HubFolderAnswerResult {
+        let mut answered = self.0.lock().unwrap();
+        answered.push((answer.clone(), phone.clone()));
+        HubFolderAnswerResult::new(FolderAnswerOutcome::Trusted)
+    }
+}
+
+/// What a phone is served of what the app published is the shared vector's
+/// catalog: a folder it can't show as written is the computer's to answer.
+#[test]
+fn a_phone_is_served_only_what_it_can_show_as_written() {
+    assert_eq!(
+        serde_json::to_value(published().get()).unwrap(),
+        vector()["catalog"]["folder_questions"]
+    );
+
+    let base: HubFolderQuestion = serde_json::from_value(vector()["published"][0].clone()).unwrap();
+    let state = FolderQuestionState::default();
+    for folder in [
+        "/Users/dev/two\nlines".to_string(),
+        "/Users/dev/tab\there".to_string(),
+        "/Users/dev/zero\u{200b}width".to_string(),
+        format!("/{}", "a".repeat(MAX_FOLDER_QUESTION_PATH_BYTES)),
+    ] {
+        state.set(vec![HubFolderQuestion {
+            folder: folder.clone(),
+            ..base.clone()
+        }]);
+        assert!(state.get().is_empty(), "{folder:?}");
+    }
+    let spaced = HubFolderQuestion {
+        folder: "/Users/dev/My Work".into(),
+        ..base.clone()
+    };
+    state.set(vec![spaced.clone()]);
+    assert_eq!(state.get(), [spaced]);
+
+    let many = (0..MAX_FOLDER_QUESTIONS + 4).map(|n| HubFolderQuestion {
+        operation_id: format!("operation-{n}"),
+        ..base.clone()
+    });
+    state.set(many.collect());
+    assert_eq!(state.get().len(), MAX_FOLDER_QUESTIONS);
+    assert_eq!(state.get()[0].operation_id, "operation-0");
+}
+
+/// An answer that differs in anything the phone showed, or that trusts for an
+/// account that is gone, never reaches the app.
+#[test]
+fn only_the_question_that_is_served_can_be_answered() {
+    let state = published();
+    let app = Arc::new(Answered::default());
+    let questions = FolderQuestions::new(Arc::clone(&state), app.clone());
+    let answered = |answer: &FolderAnswer| {
+        questions
+            .answer(answer, &phone(), &PhonePermission::always())
+            .outcome
+    };
+    let gone = &state.get()[1];
+    let gone = FolderAnswer {
+        operation_id: gone.operation_id.clone(),
+        folder: gone.folder.clone(),
+        provider_id: gone.provider_id.clone(),
+        account: gone.account.clone(),
+        trust: true,
+    };
+    for other in [
+        FolderAnswer {
+            operation_id: "operation-9".into(),
+            ..answer()
+        },
+        FolderAnswer {
+            folder: "/Users/dev/clients".into(),
+            ..answer()
+        },
+        FolderAnswer {
+            provider_id: "claude".into(),
+            ..answer()
+        },
+        FolderAnswer {
+            account: None,
+            ..answer()
+        },
+        gone.clone(),
+    ] {
+        assert_eq!(answered(&other), FolderAnswerOutcome::Stale, "{other:?}");
+    }
+    assert!(app.0.lock().unwrap().is_empty());
+
+    let end = FolderAnswer {
+        trust: false,
+        ..gone
+    };
+    for taken in [answer(), end] {
+        assert_eq!(answered(&taken), FolderAnswerOutcome::Trusted);
+    }
+    state.clear();
+    assert_eq!(answered(&answer()), FolderAnswerOutcome::Stale);
+    assert_eq!(app.0.lock().unwrap().len(), 2);
+}
+
+/// Over the real path: a paired phone's catalog carries the questions, and its
+/// answer reaches the app with the name this hub knows the phone by. A hub
+/// where no app publishes any says nothing of them and answers none.
+#[test]
+fn a_paired_phone_is_shown_the_questions_and_its_answer_reaches_the_app() {
+    let app = Arc::new(Answered::default());
+    let questions = FolderQuestions::new(published(), app.clone());
+    let hub = TestHub::start(|services| services.asking_folders(questions));
+
+    let mut stream = hub.ask(HubRequest::Catalog);
+    let catalog = dure_hub_protocol::catalog::read(&mut stream).unwrap();
+    assert_eq!(
+        serde_json::to_value(&catalog.folder_questions).unwrap(),
+        vector()["catalog"]["folder_questions"]
+    );
+    assert!(catalog.folder_answer);
+
+    let request: HubRequest = serde_json::from_value(vector()["request"].clone()).unwrap();
+    let mut stream = hub.ask(request.clone());
+    let result = dure_hub_protocol::folder_question::read(&mut stream).unwrap();
+    assert_eq!(result.outcome, FolderAnswerOutcome::Trusted);
+    let answered = app.0.lock().unwrap();
+    let [(given, by)] = answered.as_slice() else {
+        panic!("{answered:?}");
+    };
+    assert_eq!(given, &answer());
+    assert!(!by.device_id.is_empty() && !by.label.is_empty(), "{by:?}");
+
+    let without = TestHub::start(|services| services);
+    let mut stream = without.ask(HubRequest::Catalog);
+    let catalog = dure_hub_protocol::catalog::read(&mut stream).unwrap();
+    assert!(catalog.folder_questions.is_empty() && !catalog.folder_answer);
+    let mut stream = without.ask(request);
+    assert!(dure_hub_protocol::folder_question::read(&mut stream).is_err());
+}

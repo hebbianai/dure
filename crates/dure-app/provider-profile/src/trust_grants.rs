@@ -17,10 +17,12 @@ use crate::{
 
 /// Where the person answered.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum TrustAnsweredOn {
     /// The app's main window.
     Window,
+    /// The person's own paired phone, by the name and ID it has in Dure.
+    Phone { name: String, device_id: String },
 }
 
 /// One answer that trusted a folder.
@@ -38,11 +40,13 @@ pub struct FolderTrustGrant {
 
 /// Records the person's answer: `grant.folder` is trusted by that provider in
 /// that account and nowhere else, and says whether it wrote. Nothing is written
-/// or recorded where the provider wouldn't have asked.
+/// or recorded where the provider wouldn't have asked. `may_write` is asked
+/// last, under the locks: a phone may have been removed while this waited.
 pub fn grant_folder_trust(
     dure_home: &Path,
     platform_home: &Path,
     grant: &FolderTrustGrant,
+    may_write: impl FnOnce() -> Result<(), String>,
 ) -> Result<bool, String> {
     let (record, settings) = target(dure_home, platform_home, grant)?;
     let folder = Path::new(&grant.folder);
@@ -57,6 +61,7 @@ pub fn grant_folder_trust(
     if (record.read)(&settings, folder)? {
         return Ok(false);
     }
+    may_write()?;
     // Recorded first: trust nobody can take back would be worse than a record
     // of trust that isn't there, which `folder_trust_grants` leaves out.
     ledger.add_grant(grant)?;

@@ -41,7 +41,8 @@ export interface FolderQuestion extends FolderTrustScope {
 
 /** One answer that trusted a folder, as the app keeps it. */
 export interface FolderTrustGrant extends FolderTrustScope {
-	readonly answeredOn: "window";
+	/** The main window, or the person's own paired phone. */
+	readonly answeredOn: "window" | { readonly phone: { readonly name: string; readonly deviceId: string } };
 	readonly atMs: number;
 }
 
@@ -165,6 +166,19 @@ export function subscribeFolderQuestionChanges(
  * Only the main window may. */
 export const giveFolderTrust = ({ folder, provider, account }: FolderTrustScope) =>
 	invoke<void>("folder_trust_give", { question: { folder, provider, account } });
+
+/** What the person calls a question's provider, account and asking Agent. */
+export interface FolderQuestionNames {
+	readonly operationId: string;
+	readonly provider: string;
+	readonly account?: string;
+	readonly askedBy?: string;
+}
+
+/** Names every question that waits, for the person's own paired phones. The
+ * app builds the rest of what a phone shows itself. Only the main window may. */
+export const nameFolderQuestions = (names: readonly FolderQuestionNames[]) =>
+	invoke<void>("folder_question_names", { names });
 
 /** The answers whose trust still stands, oldest first. */
 export const folderTrustGiven = () =>

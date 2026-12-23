@@ -1,0 +1,182 @@
+use dure_provider_profile::folder_trust_grants;
+
+use super::super::tests::Person;
+use super::*;
+
+fn phone() -> AnsweringPhone {
+    AnsweringPhone {
+        device_id: "device-1".into(),
+        label: "Phone".into(),
+    }
+}
+
+/// A start that waits for `folder`, as the backend lists it.
+fn start(operation: &str, folder: &str, provider: &str, account: Option<&str>) -> Value {
+    json!({
+        "operationId": operation, "folder": folder, "providerId": provider,
+        "account": account, "accountGone": false, "agentName": "outside",
+        "parent": null, "askedAtMs": 1,
+    })
+}
+
+fn holding(starts: &[Value]) -> Value {
+    json!({ "schemaVersion": 1, "questions": starts })
+}
+
+fn answer(person: &Person, trust: bool) -> FolderAnswer {
+    FolderAnswer {
+        operation_id: "start-1".into(),
+        folder: person.folder.to_str().unwrap().into(),
+        provider_id: "claude".into(),
+        account: None,
+        trust,
+    }
+}
+
+/// Trust goes to the start the phone showed and to no other; the starts that
+/// waited for the same provider and account may go on with it.
+#[test]
+fn a_phone_trusts_only_the_start_that_waits_now() {
+    let person = Person::new();
+    let homes = (person.dure_home.as_path(), person.home.as_path());
+    let before = person.records();
+    let folder = person.folder.to_str().unwrap();
+    let held = holding(&[
+        start("start-0", "/elsewhere", "claude", None),
+        start("start-1", folder, "claude", None),
+        start("start-2", folder, "claude", Some("claude-work")),
+        start("start-3", folder, "antigravity", None),
+    ]);
+    let always = PhonePermission::always();
+    let trust = answer(&person, true);
+
+    for other in [
+        FolderAnswer {
+            operation_id: "start-9".into(),
+            ..trust.clone()
+        },
+        FolderAnswer {
+            operation_id: "start-0".into(),
+            ..trust.clone()
+        },
+        FolderAnswer {
+            folder: format!("{folder}/"),
+            ..trust.clone()
+        },
+        FolderAnswer {
+            provider_id: "antigravity".into(),
+            ..trust.clone()
+        },
+        FolderAnswer {
+            account: Some("claude-work".into()),
+            ..trust.clone()
+        },
+    ] {
+        assert_eq!(
+            answered(homes, &held, &other, &phone(), &always),
+            Ok(Answered::Stale),
+            "{other:?}"
+        );
+    }
+    for nothing in [holding(&[]), Value::Null] {
+        assert_eq!(
+            answered(homes, &nothing, &trust, &phone(), &always),
+            Ok(Answered::Stale)
+        );
+    }
+    assert_eq!(person.records(), before);
+
+    let given = answered(homes, &held, &trust, &phone(), &always);
+    assert_eq!(
+        given,
+        Ok(Answered::Trusted(vec!["start-1".into(), "start-0".into()]))
+    );
+    assert_ne!(person.records(), before);
+    let grants = folder_trust_grants(homes.0, homes.1).unwrap();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(
+        grants[0].answered_on,
+        TrustAnsweredOn::Phone {
+            name: "Phone".into(),
+            device_id: "device-1".into()
+        }
+    );
+}
+
+/// A start whose account is gone can be ended from the phone, not trusted.
+#[test]
+fn a_start_whose_account_is_gone_can_only_be_ended() {
+    let person = Person::new();
+    let homes = (person.dure_home.as_path(), person.home.as_path());
+    let before = person.records();
+    let mut gone = start("start-1", person.folder.to_str().unwrap(), "claude", None);
+    gone["accountGone"] = json!(true);
+    let held = holding(&[gone]);
+    let always = PhonePermission::always();
+    assert_eq!(
+        answered(homes, &held, &answer(&person, true), &phone(), &always),
+        Ok(Answered::Stale)
+    );
+    assert_eq!(
+        answered(homes, &held, &answer(&person, false), &phone(), &always),
+        Ok(Answered::End("start-1".into()))
+    );
+    assert_eq!(person.records(), before);
+}
+
+/// A phone that was removed while its answer was on the way changes nothing.
+#[test]
+fn a_removed_phone_neither_trusts_nor_ends() {
+    let person = Person::new();
+    let homes = (person.dure_home.as_path(), person.home.as_path());
+    let before = person.records();
+    let held = holding(&[start(
+        "start-1",
+        person.folder.to_str().unwrap(),
+        "claude",
+        None,
+    )]);
+    let removed = PhonePermission::told_by(|| false);
+    for trust in [true, false] {
+        assert_eq!(
+            answered(homes, &held, &answer(&person, trust), &phone(), &removed),
+            Err(ENDED.into()),
+            "trust: {trust}"
+        );
+    }
+    assert_eq!(person.records(), before);
+    assert!(folder_trust_grants(homes.0, homes.1).unwrap().is_empty());
+}
+
+/// The main window adds only names: a question it hasn't named is shown by
+/// what the backend holds.
+#[test]
+fn a_phone_is_shown_what_the_backend_holds() {
+    let mut unlisted = start("start-3", "/work/three", "claude", None);
+    unlisted["parent"] = json!({ "agentId": "agent-7" });
+    let held = holding(&[
+        start("start-1", "/work/one", "claude", Some("claude-work")),
+        start("start-2", "/work/two", "antigravity", None),
+        unlisted,
+    ]);
+    let names: Vec<QuestionNames> = serde_json::from_value(json!([
+        { "operationId": "start-1", "provider": "Claude Code", "account": "Work", "askedBy": "planner" },
+        { "operationId": "start-9", "account": "Other" },
+    ]))
+    .unwrap();
+    let named = names
+        .into_iter()
+        .map(|named| (named.operation_id.clone(), named))
+        .collect();
+    let shown = described(&held, &named);
+    assert_eq!(shown.len(), 3);
+    assert_eq!(shown[0].folder, "/work/one");
+    assert_eq!(shown[0].account_name.as_deref(), Some("Work"));
+    assert_eq!(shown[0].asked_by.as_deref(), Some("planner"));
+    assert_eq!(shown[1].provider_id, "antigravity");
+    assert_eq!((&shown[1].account_name, &shown[1].asked_by), (&None, &None));
+    assert_eq!(shown[1].agent_name, "outside");
+    assert_eq!(shown[0].provider_name.as_deref(), Some("Claude Code"));
+    // The asker is there also where the window doesn't list it.
+    assert_eq!(shown[2].asked_by.as_deref(), Some("agent-7"));
+}

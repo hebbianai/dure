@@ -327,6 +327,7 @@ export const settings: Record<string, string> = {
 	"settings.trustedFolders.title": "信頼したフォルダー",
 	"settings.trustedFolders.desc": "エージェントを開始するために信頼したフォルダーです。取り消すと Dure が追加したものだけが削除され、実行中のエージェントはそのまま続きます。",
 	"settings.trustedFolders.on": "{date} に信頼",
+	"settings.trustedFolders.onPhone": "{date} に {phone} から信頼",
 	"settings.trustedFolders.takeBack": "取り消す",
 	"settings.trustedFolders.takeBackFolder": "{folder} の信頼を取り消す",
 	"settings.trustedFolders.failed": "取り消せませんでした。{error}",

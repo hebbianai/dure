@@ -589,6 +589,11 @@ const handlers: Record<string, Handler> = {
     fail("unsupported_runtime", "The demo has no agent conversations.");
   },
   hub_unwatch: (): boolean => false,
+  // No agent of the demo's computers waits for a folder.
+  hub_folder_answer: (args): never => {
+    hubState(str(args, "id"));
+    fail("hub_protocol", "The demo has no folder to answer about.");
+  },
   // The demo's computers list no server keys, so the phone never answers one.
   hub_ssh_key_answer: (args): never => {
     hubState(str(args, "id"));

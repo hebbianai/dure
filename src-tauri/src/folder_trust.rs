@@ -1,5 +1,6 @@
 //! The person's answers to whether an agent's provider may trust a folder
-//! (#3460): given on the main window's card, listed and taken back in Settings.
+//! (#3460): given on the main window's card or on their own
+//! paired phone ([`phone`]), listed and taken back in Settings.
 //!
 //! Only here does Dure trust a folder on the person's word. The backend that
 //! holds the start back can't, and the CLI's control server has no way here,
@@ -16,6 +17,8 @@ use serde_json::{json, Value};
 use tauri::Manager as _;
 
 use crate::dure_backend_transport::DureBackendTransportState;
+
+pub(crate) mod phone;
 
 /// What the card names: whom the folder would be trusted for.
 #[derive(Clone, Debug, Deserialize)]
@@ -79,6 +82,8 @@ fn give(
     home: &Path,
     held: &Value,
     question: FolderQuestion,
+    answered_on: TrustAnsweredOn,
+    may_write: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     if !is_held(held, &question) {
         return Err(refused(
@@ -93,10 +98,10 @@ fn give(
         provider: question.provider,
         account: question.account,
         folder: question.folder,
-        answered_on: TrustAnsweredOn::Window,
+        answered_on,
         at_ms,
     };
-    dure_provider_profile::grant_folder_trust(dure_home, home, &grant).map(|_| ())
+    dure_provider_profile::grant_folder_trust(dure_home, home, &grant, may_write).map(|_| ())
 }
 
 async fn in_homes<T: Send + 'static>(
@@ -122,7 +127,11 @@ pub(crate) async fn folder_trust_give<R: tauri::Runtime>(
     let held = held_questions(window.app_handle())
         .await
         .map_err(|error| refused("folder_trust_give", &error))?;
-    in_homes(move |dure_home, home| give(&dure_home, &home, &held, question)).await
+    in_homes(move |dure_home, home| {
+        let on = TrustAnsweredOn::Window;
+        give(&dure_home, &home, &held, question, on, || Ok(()))
+    })
+    .await
 }
 
 /// The answers whose trust still stands, oldest first.

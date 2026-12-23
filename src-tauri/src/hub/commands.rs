@@ -75,6 +75,9 @@ pub struct HubState {
     /// The server keys that wait on the person, as the screen of the backend's
     /// hub serves them (`ssh::phone`).
     pub(crate) key_asks: Arc<dure_phone_hub::ssh_key_asks::KeyAskState>,
+    /// The starts that wait for the person to trust their folder, as that hub
+    /// serves them (`folder_trust::phone`).
+    pub(crate) folder_questions: Arc<dure_phone_hub::folder_questions::FolderQuestionState>,
     /// Who tells each Host's own phone hub the person's choices next.
     pub(super) host_turns: super::host_hub::HostTurns,
     /// The removed phones this run could not write down.

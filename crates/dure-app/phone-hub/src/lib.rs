@@ -43,6 +43,7 @@ pub mod devices;
 mod dispatch;
 pub mod file_diff;
 pub mod folder_browser;
+pub mod folder_questions;
 pub mod git_status;
 pub mod host;
 pub mod identity;

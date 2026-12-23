@@ -524,6 +524,15 @@ pub struct HubCatalog {
     /// the desktop app that keeps the asks is there to answer it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ssh_key_answer: bool,
+    /// Starts that wait for the person to trust their folder, for this hub's
+    /// own paired phones only (`folder_question.rs`, #3460). An older phone
+    /// ignores the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folder_questions: Vec<crate::folder_question::HubFolderQuestion>,
+    /// Whether this hub takes [`crate::hello::HubRequest::FolderAnswerV1`]:
+    /// the desktop app that writes the trust is there to answer it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folder_answer: bool,
     /// The remote boxes this computer read rows from for this catalog, each
     /// with the account it reached the box as ([`HubBox`], #2247). Absent
     /// from older computers; an older phone ignores it.
@@ -1288,6 +1297,8 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
             personal: None,
             agent_spawn: None,
             boxes: Vec::new(),

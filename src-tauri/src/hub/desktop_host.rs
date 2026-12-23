@@ -308,7 +308,7 @@ impl TransportBackend {
 
 /// Wait for `work` for `within`. Past that it goes on by itself
 /// ([`TransportBackend::wait`]).
-pub(super) fn wait_for<T: Send + 'static>(
+pub(crate) fn wait_for<T: Send + 'static>(
     within: Duration,
     work: impl Future<Output = Result<T, BackendFailure>> + Send + 'static,
 ) -> Result<T, BackendFailure> {

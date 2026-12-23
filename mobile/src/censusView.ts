@@ -18,8 +18,9 @@ import { t } from "./i18n";
 import { silentComputers } from "./homeProjection";
 import { renderSilentComputerNotice } from "./homeSessionRow";
 import { type PhoneUpdateActions, renderPhoneUpdateLine } from "./phoneUpdateView";
+import type { HomeAskAnswers } from "./homeAsk";
+import type { FolderCard } from "./homeFolderQuestion";
 import type { KeyAskCard } from "./homeKeyAsk";
-import type { HomeKeyAskAnswers } from "./homeKeyAskAnswer";
 import type { ChatRequestAnswer } from "./agentChatPending";
 import type { AgentChatAnswer, AgentChatPending } from "./agentChatPendingWire";
 import type { ApprovalAnswer } from "./chat";
@@ -39,7 +40,7 @@ import {
   type WorkFootModel,
   type WorkRowsModel,
 } from "./workListView";
-import { placeWaits, renderKeyAsks, shownKeys, waitShown } from "./workWaits";
+import { placeWaits, renderComputerAsks, waitShown } from "./workWaits";
 
 export interface CensusModel {
   /**
@@ -81,7 +82,9 @@ export interface CensusModel {
   /** This phone's answers to chat-owned agent requests, by `needsYouKey`. */
   readonly chatAnswers?: Readonly<Record<string, ChatRequestAnswer>>;
   /** Home's answers to server keys, each under its card (`keyAskKey`). */
-  readonly keyAnswers?: HomeKeyAskAnswers;
+  readonly keyAnswers?: HomeAskAnswers;
+  /** The same for folders an agent waits to start in (`folderCardKey`). */
+  readonly folderAnswers?: HomeAskAnswers;
   /** What each computer's agents said to the person (`personalInbox.ts`). */
   readonly said?: readonly RecentSource[];
   /** A conversation the person just started with New (`homeListing.started`):
@@ -135,6 +138,8 @@ export interface CensusActions extends PhoneUpdateActions {
   readonly answerChat?: (card: NeedsYouCard, requestId: string, answer: AgentChatAnswer) => void;
   /** Accept or decline a server key on its computer, past the owner check. */
   readonly answerKey?: (card: KeyAskCard, accept: boolean) => void;
+  /** Trust a folder or end the start that waits for it, as for a key. */
+  readonly answerFolder?: (card: FolderCard, trust: boolean) => void;
   /** Search opened, closed, or took another scope. */
   readonly search?: (search: WorkSearch | undefined) => void;
   /** The words in Search changed: kept without a redraw. */
@@ -220,14 +225,17 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions, now
   // it is about this phone, not about these rows.
   const update = renderPhoneUpdateLine(model.hubs, model.unread?.outdated ?? [], actions);
   if (update) body.append(update);
-  const keys = { cards: projected.keys, answers: model.keyAnswers ?? {} };
+  const computerAsks = {
+    keys: { cards: projected.keys, answers: model.keyAnswers ?? {} },
+    folders: { cards: projected.folders, answers: model.folderAnswers ?? {} },
+  };
   placeWaits(
     workItems(list).flatMap((item) =>
       item.card && waitShown(item.card, rowsModel.approvalAnswers, rowsModel.chatAnswers) ? [item.card] : [],
     ),
-    shownKeys(keys),
+    computerAsks,
   );
-  const asks = renderKeyAsks(keys, actions.answerKey);
+  const asks = renderComputerAsks(computerAsks, actions);
   if (asks.length) {
     const held = element("ul", "work-rows");
     held.dataset.list = "keys";

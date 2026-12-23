@@ -7,6 +7,7 @@ use super::wire::{self, Detached, Greeting, Refusal, Stream};
 use super::*;
 use crate::alerts::AlertRules;
 use crate::box_access::BoxAccess;
+use crate::folder_questions::{AnsweringPhone, FolderAnswers, FolderQuestionState};
 use crate::host::ListedBox;
 use crate::layout::{LayoutState, ServerBox, SidebarLayout};
 use crate::permission::Asks;
@@ -14,6 +15,9 @@ use crate::roundtrip::Deliver;
 use crate::ssh_key_asks::{KeyAnswers, KeyAskState};
 use crate::start_agent::LaunchOfferState;
 use crate::terminal_width::{Observation, Route, Snapshot, TerminalWidths};
+use dure_hub_protocol::folder_question::{
+    FolderAnswer, FolderAnswerOutcome, HubFolderAnswerResult, HubFolderQuestion,
+};
 use dure_hub_protocol::frame;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::offer::HostMachine;
@@ -146,6 +150,14 @@ impl Published for Recorded {
     fn ssh_key_asks(&self, asks: Vec<HubSshKeyAsk>) {
         let hosts: Vec<&str> = asks.iter().map(|ask| ask.host_id.as_str()).collect();
         self.add(format!("asks {}", hosts.join(",")));
+    }
+
+    fn folder_questions(&self, questions: Vec<HubFolderQuestion>) {
+        let starts: Vec<&str> = questions
+            .iter()
+            .map(|question| question.operation_id.as_str())
+            .collect();
+        self.add(format!("folders {}", starts.join(",")));
     }
 
     fn screen_left(&self) {
@@ -436,6 +448,7 @@ fn each_attachment_is_told_what_the_main_window_published_so_far() {
             &sidebar,
             &offer,
             &KeyAskState::default(),
+            &FolderQuestionState::default(),
             false,
         );
         attachment
@@ -476,6 +489,7 @@ fn the_hub_hears_a_server_s_account_once_the_app_proved_it() {
         &sidebar,
         &LaunchOfferState::default(),
         &KeyAskState::default(),
+        &FolderQuestionState::default(),
         false,
     );
     let proved = |profiles: &[&str]| {
@@ -541,7 +555,14 @@ fn each_attachment_is_told_the_keys_that_wait_on_the_person() {
         let (attachment, _) = hub.attach(echoing());
         let attachment = Arc::new(attachment);
         desktop.attaching();
-        desktop.attached(&attachment, &sidebar, &offer, &asks, false);
+        desktop.attached(
+            &attachment,
+            &sidebar,
+            &offer,
+            &asks,
+            &FolderQuestionState::default(),
+            false,
+        );
         attachment
     };
     let told = |what: &[&str]| {
@@ -623,6 +644,113 @@ fn a_phones_key_answer_is_answered_by_the_screen() {
     assert_eq!(*screen.answered.lock().unwrap(), [answer]);
 }
 
+fn folder_question(operation_id: &str) -> HubFolderQuestion {
+    HubFolderQuestion {
+        operation_id: operation_id.into(),
+        folder: "/Users/dev/outside".into(),
+        provider_id: "claude".into(),
+        account: None,
+        provider_name: None,
+        account_name: None,
+        agent_name: "outside".into(),
+        asked_by: None,
+        account_gone: false,
+    }
+}
+
+/// The starts that wait for a folder's trust go to the hub on each change and
+/// again on each attachment, as the server keys do.
+#[test]
+fn each_attachment_is_told_the_starts_that_wait_for_a_folder() {
+    let hub = Hub::hosting();
+    let desktop = DesktopScreen::default();
+    let questions = FolderQuestionState::default();
+    let attach = || {
+        let (attachment, _) = hub.attach(echoing());
+        let attachment = Arc::new(attachment);
+        desktop.attaching();
+        desktop.attached(
+            &attachment,
+            &LayoutState::default(),
+            &LaunchOfferState::default(),
+            &KeyAskState::default(),
+            &questions,
+            false,
+        );
+        attachment
+    };
+    let told = |what: &[&str]| {
+        until(&format!("{what:?}"), || hub.recorded.told() == what);
+        hub.recorded.take();
+    };
+
+    let first = attach();
+    desktop.publish_folder_questions(&questions, vec![folder_question("start-1")]);
+    told(&["folders start-1"]);
+    drop(first);
+    told(&["left"]);
+
+    desktop.publish_folder_questions(&questions, vec![folder_question("start-2")]);
+    let _second = attach();
+    told(&["folders start-2"]);
+}
+
+/// A screen that trusts the folder of each answer, and records them.
+#[derive(Default)]
+struct FolderScreen(Mutex<Vec<(FolderAnswer, AnsweringPhone)>>);
+
+impl Answers for FolderScreen {
+    fn serves(&self) -> Vec<String> {
+        vec![wire::FOLDER_ANSWER.into()]
+    }
+
+    fn answer(&self, serves: &str, stream: UnixStream) {
+        assert_eq!(serves, wire::FOLDER_ANSWER);
+        folder_questions::answer_folder(stream, |answer, phone, _| {
+            let mut answered = self.0.lock().unwrap();
+            answered.push((answer.clone(), phone.clone()));
+            HubFolderAnswerResult::new(FolderAnswerOutcome::Trusted)
+        });
+    }
+
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<ListedBox, String> {
+        panic!("no remote box is listed")
+    }
+
+    fn terminal_widths(&self, _: Snapshot) {}
+}
+
+/// A phone's answer about a folder reaches the attached screen with the phone
+/// it came from. With no screen nothing is trusted, and the phone hears so.
+#[test]
+fn a_phones_folder_answer_is_answered_by_the_screen() {
+    let hub = Hub::hosting();
+    let answers = folder_questions::ScreenFolderAnswers::new(Arc::clone(&hub.link));
+    let answer = FolderAnswer {
+        operation_id: "start-1".into(),
+        folder: "/Users/dev/outside".into(),
+        provider_id: "claude".into(),
+        account: None,
+        trust: true,
+    };
+    let phone = AnsweringPhone {
+        device_id: "device-1".into(),
+        label: "Phone".into(),
+    };
+    let answered = || {
+        let permission = crate::permission::PhonePermission::always();
+        answers.answer(&answer, &phone, &permission)
+    };
+
+    assert_eq!(answered().outcome, FolderAnswerOutcome::Refused);
+
+    let screen = Arc::new(FolderScreen::default());
+    let (_attachment, _) = hub.attach(screen.clone());
+    until("the screen attached", || hub.link.attached());
+    assert_eq!(answered().outcome, FolderAnswerOutcome::Trusted);
+    assert_eq!(*screen.0.lock().unwrap(), [(answer.clone(), phone.clone())]);
+}
+
 /// The person's alert rules go to a hub that takes them, on each change and
 /// again on each attachment, and never to a hub that does not.
 #[test]
@@ -639,6 +767,7 @@ fn each_attachment_that_takes_the_alert_rules_is_told_them() {
             &sidebar,
             &offer,
             &KeyAskState::default(),
+            &FolderQuestionState::default(),
             takes,
         );
         attachment
@@ -693,6 +822,7 @@ fn a_hubs_layout_names_a_remote_box_and_how_to_reach_it_comes_beside() {
             &sidebar,
             &offer,
             &KeyAskState::default(),
+            &FolderQuestionState::default(),
             false,
         );
         attachment
@@ -752,6 +882,7 @@ fn nothing_is_told_again_before_anything_was_published() {
         &sidebar,
         &LaunchOfferState::default(),
         &KeyAskState::default(),
+        &FolderQuestionState::default(),
         false,
     );
     desktop.publish_layout_again(&sidebar);

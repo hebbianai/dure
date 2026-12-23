@@ -83,7 +83,9 @@ function TrustedFolder({
 						names.account
 							? t("agents.folderTrust.account", { account: names.account })
 							: t("agents.folderTrust.ownLogin"),
-						t("settings.trustedFolders.on", { date }),
+						grant.answeredOn === "window"
+							? t("settings.trustedFolders.on", { date })
+							: t("settings.trustedFolders.onPhone", { date, phone: grant.answeredOn.phone.name }),
 					].join(" · ")}
 				</p>
 			</div>

@@ -12,6 +12,9 @@ use crate::conversation::{
     ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
     TranscriptRequest,
 };
+use crate::folder_questions::{
+    AnsweringPhone, FolderAnswers, FolderQuestionState, FolderQuestions,
+};
 use crate::host::remote_box_tests::{RowsOnly, sessions_reaching};
 use crate::personal::PersonalBackend;
 use crate::roundtrip::Deliver;
@@ -29,6 +32,9 @@ use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
 use dure_hub_protocol::conversation::{
     ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
     HubConversationTranscriptResult,
+};
+use dure_hub_protocol::folder_question::{
+    FolderAnswer, FolderAnswerOutcome, HubFolderAnswerResult, HubFolderQuestion,
 };
 use dure_hub_protocol::hello::{HubRequest, SourceControlAction};
 use dure_hub_protocol::personal::{PersonalCommand, encode_command};
@@ -113,6 +119,7 @@ kinds! {
     PersonalWatchV1 => Read,
     AgentApprovalAnswerV1 => Write,
     SshKeyAnswerV1 => Write,
+    FolderAnswerV1 => Write,
     SetAgentSettingV1 => Write,
     RemoveAgentV1 => Write,
     MarkAgentReadV1 => Write,
@@ -261,6 +268,18 @@ impl KeyAnswers for Sides {
     }
 }
 
+impl FolderAnswers for Sides {
+    fn answer(
+        &self,
+        answer: &FolderAnswer,
+        _: &AnsweringPhone,
+        permission: &PhonePermission,
+    ) -> HubFolderAnswerResult {
+        self.write(answer.folder.clone(), permission);
+        HubFolderAnswerResult::new(FolderAnswerOutcome::Stale)
+    }
+}
+
 impl AgentReads for Sides {
     fn mark(
         &self,
@@ -339,6 +358,16 @@ fn key_answer() -> SshKeyAnswer {
         fingerprint: "SHA256:key".into(),
         since: "1".into(),
         accept: true,
+    }
+}
+
+fn folder_answer() -> FolderAnswer {
+    FolderAnswer {
+        operation_id: "start".into(),
+        folder: "/Users/dev/outside".into(),
+        provider_id: "claude".into(),
+        account: None,
+        trust: true,
     }
 }
 
@@ -523,6 +552,12 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             &[],
         ),
         with(
+            HubRequest::FolderAnswerV1 {
+                answer: folder_answer(),
+            },
+            &[],
+        ),
+        with(
             HubRequest::SetAgentSettingV1 {
                 agent_id: id("agent"),
                 setting: AgentSetting::NotificationsMuted { muted: true },
@@ -587,6 +622,19 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         asked_by: None,
         plain: true,
     }]);
+    let folders = Arc::new(FolderQuestionState::default());
+    let folder = folder_answer();
+    folders.set(vec![HubFolderQuestion {
+        operation_id: folder.operation_id,
+        folder: folder.folder,
+        provider_id: folder.provider_id,
+        account: None,
+        provider_name: None,
+        account_name: None,
+        agent_name: "outside".into(),
+        asked_by: None,
+        account_gone: false,
+    }]);
     let mut sessions = sessions_reaching(Arc::new(RowsOnly));
     sessions.local = Arc::new(crate::session_file::OneSession("standalone_abc"));
     let hub = TestHub::start(|services| {
@@ -597,6 +645,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         };
         services
             .asking_keys(KeyAsks::new(asked, sides.clone()))
+            .asking_folders(FolderQuestions::new(folders, sides.clone()))
             .browsing_folders_in(home.path().to_path_buf())
             .saving_attachments_in(home.path().join("attachments"))
             .launching(sides.clone(), Arc::default())

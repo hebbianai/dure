@@ -24,8 +24,9 @@ import type { HubSessions } from "./allSessions";
 import { startApp } from "./app";
 import { type ApprovalGate, createApprovalGate } from "./approvalGate";
 import { keyAskCards, keyAskKey, type KeyAskCard, readableName } from "./homeKeyAsk";
-import { answerHomeKeyAsk, type HomeKeyAskAnswers } from "./homeKeyAskAnswer";
-import { renderKeyAsks } from "./workWaits";
+import { answerHomeAsk, type HomeAskAnswers, type HomeAskPort } from "./homeAsk";
+import { homeKeyAsk } from "./homeKeyAskAnswer";
+import { renderComputerAsks } from "./workWaits";
 import { t } from "./i18n";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import {
@@ -52,6 +53,9 @@ function ask(patch: Partial<HubKeyAsk> = {}): HubKeyAsk {
 function hub(id: string, asks: HubKeyAsk[], reachable = true): HubSessions {
 	return { hubId: id, hubLabel: `Mac ${id}`, reachable, sessions: [], keyAsks: asks };
 }
+
+const answerHomeKeyAsk = (card: KeyAskCard, accept: boolean, port: HomeAskPort) =>
+	answerHomeAsk(homeKeyAsk, card, accept, port);
 
 const buttonsOf = (root: ParentNode) =>
 	[...root.querySelectorAll(".key-ask button")].map((button) => button.textContent);
@@ -87,8 +91,9 @@ describe("keyAskCards", () => {
 describe("the key card", () => {
 	/** The keys as home draws them above its rows, or nothing when none
 	 * waits. */
-	const draw = (asks: HubKeyAsk[], answers: HomeKeyAskAnswers = {}, answerKey = vi.fn()) => {
-		const cards = renderKeyAsks({ cards: keyAskCards([hub("a", asks)]), answers }, answerKey);
+	const draw = (asks: HubKeyAsk[], answers: HomeAskAnswers = {}, answerKey = vi.fn()) => {
+		const keys = { cards: keyAskCards([hub("a", asks)]), answers };
+		const cards = renderComputerAsks({ keys, folders: { cards: [], answers: {} } }, { answerKey });
 		const list = document.createElement("ul");
 		list.className = "work-rows";
 		list.dataset.list = "keys";
@@ -162,11 +167,11 @@ describe("the key card", () => {
 describe("answerHomeKeyAsk", () => {
 	const card: KeyAskCard = { hubId: "a", hubLabel: "A", ask: ask() };
 	function port(send: (...args: unknown[]) => Promise<unknown>) {
-		let answers: HomeKeyAskAnswers = {};
+		let answers: HomeAskAnswers = {};
 		const admitted: boolean[] = [];
 		return {
 			answers: () => answers,
-			update: (next: HomeKeyAskAnswers) => {
+			update: (next: HomeAskAnswers) => {
 				answers = next;
 			},
 			gate: (accept: boolean): ApprovalGate => {

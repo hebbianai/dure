@@ -1,0 +1,30 @@
+/* Whether a provider may trust a folder (`homeFolderQuestion.ts`): the whole
+ * path on the sunken block the request text uses. */
+
+.folder-ask__path {
+  display: block;
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface-sunken);
+  color: var(--foreground);
+  font: 400 calc(12 * var(--type))/1.3334 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.folder-ask__name {
+  display: inline-block;
+  max-width: 100%;
+}
+
+/* The account and who asked, in the secondary tone of the computer's label. */
+.folder-ask__line {
+  margin: 6px 0 0;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.folder-ask__effect {
+  margin: 6px 0 0;
+}

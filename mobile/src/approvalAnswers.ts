@@ -1,9 +1,10 @@
 /**
- * The one way an answer to what an agent or a server key asks leaves this
- * phone: Allow, Deny, and a key's accept or decline. Removing an agent, which
+ * The one way an answer to what an agent, a server key or a folder asks leaves
+ * this phone: Allow, Deny, a key's accept or decline, and whether a folder is
+ * trusted. Removing an agent, which
  * can't be taken back, leaves the same way. Each goes through an
  * `ApprovalGate`, which asks for the owner by the person's setting, or for a
- * key's accept every time. `undefined`: the sheet did not pass, so nothing was
+ * key's accept and a folder's Trust every time. `undefined`: the sheet did not pass, so nothing was
  * sent.
  *
  * Only this module calls the commands that answer; `approvalAnswers.test.ts`
@@ -14,6 +15,7 @@
 import { type AgentRemoveOutcome, agentRemoveCommands } from "./agentRemoveWire";
 import type { ApprovalGate } from "./approvalGate";
 import { type AgentChatAction, type AgentChatActionAnswer, type AgentChatTarget, ipc } from "./ipc";
+import { folderQuestionCommands, type HubFolderAnswerResult } from "./folderQuestionWire";
 import { type HubKeyAnswerResult, keyAskCommands } from "./keyAskWire";
 
 /** `send` once `gate` lets the answer to `approvalId` go. */
@@ -72,6 +74,15 @@ export function sendKeyAnswer(
 	...answer: Parameters<typeof keyAskCommands.hubSshKeyAnswer>
 ): Promise<HubKeyAnswerResult | undefined> {
 	return past(gate, key, () => keyAskCommands.hubSshKeyAnswer(...answer));
+}
+
+/** Trusts the folder an agent waits to start in, or ends that start. */
+export function sendFolderAnswer(
+	gate: ApprovalGate,
+	key: string,
+	...answer: Parameters<typeof folderQuestionCommands.hubFolderAnswer>
+): Promise<HubFolderAnswerResult | undefined> {
+	return past(gate, key, () => folderQuestionCommands.hubFolderAnswer(...answer));
 }
 
 /** Removes an agent on its computer. A retry of the press the owner already
