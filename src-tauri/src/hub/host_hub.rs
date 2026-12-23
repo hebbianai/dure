@@ -339,7 +339,7 @@ impl<R: PhoneHubRequests> HostHub<R> {
             key,
             signature,
         } = sign(&server_id)
-            .map_err(|why| HostHubFailure::new("phone_answers_key_unavailable", why))?;
+            .map_err(|why| HostHubFailure::new("host_hub_computer_not_ready", why))?;
         let body = json!({
             "deviceId": device_id,
             "allow": allow,

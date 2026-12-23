@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDocumentVisible } from "@/components/common/useDocumentVisible";
-import { hubDevices, type PairedDevice } from "@/lib/ipc/system";
+import { hubDevices } from "@/lib/ipc/system";
 import {
 	clearMaintenanceLaneInterval,
 	setMaintenanceLaneInterval,

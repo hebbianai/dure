@@ -231,11 +231,11 @@ describe("the phones that wait", () => {
 		const { server, ...device } = onServer({ device_id: "device_9", answers_declined: true });
 		const row = <DeviceRow device={device} server={server} remove={undefined} removing={undefined} />;
 		for (const outcome of ["answered", "failed"] as const) {
-			render(row);
+			const { unmount } = render(row);
 			await act(async () => {
 				fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.answers.ask") }));
 			});
-			cleanup();
+			unmount();
 			expect(result.current.phones).toEqual([{ ...device, server }, phone()]);
 			await act(async () => result.current[outcome]({ ...device, server }));
 			expect(result.current.phones).toEqual([phone()]);

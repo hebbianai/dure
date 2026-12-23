@@ -147,11 +147,12 @@ pub(crate) async fn hub_host_phone_answers<R: tauri::Runtime>(
     device_id: String,
     allow: bool,
 ) -> Result<(), HostHubFailure> {
+    // Refusal harm (access): a phone answered for the person before they allowed it (#3697).
     crate::folder_trust::main_window_only(&window, "hub_host_phone_answers")
         .map_err(|why| HostHubFailure::new("phone_answers_refused", why))?;
     let app = window.app_handle();
     let app_data = super::commands::hub_root(app)
-        .map_err(|why| HostHubFailure::new("phone_answers_key_unavailable", why))?;
+        .map_err(|why| HostHubFailure::new("host_hub_computer_not_ready", why))?;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
