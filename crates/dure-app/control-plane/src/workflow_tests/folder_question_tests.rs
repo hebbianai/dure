@@ -338,3 +338,86 @@ async fn dont_trust_ends_only_that_start() {
     assert_ne!(left[0]["operationId"], asked[1]["operationId"]);
     assert_eq!(state.store.held_agent_starts().await.unwrap().len(), 1);
 }
+
+/// A backend whose Codex Chat ends as soon as it runs, and trusts nothing yet.
+async fn untrusting_chat() -> Untrusting {
+    let mut on = untrusting().await;
+    on.state.agent_providers =
+        Arc::new(provider_extension::test_codex_structured_agent_provider_registry());
+    install_codex_chat(&on._root, &mut on.state, "#!/bin/sh\nexit 1\n");
+    on
+}
+
+fn chat(key: &str, place: Value) -> Value {
+    let mut request = note(key, place);
+    request
+        .as_object_mut()
+        .unwrap()
+        .remove("interactionPreference");
+    request
+}
+
+/// A provider that runs a Chat may ask nobody about the folder.
+#[tokio::test]
+async fn a_chat_in_an_untrusted_folder_waits_for_the_same_question() {
+    use dure_app::AgentTimelineStore as _;
+
+    let on = untrusting_chat().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let place = json!({"kind":"folder","path":on.folder});
+    let waiting = start(state, chat("goes-on", place.clone())).await.unwrap();
+    let recovery = &waiting["receipt"]["recovery"];
+    assert_eq!(recovery["error_code"], WAITING, "{waiting}");
+    assert_eq!(recovery["stage"], "structured_launch", "{waiting}");
+    start(state, chat("ends", place)).await.unwrap();
+    let asked = questions(state).await;
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0]["folder"], json!(on.folder));
+    assert_eq!(asked[0]["providerId"], "codex");
+
+    // Going on answers nothing, also after the launch was cut off before its
+    // provider ran.
+    let run = cut_off(state, "goes-on").await;
+    let agent = &run.plan.agent_id;
+    assert_eq!(state.folder_questions.hold(state, &run).await, Ok(true));
+    let same = settle(state, &asked[0], "go_on").await.unwrap();
+    assert_eq!(same["receipt"]["recovery"]["error_code"], WAITING, "{same}");
+    let bound = state.store.agent_interaction_for_agent(agent).await;
+    assert!(bound.unwrap().is_none(), "no Chat runs before the answer");
+
+    let ended = settle(state, &asked[1], "end").await.unwrap();
+    assert_eq!(ended["receipt"]["terminalCode"], DECLINED, "{ended}");
+    on.given.store(true, Ordering::SeqCst);
+    let launched = settle(state, &asked[0], "go_on").await.unwrap();
+    assert_ne!(launched["receipt"]["recovery"]["error_code"], WAITING);
+    let bound = state.store.agent_interaction_for_agent(agent).await;
+    assert!(bound.unwrap().is_some(), "{launched}");
+    assert!(questions(state).await.is_empty());
+
+    // Its provider may run now, so it is not held again.
+    on.given.store(false, Ordering::SeqCst);
+    let run = cut_off(state, "goes-on").await;
+    assert_eq!(state.folder_questions.hold(state, &run).await, Ok(false));
+}
+
+/// Nobody is asked about the empty folder Dure made for one Chat, nor about
+/// this computer's folder for a Chat that runs in the cloud.
+#[tokio::test]
+async fn a_chat_that_works_in_no_folder_of_the_persons_does_not_wait() {
+    let on = untrusting_chat().await;
+    let state = &on.state;
+    let _project = super::super::child_result_delivery_tests::register_child_project(state).await;
+    let _app = state.folder_questions.changes().feed();
+    let own = start(state, chat("own", json!({"kind":"no_project"})))
+        .await
+        .unwrap();
+    assert_ne!(own["receipt"]["recovery"]["error_code"], WAITING, "{own}");
+
+    let project = json!({"kind":"project","projectId":"child-result-project"});
+    let mut cloud = chat("cloud", project);
+    cloud["worktree"] = json!({"kind":"cloud"});
+    let cloud = start(state, cloud).await.unwrap();
+    assert_ne!(cloud["receipt"]["recovery"]["error_code"], WAITING);
+    assert!(questions(state).await.is_empty());
+}

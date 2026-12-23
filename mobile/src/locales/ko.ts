@@ -1,5 +1,6 @@
 /** Korean translations for semantic message IDs. */
 export const ko: Record<string, string> = {
+  "new.folderWaiting": "이 휴대폰의 홈이나 컴퓨터의 Dure에서 폴더를 신뢰할지 답하면 에이전트가 시작됩니다.",
   "new.runBlocked": "내용을 저장했지만 실행에 조치가 필요합니다. 컴퓨터에서 복구 상태를 확인한 뒤 여기서 다시 확인하세요.",
   "new.errorDetails": "오류 상세",
   "agents.quickDispatch.claudeChanged": "{host}의 Claude 프로그램이 Dure가 설치한 뒤에 바뀌어서 실행하지 않습니다. 다시 내려받으려면 그 컴퓨터에서 이 폴더를 지우고 다시 시도하세요:\n{folder}",

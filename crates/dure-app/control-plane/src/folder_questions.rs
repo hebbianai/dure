@@ -10,16 +10,16 @@ use std::path::Path;
 
 use dure_app::{
     AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
-    AgentSpawnRecoveryDirectiveV1, HeldAgentStartV1, OperationIdV1,
+    AgentSpawnLaunchPlanV1, AgentSpawnRecoveryDirectiveV1, AgentSpawnWorktreePolicyV1,
+    HeldAgentStartV1, OperationIdV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agent_change_feed::AgentChangeTopic;
-use crate::agent_spawn_discard::{discard_as, terminal_left};
+use crate::agent_spawn_discard::{discard_as, left_nothing};
 use crate::agent_spawn_parents::run_parents;
 use crate::agent_spawn_support::store_error;
-use crate::managed_launch_left::LaunchLeft;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply};
 
 pub(crate) const LIST: &str = "agent_spawn.folder_questions";
@@ -74,10 +74,24 @@ impl FolderQuestions {
             receipt.recovery,
             AgentSpawnRecoveryDirectiveV1::InspectBeforeRetry { .. }
         );
-        if cut_off && terminal_left(state, receipt).await != Some(LaunchLeft::Nothing) {
+        if cut_off && !left_nothing(state, receipt).await {
             return Ok(false);
         }
         let request = &receipt.plan.request;
+        // A cloud run works in no folder of this computer. In the folder Dure
+        // made for this one agent there is nothing yet to ask about; a terminal
+        // there would stop at its provider's own dialog instead.
+        let chat = matches!(
+            receipt.plan.launch,
+            AgentSpawnLaunchPlanV1::StructuredProtocol
+        );
+        let own_folder =
+            receipt.plan.authority.project_id.as_str() == receipt.plan.agent_id.as_str();
+        if chat
+            && (own_folder || matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. }))
+        {
+            return Ok(false);
+        }
         Ok(
             (self.changes.followed() || held(state, &receipt.operation_id).await?.is_some())
                 && state

@@ -419,6 +419,7 @@ async fn exact_resume_adopts_the_source_workspace_through_the_shared_acquirer() 
         hold_untrusted_folder: false,
         launch: AgentSpawnLaunchExecution::StructuredProtocol {
             launcher: &launcher,
+            provider_state_preparer: &FIXTURE_PROVIDER_STATE_PREPARER,
         },
     };
 
@@ -505,6 +506,7 @@ async fn structured_spawn_uses_one_chat_runtime_and_typed_prompt_effect() {
         hold_untrusted_folder: false,
         launch: AgentSpawnLaunchExecution::StructuredProtocol {
             launcher: &launcher,
+            provider_state_preparer: &FIXTURE_PROVIDER_STATE_PREPARER,
         },
     };
 
@@ -784,6 +786,7 @@ async fn apply_codex(
         hold_untrusted_folder: false,
         launch: AgentSpawnLaunchExecution::StructuredProtocol {
             launcher: &launcher,
+            provider_state_preparer: &FIXTURE_PROVIDER_STATE_PREPARER,
         },
     };
 

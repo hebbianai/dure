@@ -80,6 +80,7 @@ async fn spawn_with_registration(provider: &str, registered: bool, native: bool)
     if !native {
         context.launch = AgentSpawnLaunchExecution::StructuredProtocol {
             launcher: &structured,
+            provider_state_preparer: &FIXTURE_PROVIDER_STATE_PREPARER,
         };
     }
     let succeeded = apply(

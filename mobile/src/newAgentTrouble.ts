@@ -1,6 +1,6 @@
 /** What New says of a start that needs the person, with its facts behind a fold. */
 import { asRecord } from "@/lib/payloadGuards";
-import { startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
+import { FOLDER_WAITING, startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
 import { t } from "./i18n";
 import type { NewResult } from "./newAgent";
 
@@ -35,6 +35,8 @@ export function newAgentTrouble(
 			// A kept start keeps its account.
 			sameAccount: true,
 		};
+		// Nothing failed: Home asks about the folder, as the computer does.
+		if (step.errorCode === FOLDER_WAITING) return { next: t("new.folderWaiting") };
 		return {
 			said: startStepSentence(step, computer, t),
 			next,

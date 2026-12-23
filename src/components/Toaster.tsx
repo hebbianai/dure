@@ -7,6 +7,7 @@ import {
 } from "@/components/agents/AgentUpdateNotice";
 import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
 import { FolderQuestionPhones } from "@/components/agents/FolderQuestionPhones";
+import { FilePath } from "@/components/common/FilePath";
 import { UpdateNoticeQueue } from "@/components/common/UpdateNoticeQueue";
 import { RestartPreparationNotice } from "@/components/common/RestartPreparationNotice";
 import {
@@ -42,6 +43,19 @@ import { useModalOpen } from "@/lib/ui/modalPresence";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { cn } from "@/lib/utils";
 import { isMainWindow } from "@/lib/workspace/window/windows";
+
+/** A report's words, its file path set as every other path is. */
+function ToastText({ text, path }: ToastItem) {
+  const at = path ? text.indexOf(path) : -1;
+  if (!path || at < 0) return text;
+  return (
+    <>
+      {text.slice(0, at)}
+      <FilePath path={path} />
+      {text.slice(at + path.length)}
+    </>
+  );
+}
 
 /** The brief-toast column. `className` places it: the main window puts it
  * inside the workspace `<main>` (absolute, so "centre" is the workspace's
@@ -125,7 +139,7 @@ export function BriefToasts({
               failure && "pointer-events-auto select-text",
             )}
           >
-            {toast.text}
+            <ToastText {...toast} />
           </Alert>
         );
       })}

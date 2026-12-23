@@ -2666,7 +2666,10 @@ async fn apply_agent_spawn_once(
                 let launcher = structured_launcher
                     .as_ref()
                     .ok_or_else(|| "agent_spawn_structured_runtime_unavailable".to_string())?;
-                agent_spawn_apply::AgentSpawnLaunchExecution::StructuredProtocol { launcher }
+                agent_spawn_apply::AgentSpawnLaunchExecution::StructuredProtocol {
+                    launcher,
+                    provider_state_preparer: state.credential_profiles.as_ref(),
+                }
             }
         };
         Some(agent_spawn_apply::AgentSpawnExecution {
