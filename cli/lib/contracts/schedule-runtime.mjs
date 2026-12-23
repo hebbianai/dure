@@ -1,3 +1,5 @@
+import { resumeLoginFailure } from "./agent-login-failures.mjs";
+
 export const SCHEDULE_RUNTIME_CAPABILITY = "schedule.runtime_observation_v1";
 
 const ATTENTION = ["none", "input_required", "approval_required", "error"];
@@ -41,7 +43,12 @@ export function scheduleRuntimeStatus(runtime) {
     if (conversation) {
       if (conversation.attention === "input_required") return "inputRequired";
       if (conversation.attention === "approval_required") return "approvalRequired";
-      if (conversation.attention === "error") return "turnFailed";
+      // An error beside the own login its queued prompt waits on is a
+      // sign-in, as for a terminal run (#2662). A code this client doesn't
+      // know, or none, reads as before.
+      if (conversation.attention === "error") {
+        return resumeLoginFailure(conversation.reasonCode) ? "signedOut" : "turnFailed";
+      }
       return conversation.activity === "working" ? "providerWorking" : "chatIdle";
     }
     // A scheduled agent sleeps after confirmed idle; a stop is final.

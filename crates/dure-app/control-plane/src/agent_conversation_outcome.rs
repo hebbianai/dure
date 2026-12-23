@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
-use crate::runtime_login_failures::{LoginFailure, LoginWait};
+use crate::runtime_login_failures::{LoginFailure, LoginWait, wire_reason_code};
 
 /// How much of a conversation one outcome reading takes. A finished turn's
 /// row is the newest; its answer is usually just before it.
@@ -129,6 +129,26 @@ impl ConversationActivity {
     /// keeps reading the occurrence as before.
     pub(crate) fn observation(&self) -> Value {
         activity_observation(self.working, self.attention)
+    }
+
+    /// [`Self::observation`] for a schedule's chat occurrence. Beside an
+    /// error that is the own login its queued input waits on, it names that
+    /// login's code as `reasonCode` (#2662), only one that may go on the
+    /// wire, as a Session listing names it. The clients read it as a
+    /// sign-in, as for a terminal run (`scheduleRuntimeStatus`), and any
+    /// other code as before. Every schedule reader so far ignores a field it
+    /// doesn't know, so it reads the error as it did. `dure wait`'s reader of
+    /// [`ConversationOutcome::observation`] refuses one, so that leaves it out.
+    pub(crate) fn schedule_observation(&self) -> Value {
+        let mut value = self.observation();
+        if let Some(wait) = self
+            .login_wait
+            .as_ref()
+            .filter(|wait| wire_reason_code(&wait.reason_code))
+        {
+            value["reasonCode"] = json!(wait.reason_code);
+        }
+        value
     }
 }
 

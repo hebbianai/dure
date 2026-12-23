@@ -254,6 +254,22 @@ it("names a chat-runtime run's conversation state and a sleeping or stopped run"
 	expect(chat({ activity: "waiting", attention: "error" })).toBe(
 		t("automations.turnFailed"),
 	);
+	// An error beside the own login its queued prompt waits on is a sign-in
+	// (#2662), Claude's code included; a code this app doesn't know reads as
+	// before.
+	for (const reasonCode of [
+		"codex_app_server_credential_stale",
+		"claude_conversation_credential_unavailable",
+	])
+		expect(chat({ activity: "waiting", attention: "error", reasonCode })).toBe(
+			t("automations.signedOut"),
+		);
+	// Every release before this one had no words for it.
+	expect(t("automations.signedOut")).not.toBe("automations.signedOut");
+	for (const reasonCode of ["provider_login_v9", 7, null])
+		expect(chat({ activity: "waiting", attention: "error", reasonCode })).toBe(
+			t("automations.turnFailed"),
+		);
 	// A backend that predates chat status keeps the generic text.
 	expect(chat(undefined)).toBe(t("automations.runtimeUnavailable"));
 	expect(() => chat({ activity: "done", attention: "none" })).toThrow();

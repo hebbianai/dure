@@ -16,10 +16,13 @@ export type ScheduleRuntime = { observedAtMs: number } & ({
   conversation?: {
     activity: "working" | "waiting";
     attention: "none" | "input_required" | "approval_required" | "error";
+    /** Beside `error`, the own login its queued input waits on (#2662).
+     * Not validated: an unknown or malformed one reads as before. */
+    reasonCode?: unknown;
   };
 });
 export function isScheduleRuntime(value: unknown): value is ScheduleRuntime;
 export function isScheduleChatRuntime(runtime: ScheduleRuntime | undefined): boolean;
-export function scheduleRuntimeStatus(runtime: ScheduleRuntime | undefined): "runtimeUnavailable" | "chatIdle" | "turnFailed" | "asleep" | "stopped" | "folderWaits" | "exitedWithoutReport" | "inputRequired" | "approvalRequired" | "providerError" | "providerStarting" | "providerWorking" | "providerWaiting" | undefined;
+export function scheduleRuntimeStatus(runtime: ScheduleRuntime | undefined): "runtimeUnavailable" | "chatIdle" | "turnFailed" | "asleep" | "stopped" | "folderWaits" | "exitedWithoutReport" | "inputRequired" | "signedOut" | "approvalRequired" | "providerError" | "providerStarting" | "providerWorking" | "providerWaiting" | undefined;
 /** A Run that holds its runtime but runs no turn: stuck, waiting on a person, or done without a report. */
 export function isScheduleRuntimeIdle(runtime: ScheduleRuntime | undefined): boolean;
