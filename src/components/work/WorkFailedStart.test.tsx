@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
+import { SIGNED_FOLDER_ANSWERS } from "@/lib/ipc/dureFolderQuestions";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { FailedStart } from "@/lib/work/failedStart";
 
 const calls = vi.hoisted(() => ({ retry: vi.fn(), remove: vi.fn(), change: vi.fn(), toast: vi.fn() }));
@@ -46,11 +48,20 @@ describe("the line of a start that failed (#3532)", () => {
 		expect(screen.getByText("agent line")).toBeTruthy();
 	});
 
-	it.each(["local", "server"])("says a start on %s waits for the person's answer about its folder (#3460)", (profile) => {
+	it.each([
+		["local", "work.new.folderWaits"],
+		["server", "work.new.folderWaits"],
+		["old-server", "agents.startFailure.folderWaiting"],
+	])("says where a start on %s waits for the person's answer about its folder (#3460)", (profile, words) => {
+		const servers = [
+			{ id: "server", missingCapabilities: [] },
+			{ id: "old-server", missingCapabilities: [SIGNED_FOLDER_ANSWERS] },
+		];
+		useBackendCompatibilityStore.setState({ profiles: servers as never });
 		useFailedStarts.setState({ starts: new Map(), waits: new Map([["row", start]]) });
 		const there = { ...row, direct: { ...row.direct, source: { profile } } } as WorkRow;
 		render(<WorkFailedStart row={there} name="review" line={<p>agent line</p>} />);
-		expect(screen.getByRole("status").textContent).toBe(t("work.new.folderWaits"));
+		expect(screen.getByRole("status").textContent).toBe(t(words));
 		expect(screen.getByRole("status").dataset.tone).toBe("attention");
 		expect(screen.queryByRole("button")).toBeNull();
 		cleanup();

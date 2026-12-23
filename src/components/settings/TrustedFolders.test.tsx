@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TrustedFolders } from "@/components/settings/TrustedFolders";
 import { t } from "@/lib/i18n";
 import type { FolderTrustGrant } from "@/lib/ipc/dureFolderQuestions";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 
 const ipc = vi.hoisted(() => ({
 	given: vi.fn(async (): Promise<unknown[]> => []),
@@ -74,9 +75,7 @@ describe("the folders the person trusted", () => {
 	});
 
 	it("says that Codex's accounts share an answer for the person's own login", async () => {
-		const shared = t("settings.trustedFolders.codexOwnLogin", {
-			where: t("agents.folderTrust.here"),
-		});
+		const shared = t("settings.trustedFolders.codexOwnLogin");
 		ipc.given.mockResolvedValueOnce([{ ...grant, provider: "codex" }]);
 		const view = render(<TrustedFolders />);
 		await waitFor(() => expect(view.container.textContent).toContain(shared));
@@ -102,7 +101,7 @@ describe("the folders the person trusted", () => {
 		expect(screen.queryByRole("button")).toBeNull();
 	});
 
-	it("lists a server's by its name, takes one back there, and names a server it couldn't read", async () => {
+	it("lists a server's under its name, takes one back there, and names a server it couldn't read", async () => {
 		const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
 		ipc.profiles = ["build-box", "old-box", "off-box"].map((id) => ({
 			id,
@@ -116,16 +115,25 @@ describe("the folders the person trusted", () => {
 		const view = render(<TrustedFolders />);
 		const label = t("settings.trustedFolders.takeBackFolder", { folder: grant.folder });
 		const back = await screen.findByRole("button", { name: `${label}: build-box` });
-		const unread = t("settings.trustedFolders.unread", { servers: "off-box" });
+		const unread = t("settings.trustedFolders.unread", { server: "off-box" });
 		await waitFor(() => expect(view.container.textContent).toContain(unread));
-		expect(view.container.textContent).toContain("build-box");
-		expect(view.container.textContent).not.toContain("old-box");
+		const headings = () => screen.getAllByRole("heading", { level: 4 }).map((it) => it.textContent);
+		expect(headings()).toEqual(["build-box", "off-box"]);
 		ipc.takeBack.mockRejectedValueOnce({ code: "server_id_shared", message: "" });
 		await act(async () => fireEvent.click(back));
 		const page = t("settings.nav.servers");
 		expect(errors.show).toHaveBeenCalledWith(
 			t("settings.mobile.answers.serverId", { server: "build-box", page }),
 		);
+		// The order of Settings → Servers: those that need the person first.
+		const off = { profileId: "off-box", kind: "unreachable" };
+		const fine = { profileId: "build-box", kind: "current" };
+		act(() => useBackendCompatibilityStore.setState({ backends: [fine, off] as never }));
+		expect(headings()).toEqual(["off-box", "build-box"]);
+		ipc.onServer.mockImplementation(async (id) => (id === "build-box" ? [grant] : []));
+		const again = screen.getByRole("button", { name: `${t("common.retry")}: off-box` });
+		await act(async () => fireEvent.click(again));
+		await waitFor(() => expect(headings()).toEqual(["build-box"]));
 		ipc.onServer.mockImplementation(async () => []);
 		await act(async () => fireEvent.click(back));
 		expect(ipc.takeBack).toHaveBeenCalledWith(grant, "build-box", false);

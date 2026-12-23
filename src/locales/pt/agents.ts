@@ -640,7 +640,7 @@ export const agents: Record<string, string> = {
 	"agents.startFailure.terminalThere": "{provider} não iniciou no terminal em {host}.",
 	"agents.startFailure.notConnected": "{provider} iniciou, mas o Dure não conseguiu se conectar a ele.",
 	"agents.startFailure.messageNotDelivered": "O agente iniciou, mas sua mensagem não chegou até ele.",
-	"agents.startFailure.folderWaiting": "O agente aguarda você responder se confia na pasta dele.",
+	"agents.startFailure.folderWaiting": "O agente aguarda você responder se confia na pasta dele. Responda no Dure do computador em que ele é executado.",
 	"agents.startFailure.folderNotTrusted": "O agente não foi iniciado porque a pasta dele não foi considerada confiável.",
 	"agents.folderTrust.title": "Permitir que {provider} confie nesta pasta?",
 	"agents.folderTrust.titleOnServer": "Permitir que {provider} confie nesta pasta em {server}?",

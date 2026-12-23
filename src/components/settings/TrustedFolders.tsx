@@ -6,8 +6,7 @@ import { useHeldAnswers } from "@/components/common/useHeldAnswers";
 import { SettingsSection } from "@/components/settings/SettingsSection";
 import { useTrustedFolders } from "@/components/settings/useTrustedFolders";
 import { Button } from "@/components/ui/button";
-import { trustPlace } from "@/lib/agents/folderQuestions";
-import { listOf, t } from "@/lib/i18n";
+import { t } from "@/lib/i18n";
 import { type FolderTrustGrant, takeBackFolderTrust } from "@/lib/ipc/dureFolderQuestions";
 import {
 	goesByOtherApp,
@@ -29,26 +28,48 @@ const OWN_LOGINS: Record<string, string> = {
  *  with its way back. Nothing where there are none. */
 export function TrustedFolders() {
 	const { places, readAgain } = useTrustedFolders();
-	const unread = places.flatMap(({ server, unread }) => (server && unread ? [server.name] : []));
-	if (unread.length === 0 && places.every(({ grants }) => grants.length === 0)) return null;
+	const shown = places.filter(({ grants, unread }) => unread || grants.length > 0);
+	if (shown.length === 0) return null;
 	return (
-		<SettingsSection label={t("settings.trustedFolders.title")} className="gap-4">
+		<SettingsSection label={t("settings.trustedFolders.title")} className="gap-5">
 			<p className="text-xs text-muted-foreground">{t("settings.trustedFolders.desc")}</p>
-			{places.flatMap(({ server, grants }) =>
-				grants.map((grant) => (
-					<TrustedFolder
-						key={JSON.stringify([server?.profileId, grant])}
-						grant={grant}
-						server={server}
-						onTakenBack={readAgain}
-					/>
-				)),
-			)}
-			{unread.length > 0 && (
-				<p className="text-xs break-words text-muted-foreground">
-					{t("settings.trustedFolders.unread", { servers: listOf(unread) })}
-				</p>
-			)}
+			{shown.map(({ server, grants, unread }) => (
+				<section key={server?.profileId ?? ""} className="flex flex-col gap-3">
+					{/* With no server, there is one place. */}
+					{places.length > 1 && (
+						<h4 className="text-xs font-medium break-words text-foreground">
+							{server?.name ?? t("common.backend.thisComputer")}
+						</h4>
+					)}
+					{grants.map((grant) => (
+						<TrustedFolder
+							key={JSON.stringify(grant)}
+							grant={grant}
+							server={server}
+							onTakenBack={readAgain}
+						/>
+					))}
+					{server && unread && (
+						<div className="flex w-full items-start gap-3">
+							<p className="min-w-0 flex-1 text-xs break-words text-muted-foreground">
+								<KeepWhole
+									text={t("settings.trustedFolders.unread", { server: server.name })}
+									name={server.name}
+								/>
+							</p>
+							<Button
+								type="button"
+								size="sm"
+								variant="outline"
+								aria-label={`${t("common.retry")}: ${server.name}`}
+								onClick={readAgain}
+							>
+								{t("common.retry")}
+							</Button>
+						</div>
+					)}
+				</section>
+			))}
 		</SettingsSection>
 	);
 }
@@ -68,7 +89,6 @@ function TrustedFolder({
 	const names = useFolderTrustNames(grant, server?.profileId);
 	const folder = visiblePath(grant.folder);
 	const date = formatMoment("dateTime", { dateStyle: "medium", timeStyle: "short" }, grant.atMs);
-	const ownLogin = OWN_LOGINS[grant.provider];
 	const label = t("settings.trustedFolders.takeBackFolder", { folder });
 	const takeBack = async (replace = false) => {
 		setBusy(true);
@@ -97,20 +117,15 @@ function TrustedFolder({
 					<FilePath path={folder} className="text-xs" />
 				</p>
 				<p className="text-xs break-words text-muted-foreground">
-					<KeepWhole
-						name={server?.name}
-						text={[
-							names.provider,
-							names.account
-								? t("agents.folderTrust.account", { account: names.account })
-								: t(ownLogin ?? "agents.folderTrust.ownLogin", { where: trustPlace(server?.name) }),
-							// The words for Codex's own login name the server already.
-							...(server && (names.account || !ownLogin) ? [server.name] : []),
-							grant.phone
-								? t("settings.trustedFolders.onPhone", { date, phone: grant.phone.name })
-								: t("settings.trustedFolders.on", { date }),
-						].join(" · ")}
-					/>
+					{[
+						names.provider,
+						names.account
+							? t("agents.folderTrust.account", { account: names.account })
+							: t(OWN_LOGINS[grant.provider] ?? "agents.folderTrust.ownLogin"),
+						grant.phone
+							? t("settings.trustedFolders.onPhone", { date, phone: grant.phone.name })
+							: t("settings.trustedFolders.on", { date }),
+					].join(" · ")}
 				</p>
 				{taken && server && (
 					<div className="mt-1 flex flex-col items-start gap-2" {...pressHandlers}>

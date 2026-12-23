@@ -640,7 +640,7 @@ export const agents: Record<string, string> = {
 	"agents.startFailure.terminalThere": "{host}의 터미널에서 {provider} 에이전트가 시작되지 않았습니다.",
 	"agents.startFailure.notConnected": "{provider} 에이전트는 시작됐지만 Dure가 연결하지 못했습니다.",
 	"agents.startFailure.messageNotDelivered": "에이전트는 시작됐지만 메시지가 전달되지 않았습니다.",
-	"agents.startFailure.folderWaiting": "에이전트가 폴더를 신뢰할지에 대한 답을 기다리고 있습니다.",
+	"agents.startFailure.folderWaiting": "에이전트가 폴더를 신뢰할지에 대한 답을 기다리고 있습니다. 에이전트가 실행되는 컴퓨터의 Dure에서 답하세요.",
 	"agents.startFailure.folderNotTrusted": "폴더를 신뢰하지 않아 에이전트를 시작하지 않았습니다.",
 	"agents.folderTrust.title": "{provider}가 이 폴더를 신뢰하게 할까요?",
 	"agents.folderTrust.titleOnServer": "{provider}가 {server}의 이 폴더를 신뢰하게 할까요?",

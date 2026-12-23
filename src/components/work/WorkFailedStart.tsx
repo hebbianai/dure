@@ -8,9 +8,11 @@ import { WholeWords } from "@/components/ui/whole-words";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { WorkStartSignIn } from "@/components/work/WorkStartSignIn";
+import { folderAnswersHere } from "@/lib/agents/folderAnswersHere";
 import { startStepDetails, startStepSentence } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { showErrorToast } from "@/lib/toast";
 import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
 import { changeWorkRow } from "@/lib/work/workListActions";
@@ -26,11 +28,12 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 	const list = directConversations();
 	const { sources } = useSyncExternalStore(list.subscribe, list.getState);
 	const profile = row.direct?.source.profile;
+	const answersHere = useBackendCompatibilityStore((state) => folderAnswersHere(profile, state));
 	if (folderWaits)
 		return (
 			<WaitBar slot="work-start-waits">
 				<span className="min-w-0 flex-1">
-					<WholeWords text={t("work.new.folderWaits")} />
+					<WholeWords text={t(answersHere ? "work.new.folderWaits" : "agents.startFailure.folderWaiting")} />
 				</span>
 			</WaitBar>
 		);

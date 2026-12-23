@@ -19,6 +19,9 @@ import type { SshHostConfig } from "@/types";
  * a server's agents twice and alerts twice (#2495, #2533, #2537).
  * Two more things come before this is set (#2247): a server's agents show
  * their state on a phone (#1246 S4), and the relay says how many hubs it has.
+ * With this set, the page must list each server's phones and be able to remove
+ * one there: a phone stays allowed to answer when another app takes over the
+ * server's answers (#3460). Stopping only its answers would be better still.
  */
 export const SERVER_PHONES_SINCE: string | undefined = undefined;
 

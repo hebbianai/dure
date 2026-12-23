@@ -1,6 +1,6 @@
 // The folders the person trusted, here and on each server (#3460), read when
 // Settings shows them and again after one is taken back.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { BACKEND_FEATURES, backendSupports } from "@/lib/ipc";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
 import {
@@ -8,56 +8,60 @@ import {
 	folderTrustGiven,
 	serverFolderTrustGiven,
 } from "@/lib/ipc/dureFolderQuestions";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { backendsByAttention } from "@/lib/platform/backendStatus";
 import { type PhoneServer, phoneServers } from "@/lib/settings/serverPhones";
 import { useStore } from "@/store";
 
-interface TrustedPlace {
-	/** None: this computer. */
-	readonly server?: PhoneServer;
+interface Read {
 	readonly grants: readonly FolderTrustGrant[];
 	/** The server didn't answer: it may have some. */
 	readonly unread?: true;
 }
 
-const HERE = "";
+interface TrustedPlace extends Read {
+	/** None: this computer. */
+	readonly server?: PhoneServer;
+}
 
-/** Each place whose answers were read, this computer first. */
+const NONE: Read = { grants: [] };
+
+/** This computer, then each server in the order of Settings → Servers. */
 export function useTrustedFolders(): {
 	places: readonly TrustedPlace[];
 	readAgain: () => void;
 } {
 	const hosts = useStore((state) => state.sshHosts);
-	const [places, setPlaces] = useState<ReadonlyMap<string, TrustedPlace>>(
-		() => new Map([[HERE, { grants: [] }]]),
-	);
+	const backends = useBackendCompatibilityStore((state) => state.backends);
+	const [here, setHere] = useState(NONE);
+	const [servers, setServers] = useState<readonly PhoneServer[]>([]);
+	const [there, setThere] = useState<ReadonlyMap<string, Read>>(new Map());
 	const [reads, setReads] = useState(0);
 	// `reads` is when to read again.
 	useEffect(() => {
 		let current = true;
-		const tell = (key: string, place: TrustedPlace) => {
-			if (current) setPlaces((before) => new Map(before).set(key, place));
-		};
 		const failed = (error: unknown) => console.error("[folder trust]", error);
 		const readHere = async () => {
-			if (await backendSupports(BACKEND_FEATURES.folderTrustAnswers))
-				tell(HERE, { grants: await folderTrustGiven() });
+			if (!(await backendSupports(BACKEND_FEATURES.folderTrustAnswers))) return;
+			const grants = await folderTrustGiven();
+			if (current) setHere({ grants });
 		};
-		const readServer = async (server: PhoneServer) => {
-			try {
+		const readServer = async ({ profileId }: PhoneServer) => {
+			const read = await serverFolderTrustGiven(profileId).then(
 				// An older server takes no answers, so it has none.
-				const grants = (await serverFolderTrustGiven(server.profileId)) ?? [];
-				tell(server.profileId, { server, grants });
-			} catch (error) {
-				failed(error);
-				tell(server.profileId, { server, grants: [], unread: true });
-			}
+				(grants): Read => ({ grants: grants ?? [] }),
+				(error): Read => {
+					failed(error);
+					return { grants: [], unread: true };
+				},
+			);
+			if (current) setThere((before) => new Map(before).set(profileId, read));
 		};
 		const readServers = async () => {
 			if (!(await backendSupports(BACKEND_FEATURES.serverFolderTrustAnswers))) return;
-			const servers = phoneServers(await listDureBackendProfilesIfAny(), hosts);
-			const listed = new Set([HERE, ...servers.map(({ profileId }) => profileId)]);
-			if (current) setPlaces((before) => new Map([...before].filter(([key]) => listed.has(key))));
-			await Promise.all(servers.map(readServer));
+			const listed = phoneServers(await listDureBackendProfilesIfAny(), hosts);
+			if (current) setServers(listed);
+			await Promise.all(listed.map(readServer));
 		};
 		readHere().catch(failed);
 		readServers().catch(failed);
@@ -65,8 +69,19 @@ export function useTrustedFolders(): {
 			current = false;
 		};
 	}, [reads, hosts]);
-	return {
-		places: [...places.values()],
-		readAgain: useCallback(() => setReads((count) => count + 1), []),
-	};
+	const places = useMemo(() => {
+		const order = backendsByAttention(backends).map(({ profileId }) => profileId);
+		// One not read there yet comes last.
+		const rank = ({ profileId }: PhoneServer) => {
+			const at = order.indexOf(profileId);
+			return at < 0 ? order.length : at;
+		};
+		return [
+			here,
+			...[...servers]
+				.sort((left, right) => rank(left) - rank(right))
+				.map((server) => ({ server, ...(there.get(server.profileId) ?? NONE) })),
+		];
+	}, [here, servers, there, backends]);
+	return { places, readAgain: useCallback(() => setReads((count) => count + 1), []) };
 }

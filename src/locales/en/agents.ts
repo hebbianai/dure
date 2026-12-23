@@ -640,7 +640,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.startFailure.terminalThere": "{provider} didn't start in its terminal on {host}.",
 	"agents.startFailure.notConnected": "{provider} started, but Dure couldn't connect to it.",
 	"agents.startFailure.messageNotDelivered": "The agent started, but your message didn't reach it.",
-	"agents.startFailure.folderWaiting": "The agent waits for you to answer whether to trust its folder.",
+	"agents.startFailure.folderWaiting": "The agent waits for you to answer, in Dure on the computer it runs on, whether to trust its folder.",
 	"agents.startFailure.folderNotTrusted": "The agent didn't start, because its folder wasn't trusted.",
 	"agents.folderTrust.title": "Let {provider} trust this folder?",
 	"agents.folderTrust.titleOnServer": "Let {provider} trust this folder on {server}?",
