@@ -89,13 +89,13 @@ async function trackedInput(call, tracking) {
  * A reader of one tracked Chat input for `dure wait --message`: each call
  * reports `{ receipt }` with its state now (see chatInputOutcome). It
  * reads the timeline to its end, and remembers where, so each call reads
- * only newer rows.
+ * only newer rows while following the same input ID.
  */
 export function chatInputObserver(tracking, {
   requestBackend = performBackendProfileRequest, now = Date.now, listSessions = collectFilteredSessionQuery,
 } = {}) {
-  let cursor = tracking.cursor;
-  let lastStart = tracking.runningTurn;
+  let cursor;
+  let lastStart;
   let turn;
   const turnFor = (inputId, turnId) => ({
     inputId, turnId, prompt: lastStart?.turnId === turnId ? lastStart?.clientMessageId : inputId,
@@ -130,8 +130,11 @@ export function chatInputObserver(tracking, {
     }
     const { inputId, found } = tracked;
     const { receipt } = found;
-    // A refused steer may move to its fallback ID between observations.
+    // A refusal can queue a fallback while reading the previous ID. Its
+    // prompt and end may already be behind the cursor when we switch.
     if (turn?.inputId !== inputId) {
+      cursor = tracking.cursor;
+      lastStart = tracking.runningTurn;
       turn = turnFor(inputId, receipt?.intent?.turnId);
       promptState = undefined;
       turnEnd = undefined;

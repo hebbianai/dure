@@ -122,21 +122,26 @@ describe("dure wait --message on a tracked Chat input", () => {
       ? { state: "turn_ended", turnEnd: "turn_completed" } : { state: "taken_up" } });
   });
 
-  it("does not count a completed turn as taking a queued steer it refused during inspection", async () => {
+  it.each(["queued", "dispatched"])("follows a fallback already %s during inspection of a refused steer", async (state) => {
     const { c, tracking, earlier } = await queuedSteer();
     append(c.f, turnEnded(earlier.clientMessageId, "turn_completed"));
     c.f.timeline.activeTurn = null;
     const request = c.f.requestBackend;
     c.f.requestBackend = async (...args) => {
       const answer = await request(...args);
-      c.f.inputs.set(tracking.messageIds.queued, { kind: "queued", receipt: {
-        state: "queued", intent: { turnId: "fallback", clientMessageId: tracking.messageIds.queued },
-      } });
+      const clientMessageId = tracking.messageIds.queued;
+      if (!c.f.inputs.has(clientMessageId)) {
+        c.f.inputs.set(clientMessageId, { kind: "queued", receipt: {
+          state, intent: { turnId: "fallback", clientMessageId },
+        } });
+        if (state === "dispatched") append(c.f, turnEnded(clientMessageId, "turn_completed"));
+      }
       return answer;
     };
     const wait = waiter(c, tracking);
     expect(await wait()).toMatchObject({ exitCode: 124, observation: { state: "reaching" } });
-    expect(await wait()).toMatchObject({ exitCode: 124, observation: { state: "queued", inputId: tracking.messageIds.queued } });
+    expect(await wait()).toMatchObject({ observation: { state: state === "queued" ? "queued" : "taken_up",
+      inputId: tracking.messageIds.queued } });
   });
 
   it("follows a queued message into the turn the queue starts for it", async () => {
