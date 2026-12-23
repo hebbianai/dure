@@ -1,6 +1,6 @@
 /**
- * What waits on the person in the Work list (#3089): an agent's approval,
- * answered in its own row, what any other wait says in place of its row's
+ * What waits on the person in the Work list (#3089): an agent's approval or
+ * one-choice question, answered in its own row, what any other wait says in place of its row's
  * words, and the server keys that wait above the rows.
  *
  * Which agents wait is decided in `homeProjection.needsYou`. An approval is
@@ -12,6 +12,7 @@
  */
 
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import { answerableQuestion } from "@/lib/agents/questionRequest";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
 import { requestFiles } from "./agentChatFiles";
 import {
@@ -55,6 +56,8 @@ export interface WaitActions {
 	readonly openLabel?: string;
 	/** Without it an approval's row only opens the agent. */
 	readonly answerApproval?: (card: NeedsYouCard, choice: AgentApprovalChoice) => void;
+	/** Pick an option, by its label, of a terminal agent's question (#2011). */
+	readonly answerQuestion?: (card: NeedsYouCard, option: string) => void;
 	/** Answer a chat-owned agent's permission or single-choice question in place (#2471). */
 	readonly answerChat?: (card: NeedsYouCard, requestId: string, answer: AgentChatAnswer) => void;
 	/** Accept or decline a server key. Without it the card only shows it. */
@@ -86,8 +89,8 @@ export function rowRequestKey(
 	]);
 }
 
-export function needsYouKey({ view: { row }, approval, chatRequest }: NeedsYouCard): string {
-	return rowRequestKey(row, approval?.attentionId ?? chatRequest?.pending.request_id);
+export function needsYouKey({ view: { row }, approval, question, chatRequest }: NeedsYouCard): string {
+	return rowRequestKey(row, (approval ?? question)?.attentionId ?? chatRequest?.pending.request_id);
 }
 
 /**
@@ -101,7 +104,8 @@ export function waitShown(
 	chatAnswers: Readonly<Record<string, ChatRequestAnswer>> = {},
 ): boolean {
 	const key = needsYouKey(card);
-	if (card.approval) return pendingRequestShown(card.approval, answers[key]);
+	const pending = card.approval ?? card.question;
+	if (pending) return pendingRequestShown(pending, answers[key]);
 	if (card.chatRequest) {
 		const answer = chatAnswers[key];
 		return !(answer?.requestId === card.chatRequest.pending.request_id && answer.state === "sent");
@@ -115,9 +119,10 @@ export function waitsOnApproval(card: NeedsYouCard): boolean {
 }
 
 /** Whether the row renders an inline request card on Home / Work: an approval
- * wait, or a chat-owned agent's single-choice question (#2471). */
+ * wait, or a single-choice question of a terminal agent (#2011) or of a
+ * chat-owned one (#2471). */
 export function waitsInline(card: NeedsYouCard): boolean {
-	return waitsOnApproval(card) || card.chatRequest?.kind === "question";
+	return waitsOnApproval(card) || card.question !== undefined || card.chatRequest?.kind === "question";
 }
 
 /** Tells the presses which answers stand this draw, keys first, so a new
@@ -343,20 +348,62 @@ function renderChatPermissionRow(
 	return item;
 }
 
-/** A chat-owned agent's single-choice question answered in its row (#2471). */
-export function renderChatQuestionRow(
+/** A single-choice question as its row draws it, whoever takes the answer. */
+interface AskedInRow {
+	readonly header?: string | null;
+	readonly question: string;
+	readonly options: Parameters<typeof hasOptionDescriptions>[0];
+	readonly sending: boolean;
+	readonly problem?: string;
+	/** What picking option `index` does, where it can be picked. */
+	readonly pick: (index: number) => (() => void) | undefined;
+}
+
+function askedInRow(
 	card: NeedsYouCard,
+	answers: Readonly<Record<string, ApprovalAnswer>>,
 	chatAnswers: Readonly<Record<string, ChatRequestAnswer>>,
+	{ answerQuestion, answerChat }: WaitActions,
+): AskedInRow | undefined {
+	const key = needsYouKey(card);
+	const asked = card.question && answerableQuestion(card.question.request);
+	if (asked) {
+		const answer = answers[key];
+		return {
+			...asked,
+			sending: answer?.state === "sending",
+			...(answer?.problem ? { problem: t(answer.problem) } : {}),
+			pick: (index) => answerQuestion && (() => answerQuestion(card, asked.options[index].label)),
+		};
+	}
+	if (card.chatRequest?.kind !== "question") return undefined;
+	const { pending, question } = card.chatRequest;
+	const answer = chatAnswers[key];
+	return {
+		...question,
+		sending: answer?.state === "sending",
+		...(answer?.problem ? { problem: t(answer.problem.key, answer.problem.values) } : {}),
+		pick: (index) => {
+			const payload = singleChoiceAnswer(question, index);
+			return answerChat && payload && (() => answerChat(card, pending.request_id, payload));
+		},
+	};
+}
+
+/** An agent's single-choice question answered in its row: a terminal agent's
+ * (#2011), or a chat-owned one's (#2471). */
+export function renderQuestionRow(
+	card: NeedsYouCard,
+	answers: Readonly<Record<string, ApprovalAnswer>>,
 	actions: WaitActions,
 	head: HTMLElement,
+	chatAnswers: Readonly<Record<string, ChatRequestAnswer>> = {},
 ): HTMLElement {
-	const request = card.chatRequest;
-	if (request?.kind !== "question") return renderApprovalRow(card, {}, actions, head, chatAnswers);
+	const asked = askedInRow(card, answers, chatAnswers, actions);
+	if (!asked) return renderApprovalRow(card, answers, actions, head, chatAnswers);
 	const { row } = card.view;
-	const { pending, question } = request;
 	const key = needsYouKey(card);
-	const answer = chatAnswers[key];
-	const answerChat = actions.answerChat;
+	const picks = asked.options.map((_, index) => asked.pick(index));
 	const item = element("li", "needs-you__card work-approval work-question");
 	item.dataset.needsYou = row.sessionId;
 	item.dataset.request = key;
@@ -364,35 +411,27 @@ export function renderChatQuestionRow(
 	wireCardOpen(item, openCard);
 	item.append(head);
 
-	const header = question.header?.trim();
+	const header = asked.header?.trim();
 	if (header) item.append(withMessageLang(element("p", "needs-you__header", header), header));
-	item.append(withMessageLang(element("p", "needs-you__ask", question.question), question.question));
-	if (answer?.problem) {
-		const problem = element("p", "needs-you__problem", t(answer.problem.key, answer.problem.values));
+	item.append(withMessageLang(element("p", "needs-you__ask", asked.question), asked.question));
+	if (asked.problem) {
+		const problem = element("p", "needs-you__problem", asked.problem);
 		problem.setAttribute("role", "alert");
 		item.append(problem);
 	}
 
-	const described = hasOptionDescriptions(question.options);
+	const described = hasOptionDescriptions(asked.options);
 	const options = element(
 		"div",
 		described ? "needs-you__options needs-you__options--described" : "needs-you__options",
 	);
 	options.setAttribute("role", "group");
 	options.setAttribute("aria-label", t("team.question.options"));
-	question.options.forEach((option, index) => {
+	asked.options.forEach((option, index) => {
 		const button = questionOptionButton(option, "needs-you");
-		const payload = singleChoiceAnswer(question, index);
-		if (answerChat && payload) {
-			presses.wire(
-				button,
-				key,
-				() => answer?.state === "sending",
-				() => answerChat(card, pending.request_id, payload),
-			);
-		} else {
-			button.disabled = true;
-		}
+		const pick = picks[index];
+		if (pick) presses.wire(button, key, () => asked.sending, pick);
+		else button.disabled = true;
 		options.append(button);
 	});
 	item.append(options);
@@ -400,7 +439,7 @@ export function renderChatQuestionRow(
 	const buttons = element("div", "needs-you__actions");
 	const open = element(
 		"button",
-		answerChat ? "needs-you__action needs-you__action--aside" : "needs-you__action needs-you__action--primary",
+		picks.some(Boolean) ? "needs-you__action needs-you__action--aside" : "needs-you__action needs-you__action--primary",
 		actions.openLabel ?? t("home.needsYou.open"),
 	);
 	open.type = "button";

@@ -25,7 +25,8 @@
  * - `receipts`: answered, read and sent messages beside a delivery wait;
  * - `asks-approval`: the agent asks for an approval the phone answers, above
  *   the box (#3113); `asks-terminal`: one only its terminal answers;
- *   `asks-question`: it waits for the person's answer; `asks-answered`: its
+ *   `asks-question`: it waits for the person's answer; `asks-options`: a one-choice
+ *   question the phone answers (#2011); `asks-answered`: its
  *   computer took the answer and the agent works again.
  * - questions with choices or fields under the agent's message
  *   (`talkQuestion.ts`): `choice`, one of two, tapped at once; `choice-several`,
@@ -363,6 +364,7 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"asks-approval": ["blocked", true],
 	"asks-terminal": ["blocked", false],
 	"asks-question": ["input", true],
+	"asks-options": ["input", true],
 	"asks-answered": ["working", true],
 };
 const asking = scene in ASKING ? ASKING[scene] : undefined;
@@ -383,6 +385,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 	box_id: "this-laptop",
 	box_label: computer,
 	approval_answer: answers,
+	...(scene === "asks-options" ? { question_answer: true } : {}),
 	presentation: {
 		displayState: displayState as never,
 		activityAt: now - 2 * MINUTE,
@@ -390,6 +393,13 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		kind: "agent",
 		provider: "claude",
 		agentId: "agent-login",
+		question: {
+			attentionId: "attention-2",
+			request: {
+				questions: [{ question: "Which fix should I make?", options: [{ label: "Keep the old tokens for a week" }, { label: "Sign everyone out once" }] }],
+				dialogName: "Which fix should I make?",
+			},
+		},
 		approval: {
 			attentionId: "attention-1",
 			request: {

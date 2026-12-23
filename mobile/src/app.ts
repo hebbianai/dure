@@ -131,10 +131,9 @@ import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
 import { hubChatAnswers } from "./chatAnswers";
-import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
+import { answerHomeApproval, type HomeAnswer, type HomeApprovalAnswers } from "./homeApprovalAnswer";
 import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
-import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
@@ -2400,7 +2399,7 @@ export function startApp(root: HTMLElement): () => void {
         refresh: () => void census(),
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
-        answerApproval: (card, choice) => void answerHomeCard(card, choice), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: keyAnswering.answer,
+        answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: keyAnswering.answer,
         openLink: (url) => void openLink(url),
         dismissPhoneUpdate: (notice) => { savePhoneUpdateDismissal(notice); setState({}); },
       },
@@ -3844,8 +3843,8 @@ export function startApp(root: HTMLElement): () => void {
   // ----------------------------------------------------------------- 터미널
 
   /** Answers a Needs you card, past its own approval sheet. */
-  async function answerHomeCard(card: NeedsYouCard, choice: AgentApprovalChoice): Promise<void> {
-    const landed = await answerHomeApproval(card, choice, {
+  async function answerHomeCard(card: NeedsYouCard, picked: HomeAnswer): Promise<void> {
+    const landed = await answerHomeApproval(card, picked, {
       answers: () => state.homeApprovals,
       update: (homeApprovals) => !disposed && setState({ homeApprovals }),
       gate: homeGate,

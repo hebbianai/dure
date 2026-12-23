@@ -73,6 +73,7 @@ describe("the ways an approval's answer leaves the phone", () => {
 		[/\bsendAttachedQuestionAnswer\(/, ["chatAnswers.ts"]],
 		// Home's, Work's, a conversation's and an alert's, past home's gate.
 		[/\bsendApprovalAnswer\(/, ["homeApprovalAnswer.ts"]],
+		[/\bsendQuestionAnswer\(/, ["homeApprovalAnswer.ts"]],
 		// A chat-owned agent's own card, and its card on home, Work and above a
 		// conversation's box, all past home's gate.
 		[/\bsendChatAction\(/, ["chatOnlyScreen.ts", "homeChatRequests.ts"]],
