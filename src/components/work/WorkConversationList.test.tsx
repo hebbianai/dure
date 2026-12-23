@@ -88,6 +88,20 @@ function row(key: string, unread: number, extra: Partial<DirectConversation> = {
 }
 
 describe("the Work list's rows (#2970)", () => {
+	it("names the active login beside a pinned agent without a Space", () => {
+		const current = agentRow("review", 0, "working");
+		listed.rows = [{
+			...current,
+			agent: {
+				...current.agent!,
+				pinned: 0,
+				app: agentFixture({ id: "review", provider: "claude", credentialId: "review-login" }),
+			},
+		}];
+		render(<WorkConversationList />);
+		expect(named("review").textContent).toContain("review-login");
+	});
+
 	it("shows how many words are unread under the time from two up, and says it in words", () => {
 		listed.rows = [row("one", 1), row("three", 3), row("asks", 0, { asking: 1 }, true), row("read", 0)];
 		render(<WorkConversationList />);

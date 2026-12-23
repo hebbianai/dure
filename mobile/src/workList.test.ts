@@ -130,6 +130,19 @@ const grouped = (list: WorkList) =>
 const inGroups = (list: WorkList) => list.groups.flatMap((group) => group.items);
 
 describe("the Work list's order", () => {
+	it("keeps the computer's pin order across new activity and leaves legacy pins together", () => {
+		const list = listOf(model([hub("alpha", "Alpha Mac", [
+			agent("recent", "waiting", { minutes: 1, pinned: true, patch: { presentation: { pinOrder: 2 } } }),
+			agent("first", "waiting", { minutes: 20, pinned: true, patch: { presentation: { pinOrder: 0 } } }),
+			agent("legacy", "waiting", { minutes: 5, pinned: true }),
+			agent("plain", "waiting", { patch: { presentation: { pinOrder: 1 } } }),
+		])]));
+		expect(grouped(list)).toEqual([
+			["(pinned)", "Agent first", "Agent recent", "Agent legacy"],
+			["Atlas", "Agent plain"],
+		]);
+	});
+
 	it("puts what waits first, then the newest words, then live agents before ones it can't reach", () => {
 		const list = listOf(
 			model(

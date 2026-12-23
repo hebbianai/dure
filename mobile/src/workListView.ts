@@ -236,11 +236,14 @@ function press(item: WorkItem, actions: WorkRowsActions): (() => void) | undefin
 function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsActions, under = false): HTMLElement {
 	const view = item.view;
 	const card = item.card;
+	const account = view?.account;
+	const label = account && element("span", "work-row__account", account.label ?? t("account.default"));
 	const chatAnswers = model.chatAnswers ?? {};
 	if (card && waitsInline(card) && waitShown(card, model.approvalAnswers, chatAnswers)) {
 		const approval = waitsOnApproval(card);
 		const head = element("div", "work-approval__head");
 		head.append(lead({ ...item, waits: true }, false), element("span", "work-approval__agent", name(item)));
+		if (label) head.append(label);
 		head.append(
 			element(
 				"span",
@@ -269,6 +272,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	const body = element("span", "work-row__body");
 	const head = element("span", "work-row__head");
 	head.append(element("span", "work-row__name", name(item)));
+	if (label) head.append(label);
 	// Where its words stay, a screen reader hears its state beside its name,
 	// as the desktop's row says it.
 	const away = workItemAway(item);

@@ -151,6 +151,10 @@ pub struct SessionPresentation {
     /// ignore it without changing session identity or attach compatibility.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
+    /// Zero-based position among this computer's pinned Work agents.
+    /// Older senders supply only the pin and retain their activity order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_order: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -659,6 +663,7 @@ mod tests {
         let mut current = catalog();
         current.sessions[0].presentation = Some(SessionPresentation {
             pinned: Some(true),
+            pin_order: Some(0),
             activity_at: Some(1_700_000_000_000),
             detail: Some("Working on the session list".into()),
             detail_source: Some("activity".into()),
@@ -686,6 +691,11 @@ mod tests {
         let old_presentation: SessionPresentation =
             serde_json::from_str(r#"{"activityAt":1700000000000}"#).unwrap();
         assert_eq!(old_presentation.pinned, None);
+        assert_eq!(old_presentation.pin_order, None);
+        assert_eq!(
+            serde_json::to_value(&current.sessions[0].presentation).unwrap()["pinOrder"],
+            0
+        );
         assert!(
             serde_json::to_value(old_presentation)
                 .unwrap()

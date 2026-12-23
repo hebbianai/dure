@@ -297,6 +297,15 @@
   white-space: nowrap;
 }
 
+.work-row__account {
+  max-width: 35%;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font: 400 calc(12 * var(--type-chrome))/1.35 var(--font-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .work-row--waits .work-row__name {
   font-weight: 600;
 }
