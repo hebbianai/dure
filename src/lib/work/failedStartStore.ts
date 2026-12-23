@@ -41,9 +41,10 @@ export function useStartWaits(row: { readonly key: string; readonly agent?: unkn
 	return useFailedStarts((state) => !row.agent && state.waits.has(row.key));
 }
 
-/** The row and name of an agent that has not started, by its id. */
+/** The row and name of an agent that has not started, by its id: the one that
+ * waits before the one that failed, should two backends share the id. */
 export function startingAgent({ starts, waits }: Pick<FailedStartState, "starts" | "waits">, agentId: string) {
-	for (const [key, start] of [...starts, ...waits]) if (start.agentId === agentId) return { key, name: start.name };
+	for (const [key, start] of [...waits, ...starts]) if (start.agentId === agentId) return { key, name: start.name };
 	return undefined;
 }
 

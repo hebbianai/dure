@@ -259,8 +259,7 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		seed();
 		mocks.rows = [...mocks.rows, talk("held", "agent")];
 		const waits = (key?: string) =>
-			useFailedStarts.setState({ starts: new Map(), waits: new Map(key ? [[key, { agentId: "held", name: "held" }]] : []) });
-		waits();
+			useFailedStarts.setState({ waits: new Map(key ? [[key, { agentId: "held", name: "held" }]] : []) });
 		expect(waitingCount()).toBe(2);
 		waits("local\nheld");
 		const row = readWorkConversationList().rows.find(({ key }) => key === "local\nheld");
