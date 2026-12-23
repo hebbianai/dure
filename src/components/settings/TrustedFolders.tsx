@@ -59,6 +59,9 @@ function TrustedFolder({
 	const [busy, setBusy] = useState(false);
 	const names = useFolderTrustNames(grant);
 	const folder = visiblePath(grant.folder);
+	// Codex's accounts take their trust from the person's own login.
+	const ownLogin =
+		grant.provider === "codex" ? "settings.trustedFolders.codexOwnLogin" : "agents.folderTrust.ownLogin";
 	const date = formatMoment("dateTime", { dateStyle: "medium", timeStyle: "short" }, grant.atMs);
 	const takeBack = async () => {
 		setBusy(true);
@@ -82,7 +85,7 @@ function TrustedFolder({
 						names.provider,
 						names.account
 							? t("agents.folderTrust.account", { account: names.account })
-							: t("agents.folderTrust.ownLogin"),
+							: t(ownLogin),
 						grant.phone
 							? t("settings.trustedFolders.onPhone", { date, phone: grant.phone.name })
 							: t("settings.trustedFolders.on", { date }),
