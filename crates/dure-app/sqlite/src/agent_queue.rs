@@ -329,18 +329,30 @@ pub(crate) async fn settle_for_selection_on(
     }
 }
 
-/// Check direct starts and steers in the transaction that journals them.
-/// New agent messages yield to the queue, including on a freshly registered
-/// runtime. A person's follow-up keeps its priority, and a replay must still
-/// return its original effect. Queue claims already select in sequence.
+pub(crate) enum DirectInput {
+    Start,
+    Steer(Option<AgentInputOriginV1>),
+}
+
+/// A new client input waits behind earlier inputs eligible for the same
+/// delivery. A person's follow-up may still join a running turn ahead of
+/// background work. Replays always return the original effect.
 pub(crate) async fn ensure_direct_input_order_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
-    origin: Option<AgentInputOriginV1>,
+    delivery: DirectInput,
 ) -> Result<(), DomainStoreErrorV1> {
     let session = &intent.interaction_session_id;
-    if origin != Some(AgentInputOriginV1::Person)
-        && has_pending_on(connection, session).await?
+    let waiting = match delivery {
+        DirectInput::Start => has_pending_on(connection, session).await?,
+        DirectInput::Steer(origin) => {
+            let person = origin == Some(AgentInputOriginV1::Person);
+            crate::agent_queued_steer::next_on(connection, session, person)
+                .await?
+                .is_some()
+        }
+    };
+    if waiting
         && turn_effect_on(connection, session, &intent.client_message_id)
             .await?
             .is_none()
