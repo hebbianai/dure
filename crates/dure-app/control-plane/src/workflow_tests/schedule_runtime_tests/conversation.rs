@@ -192,10 +192,7 @@ async fn queued_input_behind_a_failed_login_waits_on_that_error() {
             attention: ConversationAttention::Error,
             login_wait: Some(crate::runtime_login_failures::LoginWait {
                 reason_code: "managed_provider_credential_unavailable".into(),
-                attention_id: format!(
-                    "login:{}:message-2",
-                    chat.binding.runtime.runtime_generation
-                ),
+                attention_id: "login:message-2".into(),
             }),
             ..before.clone()
         }

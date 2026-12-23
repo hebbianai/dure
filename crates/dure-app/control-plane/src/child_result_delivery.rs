@@ -2595,19 +2595,19 @@ mod tests {
             Some((ChildOutcomeV1::Error, "error:interaction-1:failed-2".into()))
         );
         // Queued input behind a login its runtime could not be reattached on
-        // is known by that runtime, not by an earlier failed turn. It needs
+        // is known by the input queued first, not by an earlier failed turn. It needs
         // attention and ends nothing, and no limit stopped it (#2662).
         let mut login = reading(ConversationAttention::Error, false, None);
         login.activity.login_wait = Some(crate::runtime_login_failures::LoginWait {
             reason_code: "managed_provider_credential_stale".into(),
-            attention_id: "login:runtime-5:message-3".into(),
+            attention_id: "login:message-3".into(),
         });
         let waits = chat_outcome(&session, &login).unwrap();
         assert_eq!(
             (waits.outcome, waits.marker.as_str(), waits.login.as_deref()),
             (
                 ChildOutcomeV1::Error,
-                "error:interaction-1:login:runtime-5:message-3",
+                "error:interaction-1:login:message-3",
                 Some("managed_provider_credential_stale")
             )
         );

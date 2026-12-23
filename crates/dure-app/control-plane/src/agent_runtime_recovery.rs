@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use dure_app::{
     AgentDispatchStopRecordV1, AgentDispatchStopStateV1, AgentDispatchStopStore, AgentIdV1,
-    AgentInteractionProfileV1, AgentProviderRuntimeFenceV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeCloseStateV1, AgentRuntimeDeferredTargetV1, AgentRuntimeTransitionStateV1,
-    AgentRuntimeTransitionStore, AgentTimelineStore, OperationIdV1,
+    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentProviderRuntimeFenceV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentRuntimeDeferredTargetV1,
+    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore, AgentTimelineStore, OperationIdV1,
 };
 use futures_util::FutureExt;
 use tokio::sync::watch;
@@ -111,21 +111,25 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
     }
 }
 
-/// Keeps that the Agent's Chat runtime was refused on its own login, with the
-/// runtime's code, for the binding the store holds now, and tells its readers
-/// (#2662): input queued for it then reads as waiting on that login. The
-/// binding the attach was asked for may be old by then, as a Codex runtime
-/// whose provider is gone writes the new one before its login is refused.
-/// The caller holds the Agent's operation lock: recovery's attach, or a
-/// Resume.
-pub(crate) async fn keep_refused_login(state: &ServiceState, agent_id: &AgentIdV1, code: &str) {
-    let Ok(AgentRuntimeObservedV1::Stable { authority, .. }) =
-        agent_runtime_projection::read_locked(state, agent_id).await
-    else {
-        return;
-    };
-    let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = *authority else {
-        return;
+/// Keeps that the Chat runtime an attach of `asked` was refused on its own
+/// login, with the runtime's code, for the binding the store holds now, and
+/// tells its readers (#2662): input queued for it then reads as waiting on
+/// that login. `asked` may be old by then, as a Codex runtime whose provider
+/// is gone writes the new one before its login is refused; it is kept for
+/// when the store can't be read. The caller holds the Agent's operation
+/// lock: recovery's attach, or a Resume.
+pub(crate) async fn keep_refused_login(
+    state: &ServiceState,
+    asked: &AgentInteractionBindingV1,
+    code: &str,
+) {
+    let binding = match agent_runtime_projection::read_locked(state, &asked.agent_id).await {
+        Ok(AgentRuntimeObservedV1::Stable { authority, .. }) => match *authority {
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => binding,
+            AgentRuntimeBindingAuthorityV1::NativeCli { .. } => return,
+        },
+        Ok(_) => return,
+        Err(_) => asked.clone(),
     };
     if state
         .agent_conversation_runtimes
@@ -133,7 +137,7 @@ pub(crate) async fn keep_refused_login(state: &ServiceState, agent_id: &AgentIdV
     {
         let _ = state
             .agent_conversations
-            .publish_recovery_change(agent_id)
+            .publish_recovery_change(&asked.agent_id)
             .await;
     }
 }
@@ -646,7 +650,7 @@ async fn drive_observed(
                     // runtime, so its conversation reads as waiting on that
                     // login until a runtime registers for it (#2662).
                     Err(error) if error.kind.is_login_failure() => {
-                        keep_refused_login(state, agent_id, &error.code).await;
+                        keep_refused_login(state, &binding, &error.code).await;
                         return Ok(RecoveryStep::Complete);
                     }
                     Err(error)

@@ -47,12 +47,7 @@ pub(super) async fn recover(
         // Refused for its own login, the input queued for it waits on that
         // login, as when recovery's reattach is refused (#2662).
         if error.kind.is_login_failure() {
-            crate::agent_runtime_recovery::keep_refused_login(
-                state,
-                &expected.agent_id,
-                &error.code,
-            )
-            .await;
+            crate::agent_runtime_recovery::keep_refused_login(state, &expected, &error.code).await;
         }
         return Err(recovery_runtime_error(error));
     }

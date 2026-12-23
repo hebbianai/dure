@@ -1490,10 +1490,7 @@ async fn input_behind_a_login_recovery_could_not_reattach_on_waits_on_it_until_s
         ),
         (
             "waiting",
-            Some(format!(
-                "login:{}:message-after-exit",
-                binding.runtime.runtime_generation
-            )),
+            Some("login:message-after-exit".to_owned()),
             Some("relaunching_runtime_credential_unavailable")
         )
     );
@@ -1570,10 +1567,7 @@ async fn a_resume_refused_for_the_login_reads_its_queued_input_as_waiting_on_it(
             binding.binding_revision + i64::from(checked_after_relaunch),
             "after relaunch: {checked_after_relaunch}"
         );
-        let login = format!(
-            "login:{}:message-after-exit",
-            current.runtime.runtime_generation
-        );
+        let login = "login:message-after-exit";
         let waiting = read().await;
         assert_eq!(
             (
@@ -1585,7 +1579,7 @@ async fn a_resume_refused_for_the_login_reads_its_queued_input_as_waiting_on_it(
             (
                 "waiting",
                 "error",
-                Some(login.as_str()),
+                Some(login),
                 Some("relaunching_runtime_credential_unavailable")
             ),
             "after relaunch: {checked_after_relaunch}"
@@ -1595,6 +1589,23 @@ async fn a_resume_refused_for_the_login_reads_its_queued_input_as_waiting_on_it(
             notice.kinds,
             [crate::agent_conversation::AgentConversationNotificationKindV1::Recovery]
         );
+
+        // Refused again, it is the same wait, whatever binding the retry
+        // wrote: the app, the phone and a parent were told of it already.
+        dispatch(&state, &recovery_request(&state, &current))
+            .await
+            .unwrap_err();
+        let again = state
+            .store
+            .agent_interaction_for_agent(&binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            again.binding_revision,
+            current.binding_revision + i64::from(checked_after_relaunch)
+        );
+        assert_eq!(read().await.attention_id.as_deref(), Some(login));
     }
 }
 
@@ -1626,8 +1637,6 @@ async fn input_behind_a_login_refused_after_its_relaunch_waits_on_it() {
         .unwrap()
         .unwrap()
     };
-    // The timeline can read as an error by itself; waiting on the login
-    // names its attention id.
     eventually(async || read().await.attention_id.is_some())
         .await
         .expect("the input that waits for the login never read as waiting on it");
@@ -1635,10 +1644,7 @@ async fn input_behind_a_login_refused_after_its_relaunch_waits_on_it() {
     assert_eq!(
         (waiting.attention_id, waiting.reason_code.as_deref()),
         (
-            Some(format!(
-                "login:{}:message-after-exit",
-                current.runtime.runtime_generation
-            )),
+            Some("login:message-after-exit".to_owned()),
             Some("relaunching_runtime_credential_unavailable")
         )
     );
