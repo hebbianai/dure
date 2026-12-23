@@ -55,6 +55,57 @@ fn an_answer_is_added_and_taken_out_without_touching_anything_else() {
 }
 
 #[test]
+fn an_odd_folder_name_adds_exactly_one_entry() {
+    for name in [
+        "a \"quoted\" 'name'",
+        "back\\slash\\",
+        "two\nlines",
+        "a]\n[projects.\"b\"]",
+        "#] = [",
+        "보고서 été 🗂",
+    ] {
+        let on = config(THEIRS);
+        let folder = Path::new(&on.folder).join(name);
+        std::fs::create_dir(&folder).unwrap();
+        let folder = folder.to_str().unwrap();
+        assert_eq!(trust_folder(&on.path, folder), Ok(true), "{name}");
+        assert!(on.text().starts_with(THEIRS), "{name}");
+        let mut wanted: Table = THEIRS.parse().unwrap();
+        let entry = Table::from_iter([(LEVEL.to_string(), "trusted".into())]);
+        projects(&mut wanted)
+            .unwrap()
+            .insert(folder.into(), Value::Table(entry));
+        assert_eq!(on.text().parse::<Table>().unwrap(), wanted, "{name}");
+        assert_eq!(workspace_trusted(&on.path, Path::new(folder)), Ok(true));
+
+        assert_eq!(untrust_folder(&on.path, folder), Ok(true), "{name}");
+        assert_eq!(on.text().trim_end(), THEIRS.trim_end(), "{name}");
+    }
+}
+
+/// Settings linked from elsewhere, such as a dotfiles folder, keep their link
+/// and what it names. Nobody is asked for an answer that could not be kept.
+#[test]
+fn a_linked_settings_file_is_refused_and_stays_a_link() {
+    let on = config("");
+    let target = on.path.with_file_name("dotfiles.toml");
+    std::fs::remove_file(&on.path).unwrap();
+    std::os::unix::fs::symlink(&target, &on.path).unwrap();
+    let trusted = format!(
+        "[projects.{}]\n{LEVEL} = \"trusted\"\n",
+        Value::from(on.folder.as_str())
+    );
+    for source in [THEIRS, &trusted] {
+        std::fs::write(&target, source).unwrap();
+        assert!(!settings_file(&on.path).takes_edits());
+        assert!(trust_folder(&on.path, &on.folder).is_err());
+        assert!(untrust_folder(&on.path, &on.folder).is_err());
+        assert_eq!(std::fs::read_link(&on.path).unwrap(), target);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), source);
+    }
+}
+
+#[test]
 fn what_else_the_person_keeps_about_the_folder_stays() {
     let on = config("");
     trust_folder(&on.path, &on.folder).unwrap();
