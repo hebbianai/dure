@@ -401,6 +401,26 @@ describe("installQuickMessageShortcut", () => {
 		stop();
 	});
 
+	it("hears of it from its window taking the focus, until it stops", async () => {
+		useStore.setState({ quickMessageShortcut: K });
+		native({ accelerator: K, answer: "taken" });
+		const set = vi.fn(async (accelerator: string | null) => native({ accelerator, answer: "taken" }));
+		const page = new EventTarget();
+		vi.stubGlobal("window", page);
+		try {
+			const stop = installQuickMessageShortcut({ available, set, followNative });
+			page.dispatchEvent(new Event("focus"));
+			await settle();
+			expect(set.mock.calls).toEqual([[K]]);
+			stop();
+			page.dispatchEvent(new Event("focus"));
+			await settle();
+			expect(set).toHaveBeenCalledOnce();
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it("stops hearing of the person coming back on stop", async () => {
 		useStore.setState({ quickMessageShortcut: K });
 		native({ accelerator: K, answer: "taken" });
