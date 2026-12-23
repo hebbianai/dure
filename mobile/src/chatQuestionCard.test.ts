@@ -192,6 +192,8 @@ describe("a question answered from the phone (#2011)", () => {
 		expect(options(card).map((each) => each.textContent)).toEqual(["PostgreSQLRuns as its own server", "SQLite"]);
 		expect(card.textContent).not.toContain(t("chat.question.inTerminal"));
 		expect(card.textContent).toContain(t("chat.question.wordsInTerminal"));
+		// Its options are whole: the conversation gives it the room.
+		expect(card.classList).toContain("chat-question--picked-here");
 		options(card)[1].click();
 		options(card)[0].click();
 		expect(options(card).every((each) => each.disabled)).toBe(true);

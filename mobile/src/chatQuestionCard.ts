@@ -149,6 +149,7 @@ export function createQuestionCard(openTerminal: () => void): QuestionCard {
 				: undefined;
 			asked.replaceChildren(...(pending?.request.questions ?? []).map((each) => questionSection(each, pick)));
 			open.classList.toggle("chat__approval-action--primary", !pick);
+			node.classList.toggle("chat-question--picked-here", pick !== undefined);
 			// Another question is read from its first line.
 			place = 0;
 			asked.scrollTop = 0;

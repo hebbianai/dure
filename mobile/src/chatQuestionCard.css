@@ -14,6 +14,15 @@
   overflow-wrap: anywhere;
 }
 
+/* Every option that is picked here stays whole: the card takes the room it
+ * needs from the conversation, which scrolls. Only one taller than the whole
+ * chat scrolls itself. */
+.chat-question--picked-here {
+  flex: 0 1 auto;
+  max-height: none;
+  min-height: 0;
+}
+
 .chat-question[hidden] {
   display: none;
 }
