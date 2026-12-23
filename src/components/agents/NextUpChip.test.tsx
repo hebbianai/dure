@@ -8,6 +8,8 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import type { FailedStart } from "@/lib/work/failedStart";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -122,10 +124,30 @@ afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
 	direct.rows = [];
+	useFailedStarts.setState(useFailedStarts.getInitialState(), true);
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 });
 
 describe("NextUpChip", () => {
+	it("lists a start that failed by its name, though the app lists no agent for it (#3532)", () => {
+		direct.rows = [
+			{
+				key: "local dm", conversation: "dm", kind: "dm", source: { profile: "local" }, unread: 0, lastReadSeq: 1, notSent: false,
+				with: [{ principal: "p-lost", kind: "agent", agentId: "lost" }],
+				newest: { seq: 1, atMs: 1, author: "me", text: "", files: 0 },
+			},
+		];
+		useFailedStarts.setState({ starts: new Map([["local\nlost", { agentId: "lost", name: "write-notes" } as FailedStart]]) });
+		seed({});
+		render(<NextUpChip />);
+		expect(chip().textContent).toContain("1");
+		fireEvent.click(chip());
+		const listed = screen.getByText("write-notes").closest("button") as HTMLButtonElement;
+		expect(listed.textContent).toContain(t("work.conversations.notStarted"));
+		fireEvent.click(listed);
+		expect(navigation.openWaitingAgent).toHaveBeenCalledExactlyOnceWith("lost");
+	});
+
 	it("belongs to the main window only", () => {
 		windows.isMainWindow.mockReturnValue(false);
 		seed({ displayStates: { approval: "blocked" } });

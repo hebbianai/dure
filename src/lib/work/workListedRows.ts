@@ -15,6 +15,7 @@ import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { directConversations, watchDirectConversations } from "@/lib/team/direct/appDirectConversations";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import type { NamedWorkRow, WorkConversationRow } from "@/lib/work/conversationList";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { unreadAsCounted } from "@/lib/work/unreadAsCounted";
 import type { WorkConversationPlace } from "@/lib/work/workConversationStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
@@ -108,6 +109,7 @@ export function readWorkListedRows(limit = Number.POSITIVE_INFINITY): WorkListed
 		unreadFrom,
 		// The agent New just started, which Work lists first.
 		useWorkNewStore.getState().started,
+		useFailedStarts.getState().starts,
 		currentLang(),
 	];
 	const last = listed.get(limit);

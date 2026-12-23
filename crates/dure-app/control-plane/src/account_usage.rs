@@ -201,8 +201,9 @@ async fn follow<R: AccountUsageReader, Read: Future<Output = Option<Catalog>>>(
                             None,
                         ));
                     }
-                    // A host that starts checking checks at once: a wake now
-                    // would run a second round right after that one.
+                    // A host about to start checking goes on from this catalog
+                    // and the file's readings: a wake would only cut short
+                    // what they hold for.
                     if changed && accounts.checks_here() {
                         accounts.wake();
                     }

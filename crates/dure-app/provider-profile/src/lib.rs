@@ -1,4 +1,6 @@
 #![cfg(unix)]
+// The backend's error output is discarded: see `left_undone`.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
 
 //! Native credential-only provider profiles.
 //!
@@ -20,6 +22,7 @@ mod codex_sandbox;
 mod conversation_files;
 mod conversation_projects;
 pub mod conversation_sharing;
+pub mod left_undone;
 pub mod login_usage;
 mod trust_file;
 mod trust_ledger;
@@ -272,6 +275,7 @@ use dure_app::provider_credential_environment_policy_v1;
 use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
 use kept_settings::{SettingsFile, SettingsKeeper};
+use left_undone::{LeftUndone, report};
 pub use overlay_topology::check_provider_profile_links;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -2236,17 +2240,12 @@ fn converge_optional_claude_state(
     current_profile: Option<&Path>,
 ) {
     let Some(account_root) = account_root else {
-        report_skipped_claude_shared_state("credential_directory_untrusted");
+        report(LeftUndone::ClaudeSettings, "credential_directory_untrusted");
         return;
     };
     if let Err(error) = claude_shared_state::converge(home, account_root, current_profile, None) {
-        report_skipped_claude_shared_state(&error);
+        report(LeftUndone::ClaudeSettings, &error);
     }
-}
-
-fn report_skipped_claude_shared_state(error: &str) {
-    let code = error.split_once(':').map_or(error, |(code, _)| code);
-    eprintln!("claude shared state convergence skipped: {code}");
 }
 
 /// Converge optional provider-default shared state while retaining the
