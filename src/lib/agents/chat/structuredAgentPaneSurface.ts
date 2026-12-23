@@ -52,8 +52,17 @@ interface StructuredAgentPaneRecoveryV1 {
 	 * item it answered, oldest first. */
 	readonly moves: readonly StructuredAgentPaneMoveV1[];
 	/** Another provider the failed turn can go on with, as the same agent,
-	 * once no account of its own has room (#2857). */
-	readonly goOnWith: Provider | null;
+	 * once no account of its own has room (#2857); `moving` while the
+	 * person's press is out. */
+	readonly goOnWith: {
+		readonly provider: Provider;
+		readonly moving: boolean;
+	} | null;
+	/** Why the person's press didn't move the agent, in words, and where to. */
+	readonly moveFailure: {
+		readonly provider: Provider;
+		readonly reason: string;
+	} | null;
 }
 
 /** Why recovery keeps a conversation on its own account, and that
@@ -220,11 +229,8 @@ function parseRecovery(
 			"held",
 			"moves",
 			"goOnWith",
+			"moveFailure",
 		]) ||
-		!(
-			candidate.goOnWith === null ||
-			PROVIDER_IDS.some((id) => id === candidate.goOnWith)
-		) ||
 		!nullableText(candidate.switchAccountTarget, ID_LIMIT) ||
 		!nullableText(candidate.signIn) ||
 		typeof candidate.answered !== "boolean" ||
@@ -236,7 +242,15 @@ function parseRecovery(
 		return undefined;
 	const held = parseHeld(candidate.held);
 	const moves = parseMoves(candidate.moves);
-	if (held === undefined || !moves) return undefined;
+	const goOnWith = parseGoOnWith(candidate.goOnWith);
+	const moveFailure = parseMoveFailure(candidate.moveFailure);
+	if (
+		held === undefined ||
+		!moves ||
+		goOnWith === undefined ||
+		moveFailure === undefined
+	)
+		return undefined;
 	return {
 		switchAccountTarget: candidate.switchAccountTarget as string | null,
 		signIn: candidate.signIn as string | null,
@@ -244,8 +258,40 @@ function parseRecovery(
 		continuesAtMs: candidate.continuesAtMs as number | null,
 		held,
 		moves,
-		goOnWith: candidate.goOnWith as Provider | null,
+		goOnWith,
+		moveFailure,
 	};
+}
+
+function provider(value: unknown): value is Provider {
+	return PROVIDER_IDS.some((id) => id === value);
+}
+
+function parseGoOnWith(
+	value: unknown,
+): StructuredAgentPaneRecoveryV1["goOnWith"] | undefined {
+	if (value === null) return null;
+	const move = record(value);
+	return move &&
+		hasOnlyKeys(move, ["provider", "moving"]) &&
+		provider(move.provider) &&
+		typeof move.moving === "boolean"
+		? { provider: move.provider, moving: move.moving }
+		: undefined;
+}
+
+function parseMoveFailure(
+	value: unknown,
+): StructuredAgentPaneRecoveryV1["moveFailure"] | undefined {
+	if (value === null) return null;
+	const failure = record(value);
+	return failure &&
+		hasOnlyKeys(failure, ["provider", "reason"]) &&
+		provider(failure.provider) &&
+		boundedText(failure.reason) &&
+		failure.reason.length > 0
+		? { provider: failure.provider, reason: failure.reason }
+		: undefined;
 }
 
 function parseMoveSide(

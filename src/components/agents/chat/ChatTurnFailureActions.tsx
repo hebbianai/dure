@@ -1,6 +1,5 @@
 import {
 	createContext,
-	Fragment,
 	type ReactNode,
 	useContext,
 	useMemo,
@@ -53,8 +52,18 @@ export interface ChatTurnFailureRecovery {
 	readonly moves?: ReadonlyMap<string, StructuredAgentPaneMoveV1>;
 	/** Goes on with another provider's login as the same agent, once no
 	 * account of its own has room (#2857). The person's press moves this
-	 * agent alone. */
-	readonly goOnWith?: { readonly provider: Provider; readonly run: () => void };
+	 * agent alone; while it is `moving`, every action here waits for its
+	 * receipt. */
+	readonly goOnWith?: {
+		readonly provider: Provider;
+		readonly moving: boolean;
+		readonly run: () => void;
+	};
+	/** Why the person's press didn't move the agent, said on this line. */
+	readonly moveFailure?: {
+		readonly provider: Provider;
+		readonly reason: string;
+	};
 }
 
 /** Requests to open the composer's model picker: a count that grows by one
@@ -161,7 +170,8 @@ const HELD_CHAT_TEXT: Readonly<Record<RecoveryHold, string>> = {
 interface RecoveryAction {
 	readonly label: string;
 	readonly run: () => void;
-	/** What the press means, in a quiet line beside it before the press. */
+	/** What the press means before it, or why it didn't move, in a quiet
+	 * line after the row's buttons. */
 	readonly note?: string;
 }
 
@@ -223,25 +233,41 @@ export function ChatTurnFailureActions({
 		},
 	};
 	const goOnWith = recovery?.goOnWith;
+	const moving = goOnWith?.moving === true;
+	const moveFailure =
+		recovery?.moveFailure &&
+		t("agents.chat.recovery.goOnWithFailed", {
+			provider: PROVIDERS[recovery.moveFailure.provider].label,
+			reason: recovery.moveFailure.reason,
+		});
 	const actions = recovery?.answered
 		? []
 		: [
-				...failure.recoveries.flatMap((kind) => {
-					const action = available[kind];
-					return action ? [{ kind, ...action }] : [];
-				}),
+				// With no account of its own left with room, the move is the
+				// step that works now.
 				...(goOnWith
 					? [
 							{
 								kind: "go_on_with",
-								label: t("agents.chat.recovery.goOnWith", {
-									provider: PROVIDERS[goOnWith.provider].label,
-								}),
+								label: t(
+									moving
+										? "agents.chat.recovery.goOnWithMoving"
+										: "agents.chat.recovery.goOnWith",
+									{ provider: PROVIDERS[goOnWith.provider].label },
+								),
 								run: goOnWith.run,
-								note: t("agents.chat.recovery.goOnWithNote"),
+								note:
+									moveFailure ||
+									t("agents.chat.recovery.goOnWithNote", {
+										provider: PROVIDERS[goOnWith.provider].label,
+									}),
 							},
 						]
 					: []),
+				...failure.recoveries.flatMap((kind) => {
+					const action = available[kind];
+					return action ? [{ kind, ...action }] : [];
+				}),
 			];
 	const held = recovery?.held;
 	const notes = [
@@ -252,7 +278,12 @@ export function ChatTurnFailureActions({
 			t("agents.chat.recovery.continuesAt", {
 				time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
 			}),
+		// A failed move whose offer no longer holds still says why.
+		!goOnWith && !recovery?.answered && moveFailure,
 	].filter((note): note is string => typeof note === "string");
+	const actionNotes = actions.flatMap((action: RecoveryAction) =>
+		action.note ? [action.note] : [],
+	);
 	if (actions.length === 0 && notes.length === 0) return null;
 	return (
 		<div
@@ -263,19 +294,21 @@ export function ChatTurnFailureActions({
 				<span key={note}>{note}</span>
 			))}
 			{actions.map((action: RecoveryAction & { readonly kind: string }) => (
-				<Fragment key={action.kind}>
-					<Button
-						type="button"
-						size="xs"
-						variant="outline"
-						wrap
-						className={CHAT_QUIET_ACTION}
-						onClick={action.run}
-					>
-						{action.label}
-					</Button>
-					{action.note && <span>{action.note}</span>}
-				</Fragment>
+				<Button
+					key={action.kind}
+					type="button"
+					size="xs"
+					variant="outline"
+					wrap
+					className={CHAT_QUIET_ACTION}
+					disabled={moving}
+					onClick={action.run}
+				>
+					{action.label}
+				</Button>
+			))}
+			{actionNotes.map((note) => (
+				<span key={note}>{note}</span>
 			))}
 		</div>
 	);

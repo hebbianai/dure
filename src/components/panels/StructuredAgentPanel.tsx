@@ -67,6 +67,7 @@ import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { chatSignIn, chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { providerMoveTarget } from "@/lib/agents/providerMove";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import {
@@ -427,6 +428,7 @@ export function StructuredAgentPanel({
 		view: handoffView,
 		requestHandoff,
 		providerMove,
+		providerMoveFailure,
 		requestProviderMove,
 	} = useUsageLimitHandoff({
 		agentId: agent.id,
@@ -564,7 +566,22 @@ export function StructuredAgentPanel({
 							handoffView.kind === "continues" ? handoffView.atMs : null,
 						held: handoffView.kind === "continues" && held ? held : null,
 						moves: structuredAgentPaneMoves(recoveryRead?.moves),
-						goOnWith: providerMove?.provider ?? null,
+						goOnWith: providerMove
+							? {
+									provider: providerMove.provider,
+									moving: providerMove.moving === true,
+								}
+							: null,
+						moveFailure: providerMoveFailure
+							? {
+									provider: providerMoveFailure.provider,
+									reason: (
+										credentialSwitchFailureDescription(
+											providerMoveFailure.error,
+										) || t("agents.account.switchFailed")
+									).slice(0, 4_096),
+								}
+							: null,
 					}
 				: null,
 			runtimeRepair: runtimeRepair?.presentation ?? null,
@@ -608,7 +625,8 @@ export function StructuredAgentPanel({
 					await requestHandoff();
 					return;
 				case "recovery_move_provider":
-					if (!providerMove) throw new StructuredAgentPaneRefusal();
+					if (!providerMove || providerMove.moving)
+						throw new StructuredAgentPaneRefusal();
 					await requestProviderMove();
 					return;
 				case "resume_runtime_repair":

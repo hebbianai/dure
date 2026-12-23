@@ -347,6 +347,49 @@ it("offers another provider's login once no account of its own has room, and mov
 	expect(first.result.current.providerMove).toBeUndefined();
 });
 
+it("keeps the pressed move on screen while it moves, and says why once it didn't", async () => {
+	let refuse: (error: Error) => void = () => {};
+	const perform = vi.fn().mockImplementation(
+		() =>
+			new Promise((_, reject) => {
+				refuse = reject;
+			}),
+	);
+	const props = claudeInput("usage_limit", perform);
+	const hook = renderHook(() => useUsageLimitHandoff(props));
+	const offer = {
+		provider: "codex",
+		targetCredentialId: "account-next",
+		targetName: "Next",
+	};
+	await waitFor(() => expect(hook.result.current.providerMove).toEqual(offer));
+	let pressed: Promise<void> | undefined;
+	act(() => {
+		pressed = hook.result.current.requestProviderMove();
+	});
+	await waitFor(() =>
+		expect(hook.result.current.providerMove).toEqual({
+			...offer,
+			moving: true,
+		}),
+	);
+	expect(hook.result.current.providerMoveFailure).toBeUndefined();
+
+	const why =
+		"Work moves to another provider only between personal logins. Nothing was stopped or changed.";
+	await act(async () => {
+		refuse(new Error(why));
+		await pressed?.catch(() => undefined);
+	});
+	expect(hook.result.current.providerMoveFailure).toEqual({
+		provider: "codex",
+		error: why,
+	});
+	// The offer comes back for another press; nothing moved by itself.
+	await waitFor(() => expect(hook.result.current.providerMove).toEqual(offer));
+	expect(perform).toHaveBeenCalledOnce();
+});
+
 it("offers no other provider where an account of its own has room, or for a sign-in that expired", async () => {
 	const roomHere = {
 		...claudeInput(),

@@ -525,6 +525,7 @@ function chatPanePresentation(patch: Record<string, unknown> = {}) {
 			held: null,
 			moves: [],
 			goOnWith: null,
+			moveFailure: null,
 		},
 		runtimeRepair: null,
 		...patch,
