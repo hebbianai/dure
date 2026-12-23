@@ -326,7 +326,7 @@ export const settings: Record<string, string> = {
 	"environments.status.destroyed": "已销毁",
 	"settings.trustedFolders.title": "你信任的文件夹",
 	"settings.trustedFolders.desc": "信任这些文件夹是为了让智能体在其中启动。撤回只会移除 Dure 添加的内容；正在运行的智能体会继续。",
-	"settings.trustedFolders.codexOwnLogin": "你自己的登录，以及使用其设置的 Codex 账户",
+	"settings.trustedFolders.codexOwnLogin": "你自己的登录，以及这台电脑上你的其他 Codex 账户",
 	"settings.trustedFolders.on": "于 {date} 信任",
 	"settings.trustedFolders.onPhone": "于 {date} 在 {phone} 上信任",
 	"settings.trustedFolders.takeBack": "撤回",

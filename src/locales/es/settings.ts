@@ -326,7 +326,7 @@ export const settings: Record<string, string> = {
 	"environments.status.destroyed": "Destruido",
 	"settings.trustedFolders.title": "Carpetas en las que confiaste",
 	"settings.trustedFolders.desc": "Cada una permitió iniciar un agente allí. Al retirar la confianza solo se quita lo que añadió Dure; los agentes en ejecución continúan.",
-	"settings.trustedFolders.codexOwnLogin": "Tu propio inicio de sesión y las cuentas de Codex que usan su configuración",
+	"settings.trustedFolders.codexOwnLogin": "Tu propio inicio de sesión y tus otras cuentas de Codex en este equipo",
 	"settings.trustedFolders.on": "Confiaste el {date}",
 	"settings.trustedFolders.onPhone": "Confiaste el {date} desde {phone}",
 	"settings.trustedFolders.takeBack": "Retirar",

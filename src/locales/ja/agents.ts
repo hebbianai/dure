@@ -652,7 +652,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.effectAntigravity": "Antigravity は、このフォルダーと、Dure が作成するそのワークツリーの内容を読み取り、変更し、実行できるようになります。このコンピューターのほかの Antigravity アカウントにも適用されます。中のほかのフォルダーについては改めて確認します。",
 	"agents.folderTrust.effectClaude": "Claude Code は、このフォルダー、その中のフォルダー、およびそのワークツリーの内容を読み取り、変更し、実行できるようになります。このコンピューターのほかの Claude アカウントにも適用されます。中のほかの Git リポジトリについては改めて確認します。",
 	"agents.folderTrust.effectCodex": "Codex は、このフォルダーの内容を読み取り、変更し、実行できるようになります。Git リポジトリまたはワークツリーの場合は中のフォルダーにも適用され、リポジトリへの回答はそのワークツリーにも適用されます。ほかのフォルダーについては改めて確認します。",
-	"agents.folderTrust.effectCodexOwnLogin": "{effect}このコンピューターの Codex アカウントもこの回答に従います。",
+	"agents.folderTrust.effectCodexOwnLogin": "{effect}このコンピューターのほかの Codex アカウントにも適用されます。",
 	"agents.folderTrust.goneTitle": "{agent} を開始できません",
 	"agents.folderTrust.goneEffect": "この開始に使うアカウントは、その後削除されたか、再ログインされました。この開始を終了してから、エージェントをもう一度開始してください。",
 	"agents.folderTrust.endStart": "この開始を終了",

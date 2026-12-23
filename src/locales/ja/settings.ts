@@ -326,7 +326,7 @@ export const settings: Record<string, string> = {
 	"environments.status.destroyed": "削除済み",
 	"settings.trustedFolders.title": "信頼したフォルダー",
 	"settings.trustedFolders.desc": "エージェントを開始するために信頼したフォルダーです。取り消すと Dure が追加したものだけが削除され、実行中のエージェントはそのまま続きます。",
-	"settings.trustedFolders.codexOwnLogin": "自分の既定のログインと、その設定を使う Codex アカウント",
+	"settings.trustedFolders.codexOwnLogin": "自分の既定のログインと、このコンピューターのほかの Codex アカウント",
 	"settings.trustedFolders.on": "{date} に信頼",
 	"settings.trustedFolders.onPhone": "{date} に {phone} から信頼",
 	"settings.trustedFolders.takeBack": "取り消す",
