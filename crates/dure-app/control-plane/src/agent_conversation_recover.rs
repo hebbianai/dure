@@ -43,10 +43,21 @@ pub(super) async fn recover(
         .resolve(&selection.provider_id)
         .ok_or(AgentConversationApiErrorV1::RuntimeUnavailable)?;
 
-    runtime
-        .attach_existing(&selection, &expected)
-        .await
-        .map_err(recovery_runtime_error)?;
+    if let Err(error) = runtime.attach_existing(&selection, &expected).await {
+        // Refused for its own login, the input queued for it waits on that
+        // login, as when recovery's reattach is refused (#2662).
+        if error.kind.is_login_failure()
+            && state
+                .agent_conversation_runtimes
+                .keep_login_failure(&expected, &error.code)
+        {
+            let _ = state
+                .agent_conversations
+                .publish_recovery_change(&expected.agent_id)
+                .await;
+        }
+        return Err(recovery_runtime_error(error));
+    }
     let (current_selection, current_binding) =
         stable_structured_authority(state, &expected.agent_id).await?;
     if current_selection != selection {
