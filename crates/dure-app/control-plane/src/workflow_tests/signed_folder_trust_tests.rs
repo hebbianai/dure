@@ -94,7 +94,7 @@ async fn the_apps_signature_trusts_the_folder_a_start_waits_for_once() {
     let at = now();
     let given = trust(state, 1, operation, &on.folder, at);
     call(state, GIVE, given.clone()).await.unwrap();
-    assert_eq!(trusted(&on), [on.folder.clone()]);
+    assert_eq!(trusted(&on), [on.folder.as_str()]);
     // Nothing started by that: going on reads the provider's record.
     assert!(on.launcher.requests().is_empty());
 
@@ -237,7 +237,7 @@ async fn no_other_answer_trusts_anything() {
 
     // None of them used up the right one.
     call(state, GIVE, right).await.unwrap();
-    assert_eq!(trusted(&on), [on.folder.clone()]);
+    assert_eq!(trusted(&on), [on.folder.as_str()]);
 }
 
 /// The answer names the start, so one that ended takes none, also when the same
@@ -256,4 +256,59 @@ async fn an_answer_does_not_pass_to_the_next_start() {
     assert_eq!(questions(state).await.len(), 1);
     assert_eq!(refusal(state, GIVE, answer).await, "folder_trust_not_asked");
     assert!(trusted(&on).is_empty());
+}
+
+/// Of one answer that arrives twice at once, only the first counts. While the
+/// start goes on or ends, none does.
+#[tokio::test]
+async fn an_answer_counts_once_and_only_while_the_start_rests() {
+    let on = server().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    put_key(state, 1);
+    start(state, claude("held", &on.folder)).await.unwrap();
+    let question = questions(state).await.remove(0);
+    let answer = trust(state, 1, &question["operationId"], &on.folder, now());
+
+    let agent = AgentIdV1::new(question["agentId"].as_str().unwrap()).unwrap();
+    let going_on = state.agent_operations.acquire(&agent).await;
+    let busy = refusal(state, GIVE, answer.clone()).await;
+    assert_eq!(busy, "folder_trust_not_asked");
+    assert!(trusted(&on).is_empty());
+    drop(going_on);
+
+    let (first, second) = tokio::join!(
+        call(state, GIVE, answer.clone()),
+        call(state, GIVE, answer.clone())
+    );
+    first.unwrap();
+    assert_eq!(second.unwrap_err().code, "folder_trust_answer_used");
+    assert_eq!(trusted(&on), [on.folder.as_str()]);
+}
+
+/// The question stands, and the app hears that it can be asked again.
+#[tokio::test]
+async fn an_answer_that_cannot_be_written_leaves_the_question() {
+    let on = server().await;
+    let state = &on.state;
+    let mut changes = state.folder_questions.changes().feed();
+    put_key(state, 1);
+    start(state, claude("held", &on.folder)).await.unwrap();
+    let question = questions(state).await.remove(0);
+    while changes.queued().is_some() {}
+    let record = on._root.path().join(".claude.json");
+    let elsewhere = on._root.path().join("elsewhere/claude.json");
+    fs::rename(&record, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
+    let before = fs::read(&elsewhere).unwrap();
+
+    let answer = trust(state, 1, &question["operationId"], &on.folder, now());
+    assert_eq!(
+        refusal(state, GIVE, answer).await,
+        "folder_trust_not_written"
+    );
+    assert_eq!(fs::read(&elsewhere).unwrap(), before);
+    assert!(record.is_symlink());
+    assert!(changes.queued().is_some(), "the app reads it again");
+    assert_eq!(questions(state).await, [question]);
 }

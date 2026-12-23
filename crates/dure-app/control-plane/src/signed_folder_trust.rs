@@ -158,7 +158,10 @@ fn fresh(
         .get(&signed.key.to_string())
         .is_some_and(|last| *last >= signed.at_ms)
     {
-        return Err(refused(USED, "This server already took this answer."));
+        return Err(refused(
+            USED,
+            "This server already took this answer or a later one.",
+        ));
     }
     Ok(Fresh { path, last })
 }
@@ -212,8 +215,8 @@ pub(crate) async fn give(
     };
     let agent_id = agent().await?.plan.agent_id;
     // Taken while the start goes on or ends: then its question is no more.
-    let _agent = state.agent_operations.try_acquire(&agent_id);
-    let _agent = _agent.ok_or_else(not_asked)?;
+    let lock = state.agent_operations.try_acquire(&agent_id);
+    let lock = lock.ok_or_else(not_asked)?;
     let question = Asked {
         folder,
         provider,
@@ -231,13 +234,17 @@ pub(crate) async fn give(
         phone: None,
         at_ms: signed.at_ms,
     };
-    state
+    let written = state
         .credential_profiles
         .in_trust_homes(move |dure_home, home| {
             dure_provider_profile::grant_folder_trust(dure_home, home, &grant, || Ok(()))
         })
-        .await
-        .map_err(not_written)?;
+        .await;
+    // An app that read the questions meanwhile may have taken this one for
+    // going on.
+    drop(lock);
+    state.folder_questions.changes().announce(&agent_id);
+    written.map_err(not_written)?;
     Ok(json!({ "schemaVersion": 1 }))
 }
 
