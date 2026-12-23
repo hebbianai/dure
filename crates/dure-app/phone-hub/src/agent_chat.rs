@@ -1409,6 +1409,12 @@ fn chat_notice(notice: &AgentNoticeV1) -> Option<AgentChatItemNotice> {
                 },
             }
         }
+        // A move to another provider reads by its own sentence, which names
+        // the provider: the phone's account-move line says "another account"
+        // (#2857).
+        AgentNoticeKindV1::AccountMove if notice.provider.is_some() => AgentChatItemNotice::Other {
+            summary: notice.summary.clone()?,
+        },
         AgentNoticeKindV1::AccountMove => AgentChatItemNotice::AccountMove {
             stopped_by: notice.stopped_by.map(|reason| reason.as_token().to_owned()),
             summary: notice.summary.clone()?,

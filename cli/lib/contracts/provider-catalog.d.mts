@@ -135,6 +135,9 @@ export interface ProviderSpec {
   /** The provider's Chat runtime records when a refused turn's usage limit
    * resets, so backend recovery can continue that turn once after it. */
   limitResetContinuation?: boolean;
+  /** The provider's Chat starts a conversation of its own for an agent that
+   * goes on from another provider's Chat as the same agent (#2857). */
+  takesMovedChat?: boolean;
   short?: string;
 }
 

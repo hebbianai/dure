@@ -119,6 +119,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("prioritized").is_some(),
         capability: "sessions.list.bounded_catalog_v1",
     },
+    // A move to another provider's Chat, which stays the same agent (#2857);
+    // an older backend refuses the field.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| body.get("targetProviderId").is_some(),
+        capability: "agent_runtime.transition.provider_move.v1",
+    },
     // A backend that reads a gap's history also reads older history.
     BodyCapability {
         operations: &["agent_conversation.read_provider_history"],
@@ -561,6 +568,22 @@ mod tests {
         assert_eq!(super::operation_capability("phone_hub.disable"), None);
         // A maintainer's, from the CLI: never the app's.
         assert_eq!(super::operation_capability("phone_hub.team_trial"), None);
+    }
+
+    #[test]
+    fn a_move_to_another_provider_needs_the_backend_that_makes_it() {
+        let operation = "agent_runtime.transition";
+        assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({"agentId": "agent-1", "targetProviderId": "codex"})
+            ),
+            Some("agent_runtime.transition.provider_move.v1")
+        );
+        assert_eq!(
+            super::operation_body_capability(operation, &serde_json::json!({"agentId": "agent-1"})),
+            super::operation_capability(operation)
+        );
     }
 
     #[test]

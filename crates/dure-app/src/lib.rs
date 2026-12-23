@@ -114,7 +114,7 @@ pub use agent_provider_registry::{
     AgentProviderPreflightPlanV1, AgentProviderPromptTargetV1, AgentProviderRegistrationErrorV1,
     AgentProviderRegistry, AgentProviderSessionLaunchPlanV1, AgentProviderSessionLaunchRequestV1,
     AgentProviderStructuredSessionPlanV1, AgentProviderStructuredSessionRequestV1,
-    agent_provider_launch_prompt_is_valid,
+    agent_provider_launch_prompt_is_valid, provider_display_name,
 };
 pub use agent_queue::*;
 pub use agent_read_mark::*;

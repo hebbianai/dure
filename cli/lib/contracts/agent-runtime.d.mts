@@ -69,6 +69,8 @@ export interface RuntimeTransitionIntent<ExecutionProfile = unknown> {
   readonly shareConversations?: true;
   readonly targetExecutionProfile?: ExecutionProfile;
   readonly targetLaunchSelection?: RuntimeLaunchSelectionTarget;
+  /** Another provider the agent goes on with, as the same agent (#2857). */
+  readonly targetProviderId?: string;
 }
 
 export interface RuntimeTransitionLineageV1 {

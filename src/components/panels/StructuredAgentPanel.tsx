@@ -67,6 +67,8 @@ import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { chatSignIn, chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
+import { providerMoveTarget } from "@/lib/agents/providerMove";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import {
 	supportsAccounts,
@@ -89,7 +91,7 @@ import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
 import { resolveAgentPaneTitle } from "@/lib/workspace/pane/paneTitle";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
-import type { Agent } from "@/types";
+import type { Agent, Provider } from "@/types";
 
 export function StructuredAgentPanel({
 	agent,
@@ -116,6 +118,7 @@ export function StructuredAgentPanel({
 	switchCredential: (
 		agentId: string,
 		targetCredentialId: string | null,
+		options?: { targetProviderId?: Provider },
 	) => Promise<AgentCredentialTransitionResult>;
 	switchToNativeTerminal: (
 		agentId: string,
@@ -277,6 +280,20 @@ export function StructuredAgentPanel({
 		false,
 	);
 	const accountPool = accountChoices.choices;
+	// Where every account of its own is at the limit, a Chat agent can go on
+	// with another provider's login as the same agent (#2857); never while its
+	// own logins are unread, which would read as none with room.
+	const ownLoginsRead =
+		!accountChoices.backend?.loading && !accountChoices.backend?.failed;
+	const moveTarget =
+		launchSelection.loaded && ownLoginsRead
+			? providerMoveTarget(agent.provider, launchSelection.permissionMode)
+			: undefined;
+	const moveChoices = useAgentAccountChoices(
+		agent,
+		{ accounts, project, provider: moveTarget },
+		false,
+	);
 	const credentialReferenceId = agentCredentialReferenceId(agent);
 	const currentAccount = accountChoices.current(credentialReferenceId);
 	const remoteHost =
@@ -346,9 +363,12 @@ export function StructuredAgentPanel({
 	// banner, the usage-limit handoff, and the pane actions all run this.
 	const performAccountSwitch = (
 		accountId: string | null,
+		targetProviderId?: Provider,
 	): Promise<AgentCredentialTransitionResult> => {
-		const targetAccount = accountChoices.choiceOf(accountId);
-		if (accountId && !targetAccount) {
+		const targetAccount = (
+			targetProviderId ? moveChoices : accountChoices
+		).choiceOf(accountId);
+		if ((accountId || targetProviderId) && !targetAccount) {
 			return Promise.reject(new Error("credential_reference_unavailable"));
 		}
 		setAccountFailure(undefined);
@@ -356,7 +376,11 @@ export function StructuredAgentPanel({
         const recoveryAttempt = turnFailure
             ? usageLimitHandoffState.begin(agent.id, turnFailure.createdAtMs)
             : undefined;
-		return switchCredential(agent.id, accountId)
+		return (
+			targetProviderId
+				? switchCredential(agent.id, accountId, { targetProviderId })
+				: switchCredential(agent.id, accountId)
+		)
 			.then((result) => {
 				// Manual toolbar/CLI recovery consumes the same failed attempt.
 				// Only an actual completed transition can clear its shared error.
@@ -400,7 +424,13 @@ export function StructuredAgentPanel({
 				account: accountName ?? t("common.default"),
 			}
 		: undefined;
-	const { view: handoffView, requestHandoff } = useUsageLimitHandoff({
+	const {
+		view: handoffView,
+		requestHandoff,
+		providerMove,
+		providerMoveFailure,
+		requestProviderMove,
+	} = useUsageLimitHandoff({
 		agentId: agent.id,
 		provider: agent.provider,
 		recovery: pageRecovery,
@@ -410,6 +440,14 @@ export function StructuredAgentPanel({
 		pool: accountPool,
 		failure: turnFailure,
 		performAccountSwitch,
+		...(moveTarget && {
+			moveTo: {
+				provider: moveTarget,
+				pool: moveChoices.choices,
+				perform: (credentialId: string) =>
+					performAccountSwitch(credentialId, moveTarget),
+			},
+		}),
 	});
 	const handoffDecision =
 		handoffView.kind === "decided" ||
@@ -528,6 +566,22 @@ export function StructuredAgentPanel({
 							handoffView.kind === "continues" ? handoffView.atMs : null,
 						held: handoffView.kind === "continues" && held ? held : null,
 						moves: structuredAgentPaneMoves(recoveryRead?.moves),
+						goOnWith: providerMove
+							? {
+									provider: providerMove.provider,
+									moving: providerMove.moving === true,
+								}
+							: null,
+						moveFailure: providerMoveFailure
+							? {
+									provider: providerMoveFailure.provider,
+									reason: (
+										credentialSwitchFailureDescription(
+											providerMoveFailure.error,
+										) || t("agents.account.switchFailed")
+									).slice(0, 4_096),
+								}
+							: null,
 					}
 				: null,
 			runtimeRepair: runtimeRepair?.presentation ?? null,
@@ -569,6 +623,11 @@ export function StructuredAgentPanel({
 					if (handoffDecision?.kind !== "handoff")
 						throw new StructuredAgentPaneRefusal();
 					await requestHandoff();
+					return;
+				case "recovery_move_provider":
+					if (!providerMove || providerMove.moving)
+						throw new StructuredAgentPaneRefusal();
+					await requestProviderMove();
 					return;
 				case "resume_runtime_repair":
 					if (
