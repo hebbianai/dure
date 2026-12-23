@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { collectAgentRuntimeCommand, readAgentRuntimeChangeOutcome } from "./agent-runtime-command.mjs";
+import { collectAgentRuntimeCommand, readAgentRuntimeChangeOutcome, stopUnconfirmedMessage } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { scheduledUntold } from "./background-work-summary.mjs";
 import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
@@ -257,13 +257,10 @@ export async function collectRunAccountSwitch({
       continuation: { ...applied.continuation, resume: resumeCommand(run.agentId, backend) } };
   };
   if (report.error?.remoteCode === "agent_runtime_repair_required") return parked(report.error);
-  // The backend admitted the switch, but Hmux could not confirm that the old
-  // session stopped. The switch waits for it, and the backend retries on its
-  // own; nothing else needs to run.
-  if (report.error?.remoteCode === "agent_runtime_stop_outcome_unknown") {
-    return { ...applied, ok: false, state: "waiting", execution: "admitted", error: { ...report.error,
-      message: "Hmux could not confirm that the old session stopped, so the switch waits for it. Dure keeps " +
-        "trying on its own and finishes the switch once that session has stopped." } };
+  const stopUnconfirmed = stopUnconfirmedMessage(report.error, "switch");
+  if (stopUnconfirmed) {
+    return { ...applied, ok: false, state: "waiting", execution: "admitted",
+      error: { ...report.error, message: stopUnconfirmed } };
   }
   let answered = report;
   if (!report.ok) {

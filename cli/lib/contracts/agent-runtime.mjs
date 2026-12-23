@@ -428,6 +428,14 @@ export const agentRuntimeSelectionChange = ({ sourceRevision, interactionProfile
   };
 };
 
+/** A restart of a running agent, asked from `sourceRevision`, as
+ * agentRuntimeChangeOutcome reads it (#3702). */
+export const agentRuntimeRestartChange = ({ sourceRevision }) => ({
+  sourceRevision,
+  ours: (transition) => RESTARTS.has(transition.deferredTarget?.state),
+  done: ({ receipt }) => receipt.selectionRevision === sourceRevision + 1,
+});
+
 /** Serialize an intent, not an observation-derived recovery plan. Omitted
  * targets inherit backend selection; explicit null model/effort reset it. */
 export function agentRuntimeTransitionBody({

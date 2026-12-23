@@ -349,6 +349,14 @@ export async function collectAgentRuntimeCommand({
   }
 }
 
+/** What a `change` (a switch, a restart) says when the backend admitted it but
+ * Hmux could not confirm in time that the old session stopped; undefined for
+ * any other failure. The backend retries on its own; nothing else needs to run. */
+export const stopUnconfirmedMessage = (error, change) => error?.remoteCode === "agent_runtime_stop_outcome_unknown"
+  ? `Hmux could not confirm that the old session stopped, so the ${change} waits for it. Dure keeps trying on its own ` +
+    `and finishes the ${change} once that session has stopped.`
+  : undefined;
+
 /** What `agentId`'s runtime says about a change the backend refused with an
  * answer that leaves open whether it admitted the change, read once and
  * classified by agentRuntimeChangeOutcome, with the runtime it read. Only a

@@ -15,6 +15,10 @@ export const conversationHolderSteps = (heldBy, backendId) => {
   return [`Status: ${runCommandLine(holder, "show")}`, open];
 };
 
+/** What to run next about a restart the backend finishes by itself. */
+export const waitingRestartSteps = ({ status }) => [`Status: ${dureCommandLine(status)}`,
+  "Running the restart again is not needed."];
+
 /** What to run next about one recovery. A preview is applied by name, and so
  * is a recovery that is safe to repeat. Once any other operation may have been
  * admitted, only its exact command continues it without starting another. */
@@ -24,6 +28,7 @@ export function runRecoverySteps(recovery, reference) {
   // The conversation went on in another session: only its Agent continues it,
   // and nothing of this Agent's restart is left to finish or retry.
   if (state === "refused" && recovery.writer) return conversationHolderSteps(recovery.heldBy, reference.backendId);
+  if (state === "waiting") return waitingRestartSteps(continuation);
   const guidance = recoveryGuidance(continuation);
   if (continuation.finish) return [
     guidance && continuation.retained ? guidance

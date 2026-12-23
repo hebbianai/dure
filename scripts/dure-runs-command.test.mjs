@@ -441,6 +441,75 @@ describe("durable Run commands", () => {
     expect(busyList.error.code).toBe("agent_spawn_store_busy");
     expect(busyList.error.remoteCode).toBe("agent_spawn_store_busy");
   });
+  /** A confirmed Resume of a running Agent whose restart fails with `code`;
+   * the runtime read after it is `after`. */
+  const failedRestart = async (code, after) => {
+    const f = fixture();
+    const hmux = fakeHmuxJournal();
+    const capabilities = ["agent_runtime.hibernate", "agent_runtime.hibernate.wake_after_stop.v1"];
+    const backend = { profile: { ...f.backend.profile, expected: { capabilities } } };
+    const operations = [];
+    f.requestBackend.mockImplementation(async (_profile, request) => {
+      if (request.operation === "agent_spawn.list") return { result: f.page };
+      operations.push(request.operation);
+      if (request.operation === "agent_runtime.projection.inspect") {
+        return { result: operations.includes("agent_runtime.hibernate") ? after(f) : f.runtime, backend: { capabilities } };
+      }
+      if (request.operation === "agent_runtime.hibernate") {
+        throw new BackendTransportError("backend_transport_remote_error", { details: { code, disposition: "retry_same" } });
+      }
+      throw new Error(`Unexpected operation: ${request.operation}`);
+    });
+    const report = await collectRunsCommand({ ...f, resolveBackend: async () => backend,
+      opts: { rest: ["resume", f.entry.name], confirmRestart: true }, command: "hmux", run: hmux.run });
+    return { f, report, text: formatRunsCommand(report), restarts: operations.filter((name) => name.endsWith("hibernate")).length };
+  };
+  const restartAt = (stage, f) => ({ schemaVersion: 1, state: "transitioning", agentId: f.entry.agentId,
+    operationId: "restart-1", stage, journalRevision: 2, targetInteractionProfile: "native_cli",
+    targetExecutionProfile: { kind: "provider_default" }, deferredTarget: { state: "wake_after_stop" },
+    projectionContext: f.runtime.projectionContext });
+
+  it.each([
+    ["Hmux cannot confirm that the old session stopped", "agent_runtime_stop_outcome_unknown",
+      "Hmux could not confirm that the old session stopped, so the restart waits for it. " +
+      "Dure keeps trying on its own and finishes the restart once that session has stopped."],
+    ["the runtime shows it under way", "hmux_descriptor_unavailable",
+      "The restart is under way: Dure finishes it on its own."],
+  ])("says a restart waits, and needs no retry, when %s (#3702)", async (_, code, message) => {
+    const { f, report, text, restarts } = await failedRestart(code, (f) => restartAt("admitted", f));
+    expect(report).toMatchObject({ ok: false, recovery: { state: "waiting", backendExecution: "admitted",
+      error: { remoteCode: code, message } } });
+    expect(runsCommandExitCode(report)).toBe(MANAGED_REHOST_RUNNING_EXIT_CODE);
+    expect(text).toContain(message);
+    expect(text).toContain(`Status: dure runtime get ${f.entry.agentId} --backend local --json`);
+    expect(text).toContain("Running the restart again is not needed.");
+    expect(text).not.toContain("Retry");
+    expect(text).not.toContain("Restart now");
+    const rehost = formatManagedRehostNamed(report.recovery);
+    expect(rehost).toContain("Running the restart again is not needed.");
+    expect(rehost).not.toContain("Retry");
+    expect(restarts).toBe(1);
+  });
+
+  it("reports a restart done when its failure came after the backend finished it (#3702)", async () => {
+    const { report } = await failedRestart("hmux_descriptor_unavailable", (f) => ({ ...f.runtime,
+      receipt: { ...f.runtime.receipt, selectionRevision: f.runtime.receipt.selectionRevision + 1 } }));
+    expect(report).toMatchObject({ ok: true, recovery: { state: "completed", publication: "published" } });
+    expect(runsCommandExitCode(report)).toBe(0);
+  });
+
+  it("keeps a failed restart unknown while the runtime shows no change (#3702)", async () => {
+    const { report } = await failedRestart("hmux_descriptor_unavailable", (f) => f.runtime);
+    expect(report).toMatchObject({ ok: false, recovery: { state: "unknown", backendExecution: "unconfirmed" } });
+    expect(runsCommandExitCode(report)).toBe(2);
+  });
+
+  it("says a restart whose target did not start left nothing running, when only the runtime shows it (#3702)", async () => {
+    const { report, text } = await failedRestart("hmux_descriptor_unavailable", (f) => restartAt("repair_required", f));
+    expect(report).toMatchObject({ ok: false, recovery: { state: "failed", backendExecution: "failed" } });
+    expect(text).toContain("The restart did not start the provider, so nothing is running now.");
+  });
+
   it.each(["agent_runtime_provider_conversation_unavailable", "agent_runtime_transition_request_invalid"])(
     "reports a restart refused for its conversation (%s) as refused, with nothing stopped and no restart now", async (code) => {
       const f = fixture();
@@ -1494,7 +1563,7 @@ describe("Run account switching", () => {
     const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
     expect(report).toMatchObject({ ok: false, accountSwitch: { state: "waiting", execution: "admitted",
       error: { remoteCode: "agent_runtime_stop_outcome_unknown" } } });
-    expect(runsCommandExitCode(report)).toBe(2);
+    expect(runsCommandExitCode(report)).toBe(MANAGED_REHOST_RUNNING_EXIT_CODE);
     const text = formatRunsCommand(report);
     expect(text).toContain("Hmux could not confirm that the old session stopped, so the switch waits for it. " +
       "Dure keeps trying on its own and finishes the switch once that session has stopped.");

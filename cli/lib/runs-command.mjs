@@ -128,6 +128,9 @@ finish/status/publish commands; do not act on the Agent until it is finished.
 Finish waits on that exact operation and publishes it once; it never starts
 another, so repeat it until it exits 0. While Hmux holds a restart for the
 Agent's source, resume previews and continues that operation instead.
+If the backend goes on with a restart or a switch by itself, as while it waits for the old
+session to stop, the command returns state waiting and exit 75 with its status
+command; do not send it again.
 Use open after recovery to place the pane. --space takes a Space ID or its name; dure spaces list
 prints both.
 For live Session observations use dure ls. Use the Session/workspace from show

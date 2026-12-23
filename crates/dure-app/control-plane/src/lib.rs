@@ -109,6 +109,7 @@ mod managed_rehost_preflight;
 pub mod slow_statement_log;
 pub use managed_rehost_preflight::managed_rehost_preflight;
 mod managed_rehost_recovery;
+mod managed_stop;
 mod managed_structured_runtime;
 pub mod mcp_stdio_relay;
 mod message_sender;

@@ -5,15 +5,16 @@ use std::path::{Path, PathBuf};
 
 use dure_app::AgentInteractionBindingV1;
 use hmux_client::{
-    MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION, MANAGED_STOP_OUTCOME_UNKNOWN_CODE,
-    ManagedCreateAdvanceResolution, ManagedCreateChainResolution, ManagedCreateFailureDisposition,
-    ManagedCreateIdentityResolution, ManagedCreateReconcileRequest, ManagedCreateRequest,
-    ManagedSessionCreator, ManagedSessionStopper, ManagedStopOutcome, ManagedStopRequest,
-    PermissionMode, ProviderConversationIdentitySeed, ProviderStateEnvironment, SessionDescriptor,
+    MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION, ManagedCreateAdvanceResolution,
+    ManagedCreateChainResolution, ManagedCreateFailureDisposition, ManagedCreateIdentityResolution,
+    ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedSessionCreator,
+    ManagedSessionStopper, ManagedStopOutcome, ManagedStopRequest, PermissionMode,
+    ProviderConversationIdentitySeed, ProviderStateEnvironment, SessionDescriptor,
 };
 use tokio::time::{Duration, Instant};
 
 use crate::managed_launch_left::{LaunchLeft, left_by};
+use crate::managed_stop::stop_until_known;
 use crate::provider_turn_settings::ProviderTurnSettings;
 use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1 as ErrorKind, StructuredProviderRuntimeErrorV1 as Error,
@@ -32,7 +33,6 @@ use super::{
 
 const SOCKET_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const SOCKET_READY_INTERVAL: Duration = Duration::from_millis(25);
-const EXACT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Clone, Debug)]
 pub(super) struct RuntimeFiles {
     pub(super) directory: PathBuf,
@@ -310,23 +310,12 @@ async fn request_exact_stop(
     let stopper =
         ManagedSessionStopper::new(&configuration.hmux_runtime, &configuration.state_root)
             .with_discovery_root(&configuration.discovery_root);
-    let deadline = Instant::now() + EXACT_STOP_TIMEOUT;
-    loop {
-        let stopper = stopper.clone();
-        let request = request.clone();
-        match tokio::task::spawn_blocking(move || stopper.stop(request)).await {
-            Ok(Ok(receipt)) => return Ok(ExactStopDisposition::Retired(receipt.outcome())),
-            Ok(Err(error))
-                if error.code() == MANAGED_STOP_OUTCOME_UNKNOWN_CODE
-                    && Instant::now() < deadline =>
-            {
-                tokio::time::sleep(SOCKET_READY_INTERVAL).await;
-            }
-            Ok(Err(error)) if error.is_definitive_managed_stop_refusal() => {
-                return Ok(ExactStopDisposition::DefinitivePreEffectRefusal);
-            }
-            _ => return Err(stop_failed()),
+    match stop_until_known(stopper, request).await {
+        Ok(Ok(receipt)) => Ok(ExactStopDisposition::Retired(receipt.outcome())),
+        Ok(Err(error)) if error.is_definitive_managed_stop_refusal() => {
+            Ok(ExactStopDisposition::DefinitivePreEffectRefusal)
         }
+        _ => Err(stop_failed()),
     }
 }
 
