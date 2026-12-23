@@ -174,6 +174,15 @@ describe("dure wait --message on a tracked Chat input", () => {
         observation: { state: "queued", login: "managed_provider_credential_stale", name: "fix-12" },
         error: { code: "wait_response_attention_required" } });
       expect(waited.error.message).toContain("The session's account was registered again since the session started");
+      // A login that can't be used for a check of its account's folder says
+      // that check and what fixes it (#2662).
+      const checked = await queued({ reasonCode: "managed_provider_credential_unavailable",
+        reasonCheck: "credential_overlay_unwritable" });
+      expect(checked).toMatchObject({ observation: { state: "queued", login: "managed_provider_credential_unavailable",
+        check: "credential_overlay_unwritable" } });
+      expect(checked.error.message).toContain("The session's account can't be used on this backend: Dure couldn't " +
+        "write its settings files, so free some disk space or let the backend's user write in the account's folder. " +
+        "Do not resend it");
       expect(await queued({ activity: "working", attention: "none", attentionId: undefined }))
         .toMatchObject({ exitCode: 124, observation: { state: "queued" } });
     });
