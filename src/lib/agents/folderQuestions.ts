@@ -1,7 +1,10 @@
 // The folder questions of this computer's backend and of the servers', as the
 // main window's card shows and answers them (#3460).
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { installBackendProfileFeedWatch } from "@/lib/agents/backendProfileFeedWatch";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	backendFeedRetryDelayMs,
+	installBackendProfileFeedWatch,
+} from "@/lib/agents/backendProfileFeedWatch";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { t } from "@/lib/i18n";
 import { BACKEND_FEATURES, backendSupports } from "@/lib/ipc";
@@ -36,8 +39,25 @@ export function useFolderQuestions(asking: boolean): Questions {
 	const told = useCallback((profileId: string, questions: Questions) => {
 		setAsked((before) => new Map(before).set(profileId, questions));
 	}, []);
-	useEffect(() => (asking ? follow(LOCAL, told) : undefined), [asking, told]);
-	useEffect(() => (asking && servers ? follow(servers, told) : undefined), [asking, servers, told]);
+	const follows = useRef(new Map<string, () => void>());
+	useEffect(() => {
+		// Each on its own: a server that comes or goes leaves the others followed.
+		const wanted = new Set(asking ? [LOCAL, ...servers.split("\n").filter(Boolean)] : []);
+		for (const [profileId, stop] of follows.current) {
+			if (wanted.has(profileId)) continue;
+			follows.current.delete(profileId);
+			stop();
+		}
+		for (const profileId of wanted)
+			if (!follows.current.has(profileId)) follows.current.set(profileId, follow(profileId, told));
+	}, [asking, servers, told]);
+	useEffect(
+		() => () => {
+			for (const stop of follows.current.values()) stop();
+			follows.current.clear();
+		},
+		[],
+	);
 	useEffect(() => {
 		// A server's schedules aren't among this computer's.
 		if (asked !== NOTHING)
@@ -49,26 +69,40 @@ export function useFolderQuestions(asking: boolean): Questions {
 	);
 }
 
-/** Tells the questions of each backend whose profile `ids` lists, a line
- * each, whenever they change; returns the stop. */
-function follow(ids: string, tell: (profileId: string, questions: Questions) => void): () => void {
-	const here = ids === LOCAL;
-	const profiles: ReadonlySet<string> = new Set(ids.split("\n"));
-	const latest = new Map<string, number>();
-	const told = new Set<string>();
+/** Tells the questions of the backend `profileId` reaches whenever they change;
+ * returns the stop. */
+function follow(
+	profileId: string,
+	tell: (profileId: string, questions: Questions) => void,
+): () => void {
+	const here = profileId === LOCAL;
+	const profiles: ReadonlySet<string> = new Set([profileId]);
+	let latest = 0;
+	let told = false;
+	let retry: ReturnType<typeof setTimeout> | undefined;
 	let stop: (() => void) | undefined;
 	let ended = false;
-	const read = (profileId: string) => {
-		const reading = (latest.get(profileId) ?? 0) + 1;
-		latest.set(profileId, reading);
+	const read = (failures = 0) => {
+		clearTimeout(retry);
+		latest += 1;
+		const reading = latest;
 		readFolderQuestions(here ? undefined : profileId).then(
 			(questions) => {
-				if (ended || reading !== latest.get(profileId)) return;
-				told.add(profileId);
+				if (reading !== latest) return;
+				told = true;
 				tell(profileId, questions);
 			},
-			(error) => console.error("[folder questions]", profileId, error),
+			(error) => {
+				console.error("[folder questions]", profileId, error);
+				// The starts there wait all the same.
+				if (reading === latest)
+					retry = setTimeout(() => read(failures + 1), backendFeedRetryDelayMs(failures));
+			},
 		);
+	};
+	const drop = () => {
+		clearTimeout(retry);
+		latest += 1;
 	};
 	const answers = here
 		? BACKEND_FEATURES.folderTrustAnswers
@@ -79,21 +113,23 @@ function follow(ids: string, tell: (profileId: string, questions: Questions) => 
 			stop = installBackendProfileFeedWatch({
 				profiles: () => profiles,
 				subscribe: subscribeFolderQuestionChanges,
-				apply: read,
-				opened: read,
-				withdraw: (profileId) => {
+				apply: () => read(),
+				opened: () => read(),
+				withdraw: () => {
 					// No answer reaches a server that is out of reach.
 					if (here) return;
-					latest.set(profileId, (latest.get(profileId) ?? 0) + 1);
-					if (told.delete(profileId)) tell(profileId, []);
+					drop();
+					if (told) tell(profileId, []);
+					told = false;
 				},
 			});
 		},
 		(error) => console.error("[folder questions]", error),
 	);
 	return () => {
-		stop?.();
 		ended = true;
+		stop?.();
+		drop();
 	};
 }
 
@@ -161,7 +197,11 @@ export async function answerFolderQuestion(
 		const refused = typeof code === "string" ? REFUSED[code] : undefined;
 		if (!refused) throw error;
 		// Going on is what makes the start ask again, about the folder as it is now.
-		if (refused === "folder_changed") await settleFolderQuestion(question, "go_on");
+		if (refused === "folder_changed") {
+			const receipt = await settleFolderQuestion(question, "go_on");
+			// The provider trusts it as it is now.
+			if (receipt.state === "succeeded") return trustedOutcome([receipt]);
+		}
 		return { kind: refused };
 	}
 	const own = await settleFolderQuestion(question, "go_on");

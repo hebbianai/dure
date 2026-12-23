@@ -74,6 +74,7 @@ function FolderQuestionCard({
 		setBusy(true);
 		try {
 			const outcome = await answerFolderQuestion(question, trust, waiting, replace);
+			setTaken(outcome.kind === "other_app");
 			if (outcome.kind === "ended") {
 				if (!question.accountGone)
 					showToast(
@@ -82,10 +83,9 @@ function FolderQuestionCard({
 							: t("agents.folderTrust.notStarted", { agent, folder }),
 						{ ms: FOLDER_NOTE_MS, path: folder },
 					);
-			} else if (outcome.kind === "other_app") setTaken(true);
-			else if (outcome.kind === "folder_changed")
+			} else if (outcome.kind === "folder_changed")
 				showErrorToast(t("agents.folderTrust.folderChanged"));
-			else
+			else if (outcome.kind !== "other_app")
 				followTrust(outcome, { provider: names.provider, folder, agent, profile: question.server });
 		} catch (error) {
 			showErrorToast(t("agents.folderTrust.failed", { error: refusalDetails(error) }));

@@ -30,7 +30,7 @@ export function WorkFailedStart({ row, name, line }: { row: WorkRow; name: strin
 		return (
 			<WaitBar slot="work-start-waits">
 				<span className="min-w-0 flex-1">
-					<WholeWords text={t(profile === "local" ? "work.new.folderWaits" : "agents.startFailure.folderWaiting")} />
+					<WholeWords text={t("work.new.folderWaits")} />
 				</span>
 			</WaitBar>
 		);

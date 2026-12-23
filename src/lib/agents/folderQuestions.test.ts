@@ -111,11 +111,21 @@ describe("the person's answer to a folder question", () => {
 
 	it("has a server ask again about a folder that changed since", async () => {
 		ipc.give.mockRejectedValueOnce({ code: "folder_trust_folder_changed", message: "changed" });
+		ipc.settle.mockResolvedValueOnce({ state: "retry_required" });
 		const own = question({ server: "build-box" });
 		await expect(answerFolderQuestion(own, true, [own])).resolves.toEqual({
 			kind: "folder_changed",
 		});
 		expect(ipc.settle.mock.calls).toEqual([[own, "go_on"]]);
+	});
+
+	it("says the agent started where the provider trusts the changed folder already", async () => {
+		ipc.give.mockRejectedValueOnce({ code: "folder_trust_folder_changed", message: "changed" });
+		const own = question({ server: "build-box" });
+		await expect(answerFolderQuestion(own, true, [own])).resolves.toEqual({
+			kind: "started",
+			agentIds: ["agent-of-start-1"],
+		});
 	});
 
 	it("leaves the start waiting where the server goes by another app, until the person replaces it", async () => {

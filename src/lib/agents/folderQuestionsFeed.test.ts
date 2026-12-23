@@ -25,6 +25,7 @@ vi.mock("@/lib/ipc/dureFolderQuestions", async (original) => ({
 	readFolderQuestions: feed.read,
 }));
 vi.mock("@/lib/agents/backendProfileFeedWatch", () => ({
+	backendFeedRetryDelayMs: () => 1,
 	installBackendProfileFeedWatch: ({ profiles, apply, withdraw }: Watch) => {
 		for (const id of profiles())
 			feed.watched.set(id, { changed: () => apply(id), lost: () => withdraw(id) });
@@ -66,6 +67,14 @@ it("asks about a server's folders too, oldest first, until the server is out of 
 	const { result } = renderHook(() => useFolderQuestions(true));
 	await waitFor(() => expect(feed.watched.size).toBe(2));
 	for (const { changed } of feed.watched.values()) changed();
+	await waitFor(() => expect(result.current).toEqual([there, here]));
+	// The starts there wait all the same when a read fails: it is tried again.
+	const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+	feed.read.mockRejectedValueOnce(new Error("busy")).mockResolvedValueOnce([]);
+	feed.watched.get("build-box")?.changed();
+	await waitFor(() => expect(result.current).toEqual([here]));
+	quiet.mockRestore();
+	feed.watched.get("build-box")?.changed();
 	await waitFor(() => expect(result.current).toEqual([there, here]));
 	// A read that was under way when the link went tells nothing.
 	feed.watched.get("build-box")?.changed();

@@ -109,6 +109,9 @@ struct Signer {
     /// When the last answer was signed. A Host takes only a newer one, also where
     /// this computer's clock was set back.
     last_at_ms: u64,
+    /// The same for the answers about folders, which a server takes only near the
+    /// time on its own clock.
+    last_folder_at_ms: u64,
 }
 
 /// Also as the requests that carry one name it.
@@ -191,18 +194,38 @@ pub(crate) async fn machine<R: tauri::Runtime>(
     machine.map_err(|error| BackendHubError::from_transport(&error).into())
 }
 
-/// Sign what the person answered at `now_ms`: `bytes`, by when it counts as given.
+/// How far a server lets the time of an answer about a folder be from its own.
+const FOLDER_ANSWER_MS: u64 = 5 * 60 * 1000;
+
+impl Signer {
+    /// When an answer about a phone that is given `now_ms` counts as given.
+    fn phone_answer_at(&mut self, now_ms: u64) -> u64 {
+        self.last_at_ms = now_ms.max(self.last_at_ms + 1);
+        self.last_at_ms
+    }
+
+    /// The same for one about a folder. No server took one from further ahead, so
+    /// that one doesn't count: this computer's clock was wrong then.
+    fn folder_answer_at(&mut self, now_ms: u64) -> u64 {
+        let last = self.last_folder_at_ms;
+        self.last_folder_at_ms = if last > now_ms + FOLDER_ANSWER_MS {
+            now_ms
+        } else {
+            now_ms.max(last + 1)
+        };
+        self.last_folder_at_ms
+    }
+}
+
+/// Sign what the person answered: `bytes`, by when it counts as given (`at`).
 fn sign(
     app_data: &Path,
-    now_ms: u64,
+    at: impl FnOnce(&mut Signer) -> u64,
     bytes: impl FnOnce(u64) -> Vec<u8>,
 ) -> Result<SignedAnswer, String> {
     let key = app_key(app_data)?;
-    let mut at_ms = now_ms;
-    signer(app_data).change(|signer| {
-        at_ms = now_ms.max(signer.last_at_ms + 1);
-        signer.last_at_ms = at_ms;
-    })?;
+    let mut at_ms = 0;
+    signer(app_data).change(|signer| at_ms = at(signer))?;
     let signature = key
         .sign(&bytes(at_ms))
         .map_err(|error| error.to_string())?;
@@ -234,7 +257,8 @@ pub(crate) async fn hub_host_phone_answers<R: tauri::Runtime>(
         hub.decide_answers(&device_id, allow, |server_id| {
             let (app_data, device_id) = (app_data.clone(), device_id.clone());
             in_the_keystore(move || {
-                sign(&app_data, now_ms(), |at_ms| {
+                let at = |signer: &mut Signer| signer.phone_answer_at(now_ms());
+                sign(&app_data, at, |at_ms| {
                     signed_bytes(&server_id, &device_id, allow, at_ms)
                 })
             })
@@ -254,7 +278,7 @@ async fn put_key(
     host_key::put(machine, &key.map_err(unprepared)?, replace).await
 }
 
-/// Sign another answer of the person for the server `machine` (`bytes`, by when
+/// Sign the person's answer about a folder for the server `machine` (`bytes`, by when
 /// it counts as given), and `send` it. The server refuses with `no_key` while no
 /// app's key is there. The caller has checked that the person gave it.
 pub(crate) async fn answer_server<R, S>(
@@ -271,7 +295,8 @@ where
     let app_data = super::commands::hub_root(app).map_err(unprepared)?;
     let answer = || async {
         let (app_data, bytes) = (app_data.clone(), bytes.clone());
-        let signed = in_the_keystore(move || sign(&app_data, now_ms(), bytes)).await;
+        let at = |signer: &mut Signer| signer.folder_answer_at(now_ms());
+        let signed = in_the_keystore(move || sign(&app_data, at, bytes)).await;
         send(signed.map_err(unprepared)?).await
     };
     let put = || put_key(&app_data, machine, replace);
@@ -386,7 +411,7 @@ mod tests {
     #[test]
     fn the_first_answers_at_once_are_signed_by_one_key() {
         let app_data = tempfile::tempdir().unwrap();
-        let first = || sign(app_data.path(), 1, |at_ms| at_ms.to_be_bytes().to_vec()).unwrap();
+        let first = || sign(app_data.path(), |signer| signer.phone_answer_at(1), |at_ms| at_ms.to_be_bytes().to_vec()).unwrap();
         let (one, other) = std::thread::scope(|scope| {
             let one = scope.spawn(first);
             let other = scope.spawn(first);
@@ -401,7 +426,8 @@ mod tests {
         use dure_team::identity::{PublicKey, Signature};
         let app_data = tempfile::tempdir().unwrap();
         let signed = |now_ms| {
-            let answer = sign(app_data.path(), now_ms, |at_ms| {
+            let at = |signer: &mut Signer| signer.phone_answer_at(now_ms);
+            let answer = sign(app_data.path(), at, |at_ms| {
                 signed_bytes("server-1", "device_1", true, at_ms)
             })
             .unwrap();
@@ -419,6 +445,18 @@ mod tests {
         // The key is gone, and Hosts that went by it don't go by the next.
         std::fs::remove_dir_all(app_data.path().join("app-keys")).unwrap();
         assert_ne!(signed(200).0, key);
+    }
+
+    #[test]
+    fn a_clock_that_was_ahead_keeps_no_later_answer_about_a_folder_from_counting() {
+        let mut signer = Signer::default();
+        let hour = 60 * 60 * 1000;
+        assert_eq!(signer.folder_answer_at(2 * hour), 2 * hour);
+        // It was an hour ahead, so no server took that one.
+        assert_eq!(signer.folder_answer_at(hour), hour);
+        // A little ahead: a server may have, and takes only a newer one.
+        assert_eq!(signer.folder_answer_at(hour - 1000), hour + 1);
+        assert_eq!(signer.phone_answer_at(5), 5);
     }
 
     #[test]
