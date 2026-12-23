@@ -445,6 +445,102 @@ describe("a failed turn's actions", () => {
 		expect(button(t("common.retry"))).toBeTruthy();
 	});
 
+	it("offer another provider first, saying who picks up the conversation, once no account has room", () => {
+		const run = vi.fn();
+		const manageAccounts = vi.fn();
+		const surface = (recovery: ChatTurnFailureRecovery) => (
+			<AgentChatSurface
+				session={failedSession(failedTurns({ reason: "usage_limit" }))}
+				recovery={recovery}
+			/>
+		);
+		const view = render(
+			surface({
+				manageAccounts,
+				goOnWith: { provider: "codex", moving: false, run },
+			}),
+		);
+		const goOn = button(
+			t("agents.chat.recovery.goOnWith", { provider: "Codex" }),
+		);
+		const manage = button(t("agents.chat.recovery.manageAccounts"));
+		const actions = document.querySelector("[data-turn-failure-actions]");
+		expect(actions?.contains(goOn)).toBe(true);
+		// The move is the step that works now, so it comes first.
+		expect(goOn?.nextElementSibling).toBe(manage);
+		// The line after the row's buttons says who picks the conversation up.
+		expect(manage?.nextElementSibling?.textContent).toBe(
+			t("agents.chat.recovery.goOnWithNote", { provider: "Codex" }),
+		);
+		fireEvent.click(goOn!);
+		expect(run).toHaveBeenCalledOnce();
+
+		// While it moves, every action on the line waits for its receipt.
+		view.rerender(
+			surface({
+				manageAccounts,
+				goOnWith: { provider: "codex", moving: true, run },
+			}),
+		);
+		const movingButton = button(
+			t("agents.chat.recovery.goOnWithMoving", { provider: "Codex" }),
+		);
+		expect(movingButton).toBeTruthy();
+		expect((movingButton as HTMLButtonElement).disabled).toBe(true);
+		expect(
+			(button(t("agents.chat.recovery.manageAccounts")) as HTMLButtonElement)
+				.disabled,
+		).toBe(true);
+
+		// A move that didn't happen says why on the same line, and the
+		// buttons come back.
+		const reason = "Work moves to another provider only between personal logins.";
+		const failed = t("agents.chat.recovery.goOnWithFailed", {
+			provider: "Codex",
+			reason,
+		});
+		view.rerender(
+			surface({
+				manageAccounts,
+				goOnWith: { provider: "codex", moving: false, run },
+				moveFailure: { provider: "codex", reason },
+			}),
+		);
+		const again = button(
+			t("agents.chat.recovery.goOnWith", { provider: "Codex" }),
+		) as HTMLButtonElement;
+		expect(again.disabled).toBe(false);
+		expect(
+			(button(t("agents.chat.recovery.manageAccounts")) as HTMLButtonElement)
+				.disabled,
+		).toBe(false);
+		const line = document.querySelector("[data-turn-failure-actions]");
+		expect(line?.textContent).toContain(failed);
+		expect(line?.textContent).not.toContain(
+			t("agents.chat.recovery.goOnWithNote", { provider: "Codex" }),
+		);
+
+		// Where the offer no longer holds, the reason stays on the line.
+		view.rerender(
+			surface({ manageAccounts, moveFailure: { provider: "codex", reason } }),
+		);
+		expect(
+			document.querySelector("[data-turn-failure-actions]")?.textContent,
+		).toContain(failed);
+		cleanup();
+
+		// Once a move answered the failure, it is gone with the rest.
+		render(
+			surface({
+				manageAccounts,
+				answered: true,
+				goOnWith: { provider: "codex", moving: false, run },
+				moveFailure: { provider: "codex", reason },
+			}),
+		);
+		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
+	});
+
 	it("offer nothing more once a move to another account answered the failure", () => {
 		render(
 			<AgentChatSurface

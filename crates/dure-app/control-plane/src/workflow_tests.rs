@@ -66,6 +66,7 @@ mod agent_conversation_activity_tests;
 mod agent_conversation_history_tests;
 mod agent_conversation_recovery_tests;
 mod agent_goal_tests;
+mod agent_lifecycle_tests;
 mod agent_manager_tests;
 mod agent_mute_tests;
 mod agent_name_tests;
@@ -1596,6 +1597,7 @@ async fn fixture_with_source_launch_authority(
         )),
         provider_runtime_integrations: provider_extension::local_provider_runtime_integrations(
             root.path(),
+            provider_extension::LeftOutProviders::new(),
         ),
         runtime_adapters: Arc::new(runtime_extension::local_hmux_runtime_registry(
             hmux_identity.clone(),

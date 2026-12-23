@@ -237,6 +237,17 @@ function StructuredAgentViewContent({
 							},
 						}
 					: {}),
+				...(presentation.recovery.goOnWith
+					? {
+							goOnWith: {
+								...presentation.recovery.goOnWith,
+								run: () => send({ kind: "recovery_move_provider" }, "account"),
+							},
+						}
+					: {}),
+				...(presentation.recovery.moveFailure
+					? { moveFailure: presentation.recovery.moveFailure }
+					: {}),
 			}
 		: undefined;
 

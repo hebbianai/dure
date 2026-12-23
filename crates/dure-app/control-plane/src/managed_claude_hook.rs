@@ -21,7 +21,16 @@ use tokio::io::AsyncReadExt;
 
 const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024;
-const TOTAL_TIMEOUT: Duration = Duration::from_millis(2_400);
+/// What the hook leaves of Claude's own limit, so that it ends by itself and
+/// says why instead of being killed.
+const EXIT_MARGIN: Duration = Duration::from_millis(600);
+const TOTAL_TIMEOUT: Duration =
+    Duration::from_secs(dure_app::CLAUDE_HOOK_TIMEOUT_SECONDS_V1).saturating_sub(EXIT_MARGIN);
+/// For a start that begins or resumes a session: Claude reports it once and
+/// nothing repeats it.
+const SESSION_START_TIMEOUT: Duration =
+    Duration::from_secs(dure_app::CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1)
+        .saturating_sub(EXIT_MARGIN);
 /// The `hmux-runtime` whose broker decides this hook's events, as the
 /// published hook names it.
 const RUNTIME_ENV: &str = "DURE_HMUX_RUNTIME_EXECUTABLE";
@@ -342,6 +351,13 @@ async fn report_to_broker(
     }
 }
 
+/// The event in `raw`, when it is a `SessionStart`.
+fn session_start(raw: &[u8]) -> Option<Value> {
+    serde_json::from_slice::<Value>(raw).ok().filter(|event| {
+        event.get("hook_event_name").and_then(Value::as_str) == Some("SessionStart")
+    })
+}
+
 /// Hook output for a `SessionStart` in a repository's primary checkout. Any
 /// other event, a linked worktree or a failed query yields no guidance.
 async fn session_start_guidance(
@@ -349,10 +365,7 @@ async fn session_start_guidance(
     fallback_cwd: &Path,
     deadline: Instant,
 ) -> Option<String> {
-    let input: Value = serde_json::from_slice(raw).ok()?;
-    if input.get("hook_event_name").and_then(Value::as_str) != Some("SessionStart") {
-        return None;
-    }
+    let input = session_start(raw)?;
     let cwd = input
         .get("cwd")
         .and_then(Value::as_str)
@@ -380,8 +393,9 @@ fn completed(delivered: Result<(), HookFailure>, guided: bool) -> Result<(), Hoo
     }
 }
 
-/// One invocation owns one deadline, including input and guidance. Provider
-/// input is never included in failure output.
+/// One invocation owns one deadline, including input and guidance, and its
+/// event decides how long that is. Provider input is never included in failure
+/// output.
 pub async fn run() -> Result<(), HookFailure> {
     let sequence = source_sequence()?;
     let environment = FENCE_VARIABLES
@@ -397,12 +411,11 @@ pub async fn run() -> Result<(), HookFailure> {
     let runtime = std::env::var_os(RUNTIME_ENV)
         .map(PathBuf::from)
         .filter(|runtime| runtime.is_absolute());
-    let deadline = Instant::now() + TOTAL_TIMEOUT;
-    let expires = tokio::time::Instant::from_std(deadline);
+    let started = Instant::now();
     let mut raw = Vec::new();
     // Input that never arrives is the caller's failure, not a slow broker.
-    tokio::time::timeout_at(
-        expires,
+    tokio::time::timeout(
+        TOTAL_TIMEOUT,
         tokio::io::stdin()
             .take((MAX_INPUT_BYTES + 1) as u64)
             .read_to_end(&mut raw),
@@ -410,6 +423,15 @@ pub async fn run() -> Result<(), HookFailure> {
     .await
     .map_err(|_| HookFailure::InputUnavailable)?
     .map_err(|_| HookFailure::InputUnavailable)?;
+    // A compaction reports a start too, but can come inside a turn.
+    let begins_session = session_start(&raw)
+        .is_some_and(|event| event.get("source").and_then(Value::as_str) != Some("compact"));
+    let deadline = started
+        + if begins_session {
+            SESSION_START_TIMEOUT
+        } else {
+            TOTAL_TIMEOUT
+        };
     let fallback_cwd = std::env::current_dir().unwrap_or_default();
     let guidance = session_start_guidance(&raw, &fallback_cwd, deadline).await;
     if let Some(output) = &guidance {
@@ -418,7 +440,7 @@ pub async fn run() -> Result<(), HookFailure> {
     }
     let delivered = match runtime {
         Some(runtime) => tokio::time::timeout_at(
-            expires,
+            tokio::time::Instant::from_std(deadline),
             report_to_broker(
                 runtime,
                 coalescing::stamp_root(),

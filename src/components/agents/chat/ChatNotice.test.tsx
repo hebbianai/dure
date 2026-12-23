@@ -98,6 +98,39 @@ describe("Dure's notice", () => {
 		).toBeTruthy();
 	});
 
+	it("names the provider a move went on with, and no account", () => {
+		render(
+			<ChatNotice
+				notice={{
+					kind: "account_move",
+					stoppedBy: "usage_limit",
+					provider: "codex",
+					revision: "account-move",
+				}}
+				markdown="You are this agent, going on with its work."
+				rowKey="row-provider-move"
+			/>,
+		);
+		expect(
+			screen.getByText(
+				t("agents.chat.notice.providerMove.limit", { provider: "Codex" }),
+			),
+		).toBeTruthy();
+		cleanup();
+		render(
+			<ChatNotice
+				notice={{ kind: "account_move", provider: "codex", revision: "account-move" }}
+				markdown="You are this agent, going on with its work."
+				rowKey="row-provider-move"
+			/>,
+		);
+		expect(
+			screen.getByText(
+				t("agents.chat.notice.providerMove.other", { provider: "Codex" }),
+			),
+		).toBeTruthy();
+	});
+
 	it("draws a notice of a kind it doesn't know as the backend's sentence", () => {
 		render(
 			<ChatNotice

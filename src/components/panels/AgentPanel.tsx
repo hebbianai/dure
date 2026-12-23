@@ -46,11 +46,12 @@ export function AgentPanel(props: AgentPanelDockProps) {
 						launchSelection={controller.launchSelection}
 						statusCard={statusCard.shown}
 						onRuntimeInvalidated={controller.onStructuredRuntimeInvalidated}
-						switchCredential={(requestedAgentId, targetCredentialId) =>
+						switchCredential={(requestedAgentId, targetCredentialId, options) =>
 							controller.switchAgentCredential(
 								requestedAgentId,
 								targetCredentialId,
 								props.api.id,
+								options,
 							)
 						}
 						switchToNativeTerminal={

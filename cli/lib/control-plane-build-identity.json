@@ -34,6 +34,7 @@
       "agent_checkpoint.binding.ensure",
       "agent_manager.servers.v1",
       "agent_manager.v1",
+      "agent_lifecycle.v1",
       "agent_mute.v1",
       "agent_name.v1",
       "agent_read.v1",

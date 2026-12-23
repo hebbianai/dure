@@ -32,6 +32,11 @@ const presentation: StructuredAgentPanePresentationV1 = {
 				sharedOrganization: null,
 			},
 		],
+		goOnWith: { provider: "codex", moving: true },
+		moveFailure: {
+			provider: "codex",
+			reason: "Work moves to another provider only between personal logins.",
+		},
 	},
 	runtimeRepair: {
 		change: "account",
@@ -98,6 +103,24 @@ describe("structured Agent pane presentation", () => {
 			{
 				...presentation,
 				recovery: { ...presentation.recovery, moves: undefined },
+			},
+			{
+				...presentation,
+				recovery: {
+					...presentation.recovery,
+					goOnWith: { provider: "a-later-provider", moving: false },
+				},
+			},
+			{
+				...presentation,
+				recovery: { ...presentation.recovery, goOnWith: "codex" },
+			},
+			{
+				...presentation,
+				recovery: {
+					...presentation.recovery,
+					moveFailure: { provider: "codex", reason: "" },
+				},
 			},
 			{
 				...presentation,
@@ -225,6 +248,7 @@ describe("structured Agent pane commands", () => {
 			{ kind: "new_conversation" },
 			{ kind: "dismiss_conversation_failure" },
 			{ kind: "recovery_switch_account" },
+			{ kind: "recovery_move_provider" },
 			{ kind: "sign_in" },
 			{ kind: "resume_runtime_repair" },
 		]) {

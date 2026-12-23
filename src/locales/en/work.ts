@@ -209,4 +209,13 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.list.view.reset": "Reset view",
 	"work.list.view.clearFilter": "Clear filter",
 	"work.list.view.noFilterMatches": "No conversations match this filter.",
+	"work.list.finished.label": "Finished",
+	"work.list.finished.cleanUp": "Clean up",
+	"work.list.finished.cleanUpLabel": "Clean up finished agents",
+	"work.list.finished.confirmTitle": "Clean up finished agents",
+	"work.list.finished.confirmDescriptionOne": "Remove 1 finished agent from Dure? Its workspace, worktree, and conversation history are kept.",
+	"work.list.finished.confirmDescription": "Remove {count} finished agents from Dure? Their workspaces, worktrees, and conversation history are kept.",
+	"work.list.finished.confirmAction": "Clean up",
+	"work.list.finished.cleaning": "Cleaning up {done} of {total}…",
+	"work.list.finished.cleanUpPartialFailed": "Could not remove {failed} of {total} finished agents. Try again.",
 };

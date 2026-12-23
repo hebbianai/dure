@@ -15,6 +15,7 @@ import {
 	AGENT_RUNTIME_REPAIR_STEPS,
 	type AgentRuntimeRepairPresentationV1,
 } from "@/lib/agents/agentRuntimeRepair";
+import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
 import {
 	type DureAgentRuntimeSourceStopPolicyV1,
 	type DureAgentRuntimeTransitionRefusalV1,
@@ -25,6 +26,7 @@ import {
 	nonNegativeInteger,
 	asRecord as record,
 } from "@/lib/payloadGuards";
+import type { Provider } from "@/types";
 
 import { t } from "@/lib/i18n";
 
@@ -49,6 +51,18 @@ interface StructuredAgentPaneRecoveryV1 {
 	/** Every account move recovery made for the conversation, on the failed
 	 * item it answered, oldest first. */
 	readonly moves: readonly StructuredAgentPaneMoveV1[];
+	/** Another provider the failed turn can go on with, as the same agent,
+	 * once no account of its own has room (#2857); `moving` while the
+	 * person's press is out. */
+	readonly goOnWith: {
+		readonly provider: Provider;
+		readonly moving: boolean;
+	} | null;
+	/** Why the person's press didn't move the agent, in words, and where to. */
+	readonly moveFailure: {
+		readonly provider: Provider;
+		readonly reason: string;
+	} | null;
 }
 
 /** Why recovery keeps a conversation on its own account, and that
@@ -142,6 +156,7 @@ export type StructuredAgentPaneCommand =
 	| { readonly kind: "new_conversation" }
 	| { readonly kind: "dismiss_conversation_failure" }
 	| { readonly kind: "recovery_switch_account" }
+	| { readonly kind: "recovery_move_provider" }
 	| { readonly kind: "sign_in" }
 	| { readonly kind: "resume_runtime_repair" };
 
@@ -213,6 +228,8 @@ function parseRecovery(
 			"continuesAtMs",
 			"held",
 			"moves",
+			"goOnWith",
+			"moveFailure",
 		]) ||
 		!nullableText(candidate.switchAccountTarget, ID_LIMIT) ||
 		!nullableText(candidate.signIn) ||
@@ -225,7 +242,15 @@ function parseRecovery(
 		return undefined;
 	const held = parseHeld(candidate.held);
 	const moves = parseMoves(candidate.moves);
-	if (held === undefined || !moves) return undefined;
+	const goOnWith = parseGoOnWith(candidate.goOnWith);
+	const moveFailure = parseMoveFailure(candidate.moveFailure);
+	if (
+		held === undefined ||
+		!moves ||
+		goOnWith === undefined ||
+		moveFailure === undefined
+	)
+		return undefined;
 	return {
 		switchAccountTarget: candidate.switchAccountTarget as string | null,
 		signIn: candidate.signIn as string | null,
@@ -233,7 +258,40 @@ function parseRecovery(
 		continuesAtMs: candidate.continuesAtMs as number | null,
 		held,
 		moves,
+		goOnWith,
+		moveFailure,
 	};
+}
+
+function provider(value: unknown): value is Provider {
+	return PROVIDER_IDS.some((id) => id === value);
+}
+
+function parseGoOnWith(
+	value: unknown,
+): StructuredAgentPaneRecoveryV1["goOnWith"] | undefined {
+	if (value === null) return null;
+	const move = record(value);
+	return move &&
+		hasOnlyKeys(move, ["provider", "moving"]) &&
+		provider(move.provider) &&
+		typeof move.moving === "boolean"
+		? { provider: move.provider, moving: move.moving }
+		: undefined;
+}
+
+function parseMoveFailure(
+	value: unknown,
+): StructuredAgentPaneRecoveryV1["moveFailure"] | undefined {
+	if (value === null) return null;
+	const failure = record(value);
+	return failure &&
+		hasOnlyKeys(failure, ["provider", "reason"]) &&
+		provider(failure.provider) &&
+		boundedText(failure.reason) &&
+		failure.reason.length > 0
+		? { provider: failure.provider, reason: failure.reason }
+		: undefined;
 }
 
 function parseMoveSide(
@@ -388,6 +446,7 @@ const PLAIN_COMMANDS = new Set([
 	"new_conversation",
 	"dismiss_conversation_failure",
 	"recovery_switch_account",
+	"recovery_move_provider",
 	"sign_in",
 	"resume_runtime_repair",
 ]);

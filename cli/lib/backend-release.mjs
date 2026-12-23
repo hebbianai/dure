@@ -23,6 +23,7 @@ export const BACKEND_UPDATE_GUIDE =
   "https://docs.dureai.dev/en/cli-and-automation#update-a-backend";
 
 const UNKNOWN = Object.freeze({ state: "unknown" });
+export const NO_TROUBLES = Object.freeze({ waits: null, openFilesLow: null, logOff: false });
 
 function releaseFromResponse(result) {
   return result !== null &&
@@ -42,8 +43,8 @@ function predatesReleaseReport(error) {
     error.details?.code === "backend_operation_unsupported";
 }
 
-/** What `backend.release` is asked for its wait too. A backend from before the
- * question refuses it. */
+/** What `backend.release` is asked for its wait too, and for what else is wrong
+ * with the backend. A backend from before the question refuses it. */
 export const RELEASE_AND_WAIT = Object.freeze({
   operation: BACKEND_RELEASE_OPERATION, body: Object.freeze({ schemaVersion: 1, waitsForPrevious: true }),
 });
@@ -53,14 +54,20 @@ export function predatesWaitReport(error) {
   return ["backend_release_invalid", "backend_operation_unsupported"].includes(backendRefusalCode(error));
 }
 
+const count = (value) => Number.isSafeInteger(value) && value >= 0;
+
 /**
- * Whether the backend behind `profile` waits for an older one to end, and so
- * long that a person has to know, which it says itself: what
- * `parseWaitsForPrevious` reads, or null. It answers that without
- * authority, unlike most requests, so it is what a status can ask. One from
- * before the question, or that can't be asked, says nothing of it.
+ * What the backend behind `profile` says a person has to know of it:
+ * - `waits`: it waits for an older one to end, and so long that it matters
+ *   (what `parseWaitsForPrevious` reads), or null;
+ * - `openFilesLow`: the files it may hold open and the more that phones can
+ *   need, or null;
+ * - `logOff`: whether it can't write its log.
+ * It answers that without authority, unlike most requests, so it is what a
+ * status can ask. One from before a question, or that can't be asked, says
+ * nothing of it.
  */
-export async function observeWaitForPrevious({
+export async function observeBackendTroubles({
   profile, transportOptions = {}, deadlineMs, request = performBackendProfileRequest,
 }) {
   try {
@@ -69,9 +76,14 @@ export async function observeWaitForPrevious({
       RELEASE_AND_WAIT,
       { ...transportOptions, deadlineMs },
     );
-    return result?.waitsForPrevious?.long === true ? parseWaitsForPrevious(result.waitsForPrevious) : null;
+    const { limit, needed } = result?.openFilesLow ?? {};
+    return {
+      waits: result?.waitsForPrevious?.long === true ? parseWaitsForPrevious(result.waitsForPrevious) : null,
+      openFilesLow: count(limit) && count(needed) ? { limit, needed } : null,
+      logOff: result?.logOff === true,
+    };
   } catch {
-    return null;
+    return NO_TROUBLES;
   }
 }
 

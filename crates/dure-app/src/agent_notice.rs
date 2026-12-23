@@ -23,7 +23,7 @@ use dure_app_protocol::valid_backend_profile_id;
 use crate::domain_store::validate_domain_id;
 use crate::{
     AccountRecoveryCauseV1, AgentIdV1, AgentTurnFailureReasonV1, ChildOutcomeV1,
-    DomainStoreErrorV1, agent_name,
+    DomainStoreErrorV1, ProviderIdV1, agent_name,
 };
 
 /// How many parts a notice names. A lead hears from at most this many
@@ -41,7 +41,8 @@ pub enum AgentNoticeKindV1 {
     /// computer's link delivered (#1799).
     RemoteMessage,
     /// The conversation moved to another account, which continues the turn
-    /// a stop ended (#2790). It names no account.
+    /// a stop ended (#2790). It names no account; only the provider, when
+    /// the move went on with another one (#2857).
     AccountMove,
     /// A kind a newer Dure wrote, read as a plain notice with its summary.
     #[serde(other)]
@@ -85,6 +86,11 @@ pub struct AgentNoticeV1 {
     /// reason; no other kind has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<AgentTurnFailureReasonV1>,
+    /// The provider an account move went on with, when it moved the
+    /// conversation to another provider (#2857); no other kind has one. An
+    /// app that predates it draws the notice by its summary, which names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderIdV1>,
     /// What the notice says, in one English sentence that stands alone:
     /// stored with a notice of a kind an older backend doesn't know, and
     /// otherwise summarized when read ([`Self::for_read`]).
@@ -109,6 +115,8 @@ impl<'de> Deserialize<'de> for AgentNoticeV1 {
             #[serde(default)]
             stopped_by: Option<AgentTurnFailureReasonV1>,
             #[serde(default)]
+            provider: Option<ProviderIdV1>,
+            #[serde(default)]
             summary: Option<String>,
         }
         let value = serde_json::Value::deserialize(deserializer)?;
@@ -123,6 +131,7 @@ impl<'de> Deserialize<'de> for AgentNoticeV1 {
                 revision: known.revision,
                 sender: known.sender,
                 stopped_by: known.stopped_by,
+                provider: known.provider,
                 summary,
             };
             if notice.kind != AgentNoticeKindV1::Unknown && notice.validate().is_ok() {
@@ -139,6 +148,7 @@ impl<'de> Deserialize<'de> for AgentNoticeV1 {
                 .into(),
             sender: None,
             stopped_by: None,
+            provider: None,
             summary: text("summary")
                 .filter(|summary| summary_fits(summary))
                 .map(Into::into),
@@ -219,6 +229,7 @@ impl AgentNoticeV1 {
             revision: "remote-message".into(),
             sender: Some(sender),
             stopped_by: None,
+            provider: None,
             summary: None,
         }
     }
@@ -226,12 +237,28 @@ impl AgentNoticeV1 {
     /// The move to another account that continues a turn `stopped_by` ended.
     #[must_use]
     pub fn account_move(stopped_by: AgentTurnFailureReasonV1) -> Self {
+        Self::moved(Some(stopped_by), None)
+    }
+
+    /// The move to another provider's account, which hands the work over;
+    /// it continues the turn `stopped_by` ended, when it continues one
+    /// (#2857).
+    #[must_use]
+    pub fn provider_move(
+        provider: ProviderIdV1,
+        stopped_by: Option<AgentTurnFailureReasonV1>,
+    ) -> Self {
+        Self::moved(stopped_by, Some(provider))
+    }
+
+    fn moved(stopped_by: Option<AgentTurnFailureReasonV1>, provider: Option<ProviderIdV1>) -> Self {
         Self {
             kind: AgentNoticeKindV1::AccountMove,
             parts: Vec::new(),
             revision: "account-move".into(),
             sender: None,
-            stopped_by: Some(stopped_by),
+            stopped_by,
+            provider,
             summary: None,
         }
         .summarized()
@@ -270,15 +297,23 @@ impl AgentNoticeV1 {
                 Some(sender) => format!("A message from {}.", sender.label),
                 None => "A message from another backend.".into(),
             },
-            AgentNoticeKindV1::AccountMove => match self
-                .stopped_by
-                .and_then(AgentTurnFailureReasonV1::account_recovery_cause)
-            {
-                Some(AccountRecoveryCauseV1::Limit) => {
-                    "Moved to another account after a usage limit. The agent continues.".into()
+            AgentNoticeKindV1::AccountMove => {
+                let to = self
+                    .provider
+                    .as_ref()
+                    .map_or("another account", |provider| {
+                        crate::provider_display_name(provider.as_str())
+                    });
+                match self
+                    .stopped_by
+                    .and_then(AgentTurnFailureReasonV1::account_recovery_cause)
+                {
+                    Some(AccountRecoveryCauseV1::Limit) => {
+                        format!("Moved to {to} after a usage limit. The agent continues.")
+                    }
+                    _ => format!("Moved to {to}. The agent continues."),
                 }
-                _ => "Moved to another account. The agent continues.".into(),
-            },
+            }
             AgentNoticeKindV1::Unknown => {
                 "A newer Dure wrote a line here that this version can't show.".into()
             }
@@ -320,6 +355,9 @@ impl AgentNoticeV1 {
         }
         if self.stopped_by.is_some() && self.kind != AgentNoticeKindV1::AccountMove {
             return invalid("notice.stoppedBy", "belongs to an account move alone");
+        }
+        if self.provider.is_some() && self.kind != AgentNoticeKindV1::AccountMove {
+            return invalid("notice.provider", "belongs to an account move alone");
         }
         match (self.kind, &self.sender) {
             (AgentNoticeKindV1::ChildResults, None) => {
@@ -393,6 +431,7 @@ mod tests {
             revision: "3f2a".into(),
             sender: None,
             stopped_by: None,
+            provider: None,
             summary: None,
         }
     }
@@ -514,6 +553,46 @@ mod tests {
         AgentNoticeV1::remote_message(sender(None))
             .validate_written()
             .unwrap();
+    }
+
+    #[test]
+    fn a_move_to_another_provider_names_the_provider_and_no_account() {
+        let codex = ProviderIdV1::new("codex").unwrap();
+        let moved =
+            AgentNoticeV1::provider_move(codex.clone(), Some(AgentTurnFailureReasonV1::UsageLimit));
+        moved.validate_written().unwrap();
+        let wire = serde_json::to_value(&moved).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "kind": "account_move",
+                "parts": [],
+                "revision": "account-move",
+                "stoppedBy": "usage_limit",
+                "provider": "codex",
+                "summary": "Moved to Codex after a usage limit. The agent continues."
+            })
+        );
+        let read: AgentNoticeV1 = serde_json::from_value(wire).unwrap();
+        assert_eq!(read, moved);
+        assert_eq!(
+            read.for_read(AGENT_NOTICE_SUMMARY_READ_VERSION)
+                .unwrap()
+                .summary,
+            moved.summary
+        );
+        assert_eq!(
+            AgentNoticeV1::provider_move(codex.clone(), None).summary,
+            Some("Moved to Codex. The agent continues.".into())
+        );
+        // The released app reads it by its summary, so none is written
+        // without one.
+        let mut unsummarized = moved.clone();
+        unsummarized.summary = None;
+        assert!(unsummarized.validate_written().is_err());
+        let mut child_with_provider = notice(1);
+        child_with_provider.provider = Some(codex);
+        assert!(child_with_provider.validate().is_err());
     }
 
     /// From v10 on, a notice of a kind this version doesn't know, or with a

@@ -8,6 +8,7 @@ import {
 	resolveAgentRuntimeCredentialPreparation,
 } from "@/lib/agents/agentRuntimeCredentialSwitch";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
+import type { Provider } from "@/types";
 import {
 	type AgentRuntimeLaunchSelectionUpdateV1,
 	resolveAgentRuntimeLaunchSelectionUpdate,
@@ -85,6 +86,9 @@ export interface AgentRuntimeTransitionRequest {
 	targetLaunchSelection?: DureAgentRuntimeLaunchSelectionTargetV1;
 	targetLaunchSelectionUpdate?: AgentRuntimeLaunchSelectionUpdateV1;
 	credentialAction?: AgentRuntimeCredentialAction;
+	/** Another provider a Chat agent goes on with, as the same agent: the
+	 * login `credentialAction` names is that provider's (#2857). */
+	targetProviderId?: Provider;
 	/** The person agreed that the accounts share their conversations. */
 	shareConversations?: true;
 	/** Recheck a queued UI request after preparation, immediately before dispatch. */
@@ -121,6 +125,7 @@ async function transitionOnce(
 		targetLaunchSelection,
 		targetLaunchSelectionUpdate,
 		credentialAction,
+		targetProviderId,
 		shareConversations,
 		beforeTransition,
 	}: AgentRuntimeTransitionRequest,
@@ -188,10 +193,31 @@ async function transitionOnce(
 			// Presentation observers cannot participate in runtime authority.
 		}
 	}
+	// A move to another provider goes on in that provider's own conversation, so
+	// only its receipt may name a new one (#2857). Every other change keeps the
+	// conversation it was asked from.
+	const movesProvider =
+		targetProviderId !== undefined &&
+		targetProviderId !== initialAgent.provider;
+	// The Chat page can take the move into the store before its receipt comes
+	// back: the store then already shows what the receipt names.
+	const storeShowsMove = (result: DureAgentRuntimeTransitionResultV1) => {
+		if (!movesProvider) return false;
+		const current = resolveTargetAgent(agentId, backendProfileId);
+		return (
+			current.provider === result.providerId &&
+			current.conversationId === (result.providerConversationRef ?? undefined)
+		);
+	};
 	const commit = async (result: DureAgentRuntimeTransitionResultV1) => {
-		if (assertSelectedAuthority) await assertSelectedAuthority();
-		checkpoint();
-		assertConversation(result.providerConversationRef);
+		try {
+			if (assertSelectedAuthority) await assertSelectedAuthority();
+			checkpoint();
+		} catch (error) {
+			if (storeShowsMove(result)) return result;
+			throw error;
+		}
+		if (!movesProvider) assertConversation(result.providerConversationRef);
 		const projected = withAgentRuntimeProjectionContext(
 			result,
 			observation.routeAuthority,
@@ -253,6 +279,7 @@ async function transitionOnce(
 			: undefined);
 	const targetCredentialPreparation = targetCredentialAction
 		? resolveAgentRuntimeCredentialPreparation({
+				...(targetProviderId ? { provider: targetProviderId } : {}),
 				backendProfileId: observation.backendProfileId,
 				routeAuthority: observation.routeAuthority,
 				action: targetCredentialAction,
@@ -371,6 +398,7 @@ async function transitionOnce(
 			expectedSourceRevision: sourceRevision,
 			targetExecutionProfile: executionProfile,
 			targetLaunchSelection: resolvedTargetLaunchSelection,
+			targetProviderId,
 			sourceStopPolicy,
 			shareConversations,
 			routeAuthority: observation.routeAuthority,
@@ -411,6 +439,7 @@ export function switchAgentRuntimeCredential(
 		sourceStopPolicy?: DureAgentRuntimeSourceStopPolicyV1;
 		expectedSourceRevision?: number;
 		shareConversations?: true;
+		targetProviderId?: Provider;
 		beforeTransition?(): void;
 	},
 ) {

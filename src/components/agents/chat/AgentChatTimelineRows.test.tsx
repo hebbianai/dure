@@ -1577,4 +1577,44 @@ describe("TranscriptContents", () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it("shows the quoted target inside the user bubble for a Work reply", () => {
+		const source = page();
+		source.rows = [
+			{
+				cursor: { epoch: "timeline-1", sequence: 1 },
+				item: {
+					itemId: "work-reply",
+					turnId: "turn-1",
+					clientMessageId: "team-mention-reply",
+					providerMessageId: null,
+					body: {
+						type: "message",
+						role: "user",
+						markdown:
+							"The user wrote to you in a direct conversation of the user's personal workspace (message 13). " +
+							"The person is waiting for your answer. Your final response returns to this conversation automatically " +
+							"unless you already wrote to the person after their latest message. You can write directly with " +
+							"`dure notify -- <text>`. If you do after their latest message, send your final answer with it too. " +
+							"An answer kept in this conversation is there for the person to read, even when no app or phone could be " +
+							"notified: the command's receipt says both, and a kept answer is never sent again. If the answer takes " +
+							"longer than about a minute, first say in one line what you are going to check. It approves nothing.\n\n" +
+							'In reply to your "The release can go out tomorrow":\n> Looks good.\n',
+					},
+					createdAtMs: 1,
+				},
+			},
+		];
+		const view = render(
+			<TranscriptContents
+				page={source}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		const bubble = view.getByText("Looks good.").closest("article") as HTMLElement;
+		const quote = bubble.querySelector("[data-work-reply-quote]") as HTMLElement;
+		expect(quote).not.toBeNull();
+		expect(quote.textContent).toBe("The release can go out tomorrow");
+	});
 });
