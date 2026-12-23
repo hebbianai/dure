@@ -1490,7 +1490,7 @@ async fn input_behind_a_login_recovery_could_not_reattach_on_waits_on_it_until_s
         ),
         (
             "waiting",
-            Some("login:message-after-exit".to_owned()),
+            Some("login:relaunching_runtime_credential_unavailable:message-after-exit".to_owned()),
             Some("relaunching_runtime_credential_unavailable")
         )
     );
@@ -1567,7 +1567,7 @@ async fn a_resume_refused_for_the_login_reads_its_queued_input_as_waiting_on_it(
             binding.binding_revision + i64::from(checked_after_relaunch),
             "after relaunch: {checked_after_relaunch}"
         );
-        let login = "login:message-after-exit";
+        let login = "login:relaunching_runtime_credential_unavailable:message-after-exit";
         let waiting = read().await;
         assert_eq!(
             (
@@ -1644,7 +1644,7 @@ async fn input_behind_a_login_refused_after_its_relaunch_waits_on_it() {
     assert_eq!(
         (waiting.attention_id, waiting.reason_code.as_deref()),
         (
-            Some("login:message-after-exit".to_owned()),
+            Some("login:relaunching_runtime_credential_unavailable:message-after-exit".to_owned()),
             Some("relaunching_runtime_credential_unavailable")
         )
     );

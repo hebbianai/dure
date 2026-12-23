@@ -1313,9 +1313,9 @@ async fn read_settlement(
 /// it, since nothing runs it now; like a terminal's exit, it carries the
 /// newest answer. A question or approval is known by the request the person
 /// must answer, so two in one turn are two outcomes; a failure by its failed
-/// turn, or by the runtime whose own login failed; a result by the turn's
-/// `TurnCompleted` row. A running turn, queued input or an active goal
-/// reports nothing.
+/// turn, or by how its own login failed and the input queued first; a
+/// result by the turn's `TurnCompleted` row. A running turn, queued input or
+/// an active goal reports nothing.
 fn chat_outcome(
     interaction_session_id: &AgentInteractionSessionIdV1,
     reading: &ConversationOutcome,
@@ -2600,14 +2600,14 @@ mod tests {
         let mut login = reading(ConversationAttention::Error, false, None);
         login.activity.login_wait = Some(crate::runtime_login_failures::LoginWait {
             reason_code: "managed_provider_credential_stale".into(),
-            attention_id: "login:message-3".into(),
+            attention_id: "login:managed_provider_credential_stale:message-3".into(),
         });
         let waits = chat_outcome(&session, &login).unwrap();
         assert_eq!(
             (waits.outcome, waits.marker.as_str(), waits.login.as_deref()),
             (
                 ChildOutcomeV1::Error,
-                "error:interaction-1:login:message-3",
+                "error:interaction-1:login:managed_provider_credential_stale:message-3",
                 Some("managed_provider_credential_stale")
             )
         );

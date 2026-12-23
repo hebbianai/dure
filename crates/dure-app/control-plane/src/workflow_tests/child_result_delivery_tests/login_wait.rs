@@ -93,7 +93,10 @@ async fn a_chat_child_waiting_on_its_login_needs_attention_and_settles_nothing()
 
     fails_on_login().await;
     tick(&mut deliveries).await;
-    let waits = message(format!("error:{session}:login:message-queued")).await;
+    let waits = message(format!(
+        "error:{session}:login:claude_conversation_credential_unavailable:message-queued"
+    ))
+    .await;
     assert_eq!(
         waits["common"]["title"],
         "fix-12 is waiting for its account to be signed in again"
@@ -167,7 +170,10 @@ async fn a_chat_child_waiting_on_its_login_needs_attention_and_settles_nothing()
     fails_on_login().await;
     tick(&mut deliveries).await;
     assert_eq!(
-        message(format!("error:{session}:login:message-again")).await["common"]["title"],
+        message(format!(
+            "error:{session}:login:claude_conversation_credential_unavailable:message-again"
+        ))
+        .await["common"]["title"],
         "fix-12 is waiting for its account to be signed in again"
     );
     assert_eq!(prompt_deliverer.requests().len(), 3);
