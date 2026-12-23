@@ -25,6 +25,12 @@
   overflow-wrap: anywhere;
 }
 
+.needs-you__ask + .folder-ask__line {
+  margin-top: 0;
+}
+
+/* What the person decides on. */
 .folder-ask__effect {
   margin: 6px 0 0;
+  color: var(--foreground);
 }
