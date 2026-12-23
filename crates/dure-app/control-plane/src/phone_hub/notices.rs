@@ -306,6 +306,10 @@ struct NotifyRequest {
     /// before.
     #[serde(default)]
     decisions_read: Option<u64>,
+    /// Quiet interim progress update (#3568): leaves the request awaiting its
+    /// final answer and sends no desktop or phone alert.
+    #[serde(default)]
+    progress: bool,
 }
 
 /// Its `Debug` leaves the text out, and what it asks.
@@ -319,6 +323,7 @@ impl std::fmt::Debug for NotifyRequest {
             .field("attachments", &self.attachments.len())
             .field("asks", &self.ask.is_some())
             .field("decisions_read", &self.decisions_read)
+            .field("progress", &self.progress)
             .finish_non_exhaustive()
     }
 }
@@ -592,7 +597,7 @@ impl Notices {
 
     /// Charge the sender's own budget alone, for an agent's notice that was
     /// kept.
-    fn spend_sender(&self, key: &str, now: Instant) {
+    pub(super) fn spend_sender(&self, key: &str, now: Instant) {
         let mut admission = self
             .admission
             .lock()
@@ -1064,6 +1069,7 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
         (None, Some(_)) if ask.is_some() => Err(invalid("ask")),
         // Only a notice that is kept carries files.
         (None, Some(_)) if !attachments.is_empty() => Err(invalid("attachments")),
+        (None, Some(_)) if request.progress => Err(invalid("request")),
         (None, Some(origin)) => {
             check_short(&request.text)?;
             let answer = relay(state, request.text, origin).await?;
@@ -1078,6 +1084,9 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
             };
             let resolve_ms = elapsed_ms(started.elapsed());
             let Some(sender) = sender else {
+                if request.progress {
+                    return Err(invalid("sender"));
+                }
                 if !attachments.is_empty() {
                     return Err(invalid("attachments"));
                 }
@@ -1091,6 +1100,20 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
                     &Keeping::NotKept("not_an_agent", None),
                 ));
             };
+            if request.progress {
+                if !attachments.is_empty() {
+                    return Err(invalid("attachments"));
+                }
+                if ask.is_some() {
+                    return Err(invalid("ask"));
+                }
+                return super::personal_progress::from_agent_progress(
+                    state,
+                    &sender,
+                    &request.text,
+                )
+                .await;
+            }
             check_kept_notice_text(&request.text, MAX_BODY_BYTES)
                 .map_err(|refusal| invalid(refusal_name(refusal)))?;
             if let Some(question) = &mut ask {

@@ -399,6 +399,10 @@ pub(crate) async fn conclude(
     let Decided::Done(Some(seq)) = posted else {
         return Ok(TurnAnswer::Skipped);
     };
+    state
+        .phone_hub
+        .personal_progress
+        .clear_through(&opened.organization, &conversation, received);
     let claim = CallerAgentClaimV1 {
         agent_id: Some(agent.clone()),
         session: None,
